@@ -1,0 +1,879 @@
+import Foundation
+import VersaillesCore
+import VersaillesProviders
+
+/// The turn router (ciclo.md §2 steps 2–3): FastPath → decision batch →
+/// planner, with speculation over volatile partials and a 600 ms decision
+/// budget. Never executes; returns steps or a streaming plan.
+///
+/// ## Routing
+/// - FastPath `.local` (incl. stop) → steps now.
+/// - FastPath `.ignore` → nothing (unless the addressed verdict was uncertain;
+///   see "addressed check" below).
+/// - FastPath `.decision` → one grouped `DecisionRequest` (state defines all
+///   questions, including `target_box` when a `screenImage` is supplied); the
+///   answer becomes steps, the planner, or ignore. A `local_command` verdict
+///   without a located target goes to the planner instead of returning empty
+///   steps.
+/// - FastPath `.planner` → streaming plan via `PlannerPromptBuilder` +
+///   generator + `StreamingPlanParser`.
+///
+/// ## Fallback (ciclo §2 step 3, brief item 3)
+/// - Decision timeout (> `decisionTimeout`, 600 ms default) abandons the
+///   provider task even if it ignores cancellation, and falls back to the
+///   planner when a generator exists (`decisionTimedOut = true`,
+///   `usedPlannerFallback = true`).
+/// - Decision unavailable/failure falls back to the planner when a generator
+///   exists (`usedPlannerFallback = true`, `decisionTimedOut = false`).
+/// - No generator → `.unableToDecide` (the coordinator speaks it;
+///   `usedPlannerFallback = false`).
+/// - No keys at all (no decision provider, no generator) → local-only mode:
+///   the FastPath verdict is final; `.decision`/`.planner` return
+///   `.unableToDecide` (mapped to `.ignore` in the `TurnRouter` port), never
+///   promoting to local execution.
+///
+/// ## Speculation (step 2)
+/// The utterance fraction is NOT measured (ciclo.md §2 step 2, B6 decision,
+/// 19/12/2026): during speech there is no way to know how much is left, and
+/// the voice pipeline emits no fraction. `utteranceFraction` is therefore
+/// optional — kept for tests and bench — and no producer fills it today;
+/// the configured `addressedFraction` / `routeSpeculationFraction` bounds
+/// only apply when a caller supplies a fraction, so there are no live
+/// 50% / 75% gates. With `nil` (production today),
+/// `speculate(partial:snapshot:screenImage:context:utteranceFraction:)` runs
+/// the same FastPath locally and classifies each partial directly:
+/// - Uncertain addressed verdict: addressed gate (`.addressed` / `.ignore`),
+///   without pre-building payloads (except stop, which always fires
+///   immediately).
+/// - Probable route: payload pre-built (`PreparedRoute`: local actions,
+///   decision batch, or planner prompt).
+/// Speculation never executes; `route` recomputes on the final and reuses a
+/// `PreparedRoute` payload only when route, stop flag, image availability,
+/// and the normalized transcript match exactly (RT3b). A divergent final
+/// keeps only text-independent hints (the probable route kind is recomputed
+/// from the final anyway) and rebuilds every payload from the final
+/// transcript — a payload derived from partial text never executes.
+public struct TurnRouterEngine: ColbertTurnRouter, Sendable {
+    public var configuration: TurnRouterConfiguration
+    public var fastPath: FastPathEngine
+    public var decisionProvider: (any DecisionProvider)?
+    public var generator: (any GeneratorProvider)?
+    public var plannerPromptBuilder: PlannerPromptBuilder
+    public var planParser: StreamingPlanParser
+    public var decisionBatchBuilder: DecisionBatchBuilder
+
+    public init(
+        configuration: TurnRouterConfiguration = .default,
+        fastPath: FastPathEngine = FastPathEngine(),
+        decisionProvider: (any DecisionProvider)? = nil,
+        generator: (any GeneratorProvider)? = nil,
+        plannerPromptBuilder: PlannerPromptBuilder = PlannerPromptBuilder(),
+        planParser: StreamingPlanParser = StreamingPlanParser(),
+        decisionBatchBuilder: DecisionBatchBuilder = DecisionBatchBuilder()
+    ) {
+        self.configuration = configuration
+        self.fastPath = fastPath
+        self.decisionProvider = decisionProvider
+        self.generator = generator
+        self.plannerPromptBuilder = plannerPromptBuilder
+        self.planParser = planParser
+        self.decisionBatchBuilder = decisionBatchBuilder
+    }
+
+    // MARK: - Final routing
+
+    public func route(
+        transcript: Transcript,
+        snapshot: AccessibilitySnapshot?,
+        screenImage: ImagePayload?,
+        context: RouterSessionContext,
+        speculated: PreparedRoute?
+    ) async throws -> RouteDecision {
+        try await route(
+            transcript: transcript,
+            snapshot: snapshot,
+            screenImage: screenImage,
+            screenImageFrameInPoints: context.screenImageFrameInPoints,
+            context: context,
+            speculated: speculated
+        )
+    }
+
+    public func route(
+        transcript: Transcript,
+        snapshot: AccessibilitySnapshot?,
+        screenImage: ImagePayload?,
+        screenImageFrameInPoints: Rect?,
+        context: RouterSessionContext,
+        speculated: PreparedRoute?
+    ) async throws -> RouteDecision {
+        let clock = ContinuousClock()
+        var metrics = RoutingMetrics()
+        let started = clock.now
+
+        let fastPathStarted = clock.now
+        let fast = fastPath.evaluate(
+            transcript: transcript,
+            sessionOpen: context.sessionOpen,
+            snapshot: snapshot,
+            lastActionLine: context.lastActionLine
+        )
+        metrics.fastPathDuration = fastPathStarted.duration(to: clock.now)
+
+        let hasScreenImage = screenImage != nil
+        switch fast.route {
+        case .ignore:
+            metrics.totalDuration = started.duration(to: clock.now)
+            return .ignored(metrics: metrics)
+
+        case .local:
+            let actions: [Action]
+            if let speculated,
+               Self.isCompatible(
+                   speculated: speculated,
+                   with: transcript,
+                   expectedRoute: .local,
+                   stop: fast.stop,
+                   hasScreenImage: hasScreenImage
+               ),
+               case let .local(preparedActions) = speculated.payload {
+                actions = preparedActions
+                metrics.reusedSpeculation = true
+            } else {
+                actions = fast.actions
+            }
+            let steps = actions.map {
+                ActionStep(
+                    id: UUID(), action: $0, origin: .fastPath,
+                    provenance: Self.provenance(for: $0, snapshot: snapshot, snapshotGeneration: context.snapshotGeneration)
+                )
+            }
+            metrics.totalDuration = started.duration(to: clock.now)
+            return .steps(steps, metrics: metrics, route: .local)
+
+        case .planner:
+            let prefetchedPlanner: GenerationRequest?
+            if let speculated,
+               Self.isCompatible(
+                   speculated: speculated,
+                   with: transcript,
+                   expectedRoute: .planner,
+                   stop: fast.stop,
+                   hasScreenImage: hasScreenImage
+               ),
+               case let .planner(preparedRequest) = speculated.payload {
+                prefetchedPlanner = preparedRequest
+                metrics.reusedSpeculation = true
+            } else {
+                prefetchedPlanner = nil
+            }
+            return try await plannerDecision(
+                transcript: transcript,
+                snapshot: snapshot,
+                screenImage: screenImage,
+                context: context,
+                prefetched: prefetchedPlanner,
+                metrics: &metrics,
+                started: started,
+                clock: clock
+            )
+
+        case .decision:
+            let prefetchedDecision: DecisionRequest?
+            if let speculated,
+               Self.isCompatible(
+                   speculated: speculated,
+                   with: transcript,
+                   expectedRoute: .decision,
+                   stop: fast.stop,
+                   hasScreenImage: hasScreenImage
+               ),
+               case let .decision(preparedRequest) = speculated.payload {
+                prefetchedDecision = preparedRequest
+                metrics.reusedSpeculation = true
+            } else {
+                prefetchedDecision = nil
+            }
+            return try await decisionDecision(
+                transcript: transcript,
+                snapshot: snapshot,
+                screenImage: screenImage,
+                screenImageFrameInPoints: screenImageFrameInPoints ?? context.screenImageFrameInPoints,
+                fastPathReason: fast.reason,
+                context: context,
+                prefetched: prefetchedDecision,
+                metrics: &metrics,
+                started: started,
+                clock: clock
+            )
+        }
+    }
+
+    // MARK: - Speculation
+
+    public func speculate(
+        partial: Transcript,
+        snapshot: AccessibilitySnapshot?,
+        screenImage: ImagePayload?,
+        context: RouterSessionContext,
+        utteranceFraction: Double?
+    ) -> Speculation {
+        let fast = fastPath.evaluate(
+            transcript: partial,
+            sessionOpen: context.sessionOpen,
+            snapshot: snapshot,
+            lastActionLine: context.lastActionLine
+        )
+
+        // Stop always wins immediately, even before any supplied fraction (RT8).
+        if fast.stop {
+            return .probableRoute(
+                PreparedRoute(
+                    route: .local,
+                    partialTranscript: partial.text,
+                    stop: true,
+                    includesScreenImage: false,
+                    payload: .local([])
+                )
+            )
+        }
+
+        // Apply the configured fraction bounds only when the caller supplies
+        // a fraction (tests/bench today; no producer measures one — ciclo
+        // §2 step 2, B6). Production passes nil and skips these gates.
+        if let fraction = utteranceFraction {
+            if fraction < configuration.addressedFraction {
+                return .pending
+            }
+            if fraction < configuration.routeSpeculationFraction {
+                if fast.route == .ignore && !isAddressedUncertain(fast) {
+                    return .ignore
+                }
+                let probability = addressedProbability(partial: partial, fast: fast, context: context)
+                return .addressed(
+                    probability: probability,
+                    isAddressed: probability >= configuration.addressedProbabilityThreshold
+                )
+            }
+        }
+
+        // Addressed-gate fallback when no fraction is supplied: an ignored partial may
+        // still be an addressed turn whose completion changes the verdict. A
+        // `.decision` verdict is a certain addressed turn with an unresolved
+        // target — it pre-builds the batch below, not addressed uncertainty.
+        if fast.route == .ignore, isAddressedUncertain(fast) {
+            let probability = addressedProbability(partial: partial, fast: fast, context: context)
+            return .addressed(
+                probability: probability,
+                isAddressed: probability >= configuration.addressedProbabilityThreshold
+            )
+        }
+
+        switch fast.route {
+        case .ignore:
+            return .ignore
+        case .local:
+            guard !fast.actions.isEmpty else { return .pending }
+            return .probableRoute(
+                PreparedRoute(
+                    route: .local,
+                    partialTranscript: partial.text,
+                    stop: false,
+                    includesScreenImage: false,
+                    payload: .local(fast.actions)
+                )
+            )
+        case .decision:
+            // Le Brun extra (2): the image leaves this module only for a
+            // provider that advertises `.imageInput`; the box question only
+            // when it also advertises `.decisionBox`. Filtering here (and in
+            // `decisionDecision`) never drops the image from the planner
+            // fallback: `plannerScreenImage` re-attaches it for an
+            // image-capable generator.
+            let decisionImage = decisionScreenImage(screenImage)
+            let request = decisionBatchBuilder.makeRequest(
+                transcript: partial,
+                snapshot: snapshot,
+                observationMetadata: context.observationMetadata,
+                screenImage: decisionImage,
+                fastPathReason: fast.reason,
+                needsAddressedCheck: true,
+                needsTargetBox: decisionImage != nil && decisionProviderSupportsBox
+            )
+            return .probableRoute(
+                PreparedRoute(
+                    route: .decision,
+                    partialTranscript: partial.text,
+                    stop: false,
+                    includesScreenImage: decisionImage != nil,
+                    payload: .decision(request)
+                )
+            )
+        case .planner:
+            guard let snapshot else { return .pending }
+            let request = plannerPromptBuilder.makeRequest(
+                transcript: partial,
+                snapshot: snapshot,
+                screenImage: plannerScreenImage(screenImage),
+                actionHistory: context.actionHistory
+            )
+            return .probableRoute(
+                PreparedRoute(
+                    route: .planner,
+                    partialTranscript: partial.text,
+                    stop: false,
+                    includesScreenImage: requestHasImage(request),
+                    payload: .planner(request)
+                )
+            )
+        }
+    }
+
+    // MARK: - Decision path
+
+    private func decisionDecision(
+        transcript: Transcript,
+        snapshot: AccessibilitySnapshot?,
+        screenImage: ImagePayload?,
+        screenImageFrameInPoints: Rect?,
+        fastPathReason: FastPathReason?,
+        context: RouterSessionContext,
+        prefetched: DecisionRequest?,
+        metrics: inout RoutingMetrics,
+        started: ContinuousClock.Instant,
+        clock: ContinuousClock
+    ) async throws -> RouteDecision {
+        guard let provider = decisionProvider else {
+            // No provider configured is absence, not a timeout (RT6).
+            metrics.decisionTimedOut = false
+            return try await plannerOrUnable(
+                transcript: transcript, snapshot: snapshot, screenImage: screenImage, context: context,
+                metrics: &metrics, started: started, clock: clock,
+                reason: "no decision provider configured"
+            )
+        }
+
+        // Le Brun extra (2): attach the image only when this decision
+        // provider advertises `.imageInput` (box question additionally needs
+        // `.decisionBox`). The unfiltered `screenImage` still flows to
+        // `plannerOrUnable`/planner fallback below, where
+        // `plannerScreenImage` re-attaches it for an image-capable generator.
+        let decisionImage = decisionScreenImage(screenImage)
+        let request = prefetched ?? decisionBatchBuilder.makeRequest(
+            transcript: transcript,
+            snapshot: snapshot,
+            observationMetadata: context.observationMetadata,
+            screenImage: decisionImage,
+            fastPathReason: fastPathReason,
+            needsAddressedCheck: true,
+            needsTargetBox: decisionImage != nil && decisionProviderSupportsBox
+        )
+        let decisionStarted = clock.now
+        let response: DecisionResponse
+        do {
+            response = try await withDecisionTimeout(provider: provider, request: request)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            // RT2b: only a caller cancellation propagates. A provider that
+            // throws `.cancelled` spontaneously while the caller is alive is
+            // an ordinary provider failure and falls back like any other.
+            if Task.isCancelled {
+                throw CancellationError()
+            }
+            if error is RoutingTimeout {
+                metrics.decisionTimedOut = true
+                metrics.decisionDuration = decisionStarted.duration(to: clock.now)
+                return try await plannerOrUnable(
+                    transcript: transcript, snapshot: snapshot, screenImage: screenImage, context: context,
+                    metrics: &metrics, started: started, clock: clock,
+                    reason: "decision provider exceeded \(configuration.decisionTimeout)"
+                )
+            }
+            metrics.decisionDuration = decisionStarted.duration(to: clock.now)
+            return try await plannerOrUnable(
+                transcript: transcript, snapshot: snapshot, screenImage: screenImage, context: context,
+                metrics: &metrics, started: started, clock: clock,
+                reason: "decision provider failed"
+            )
+        }
+        metrics.decisionDuration = decisionStarted.duration(to: clock.now)
+
+        let outcome = decisionBatchBuilder.steps(
+            from: response,
+            snapshot: snapshot,
+            screenImageFrameInPoints: screenImageFrameInPoints,
+            snapshotGeneration: context.snapshotGeneration,
+            addressedProbabilityThreshold: configuration.addressedProbabilityThreshold
+        )
+        switch outcome {
+        case let .local(steps):
+            metrics.totalDuration = started.duration(to: clock.now)
+            return .steps(steps, metrics: metrics, route: .decision)
+        case .ignore:
+            metrics.totalDuration = started.duration(to: clock.now)
+            return .ignored(metrics: metrics)
+        case .planner:
+            return try await plannerDecision(
+                transcript: transcript, snapshot: snapshot, screenImage: screenImage, context: context,
+                prefetched: nil,
+                metrics: &metrics, started: started, clock: clock
+            )
+        }
+    }
+
+    /// Races the provider against the decision budget without waiting for a
+    /// stubborn provider task that ignores cancellation (RT2). Caller
+    /// cancellation cancels both tasks and wins immediately.
+    private func withDecisionTimeout(
+        provider: any DecisionProvider,
+        request: DecisionRequest
+    ) async throws -> DecisionResponse {
+        try Task.checkCancellation()
+        let budget = configuration.decisionTimeout
+        let gate = DecisionRaceGate()
+
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let providerTask = Task {
+                    do {
+                        let response = try await provider.decide(request)
+                        gate.finish(.success(response))
+                    } catch {
+                        gate.finish(.failure(error))
+                    }
+                }
+                let timerTask = Task {
+                    do {
+                        try await Task.sleep(for: budget)
+                        gate.finish(.failure(RoutingTimeout()))
+                    } catch {
+                        // Timer cancelled because provider or caller finished first.
+                    }
+                }
+                gate.start(
+                    continuation: continuation,
+                    providerTask: providerTask,
+                    timerTask: timerTask
+                )
+            }
+        } onCancel: {
+            gate.finish(.failure(CancellationError()))
+        }
+    }
+
+    // MARK: - Planner path
+
+    private func plannerDecision(
+        transcript: Transcript,
+        snapshot: AccessibilitySnapshot?,
+        screenImage: ImagePayload?,
+        context: RouterSessionContext,
+        prefetched: GenerationRequest?,
+        metrics: inout RoutingMetrics,
+        started: ContinuousClock.Instant,
+        clock: ContinuousClock
+    ) async throws -> RouteDecision {
+        guard let snapshot else {
+            // RT6b: no snapshot means no planner ran — the fallback flag must
+            // not claim one did.
+            metrics.usedPlannerFallback = false
+            metrics.totalDuration = started.duration(to: clock.now)
+            return .unableToDecide(
+                message: "Sem snapshot para planejar a tarefa.",
+                metrics: metrics
+            )
+        }
+        let generationRequest: GenerationRequest
+        if let prefetched {
+            generationRequest = prefetched
+        } else {
+            let promptStarted = clock.now
+            generationRequest = plannerPromptBuilder.makeRequest(
+                transcript: transcript,
+                snapshot: snapshot,
+                screenImage: plannerScreenImage(screenImage),
+                actionHistory: context.actionHistory
+            )
+            metrics.plannerPromptDuration = promptStarted.duration(to: clock.now)
+        }
+        return makePlanned(
+            generationRequest: generationRequest,
+            snapshot: snapshot,
+            snapshotGeneration: context.snapshotGeneration,
+            metrics: &metrics, started: started, clock: clock
+        )
+    }
+
+    private func plannerOrUnable(
+        transcript: Transcript,
+        snapshot: AccessibilitySnapshot?,
+        screenImage: ImagePayload?,
+        context: RouterSessionContext,
+        metrics: inout RoutingMetrics,
+        started: ContinuousClock.Instant,
+        clock: ContinuousClock,
+        reason: String
+    ) async throws -> RouteDecision {
+        _ = reason
+        guard generator != nil else {
+            // Did not fall back to planner — ended as unableToDecide (RT6).
+            metrics.usedPlannerFallback = false
+            metrics.totalDuration = started.duration(to: clock.now)
+            return .unableToDecide(
+                message: "Não consegui decidir como agir; tente reformular o pedido.",
+                metrics: metrics
+            )
+        }
+        metrics.usedPlannerFallback = true
+        return try await plannerDecision(
+            transcript: transcript, snapshot: snapshot, screenImage: screenImage, context: context,
+            prefetched: nil,
+            metrics: &metrics, started: started, clock: clock
+        )
+    }
+
+    /// The screen image to attach to a planner prompt: only when the
+    /// configured generator advertises `.imageInput` (Le Brun extra). A
+    /// text-only generator never receives an image part.
+    private func plannerScreenImage(_ screenImage: ImagePayload?) -> ImagePayload? {
+        guard let screenImage, let generator,
+              generator.capabilities.contains(.imageInput) else { return nil }
+        return screenImage
+    }
+
+    /// The screen image to attach to a decision batch: only when the
+    /// configured decision provider advertises `.imageInput` (Le Brun extra
+    /// 2). Filtering here never drops the image from the planner fallback.
+    private func decisionScreenImage(_ screenImage: ImagePayload?) -> ImagePayload? {
+        guard let screenImage, let decisionProvider,
+              decisionProvider.capabilities.contains(.imageInput) else { return nil }
+        return screenImage
+    }
+
+    /// Whether the configured decision provider advertises `.decisionBox`;
+    /// the box question is asked only then (Le Brun extra 2).
+    private var decisionProviderSupportsBox: Bool {
+        decisionProvider?.capabilities.contains(.decisionBox) ?? false
+    }
+
+    private func requestHasImage(_ request: GenerationRequest) -> Bool {
+        request.messages.contains { message in
+            message.content.contains { part in
+                if case .image = part { return true }
+                return false
+            }
+        }
+    }
+
+    private func makePlanned(
+        generationRequest: GenerationRequest,
+        snapshot: AccessibilitySnapshot,
+        snapshotGeneration: UInt64?,
+        metrics: inout RoutingMetrics,
+        started: ContinuousClock.Instant,
+        clock: ContinuousClock
+    ) -> RouteDecision {
+        guard let generator else {
+            metrics.totalDuration = started.duration(to: clock.now)
+            return .unableToDecide(
+                message: "Não consegui decidir como agir; nenhum gerador disponível.",
+                metrics: metrics
+            )
+        }
+        // Le Brun extra (1): pass the snapshot generation into every planned
+        // step's provenance. Absent generation is NOT silently upgraded to a
+        // real one: we pass the explicit generation-unaware marker `0`, and
+        // the coordinator's element-reference validation treats
+        // generation-0 provenance as cannot-freshness-check (fail-closed in
+        // the gate), never as clean evidence.
+        let stream = planParser.parse(
+            generator.generate(generationRequest),
+            snapshot: snapshot,
+            snapshotGeneration: snapshotGeneration ?? 0
+        )
+        metrics.totalDuration = started.duration(to: clock.now)
+        return .planned(stream, metrics: metrics)
+    }
+
+    // MARK: - Speculation helpers
+
+    /// Whether a prepared route from speculation can safely be reused for the
+    /// finalized transcript (RT3b): only on exact normalized-transcript
+    /// equality. Every speculative payload embeds the partial text (typed
+    /// text, decision `utterance`, planner prompt), so "completing the last
+    /// token" would execute text the user never finished saying. On any
+    /// divergence the caller discards the payload and rebuilds from the
+    /// final transcript; only text-independent facts (route kind, stop flag,
+    /// image availability) carry over as hints, and the final FastPath
+    /// verdict is recomputed regardless.
+    static func isCompatible(
+        speculated: PreparedRoute,
+        with finalTranscript: Transcript,
+        expectedRoute: RouterRouteKind,
+        stop: Bool,
+        hasScreenImage: Bool
+    ) -> Bool {
+        guard speculated.route == expectedRoute, speculated.stop == stop else {
+            return false
+        }
+        if expectedRoute == .decision || expectedRoute == .planner, speculated.includesScreenImage != hasScreenImage {
+            return false
+        }
+        let partialNorm = normalizeForCompatibility(speculated.partialTranscript)
+        let finalNorm = normalizeForCompatibility(finalTranscript.text)
+        guard !partialNorm.isEmpty, !finalNorm.isEmpty else { return false }
+        return partialNorm == finalNorm
+    }
+
+    /// Snapshot evidence for a router-generated local step: every element the
+    /// action cites, whether typed text matches screen text, and the
+    /// snapshot generation the step was derived against (Le Vau's
+    /// `StepProvenance`, filled at this single point for FastPath steps;
+    /// decision steps fill it in `DecisionBatchBuilder`).
+    static func provenance(
+        for action: Action,
+        snapshot: AccessibilitySnapshot?,
+        snapshotGeneration: UInt64?
+    ) -> StepProvenance? {
+        guard let snapshot else { return nil }
+        let references = elementReferences(in: action)
+        let textFromScreen = payloadMatchesScreenText(in: action, snapshot: snapshot)
+        return StepProvenance(
+            referencedElementIDs: references,
+            textFromScreen: textFromScreen,
+            snapshotGeneration: snapshotGeneration ?? 0
+        )
+    }
+
+    private static func elementReferences(in action: Action) -> [ElementID] {
+        func element(of target: ActionTarget?) -> ElementID? {
+            guard case let .element(id) = target else { return nil }
+            return id
+        }
+        switch action {
+        case let .click(target, _, _):
+            return element(of: target).map { [$0] } ?? []
+        case let .scroll(target, _, _):
+            return element(of: target).map { [$0] } ?? []
+        case let .typeText(_, target):
+            return element(of: target).map { [$0] } ?? []
+        case let .performElementAction(id, _):
+            return [id]
+        case let .setValue(id, _):
+            return [id]
+        case .moveMouse, .drag, .press, .openApplication, .openURL, .activate, .wait:
+            return []
+        }
+    }
+
+    private static func payloadMatchesScreenText(in action: Action, snapshot: AccessibilitySnapshot) -> Bool {
+        let payload: String?
+        switch action {
+        case let .typeText(text, _):
+            payload = text
+        case let .setValue(_, value):
+            payload = value
+        default:
+            payload = nil
+        }
+        guard let payload else { return false }
+        let normalized = normalizeForCompatibility(payload)
+        guard !normalized.isEmpty else { return false }
+        let screenTexts = snapshot.elements.compactMap { element -> String? in
+            let candidate = element.label ?? element.title ?? element.placeholder ?? element.value
+            guard let candidate else { return nil }
+            return normalizeForCompatibility(candidate)
+        }
+        return screenTexts.contains(normalized)
+    }
+
+    private static func normalizeForCompatibility(_ text: String) -> String {
+        text.lowercased()
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(whereSeparator: { $0.isWhitespace })
+            .joined(separator: " ")
+    }
+
+    private func isAddressedUncertain(_ fast: FastPathDecision) -> Bool {
+        // An ignored partial in an open session (or flagged addressed) may
+        // still complete into an addressed turn; a closed session with a
+        // plain ignore is certain.
+        fast.route == .ignore && fast.addressed
+    }
+
+    private func addressedProbability(
+        partial: Transcript,
+        fast: FastPathDecision,
+        context: RouterSessionContext
+    ) -> Double {
+        if fast.stop { return 1 }
+        if context.sessionOpen, fast.addressed { return 0.9 }
+        if fast.addressed { return 0.75 }
+        return 0.25
+    }
+}
+
+/// Raised when the decision budget expires before the provider answers.
+private struct RoutingTimeout: Error, Sendable {}
+
+/// One-shot lock-guarded continuation gate for abandoning a decision call on
+/// timeout or caller cancellation without waiting for the provider task to
+/// return. Portable (`Foundation.NSLock` only).
+private final class DecisionRaceGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<DecisionResponse, Error>?
+    private var pendingResult: Result<DecisionResponse, Error>?
+    private var providerTask: Task<Void, Never>?
+    private var timerTask: Task<Void, Never>?
+    private var completed = false
+
+    func start(
+        continuation: CheckedContinuation<DecisionResponse, Error>,
+        providerTask: Task<Void, Never>,
+        timerTask: Task<Void, Never>
+    ) {
+        let immediate: Result<DecisionResponse, Error>?
+        lock.lock()
+        self.providerTask = providerTask
+        self.timerTask = timerTask
+        if let pendingResult {
+            self.pendingResult = nil
+            self.completed = true
+            immediate = pendingResult
+            providerTask.cancel()
+            timerTask.cancel()
+        } else {
+            self.continuation = continuation
+            immediate = nil
+        }
+        lock.unlock()
+
+        if let immediate {
+            continuation.resume(with: immediate)
+        }
+    }
+
+    func finish(_ result: Result<DecisionResponse, Error>) {
+        let cont: CheckedContinuation<DecisionResponse, Error>?
+        let pTask: Task<Void, Never>?
+        let tTask: Task<Void, Never>?
+        lock.lock()
+        if completed {
+            lock.unlock()
+            return
+        }
+        completed = true
+        pTask = providerTask
+        tTask = timerTask
+        providerTask = nil
+        timerTask = nil
+        if let continuation {
+            self.continuation = nil
+            cont = continuation
+        } else {
+            pendingResult = result
+            cont = nil
+        }
+        lock.unlock()
+
+        pTask?.cancel()
+        tTask?.cancel()
+        cont?.resume(with: result)
+    }
+}
+
+// MARK: - LoopPorts conformance (Bontemps)
+
+/// Conformance to Bontemps's `TurnRouter` port (`Loop/LoopPorts.swift`), so
+/// the `SessionCoordinator` can consume this engine directly.
+///
+/// `RoutingContext.sessionOpen` is forwarded faithfully (RT4b): follow-ups
+/// without a wake word route locally only when the coordinator says the
+/// session is open. `speculate` returns the prepared route for handoff to
+/// `route(preparedRoute:)` (RT3). `unableToDecide` maps to `.ignore` — the
+/// coordinator has no spoken-failure case for routing yet.
+///
+/// `RoutingContext.observationMetadata` (Bontemps, rodada 5) is forwarded
+/// faithfully (L-R5-2): the metadata of the same observation that produced
+/// the snapshot/image classifies secure/hidden fields for decision-evidence
+/// redaction. `nil` stays `nil` — never borrowed from another observation.
+///
+/// `RoutingContext.screenImageFrameInPoints` (Bontemps) is forwarded
+/// faithfully; when it is `nil` the single conversion point in
+/// `DecisionBatchBuilder` refuses to click, falling back to the planner
+/// (never a blind normalized click).
+extension TurnRouterEngine: TurnRouter {
+    /// Maps the loop context onto the router session context the FastPath needs.
+    private func sessionContext(from context: RoutingContext) -> RouterSessionContext {
+        RouterSessionContext(
+            sessionOpen: context.sessionOpen,
+            lastActionLine: context.history.last?.redactedLine,
+            actionHistory: context.history,
+            snapshotGeneration: context.snapshotGeneration,
+            screenImageFrameInPoints: context.screenImageFrameInPoints,
+            observationMetadata: context.observationMetadata
+            // `RoutingContext.observationMetadata` (Bontemps, rodada 5) is
+            // forwarded as-is: secure/hidden element ids of THIS observation,
+            // used by `DecisionBatchBuilder` to omit placeholder text of
+            // secure/hidden fields from decision evidence (R6). The builder
+            // additionally re-derives the same sets locally via
+            // `ObservationValuePolicy.classify(snapshot)` — defense in depth,
+            // never a substitute for the forwarded metadata.
+        )
+    }
+
+    /// Speculates over a partial transcript; never executes anything.
+    /// Returns the prepared payload for `route(preparedRoute:)`.
+    public func speculate(transcript: Transcript, context: RoutingContext) async -> PreparedRoute? {
+        switch speculate(
+            partial: transcript,
+            snapshot: context.snapshot,
+            screenImage: context.screenImage,
+            context: sessionContext(from: context),
+            utteranceFraction: nil
+        ) {
+        case let .probableRoute(prepared):
+            return prepared
+        case .pending, .addressed, .ignore:
+            return nil
+        }
+    }
+
+    /// Routes a final transcript through the full local → decision → planner
+    /// pipeline and maps the result onto the loop's `TurnRoute`.
+    public func route(transcript: Transcript, context: RoutingContext) async throws -> TurnRoute {
+        try await route(transcript: transcript, context: context, preparedRoute: nil)
+    }
+
+    /// Same pipeline, reusing the speculation payload only on exact
+    /// normalized-transcript equality (RT3b).
+    public func route(
+        transcript: Transcript,
+        context: RoutingContext,
+        preparedRoute: PreparedRoute?
+    ) async throws -> TurnRoute {
+        let decision = try await route(
+            transcript: transcript,
+            snapshot: context.snapshot,
+            screenImage: context.screenImage,
+            screenImageFrameInPoints: context.screenImageFrameInPoints,
+            context: sessionContext(from: context),
+            speculated: preparedRoute
+        )
+        switch decision {
+        case let .steps(steps, _, .local):
+            return .local(steps: steps)
+        case let .steps(steps, _, .decision):
+            return .decision(steps: steps)
+        case let .steps(steps, _, .planner), let .steps(steps, _, .ignore):
+            // A planner/ignore verdict never yields finished steps; keep the
+            // steps executable rather than dropping them.
+            return steps.isEmpty ? .ignore : .local(steps: steps)
+        case let .planned(stream, _):
+            return .planner(stream: stream)
+        case .ignored, .unableToDecide:
+            return .ignore
+        }
+    }
+}

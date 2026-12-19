@@ -31,9 +31,15 @@ public enum StopPhrases: Sendable {
             ["consegue"],
             ["rapido"],
         ]
-        for lead in leadIns where Array(words.prefix(lead.count)) == lead {
-            words.removeFirst(lead.count)
-            break
+        // Strip repeated politeness/request lead-ins (F-R1: "please please stop").
+        var stripped = true
+        while stripped, !words.isEmpty {
+            stripped = false
+            for lead in leadIns where words.count >= lead.count && Array(words.prefix(lead.count)) == lead {
+                words.removeFirst(lead.count)
+                stripped = true
+                break
+            }
         }
         guard !words.isEmpty else { return false }
         let tail = words.joined(separator: " ")

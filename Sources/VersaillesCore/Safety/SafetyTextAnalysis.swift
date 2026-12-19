@@ -4,8 +4,60 @@ import Foundation
 enum SafetyTextAnalysis {
     private static let posix = Locale(identifier: "en_US_POSIX")
 
+    /// Bounded memo of normalized term words for `containsTerm`: call sites
+    /// reuse the same literal term lists for every element, and normalizing
+    /// a term per element per call dominated secure-field evidence scans.
+    /// Locked, bounded (cleared wholesale when full), values immutable.
+    private final class TermWordsCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var storage: [String: [String]] = [:]
+        private let capacity = 256
+
+        func words(for term: String) -> [String] {
+            lock.lock()
+            defer { lock.unlock() }
+            if let cached = storage[term] { return cached }
+            let words = SafetyTextAnalysis.normalized(term)
+                .split(separator: " ").map(String.init)
+            if storage.count >= capacity {
+                storage.removeAll(keepingCapacity: true)
+            }
+            storage[term] = words
+            return words
+        }
+    }
+
+    private static let termWordsCache = TermWordsCache()
+
     /// Normalizes case, diacritics, whitespace, quotes and invisible Unicode characters.
+    /// ASCII fast path for `normalized`: every step of the general path is an
+    /// identity or a plain ASCII transform on ASCII input (curly quotes and
+    /// confusables are non-ASCII; folding only lowercases; the scalar filter
+    /// drops ASCII controls, which already removes tab/newline/VT/FF/CR, and
+    /// the whitespace split then only collapses spaces). The output is
+    /// byte-for-byte the general path's result on ASCII text.
+    private static func normalizedASCIIFastPath(_ text: String) -> String? {
+        guard text.utf8.count <= 1024, text.utf8.allSatisfy({ $0 < 128 }) else { return nil }
+        var result: [UInt8] = []
+        result.reserveCapacity(text.utf8.count)
+        var pendingSpace = false
+        for byte in text.utf8 {
+            if byte < 0x20 || byte == 0x7F { continue }
+            if byte == 0x20 {
+                pendingSpace = !result.isEmpty
+                continue
+            }
+            if pendingSpace {
+                result.append(0x20)
+                pendingSpace = false
+            }
+            result.append(byte >= 65 && byte <= 90 ? byte + 32 : byte)
+        }
+        return String(decoding: result, as: UTF8.self)
+    }
+
     static func normalized(_ text: String) -> String {
+        if let fastPath = normalizedASCIIFastPath(text) { return fastPath }
         let replaced = text
             .replacingOccurrences(of: "“", with: "\"")
             .replacingOccurrences(of: "”", with: "\"")
@@ -35,9 +87,9 @@ enum SafetyTextAnalysis {
             .lowercased()
     }
 
-    /// Maps common Cyrillic/Greek lookalikes used in command and label evasion.
-    /// This affects only matching; the original user-visible text is never mutated.
-    private static func replaceCommonConfusables(in text: String) -> String {
+    /// Confusable map, built once. The table itself is immutable, so sharing
+    /// it across calls (and threads) does not change any result.
+    private static let confusableMap: [Character: Character] = {
         let pairs: [(UInt32, Character)] = [
             (0x0430, "a"), (0x0435, "e"), (0x043E, "o"), (0x0440, "p"), (0x0441, "c"),
             (0x0445, "x"), (0x0443, "y"), (0x043C, "m"), (0x0442, "t"), (0x043D, "h"),
@@ -51,7 +103,13 @@ enum SafetyTextAnalysis {
                 map[Character(scalar)] = replacement
             }
         }
-        return String(text.map { map[$0] ?? $0 })
+        return map
+    }()
+
+    /// Maps common Cyrillic/Greek lookalikes used in command and label evasion.
+    /// This affects only matching; the original user-visible text is never mutated.
+    private static func replaceCommonConfusables(in text: String) -> String {
+        String(text.map { confusableMap[$0] ?? $0 })
     }
 
     /// Concatenates user-visible element text that can disclose the semantic effect of a target.
@@ -104,6 +162,46 @@ enum SafetyTextAnalysis {
         combo.key == "v" && combo.modifiers.contains(.command)
     }
 
+    /// True when an AX action name is a paste action (`AXPaste`, `AXPasteAndMatchStyle`,
+    /// or the bare spellings), regardless of the element it is performed on.
+    static func isPasteActionIdentifier(_ actionName: String) -> Bool {
+        let compact = normalized(actionName)
+            .filter { $0.isLetter || $0.isNumber || $0 == ":" }
+        return ["axpaste", "axpasteandmatchstyle", "paste", "pasteandmatchstyle", "paste:"]
+            .contains(compact)
+    }
+
+    /// True when the element is a menu item whose visible label is a paste command
+    /// ("Paste", "Colar", and the other locales the editing phrases already cover).
+    static func isPasteMenuItem(_ element: ScreenElement?) -> Bool {
+        guard let element, isMenuItem(element) else { return false }
+        let label = normalized([element.title, element.label, element.help].compactMap { $0 }.joined(separator: " "))
+        guard !label.isEmpty else { return false }
+        return containsAnyTerm(label, [
+            "paste", "paste and match style",
+            "colar", "colar e manter estilo",
+            "pegar", "coller", "einfugen", "incolla",
+        ])
+    }
+
+    /// True when the action itself pastes, by any of the three routes the planner and
+    /// the executor can take: the Cmd+V shortcut, an `AXPaste`/`AXPasteAndMatchStyle`
+    /// element action, or invoking a Paste/Colar menu item (click, or `AXPress` on it).
+    /// Clipboard risk rules must see all three; checking only the shortcut let a
+    /// secret reach the target through the other routes with a mere confirmation.
+    static func isPasteInvocation(_ action: Action, element: ScreenElement?) -> Bool {
+        switch action {
+        case let .press(combo):
+            return isPaste(combo)
+        case let .performElementAction(_, name):
+            return isPasteActionIdentifier(name) || isPasteMenuItem(element)
+        case .click:
+            return isPasteMenuItem(element)
+        default:
+            return false
+        }
+    }
+
     /// Whether a key combo is any common copy shortcut. Additional modifiers do not make copy safe.
     static func isCopy(_ combo: KeyCombo) -> Bool {
         combo.key == "c" && combo.modifiers.contains(.command)
@@ -114,6 +212,142 @@ enum SafetyTextAnalysis {
         target.isSecureTextField || isSecureElementEvidence(target.element)
     }
 
+    /// True when the action is a drag executed while a secure field holds accessibility focus.
+    static func isDragWithSecureFocus(_ action: Action, target: TargetContext) -> Bool {
+        guard case .drag = action else { return false }
+        return target.isFocusedElementSecure
+    }
+
+    /// True when an AX action name is a standard editing action or selector (copy/cut/paste/select all/undo/redo/delete/clear).
+    static func isEditingActionIdentifier(_ actionName: String) -> Bool {
+        let compact = normalized(actionName)
+            .filter { $0.isLetter || $0.isNumber || $0 == ":" }
+        let editingIdentifiers: Set<String> = [
+            "axcopy", "axcut", "axpaste", "axpasteandmatchstyle", "axselectall",
+            "axundo", "axredo", "axdelete", "axclear",
+            "copy", "cut", "paste", "pasteandmatchstyle", "selectall",
+            "undo", "redo", "delete", "clear",
+            "copy:", "cut:", "paste:", "pasteandmatchstyle:", "selectall:",
+            "undo:", "redo:", "delete:", "clear:",
+        ]
+        return editingIdentifiers.contains(compact)
+    }
+
+    /// True when an element is a menu item (by normalized role or raw AX role).
+    static func isMenuItem(_ element: ScreenElement?) -> Bool {
+        guard let element else { return false }
+        if element.role == .menuItem { return true }
+        let raw = normalized(element.rawRole)
+        return raw.contains("axmenuitem") || raw == "menuitem"
+    }
+
+    /// True when the element's label, title, or declared AX actions identify an editing command
+    /// (copy, cut, paste, select all, undo, redo) across supported languages.
+    static func isEditingMenuItemOrControl(_ element: ScreenElement?) -> Bool {
+        guard let element else { return false }
+        if element.actions.contains(where: isEditingActionIdentifier) {
+            return true
+        }
+        let label = normalized([element.title, element.label, element.help].compactMap { $0 }.joined(separator: " "))
+        guard !label.isEmpty else { return false }
+        let editingPhrases: [String] = [
+            // English
+            "copy", "cut", "paste", "paste and match style", "select all", "undo", "redo",
+            // Portuguese
+            "copiar", "recortar", "colar", "colar e manter estilo", "selecionar tudo", "desfazer", "refazer",
+            // Spanish
+            "cortar", "pegar", "seleccionar todo", "deshacer", "rehacer",
+            // French
+            "copier", "couper", "coller", "tout selectionner", "selectionner tout", "annuler", "retablir",
+            // German
+            "kopieren", "ausschneiden", "einfugen", "alles auswahlen", "ruckgangig", "wiederholen",
+            // Italian
+            "copia", "taglia", "incolla", "seleziona tutto", "annulla", "ripeti",
+        ]
+        return containsAnyTerm(label, editingPhrases)
+    }
+
+    /// True when a `click` or `performElementAction` invokes an editing menu item or editing AX action.
+    static func isEditingAction(_ action: Action, element: ScreenElement?) -> Bool {
+        switch action {
+        case let .performElementAction(_, name):
+            if isEditingActionIdentifier(name) { return true }
+            return isEditingMenuItemOrControl(element)
+        case .click:
+            return isEditingMenuItemOrControl(element)
+        default:
+            return false
+        }
+    }
+
+    /// True for a plain close-window shortcut (`Cmd+W`).
+    static func isCloseWindowShortcut(_ combo: KeyCombo) -> Bool {
+        combo.key == "w" && combo.modifiers == [.command]
+    }
+
+    /// True for a non-editing window close control (close button or "Close Window" menu item).
+    static func isWindowCloseControl(_ element: ScreenElement?) -> Bool {
+        guard let element, !isEditingMenuItemOrControl(element) else { return false }
+        let subrole = normalized(element.subrole ?? "")
+        if subrole == "axclosebutton" {
+            return true
+        }
+        guard element.role == .button || isMenuItem(element) else { return false }
+        let label = normalized([element.title, element.label].compactMap { $0 }.joined(separator: " "))
+        guard !label.isEmpty else { return false }
+        let closeLabels: Set<String> = [
+            "close", "close window",
+            "fechar", "fechar janela",
+            "cerrar", "cerrar ventana",
+            "fermer", "fermer la fenetre",
+            "schliessen", "fenster schliessen", "schließen", "fenster schließen",
+            "chiudi", "chiudi finestra",
+        ]
+        return closeLabels.contains(label)
+    }
+
+    /// True when an element is a non-secure text input field that is safe to click to move focus away.
+    static func isNonSecureInputField(_ element: ScreenElement?) -> Bool {
+        guard let element,
+              !isSecureElementEvidence(element),
+              !isMenuItem(element),
+              !isEditingMenuItemOrControl(element) else { return false }
+        let roleEvidence = normalized([element.rawRole, element.subrole].compactMap { $0 }.joined(separator: " "))
+        return element.role == .textField
+            || element.role == .textArea
+            || element.role == .comboBox
+            || roleEvidence.contains("axtextfield")
+            || roleEvidence.contains("axtextarea")
+            || roleEvidence.contains("axcombobox")
+            || roleEvidence.contains("axsearchfield")
+    }
+
+    /// True when an approval/confirmation-like button has no resolved owning app (AB-02/AB-03 fail-closed).
+    static func isOwnerlessApprovalControl(_ element: ScreenElement?) -> Bool {
+        guard let element else { return false }
+        let label = normalized([element.title, element.label].compactMap { $0 }.joined(separator: " "))
+        guard !label.isEmpty else { return false }
+        return containsAnyTerm(label, [
+            "confirm", "confirmar",
+            "approve", "aprovar",
+            "allow", "permitir",
+            "authorize", "autorizar",
+        ])
+    }
+
+    /// Returns true when the action delivers keyboard input to whatever holds accessibility focus
+    /// (explicitly `.focused` or implicitly `nil`).
+    static func isFocusedKeyboardAction(_ action: Action) -> Bool {
+        switch action {
+        case .press:
+            return true
+        case let .typeText(_, target):
+            return target == nil || target == .focused
+        default:
+            return false
+        }
+    }
+
     /// Whether accessibility role, subrole or input labels identify a secure text field.
     static func isSecureElementEvidence(_ element: ScreenElement?) -> Bool {
         guard let element else { return false }
@@ -122,7 +356,11 @@ enum SafetyTextAnalysis {
             || containsTerm(roleEvidence, "secure text") {
             return true
         }
-        guard element.role == .textField else { return false }
+        let isTextInputRole = element.role == .textField
+            || element.role == .textArea
+            || roleEvidence.contains("axtextfield")
+            || roleEvidence.contains("axtextarea")
+        guard isTextInputRole else { return false }
         let labelEvidence = normalized([
             element.title,
             element.label,
@@ -130,7 +368,9 @@ enum SafetyTextAnalysis {
             element.help,
         ].compactMap { $0 }.joined(separator: " "))
         return containsAnyTerm(labelEvidence, [
-            "password", "senha", "otp", "2fa", "verification code", "codigo de verificacao",
+            "password", "passcode", "pincode", "senha", "otp", "2fa",
+            "verification code", "codigo de verificacao", "one time code",
+            "security code", "codigo de seguranca",
         ])
     }
 
@@ -293,8 +533,11 @@ enum SafetyTextAnalysis {
 
     /// Whether normalized text contains one normalized term bounded by non-alphanumeric characters.
     static func containsTerm(_ text: String, _ term: String) -> Bool {
-        let words = normalized(term).split(separator: " ").map(String.init)
+        let words = termWordsCache.words(for: term)
         guard !words.isEmpty else { return false }
+        // The regex below must contain the first word literally and
+        // consecutively; when it is absent the regex cannot match either.
+        guard text.contains(words[0]) else { return false }
         let body = words
             .map { NSRegularExpression.escapedPattern(for: $0) }
             .joined(separator: #"\s+"#)

@@ -447,6 +447,38 @@ public enum ActionOrigin: String, CaseIterable, Hashable, Codable, Sendable {
     case untrusted
 }
 
+/// Evidence carried by a step about the screen observation that produced it.
+///
+/// The producer of a step (the streaming planner, the local fast path, or the decision
+/// router) fills this in whenever the step was derived from an accessibility snapshot, for
+/// every origin. The loop coordinator uses it to validate `(ElementID, snapshotGeneration)`
+/// pairs against the current observation before the safety gate runs, and derives the
+/// gate's taint provenance (referenced elements and screen-derived text) from it. A nil
+/// provenance means the producer had no snapshot evidence to attach; it is not proof that
+/// the step is free of screen influence.
+public struct StepProvenance: Hashable, Codable, Sendable {
+    /// Element references the step cites, sorted by raw value and without duplicates.
+    public var referencedElementIDs: [ElementID]
+    /// True when the textual payload of `typeText`/`setValue` matches text read from the
+    /// screen snapshot, a possible prompt-injection signal for the safety gate.
+    public var textFromScreen: Bool
+    /// Generation of the snapshot used as evidence for this step. Zero means the producer
+    /// was generation-unaware and the coordinator cannot freshness-check the references.
+    public var snapshotGeneration: UInt64
+
+    public init(
+        referencedElementIDs: [ElementID] = [],
+        textFromScreen: Bool = false,
+        snapshotGeneration: UInt64 = 0
+    ) {
+        var seen = Set<ElementID>()
+        let unique = referencedElementIDs.filter { seen.insert($0).inserted }
+        self.referencedElementIDs = unique.sorted { $0.rawValue < $1.rawValue }
+        self.textFromScreen = textFromScreen
+        self.snapshotGeneration = snapshotGeneration
+    }
+}
+
 /// One proposed or executed action with provenance and optional risk metadata.
 public struct ActionStep: Hashable, Codable, Sendable {
     public var id: UUID
@@ -454,13 +486,24 @@ public struct ActionStep: Hashable, Codable, Sendable {
     public var rationale: String?
     public var risk: RiskLevel?
     public var origin: ActionOrigin
+    /// Snapshot evidence for this step, when the producer derived it from an observation.
+    /// Optional and defaulting to nil so JSON written before this field existed still decodes.
+    public var provenance: StepProvenance?
 
-    public init(id: UUID, action: Action, rationale: String? = nil, risk: RiskLevel? = nil, origin: ActionOrigin) {
+    public init(
+        id: UUID,
+        action: Action,
+        rationale: String? = nil,
+        risk: RiskLevel? = nil,
+        origin: ActionOrigin,
+        provenance: StepProvenance? = nil
+    ) {
         self.id = id
         self.action = action
         self.rationale = rationale
         self.risk = risk
         self.origin = origin
+        self.provenance = provenance
     }
 }
 

@@ -195,3 +195,15 @@ private func canonicalizeExpected(_ line: String) -> String {
         sessionOpen: true, snapshot: nil, lastActionLine: nil)
     #expect(quantified.route == .decision)
 }
+
+@Test func fastPathStopsOnRepeatedPoliteLeadIns() {
+    // F-R1: repeated politeness lead-ins (STT stutter) still stop immediately.
+    let engine = FastPathEngine(config: .default)
+    for text in ["please please stop", "por favor por favor para"] {
+        let d = engine.evaluate(
+            transcript: Transcript(id: UUID(), text: text, isFinal: false, locale: "pt-BR", startedAt: Date(), updatedAt: Date(), providerID: "test"),
+            sessionOpen: true, snapshot: nil, lastActionLine: nil)
+        #expect(d.stop, Comment(rawValue: text))
+        #expect(d.route == .local, Comment(rawValue: text))
+    }
+}

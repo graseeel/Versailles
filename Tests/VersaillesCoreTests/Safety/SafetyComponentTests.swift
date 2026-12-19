@@ -50,6 +50,22 @@ import VersaillesTestSupport
         Issue.record("Expected contamination to persist")
     }
 
+    state = await tracker.record(.externalInstructionsUsed(source: .screen))
+    if case let .contaminated(_, screenReasons) = state {
+        #expect(screenReasons.contains(.externalInstructions))
+    } else {
+        Issue.record("Expected .screen ingestion to contaminate")
+    }
+
+    // The added sources are honest audit metadata: they encode and decode losslessly.
+    for source in [ExternalContentSource.screen, .other] {
+        let data = try? JSONEncoder().encode(source)
+        #expect(data != nil)
+        if let data {
+            #expect((try? JSONDecoder().decode(ExternalContentSource.self, from: data)) == source)
+        }
+    }
+
     state = await tracker.record(.sessionExpired(at: Date(timeIntervalSince1970: 10), taskWasActive: true))
     if case .clean = state { Issue.record("Active contaminated task must not clean on expiry") }
 
@@ -717,4 +733,218 @@ private func probeEvaluation(
         context: context,
         taint: .clean
     )
+}
+
+@Test func taintTrackerScreenSourceContaminatesFromCleanState() async {
+    let tracker = TaintTracker()
+    #expect(await tracker.state() == .clean)
+
+    let state = await tracker.record(.externalInstructionsUsed(source: .screen))
+    guard case let .contaminated(_, reasons) = state else {
+        Issue.record("Expected .screen ingestion from a clean tracker to contaminate, got \(state)")
+        return
+    }
+    #expect(reasons.contains(.externalInstructions))
+}
+
+@Test func secureFieldBlocksAllEditingShortcutsAndAllowsOnlyTabAndEscape() throws {
+    let secureField = probeElement(id: "ePass", label: "Password", role: .textField, rawRole: "AXSecureTextField")
+    let context = probeContext(element: secureField, isSecureTextField: true)
+
+    let blockedCombos: [KeyCombo] = [
+        try KeyCombo(key: "x", modifiers: [.command]),
+        try KeyCombo(key: "c", modifiers: [.command]),
+        try KeyCombo(key: "a", modifiers: [.command]),
+        try KeyCombo(key: "v", modifiers: [.command]),
+        try KeyCombo(key: "z", modifiers: [.command]),
+        try KeyCombo(key: "delete"),
+        try KeyCombo(key: "forward-delete"),
+        try KeyCombo(key: "return"),
+        try KeyCombo(key: "left"),
+        try KeyCombo(key: "a"),
+    ]
+    for combo in blockedCombos {
+        let eval = probeEvaluation(.press(combo), context: context)
+        #expect(eval.verdict == .block, "Expected \(combo) to block in secure field, got \(eval.verdict)")
+        #expect(eval.reasons.contains(.secureField))
+    }
+
+    let allowedCombos: [KeyCombo] = [
+        try KeyCombo(key: "tab"),
+        try KeyCombo(key: "tab", modifiers: [.shift]),
+        try KeyCombo(key: "escape"),
+    ]
+    for combo in allowedCombos {
+        let eval = probeEvaluation(.press(combo), context: context)
+        #expect(eval.verdict != .block, "Expected \(combo) to stay permitted in secure field, got \(eval.verdict)")
+    }
+}
+
+@Test func textAreaLabeledPasswordIsTreatedAsSecureWithoutRoleFlag() {
+    let textArea = probeElement(id: "ePassArea", label: "Password", role: .textArea, rawRole: "AXTextArea")
+    let eval = probeEvaluation(
+        .typeText(text: "mysecretpass", into: .element(textArea.id)),
+        context: probeContext(element: textArea, isSecureTextField: false)
+    )
+    #expect(eval.verdict == .block)
+    #expect(eval.reasons.contains(.secureField))
+}
+
+@Test func unresolvedFocusKeyboardActionsConfirmHighWithUnknownFieldSummary() throws {
+    let emptyContext = probeContext(element: nil)
+    for action in [Action.press(try KeyCombo(key: "a")), Action.typeText(text: "ola", into: nil), Action.typeText(text: "ola", into: .focused)] {
+        let eval = probeEvaluation(action, origin: .planner, context: emptyContext)
+        #expect(eval.verdict == .confirm)
+        #expect(eval.risk == .high)
+        #expect(eval.reasons.contains(.unknownTarget))
+        #expect(eval.summary.contains("campo de destino desconhecido"))
+    }
+}
+
+@Test func secureFocusBlocksMenuEditingAndAllowsOnlyNeutralNavAndCloseWindow() throws {
+    let app = AppRef(bundleID: "com.apple.Safari", name: "Safari", pid: 10)
+    func focusedContext(element: ScreenElement?) -> SafetyContext {
+        SafetyContext(
+            target: TargetContext(
+                app: app,
+                windowTitle: "Sign in",
+                element: element,
+                isFocusedElementSecure: true,
+                focusedElementFrame: Rect(x: 10, y: 10, width: 200, height: 30)
+            ),
+            now: Date(timeIntervalSince1970: 1)
+        )
+    }
+
+    for label in ["Copy", "Cut", "Paste", "Select All", "Undo", "Copiar", "Recortar", "Colar", "Selecionar tudo", "Desfazer", "Copier", "Kopieren", "Cortar", "Incolla"] {
+        let item = probeElement(id: "eMenu", label: label, role: .menuItem, rawRole: "AXMenuItem")
+        let clickEval = probeEvaluation(.click(target: .element(item.id), button: .left, count: 1), origin: .planner, context: focusedContext(element: item))
+        #expect(clickEval.verdict == .block, "click on menu item '\(label)' under secure focus must block")
+        let performEval = probeEvaluation(.performElementAction(item.id, name: "AXPress"), origin: .planner, context: focusedContext(element: item))
+        #expect(performEval.verdict == .block, "AXPress on menu item '\(label)' under secure focus must block")
+    }
+
+    let plainButton = probeElement(id: "eBtn", label: "Next", role: .button, rawRole: "AXButton")
+    #expect(probeEvaluation(.performElementAction(plainButton.id, name: "AXCopy"), origin: .planner, context: focusedContext(element: plainButton)).verdict == .block)
+    #expect(probeEvaluation(.click(target: .element(plainButton.id), button: .left, count: 1), origin: .planner, context: focusedContext(element: plainButton)).verdict == .block)
+    #expect(probeEvaluation(.setValue(plainButton.id, value: "x"), origin: .user, context: focusedContext(element: plainButton)).verdict == .block)
+
+    let username = probeElement(id: "eUser", label: "Username", role: .textField, rawRole: "AXTextField")
+    #expect(probeEvaluation(.click(target: .element(username.id), button: .left, count: 1), origin: .user, context: focusedContext(element: username)).verdict == .allow)
+
+    let closeBtn = ScreenElement(id: ElementID(rawValue: "eClose"), role: .button, rawRole: "AXButton", subrole: "AXCloseButton", title: "Close", label: "Close", isEnabled: true, actions: ["AXPress"])
+    #expect(probeEvaluation(.click(target: .element(closeBtn.id), button: .left, count: 1), origin: .user, context: focusedContext(element: closeBtn)).verdict == .allow)
+    #expect(probeEvaluation(.press(try KeyCombo(key: "w", modifiers: [.command])), origin: .user, context: focusedContext(element: closeBtn)).verdict == .allow)
+}
+
+@Test func dragRulesUnderSecureFocusBlockInsideFrameAndConfirmHighNoVoiceOutside() {
+    let app = AppRef(bundleID: "com.apple.Safari", name: "Safari", pid: 10)
+    let ctx = SafetyContext(
+        target: TargetContext(
+            app: app,
+            windowTitle: "Sign in",
+            isFocusedElementSecure: true,
+            focusedElementFrame: Rect(x: 10, y: 10, width: 200, height: 30)
+        ),
+        now: Date(timeIntervalSince1970: 1)
+    )
+    let inside = probeEvaluation(.drag(from: Point(x: 50, y: 20), to: Point(x: 300, y: 300)), origin: .user, context: ctx)
+    #expect(inside.verdict == .block)
+    #expect(inside.reasons.contains(.secureField))
+
+    let outside = probeEvaluation(.drag(from: Point(x: 400, y: 400), to: Point(x: 500, y: 500)), origin: .user, context: ctx)
+    #expect(outside.verdict == .confirm)
+    #expect(outside.risk == .high)
+    #expect(outside.voiceConfirmationAllowed == false)
+    #expect(outside.requiresPhysicalConfirmation == true)
+}
+
+@Test func ownerlessResolvedElementsNeverAllow() {
+    let confirmBtn = probeElement(id: "eConfirm", label: "Confirm", role: .button, rawRole: "AXButton")
+    let ownerlessConfirm = SafetyContext(target: TargetContext(app: nil, element: confirmBtn), now: Date(timeIntervalSince1970: 1))
+    let confirmEval = probeEvaluation(.click(target: .element(confirmBtn.id), button: .left, count: 1), origin: .planner, context: ownerlessConfirm)
+    #expect(confirmEval.verdict == .block)
+
+    let nextBtn = probeElement(id: "eNext", label: "Next", role: .button, rawRole: "AXButton")
+    let ownerlessNext = SafetyContext(target: TargetContext(app: nil, element: nextBtn), now: Date(timeIntervalSince1970: 1))
+    let nextEval = probeEvaluation(.click(target: .element(nextBtn.id), button: .left, count: 1), origin: .user, context: ownerlessNext)
+    #expect(nextEval.verdict == .confirm)
+    #expect(nextEval.risk == .high)
+    #expect(nextEval.voiceConfirmationAllowed == false)
+    #expect(nextEval.requiresPhysicalConfirmation == true)
+}
+
+@Test func clipboardSecretBlocksEveryPasteRoute() {
+    // Clipboard risk must not depend on the route taken to paste: the Cmd+V
+    // shortcut, an AXPaste/AXPasteAndMatchStyle element action, and invoking
+    // a Paste/Colar menu item are the same clipboard transfer. Before this,
+    // only the shortcut was checked and a secret pasted via AXPaste reached
+    // the target with a mere confirmation.
+    let field = probeElement(id: "eFieldPaste", label: "Mensagem", role: .textField, rawRole: "AXTextField")
+    let colarItem = probeElement(id: "eMenuColarPaste", label: "Colar", role: .menuItem, rawRole: "AXMenuItem")
+    let pasteItem = probeElement(id: "eMenuPaste", label: "Paste", role: .menuItem, rawRole: "AXMenuItem")
+
+    func pasteContext(element: ScreenElement?, clipboard: ClipboardAssessment) -> SafetyContext {
+        SafetyContext(
+            target: TargetContext(
+                app: AppRef(bundleID: "com.example.probe", name: "Probe", pid: 1),
+                element: element
+            ),
+            clipboard: clipboard,
+            now: Date(timeIntervalSince1970: 1)
+        )
+    }
+
+    let secretClipboard = ClipboardAssessment(isEmpty: false, textLength: 40, containsSecret: true)
+
+    for name in ["AXPaste", "AXPasteAndMatchStyle"] {
+        let evaluation = probeEvaluation(
+            .performElementAction(field.id, name: name),
+            origin: .user,
+            context: pasteContext(element: field, clipboard: secretClipboard)
+        )
+        #expect(evaluation.verdict == .block, "\(name) with a secret clipboard must block")
+        #expect(evaluation.risk == .blocked, "\(name) with a secret clipboard must be blocked risk")
+        #expect(evaluation.reasons.contains(.clipboardSecret), "\(name) must carry clipboardSecret")
+    }
+
+    for item in [colarItem, pasteItem] {
+        let clickEvaluation = probeEvaluation(
+            .click(target: .element(item.id), button: .left, count: 1),
+            origin: .user,
+            context: pasteContext(element: item, clipboard: secretClipboard)
+        )
+        #expect(clickEvaluation.verdict == .block, "click on '\(item.label ?? "?")' menu item with a secret clipboard must block")
+        #expect(clickEvaluation.reasons.contains(.clipboardSecret))
+
+        let pressEvaluation = probeEvaluation(
+            .performElementAction(item.id, name: "AXPress"),
+            origin: .user,
+            context: pasteContext(element: item, clipboard: secretClipboard)
+        )
+        #expect(pressEvaluation.verdict == .block, "AXPress on '\(item.label ?? "?")' menu item with a secret clipboard must block")
+        #expect(pressEvaluation.reasons.contains(.clipboardSecret))
+    }
+
+    // Clean clipboard: AXPaste keeps the ordinary paste classification
+    // (medium on a neutral field), with no clipboard-secret reason.
+    let cleanClipboard = ClipboardAssessment(isEmpty: false, textLength: 5)
+    let cleanEvaluation = probeEvaluation(
+        .performElementAction(field.id, name: "AXPaste"),
+        origin: .user,
+        context: pasteContext(element: field, clipboard: cleanClipboard)
+    )
+    #expect(cleanEvaluation.risk == .medium)
+    #expect(!cleanEvaluation.reasons.contains(.clipboardSecret))
+
+    // Sensitive (non-secret) clipboard data pasted via AXPaste is high, like
+    // the shortcut route — not the generic medium unknown-target fallback.
+    let cardClipboard = ClipboardAssessment(isEmpty: false, textLength: 19, containsSensitiveData: true)
+    let cardEvaluation = probeEvaluation(
+        .performElementAction(field.id, name: "AXPaste"),
+        origin: .user,
+        context: pasteContext(element: field, clipboard: cardClipboard)
+    )
+    #expect(cardEvaluation.risk == .high)
+    #expect(cardEvaluation.reasons.contains(.clipboardSensitiveData))
 }

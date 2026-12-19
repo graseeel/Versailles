@@ -112,7 +112,8 @@ Entrada e ações:
   - `setValue(ElementID, value)`
   - `wait(milliseconds)`
 - `RiskLevel`, `Comparable`: `none < low < medium < high < blocked`.
-- `ActionStep`: `id: UUID`, `action`, `rationale: String?`, `risk: RiskLevel?`, `origin: .user | .planner | .fastPath | .untrusted`.
+- `ActionStep`: `id: UUID`, `action`, `rationale: String?`, `risk: RiskLevel?`, `origin: .user | .planner | .fastPath | .untrusted`, `provenance: StepProvenance?`.
+- `StepProvenance` (decisão do orquestrador, 20/12/2026): `referencedElementIDs: [ElementID]` ordenados por valor bruto e sem duplicatas, `textFromScreen: Bool`, `snapshotGeneration: UInt64`. Vale para **toda** origem: quem produz um passo a partir de um snapshot (planejador; roteador local/decision quando usa o snapshot) preenche a proveniência; `snapshotGeneration == 0` significa produtor sem consciência de geração. Em `ActionStep`, o campo é opcional com padrão `nil` no `init` e o `Codable` sintetizado aceita JSON antigo sem a chave `provenance`. O coordenador do ciclo valida o par `(ElementID, snapshotGeneration)` a partir de `step.provenance` **antes** de chamar o gate, e deriva dele a proveniência entregue ao `StepGateContext` (inclusive `textFromScreen`, sinal de possível injeção pela tela).
 - `ActionOutcome`: `.success`, `.failed(reason)`, `.skipped(reason)` ou `.cancelled`.
 
 Conversa e estado:

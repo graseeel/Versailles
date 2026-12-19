@@ -44,6 +44,11 @@ public struct TargetContext: Sendable, Hashable, Codable {
     public var isShellSurface: Bool
     public var isSystemSettingsSurface: Bool
     public var isPasswordManagerSurface: Bool
+    /// True when the currently focused element in the snapshot/metadata is a secure field,
+    /// even if the action's target is a different element (e.g., an Edit menu item or drag).
+    public var isFocusedElementSecure: Bool
+    /// Screen-space frame of the focused element when known (used to block drags originating inside a focused secure field).
+    public var focusedElementFrame: Rect?
 
     public init(
         app: AppRef? = nil,
@@ -57,7 +62,9 @@ public struct TargetContext: Sendable, Hashable, Codable {
         isOwnConfirmationUI: Bool = false,
         isShellSurface: Bool = false,
         isSystemSettingsSurface: Bool = false,
-        isPasswordManagerSurface: Bool = false
+        isPasswordManagerSurface: Bool = false,
+        isFocusedElementSecure: Bool = false,
+        focusedElementFrame: Rect? = nil
     ) {
         self.app = app
         self.windowTitle = windowTitle
@@ -71,6 +78,33 @@ public struct TargetContext: Sendable, Hashable, Codable {
         self.isShellSurface = isShellSurface
         self.isSystemSettingsSurface = isSystemSettingsSurface
         self.isPasswordManagerSurface = isPasswordManagerSurface
+        self.isFocusedElementSecure = isFocusedElementSecure
+        self.focusedElementFrame = focusedElementFrame
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case app, windowTitle, url, element, effectiveInput, sensitiveFlows
+        case isSecureTextField, isSystemSecurityDialog, isOwnConfirmationUI
+        case isShellSurface, isSystemSettingsSurface, isPasswordManagerSurface
+        case isFocusedElementSecure, focusedElementFrame
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.app = try container.decodeIfPresent(AppRef.self, forKey: .app)
+        self.windowTitle = try container.decodeIfPresent(String.self, forKey: .windowTitle)
+        self.url = try container.decodeIfPresent(URL.self, forKey: .url)
+        self.element = try container.decodeIfPresent(ScreenElement.self, forKey: .element)
+        self.effectiveInput = try container.decodeIfPresent(EffectiveInputState.self, forKey: .effectiveInput)
+        self.sensitiveFlows = try container.decodeIfPresent(Set<SensitiveFlow>.self, forKey: .sensitiveFlows) ?? []
+        self.isSecureTextField = try container.decodeIfPresent(Bool.self, forKey: .isSecureTextField) ?? false
+        self.isSystemSecurityDialog = try container.decodeIfPresent(Bool.self, forKey: .isSystemSecurityDialog) ?? false
+        self.isOwnConfirmationUI = try container.decodeIfPresent(Bool.self, forKey: .isOwnConfirmationUI) ?? false
+        self.isShellSurface = try container.decodeIfPresent(Bool.self, forKey: .isShellSurface) ?? false
+        self.isSystemSettingsSurface = try container.decodeIfPresent(Bool.self, forKey: .isSystemSettingsSurface) ?? false
+        self.isPasswordManagerSurface = try container.decodeIfPresent(Bool.self, forKey: .isPasswordManagerSurface) ?? false
+        self.isFocusedElementSecure = try container.decodeIfPresent(Bool.self, forKey: .isFocusedElementSecure) ?? false
+        self.focusedElementFrame = try container.decodeIfPresent(Rect.self, forKey: .focusedElementFrame)
     }
 }
 

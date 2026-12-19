@@ -18,6 +18,9 @@ public enum TaintState: Sendable, Hashable, Codable {
 }
 
 /// The source of external content that entered the instruction channel.
+///
+/// Codable compatibility: cases are only ever added, never renamed or removed, so decoders
+/// that know an older subset keep reading every value they produced before.
 public enum ExternalContentSource: String, Sendable, Hashable, Codable {
     case webPage
     case email
@@ -27,6 +30,10 @@ public enum ExternalContentSource: String, Sendable, Hashable, Codable {
     case file
     case audio
     case externalAgent
+    /// Text read from the screen generically, when no more specific source applies.
+    case screen
+    /// Any external content whose source cannot be honestly classified.
+    case other
 }
 
 /// Events that contaminate or deliberately reset the task taint state.

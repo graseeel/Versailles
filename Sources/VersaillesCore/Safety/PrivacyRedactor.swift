@@ -147,6 +147,7 @@ public struct ImageRedactionPlan: Sendable, Hashable, Codable {
 public struct PrivacyRedactor: Sendable {
     public var configuration: PrivacyRedactionConfiguration
     private let knownSecrets: [Secret]
+    private let enabledCache = EnabledCategoriesCache()
 
     private static let mandatoryCategories: Set<RedactionCategory> = [
         .paymentCard, .secureFieldValue, .apiKey, .privateKey, .bearerToken, .basicAuth,
@@ -168,8 +169,64 @@ public struct PrivacyRedactor: Sendable {
         self.knownSecrets = knownSecrets
     }
 
+    /// Resolves which ordered categories are enabled for a configuration.
+    /// `PrivacyRedactor` instances are typically reused for many strings (the
+    /// planner redacts a whole snapshot through one instance), and resolving
+    /// this probes several sets per category, so the result is cached by
+    /// configuration value in `EnabledCategoriesCache`.
+    private static func resolvedEnabledCategories(
+        for configuration: PrivacyRedactionConfiguration
+    ) -> [RedactionCategory] {
+        orderedCategories.filter { category in
+            if mandatoryCategories.contains(category) { return true }
+            if configuration.lockedCategories.contains(category) { return true }
+            if configuration.enabledCategories.contains(category) { return true }
+            return configuration.strictMode && strictOptionalCategories.contains(category)
+        }
+    }
+
+    /// Lock-guarded memo of `resolvedEnabledCategories`, keyed by the whole
+    /// configuration value: mutating `configuration` after init simply misses
+    /// the cache and resolves again, so results always reflect the live value.
+    private final class EnabledCategoriesCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var cachedConfiguration: PrivacyRedactionConfiguration?
+        private var cachedCategories: [RedactionCategory] = []
+
+        func enabledCategories(for configuration: PrivacyRedactionConfiguration) -> [RedactionCategory] {
+            lock.lock()
+            defer { lock.unlock() }
+            if cachedConfiguration == configuration {
+                return cachedCategories
+            }
+            let resolved = PrivacyRedactor.resolvedEnabledCategories(for: configuration)
+            cachedConfiguration = configuration
+            cachedCategories = resolved
+            return resolved
+        }
+    }
+
     /// Redacts sensitive shapes from free text. The result is suitable for provider evidence, not for logs by itself.
     public func redactText(_ text: String) -> RedactedText {
+        // Cheap shortcut: patterns are only attempted when the text carries a
+        // character or literal every match of that pattern must contain (digit,
+        // `@`, `:`/`=` for key-value shapes, a key prefix, ...). Texts with no
+        // possible match, no known secrets and no user-defined terms are
+        // returned untouched. The prefilter is necessary-condition only: when
+        // it says "possible" the original regex still decides, so the output
+        // is identical to running every pattern.
+        let prefilter = RedactionPrefilter(text)
+        let hasKnownSecrets = knownSecrets.contains { !$0.reveal().isEmpty }
+        let hasUserTerms = configuration.additionalSensitiveTerms.contains { !$0.isEmpty }
+        // Enabled categories are resolved once per configuration value (see
+        // EnabledCategoriesCache) instead of probing sets on every call.
+        let enabledCategories = enabledCache.enabledCategories(for: configuration)
+        guard hasKnownSecrets || hasUserTerms
+            || enabledCategories.contains(where: { prefilter.couldMatch($0) })
+        else {
+            return RedactedText(text: text, report: .empty)
+        }
+
         var working = text
         var report = RedactionReport.empty
 
@@ -177,7 +234,7 @@ public struct PrivacyRedactor: Sendable {
         working = known.text
         report.merge(known.report)
 
-        for category in Self.orderedCategories where isEnabled(category) {
+        for category in enabledCategories where category == .userDefined || prefilter.couldMatch(category) {
             if category == .userDefined {
                 for term in configuration.additionalSensitiveTerms where !term.isEmpty {
                     let count = working.components(separatedBy: term).count - 1
@@ -192,8 +249,8 @@ public struct PrivacyRedactor: Sendable {
             let redacted: RedactedText
             if category == .paymentCard {
                 redacted = redactPaymentCards(in: working)
-            } else if let pattern = pattern(for: category) {
-                redacted = redactPattern(pattern, category: category, in: working)
+            } else if let regex = compiledPattern(for: category) {
+                redacted = redactPattern(regex, category: category, in: working)
             } else {
                 redacted = RedactedText(text: working, report: .empty)
             }
@@ -224,12 +281,13 @@ public struct PrivacyRedactor: Sendable {
 
         let elements = snapshot.elements.map { element -> ScreenElement in
             var copy = element
-            if isSecureElement(element) {
-                if copy.value != nil {
-                    copy.value = nil
-                    report.replacements += 1
-                    report.categories.insert(.secureFieldValue)
-                }
+            // The secure classification only changes the outcome for a present
+            // value (drop it instead of redacting it); with no value both
+            // branches leave the element untouched, so skip the evidence scan.
+            if copy.value != nil && isSecureElement(element) {
+                copy.value = nil
+                report.replacements += 1
+                report.categories.insert(.secureFieldValue)
             } else if let value = copy.value {
                 let redacted = redactText(value)
                 copy.value = redacted.text
@@ -312,46 +370,31 @@ public struct PrivacyRedactor: Sendable {
         }
     }
 
-    private func pattern(for category: RedactionCategory) -> String? {
+    /// The precompiled pattern for a category, compiled once in
+    /// `SecretPatternMatcher` and shared by every redactor instance.
+    private func compiledPattern(for category: RedactionCategory) -> NSRegularExpression? {
         switch category {
-        case .privateKey:
-            return #"(?is)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----"#
-        case .credentialedURL:
-            return #"(?i)\b([a-z][a-z0-9+.\-]*)://[^\s:/@]+:[^\s@]+@[^\s]+"#
-        case .jwt:
-            return #"(?i)\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\b"#
-        case .bearerToken:
-            return #"(?i)\b(?:Bearer|Token)\s+[A-Za-z0-9._~+/=\-]{8,}"#
-        case .basicAuth:
-            return #"(?i)\bBasic\s+[A-Za-z0-9._~+/=\-]{8,}"#
-        case .sessionCookie:
-            return #"(?i)\b(?:session[_-]?token|sessionid|sid|cookie)\b\s*[:=]\s*[^\s,;]+"#
-        case .apiKey:
-            let keyShapes = #"(?i)(sk-ant-[A-Za-z0-9_\-]{8,}|sk-or-[A-Za-z0-9_\-]{8,}|sk-proj-[A-Za-z0-9_\-]{8,}|sk-live-[A-Za-z0-9_\-]{8,}|sk_live_[A-Za-z0-9]{8,}|rk_live_[A-Za-z0-9]{8,}|sk-[A-Za-z0-9_\-]{8,}|github_pat_[A-Za-z0-9_]{8,}|gh[opusra]_[A-Za-z0-9_]{8,}|glpat-[A-Za-z0-9_\-]{8,}|hf_[A-Za-z0-9]{8,}|npm_[A-Za-z0-9]{8,}|pypi-[A-Za-z0-9_\-]{8,}|AIza[0-9A-Za-z_\-]{8,}|(?:AKIA|ASIA)[0-9A-Z]{8,}|xox[baprs]-[A-Za-z0-9\-]{8,}|gsk_[A-Za-z0-9_\-]{8,}|xai-[A-Za-z0-9_\-]{8,})"#
-            let keyValues = #"(?i)\b(?:api[_-]?key|access[_-]?token|auth[_-]?token|secret|password|passwd)\b\s*[:=]\s*[^\s,;]+"#
-            return keyShapes + "|" + keyValues
-        case .otp:
-            return #"(?i)\b(?:otp|2fa|verification code|security code|código(?: de verificação)?|codigo(?: de verificacao)?)\s*(?:is|é|:)?\s*\d{6,8}\b"#
-        case .governmentID:
-            return #"(?<!\d)(?:\d{3}\.?\d{3}\.?\d{3}-?\d{2}|\d{3}-\d{2}-\d{4})(?!\d)"#
-        case .emailAddress:
-            return #"(?i)\b[A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,}\b"#
-        case .phoneNumber:
-            return #"(?<!\d)(?:\+?\d[ .()-]?){8,14}\d(?!\d)"#
-        case .postalAddress:
-            return #"(?i)\b\d{1,6}\s+[A-Za-z0-9 .'\-]{2,80}\s(?:street|st|avenue|ave|road|rd|rua|avenida|av|estrada|alameda)\b[^\n,;]{0,80}"#
-        case .personName:
-            return #"\b[A-ZÁÀÂÃÉÈÊÍÏÓÔÕÖÚÇ][a-záàâãéèêíïóôõöúç]+(?:\s+[A-ZÁÀÂÃÉÈÊÍÏÓÔÕÖÚÇ][a-záàâãéèêíïóôõöúç]+){1,3}\b"#
-        case .monetaryAmount:
-            return #"(?i)\b(?:R\$|US\$|\$|€|£)\s?\d+(?:[.,]\d{2})?\b|\b\d+(?:[.,]\d{2})\s?(?:reais|usd|dollars|euros)\b"#
-        case .paymentCard, .secureFieldValue, .userDefined:
-            return nil
+        case .privateKey: return SecretPatternMatcher.privateKeyRegex
+        case .credentialedURL: return SecretPatternMatcher.credentialedURLRegex
+        case .jwt: return SecretPatternMatcher.jwtRegex
+        case .bearerToken: return SecretPatternMatcher.bearerTokenRegex
+        case .basicAuth: return SecretPatternMatcher.basicAuthRegex
+        case .sessionCookie: return SecretPatternMatcher.sessionCookieRegex
+        case .apiKey: return SecretPatternMatcher.apiKeyRegex
+        case .otp: return SecretPatternMatcher.otpRegex
+        case .governmentID: return SecretPatternMatcher.governmentIDRegex
+        case .emailAddress: return SecretPatternMatcher.emailRegex
+        case .phoneNumber: return SecretPatternMatcher.phoneNumberRegex
+        case .postalAddress: return SecretPatternMatcher.postalAddressRegex
+        case .personName: return SecretPatternMatcher.personNameRegex
+        case .monetaryAmount: return SecretPatternMatcher.monetaryAmountRegex
+        case .paymentCard, .secureFieldValue, .userDefined: return nil
         }
     }
 
-    private func redactPattern(_ pattern: String, category: RedactionCategory, in text: String) -> RedactedText {
+    private func redactPattern(_ regex: NSRegularExpression?, category: RedactionCategory, in text: String) -> RedactedText {
         let result = SecretPatternMatcher.replacingMatches(
-            pattern: pattern,
+            regex: regex,
             in: text,
             template: placeholder(for: category)
         )
@@ -379,4 +422,229 @@ public struct PrivacyRedactor: Sendable {
     private func isSecureElement(_ element: ScreenElement) -> Bool {
         SafetyTextAnalysis.isSecureElementEvidence(element)
     }
+}
+
+/// Necessary-condition prefilter for the redaction patterns.
+///
+/// Computed in one pass over the UTF-8 bytes (ASCII-lowercased copy for literal
+/// searches; non-ASCII bytes are kept verbatim so accented literals such as
+/// "código" still match), plus a single dispatch pass over that copy that sets
+/// a flag for every literal some pattern must contain. `couldMatch` answers
+/// whether a pattern *might* match: it is false only when a substring or
+/// character every match must contain is absent, in which case the regex
+/// provably cannot match and skipping it does not change the result. When it
+/// answers true, the original regex decides.
+///
+/// Unicode digits (`\d` in ICU also matches non-ASCII decimal digits) are
+/// counted with a scalar pass, but only when the text has non-ASCII bytes.
+/// Case-insensitive ASCII literals could in theory be spelled with a character
+/// that simple-case-folds to ASCII (long s U+017F -> s, Kelvin sign U+212A -> k);
+/// those two scalars set `hasFoldExotic` and keep every word-literal category
+/// eligible, preserving the original matches on such spellings.
+private struct RedactionPrefilter {
+    private var hasAt = false
+    private var hasColonOrEquals = false
+    private var hasDollar = false
+    private var hasUppercase = false
+    private var hasNonASCII = false
+    private var digitCount = 0
+    private var hasFoldExotic = false
+
+    // Literal-presence flags, filled by the dispatch pass in `init`.
+    private var hasBegin = false
+    private var hasSchemeSeparator = false
+    private var hasJWTMarker = false
+    private var hasBearerWord = false
+    private var hasTokenWord = false
+    private var hasBasicWord = false
+    private var hasSessionWord = false
+    private var hasSIDWord = false
+    private var hasCookieWord = false
+    private var hasKeyShapePrefix = false
+    private var hasKeyValueWord = false
+    private var hasOTPWord = false
+    private var hasMonetaryWord = false
+
+    init(_ text: String) {
+        var lower: [UInt8] = []
+        lower.reserveCapacity(text.utf8.count)
+        for byte in text.utf8 {
+            switch byte {
+            case 48...57: digitCount += 1 // 0-9
+            case 64: hasAt = true // @
+            case 58, 61: hasColonOrEquals = true // : =
+            case 36: hasDollar = true // $
+            case 65...90: hasUppercase = true
+            default: break
+            }
+            if byte >= 128 {
+                hasNonASCII = true
+                lower.append(byte)
+            } else if (65...90).contains(byte) {
+                lower.append(byte + 32)
+            } else {
+                lower.append(byte)
+            }
+        }
+        if hasNonASCII {
+            for scalar in text.unicodeScalars where scalar.value > 127 {
+                if CharacterSet.decimalDigits.contains(scalar) { digitCount += 1 }
+                if scalar.value == 0x017F || scalar.value == 0x212A { hasFoldExotic = true }
+            }
+        }
+        detectLiterals(in: lower)
+    }
+
+    func couldMatch(_ category: RedactionCategory) -> Bool {
+        switch category {
+        case .secureFieldValue, .userDefined:
+            // No regex: secure values are dropped structurally, and user-defined
+            // terms are literal replacements gated separately by the caller
+            // (they can contain any character, so no prefilter applies).
+            return false
+        case .privateKey:
+            return hasBegin || hasFoldExotic
+        case .credentialedURL:
+            // Needs "://" (in the scheme part) and "@"; both are ASCII
+            // punctuation that case folding cannot produce.
+            return hasAt && hasSchemeSeparator
+        case .jwt:
+            return hasJWTMarker || hasFoldExotic
+        case .bearerToken:
+            return hasBearerWord || hasTokenWord || hasFoldExotic
+        case .basicAuth:
+            return hasBasicWord || hasFoldExotic
+        case .sessionCookie:
+            return hasColonOrEquals && (hasSessionWord || hasSIDWord || hasCookieWord || hasFoldExotic)
+        case .apiKey:
+            return hasFoldExotic || hasKeyShapePrefix || (hasKeyValueWord && hasColonOrEquals)
+        case .otp:
+            return digitCount > 0 && (hasOTPWord || hasFoldExotic)
+        case .paymentCard:
+            // The pattern needs at least 12 digits: 11 digit groups plus the final digit.
+            return digitCount >= 12
+        case .governmentID, .phoneNumber, .postalAddress:
+            return digitCount > 0
+        case .emailAddress:
+            return hasAt
+        case .personName:
+            return hasUppercase || hasNonASCII
+        case .monetaryAmount:
+            return digitCount > 0 && (hasDollar || hasNonASCII || hasMonetaryWord || hasFoldExotic)
+        }
+    }
+
+    /// Single dispatch pass over the lowercased bytes: at each position only
+    /// the literals starting with that byte are tested, so ordinary text pays
+    /// one switch step per byte instead of one scan per literal.
+    private mutating func detectLiterals(in lower: [UInt8]) {
+        var index = 0
+        while index < lower.count {
+            switch lower[index] {
+            case 58: // :
+                if matches(at: index, in: lower, needle: Self.schemeSeparatorNeedle) { hasSchemeSeparator = true }
+            case 98: // b
+                if matches(at: index, in: lower, needle: Self.beginNeedle) { hasBegin = true }
+                if matches(at: index, in: lower, needle: Self.bearerNeedle) { hasBearerWord = true }
+                if matches(at: index, in: lower, needle: Self.basicNeedle) { hasBasicWord = true }
+            case 101: // e
+                if matches(at: index, in: lower, needle: Self.jwtNeedle) { hasJWTMarker = true }
+                if matches(at: index, in: lower, needle: Self.eurosNeedle) { hasMonetaryWord = true }
+            case 116: // t
+                if matches(at: index, in: lower, needle: Self.tokenNeedle) { hasTokenWord = true }
+            case 115: // s
+                if matches(at: index, in: lower, needle: Self.sessionNeedle) { hasSessionWord = true }
+                if matches(at: index, in: lower, needle: Self.sidNeedle) { hasSIDWord = true }
+                if matches(at: index, in: lower, needle: Self.secretNeedle) { hasKeyValueWord = true }
+                if matches(at: index, in: lower, needle: Self.securityNeedle) { hasOTPWord = true }
+                if matches(at: index, in: lower, needle: Self.skDashNeedle) || matches(at: index, in: lower, needle: Self.skUnderscoreNeedle) { hasKeyShapePrefix = true }
+            case 99: // c
+                if matches(at: index, in: lower, needle: Self.cookieNeedle) { hasCookieWord = true }
+                if matches(at: index, in: lower, needle: Self.codigoNeedle) || matches(at: index, in: lower, needle: Self.codigoAccentedNeedle) { hasOTPWord = true }
+            case 97: // a
+                if matches(at: index, in: lower, needle: Self.apiNeedle) { hasKeyValueWord = true }
+                if matches(at: index, in: lower, needle: Self.accessNeedle) { hasKeyValueWord = true }
+                if matches(at: index, in: lower, needle: Self.authNeedle) { hasKeyValueWord = true }
+                if matches(at: index, in: lower, needle: Self.aizaNeedle) || matches(at: index, in: lower, needle: Self.akiaNeedle) || matches(at: index, in: lower, needle: Self.asiaNeedle) { hasKeyShapePrefix = true }
+            case 112: // p
+                if matches(at: index, in: lower, needle: Self.passwordNeedle) || matches(at: index, in: lower, needle: Self.passwdNeedle) { hasKeyValueWord = true }
+                if matches(at: index, in: lower, needle: Self.pypiNeedle) { hasKeyShapePrefix = true }
+            case 103: // g
+                if matches(at: index, in: lower, needle: Self.ghNeedle) || matches(at: index, in: lower, needle: Self.glpatNeedle) || matches(at: index, in: lower, needle: Self.gskNeedle) || matches(at: index, in: lower, needle: Self.githubPatNeedle) { hasKeyShapePrefix = true }
+            case 104: // h
+                if matches(at: index, in: lower, needle: Self.hfNeedle) { hasKeyShapePrefix = true }
+            case 110: // n
+                if matches(at: index, in: lower, needle: Self.npmNeedle) { hasKeyShapePrefix = true }
+            case 114: // r
+                if matches(at: index, in: lower, needle: Self.rkNeedle) { hasKeyShapePrefix = true }
+                if matches(at: index, in: lower, needle: Self.reaisNeedle) { hasMonetaryWord = true }
+            case 120: // x
+                if matches(at: index, in: lower, needle: Self.xoxNeedle) || matches(at: index, in: lower, needle: Self.xaiNeedle) { hasKeyShapePrefix = true }
+            case 50: // 2
+                if matches(at: index, in: lower, needle: Self.twoFactorNeedle) { hasOTPWord = true }
+            case 111: // o
+                if matches(at: index, in: lower, needle: Self.otpNeedle) { hasOTPWord = true }
+            case 118: // v
+                if matches(at: index, in: lower, needle: Self.verificationNeedle) { hasOTPWord = true }
+            case 117: // u
+                if matches(at: index, in: lower, needle: Self.usdNeedle) { hasMonetaryWord = true }
+            case 100: // d
+                if matches(at: index, in: lower, needle: Self.dollarsNeedle) { hasMonetaryWord = true }
+            default:
+                break
+            }
+            index += 1
+        }
+    }
+
+    @inline(__always) private func matches(at index: Int, in lower: [UInt8], needle: [UInt8]) -> Bool {
+        guard index + needle.count <= lower.count else { return false }
+        var offset = 0
+        while offset < needle.count {
+            if lower[index + offset] != needle[offset] { return false }
+            offset += 1
+        }
+        return true
+    }
+
+    private static let beginNeedle = Array("begin".utf8)
+    private static let schemeSeparatorNeedle = Array("://".utf8)
+    private static let jwtNeedle = Array("eyj".utf8)
+    private static let bearerNeedle = Array("bearer".utf8)
+    private static let tokenNeedle = Array("token".utf8)
+    private static let basicNeedle = Array("basic".utf8)
+    private static let sessionNeedle = Array("session".utf8)
+    private static let sidNeedle = Array("sid".utf8)
+    private static let cookieNeedle = Array("cookie".utf8)
+    private static let apiNeedle = Array("api".utf8)
+    private static let accessNeedle = Array("access".utf8)
+    private static let authNeedle = Array("auth".utf8)
+    private static let secretNeedle = Array("secret".utf8)
+    private static let passwordNeedle = Array("password".utf8)
+    private static let passwdNeedle = Array("passwd".utf8)
+    private static let skDashNeedle = Array("sk-".utf8)
+    private static let skUnderscoreNeedle = Array("sk_".utf8)
+    private static let rkNeedle = Array("rk_".utf8)
+    private static let githubPatNeedle = Array("github_pat_".utf8)
+    private static let ghNeedle = Array("gh".utf8)
+    private static let glpatNeedle = Array("glpat-".utf8)
+    private static let hfNeedle = Array("hf_".utf8)
+    private static let npmNeedle = Array("npm_".utf8)
+    private static let pypiNeedle = Array("pypi-".utf8)
+    private static let aizaNeedle = Array("aiza".utf8)
+    private static let akiaNeedle = Array("akia".utf8)
+    private static let asiaNeedle = Array("asia".utf8)
+    private static let xoxNeedle = Array("xox".utf8)
+    private static let gskNeedle = Array("gsk_".utf8)
+    private static let xaiNeedle = Array("xai-".utf8)
+    private static let otpNeedle = Array("otp".utf8)
+    private static let twoFactorNeedle = Array("2fa".utf8)
+    private static let verificationNeedle = Array("verification".utf8)
+    private static let securityNeedle = Array("security".utf8)
+    private static let codigoNeedle = Array("codigo".utf8)
+    private static let codigoAccentedNeedle = Array("código".utf8)
+    private static let reaisNeedle = Array("reais".utf8)
+    private static let usdNeedle = Array("usd".utf8)
+    private static let dollarsNeedle = Array("dollars".utf8)
+    private static let eurosNeedle = Array("euros".utf8)
 }

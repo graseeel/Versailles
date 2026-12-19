@@ -16,8 +16,24 @@ public enum RiskClassifier {
         var (risk, reasons) = classifyUnblocked(step: step, context: context, policy: policy)
 
         let targetUnavailable = context.target.element.map { !$0.isEnabled } ?? true
-        if SafetyTextAnalysis.requiresResolvedTarget(step.action), targetUnavailable, risk < .high {
-            if risk < .medium { risk = .medium }
+        if SafetyTextAnalysis.requiresResolvedTarget(step.action), targetUnavailable {
+            if SafetyTextAnalysis.isFocusedKeyboardAction(step.action), context.target.element == nil {
+                // R1: typing or pressing keys when the focused target cannot be resolved must never
+                // degrade to confirm(medium); elevate to high risk with unknown target.
+                if risk < .high { risk = .high }
+                reasons.append(.unknownTarget)
+            } else if risk < .high {
+                if risk < .medium { risk = .medium }
+                reasons.append(.unknownTarget)
+            }
+        }
+
+        // N5: a resolved element with no owning application cannot be checked against AB-02/AB-03
+        // or surface policies; never allow silently.
+        if context.target.app == nil,
+           context.target.element != nil,
+           SafetyTextAnalysis.requiresResolvedTarget(step.action) {
+            if risk < .high { risk = .high }
             reasons.append(.unknownTarget)
         }
 
@@ -37,6 +53,16 @@ public enum RiskClassifier {
         case .scroll:
             return (.low, [])
         case .drag:
+            if context.target.isFocusedElementSecure {
+                var dragReasons: [SafetyReason] = [.secureField]
+                if context.target.sensitiveFlows.contains(.upload) || context.target.sensitiveFlows.contains(.sharing) {
+                    dragReasons.append(.upload)
+                }
+                if context.target.sensitiveFlows.contains(.deletion) {
+                    dragReasons.append(.possibleDataLoss)
+                }
+                return (.high, dragReasons)
+            }
             if context.target.sensitiveFlows.contains(.upload) || context.target.sensitiveFlows.contains(.sharing) {
                 return (.high, [.upload])
             }
@@ -52,6 +78,9 @@ public enum RiskClassifier {
         case let .setValue(_, value):
             return classifyTextInput(value, step: step, context: context, policy: policy)
         case let .performElementAction(_, name):
+            if SafetyTextAnalysis.isPasteInvocation(step.action, element: context.target.element) {
+                return classifyPaste(context: context)
+            }
             if SafetyTextAnalysis.normalized(name) == "axpress" {
                 return classifyClickLike(context: context)
             }
@@ -59,6 +88,9 @@ public enum RiskClassifier {
         case let .press(combo):
             return classifyPress(combo, step: step, context: context, policy: policy)
         case .click:
+            if SafetyTextAnalysis.isPasteInvocation(step.action, element: context.target.element) {
+                return classifyPaste(context: context)
+            }
             return classifyClickLike(context: context)
         }
     }

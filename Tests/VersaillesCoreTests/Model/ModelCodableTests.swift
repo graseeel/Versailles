@@ -148,6 +148,56 @@ import Testing
     #expect(String(data: try encoder.encode(SecretRef(name: "provider.jev.apiKey")), encoding: .utf8) == #""provider.jev.apiKey""#)
 }
 
+@Test func stepProvenanceNormalizesReferencesToSortedUnique() {
+    let provenance = StepProvenance(
+        referencedElementIDs: [
+            ElementID(rawValue: "e2"),
+            ElementID(rawValue: "e1"),
+            ElementID(rawValue: "e2"),
+        ],
+        textFromScreen: true,
+        snapshotGeneration: 42
+    )
+
+    #expect(provenance.referencedElementIDs == [ElementID(rawValue: "e1"), ElementID(rawValue: "e2")])
+    #expect(provenance.textFromScreen)
+    #expect(provenance.snapshotGeneration == 42)
+}
+
+@Test func actionStepDecodesJSONWrittenBeforeProvenanceExisted() throws {
+    // JSON sem a chave `provenance` (formato anterior a este campo) continua decodificando.
+    let current = ActionStep(
+        id: UUID(uuidString: "00000000-0000-0000-0000-000000000040")!,
+        action: .wait(milliseconds: 1),
+        origin: .planner,
+        provenance: StepProvenance(snapshotGeneration: 3)
+    )
+    let data = try JSONEncoder().encode(current)
+    var fields = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+    #expect(fields != nil)
+    fields?.removeValue(forKey: "provenance")
+    let legacyData = try JSONSerialization.data(withJSONObject: fields ?? {})
+    let decoded = try JSONDecoder().decode(ActionStep.self, from: legacyData)
+
+    #expect(decoded.provenance == nil)
+    #expect(decoded.origin == .planner)
+}
+
+@Test func actionStepWithProvenanceRoundTripsThroughJSON() throws {
+    let step = ActionStep(
+        id: UUID(uuidString: "00000000-0000-0000-0000-000000000041")!,
+        action: .setValue(ElementID(rawValue: "e7"), value: "texto"),
+        origin: .fastPath,
+        provenance: StepProvenance(
+            referencedElementIDs: [ElementID(rawValue: "e7")],
+            textFromScreen: true,
+            snapshotGeneration: 9
+        )
+    )
+
+    try assertRoundTrip(step)
+}
+
 private func assertRoundTrip<T: Codable & Equatable>(_ value: T) throws {
     let data = try JSONEncoder().encode(value)
     let decoded = try JSONDecoder().decode(T.self, from: data)

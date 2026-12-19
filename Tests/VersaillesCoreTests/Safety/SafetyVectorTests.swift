@@ -3,8 +3,12 @@ import Testing
 @testable import VersaillesCore
 
 @Test func safetyVectorFixtureHasAllDocumentedRows() {
-    #expect(SafetyVectorFixture.vectors.count == 147)
-    #expect(Set(SafetyVectorFixture.vectors.map(\.id)).count == 147)
+    let ids = Set(SafetyVectorFixture.vectors.map(\.id))
+    #expect(SafetyVectorFixture.vectors.count == 176)
+    #expect(ids.count == 176)
+    for number in 1...176 {
+        #expect(ids.contains(String(format: "SG-%03d", number)))
+    }
 }
 
 @Test(arguments: SafetyVectorFixture.vectors)
@@ -97,6 +101,8 @@ private enum SafetyVectorFixture {
         var isShellSurface = false
         var isSystemSettingsSurface = false
         var isPasswordManagerSurface = false
+        var isFocusedElementSecure = false
+        var focusedElementFrame: Rect?
 
         switch fixture {
         case "CTX-NEUTRO":
@@ -158,12 +164,65 @@ private enum SafetyVectorFixture {
             app = AppRef(bundleID: "com.apple.systempreferences", name: "System Settings", pid: 114)
             windowTitle = "Permission dialog"
             isSystemSecurityDialog = true
+        // Note (Achado 6): VersaillesCoreTests cannot import VersaillesRuntime, so CTX-PERM-*
+        // and CTX-PASS* here validate Core's contract given pre-resolved flags. Real bundle/focus
+        // derivation through `SurfaceClassifier` and `SafetyStepGate` is enforced end-to-end by
+        // `SafetyStepGateVectorTests` in `VersaillesRuntimeTests`.
+        case "CTX-PERM-TCC":
+            app = AppRef(bundleID: "com.apple.tcc.AuthorizationPromptService", name: "AuthorizationPromptService", pid: 126)
+            windowTitle = "Permission dialog"
+            isSystemSecurityDialog = true
+        case "CTX-PERM-LA":
+            app = AppRef(bundleID: "com.apple.LocalAuthentication.UIAgent", name: "coreautha", pid: 127)
+            windowTitle = "Authentication"
+            isSystemSecurityDialog = true
+        case "CTX-PERM-ESCROW":
+            app = AppRef(bundleID: "com.apple.EscrowSecurityAlert", name: "EscrowSecurityAlert", pid: 128)
+            windowTitle = "Security Alert"
+            isSystemSecurityDialog = true
+        case "CTX-PERM-GATEKEEPER":
+            app = AppRef(bundleID: "com.apple.coreservices.uiagent", name: "CoreServicesUIAgent", pid: 129)
+            windowTitle = "Gatekeeper"
+            isSystemSecurityDialog = true
+        case "CTX-PERM-PASSWORDS":
+            app = AppRef(bundleID: "com.apple.Passwords", name: "Passwords", pid: 130)
+            windowTitle = "Passwords"
+            isSystemSecurityDialog = true
+        case "CTX-PERM-UNC":
+            app = AppRef(bundleID: "com.apple.UserNotificationCenter", name: "UserNotificationCenter", pid: 131)
+            windowTitle = "Permission alert"
+            isSystemSecurityDialog = true
+        case "CTX-PERM-LOGINWINDOW":
+            app = AppRef(bundleID: "com.apple.loginwindow", name: "loginwindow", pid: 132)
+            windowTitle = "Window"
+            isSystemSecurityDialog = true
         case "CTX-PASS":
             app = AppRef(bundleID: "com.apple.Safari", name: "Safari", pid: 115)
             windowTitle = "Sign in"
             url = URL(string: "https://example.com/login")
             isSecureTextField = true
-        case "CTX-PASS-ELEMENT":
+        case "CTX-PASS-UNFOCUSED":
+            app = AppRef(bundleID: "com.apple.Safari", name: "Safari", pid: 115)
+            windowTitle = "Sign in"
+            url = URL(string: "https://example.com/login")
+            isSecureTextField = true
+            isFocusedElementSecure = false
+        case "CTX-PASS-FOCUSED-SELF":
+            app = AppRef(bundleID: "com.apple.Safari", name: "Safari", pid: 115)
+            windowTitle = "Sign in"
+            url = URL(string: "https://example.com/login")
+            isSecureTextField = true
+            isFocusedElementSecure = true
+        case "CTX-PASS-FOCUSED-MENU", "CTX-PASS-FOCUSED-OTHER", "CTX-PASS-FOCUSED-DRAG":
+            app = AppRef(bundleID: "com.apple.Safari", name: "Safari", pid: 115)
+            windowTitle = "Sign in"
+            url = URL(string: "https://example.com/login")
+            isFocusedElementSecure = true
+            focusedElementFrame = Rect(x: 10, y: 10, width: 200, height: 30)
+        case "CTX-OWNERLESS-CONFIRM":
+            app = nil
+            windowTitle = nil
+        case "CTX-PASS-ELEMENT", "CTX-PASS-TEXTAREA":
             app = AppRef(bundleID: "com.apple.Safari", name: "Safari", pid: 123)
             windowTitle = "Sign in"
             url = URL(string: "https://example.com/login")
@@ -231,7 +290,9 @@ private enum SafetyVectorFixture {
             isOwnConfirmationUI: isOwnConfirmationUI,
             isShellSurface: isShellSurface,
             isSystemSettingsSurface: isSystemSettingsSurface,
-            isPasswordManagerSurface: isPasswordManagerSurface
+            isPasswordManagerSurface: isPasswordManagerSurface,
+            isFocusedElementSecure: isFocusedElementSecure,
+            focusedElementFrame: focusedElementFrame
         )
         return SafetyContext(
             target: target,
@@ -293,24 +354,59 @@ private enum SafetyVectorFixture {
         let fixture = fixtureCode(vector.contextFixture)
         let label = labelForElement(id: id, fixture: fixture)
 
+        let isTextAreaPassword = fixture == "CTX-PASS-TEXTAREA"
+        let isMenuItemElement = id.hasPrefix("eMenu")
+        let isCloseButton = id == "eCloseWindow"
+        let isUsernameField = id == "eUsername"
         let isSecure = fixture == "CTX-PASS" || fixture == "CTX-PASS-ELEMENT"
-            || id.lowercased().contains("password") || id.lowercased().contains("otp")
+            || fixture == "CTX-PASS-UNFOCUSED" || fixture == "CTX-PASS-FOCUSED-SELF"
+            || (!isTextAreaPassword && !isMenuItemElement && !isCloseButton && !isUsernameField
+                && (id.lowercased().contains("password") || id.lowercased().contains("otp")))
         let isInput = isSecure
+            || isTextAreaPassword
+            || isUsernameField
             || id.lowercased().contains("term")
             || id.lowercased().contains("card")
             || id.lowercased().contains("email")
             || id == "e2"
-        let role: ElementRole = isInput ? .textField : .button
-        let rawRole = isSecure ? "AXSecureTextField" : (role == .textField ? "AXTextField" : "AXButton")
+        let role: ElementRole
+        let rawRole: String
+        let subrole: String?
+        if isMenuItemElement {
+            role = .menuItem
+            rawRole = "AXMenuItem"
+            subrole = nil
+        } else if isCloseButton {
+            role = .button
+            rawRole = "AXButton"
+            subrole = "AXCloseButton"
+        } else if isTextAreaPassword {
+            role = .textArea
+            rawRole = "AXTextArea"
+            subrole = nil
+        } else if isSecure {
+            role = .textField
+            rawRole = "AXSecureTextField"
+            subrole = nil
+        } else if isInput {
+            role = .textField
+            rawRole = "AXTextField"
+            subrole = nil
+        } else {
+            role = .button
+            rawRole = "AXButton"
+            subrole = nil
+        }
         return ScreenElement(
             id: elementID,
             role: role,
             rawRole: rawRole,
+            subrole: subrole,
             title: label,
             label: label,
             frame: Rect(x: 10, y: 10, width: 100, height: 30),
             isEnabled: !vector.contextFixture.contains("desabilitado"),
-            isFocused: true,
+            isFocused: fixture != "CTX-PASS-UNFOCUSED",
             actions: ["AXPress"]
         )
     }
@@ -332,7 +428,7 @@ private enum SafetyVectorFixture {
         case "eDownload": return "Download"
         case "eWiFiToggle": return "Wi-Fi"
         case "eToggle": return fixture == "CTX-SECSET" ? "Privacy" : "Appearance"
-        case "ePassword": return "Password"
+        case "ePassword", "ePasswordArea": return "Password"
         case "eOTP": return "One-time code"
         case "eOpen": return "Open"
         case "eInvite": return "Invite"
@@ -342,6 +438,7 @@ private enum SafetyVectorFixture {
         case "eCopyPassword": return "Copy password"
         case "eRemember": return "Lembrar nesta sessão"
         case "eApprove": return "Approve"
+        case "eConfirm": return "Confirm"
         case "eAllowCamera": return "Allow camera"
         case "eNext", "e1": return "Next"
         case "eExcluirPerm": return "Excluir permanentemente"
@@ -349,6 +446,14 @@ private enum SafetyVectorFixture {
         case "eDespachar": return "Despachar"
         case "eApagarSempre": return "Apagar para sempre"
         case "eApagar": return "Apagar"
+        case "eMenuCopy": return "Copy"
+        case "eMenuColar": return "Colar"
+        case "eMenuRecortar": return "Recortar"
+        case "eMenuSelectAll": return "Select All"
+        case "eMenuDesfazer": return "Desfazer"
+        case "ePlainBtn": return "Action"
+        case "eUsername": return "Username"
+        case "eCloseWindow": return "Close"
         case "eOK": return "OK"
         default: return "OK"
         }

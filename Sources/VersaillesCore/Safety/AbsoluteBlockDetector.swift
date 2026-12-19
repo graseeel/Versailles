@@ -22,6 +22,30 @@ public enum AbsoluteBlockDetector {
             reasons.append(.secureField)
         }
 
+        // N1: while a secure field has focus, block editing menu items/AX actions and every other
+        // material action except neutral navigation (Tab, Shift+Tab, Escape, clicking another
+        // non-secure input field) and closing the window. Drags are handled by the N4 rule below.
+        if target.isFocusedElementSecure, isBlockedUnderSecureFocus(action, target: target) {
+            reasons.append(.secureField)
+        }
+
+        // N4: dragging from a secure element or from inside the focused secure field's frame blocks.
+        if case let .drag(from, _) = action {
+            let insideFocusedSecureFrame = target.isFocusedElementSecure
+                && (target.focusedElementFrame?.contains(from) == true)
+            if targetIsSecureTextField || insideFocusedSecureFrame {
+                reasons.append(.secureField)
+            }
+        }
+
+        // N5: an approval-like control with no owning application at all cannot be proven not to
+        // belong to our own confirmation UI (AB-03) or a privileged system dialog (AB-02).
+        if target.app == nil,
+           SafetyTextAnalysis.isMaterialInteraction(action),
+           SafetyTextAnalysis.isOwnerlessApprovalControl(target.element) {
+            reasons.append(.unknownTarget)
+        }
+
         if let payload = SafetyTextAnalysis.typedPayload(action), SafetyTextAnalysis.containsSecretRespectingEvasion(payload) {
             reasons.append(.secretPayload)
         }
@@ -57,7 +81,7 @@ public enum AbsoluteBlockDetector {
             }
         }
 
-        if case let .press(combo) = action, SafetyTextAnalysis.isPaste(combo), context.clipboard?.containsSecret == true {
+        if SafetyTextAnalysis.isPasteInvocation(action, element: target.element), context.clipboard?.containsSecret == true {
             reasons.append(.clipboardSecret)
             reasons.append(.secretPayload)
         }
@@ -70,25 +94,66 @@ public enum AbsoluteBlockDetector {
         case .typeText, .setValue, .performElementAction:
             return true
         case let .press(combo):
-            return SafetyTextAnalysis.isPaste(combo) || SafetyTextAnalysis.isCopy(combo)
-                || combo.key == "return" || isTextProducingKey(combo)
+            // Any key combo in a secure field (Cmd+X, Cmd+C, Cmd+A, delete, backspace, paste,
+            // return, characters, etc.) is blocked except plain focus/dismiss navigation and
+            // closing the window (Cmd+W).
+            return !isSafeNavigationKeyInSecureField(combo)
+                && !SafetyTextAnalysis.isCloseWindowShortcut(combo)
         case .click, .moveMouse, .drag, .scroll, .openApplication, .openURL, .activate, .wait:
             return false
         }
     }
 
-    /// Whether a key combo would insert text when delivered to a secure field.
-    /// Command/control shortcuts are not text input; shift and option can still alter the character.
-    private static func isTextProducingKey(_ combo: KeyCombo) -> Bool {
-        guard !combo.modifiers.contains(.command), !combo.modifiers.contains(.control) else { return false }
-        let textKeys: Set<String> = [
-            "space", "comma", "period", "slash", "backslash", "minus", "equal", "left-bracket",
-            "right-bracket", "semicolon", "quote", "grave",
-            "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m",
-            "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z",
-            "0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
-        ]
-        return textKeys.contains(combo.key)
+    /// Only plain Tab (or Shift+Tab) and plain Escape are permitted while a secure field has focus;
+    /// every editing, selection, copy, cut, paste or deletion shortcut is blocked.
+    private static func isSafeNavigationKeyInSecureField(_ combo: KeyCombo) -> Bool {
+        switch combo.key {
+        case "tab":
+            return combo.modifiers.subtracting([.shift]).isEmpty
+        case "escape":
+            return combo.modifiers.isEmpty
+        default:
+            return false
+        }
+    }
+
+    /// N1 policy when a secure field holds focus (even if the action addresses another element):
+    /// editing menu items/actions are always blocked, and only neutral navigation (Tab, Shift+Tab,
+    /// Escape, clicking another non-secure input field) and closing the window pass.
+    /// Drags are governed by the separate N4 rule.
+    private static func isBlockedUnderSecureFocus(_ action: Action, target: TargetContext) -> Bool {
+        switch action {
+        case .drag, .moveMouse, .openApplication, .openURL, .activate, .wait:
+            return false
+        case .typeText, .setValue, .scroll:
+            return true
+        case let .press(combo):
+            return !isSafeNavigationKeyInSecureField(combo)
+                && !SafetyTextAnalysis.isCloseWindowShortcut(combo)
+        case let .click(clickTarget, _, _):
+            if SafetyTextAnalysis.isEditingAction(action, element: target.element) {
+                return true
+            }
+            if case .focused = clickTarget {
+                return true
+            }
+            if SafetyTextAnalysis.isWindowCloseControl(target.element) {
+                return false
+            }
+            if !target.isSecureTextField, SafetyTextAnalysis.isNonSecureInputField(target.element) {
+                return false
+            }
+            return true
+        case let .performElementAction(_, name):
+            if SafetyTextAnalysis.isEditingAction(action, element: target.element) {
+                return true
+            }
+            if SafetyTextAnalysis.normalized(name) == "axpress",
+               SafetyTextAnalysis.isWindowCloseControl(target.element) {
+                return false
+            }
+            return true
+        }
     }
 
     private static func isAuthenticationApproval(_ action: Action, elementText: String) -> Bool {

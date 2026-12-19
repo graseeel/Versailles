@@ -45,8 +45,12 @@ public struct SafetyGate: Sendable {
         }
 
         let verdict = Self.verdict(risk: risk, origin: step.origin, contaminated: contaminated)
-        let requiresPhysicalConfirmation = verdict == .confirm && contaminated
-        let voiceConfirmationAllowed = verdict == .confirm && !contaminated
+        let forcePhysicalNoVoice = SafetyTextAnalysis.isDragWithSecureFocus(step.action, target: context.target)
+            || (context.target.app == nil
+                && context.target.element != nil
+                && SafetyTextAnalysis.requiresResolvedTarget(step.action))
+        let requiresPhysicalConfirmation = verdict == .confirm && (contaminated || forcePhysicalNoVoice)
+        let voiceConfirmationAllowed = verdict == .confirm && !contaminated && !forcePhysicalNoVoice
         let sessionRememberAllowed = allowsSessionRemember(
             step: step,
             context: context,
@@ -141,7 +145,14 @@ public struct SafetyGate: Sendable {
 
     private func makeSummary(verdict: SafetyVerdictKind, risk: RiskLevel, step: ActionStep, context: SafetyContext) -> String {
         let action = SafetyTextAnalysis.actionDescription(step.action)
-        let target = SafetyTextAnalysis.targetDescription(context)
+        let target: String
+        if verdict != .block,
+           SafetyTextAnalysis.isFocusedKeyboardAction(step.action),
+           context.target.element == nil {
+            target = "campo de destino desconhecido"
+        } else {
+            target = SafetyTextAnalysis.targetDescription(context)
+        }
         switch verdict {
         case .allow:
             return "Permitir \(action) em \(target)"

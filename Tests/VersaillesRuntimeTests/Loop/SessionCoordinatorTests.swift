@@ -1,0 +1,740 @@
+import Foundation
+import Testing
+import VersaillesCore
+import VersaillesPlatform
+import VersaillesRuntime
+import VersaillesTestSupport
+
+@Suite("SessionCoordinator", .serialized)
+struct SessionCoordinatorTests {
+    // MARK: - Routes: Local, Decision, Ignore, Partial Speculation
+
+    @Test("Local route validates, gates, executes, journals, re-observes, speaks and emits stateChanged order")
+    func localTurnFlow() async {
+        let clickStep = LoopTestFixtures.step(.click(target: .element(ElementID(rawValue: "e1")), button: .left, count: 1), origin: .fastPath)
+        let router = FakeTurnRouter { _, _ in
+            .local(steps: [clickStep], spokenReply: "Enviado.")
+        }
+        let harness = LoopTestHarness(router: router)
+        let collector = await EventCollector(bus: harness.eventBus)
+        let timing = await TimingCollector(coordinator: harness.coordinator)
+
+        await harness.coordinator.beginListening()
+        await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("enviar"))
+        try? await Task.sleep(for: .milliseconds(30))
+
+        #expect(await harness.coordinator.state == .idle)
+        #expect(await harness.executor.executedSteps.count == 1)
+        #expect(await harness.gate.evaluatedSteps.count == 1)
+        #expect(await harness.journal.count() == 1)
+        #expect(await harness.observer.reobserveActions.count == 1)
+        #expect(await harness.voice.spokenTexts == ["Enviado."])
+        #expect(await harness.overlay.highlights.count == 1)
+        #expect(await collector.stateChanges() == [.listening, .thinking, .acting, .idle])
+
+        let stages = await timing.stages()
+        #expect(stages.contains(.trigger))
+        #expect(stages.contains(.speechEnded))
+        #expect(stages.contains(.routeDecided))
+        #expect(stages.contains(.gateEvaluated))
+        #expect(stages.contains(.actionStarted))
+        #expect(stages.contains(.actionFinished))
+        #expect(stages.contains(.snapshotUpdated))
+        #expect(stages.contains(.turnFinished))
+
+        await collector.stop()
+        await timing.stop()
+        await harness.coordinator.stop()
+    }
+
+    @Test("Decision route executes resolved batch steps in order")
+    func decisionTurnFlow() async {
+        let step1 = LoopTestFixtures.step(.click(target: .element(ElementID(rawValue: "e2")), button: .left, count: 1), origin: .planner)
+        let step2 = LoopTestFixtures.step(.typeText(text: "Relatório Q4", into: .focused), origin: .planner)
+        let router = FakeTurnRouter { _, _ in
+            .decision(steps: [step1, step2], spokenReply: "Pronto.")
+        }
+        let harness = LoopTestHarness(router: router)
+        let collector = await EventCollector(bus: harness.eventBus)
+
+        await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("escreve Relatório Q4 no assunto"))
+        try? await Task.sleep(for: .milliseconds(30))
+
+        let executed = await harness.executor.executedSteps
+        let stateChanges = await collector.stateChanges()
+        #expect(executed.map(\.id) == [step1.id, step2.id])
+        #expect(await harness.journal.count() == 2)
+        #expect(await harness.observer.reobserveActions.count == 2)
+        #expect(await harness.voice.spokenTexts == ["Pronto."])
+        #expect(stateChanges == [.thinking, .acting, .idle])
+
+        await collector.stop()
+        await harness.coordinator.stop()
+    }
+
+    @Test("Partial transcripts speculate without executing actions")
+    func partialTranscriptOnlySpeculates() async {
+        let step = LoopTestFixtures.step(.wait(milliseconds: 10), origin: .fastPath)
+        let router = FakeTurnRouter { _, _ in
+            .local(steps: [step])
+        }
+        let harness = LoopTestHarness(router: router)
+
+        await harness.coordinator.handleTranscript(LoopTestFixtures.transcript("abre o", isFinal: false))
+        await harness.coordinator.handleTranscript(LoopTestFixtures.transcript("abre o Safari", isFinal: false))
+        try? await Task.sleep(for: .milliseconds(30))
+
+        #expect(await router.speculatedTexts == ["abre o", "abre o Safari"])
+        #expect(await router.routedTranscripts.isEmpty)
+        #expect(await harness.executor.executedSteps.isEmpty)
+        await harness.coordinator.stop()
+    }
+
+    @Test("Invalid @eN reference is rejected before gate and executor")
+    func invalidElementReferenceBlockedBeforeGate() async {
+        let badStep = LoopTestFixtures.step(.click(target: .element(ElementID(rawValue: "e999")), button: .left, count: 1))
+        let router = FakeTurnRouter { _, _ in
+            .local(steps: [badStep])
+        }
+        let harness = LoopTestHarness(router: router)
+
+        await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("clica no botão invisível"))
+
+        #expect(await harness.gate.evaluatedSteps.isEmpty)
+        #expect(await harness.executor.executedSteps.isEmpty)
+        #expect(await harness.journal.count() == 1)
+        let entry = await harness.journal.last()
+        if case .failed = entry?.outcome {
+            // expected
+        } else {
+            Issue.record("Expected failed journal entry for unknown element reference")
+        }
+        #expect(await harness.coordinator.state == .idle)
+        await harness.coordinator.stop()
+    }
+
+    // MARK: - Planner Observe -> Act Loop
+
+    @Test("Planner multi-iteration observe->act loop finishes on done")
+    func plannerMultiIterationDone() async {
+        let step1 = LoopTestFixtures.step(.click(target: .element(ElementID(rawValue: "e2")), button: .left, count: 1))
+        let step2 = LoopTestFixtures.step(.typeText(text: "Oi", into: .element(ElementID(rawValue: "e2"))))
+        let step3 = LoopTestFixtures.step(.click(target: .element(ElementID(rawValue: "e1")), button: .left, count: 1))
+
+        let observer = FakeObserver(
+            snapshot: LoopTestFixtures.snapshot(),
+            reobserveHandler: { _, index in
+                // Signal invalidated elements after step 1 and step 2 to trigger replanning.
+                ObservationUpdate(
+                    snapshot: LoopTestFixtures.snapshot(),
+                    elementsInvalidated: index < 2,
+                    // Generation 1 matches the fixture provenance (gen 1); unknown generations
+                    // are now rejected fail-closed (L-R4-1, rodada 5).
+                    generation: 1
+                )
+            }
+        )
+        let router = FakeTurnRouter(
+            routeHandler: { _, _ in
+                .planner(stream: makePlannedStream([.action(step1)]))
+            },
+            continueHandler: { _, context in
+                switch context.iteration {
+                case 1:
+                    return makePlannedStream([.action(step2)])
+                case 2:
+                    return makePlannedStream([.action(step3), .control(.done)])
+                default:
+                    return nil
+                }
+            }
+        )
+        let harness = LoopTestHarness(observer: observer, router: router)
+        let timing = await TimingCollector(coordinator: harness.coordinator)
+
+        await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("manda um oi"))
+        try? await Task.sleep(for: .milliseconds(30))
+
+        let executed = await harness.executor.executedSteps
+        let continuations = await router.continuationContexts
+        let finalState = await harness.coordinator.state
+        #expect(executed.map(\.id) == [step1.id, step2.id, step3.id])
+        #expect(continuations.map(\.iteration) == [1, 2])
+        #expect(continuations[0].history.count == 1)
+        #expect(continuations[1].history.count == 2)
+        #expect(finalState == .idle)
+        #expect(await timing.stages().contains(.firstPlannerLine))
+
+        await timing.stop()
+        await harness.coordinator.stop()
+    }
+
+    @Test("Planner ask control speaks the question and reopens listening")
+    func plannerAskSpeaksAndListens() async {
+        let router = FakeTurnRouter { _, _ in
+            .planner(stream: makePlannedStream([
+                .lineError(PlannerLineError(lineNumber: 1, reason: "noise", linePreview: "<unrecognized> (5 bytes)")),
+                .control(.ask("Para qual data devo pesquisar?")),
+            ]))
+        }
+        let harness = LoopTestHarness(router: router)
+        let collector = await EventCollector(bus: harness.eventBus)
+
+        await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("reserva um voo"))
+        try? await Task.sleep(for: .milliseconds(30))
+
+        #expect(await harness.voice.spokenTexts == ["Para qual data devo pesquisar?"])
+        #expect(await harness.voice.startListeningCount == 1)
+        #expect(await harness.coordinator.state == .listening)
+        #expect(await collector.stateChanges() == [.thinking, .listening])
+
+        await collector.stop()
+        await harness.coordinator.stop()
+    }
+
+    @Test("Planner enforces maxStepsPerTurn limit, speaks, and stops")
+    func plannerStepLimit() async {
+        let router = FakeTurnRouter { _, _ in
+            let steps: [PlannedStep] = (0..<10).map { index in
+                .action(LoopTestFixtures.step(.wait(milliseconds: index + 1)))
+            }
+            return .planner(stream: makePlannedStream(steps))
+        }
+        let config = SessionCoordinatorConfiguration(
+            maxStepsPerTurn: 3,
+            turnTimeLimit: .seconds(10),
+            interruptedDisplayDuration: .milliseconds(100)
+        )
+        let harness = LoopTestHarness(router: router, configuration: config)
+
+        await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("faz várias coisas"))
+
+        #expect(await harness.executor.executedSteps.count == 3)
+        #expect(await harness.voice.spokenTexts.contains { $0.contains("limite de passos") })
+        #expect(await harness.coordinator.state == .idle)
+        await harness.coordinator.stop()
+    }
+
+    @Test("Planner enforces turnTimeLimit, speaks, and stops")
+    func plannerTimeLimit() async {
+        let router = FakeTurnRouter { _, _ in
+            let steps: [PlannedStep] = (0..<10).map { _ in
+                .action(LoopTestFixtures.step(.wait(milliseconds: 5)))
+            }
+            return .planner(stream: makePlannedStream(steps))
+        }
+        let executor = FakeStepExecutor(stepDelay: .milliseconds(60))
+        let config = SessionCoordinatorConfiguration(
+            maxStepsPerTurn: 12,
+            turnTimeLimit: .milliseconds(90),
+            interruptedDisplayDuration: .milliseconds(100)
+        )
+        let harness = LoopTestHarness(router: router, executor: executor, configuration: config)
+
+        await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("tarefa demorada"))
+
+        let executed = await executor.executedSteps.count
+        #expect(executed >= 1 && executed < 10)
+        // The terminal notice now speaks from a bounded detached cleanup (L-R4-2, rodada 5):
+        // wait for it instead of requiring it to have landed before `runTurn` returned.
+        let spokeLimit = await waitUntil(timeout: .seconds(2)) {
+            await harness.voice.spokenTexts.contains { $0.contains("limite de tempo") }
+        }
+        #expect(spokeLimit)
+        #expect(await harness.coordinator.state == .idle)
+        await harness.coordinator.stop()
+    }
+
+    // MARK: - Confirmation & Block
+
+    @Test("Confirmation accepted via overlay proceeds to acting and executes step")
+    func confirmationAcceptedViaOverlay() async {
+        let risky = LoopTestFixtures.step(.click(target: .element(ElementID(rawValue: "e3")), button: .left, count: 1), risk: .high)
+        let gate = FakeStepGate { step, _ in
+            .confirm(
+                request: ConfirmationRequest(
+                    id: UUID(),
+                    summary: "Confirmar apagar mensagem?",
+                    risk: .high,
+                    step: step,
+                    expiresAt: Date().addingTimeInterval(5)
+                )
+            )
+        }
+        let router = FakeTurnRouter { _, _ in .local(steps: [risky]) }
+        let overlay = LoopFakeOverlay(confirmationBehavior: .approve(delay: .milliseconds(30)))
+        let harness = LoopTestHarness(router: router, gate: gate, overlay: overlay)
+        let collector = await EventCollector(bus: harness.eventBus)
+
+        await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("apaga esse email"))
+        try? await Task.sleep(for: .milliseconds(30))
+
+        #expect(await harness.executor.executedSteps.count == 1)
+        #expect(await overlay.confirmationRequests.count == 1)
+        #expect(await collector.stateChanges() == [.thinking, .awaitingConfirmation, .acting, .idle])
+
+        await collector.stop()
+        await harness.coordinator.stop()
+    }
+
+    @Test("Confirmation accepted via voice 'sim' approves without cancelling turn")
+    func confirmationAcceptedViaVoice() async {
+        let step = LoopTestFixtures.step(.click(target: .element(ElementID(rawValue: "e3")), button: .left, count: 1), risk: .medium)
+        let gate = FakeStepGate { step, _ in
+            .confirm(
+                request: ConfirmationRequest(
+                    id: UUID(),
+                    summary: "Confirmar ação?",
+                    risk: .medium,
+                    step: step,
+                    expiresAt: Date().addingTimeInterval(5)
+                ),
+                voiceConfirmationAllowed: true
+            )
+        }
+        let router = FakeTurnRouter { _, _ in .local(steps: [step]) }
+        let overlay = LoopFakeOverlay(confirmationBehavior: .hang)
+        let harness = LoopTestHarness(router: router, gate: gate, overlay: overlay)
+        let collector = await EventCollector(bus: harness.eventBus)
+
+        let turnTask = Task {
+            await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("apaga"))
+        }
+
+        let awaiting = await waitUntil { await harness.coordinator.hasPendingConfirmation }
+        #expect(awaiting)
+
+        await harness.coordinator.handleTranscript(LoopTestFixtures.transcript("sim"))
+        await turnTask.value
+        try? await Task.sleep(for: .milliseconds(20))
+
+        #expect(await harness.executor.executedSteps.count == 1)
+        #expect(await collector.interrupts().isEmpty)
+        #expect(await collector.stateChanges() == [.thinking, .awaitingConfirmation, .acting, .idle])
+
+        await collector.stop()
+        await harness.coordinator.stop()
+    }
+
+    @Test("Confirmation declined via voice 'não' skips execution without barge-in")
+    func confirmationDeclinedViaVoice() async {
+        let step = LoopTestFixtures.step(.click(target: .element(ElementID(rawValue: "e3")), button: .left, count: 1), risk: .medium)
+        let gate = FakeStepGate { step, _ in
+            .confirm(
+                request: ConfirmationRequest(
+                    id: UUID(),
+                    summary: "Confirmar ação?",
+                    risk: .medium,
+                    step: step,
+                    expiresAt: Date().addingTimeInterval(5)
+                )
+            )
+        }
+        let router = FakeTurnRouter { _, _ in .local(steps: [step]) }
+        let overlay = LoopFakeOverlay(confirmationBehavior: .hang)
+        let harness = LoopTestHarness(router: router, gate: gate, overlay: overlay)
+        let collector = await EventCollector(bus: harness.eventBus)
+
+        let turnTask = Task {
+            await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("apaga"))
+        }
+
+        let awaiting = await waitUntil { await harness.coordinator.hasPendingConfirmation }
+        #expect(awaiting)
+
+        await harness.coordinator.handleTranscript(LoopTestFixtures.transcript("não"))
+        await turnTask.value
+        try? await Task.sleep(for: .milliseconds(20))
+
+        #expect(await harness.executor.executedSteps.isEmpty)
+        #expect(await collector.interrupts().isEmpty)
+        let entry = await harness.journal.last()
+        #expect(entry?.outcome == .skipped(reason: "confirmation declined"))
+        #expect(await collector.stateChanges() == [.thinking, .awaitingConfirmation, .idle])
+
+        await collector.stop()
+        await harness.coordinator.stop()
+    }
+
+    @Test("Confirmation expiration equals 'não' and skips execution")
+    func confirmationExpired() async {
+        let step = LoopTestFixtures.step(.click(target: .element(ElementID(rawValue: "e3")), button: .left, count: 1), risk: .medium)
+        let gate = FakeStepGate { step, _ in
+            .confirm(
+                request: ConfirmationRequest(
+                    id: UUID(),
+                    summary: "Confirmar?",
+                    risk: .medium,
+                    step: step,
+                    expiresAt: Date().addingTimeInterval(0.08)
+                )
+            )
+        }
+        let router = FakeTurnRouter { _, _ in .local(steps: [step]) }
+        let overlay = LoopFakeOverlay(confirmationBehavior: .hang)
+        let config = SessionCoordinatorConfiguration(
+            interruptedDisplayDuration: .milliseconds(100),
+            confirmationTimeout: .milliseconds(100)
+        )
+        let harness = LoopTestHarness(router: router, gate: gate, overlay: overlay, configuration: config)
+
+        await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("apaga"))
+
+        #expect(await harness.executor.executedSteps.isEmpty)
+        let entry = await harness.journal.last()
+        #expect(entry?.outcome == .skipped(reason: "confirmation expired"))
+        #expect(await harness.coordinator.state == .idle)
+        await harness.coordinator.stop()
+    }
+
+    @Test("High-risk or physical-only confirmation ignores 'sim' without triggering barge-in")
+    func nonAuthorizingYesDoesNotBargeIn() async {
+        let step = LoopTestFixtures.step(.click(target: .element(ElementID(rawValue: "e3")), button: .left, count: 1), risk: .high)
+        let gate = FakeStepGate { step, _ in
+            .confirm(
+                request: ConfirmationRequest(
+                    id: UUID(),
+                    summary: "Confirmar pagamento?",
+                    risk: .high,
+                    step: step,
+                    expiresAt: Date().addingTimeInterval(5)
+                ),
+                voiceConfirmationAllowed: false
+            )
+        }
+        let router = FakeTurnRouter { _, _ in .local(steps: [step]) }
+        let overlay = LoopFakeOverlay(confirmationBehavior: .hang)
+        let harness = LoopTestHarness(router: router, gate: gate, overlay: overlay)
+        let collector = await EventCollector(bus: harness.eventBus)
+
+        let turnTask = Task {
+            await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("pagar"))
+        }
+
+        let awaiting = await waitUntil { await harness.coordinator.hasPendingConfirmation }
+        #expect(awaiting)
+
+        await harness.coordinator.handleTranscript(LoopTestFixtures.transcript("sim"))
+        try? await Task.sleep(for: .milliseconds(40))
+
+        // Still awaiting physical confirmation; no barge-in and no execution.
+        #expect(await harness.coordinator.hasPendingConfirmation)
+        #expect(await harness.executor.executedSteps.isEmpty)
+        #expect(await collector.interrupts().isEmpty)
+
+        // Now decline via voice "não".
+        await harness.coordinator.handleTranscript(LoopTestFixtures.transcript("não"))
+        await turnTask.value
+        #expect(await harness.executor.executedSteps.isEmpty)
+
+        await collector.stop()
+        await harness.coordinator.stop()
+    }
+
+    @Test("SafetyGate block speaks reason, records skipped, interrupts with .safety, then resets to idle")
+    func gateBlockFlow() async {
+        let blockedStep = LoopTestFixtures.step(.openURL(URL(string: "javascript:alert(1)")!), origin: .planner)
+        let safetyAdapter = SafetyStepGate()
+        let router = FakeTurnRouter { _, _ in .local(steps: [blockedStep]) }
+        let eventBus = EventBus()
+        let journal = ActionJournal()
+        let executor = FakeStepExecutor()
+        let voice = FakeVoiceIO()
+        let overlay = LoopFakeOverlay()
+        let coordinator = SessionCoordinator(
+            dependencies: SessionCoordinator.Dependencies(
+                router: router,
+                gate: safetyAdapter,
+                executor: executor,
+                observer: FakeObserver(),
+                voice: voice,
+                overlay: overlay,
+                journal: journal,
+                eventBus: eventBus
+            ),
+            configuration: SessionCoordinatorConfiguration(interruptedDisplayDuration: .milliseconds(80))
+        )
+        let collector = await EventCollector(bus: eventBus)
+
+        await coordinator.runTurn(transcript: LoopTestFixtures.transcript("abre esse link"))
+        #expect(await coordinator.state == .interrupted)
+        #expect(await executor.executedSteps.isEmpty)
+        #expect(await voice.spokenTexts.count == 1)
+        // The collector may lag the synchronous state by a tick; poll for the event
+        // exactly like the state (same cause stabilized for Esc in R6/L-R5-6).
+        let sawSafetyInterrupt = await waitUntil(timeout: .seconds(2)) {
+            await collector.interrupts() == [.safety]
+        }
+        #expect(sawSafetyInterrupt)
+
+        let becameIdle = await waitUntil { await coordinator.state == .idle }
+        #expect(becameIdle)
+        // The .idle reset happens on a timer; the collector may lag a tick behind the state.
+        let collected = await waitUntil(timeout: .seconds(2)) {
+            await collector.stateChanges() == [.thinking, .interrupted, .idle]
+        }
+        #expect(collected)
+        #expect(await collector.stateChanges() == [.thinking, .interrupted, .idle])
+
+        await collector.stop()
+        await coordinator.stop()
+    }
+
+    // MARK: - Interruption in Every State & Real Child Cancellation
+
+    @Test("Esc×2 during listening interrupts and resets to idle")
+    func interruptEscDuringListening() async {
+        let router = FakeTurnRouter { _, _ in .ignore }
+        let harness = LoopTestHarness(router: router)
+        let collector = await EventCollector(bus: harness.eventBus)
+
+        await harness.coordinator.start()
+        await harness.coordinator.beginListening()
+        #expect(await harness.coordinator.state == .listening)
+
+        let now = Date()
+        harness.activityContinuation.yield(.escapePressed(now))
+        harness.activityContinuation.yield(.escapePressed(now.addingTimeInterval(0.2)))
+
+        let interrupted = await waitUntil { await harness.coordinator.state == .interrupted }
+        #expect(interrupted)
+        // The collector may lag the state transition by a tick after the timer reset;
+        // poll for the interrupt event exactly like the state (same cause as `gateBlockFlow`).
+        let sawInterrupt = await waitUntil(timeout: .seconds(2)) {
+            await collector.interrupts() == [.escapeKey]
+        }
+        #expect(sawInterrupt)
+
+        let idle = await waitUntil { await harness.coordinator.state == .idle }
+        #expect(idle)
+        let collected = await waitUntil(timeout: .seconds(2)) {
+            await collector.stateChanges() == [.listening, .interrupted, .idle]
+        }
+        #expect(collected)
+
+        await collector.stop()
+        await harness.coordinator.stop()
+    }
+
+    @Test("Mouse move during thinking cancels observation/routing child and resets to idle")
+    func interruptMouseDuringThinking() async {
+        let observer = FakeObserver(currentWaitGate: {
+            try? await Task.sleep(for: .seconds(5))
+        })
+        let router = FakeTurnRouter { _, _ in
+            .local(steps: [LoopTestFixtures.step(.wait(milliseconds: 5))])
+        }
+        let harness = LoopTestHarness(observer: observer, router: router)
+        let collector = await EventCollector(bus: harness.eventBus)
+
+        await harness.coordinator.start()
+        await harness.coordinator.handleTranscript(LoopTestFixtures.transcript("abre notas"))
+        let thinking = await waitUntil { await harness.coordinator.state == .thinking }
+        #expect(thinking)
+
+        harness.activityContinuation.yield(.mouseMoved)
+
+        let interrupted = await waitUntil { await harness.coordinator.state == .interrupted }
+        #expect(interrupted)
+        #expect(await collector.interrupts() == [.userMouse])
+        #expect(await harness.executor.executedSteps.isEmpty)
+
+        let idle = await waitUntil { await harness.coordinator.state == .idle }
+        #expect(idle)
+
+        await collector.stop()
+        await harness.coordinator.stop()
+    }
+
+    @Test("Voice interrupt during awaitingConfirmation cancels confirmation cleanly")
+    func interruptVoiceDuringAwaitingConfirmation() async {
+        let step = LoopTestFixtures.step(.click(target: .element(ElementID(rawValue: "e3")), button: .left, count: 1), risk: .high)
+        let gate = FakeStepGate { step, _ in
+            .confirm(
+                request: ConfirmationRequest(
+                    id: UUID(),
+                    summary: "Confirmar?",
+                    risk: .high,
+                    step: step,
+                    expiresAt: Date().addingTimeInterval(10)
+                )
+            )
+        }
+        let router = FakeTurnRouter { _, _ in .local(steps: [step]) }
+        let harness = LoopTestHarness(router: router, gate: gate, overlay: LoopFakeOverlay(confirmationBehavior: .hang))
+        let collector = await EventCollector(bus: harness.eventBus)
+
+        await harness.coordinator.start()
+        await harness.coordinator.handleTranscript(LoopTestFixtures.transcript("apaga tudo"))
+        let awaiting = await waitUntil { await harness.coordinator.hasPendingConfirmation }
+        #expect(awaiting)
+
+        await harness.voice.emit(.transcript(LoopTestFixtures.transcript("para")))
+
+        let interrupted = await waitUntil { await harness.coordinator.state == .interrupted }
+        #expect(interrupted)
+        #expect(await collector.interrupts() == [.voice])
+        #expect(await harness.executor.executedSteps.isEmpty)
+        #expect(!(await harness.coordinator.hasPendingConfirmation))
+
+        let idle = await waitUntil { await harness.coordinator.state == .idle }
+        #expect(idle)
+
+        await collector.stop()
+        await harness.coordinator.stop()
+    }
+
+    @Test("Interrupt during acting cancels generator stream so step 2 never emits or executes")
+    func interruptCancelsGeneratorAndSkipsNextStep() async {
+        let step1 = LoopTestFixtures.step(.wait(milliseconds: 200))
+        let step2 = LoopTestFixtures.step(.click(target: .element(ElementID(rawValue: "e1")), button: .left, count: 1))
+        let counter = GeneratorEmissionCounter()
+
+        let router = FakeTurnRouter { _, _ in
+            let stream = AsyncThrowingStream<PlannedStep, Error> { continuation in
+                let producer = Task {
+                    await counter.recordEmission()
+                    continuation.yield(.action(step1))
+                    do {
+                        try await Task.sleep(for: .milliseconds(300))
+                    } catch {
+                        continuation.finish(throwing: error)
+                        return
+                    }
+                    guard !Task.isCancelled else {
+                        continuation.finish()
+                        return
+                    }
+                    await counter.recordEmission()
+                    continuation.yield(.action(step2))
+                    continuation.finish()
+                }
+                continuation.onTermination = { _ in
+                    producer.cancel()
+                    Task { await counter.markTerminated() }
+                }
+            }
+            return .planner(stream: stream)
+        }
+        let executor = FakeStepExecutor(stepDelay: .milliseconds(500))
+        let harness = LoopTestHarness(router: router, executor: executor)
+        let collector = await EventCollector(bus: harness.eventBus)
+
+        await harness.coordinator.start()
+        await harness.coordinator.handleTranscript(LoopTestFixtures.transcript("executa plano"))
+
+        let acting = await waitUntil { await harness.coordinator.state == .acting }
+        #expect(acting)
+
+        await harness.coordinator.interrupt(source: .ui)
+
+        #expect(await harness.coordinator.state == .interrupted)
+        #expect(await collector.interrupts() == [.ui])
+
+        // Wait past the generator's sleep to prove it stopped emitting and step 2 never ran.
+        try? await Task.sleep(for: .milliseconds(400))
+        #expect(await counter.wasTerminated)
+        #expect(await counter.emittedCount == 1)
+        #expect(await executor.executedSteps.map(\.id) == [step1.id])
+        #expect(await harness.coordinator.state == .idle)
+
+        await collector.stop()
+        await harness.coordinator.stop()
+    }
+
+    // MARK: - Barge-in & Serial Execution
+
+    @Test("Barge-in utterance cancels active turn and starts new turn without concurrent execution")
+    func bargeInReplacesTurnSerially() async {
+        let slowStep = LoopTestFixtures.step(.wait(milliseconds: 500))
+        let fastStep = LoopTestFixtures.step(.click(target: .element(ElementID(rawValue: "e1")), button: .left, count: 1))
+
+        let router = FakeTurnRouter { transcript, _ in
+            if transcript.text.contains("lento") {
+                return .local(steps: [slowStep])
+            }
+            return .local(steps: [fastStep])
+        }
+        let executor = FakeStepExecutor(stepDelay: .milliseconds(150))
+        let harness = LoopTestHarness(router: router, executor: executor)
+        let collector = await EventCollector(bus: harness.eventBus)
+
+        await harness.coordinator.handleTranscript(LoopTestFixtures.transcript("turno lento"))
+        let acting = await waitUntil { await harness.coordinator.state == .acting }
+        #expect(acting)
+
+        // New unrelated utterance barges in.
+        await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("clica rápido"))
+
+        #expect(await executor.maxConcurrentExecutions == 1)
+        #expect(await executor.executedSteps.map(\.id) == [slowStep.id, fastStep.id])
+        #expect(await collector.interrupts().contains(.voice))
+        #expect(await harness.coordinator.state == .idle)
+
+        await collector.stop()
+        await harness.coordinator.stop()
+    }
+
+    @Test("Barge-in with unrelated utterance cancels pending confirmation and runs new turn")
+    func bargeInDuringPendingConfirmation() async {
+        let risky = LoopTestFixtures.step(.click(target: .element(ElementID(rawValue: "e3")), button: .left, count: 1), risk: .high)
+        let safe = LoopTestFixtures.step(.click(target: .element(ElementID(rawValue: "e1")), button: .left, count: 1), origin: .fastPath)
+        let gate = FakeStepGate { step, _ in
+            if step.id == risky.id {
+                return .confirm(
+                    request: ConfirmationRequest(
+                        id: UUID(),
+                        summary: "Confirmar?",
+                        risk: .high,
+                        step: step,
+                        expiresAt: Date().addingTimeInterval(10)
+                    )
+                )
+            }
+            return .allow
+        }
+        let router = FakeTurnRouter { transcript, _ in
+            if transcript.text.contains("apaga") {
+                return .local(steps: [risky])
+            }
+            return .local(steps: [safe])
+        }
+        let harness = LoopTestHarness(router: router, gate: gate, overlay: LoopFakeOverlay(confirmationBehavior: .hang))
+        let collector = await EventCollector(bus: harness.eventBus)
+
+        await harness.coordinator.handleTranscript(LoopTestFixtures.transcript("apaga"))
+        let awaiting = await waitUntil { await harness.coordinator.hasPendingConfirmation }
+        #expect(awaiting)
+
+        // Unrelated utterance barges in, cancels confirmation, and executes safe step.
+        await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("enviar em vez disso"))
+
+        #expect(await harness.executor.executedSteps.map(\.id) == [safe.id])
+        #expect(await collector.interrupts().contains(.voice))
+        #expect(!(await harness.coordinator.hasPendingConfirmation))
+        #expect(await harness.coordinator.state == .idle)
+
+        await collector.stop()
+        await harness.coordinator.stop()
+    }
+
+    // MARK: - Direct Conformance Checks
+
+    @Test("ActionExecutor and VoicePipeline conform directly to loop ports")
+    func directPortConformances() {
+        let executor = ActionExecutor(
+            input: FakeInputDriver(),
+            applications: FakeApplicationController(),
+            accessibility: FakeAccessibilityReader()
+        )
+        let _: any StepExecutor = executor
+
+        let pipeline = VoicePipeline(
+            dependencies: VoicePipeline.Dependencies(
+                audioInput: FakeAudioInput(),
+                speechToText: FakeSpeechToText()
+            )
+        )
+        let _: any VoiceIO = pipeline
+    }
+}

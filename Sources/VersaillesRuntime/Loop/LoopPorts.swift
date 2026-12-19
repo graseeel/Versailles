@@ -1,0 +1,395 @@
+import Foundation
+import VersaillesCore
+import VersaillesPlatform
+import VersaillesProviders
+
+// Detailed observation lives in Le Nôtre's `DetailedObserver` protocol
+// (Runtime/Observation/ObservationMetadata.swift); the coordinator consumes that
+// type-erased surface and never branches on the concrete `ScreenObserver`.
+
+/// The snapshot and optional image returned by an `Observer`.
+public struct ObservationUpdate: Sendable {
+    public var snapshot: AccessibilitySnapshot
+    public var image: ImagePayload?
+    public var changeRatio: Double?
+    /// Indicates that element references from the previous snapshot should no longer be trusted.
+    public var elementsInvalidated: Bool
+    /// Observation generation, when the observer provides one. Zero or nil means no reliable generation.
+    public var generation: UInt64?
+    /// Raw ownership/security/provenance facts collected with the snapshot. Optional so older
+    /// observer implementations remain valid; detailed observers fill it without any concrete-type cast.
+    public var metadata: ObservationMetadata?
+    /// Frame, in global display points, covered by `image` — same convention as Core
+    /// `ScreenFrame.frameInPoints`. `nil` when the image geometry is unknown; the coordinator
+    /// must never pair an image with another frame's geometry.
+    public var imageFrameInPoints: Rect?
+
+    public init(
+        snapshot: AccessibilitySnapshot,
+        image: ImagePayload? = nil,
+        changeRatio: Double? = nil,
+        elementsInvalidated: Bool = false,
+        generation: UInt64? = nil,
+        metadata: ObservationMetadata? = nil,
+        imageFrameInPoints: Rect? = nil
+    ) {
+        self.snapshot = snapshot
+        self.image = image
+        self.changeRatio = changeRatio
+        self.elementsInvalidated = elementsInvalidated
+        self.generation = generation
+        self.metadata = metadata
+        self.imageFrameInPoints = imageFrameInPoints
+    }
+}
+
+/// Observes the current UI state before and after actions.
+///
+/// Le Nôtre's observation layer (`Runtime/Observation/`) conforms to this port.
+public protocol Observer: Sendable {
+    /// Warms up accessibility reading and active screen capture when listening starts.
+    func beginActiveObservation() async
+    /// Relaxes observation back to idle mode when a turn ends.
+    func endActiveObservation() async
+    /// Captures the current accessibility snapshot and optional screen frame.
+    func currentObservation() async throws -> ObservationUpdate
+    /// Re-observes the screen after executing an action.
+    func reobserve(after action: Action) async throws -> ObservationUpdate
+}
+
+public extension Observer {
+    func beginActiveObservation() async {}
+    func endActiveObservation() async {}
+}
+
+/// Context passed to `TurnRouter` when speculating, routing, or continuing a planner loop.
+public struct RoutingContext: Sendable {
+    public var snapshot: AccessibilitySnapshot?
+    public var screenImage: ImagePayload?
+    public var history: [JournalEntry]
+    /// Zero-based planner iteration index for this turn.
+    public var iteration: Int
+    public var remainingSteps: Int
+    public var remainingTime: Duration
+    public var isConfirmationPending: Bool
+    /// Whether the follow-up session is open from the coordinator's point of view.
+    public var sessionOpen: Bool
+    /// Generation of `snapshot`, when the observer provides generations.
+    public var snapshotGeneration: UInt64?
+    /// Short description of the validation/execution failure that triggered a replanning iteration.
+    public var replanReason: String?
+    /// Frame, in global display points, covered by `screenImage` — same convention as Core
+    /// `ScreenFrame.frameInPoints` (the coordinator copies it from the observation that
+    /// produced `screenImage`). `nil` when unknown.
+    public var screenImageFrameInPoints: Rect?
+    /// Raw observation metadata of the SAME observation that produced `snapshot`/`screenImage`
+    /// (item C, rodada 5, pedido do Colbert): secure/hidden element ids the decision batch
+    /// builder uses to omit placeholder/help text. `nil` when unknown -- never borrowed from
+    /// another observation.
+    public var observationMetadata: ObservationMetadata?
+
+    public init(
+        snapshot: AccessibilitySnapshot? = nil,
+        screenImage: ImagePayload? = nil,
+        history: [JournalEntry] = [],
+        iteration: Int = 0,
+        remainingSteps: Int = 12,
+        remainingTime: Duration = .seconds(90),
+        isConfirmationPending: Bool = false,
+        sessionOpen: Bool = false,
+        snapshotGeneration: UInt64? = nil,
+        replanReason: String? = nil,
+        screenImageFrameInPoints: Rect? = nil,
+        observationMetadata: ObservationMetadata? = nil
+    ) {
+        self.snapshot = snapshot
+        self.screenImage = screenImage
+        self.history = history
+        self.iteration = iteration
+        self.remainingSteps = remainingSteps
+        self.remainingTime = remainingTime
+        self.isConfirmationPending = isConfirmationPending
+        self.sessionOpen = sessionOpen
+        self.snapshotGeneration = snapshotGeneration
+        self.replanReason = replanReason
+        self.screenImageFrameInPoints = screenImageFrameInPoints
+        self.observationMetadata = observationMetadata
+    }
+}
+
+/// Routing result produced for a finalized user transcript.
+public enum TurnRoute: Sendable {
+    /// Local FastPath route with deterministic steps and an optional short spoken reply.
+    case local(steps: [ActionStep], spokenReply: String? = nil)
+    /// Single-batch decision route (e.g., Jev) with resolved steps and an optional spoken reply.
+    case decision(steps: [ActionStep], spokenReply: String? = nil)
+    /// Streaming planner route emitting validated `PlannedStep` items as lines complete.
+    case planner(stream: AsyncThrowingStream<PlannedStep, Error>)
+    /// Utterance was not addressed to the agent or requires no action.
+    case ignore
+}
+
+/// Routes transcripts to local FastPath, decision batch, streaming planner, or ignore.
+///
+/// Colbert's router (`Runtime/Routing/`) conforms to this port.
+public protocol TurnRouter: Sendable {
+    /// Called when listening begins so decision/generator connections can warm up.
+    func warmUp() async
+    /// Speculates over a volatile (partial) transcript. Must never execute actions.
+    /// Returns the prepared payload to be handed back to `route` for the same final turn.
+    func speculate(transcript: Transcript, context: RoutingContext) async -> PreparedRoute?
+    /// Decides the route for a final transcript and produces steps or a planner stream.
+    ///
+    /// This legacy overload remains the source-compatible requirement during the RT3/RT4
+    /// transition; new implementations should implement the overload carrying `preparedRoute`.
+    func route(transcript: Transcript, context: RoutingContext) async throws -> TurnRoute
+    /// Decides the final route, reusing the speculation payload only when it still applies.
+    func route(
+        transcript: Transcript,
+        context: RoutingContext,
+        preparedRoute: PreparedRoute?
+    ) async throws -> TurnRoute
+    /// Starts a subsequent planner iteration with a refreshed snapshot and journal history.
+    ///
+    /// Returns `nil` when the router does not support multi-iteration replanning.
+    func continuePlanner(
+        transcript: Transcript,
+        context: RoutingContext
+    ) async throws -> AsyncThrowingStream<PlannedStep, Error>?
+}
+
+public extension TurnRouter {
+    func warmUp() async {}
+    func speculate(transcript: Transcript, context: RoutingContext) async -> PreparedRoute? {
+        _ = transcript
+        _ = context
+        return nil
+    }
+    func route(
+        transcript: Transcript,
+        context: RoutingContext,
+        preparedRoute: PreparedRoute?
+    ) async throws -> TurnRoute {
+        _ = preparedRoute
+        return try await route(transcript: transcript, context: context)
+    }
+    func continuePlanner(
+        transcript: Transcript,
+        context: RoutingContext
+    ) async throws -> AsyncThrowingStream<PlannedStep, Error>? {
+        _ = transcript
+        _ = context
+        return nil
+    }
+}
+
+// Step provenance lives in Core as `ActionStep.provenance: StepProvenance?` (Le Vau).
+// The loop reads `step.provenance` directly; element-referencing steps with nil provenance
+// are rejected fail-closed by the coordinator.
+
+/// Context passed to `StepGate` immediately before evaluating one step.
+///
+/// The context deliberately carries raw observation facts plus optional hints. Semantic
+/// safety classification (own UI, shell surface, secure field, security dialog and similar)
+/// is derived inside the safety adapter so upstream wiring cannot silently drop a boolean.
+public struct StepGateContext: Sendable {
+    public var snapshot: AccessibilitySnapshot?
+    public var focusedApp: AppRef?
+    public var elementOwner: AppRef?
+    public var focusedElement: ObservedFocusedElement?
+    public var elementOwners: [ElementID: AppRef]
+    public var secureElementIDs: Set<ElementID>
+    public var focusedElementIsSecure: Bool
+    public var ownVersaillesElementIDs: Set<ElementID>
+    public var containsScreenReadText: Bool
+    public var screenTextSource: ExternalContentSource?
+    /// Whether text/image read from the screen entered the planner prompt for this iteration.
+    public var screenTextInPrompt: Bool
+    public var now: Date
+
+    public var injectionProbability: Double?
+    public var clipboard: ClipboardAssessment?
+
+    public var resolvedElement: ScreenElement?
+    /// Raw-tree hit facts for `.point` click/drag endpoints (item A, rodada 5), gathered
+    /// before gate evaluation. Default `false` when no hit surface produced a hit; they only
+    /// ever add conservative facts (secure / own-UI), never relax the gate.
+    public var pointHitIsSecure: Bool
+    public var pointHitIsOwnVersaillesUI: Bool
+    public var url: URL?
+    public var effectiveInput: EffectiveInputState?
+    public var sensitiveFlows: Set<SensitiveFlow>
+    public var expectedConfirmationTerms: [String]
+    public var stepProvenance: StepProvenance?
+    /// Legacy surface hints (default `false`). The coordinator never sets them; the official
+    /// `SafetyStepGate` ORs them conservatively with its own raw-fact derivation. Kept so the
+    /// official gate compiles against this port until Runtime/Safety drops the legacy path.
+    public var isSecureTextField: Bool
+    public var isSystemSecurityDialog: Bool
+    public var isOwnConfirmationUI: Bool
+    public var isShellSurface: Bool
+    public var isSystemSettingsSurface: Bool
+    public var isPasswordManagerSurface: Bool
+
+    public init(
+        snapshot: AccessibilitySnapshot? = nil,
+        focusedApp: AppRef? = nil,
+        elementOwner: AppRef? = nil,
+        focusedElement: ObservedFocusedElement? = nil,
+        elementOwners: [ElementID: AppRef] = [:],
+        secureElementIDs: Set<ElementID> = [],
+        focusedElementIsSecure: Bool = false,
+        ownVersaillesElementIDs: Set<ElementID> = [],
+        containsScreenReadText: Bool = false,
+        screenTextSource: ExternalContentSource? = nil,
+        screenTextInPrompt: Bool = false,
+        isSecureTextField: Bool = false,
+        isSystemSecurityDialog: Bool = false,
+        isOwnConfirmationUI: Bool = false,
+        isShellSurface: Bool = false,
+        isSystemSettingsSurface: Bool = false,
+        isPasswordManagerSurface: Bool = false,
+        now: Date = Date(),
+        injectionProbability: Double? = nil,
+        clipboard: ClipboardAssessment? = nil,
+        resolvedElement: ScreenElement? = nil,
+        pointHitIsSecure: Bool = false,
+        pointHitIsOwnVersaillesUI: Bool = false,
+        url: URL? = nil,
+        effectiveInput: EffectiveInputState? = nil,
+        sensitiveFlows: Set<SensitiveFlow> = [],
+        expectedConfirmationTerms: [String] = [],
+        stepProvenance: StepProvenance? = nil
+    ) {
+        self.snapshot = snapshot
+        self.focusedApp = focusedApp
+        self.elementOwner = elementOwner
+        self.focusedElement = focusedElement
+        self.elementOwners = elementOwners
+        self.secureElementIDs = secureElementIDs
+        self.focusedElementIsSecure = focusedElementIsSecure
+        self.ownVersaillesElementIDs = ownVersaillesElementIDs
+        self.containsScreenReadText = containsScreenReadText
+        self.screenTextSource = screenTextSource
+        self.screenTextInPrompt = screenTextInPrompt
+        self.now = now
+        self.injectionProbability = injectionProbability
+        self.clipboard = clipboard
+        self.resolvedElement = resolvedElement
+        self.pointHitIsSecure = pointHitIsSecure
+        self.pointHitIsOwnVersaillesUI = pointHitIsOwnVersaillesUI
+        self.url = url
+        self.effectiveInput = effectiveInput
+        self.sensitiveFlows = sensitiveFlows
+        self.expectedConfirmationTerms = expectedConfirmationTerms
+        self.stepProvenance = stepProvenance
+        self.isSecureTextField = isSecureTextField
+        self.isSystemSecurityDialog = isSystemSecurityDialog
+        self.isOwnConfirmationUI = isOwnConfirmationUI
+        self.isShellSurface = isShellSurface
+        self.isSystemSettingsSurface = isSystemSettingsSurface
+        self.isPasswordManagerSurface = isPasswordManagerSurface
+    }
+}
+
+/// Session-safety facts that do not belong to the observer (clipboard, injection score,
+/// effective input and sensitive-flow assessment). Composition may provide them here; absent
+/// values must remain conservative in the gate, never permissive.
+public struct StepGateContextEnrichment: Sendable {
+    public var injectionProbability: Double?
+    public var clipboard: ClipboardAssessment?
+    public var effectiveInput: EffectiveInputState?
+    public var sensitiveFlows: Set<SensitiveFlow>
+    public var expectedConfirmationTerms: [String]
+    public var url: URL?
+
+    public init(
+        injectionProbability: Double? = nil,
+        clipboard: ClipboardAssessment? = nil,
+        effectiveInput: EffectiveInputState? = nil,
+        sensitiveFlows: Set<SensitiveFlow> = [],
+        expectedConfirmationTerms: [String] = [],
+        url: URL? = nil
+    ) {
+        self.injectionProbability = injectionProbability
+        self.clipboard = clipboard
+        self.effectiveInput = effectiveInput
+        self.sensitiveFlows = sensitiveFlows
+        self.expectedConfirmationTerms = expectedConfirmationTerms
+        self.url = url
+    }
+}
+
+/// Supplies session-scoped safety facts immediately before gate evaluation.
+public protocol StepGateContextEnrichmentProvider: Sendable {
+    func enrichment(for step: ActionStep, snapshot: AccessibilitySnapshot?) async -> StepGateContextEnrichment
+}
+
+/// Outcome of evaluating a single action step against the safety policy.
+public enum StepGateDecision: Hashable, Sendable {
+    /// Proceed directly to execution.
+    case allow
+    /// Pause in `awaitingConfirmation` until the user approves, denies, or the request expires.
+    case confirm(
+        request: ConfirmationRequest,
+        evaluation: SafetyEvaluation? = nil,
+        voiceConfirmationAllowed: Bool = true,
+        expectedTerms: [String] = []
+    )
+    /// Refuse execution, speak the short reason, and end the turn.
+    case block(reason: String)
+}
+
+/// Gate port invoked for every action step before execution.
+///
+/// Plug Vauban official `SafetyStepGate` to plug Vauban's `SafetyGate` directly into the coordinator.
+public protocol StepGate: Sendable {
+    func evaluate(step: ActionStep, context: StepGateContext) async -> StepGateDecision
+}
+
+/// Execution port fulfilled directly by `ActionExecutor`.
+public protocol StepExecutor: Sendable {
+    func executeStep(_ step: ActionStep) async -> ActionExecutionResult
+    func resetInterruptState() async
+    func stopMonitoring()
+}
+
+extension ActionExecutor: StepExecutor {}
+
+/// Voice I/O port consumed by `SessionCoordinator`.
+///
+/// Lully's `VoicePipeline` conforms directly to this port.
+public protocol VoiceIO: Sendable {
+    /// Emits partial/final transcripts, endpoint reached, barge-in, and speech lifecycle events.
+    var events: AsyncStream<VoiceEvent> { get }
+    /// Emits fatal listening failures (microphone/STT stream errors raised while listening).
+    /// Separate from `events` so exhaustive `VoiceEvent` switches stay intact. Conformers
+    /// without an error source keep the default empty stream from the protocol extension.
+    var errors: AsyncStream<VersaillesError> { get }
+    /// Starts microphone capture and STT transcription.
+    func startListening(locale: String, format: AudioFormat) async throws
+    /// Stops microphone capture and tears down the active STT session.
+    func stopListening() async
+    /// Speaks a short phrase. Must stop cooperatively when cancelled or when `stopSpeaking()` is called.
+    func speak(_ text: String, voice: String?, locale: String) async throws
+    /// Stops any in-flight speech playback immediately.
+    func stopSpeaking() async
+}
+
+extension VoiceIO {
+    /// Default error source for conformers that never fail while listening: a stream
+    /// that simply never yields, so consumers can subscribe unconditionally.
+    public var errors: AsyncStream<VersaillesError> {
+        AsyncStream { _ in }
+    }
+}
+
+extension VoicePipeline: VoiceIO {
+    public func startListening(locale: String, format: AudioFormat) async throws {
+        try await start(locale: locale, format: format)
+    }
+
+    public func stopListening() async {
+        await stop()
+    }
+}

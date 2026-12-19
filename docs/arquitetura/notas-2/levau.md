@@ -213,3 +213,36 @@ Na cópia de trabalho, tornei o parse quadrático de propósito (revarrer o buff
 - Build: `swift build --target VersaillesRuntimeTests --jobs 2 -Xswiftc -warnings-as-errors` (scratch `~/.versailles-build/levau`): passa. O comando do briefing combinava `--build-tests` com `--target` (o SwiftPM recusa a combinação) e o build completo quebra em `VersaillesMac` neste toolchain CLT (macro `SwiftUIMacros` não encontrada, ressalva já registrada nestas notas). Para rodar `swift test` na cópia de trabalho, removi os alvos macOS do `Package.swift` **localmente** — esse arquivo não faz parte da entrega (entregue só os 3 arquivos de teste do Planner e esta nota).
 - Filtro `Planner|StreamingPlanParser`: **10/10 execuções verdes**, 66 testes por rodada (~2,1–2,3 s cada).
 - Outros limites absolutos existem fora do meu âmbito (Execution, Routing, Loop, Observation — ex.: `elapsed < 300 ms`, `< 600 ms`); não toquei neles, ficam registrados para os respectivos donos.
+
+---
+
+# Testes do `ActionExecutor` que falhavam só no Linux: corrida de tempo, latch determinístico (2026-12-19)
+
+**Âmbito:** um arquivo de teste, `Tests/VersaillesRuntimeTests/Execution/ActionExecutorTests.swift` (posse temporária, dono normal Bontemps). Nenhuma mudança em `Sources/` — em especial, `ActionExecutor.swift` entregue é idêntico ao original (conferido com `diff`).
+
+## Diagnóstico
+
+Os dois testes cancelavam a tarefa depois de um `sleep` absoluto (`40 ms` no arrasto, `30 ms` no `setValue`), supondo que nesse intervalo a tarefa já tinha chegado ao ponto de interesse. No macOS chegava; no Linux (`swift:6.4`, outro agendador, runner compartilhado), nem sempre: o cancelamento caía **antes** de o arrasto começar (`checkCancellation` no primeiro primitivo, sem `mouseDown` nem `mouseUp` de limpeza) ou **antes** de `setValue` ser chamado (nada aplicado, sem undo a preservar). O executor está correto nas duas ordens — o defeito era só dos testes, como suspeitava o briefing. É o mesmo padrão já registrado acima para o parser: prazo absoluto vira loteria de escalonamento.
+
+## A correção: latches, não relógio
+
+Reuso o `LoopLatch` que já mora no alvo de testes (`LoopTestFakes.swift`, padrão do Loop/R5) com dois fakes **locais ao arquivo de teste** (não toquei em `VersaillesTestSupport` nem nos fakes roteirizados):
+
+- `MidDragParkingInputDriver`: estaciona ignorando cancelamento na chamada do move-to do arrasto (índice 2, depois do `mouseDown`) até o teste abrir o latch. O teste espera `waitUntilEntered()`, **cancela**, e só então abre — o cancelamento cai no meio do arrasto por construção, qualquer que seja o escalonador.
+- `ParkingSetValueReader`: `setValue` estaciona ignorando cancelamento (como a chamada IPC não-cooperativa de antes) até o teste abrir o latch; o teste cancela com a chamada **em voo** e depois abre, e o valor é aplicado mesmo assim — exatamente a semântica original, sem depender de 30 ms < 120 ms no relógio.
+
+As asserções são as mesmas, mais a sequência exata de primitivos no arrasto (`move, mouseDown, move, mouseUp`). Os nomes dos testes não mudaram. O `waitUntilEntered` (5 s) é só trava contra deadlock de regressão real, como no padrão do Loop.
+
+## Confirmação por mutação (na cópia de trabalho, revertidas)
+
+- Remover o `mouseUp` de limpeza do `performDrag` derruba `dragReleasesMouseButtonOnMidDragCancellationWithCancellationAwareDriver` exatamente nas asserções do último primitivo/sequência (2 issues) — e em mais nada.
+- Remover o `markEffectApplied()` do caso `setValue` derruba `setValueCancelledAfterApplyingPreservesUndoAndMarksInterruptedAfterApply` em 6 asserções: `effectApplied`, `interruptedAfterApply`, `isUndoable`, o marcador no resumo e a ação de undo (o valor aplicado e o `previousValue` continuam passando, como deve ser: o que quebrou foi preservar o undo, não aplicar).
+
+## Validação
+
+- Build: `swift build --scratch-path ~/.versailles-build/levau --jobs 2 -Xswiftc -warnings-as-errors --target VersaillesRuntimeTests`: passa (só avisos de `ld` do CLT).
+- Filtro `ActionExecutor`: **20/20 execuções verdes**, 23 testes por rodada.
+- `scripts/check-portable.sh`: passa.
+- Ressalva de ambiente (já conhecida nestas notas): nesta máquina o toolchain CLT não produz o bundle `VersaillesMacTests`, então o `swift test` acusa esse alvo à parte; a suíte `ActionExecutor` roda e passa inteira. **A prova final é o CI Linux** (`swift:6.4`, ramo `fase-2`) — não temos Linux local.
+
+Nenhum pedido de contrato. Nenhuma dependência do Gabriel.

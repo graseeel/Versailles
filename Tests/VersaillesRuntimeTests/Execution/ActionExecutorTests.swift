@@ -88,6 +88,103 @@ private func makeStep(_ action: Action, origin: ActionOrigin = .planner) -> Acti
     ActionStep(id: UUID(), action: action, origin: origin)
 }
 
+/// Input driver that parks, ignoring cancellation, on the drag's move-to call
+/// (call index 2, after mouseDown) until the test releases it. The test cancels
+/// while the driver is parked, so cancellation lands mid-drag by construction,
+/// on any scheduler — no wall-clock sleep decides the interleaving.
+private final class MidDragParkingInputDriver: InputDriver, @unchecked Sendable {
+    let base = FakeInputDriver()
+    /// Signaled when the move-to call is entered; opened by the test after cancelling.
+    let midDragLatch = LoopLatch()
+    private let lock = NSLock()
+    private var callCount = 0
+
+    var userActivity: AsyncStream<UserInputEvent> {
+        base.userActivity
+    }
+
+    func recordedPrimitives() -> [InputPrimitive] {
+        base.recordedPrimitives()
+    }
+
+    func execute(_ primitive: InputPrimitive) async throws {
+        // Refuse to start a primitive on an already-cancelled task. The executor's
+        // cleanup mouseUp runs in a detached task, so it is not cancelled and
+        // still goes through.
+        try Task.checkCancellation()
+        if nextCallIndex() == 2 {
+            // Park ignoring cancellation: the test cancels first, then opens the latch.
+            await midDragLatch.enterAndWait()
+        }
+        try await base.execute(primitive)
+    }
+
+    private func nextCallIndex() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        let index = callCount
+        callCount += 1
+        return index
+    }
+}
+
+/// Accessibility reader whose `setValue` parks, ignoring cancellation, until the
+/// test releases it — simulating an IPC call already in flight when cancellation
+/// arrives. The value is applied after release, as a non-cooperative call would.
+private final class ParkingSetValueReader: AccessibilityReader, @unchecked Sendable {
+    let base: FakeAccessibilityReader
+    /// Signaled when `setValue` is entered; opened by the test after cancelling.
+    let setValueLatch = LoopLatch()
+    private let lock = NSLock()
+    private var applied: [String] = []
+
+    init(base: FakeAccessibilityReader) {
+        self.base = base
+    }
+
+    func appliedValues() -> [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return applied
+    }
+
+    func frontmostApplication() async throws -> AppRef? {
+        try await base.frontmostApplication()
+    }
+
+    func snapshot(_ query: AccessibilityQuery) async throws -> AccessibilitySnapshot {
+        try await base.snapshot(query)
+    }
+
+    func element(at point: Point) async throws -> ScreenElement? {
+        try await base.element(at: point)
+    }
+
+    func perform(_ actionName: String, on element: ElementID) async throws {
+        try await base.perform(actionName, on: element)
+    }
+
+    func setValue(_ value: String, on element: ElementID) async throws {
+        await setValueLatch.enterAndWait()
+        try await base.setValue(value, on: element)
+        recordApplied(value)
+    }
+
+    private func recordApplied(_ value: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        applied.append(value)
+    }
+
+    func focus(_ element: ElementID) async throws {
+        try await base.focus(element)
+    }
+
+    func changes(for app: AppRef?) -> AsyncStream<AccessibilityChange> {
+        base.changes(for: app)
+    }
+}
+
 @Suite("ActionExecutor")
 struct ActionExecutorTests {
     @Test func clickElementPrefersAXPressWhenAvailable() async {
@@ -387,28 +484,33 @@ struct ActionExecutorTests {
     }
 
     @Test func dragReleasesMouseButtonOnMidDragCancellationWithCancellationAwareDriver() async {
-        let baseInput = FakeInputDriver()
-        let scripted = ScriptedInputDriver(
-            base: baseInput,
-            checkCancellation: true,
-            cancelSleepAtCallIndex: 2, // moveMouse(to:) after mouseDown
-            cancelSleepDuration: .seconds(5)
-        )
-        let harness = ExecutorHarness(inputOverride: scripted)
+        let driver = MidDragParkingInputDriver()
+        let harness = ExecutorHarness(inputOverride: driver)
         let step = makeStep(.drag(from: Point(x: 10, y: 20), to: Point(x: 200, y: 300)))
 
         let task = Task {
             await harness.executor.executeStep(step)
         }
-        try? await Task.sleep(for: .milliseconds(40))
+        // Deterministic interleaving: the driver parks on the move-to call after
+        // mouseDown; cancel only while parked, then release it. (A fixed sleep
+        // raced the scheduler: on Linux the cancel could land before the drag
+        // even started, so no mouseDown/mouseUp ever happened.)
+        #expect(await driver.midDragLatch.waitUntilEntered())
         task.cancel()
+        await driver.midDragLatch.open()
 
         let result = await task.value
         #expect(result.outcome == .cancelled)
-        let primitives = scripted.recordedPrimitives()
+        let primitives = driver.recordedPrimitives()
         #expect(primitives.first == .moveMouse(to: Point(x: 10, y: 20)))
         #expect(primitives.contains(.mouseDown(button: .left, at: Point(x: 10, y: 20))))
         #expect(primitives.last == .mouseUp(button: .left, at: Point(x: 200, y: 300)))
+        #expect(primitives == [
+            .moveMouse(to: Point(x: 10, y: 20)),
+            .mouseDown(button: .left, at: Point(x: 10, y: 20)),
+            .moveMouse(to: Point(x: 200, y: 300)),
+            .mouseUp(button: .left, at: Point(x: 200, y: 300)),
+        ])
     }
 
     @Test func doubleEscapeAcrossConsecutiveStepsInterruptsSecondStep() async {
@@ -461,8 +563,8 @@ struct ActionExecutorTests {
     @Test func setValueCancelledAfterApplyingPreservesUndoAndMarksInterruptedAfterApply() async {
         let snapshot = makeSampleSnapshot()
         let baseReader = FakeAccessibilityReader(snapshots: [snapshot], frontmost: snapshot.app)
-        let delayedReader = ScriptedAccessibilityReader(base: baseReader, setValueDelay: .milliseconds(120))
-        let harness = ExecutorHarness(snapshot: snapshot, accessibilityOverride: delayedReader)
+        let parkingReader = ParkingSetValueReader(base: baseReader)
+        let harness = ExecutorHarness(snapshot: snapshot, accessibilityOverride: parkingReader)
         let journal = ActionJournal()
         let element = ElementID(rawValue: "e3")
         let step = makeStep(.setValue(element, value: "new"))
@@ -470,11 +572,17 @@ struct ActionExecutorTests {
         let task = Task {
             await harness.executor.executeStep(step)
         }
-        try? await Task.sleep(for: .milliseconds(30))
+        // Deterministic interleaving: setValue is in flight (parked) when the
+        // cancel lands; releasing the latch lets the non-cooperative call apply
+        // the value anyway. (A fixed sleep raced the scheduler: on Linux the
+        // cancel could land before setValue was even called, so nothing was
+        // applied and there was no undo to preserve.)
+        #expect(await parkingReader.setValueLatch.waitUntilEntered())
         task.cancel()
+        await parkingReader.setValueLatch.open()
 
         let result = await task.value
-        #expect(delayedReader.appliedValues() == ["new"])
+        #expect(parkingReader.appliedValues() == ["new"])
         #expect(result.outcome == .cancelled)
         #expect(result.effectApplied)
         #expect(result.interruptedAfterApply)

@@ -8,35 +8,150 @@ final class MenuController: NSObject, NSApplicationDelegate {
     private var once: Bool { idleDemo || CommandLine.arguments.contains("--demo") }
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private let activate = NSMenuItem(title: "Ativar demonstração", action: #selector(toggle), keyEquivalent: "")
-    private lazy var overlay = NotchOverlay(onStop: { [weak self] in self?.stop() },
-                                            onRetry: { [weak self] in self?.start() })
+    private let listen = NSMenuItem(title: "Ativar escuta", action: #selector(toggleListening), keyEquivalent: "")
+    private lazy var app = AppComposition(stateChanged: { [weak self] state in
+        self?.updateIcon(state)
+    }, activated: { [weak self] in self?.toggleListening() })
+    private var overlay: NotchOverlay { app.overlay }
     private var demo: Task<Void, Never>?
+    private var automatic: Bool { once || CommandLine.arguments.contains("--demo-fastpath") }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let menu = NSMenu()
+        listen.target = self
         activate.target = self
+        menu.addItem(listen)
+        menu.addItem(withTitle: "Digitar comando…", action: #selector(typeCommand), keyEquivalent: "").target = self
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Ajustes…", action: #selector(preferences), keyEquivalent: ",").target = self
         menu.addItem(activate)
-        menu.addItem(withTitle: "Preferências…", action: nil, keyEquivalent: ",").isEnabled = false
+        menu.addItem(withTitle: "Teste local · abrir Calculadora", action: #selector(calculator), keyEquivalent: "").target = self
         menu.addItem(.separator())
         menu.addItem(withTitle: "Sair do Versailles", action: #selector(NSApplication.terminate(_:)),
                      keyEquivalent: "q")
         item.menu = menu
+        installEditingMenu()
+        app.stopRequested = { [weak self] in
+            guard let self else { return }
+            if demo != nil { stop() } else { app.stop() }
+        }
+        app.retryRequested = { [weak self] in
+            guard let self else { return }
+            if demo != nil { start() } else { toggleListening() }
+        }
         updateIcon(.idle)
         if once {
             let agent = Bundle.main.object(forInfoDictionaryKey: "LSUIElement") as? Bool
             print("Dobra accessory=\(NSApp.activationPolicy() == .accessory) LSUIElement=\(agent == true)")
             start()
+        } else if automatic {
+            Task {
+                let success = await app.run(.calculator("abre a Calculadora"))
+                print("Dobra FastPath calculator=\(success)")
+                NSApp.terminate(nil)
+            }
+        } else {
+            Task {
+                await app.model.load()
+                if !configured { app.setup.show() }
+                else if app.model.notice != nil { app.settings.show() }
+            }
+        }
+    }
+
+    private func installEditingMenu() {
+        let main = NSMenu()
+        main.addItem(withTitle: "", action: nil, keyEquivalent: "").submenu = NSMenu(title: "Versailles")
+        let edit = NSMenu(title: "Editar")
+        edit.addItem(withTitle: "Recortar", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Copiar", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Colar", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "Selecionar tudo", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        main.addItem(withTitle: "", action: nil, keyEquivalent: "").submenu = edit
+        NSApp.mainMenu = main
+    }
+
+    private var configured: Bool { app.model.ready && app.model.state.currentStep == .completed }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        guard !automatic, app.model.ready else { return }
+        Task { await app.model.refreshPermissions() }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        app.shortcut.unregister()
+        demo?.cancel()
+        app.stop()
+    }
+
+    @objc private func preferences() {
+        guard demo == nil else { return }
+        if configured {
+            app.setup.window.close()
+            app.settings.show()
+        } else {
+            app.setup.show()
+        }
+    }
+
+    @objc private func toggleListening() {
+        if demo != nil { stop(); return }
+        if app.running { app.stop(); return }
+        guard configured else { preferences(); return }
+        if app.model.state.selectedSpeechEngine == nil || app.model.state.skippedSteps.contains(.voice) {
+            typeCommand()
+            return
+        }
+        invoke(.listen)
+    }
+
+    @objc private func typeCommand() {
+        guard demo == nil, !app.running else { return }
+        guard configured else { preferences(); return }
+        let previous = NSWorkspace.shared.frontmostApplication
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 360, height: 26))
+        field.placeholderString = "Abre a Calculadora"
+        let alert = NSAlert()
+        alert.messageText = "Comando do Versailles"
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Executar")
+        alert.addButton(withTitle: "Cancelar")
+        alert.window.initialFirstResponder = field
+        NSApp.activate(ignoringOtherApps: true)
+        let result = alert.runModal()
+        guard result == .alertFirstButtonReturn, !field.stringValue.isEmpty else { return }
+        previous?.activate()
+        invoke(.text(field.stringValue))
+    }
+
+    @objc private func calculator() {
+        guard demo == nil, !app.running else { return }
+        invoke(.calculator("abre a Calculadora"))
+    }
+
+    private func invoke(_ trigger: AppComposition.Trigger) {
+        guard !app.model.busy else { return }
+        Task {
+            guard !app.running && demo == nil else { return }
+            app.model.notice = nil
+            if !(await app.run(trigger)), app.model.notice != nil { preferences() }
         }
     }
 
     private func updateIcon(_ state: AgentState) {
+        listen.title = app.running && state != .idle ? "Parar" : "Ativar escuta"
         item.button?.image = MenuIcon.image(for: state)
         item.button?.toolTip = "Versailles · \(state.dobraTitle)"
         if once { print("Dobra state=\(state.rawValue) template=\(item.button?.image?.isTemplate == true)") }
     }
 
     @objc private func toggle() {
-        if demo == nil { start() } else { stop() }
+        guard !app.running && !app.model.busy else { return }
+        if demo == nil {
+            app.setup.window.close()
+            app.settings.window.close()
+            start()
+        } else { stop() }
     }
 
     private func start() {

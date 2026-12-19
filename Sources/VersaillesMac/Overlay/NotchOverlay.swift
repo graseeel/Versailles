@@ -105,6 +105,24 @@ public final class NotchOverlay: Overlay {
         render()
     }
 
+    /// The point is the original mouseDown in Quartz global points. A missing point
+    /// cannot establish that the click was inside the confirmation panel.
+    public func shouldInterrupt(for event: UserInputEvent, mouseDown: Point? = nil) -> Bool {
+        guard presentedToken != nil else { return true }
+        switch event {
+        case .mouseMoved: return false
+        case .mouseClicked:
+            guard buttons.isVisible, let top = NSScreen.screens.first?.frame.maxY else { return true }
+            return Self.clickInterrupts(mouseDown, panel: buttons.frame, primaryTop: top)
+        default: return true
+        }
+    }
+
+    static func clickInterrupts(_ mouseDown: Point?, panel: CGRect, primaryTop: CGFloat) -> Bool {
+        guard let mouseDown, mouseDown.x.isFinite, mouseDown.y.isFinite else { return true }
+        return !panel.contains(CGPoint(x: mouseDown.x, y: primaryTop - mouseDown.y))
+    }
+
     public func requestConfirmation(_ request: ConfirmationRequest) async -> Bool {
         var presentation: UUID?
         let result = await gate.ask(request) { token in

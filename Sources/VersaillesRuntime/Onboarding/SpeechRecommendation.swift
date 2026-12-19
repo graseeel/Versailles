@@ -60,10 +60,13 @@ public struct SpeechRecommendation: Hashable, Codable, Sendable {
     ///
     /// Rules:
     /// - Apple Speech is recommended when running macOS 26+ (on-device SpeechAnalyzer, no key/download).
+    ///   It stays the default recommendation until pt-BR quality numbers for Parakeet exist.
     /// - Otherwise, Cloud BYOK is recommended as the available option today.
-    /// - Parakeet local is always shown as a future option (`coming soon`), annotated with whether
-    ///   the chip (Neural Engine) and RAM (≥16 GiB ideal, ≥7.5 GiB compact to match rounded 8 GB
-    ///   displays, <7.5 GiB not recommended) fit it.
+    /// - Parakeet local is available (`isAvailableNow`) on Apple Silicon with a Neural Engine,
+    ///   annotated with whether the chip and RAM (≥16 GiB ideal, ≥7.5 GiB compact to match
+    ///   rounded 8 GB displays, <7.5 GiB not recommended) fit it. Hardware availability is not
+    ///   the whole story: `OnboardingFlow` additionally requires the downloaded model
+    ///   (see `ParakeetModelAvailabilityProvider`) before the user can select it.
     public static func recommend(
         for hardware: HardwareInfo,
         locale: OnboardingLocale = .ptBR
@@ -122,8 +125,8 @@ public struct SpeechRecommendation: Hashable, Codable, Sendable {
                 title: OnboardingStrings.speechOptionTitle(.parakeetLocal, locale: locale),
                 summary: OnboardingStrings.speechOptionSummary(.parakeetLocal, locale: locale),
                 isRecommended: false,
-                isAvailableNow: false,
-                badge: OnboardingStrings.comingSoonBadge(locale: locale),
+                isAvailableNow: isAppleSiliconWithANE,
+                badge: isAppleSiliconWithANE ? nil : OnboardingStrings.comingSoonBadge(locale: locale),
                 note: parakeetNote
             ),
             SpeechOptionDescriptor(

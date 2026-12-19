@@ -829,6 +829,11 @@ public enum ConfigurationValidator: Sendable {
 
     /// True when `ref` matches the closed identifier format or is one of the frozen
     /// `EnvironmentSecretStore` contract references (`provider.*.apiKey`).
+    ///
+    /// User-added compatible providers get generated references of the form
+    /// `provider.<provider-id>.apiKey`; those are accepted too because the id segment
+    /// itself must satisfy the closed lowercase identifier format. This only widens
+    /// the naming rule — the secret-like-material scan above still runs first.
     public static func isValidSecretRef(_ ref: SecretRef) -> Bool {
         if SecretHeuristics.containsSuspectedSecret(ref.name) {
             return false
@@ -836,8 +841,17 @@ public enum ConfigurationValidator: Sendable {
         if matches(identifierRegex, ref.name) {
             return true
         }
+        if matches(generatedSecretRefRegex, ref.name) {
+            return true
+        }
         return EnvironmentSecretStore.environmentVariable(for: ref) != nil
     }
+
+    /// `provider.<id>.apiKey` references generated for user-added compatible providers
+    /// (the `<id>` segment is a closed lowercase identifier, total length at most 63).
+    private static let generatedSecretRefRegex = try? NSRegularExpression(
+        pattern: #"^provider\.[a-z0-9][a-z0-9._-]{0,46}\.apiKey$"#
+    )
 
     /// True when `host` (lowercased) is an exact allowed loopback address.
     static func isLoopbackHost(_ host: String) -> Bool {
@@ -1194,6 +1208,9 @@ public enum ConfigurationValidator: Sendable {
         }
         guard let host = components.host?.lowercased(), !host.isEmpty else {
             return "\(path) must include a host"
+        }
+        if let port = components.port, !(1...65535).contains(port) {
+            return "\(path) port must be between 1 and 65535"
         }
         if hasIPv6ZoneIdentifier(in: raw, host: host, percentEncodedHost: components.percentEncodedHost) {
             return "\(path) must not contain an IPv6 zone identifier"

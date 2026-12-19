@@ -288,6 +288,16 @@ public enum OnboardingStateValidator: Sendable {
         "no_provider_ready",
         "custom_ok",
         "custom_failed",
+        "connection_ok",
+        "rejected_key",
+        "insufficient_balance",
+        "unreachable",
+        "timeout",
+        "endpoint_not_found",
+        "server_error",
+        "no_free_endpoint",
+        "local_only",
+        "paid_call_ok",
     ]
 
     private static let allowedModifiers: Set<String> = [
@@ -531,6 +541,7 @@ public actor OnboardingFlow {
     private let platformFactories: PlatformProviderFactories
     private let connectionTester: OnboardingConnectionTester
     private let stateStore: OnboardingStateStore?
+    private let parakeetModelProvider: (any ParakeetModelAvailabilityProvider)?
 
     public init(
         state: OnboardingState = OnboardingState(),
@@ -541,7 +552,8 @@ public actor OnboardingFlow {
         transport: any HTTPTransport,
         platformFactories: PlatformProviderFactories = PlatformProviderFactories(),
         connectionTester: @escaping OnboardingConnectionTester = OnboardingFlow.defaultConnectionTester,
-        stateStore: OnboardingStateStore? = nil
+        stateStore: OnboardingStateStore? = nil,
+        parakeetModelProvider: (any ParakeetModelAvailabilityProvider)? = nil
     ) {
         self.state = state
         self.permissions = permissions
@@ -552,6 +564,14 @@ public actor OnboardingFlow {
         self.platformFactories = platformFactories
         self.connectionTester = connectionTester
         self.stateStore = stateStore
+        self.parakeetModelProvider = parakeetModelProvider
+    }
+
+    /// True only when the injected port reports the local Parakeet model as downloaded and ready.
+    /// A missing port is treated as `.notDownloaded` (conservative until the app wires the real one).
+    private func isParakeetModelReady() async -> Bool {
+        guard let parakeetModelProvider else { return false }
+        return await parakeetModelProvider.parakeetModelState() == .ready
     }
 
     /// Returns a snapshot of the current persistable state.
@@ -622,12 +642,24 @@ public actor OnboardingFlow {
 
     /// Selects a speech-to-text engine only after confirming real availability on this hardware/OS
     /// and enforcing that the flow has reached the `voice` step with prior steps satisfied.
+    /// Parakeet local additionally requires the downloaded model: when the injected port
+    /// does not report `.ready`, selection is refused with a clear "modelo não baixado" error
+    /// (there is no automatic download; the UI offers the explicit download action instead).
     public func selectSpeechEngine(_ option: SpeechEngineOption) async throws {
         let info = await hardware.current()
         let recommendation = SpeechRecommendation.recommend(for: info, locale: state.locale)
         guard let descriptor = recommendation.options.first(where: { $0.option == option }),
               descriptor.isAvailableNow else {
             throw VersaillesError.unsupported("Selected speech engine is not available on this system")
+        }
+
+        if option == .parakeetLocal {
+            let modelState = await parakeetModelProvider?.parakeetModelState() ?? .notDownloaded
+            guard modelState == .ready else {
+                throw VersaillesError.providerUnavailable(
+                    "Parakeet local model not downloaded yet (modelo não baixado): state=\(modelState.rawValue)"
+                )
+            }
         }
 
         try requireAtLeastStep(.voice)
@@ -779,6 +811,84 @@ public actor OnboardingFlow {
         return result
     }
 
+    /// Runs the real (network) connection check for one provider and stores only a closed
+    /// status code in `lastConnectionTest`; the pt-BR message lives in the returned report.
+    /// Returns `nil` when no provider with `providerID` exists in the resolved configuration.
+    public func testProviderConnection(providerID: ProviderID, in configuration: ProvidersConfiguration? = nil) async -> ProviderConnectionReport? {
+        await runRealConnectionCheck(providerID: providerID, in: configuration, paidJevCall: false)
+    }
+
+    /// Runs the explicit paid Jev check (one minimal `/v1/systemone` call). This must only
+    /// be wired to an explicit user action such as the "Testar com chamada real" button;
+    /// nothing in the flow calls it automatically.
+    public func testProviderWithRealCall(providerID: ProviderID, in configuration: ProvidersConfiguration? = nil) async -> ProviderConnectionReport? {
+        await runRealConnectionCheck(providerID: providerID, in: configuration, paidJevCall: true)
+    }
+
+    /// Lists the models a provider exposes to the configured key (free-text fallback when unavailable).
+    public func listProviderModels(providerID: ProviderID, in configuration: ProvidersConfiguration? = nil) async -> ModelListResult? {
+        guard let entry = resolveProviderEntry(providerID: providerID, in: configuration) else {
+            return nil
+        }
+        let tester = ProviderConnectionTester(secretStore: secretStore, transport: transport)
+        return await tester.listModels(for: entry)
+    }
+
+    private func resolveProviderEntry(providerID: ProviderID, in configuration: ProvidersConfiguration?) -> ConfiguredProvider? {
+        let resolved: ProvidersConfiguration
+        if let configuration {
+            resolved = configuration
+        } else {
+            resolved = (try? configurationStore.loadIfPresent()) ?? .defaults
+        }
+        return resolved.providers.first { $0.id == providerID }
+    }
+
+    private func runRealConnectionCheck(providerID: ProviderID, in configuration: ProvidersConfiguration?, paidJevCall: Bool) async -> ProviderConnectionReport? {
+        guard let entry = resolveProviderEntry(providerID: providerID, in: configuration) else {
+            return nil
+        }
+        connectionTestGeneration &+= 1
+        let generation = connectionTestGeneration
+        let tester = ProviderConnectionTester(secretStore: secretStore, transport: transport)
+        let report = paidJevCall
+            ? await tester.testJevWithRealCall(entry)
+            : await tester.test(entry)
+        if generation == connectionTestGeneration {
+            state.lastConnectionTest = Self.persistedRealStatus(for: report, entry: entry)
+        }
+        return report
+    }
+
+    private static func persistedRealStatus(for report: ProviderConnectionReport, entry: ConfiguredProvider) -> ConnectionTestResult {
+        if report.isSuccess {
+            let code: String
+            if report.performedPaidCall {
+                code = "paid_call_ok"
+            } else if entry.type == .apple {
+                code = "local_only"
+            } else {
+                code = "connection_ok"
+            }
+            return .passed(providerID: report.providerID, detail: code)
+        }
+        let code: String
+        switch report.failure {
+        case .missingSecret: code = "missing_secret"
+        case .secretStoreError: code = "secret_store_error"
+        case .invalidConfiguration: code = "invalid_configuration"
+        case .rejectedKey: code = "rejected_key"
+        case .insufficientBalance: code = "insufficient_balance"
+        case .endpointNotFound: code = "endpoint_not_found"
+        case .serverError: code = "server_error"
+        case .unreachable: code = "unreachable"
+        case .timeout: code = "timeout"
+        case .noFreeEndpoint: code = "no_free_endpoint"
+        case .decoding, .cancelled, nil: code = "custom_failed"
+        }
+        return .failed(providerID: report.providerID, message: code)
+    }
+
     /// Sets the global invocation shortcut string (must satisfy the closed modifier+key format).
     public func setGlobalShortcut(_ shortcut: String) throws {
         try requireAtLeastStep(.shortcutAndDemo)
@@ -900,12 +1010,19 @@ public actor OnboardingFlow {
             rebuilt.permissionStatuses[permission] = await permissions.status(permission)
         }
 
-        // 2. Revalidate selected speech engine against real hardware & OS version.
+        // 2. Revalidate selected speech engine against real hardware & OS version
+        // (and, for Parakeet, against the downloaded-model port: a persisted selection
+        // whose model is gone or never downloaded is dropped, never trusted).
         if let selected = loaded.selectedSpeechEngine {
             let info = await hardware.current()
             let recommendation = SpeechRecommendation.recommend(for: info, locale: loaded.locale)
+            var parakeetReady = true
+            if selected == .parakeetLocal {
+                parakeetReady = await isParakeetModelReady()
+            }
             if let descriptor = recommendation.options.first(where: { $0.option == selected }),
-               descriptor.isAvailableNow {
+               descriptor.isAvailableNow,
+               parakeetReady {
                 rebuilt.selectedSpeechEngine = selected
             }
         }

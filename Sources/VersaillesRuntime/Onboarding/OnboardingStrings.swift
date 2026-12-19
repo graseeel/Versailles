@@ -62,7 +62,7 @@ public enum OnboardingStrings: Sendable {
         case (.voice, .en):
             return "Choose how to turn your speech into text. You can skip this now and use text only."
         case (.providers, .ptBR):
-            return "Adicione uma chave para o Jev 1.16 (decisão padrão) ou ative o modo local (FastPath). Geradores de texto são opcionais."
+            return "Adicione uma chave para a decisão (Jev ou Gemini Decision) ou ative o modo local (FastPath). Texto e voz são opcionais: você pode usar um provedor compatível com OpenAI, como o QuebraGalho, com a sua chave."
         case (.providers, .en):
             return "Add a key for Jev 1.16 (default decision) or enable local-only mode (FastPath). Text generators are optional."
         case (.shortcutAndDemo, .ptBR):
@@ -163,6 +163,14 @@ public enum OnboardingStrings: Sendable {
         }
     }
 
+    /// Label of the explicit paid Jev check (also exposed by `ProviderConnectionTester`).
+    public static func testConnectionWithRealCallLabel(locale: OnboardingLocale) -> String {
+        switch locale {
+        case .ptBR: return "Testar com chamada real (pode custar centavos)"
+        case .en: return "Test with a real call (may cost a few cents)"
+        }
+    }
+
     public static func testConnectionLabel(locale: OnboardingLocale) -> String {
         switch locale {
         case .ptBR: return "Testar conexão"
@@ -209,9 +217,9 @@ public enum OnboardingStrings: Sendable {
         case (.appleSpeech, .en):
             return "Built into macOS 26+: no API key, no server, and no download."
         case (.parakeetLocal, .ptBR):
-            return "Transcrição local de alta precisão no Neural Engine. Ainda não disponível."
+            return "Transcrição local no Neural Engine, sem chave e sem nuvem. O modelo é baixado uma vez e fica neste Mac."
         case (.parakeetLocal, .en):
-            return "High-accuracy local transcription on the Neural Engine. Not available yet."
+            return "Local transcription on the Neural Engine, no key and no cloud. The model is downloaded once and stays on this Mac."
         case (.cloudBYOK, .ptBR):
             return "Usa sua própria chave de API compatível com OpenAI."
         case (.cloudBYOK, .en):

@@ -460,8 +460,10 @@ public extension ConfiguredProvider {
         )
     }
 
-    /// On-device Apple Speech preset (no API key required).
+    /// On-device Apple Speech preset (no API key required). The model name is editable
+    /// like every other preset, even though the on-device engine ignores it today.
     static func appleSpeech(
+        model: String = "apple-speech",
         priority: Int = 100,
         enabled: Bool = true
     ) -> ConfiguredProvider {
@@ -473,8 +475,109 @@ public extension ConfiguredProvider {
             priority: priority,
             enabled: enabled,
             baseURL: nil,
-            model: "apple-speech",
+            model: model,
             secretRef: nil
+        )
+    }
+
+    // Invariant: static compile-time URL literals for the QuebraGalho presets.
+    private static let quebraGalhoBaseURL = URL(string: "https://api.quebragalho.dev/v1")!
+    private static let quebraGalhoAnthropicBaseURL = URL(string: "https://api.quebragalho.dev")!
+
+    /// User-defined OpenAI-compatible generator built from the onboarding form fields
+    /// (name, base URL, model, key reference). Validated by `ConfigurationValidator`.
+    static func openAICompatible(
+        id: ProviderID,
+        displayName: String,
+        baseURL: URL,
+        model: String,
+        secretRef: SecretRef?,
+        priority: Int,
+        enabled: Bool = true
+    ) -> ConfiguredProvider {
+        ConfiguredProvider(
+            id: id,
+            type: .openAICompatible,
+            displayName: displayName,
+            capabilities: [.textInput, .textGeneration, .streamingOutput],
+            priority: priority,
+            enabled: enabled,
+            baseURL: baseURL,
+            model: model,
+            secretRef: secretRef,
+            limits: ProviderLimits(timeoutSeconds: 60)
+        )
+    }
+
+    /// User-defined Anthropic-compatible generator built from the onboarding form fields
+    /// (name, base URL, model, key reference); served by `AnthropicGenerator`.
+    static func anthropicCompatible(
+        id: ProviderID,
+        displayName: String,
+        baseURL: URL,
+        model: String,
+        secretRef: SecretRef?,
+        priority: Int,
+        enabled: Bool = true,
+        apiVersion: String = AnthropicGenerator.defaultAPIVersion
+    ) -> ConfiguredProvider {
+        ConfiguredProvider(
+            id: id,
+            type: .anthropic,
+            displayName: displayName,
+            capabilities: [.textInput, .textGeneration, .streamingOutput],
+            priority: priority,
+            enabled: enabled,
+            baseURL: baseURL,
+            model: model,
+            secretRef: secretRef,
+            limits: ProviderLimits(maxOutputTokens: AnthropicGenerator.defaultMaxOutputTokens, timeoutSeconds: 60),
+            options: ["apiVersion": apiVersion]
+        )
+    }
+
+    /// Ready-made "QuebraGalho" option (Texto group): OpenAI-compatible chat completions
+    /// at `https://api.quebragalho.dev/v1`. The key (`qg-sk-…`) lives only in the
+    /// `SecretStore`. Default model is a public-catalog id and stays editable;
+    /// `GET /models` returns the exact ids available to the user's key.
+    static func quebraGalho(
+        model: String = "muse-ember-1.1",
+        priority: Int = 85,
+        enabled: Bool = true
+    ) -> ConfiguredProvider {
+        ConfiguredProvider(
+            id: ProviderID(rawValue: "quebragalho"),
+            type: .openAICompatible,
+            displayName: "QuebraGalho",
+            capabilities: [.textInput, .textGeneration, .streamingOutput],
+            priority: priority,
+            enabled: enabled,
+            baseURL: quebraGalhoBaseURL,
+            model: model,
+            secretRef: SecretRef(name: "provider.quebragalho.apiKey"),
+            limits: ProviderLimits(timeoutSeconds: 60)
+        )
+    }
+
+    /// Ready-made "QuebraGalho" option in Anthropic format (Texto group):
+    /// `https://api.quebragalho.dev` serving `/v1/messages` via `AnthropicGenerator`.
+    static func quebraGalhoAnthropic(
+        model: String = "muse-ember-1.1",
+        priority: Int = 84,
+        enabled: Bool = true
+    ) -> ConfiguredProvider {
+        ConfiguredProvider(
+            id: ProviderID(rawValue: "quebragalho-anthropic"),
+            type: .anthropic,
+            displayName: "QuebraGalho (Anthropic)",
+            capabilities: [.textInput, .textGeneration, .streamingOutput],
+            priority: priority,
+            enabled: enabled,
+            baseURL: quebraGalhoAnthropicBaseURL,
+            model: model,
+            secretRef: SecretRef(name: "provider.quebragalho-anthropic.apiKey"),
+            limits: ProviderLimits(maxOutputTokens: AnthropicGenerator.defaultMaxOutputTokens, timeoutSeconds: 60),
+            options: ["apiVersion": AnthropicGenerator.defaultAPIVersion]
         )
     }
 }

@@ -211,14 +211,15 @@ struct OnboardingTests {
         let rec27 = SpeechRecommendation.recommend(for: m4Sixteen, locale: .ptBR)
         #expect(rec27.recommended == .appleSpeech)
         let parakeet27 = rec27.options.first { $0.option == .parakeetLocal }
-        #expect(parakeet27?.isAvailableNow == false)
-        #expect(parakeet27?.badge == "em breve")
+        #expect(parakeet27?.isAvailableNow == true)
+        #expect(parakeet27?.badge == nil)
         #expect(parakeet27?.note?.contains("16 GB") == true)
 
         let m2Eight = makeHardware(chip: "Apple M2", arch: "arm64", memoryGB: 8, hasNeuralEngine: true, major: 26, minor: 0)
         let rec26 = SpeechRecommendation.recommend(for: m2Eight, locale: .en)
         #expect(rec26.recommended == .appleSpeech)
-        #expect(rec26.options.first { $0.option == .parakeetLocal }?.badge == "coming soon")
+        #expect(rec26.options.first { $0.option == .parakeetLocal }?.isAvailableNow == true)
+        #expect(rec26.options.first { $0.option == .parakeetLocal }?.badge == nil)
         #expect(rec26.options.first { $0.option == .parakeetLocal }?.note?.contains("compact") == true)
 
         let macOS15Intel = makeHardware(chip: "Intel i7", arch: "x86_64", memoryGB: 16, hasNeuralEngine: false, major: 15, minor: 4)
@@ -226,7 +227,7 @@ struct OnboardingTests {
         #expect(rec15.recommended == .cloudBYOK)
         #expect(rec15.options.first { $0.option == .appleSpeech }?.isAvailableNow == false)
 
-        // Flow rejects selecting Parakeet while marked coming soon.
+        // Flow rejects selecting Parakeet while its model is not downloaded (no port wired -> notDownloaded).
         if let dir = try? makeTempDir() {
             defer { try? FileManager.default.removeItem(at: dir) }
             let flow = makeFlow(tempDir: dir, permissions: MutablePermissionsFake(), hardware: m4Sixteen)

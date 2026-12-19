@@ -84,6 +84,7 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
     private let axMessagingTimeout: Float
     private let maximumScanNodes: Int
     private let logSink: any LogSink
+    private let nowNanoseconds: @Sendable () -> UInt64
 
     var testingSnapshotTimeBudgetMilliseconds: Double {
         Double(snapshotTimeBudgetNanos) / 1_000_000
@@ -108,17 +109,34 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
     ///   - logSink: destination for diagnostics about otherwise silent change-stream outcomes.
     ///     Defaults to a non-nil stderr sink so `changes` without permission is never silent;
     ///     diagnostics carry only fixed text and application name/pid, never element content.
-    public init(
+    public convenience init(
         snapshotTimeBudgetMilliseconds: Double = 150,
         axMessagingTimeoutSeconds: Float = 0.08,
         maximumScanNodes: Int = 2_000,
         logSink: any LogSink = StderrLogSink()
+    ) {
+        self.init(
+            snapshotTimeBudgetMilliseconds: snapshotTimeBudgetMilliseconds,
+            axMessagingTimeoutSeconds: axMessagingTimeoutSeconds,
+            maximumScanNodes: maximumScanNodes,
+            logSink: logSink,
+            nowNanoseconds: { DispatchTime.now().uptimeNanoseconds }
+        )
+    }
+
+    init(
+        snapshotTimeBudgetMilliseconds: Double = 150,
+        axMessagingTimeoutSeconds: Float = 0.08,
+        maximumScanNodes: Int = 2_000,
+        logSink: any LogSink = StderrLogSink(),
+        nowNanoseconds: @escaping @Sendable () -> UInt64
     ) {
         let budgetMilliseconds = AccessibilitySnapshotLimits.clampedTimeBudgetMilliseconds(snapshotTimeBudgetMilliseconds)
         self.snapshotTimeBudgetNanos = UInt64(budgetMilliseconds * 1_000_000)
         self.axMessagingTimeout = min(1.0, max(0.02, axMessagingTimeoutSeconds))
         self.maximumScanNodes = AccessibilitySnapshotLimits.clampedMaximumScanNodes(maximumScanNodes)
         self.logSink = logSink
+        self.nowNanoseconds = nowNanoseconds
     }
 
     deinit {
@@ -155,13 +173,10 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
             throw VersaillesError.permissionDenied(.accessibility)
         }
         try validate(query)
-        let snapshotStartedNanos = DispatchTime.now().uptimeNanoseconds
-        // The budget clock is born before application resolution and before waiting for the
-        // snapshot lock, so resolve time and lock wait are charged end to end.
-        let budget = makeSnapshotBudget(startedNanoseconds: snapshotStartedNanos)
-        let app = try await resolveApplication(query.app)
 
-        return snapshotCriticalSection.withLock {
+        return try await withSnapshotBudget(resolve: {
+            try await resolveApplication(query.app)
+        }) { app, budget, snapshotStartedNanos in
             let applicationElement = AXUIElementCreateApplication(app.pid)
             applyMessagingTimeout(to: applicationElement)
             let attributes = AXAttributeReader(messagingTimeout: axMessagingTimeout, timeBudget: budget)
@@ -192,7 +207,7 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
                     value.latestSnapshot = empty
                 }
                 recordMeasurement(SnapshotMeasurement(
-                    milliseconds: Double(DispatchTime.now().uptimeNanoseconds - snapshotStartedNanos) / 1_000_000,
+                    milliseconds: Double(nowNanoseconds() - snapshotStartedNanos) / 1_000_000,
                     scannedNodes: 0,
                     emittedElements: 0,
                     truncated: empty.truncated
@@ -236,7 +251,7 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
                 value.handles = traversal.handles
                 value.latestSnapshot = snapshot
             }
-            let snapshotElapsedNanos = DispatchTime.now().uptimeNanoseconds - snapshotStartedNanos
+            let snapshotElapsedNanos = nowNanoseconds() - snapshotStartedNanos
             recordMeasurement(SnapshotMeasurement(
                 milliseconds: Double(snapshotElapsedNanos) / 1_000_000,
                 scannedNodes: traversal.scannedNodes,
@@ -395,6 +410,27 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         }
     }
 
+    /// Runs application resolution and the snapshot critical section under a single budget born
+    /// before resolution begins, so resolve time and lock wait are charged end to end.
+    func withSnapshotBudget<T>(
+        resolve: () async throws -> AppRef,
+        body: (AppRef, AccessibilityTimeBudget, UInt64) throws -> T
+    ) async rethrows -> T {
+        let snapshotStartedNanos = nowNanoseconds()
+        // The budget clock is born before application resolution and before waiting for the
+        // snapshot lock, so resolve time and lock wait are charged end to end.
+        let budget = makeSnapshotBudget(startedNanoseconds: snapshotStartedNanos)
+        let app = try await resolve()
+
+        return try snapshotCriticalSection.withLock {
+            try body(app, budget, snapshotStartedNanos)
+        }
+    }
+
+    func testingWithSnapshotLock<T>(_ body: () throws -> T) rethrows -> T {
+        try snapshotCriticalSection.withLock(body)
+    }
+
     /// Builds the end-to-end snapshot budget anchored at `startedNanoseconds` (the moment the
     /// caller began resolving the application), minus the post-processing reserve.
     func makeSnapshotBudget(startedNanoseconds: UInt64) -> AccessibilityTimeBudget {
@@ -404,7 +440,8 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         )
         return AccessibilityTimeBudget(
             limitNanoseconds: snapshotTimeBudgetNanos - postProcessingReserve,
-            startedNanoseconds: startedNanoseconds
+            startedNanoseconds: startedNanoseconds,
+            nowNanoseconds: nowNanoseconds
         )
     }
 

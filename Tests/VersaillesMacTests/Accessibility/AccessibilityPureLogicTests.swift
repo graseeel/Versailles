@@ -57,38 +57,127 @@ import VersaillesTestSupport
 }
 
 @Test func snapshotBudgetBornBeforeResolveAndLockWaitIsChargedEndToEnd() async {
-    let reader = AXAccessibilityReader(snapshotTimeBudgetMilliseconds: 150)
-    let section = SynchronousCriticalSection()
-    let holderEntered = MacLockedState(false)
-    let secondRemaining = MacLockedState<UInt64?>(nil)
+    let app = AppRef(bundleID: "test.app", name: "Test", pid: 42)
 
-    let holder = Task {
-        section.withLock {
-            holderEntered.withValue { $0 = true }
-            Thread.sleep(forTimeInterval: 0.08)
+    // 150 ms budget minus 5 ms post-processing reserve = 145 ms usable budget.
+    // Case 1: 20 ms resolve + 60 ms lock wait = 65 ms remaining.
+    // Case 2: 0 ms resolve + 60 ms lock wait = 85 ms remaining (lock wait alone is charged).
+    // Case 3: 0 ms resolve + 145 ms lock wait = exhausted (0 ns remaining, nil timeout).
+    let cases: [(resolveNanos: UInt64, lockWaitNanos: UInt64, expectedRemaining: UInt64, expectedExhausted: Bool)] = [
+        (20_000_000, 60_000_000, 65_000_000, false),
+        (0, 60_000_000, 85_000_000, false),
+        (0, 145_000_000, 0, true),
+    ]
+
+    for testCase in cases {
+        let start: UInt64 = 1_000_000_000
+        let clock = ManualNanosecondClock(initialNanoseconds: start)
+        let reader = AXAccessibilityReader(
+            snapshotTimeBudgetMilliseconds: 150,
+            nowNanoseconds: { clock.now }
+        )
+
+        let holderEntered = AsyncLatch()
+        let holderDone = AsyncLatch()
+        let releaseHolder = DispatchSemaphore(value: 0)
+        let resolveFinished = AsyncLatch()
+
+        // Hold the real snapshot lock on a dedicated OS thread so NSLock affinity is preserved
+        // and no Swift cooperative pool thread is blocked.
+        let holder = Thread {
+            reader.testingWithSnapshotLock {
+                holderEntered.open()
+                releaseHolder.wait()
+            }
+            holderDone.open()
+        }
+        holder.start()
+        await holderEntered.wait()
+
+        let observed = Task { () -> (started: UInt64, remaining: UInt64, exhausted: Bool, timeout: Float?) in
+            await reader.withSnapshotBudget(resolve: {
+                clock.advance(by: testCase.resolveNanos)
+                resolveFinished.open()
+                return app
+            }) { _, budget, snapshotStartedNanos in
+                (
+                    started: snapshotStartedNanos,
+                    remaining: budget.remainingNanoseconds(),
+                    exhausted: budget.isExhausted(),
+                    timeout: budget.timeoutSeconds(defaultTimeout: 0.08)
+                )
+            }
+        }
+
+        // Wait until snapshotStartedNanos has been captured and resolve() has finished charging
+        // its virtual time, while the holder still holds the snapshot lock.
+        await resolveFinished.wait()
+        clock.advance(by: testCase.lockWaitNanos)
+        releaseHolder.signal()
+
+        let result = await observed.value
+        await holderDone.wait()
+
+        #expect(result.started == start)
+        #expect(result.remaining == testCase.expectedRemaining)
+        #expect(result.exhausted == testCase.expectedExhausted)
+        if testCase.expectedExhausted {
+            #expect(result.timeout == nil)
+        } else {
+            #expect(result.timeout != nil)
         }
     }
-    for _ in 0..<200 where !holderEntered.read({ $0 }) {
-        try? await Task.sleep(nanoseconds: 1_000_000)
-    }
-    #expect(holderEntered.read { $0 })
+}
 
-    // The second snapshot follows snapshot()'s ordering: budget born first, then the lock wait
-    // (and, in the reader, application resolution before the lock) is charged against it.
-    let secondStarted = DispatchTime.now().uptimeNanoseconds
-    let secondBudget = reader.makeSnapshotBudget(startedNanoseconds: secondStarted)
-    let second = Task {
-        section.withLock {
-            secondRemaining.withValue { $0 = secondBudget.remainingNanoseconds() }
+private final class ManualNanosecondClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current: UInt64
+
+    init(initialNanoseconds: UInt64) {
+        self.current = initialNanoseconds
+    }
+
+    var now: UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        return current
+    }
+
+    func advance(by nanoseconds: UInt64) {
+        lock.lock()
+        current += nanoseconds
+        lock.unlock()
+    }
+}
+
+private final class AsyncLatch: @unchecked Sendable {
+    private let lock = NSLock()
+    private var isOpen = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        await withCheckedContinuation { continuation in
+            lock.lock()
+            if isOpen {
+                lock.unlock()
+                continuation.resume()
+                return
+            }
+            waiters.append(continuation)
+            lock.unlock()
         }
     }
-    await second.value
-    await holder.value
 
-    let remaining = secondRemaining.read { $0 } ?? UInt64.max
-    // 150 ms budget minus 5 ms reserve minus ~80 ms lock wait: roughly 65 ms left, never a fresh 145 ms.
-    #expect(remaining < 100_000_000)
-    #expect(remaining > 20_000_000)
+    func open() {
+        lock.lock()
+        isOpen = true
+        let pending = waiters
+        waiters.removeAll()
+        lock.unlock()
+        for continuation in pending {
+            continuation.resume()
+        }
+    }
 }
 
 @Test func accessibilityReaderDefaultsToANonNilStderrLogSink() {

@@ -486,7 +486,7 @@ private func makeConfiguration(
 
 private func waitUntil(
     _ description: String,
-    timeout: Duration = .milliseconds(500),
+    timeout: Duration = .seconds(5),
     condition: @escaping @Sendable () async -> Bool
 ) async {
     let clock = ContinuousClock()
@@ -592,13 +592,15 @@ struct ScreenObserverTests {
         let snapshot = makeSnapshot(app: app, elements: [makeElement("e1", title: "Run")])
         let reader = ControlledAccessibilityReader(snapshots: [snapshot])
         let screen = ControlledScreenSource()
+        let clock = ManualObservationClock()
         let observer = ScreenObserver(
             accessibilityReader: reader,
             screenSource: screen,
             configuration: makeConfiguration(
-                settleTimeout: .milliseconds(300),
+                settleTimeout: .seconds(5),
                 frameSettleQuietWindow: .milliseconds(5)
-            )
+            ),
+            observationClock: clock
         )
         let action = Action.click(target: .element(ElementID(rawValue: "e1")), button: .left, count: 1)
 
@@ -616,6 +618,10 @@ struct ScreenObserverTests {
             await observer.testingSettleWaiterVersions() == [1]
         }
         screen.emitFrame(makeFrame(id: 2, changeRatio: 0.001))
+        await waitUntil("quiet window sleeper registration") {
+            clock.sleeperCount() == 2
+        }
+        clock.advance(by: .milliseconds(5))
 
         let observation = try await reobserveTask.value
         guard case let .frameDiff(changeRatio)? = observation.measurement.settleEvidence else {
@@ -635,13 +641,15 @@ struct ScreenObserverTests {
         let app = makeApp("Editor", pid: 307)
         let snapshot = makeSnapshot(app: app, elements: [makeElement("e1", title: "Run")])
         let screen = ControlledScreenSource()
+        let clock = ManualObservationClock()
         let observer = ScreenObserver(
             accessibilityReader: ControlledAccessibilityReader(snapshots: [snapshot]),
             screenSource: screen,
             configuration: makeConfiguration(
-                settleTimeout: .milliseconds(250),
+                settleTimeout: .seconds(5),
                 frameSettleQuietWindow: .milliseconds(25)
-            )
+            ),
+            observationClock: clock
         )
         let action = Action.click(target: .element(ElementID(rawValue: "e1")), button: .left, count: 1)
 
@@ -654,6 +662,10 @@ struct ScreenObserverTests {
             await observer.testingSettleWaiterCount() == 1
         }
         screen.emitFrame(makeFrame(id: 1, changeRatio: 0.001))
+        await waitUntil("quiet window sleeper registration") {
+            clock.sleeperCount() == 2
+        }
+        clock.advance(by: .milliseconds(25))
 
         let observation = try await reobserveTask.value
         #expect(observation.measurement.settleEvidence == .frameDiff(changeRatio: 0.001))
@@ -664,10 +676,12 @@ struct ScreenObserverTests {
         let app = makeApp("Editor", pid: 103)
         let snapshot = makeSnapshot(app: app, elements: [makeElement("e1", title: "Run")])
         let reader = ControlledAccessibilityReader(snapshots: [snapshot])
+        let clock = ManualObservationClock()
         let observer = ScreenObserver(
             accessibilityReader: reader,
             screenSource: ControlledScreenSource(),
-            configuration: makeConfiguration(settleTimeout: .milliseconds(300))
+            configuration: makeConfiguration(settleTimeout: .seconds(5)),
+            observationClock: clock
         )
         let action = Action.click(target: .element(ElementID(rawValue: "e1")), button: .left, count: 1)
 
@@ -709,21 +723,31 @@ struct ScreenObserverTests {
         let snapshot = makeSnapshot(app: app, elements: [makeElement("e1", title: "Run")])
         let reader = ControlledAccessibilityReader(snapshots: [snapshot])
         let screen = ControlledScreenSource()
+        let clock = ManualObservationClock()
         let observer = ScreenObserver(
             accessibilityReader: reader,
             screenSource: screen,
-            configuration: makeConfiguration(idleStopDelay: .milliseconds(25))
+            configuration: makeConfiguration(idleStopDelay: .milliseconds(25)),
+            observationClock: clock
         )
 
         await observer.beginActiveObservation()
         await waitUntil("frame stream startup") {
             screen.frameStreamStartedCount() == 1
         }
+        await waitUntil("prefetch frontmost timeout cleanup") {
+            clock.sleeperCount() == 0
+        }
         await observer.endActiveObservation()
         await waitUntil("ordered active then idle capture activity") {
             screen.activities() == [.active, .idle]
         }
+        await waitUntil("idle stop sleeper registration") {
+            clock.sleeperCount() == 1
+        }
+        #expect(screen.frameStreamTerminatedCount() == 0)
 
+        clock.advance(by: .milliseconds(25))
         await waitUntil("frame stream termination after the idle delay") {
             screen.frameStreamTerminatedCount() == 1
         }
@@ -1179,15 +1203,22 @@ struct ScreenObserverTests {
         let app = makeApp("Editor", pid: 406)
         let snapshot = makeSnapshot(app: app, elements: [makeElement("e1", title: "Run")])
         let gate = ManualGate()
+        let clock = ManualObservationClock()
         let reader = ControlledAccessibilityReader(snapshots: [snapshot], frontmostHook: { try await gate.wait() })
         var configuration = makeConfiguration()
         configuration.frontmostLookupTimeout = .milliseconds(20)
         let observer = ScreenObserver(
             accessibilityReader: reader,
             screenSource: ControlledScreenSource(),
-            configuration: configuration
+            configuration: configuration,
+            observationClock: clock
         )
-        let observation = try await observer.currentDetailedObservation()
+        let task = Task { try await observer.currentDetailedObservation() }
+        await waitUntil("frontmost lookup timeout sleeper registration") {
+            clock.sleeperCount() == 1
+        }
+        clock.advance(by: .milliseconds(20))
+        let observation = try await task.value
         #expect(observation.metadata.focusedApp == app)
         #expect(observation.generation == 1)
         await observer.stop()
@@ -1197,10 +1228,12 @@ struct ScreenObserverTests {
         let app = makeApp("Editor", pid: 407)
         let snapshot = makeSnapshot(app: app, elements: [makeElement("e1", title: "Run")])
         let reader = ControlledAccessibilityReader(snapshots: [snapshot])
+        let clock = ManualObservationClock()
         let observer = ScreenObserver(
             accessibilityReader: reader,
             screenSource: ControlledScreenSource(),
-            configuration: makeConfiguration(settleTimeout: .milliseconds(300))
+            configuration: makeConfiguration(settleTimeout: .seconds(5)),
+            observationClock: clock
         )
         let action = Action.click(target: .element(ElementID(rawValue: "e1")), button: .left, count: 1)
         await observer.beginActiveObservation()
@@ -1771,38 +1804,59 @@ struct ScreenObserverTests {
     }
 
     @Test func classifyingFiveThousandFlatElementsMeetsPerformanceBudget() {
-        let app = makeApp("LargeApp", pid: 610)
-        var elements: [ScreenElement] = []
-        elements.reserveCapacity(5000)
-        for index in 0..<5000 {
-            if index % 5 == 0 {
-                elements.append(makeElement(
-                    "tf-\(index)",
-                    role: .textField,
-                    rawRole: "AXTextField",
-                    label: index % 50 == 0 ? "Password" : "Field \(index % 20)",
-                    value: "sample-value"
-                ))
-            } else {
-                elements.append(makeElement(
-                    "st-\(index)",
-                    role: .staticText,
-                    rawRole: "AXStaticText",
-                    value: "Row label \(index % 40)"
-                ))
+        func makeFlatSnapshot(count: Int) -> AccessibilitySnapshot {
+            let app = makeApp("LargeApp", pid: 610)
+            var elements: [ScreenElement] = []
+            elements.reserveCapacity(count)
+            for index in 0..<count {
+                if index % 5 == 0 {
+                    elements.append(makeElement(
+                        "tf-\(index)",
+                        role: .textField,
+                        rawRole: "AXTextField",
+                        label: index % 50 == 0 ? "Password" : "Field \(index % 20)",
+                        value: "sample-value"
+                    ))
+                } else {
+                    elements.append(makeElement(
+                        "st-\(index)",
+                        role: .staticText,
+                        rawRole: "AXStaticText",
+                        value: "Row label \(index % 40)"
+                    ))
+                }
             }
+            return makeSnapshot(app: app, elements: elements)
         }
-        let snapshot = makeSnapshot(app: app, elements: elements)
-        let clock = ContinuousClock()
-        let start = clock.now
-        let result = ObservationValuePolicy.classify(snapshot)
-        let elapsed = start.duration(to: clock.now)
 
-        #expect(result.hiddenElementIDs.contains(ElementID(rawValue: "tf-0")))
-        #expect(result.hiddenElementIDs.contains(ElementID(rawValue: "tf-5"))) // flat neighbor of tf-0
-        #expect(!result.hiddenElementIDs.contains(ElementID(rawValue: "tf-15")))
-        // Debug budget: < 600 ms (previously 2.27 s). Release runs far faster (< 150 ms).
-        #expect(elapsed < .milliseconds(600), "classification of 5000 elements took \(elapsed)")
+        let smallSnapshot = makeFlatSnapshot(count: 1_000)
+        let largeSnapshot = makeFlatSnapshot(count: 5_000)
+        let clock = ContinuousClock()
+
+        func medianDuration(of snapshot: AccessibilitySnapshot) -> (result: ObservationValueClassification, duration: Duration) {
+            var durations: [Duration] = []
+            var lastResult = ObservationValuePolicy.classify(snapshot)
+            for _ in 0..<3 {
+                let start = clock.now
+                lastResult = ObservationValuePolicy.classify(snapshot)
+                durations.append(start.duration(to: clock.now))
+            }
+            durations.sort()
+            return (lastResult, durations[1])
+        }
+
+        let small = medianDuration(of: smallSnapshot)
+        let large = medianDuration(of: largeSnapshot)
+
+        #expect(large.result.hiddenElementIDs.contains(ElementID(rawValue: "tf-0")))
+        #expect(large.result.hiddenElementIDs.contains(ElementID(rawValue: "tf-5"))) // flat neighbor of tf-0
+        #expect(!large.result.hiddenElementIDs.contains(ElementID(rawValue: "tf-15")))
+        // Scaling check (5x input should stay far below quadratic 25x), floored for fast CPUs.
+        let ceiling = max(small.duration * 15, .milliseconds(500))
+        #expect(
+            large.duration < ceiling,
+            "classification scaling regressed: 1000 took \(small.duration), 5000 took \(large.duration) (ceiling \(ceiling))"
+        )
     }
 
     // MARK: - Saint-Simon re-review 3 probes (OBS2f: unified Unicode normalization)
@@ -2196,43 +2250,71 @@ struct ScreenObserverTests {
     }
 
     @Test func hitTestOnFiveThousandElementsRunsLinearlyWithinBudget() async throws {
-        let app = makeApp("LargeApp", pid: 910)
-        var elements: [ScreenElement] = []
-        elements.reserveCapacity(5000)
-        for index in 0..<5000 {
-            let x = Double((index % 100) * 20)
-            let y = Double((index / 100) * 20)
-            elements.append(makeElement(
-                "el-\(index)",
-                role: .button,
-                rawRole: "AXButton",
-                frame: Rect(x: x, y: y, width: 18, height: 18),
-                depth: 1
-            ))
+        func makeGridSnapshot(count: Int) -> AccessibilitySnapshot {
+            let app = makeApp("LargeApp", pid: 910)
+            var elements: [ScreenElement] = []
+            elements.reserveCapacity(count)
+            for index in 0..<count {
+                let x = Double((index % 100) * 20)
+                let y = Double((index / 100) * 20)
+                elements.append(makeElement(
+                    "el-\(index)",
+                    role: .button,
+                    rawRole: "AXButton",
+                    frame: Rect(x: x, y: y, width: 18, height: 18),
+                    depth: 1
+                ))
+            }
+            return makeSnapshot(app: app, elements: elements)
         }
-        let observer = ScreenObserver(
-            accessibilityReader: ControlledAccessibilityReader(snapshots: [makeSnapshot(app: app, elements: elements)]),
+
+        let smallObserver = ScreenObserver(
+            accessibilityReader: ControlledAccessibilityReader(snapshots: [makeGridSnapshot(count: 1_000)]),
             screenSource: ControlledScreenSource(),
             configuration: makeConfiguration()
         )
-        _ = try await observer.currentDetailedObservation()
+        let largeObserver = ScreenObserver(
+            accessibilityReader: ControlledAccessibilityReader(snapshots: [makeGridSnapshot(count: 5_000)]),
+            screenSource: ControlledScreenSource(),
+            configuration: makeConfiguration()
+        )
+        _ = try await smallObserver.currentDetailedObservation()
+        _ = try await largeObserver.currentDetailedObservation()
 
         let clock = ContinuousClock()
-        let start = clock.now
-        var hits = 0
-        for probe in 0..<200 {
-            let x = Double((probe % 100) * 20 + 5)
-            let y = Double((probe / 100) * 20 + 5)
-            if await observer.hitTest(Point(x: x, y: y)) != nil {
-                hits += 1
+        func medianProbeDuration(on observer: ScreenObserver) async -> (hits: Int, duration: Duration) {
+            var durations: [Duration] = []
+            var lastHits = 0
+            for _ in 0..<3 {
+                let start = clock.now
+                var hits = 0
+                for probe in 0..<200 {
+                    let x = Double((probe % 100) * 20 + 5)
+                    let y = Double((probe / 100) * 20 + 5)
+                    if await observer.hitTest(Point(x: x, y: y)) != nil {
+                        hits += 1
+                    }
+                }
+                durations.append(start.duration(to: clock.now))
+                lastHits = hits
             }
+            durations.sort()
+            return (lastHits, durations[1])
         }
-        let elapsed = start.duration(to: clock.now)
 
-        #expect(hits == 200)
-        #expect(await observer.hitTest(Point(x: 9999, y: 9999)) == nil)
-        // Debug budget for 200 linear scans over 5,000 elements (1,000,000 checks).
-        #expect(elapsed < .milliseconds(500), "200 hitTest queries over 5000 elements took \(elapsed)")
-        await observer.stop()
+        let small = await medianProbeDuration(on: smallObserver)
+        let large = await medianProbeDuration(on: largeObserver)
+
+        #expect(small.hits == 200)
+        #expect(large.hits == 200)
+        #expect(await largeObserver.hitTest(Point(x: 9999, y: 9999)) == nil)
+        // Scaling check (5x elements should stay far below quadratic 25x), floored for fast CPUs.
+        let ceiling = max(small.duration * 15, .milliseconds(500))
+        #expect(
+            large.duration < ceiling,
+            "hitTest scaling regressed: 1000 took \(small.duration), 5000 took \(large.duration) (ceiling \(ceiling))"
+        )
+        await smallObserver.stop()
+        await largeObserver.stop()
     }
 }

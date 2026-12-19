@@ -84,14 +84,14 @@ import VersaillesPlatform
     }
     #expect(box.read { $0.stopRequested })
 
+    let waiterRegistered = ScreenTestLatch()
     let waiter = Task {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             box.withValue { $0.startWaiters[UUID()] = continuation }
+            waiterRegistered.open()
         }
     }
-    for _ in 0..<200 where box.read({ $0.startWaiters.isEmpty }) {
-        try? await Task.sleep(nanoseconds: 1_000_000)
-    }
+    await waiterRegistered.wait()
     #expect(!box.read { $0.startWaiters.isEmpty })
 
     let result = box.withValue { value -> (pendingActivity: CaptureActivity?, waiters: [CheckedContinuation<Void, Never>]) in
@@ -229,4 +229,34 @@ private func waitForCondition(
         try? await Task.sleep(nanoseconds: 50_000_000)
     }
     return condition()
+}
+
+private final class ScreenTestLatch: @unchecked Sendable {
+    private let lock = NSLock()
+    private var isOpen = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        await withCheckedContinuation { continuation in
+            lock.lock()
+            if isOpen {
+                lock.unlock()
+                continuation.resume()
+                return
+            }
+            waiters.append(continuation)
+            lock.unlock()
+        }
+    }
+
+    func open() {
+        lock.lock()
+        isOpen = true
+        let pending = waiters
+        waiters.removeAll()
+        lock.unlock()
+        for continuation in pending {
+            continuation.resume()
+        }
+    }
 }

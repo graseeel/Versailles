@@ -392,3 +392,48 @@ Antes de avaliar o `SafetyStepGate` em `SessionCoordinator`:
 - `Sources/VersaillesRuntime/Observation/ScreenObserver.swift`
 - `Tests/VersaillesRuntimeTests/Observation/ScreenObserverTests.swift` (43 testes)
 - `docs/arquitetura/notas-2/lenotre.md`
+
+## Rodada 6 — remoção de limites absolutos de tempo instáveis nos testes
+
+Data: 19/12/2026 · Briefing: `~/versailles-briefs/lenotre-flaky-ax.md`.
+
+### Causa e correção principal (`AccessibilityPureLogicTests.swift`)
+
+`snapshotBudgetBornBeforeResolveAndLockWaitIsChargedEndToEnd` usava `Thread.sleep(0.08)`, polling de 1 ms em `DispatchTime.now()` e janela real `20 ms < remaining < 100 ms`. Sob carga, o atraso no agendamento encurtava a espera efetiva pelo lock depois da criação de `secondBudget` e estourava o limite (`remaining = 138_292_083`).
+
+Correção sem perder a prova:
+- **`AccessibilityBudget.swift`:** `AccessibilityTimeBudget` agora recebe um relógio injetável `nowNanoseconds: @escaping @Sendable () -> UInt64` (padrão: `DispatchTime.now().uptimeNanoseconds`).
+- **`AXAccessibilityReader.swift`:** o `init` público foi preservado (delegando para um `init` interno com `nowNanoseconds`). A ordem de `snapshot(_:)` — nascer o orçamento antes da resolução do app e antes de esperar `snapshotCriticalSection` — foi extraída para `withSnapshotBudget(resolve:body:)`, chamada diretamente por `snapshot(_:)`, além de `testingWithSnapshotLock(_:)`.
+- **`AccessibilityPureLogicTests.swift`:** o teste agora injeta `ManualNanosecondClock` e latches de continuação (`AsyncLatch`), segura o lock real de `AXAccessibilityReader` numa `Thread` dedicada (preservando afinidade de `NSLock` e sem bloquear a pool cooperativa) e valida três casos exatos:
+  1. `resolve = 20 ms`, `lock wait = 60 ms` → `remaining == 65_000_000`;
+  2. `resolve = 0 ms`, `lock wait = 60 ms` → `remaining == 85_000_000`;
+  3. `resolve = 0 ms`, `lock wait = 145 ms` → `remaining == 0`, `isExhausted == true` e `timeoutSeconds == nil`.
+
+### Mutação
+
+Movendo a criação de `budget` para dentro de `snapshotCriticalSection.withLock` em `withSnapshotBudget` (não cobrando a espera do lock), o teste falhou imediatamente (**8/8 asserções** em 0,003 s: `remaining = 145_000_000` nos três casos, `exhausted = false`, `timeout = 0.08`). Mutação revertida em seguida.
+
+### Auditoria dos demais testes da área
+
+- **`ScreenCaptureKitSourceTests.swift`:** em `screenStopDuringStartupWaitsForStartAndIsNotMarkedStarted`, o loop de polling de `200 × 1 ms` foi substituído por um latch de continuação (`ScreenTestLatch`).
+- **`ScreenObserverTests.swift`:**
+  - `waitUntil`: teto padrão ampliado de `500 ms` para `5 s` (retorna imediatamente quando a condição fecha);
+  - `settlementUsesPostActionReducedFrameDiff`, `oneEarlyStableFrameSettlesAtTheQuietDeadlineWithoutWaitingForAnotherFrame`, `settlementUsesPostActionAccessibilityNotification`, `accessibilitySignalPredatingTheActionDoesNotSettle`, `idleObservationDropsActivityThenStopsTheFrameStream` e `hungFrontmostLookupTimesOutAndFallsBackToTheSnapshotApp`: migrados para `ManualObservationClock` com `settleTimeout: .seconds(5)` onde apropriado, eliminando corridas com o relógio real;
+  - `classifyingFiveThousandFlatElementsMeetsPerformanceBudget` e `hitTestOnFiveThousandElementsRunsLinearlyWithinBudget`: os limites absolutos curtos (`< 600 ms` e `< 500 ms`) viraram checagens de razão de escala com mediana de 3 execuções (`n = 1.000` vs `n = 5.000`, teto `max(small * 15, 500 ms)`), continuando a pegar regressão quadrática (25×) sem falhar em runners compartilhados.
+- **Mantidos sem alteração (fora do CI sem TCC):** `accessibilityReaderRecordsSnapshotLatencyMeasurements` (`p50 <= 225 ms`, tag `.requiresTCC`) e os helpers de 2 s / 5 s em `screenCaptureKitStreamsFirstFrameThenHonorsCancellation` (tag `.requiresTCC`).
+
+### Validação (cópia `~/work/versailles-lenotre`, macmini)
+
+- `swift build --build-tests --scratch-path ~/.versailles-build/lenotre --jobs 2 -Xswiftc -warnings-as-errors` → **limpo** (51,93 s inicial; 2,28 s incremental após reverter a mutação)
+- `sh scripts/check-portable.sh` → **passa**
+- `swift test --skip-build --scratch-path ~/.versailles-build/lenotre --filter 'ScreenCaptureKitSourceTests|ScreenImageProcessingTests|FakeAccessibilityReaderTests|FakeScreenSourceTests'` → **9/9** (fakes) e **13/13** (Screen; 3 `.requiresTCC` pulados)
+- `swift test --skip-build --scratch-path ~/.versailles-build/lenotre --filter 'AccessibilityPureLogic|ScreenObserver'` **20× seguidas** → **20/20** passando (`VersaillesRuntimeTests`: 43 testes; `VersaillesMacTests`: 14 testes, incluindo todos os 13 `AccessibilityPureLogicTests` + `AppShellTests.defaultObserverIsTheOfficialScreenObserverAndFeedsTheCoordinator`).
+
+### Arquivos entregues
+
+- `Sources/VersaillesMac/Accessibility/AccessibilityBudget.swift`
+- `Sources/VersaillesMac/Accessibility/AXAccessibilityReader.swift`
+- `Tests/VersaillesMacTests/Accessibility/AccessibilityPureLogicTests.swift`
+- `Tests/VersaillesMacTests/Screen/ScreenCaptureKitSourceTests.swift`
+- `Tests/VersaillesRuntimeTests/Observation/ScreenObserverTests.swift`
+- `docs/arquitetura/notas-2/lenotre.md`

@@ -28,12 +28,15 @@ struct AccessibilityTimeBudget: Sendable {
 
     let startedNanoseconds: UInt64
     let limitNanoseconds: UInt64
+    private let nowNanoseconds: @Sendable () -> UInt64
 
     init(
         limitNanoseconds: UInt64,
-        startedNanoseconds: UInt64 = DispatchTime.now().uptimeNanoseconds
+        startedNanoseconds: UInt64? = nil,
+        nowNanoseconds: @escaping @Sendable () -> UInt64 = { DispatchTime.now().uptimeNanoseconds }
     ) {
-        self.startedNanoseconds = startedNanoseconds
+        self.nowNanoseconds = nowNanoseconds
+        self.startedNanoseconds = startedNanoseconds ?? nowNanoseconds()
         self.limitNanoseconds = limitNanoseconds
     }
 
@@ -42,12 +45,13 @@ struct AccessibilityTimeBudget: Sendable {
         return result.overflow ? UInt64.max : result.partialValue
     }
 
-    func remainingNanoseconds(at now: UInt64 = DispatchTime.now().uptimeNanoseconds) -> UInt64 {
-        guard now < deadlineNanoseconds else { return 0 }
-        return deadlineNanoseconds - now
+    func remainingNanoseconds(at now: UInt64? = nil) -> UInt64 {
+        let current = now ?? nowNanoseconds()
+        guard current < deadlineNanoseconds else { return 0 }
+        return deadlineNanoseconds - current
     }
 
-    func isExhausted(at now: UInt64 = DispatchTime.now().uptimeNanoseconds) -> Bool {
+    func isExhausted(at now: UInt64? = nil) -> Bool {
         remainingNanoseconds(at: now) <= Self.minimumUsefulSliceNanoseconds
     }
 
@@ -55,7 +59,7 @@ struct AccessibilityTimeBudget: Sendable {
     /// timeout and the time left in the snapshot budget. `nil` means no call should start.
     func timeoutSeconds(
         defaultTimeout: Float,
-        at now: UInt64 = DispatchTime.now().uptimeNanoseconds
+        at now: UInt64? = nil
     ) -> Float? {
         guard !isExhausted(at: now) else { return nil }
         let remainingSeconds = Float(remainingNanoseconds(at: now)) / 1_000_000_000

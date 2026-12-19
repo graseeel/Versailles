@@ -98,6 +98,75 @@ struct CGEventInputDriverTests {
         #expect(classifier.classify(type: .keyUp, keyCode: 0, userData: 0) == nil)
     }
 
+    @Test func isSyntheticFiltersTagNonHIDAndOwnPID() {
+        let classifier = CGUserInputClassifier(agentTag: 0x5645_5253_0000_0001)
+        let hid = Int64(CGEventSourceStateID.hidSystemState.rawValue)
+        let otherPID: Int64 = 999_999
+
+        // Real user input: HID source, foreign PID, no agent tag.
+        #expect(!classifier.isSynthetic(userData: 0, sourceStateID: hid, sourceUnixProcessID: otherPID))
+        // Agent's own tagged events are synthetic regardless of source.
+        #expect(classifier.isSynthetic(userData: classifier.agentTag, sourceStateID: hid, sourceUnixProcessID: otherPID))
+        // Synthetic injection from another process (non-HID source) is filtered.
+        #expect(classifier.isSynthetic(userData: 0, sourceStateID: 0, sourceUnixProcessID: otherPID))
+        // Events posted by this process itself are filtered.
+        #expect(classifier.isSynthetic(
+            userData: 0,
+            sourceStateID: hid,
+            sourceUnixProcessID: Int64(ProcessInfo.processInfo.processIdentifier)
+        ))
+    }
+
+    @Test func classifyAppliesFullSyntheticFilterToKeyboardMovesAndClicks() {
+        let classifier = CGUserInputClassifier(agentTag: 0x5645_5253_0000_0001)
+        let hid = Int64(CGEventSourceStateID.hidSystemState.rawValue)
+        let otherPID: Int64 = 999_999
+        let now = Date(timeIntervalSince1970: 500)
+
+        // Non-HID synthetic keyboard events never become user input (tagless included).
+        #expect(classifier.classify(
+            type: .keyDown, keyCode: 0, userData: 0,
+            sourceStateID: 0, sourceUnixProcessID: otherPID, timestamp: now
+        ) == nil)
+        #expect(classifier.classify(
+            type: .keyDown,
+            keyCode: CGUserInputClassifier.escapeKeyCode,
+            userData: 0,
+            sourceStateID: 0, sourceUnixProcessID: otherPID, timestamp: now
+        ) == nil)
+        // Non-HID synthetic mouse moves are filtered too.
+        #expect(classifier.classify(
+            type: .mouseMoved, userData: 0,
+            sourceStateID: 0, sourceUnixProcessID: otherPID, timestamp: now
+        ) == nil)
+        // Own-PID synthetic clicks are filtered.
+        #expect(classifier.classify(
+            type: .leftMouseDown, userData: 0,
+            sourceStateID: hid,
+            sourceUnixProcessID: Int64(ProcessInfo.processInfo.processIdentifier),
+            timestamp: now
+        ) == nil)
+        // Genuine HID input from another process still classifies on all three signals.
+        #expect(classifier.classify(
+            type: .keyDown, keyCode: 0, userData: 0,
+            sourceStateID: hid, sourceUnixProcessID: otherPID, timestamp: now
+        ) == .keyPressed)
+        #expect(classifier.classify(
+            type: .mouseMoved, userData: 0,
+            sourceStateID: hid, sourceUnixProcessID: otherPID, timestamp: now
+        ) == .mouseMoved)
+        #expect(classifier.classify(
+            type: .leftMouseDown, userData: 0,
+            sourceStateID: hid, sourceUnixProcessID: otherPID, timestamp: now
+        ) == .mouseClicked)
+        #expect(classifier.classify(
+            type: .keyDown,
+            keyCode: CGUserInputClassifier.escapeKeyCode,
+            userData: 0,
+            sourceStateID: hid, sourceUnixProcessID: otherPID, timestamp: now
+        ) == .escapePressed(now))
+    }
+
     @Test func userActivityHubBroadcastsAndTracksLifecycle() async {
         final class Counter: @unchecked Sendable {
             private let lock = NSLock()
@@ -129,6 +198,59 @@ struct CGEventInputDriverTests {
         hub.finishAll()
         #expect(hub.subscriberCount == 0)
         #expect(counter.snapshot().1 == 1)
+    }
+
+    /// Item B (rodada 5): the shared tap lives while any subscriber of EITHER hub exists.
+    /// Emptying one hub must not stop the tap under the other hub's subscribers; only the
+    /// combined emptiness stops it. Driven through the real hubs + `TapSubscriptionGate`
+    /// (the same wiring the driver uses), no TCC / hardware needed.
+    @Test func tapStaysAliveWhileEitherHubHasSubscribers() async {
+        final class Counter: @unchecked Sendable {
+            private let lock = NSLock()
+            var starts = 0
+            var stops = 0
+            func incStart() { lock.lock(); starts += 1; lock.unlock() }
+            func incStop() { lock.lock(); stops += 1; lock.unlock() }
+            func snapshot() -> (Int, Int) { lock.lock(); defer { lock.unlock() }; return (starts, stops) }
+        }
+        let counter = Counter()
+        let gate = TapSubscriptionGate(
+            onStart: { counter.incStart() },
+            onStop: { counter.incStop() }
+        )
+        let portable = UserActivityHub()
+        portable.tapGate = gate
+        portable.onFinishAll = { gate.hubEmptied(isMac: false) }
+        let mac = MacUserActivityHub()
+        mac.tapGate = gate
+        mac.onFinishAll = { gate.hubEmptied(isMac: true) }
+
+        // Hold the streams so their terminations cannot race the expectations.
+        var held: [Any] = []
+        held.append(portable.makeStream())
+        held.append(mac.makeStream())
+        #expect(counter.snapshot().0 == 1, "tap should start once for both hubs")
+        #expect(gate.counts().portable == 1)
+        #expect(gate.counts().mac == 1)
+
+        // Emptying the portable hub alone must NOT stop the tap (mac hub still subscribed).
+        portable.finishAll()
+        #expect(counter.snapshot().1 == 0, "tap stopped while mac hub still had a subscriber")
+        #expect(gate.counts().portable == 0)
+        #expect(gate.counts().mac == 1)
+
+        // Re-subscribing the emptied hub must not restart (tap already running).
+        held.append(portable.makeStream())
+        #expect(counter.snapshot().0 == 1)
+        #expect(gate.counts().portable == 1)
+
+        // Emptying both hubs stops the tap exactly once.
+        mac.finishAll()
+        #expect(counter.snapshot().1 == 0, "tap stopped while portable hub still had a subscriber")
+        portable.finishAll()
+        #expect(counter.snapshot().1 == 1)
+        #expect(!gate.hasSubscribers)
+        _ = held.count
     }
 
     @Test(.enabled(if: !CGPreflightPostEventAccess(), "Only runs when post-event TCC access is absent."))

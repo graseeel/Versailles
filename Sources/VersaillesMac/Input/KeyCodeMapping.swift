@@ -187,15 +187,41 @@ public struct CGUserInputClassifier: Sendable {
         userData == agentTag
     }
 
-    /// Maps an observed event to `UserInputEvent`, returning `nil` for synthetic or irrelevant events.
+    /// Returns `true` for events that must never be treated as the user's own input: the
+    /// agent's tag (`0x5645_5253_0000_0001` by default), a non-HID event source, or an event
+    /// sourced from this process itself. Mirrors `ConfirmationClick.isUserInput`.
+    public func isSynthetic(
+        userData: Int64,
+        sourceStateID: Int64,
+        sourceUnixProcessID: Int64,
+        ownProcessID: Int32 = ProcessInfo.processInfo.processIdentifier
+    ) -> Bool {
+        isAgentEvent(userData: userData)
+            || sourceStateID != Int64(CGEventSourceStateID.hidSystemState.rawValue)
+            || sourceUnixProcessID == Int64(ownProcessID)
+    }
+
+    /// Maps an observed event to `UserInputEvent`, returning `nil` for synthetic or irrelevant
+    /// events. When the source fields are provided, the full synthetic filter (agent tag,
+    /// non-HID source, own PID) applies to every event type — mouse, keyboard and moves alike.
     public func classify(
         type: CGEventType,
         keyCode: Int64 = 0,
         isAutoRepeat: Bool = false,
         userData: Int64,
+        sourceStateID: Int64? = nil,
+        sourceUnixProcessID: Int64? = nil,
         timestamp: Date = Date()
     ) -> UserInputEvent? {
-        guard !isAgentEvent(userData: userData) else { return nil }
+        if let sourceStateID, let sourceUnixProcessID {
+            guard !isSynthetic(
+                userData: userData,
+                sourceStateID: sourceStateID,
+                sourceUnixProcessID: sourceUnixProcessID
+            ) else { return nil }
+        } else {
+            guard !isAgentEvent(userData: userData) else { return nil }
+        }
 
         switch type {
         case .mouseMoved:

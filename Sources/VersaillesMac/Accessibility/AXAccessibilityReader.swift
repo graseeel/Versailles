@@ -83,7 +83,7 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
     private let snapshotTimeBudgetNanos: UInt64
     private let axMessagingTimeout: Float
     private let maximumScanNodes: Int
-    private let logSink: (any LogSink)?
+    private let logSink: any LogSink
 
     var testingSnapshotTimeBudgetMilliseconds: Double {
         Double(snapshotTimeBudgetNanos) / 1_000_000
@@ -91,6 +91,10 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
 
     var testingMaximumScanNodes: Int {
         maximumScanNodes
+    }
+
+    var testingUsesDefaultStderrLogSink: Bool {
+        logSink is StderrLogSink
     }
 
     /// Creates a reader.
@@ -101,12 +105,14 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
     ///   - axMessagingTimeoutSeconds: per-element AX messaging timeout, clamped between 0.02 s and 1 s;
     ///   - maximumScanNodes: additional safety cap for pathological trees, clamped between 100 and
     ///     the phase ceiling of 2,000 nodes;
-    ///   - logSink: optional destination for diagnostics about otherwise silent change-stream outcomes.
+    ///   - logSink: destination for diagnostics about otherwise silent change-stream outcomes.
+    ///     Defaults to a non-nil stderr sink so `changes` without permission is never silent;
+    ///     diagnostics carry only fixed text and application name/pid, never element content.
     public init(
         snapshotTimeBudgetMilliseconds: Double = 150,
         axMessagingTimeoutSeconds: Float = 0.08,
         maximumScanNodes: Int = 2_000,
-        logSink: (any LogSink)? = nil
+        logSink: any LogSink = StderrLogSink()
     ) {
         let budgetMilliseconds = AccessibilitySnapshotLimits.clampedTimeBudgetMilliseconds(snapshotTimeBudgetMilliseconds)
         self.snapshotTimeBudgetNanos = UInt64(budgetMilliseconds * 1_000_000)
@@ -150,14 +156,12 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         }
         try validate(query)
         let snapshotStartedNanos = DispatchTime.now().uptimeNanoseconds
+        // The budget clock is born before application resolution and before waiting for the
+        // snapshot lock, so resolve time and lock wait are charged end to end.
+        let budget = makeSnapshotBudget(startedNanoseconds: snapshotStartedNanos)
         let app = try await resolveApplication(query.app)
 
         return snapshotCriticalSection.withLock {
-            let postProcessingReserve = min(
-                AccessibilitySnapshotLimits.postProcessingReserveNanoseconds,
-                snapshotTimeBudgetNanos / 10
-            )
-            let budget = AccessibilityTimeBudget(limitNanoseconds: snapshotTimeBudgetNanos - postProcessingReserve)
             let applicationElement = AXUIElementCreateApplication(app.pid)
             applyMessagingTimeout(to: applicationElement)
             let attributes = AXAttributeReader(messagingTimeout: axMessagingTimeout, timeBudget: budget)
@@ -362,7 +366,7 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
 
     public func changes(for app: AppRef?) -> AsyncStream<AccessibilityChange> {
         guard AXIsProcessTrusted() else {
-            logSink?.log(
+            logSink.log(
                 .warning,
                 category: "Accessibility",
                 "Returning an empty accessibility change stream because accessibility permission is not granted"
@@ -389,6 +393,19 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
                 lastTruncated: last?.truncated ?? false
             )
         }
+    }
+
+    /// Builds the end-to-end snapshot budget anchored at `startedNanoseconds` (the moment the
+    /// caller began resolving the application), minus the post-processing reserve.
+    func makeSnapshotBudget(startedNanoseconds: UInt64) -> AccessibilityTimeBudget {
+        let postProcessingReserve = min(
+            AccessibilitySnapshotLimits.postProcessingReserveNanoseconds,
+            snapshotTimeBudgetNanos / 10
+        )
+        return AccessibilityTimeBudget(
+            limitNanoseconds: snapshotTimeBudgetNanos - postProcessingReserve,
+            startedNanoseconds: startedNanoseconds
+        )
     }
 
     private func validate(_ query: AccessibilityQuery) throws {

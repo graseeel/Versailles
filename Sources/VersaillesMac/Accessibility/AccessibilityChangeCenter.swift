@@ -224,9 +224,9 @@ final class AccessibilityChangeCenter: @unchecked Sendable {
 
     private let state = MacLockedState(State())
     private let runLoop = AccessibilityObserverRunLoop()
-    private let logSink: (any LogSink)?
+    private let logSink: any LogSink
 
-    init(logSink: (any LogSink)? = nil) {
+    init(logSink: any LogSink = StderrLogSink()) {
         self.logSink = logSink
     }
 
@@ -418,7 +418,7 @@ final class AccessibilityChangeCenter: @unchecked Sendable {
                         observer.invalidate()
                     }
                 } else {
-                    self.logSink?.log(
+                    self.logSink.log(
                         .warning,
                         category: "Accessibility",
                         "Unable to install an accessibility observer for \(app.name) (pid \(pid)); the application may have exited"

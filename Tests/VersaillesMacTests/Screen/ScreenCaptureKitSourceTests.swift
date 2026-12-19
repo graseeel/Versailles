@@ -5,6 +5,110 @@ import Testing
 import VersaillesCore
 import VersaillesPlatform
 
+// MARK: - Startup failure and startup races, without TCC (session state / emitter fixtures)
+
+@Test func streamStartupFailureSurfacesAsStreamErrorInsteadOfCleanEnd() async throws {
+    let emitterBox = MacLockedState<ScreenStreamEmitter?>(nil)
+    let stream = AsyncThrowingStream<ScreenFrame, Error> { continuation in
+        emitterBox.withValue { $0 = ScreenStreamEmitter(continuation: continuation) }
+    }
+    guard let emitter = emitterBox.read({ $0 }) else {
+        Issue.record("Emitter was not created synchronously")
+        return
+    }
+    var iterator = stream.makeAsyncIterator()
+    emitter.recordStartupFailure(.providerUnavailable("startup failed"))
+    emitter.finishForStop()
+    do {
+        _ = try await iterator.next()
+        Issue.record("Expected the startup failure to be thrown by the stream")
+    } catch let error as VersaillesError {
+        guard case .providerUnavailable = error else {
+            Issue.record("Expected providerUnavailable, got \(error)")
+            return
+        }
+    } catch {
+        Issue.record("Expected VersaillesError, got \(error)")
+    }
+}
+
+@Test func streamStopWithoutStartupFailureEndsCleanly() async throws {
+    let emitterBox = MacLockedState<ScreenStreamEmitter?>(nil)
+    let stream = AsyncThrowingStream<ScreenFrame, Error> { continuation in
+        emitterBox.withValue { $0 = ScreenStreamEmitter(continuation: continuation) }
+    }
+    guard let emitter = emitterBox.read({ $0 }) else {
+        Issue.record("Emitter was not created synchronously")
+        return
+    }
+    var iterator = stream.makeAsyncIterator()
+    emitter.finishForStop()
+    // A late throwing finish stays a no-op after the clean finish (finish-once).
+    emitter.finish(throwing: VersaillesError.providerUnavailable("too late"))
+    let frame = try await iterator.next()
+    #expect(frame == nil)
+}
+
+@Test func screenStartupDoesNotLoseActivityRequestedDuringStart() {
+    var state = ScreenStreamSession.State()
+    state.startInProgress = true
+    state.requestedActivity = .active
+    // updateActivity lands after start() read the desired activity but before completion.
+    state.requestedActivity = .idle
+    let result = state.completeStart(appliedActivity: .active)
+    #expect(result.pendingActivity == .idle)
+    #expect(state.started)
+    #expect(state.requestedActivity == .idle)
+    state.clearRequestedActivity(ifCurrent: .idle)
+    #expect(state.requestedActivity == nil)
+
+    var consumed = ScreenStreamSession.State()
+    consumed.startInProgress = true
+    consumed.requestedActivity = .active
+    let consumedResult = consumed.completeStart(appliedActivity: .active)
+    #expect(consumedResult.pendingActivity == nil)
+    #expect(consumed.requestedActivity == nil)
+    #expect(consumed.started)
+}
+
+@Test func screenStopDuringStartupWaitsForStartAndIsNotMarkedStarted() async throws {
+    let box = MacLockedState(ScreenStreamSession.State())
+    box.withValue { value in
+        value.startInProgress = true
+        value.requestedActivity = .active
+    }
+    let decision = box.withValue { value -> ScreenStreamSession.StopAction in value.requestStop() }
+    guard case .waitForStart = decision else {
+        Issue.record("Expected waitForStart, got \(String(describing: decision))")
+        return
+    }
+    #expect(box.read { $0.stopRequested })
+
+    let waiter = Task {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            box.withValue { $0.startWaiters[UUID()] = continuation }
+        }
+    }
+    for _ in 0..<200 where box.read({ $0.startWaiters.isEmpty }) {
+        try? await Task.sleep(nanoseconds: 1_000_000)
+    }
+    #expect(!box.read { $0.startWaiters.isEmpty })
+
+    let result = box.withValue { value -> (pendingActivity: CaptureActivity?, waiters: [CheckedContinuation<Void, Never>]) in
+        value.completeStart(appliedActivity: .active)
+    }
+    #expect(result.waiters.count == 1)
+    #expect(!box.read { $0.started })
+    for resumer in result.waiters { resumer.resume() }
+    await waiter.value
+    // After the start completed, asking again must now stop immediately, not wait again.
+    let secondDecision = box.withValue { value -> ScreenStreamSession.StopAction in value.requestStop() }
+    guard case .stop = secondDecision else {
+        Issue.record("Expected immediate stop after start completion")
+        return
+    }
+}
+
 @Test(
     .tags(.requiresTCC),
     .enabled(if: CGPreflightScreenCaptureAccess(), "Screen Recording permission is required")

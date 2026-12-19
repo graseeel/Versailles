@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import LocalAuthentication
 import Speech
 import Testing
 import VersaillesCore
@@ -124,4 +125,171 @@ private final class URLRecorder: @unchecked Sendable {
     try await store.removeSecret(for: ref)
     let removed = try await store.secret(for: ref)
     #expect(removed == nil)
+}
+
+@Test func keychainBackendQueriesMatchTheDocumentedModes() {
+    let ref = SecretRef(name: "versailles.test.query")
+    let store = KeychainSecretStore(service: "dev.versailles.tests", accessGroup: "TEAMID.dev.versailles")
+
+    let dataProtection = store.baseQuery(for: ref, implementation: .dataProtection)
+    #expect(dataProtection[kSecUseDataProtectionKeychain as String] as? Bool == true)
+    #expect(dataProtection[kSecAttrAccessGroup as String] as? String == "TEAMID.dev.versailles")
+    #expect(dataProtection[kSecAttrService as String] as? String == "dev.versailles.tests")
+    #expect(dataProtection[kSecAttrAccount as String] as? String == "versailles.test.query")
+    #expect(dataProtection[kSecClass as String] as? String == kSecClassGenericPassword as String)
+    #expect(dataProtection[kSecAttrSynchronizable as String] as? Bool == false)
+    let dpContext = dataProtection[kSecUseAuthenticationContext as String] as? LAContext
+    #expect(dpContext?.interactionNotAllowed == true)
+
+    let legacy = store.baseQuery(for: ref, implementation: .legacyLogin)
+    #expect(legacy[kSecUseDataProtectionKeychain as String] == nil)
+    #expect(legacy[kSecAttrAccessGroup as String] == nil)
+    #expect(legacy[kSecAttrService as String] as? String == "dev.versailles.tests")
+    #expect(legacy[kSecAttrAccount as String] as? String == "versailles.test.query")
+    #expect(legacy[kSecAttrSynchronizable as String] as? Bool == false)
+    let legacyContext = legacy[kSecUseAuthenticationContext as String] as? LAContext
+    #expect(legacyContext?.interactionNotAllowed == true)
+}
+
+@Test func keychainFallbackOnlyHappensForMissingEntitlement() {
+    #expect(KeychainSecretStore.shouldFallBackToLegacyLogin(status: errSecMissingEntitlement))
+    #expect(KeychainSecretStore.shouldFallBackToLegacyLogin(status: -34018))
+    #expect(!KeychainSecretStore.shouldFallBackToLegacyLogin(status: errSecInteractionNotAllowed))
+    #expect(!KeychainSecretStore.shouldFallBackToLegacyLogin(status: errSecUserCanceled))
+    #expect(!KeychainSecretStore.shouldFallBackToLegacyLogin(status: -128))
+    #expect(!KeychainSecretStore.shouldFallBackToLegacyLogin(status: errSecItemNotFound))
+    #expect(!KeychainSecretStore.shouldFallBackToLegacyLogin(status: errSecSuccess))
+}
+
+@Test func keychainPerformWriteRetriesUpdateOnceOnDuplicateItemRace() {
+    var updateCalls = 0
+    var addCalls = 0
+    let status = KeychainSecretStore.performWrite(
+        update: {
+            updateCalls += 1
+            return updateCalls == 1 ? errSecItemNotFound : errSecSuccess
+        },
+        add: {
+            addCalls += 1
+            return errSecDuplicateItem
+        }
+    )
+    #expect(status == errSecSuccess)
+    #expect(updateCalls == 2)
+    #expect(addCalls == 1)
+
+    // Non-duplicate add failure is surfaced without a spurious retry.
+    var failUpdateCalls = 0
+    let failStatus = KeychainSecretStore.performWrite(
+        update: {
+            failUpdateCalls += 1
+            return errSecItemNotFound
+        },
+        add: { errSecInteractionNotAllowed }
+    )
+    #expect(failStatus == errSecInteractionNotAllowed)
+    #expect(failUpdateCalls == 1)
+}
+
+private final class RecordingLogSink: LogSink, @unchecked Sendable {
+    private let lock = NSLock()
+    private var entries: [(level: LogLevel, category: String, message: String)] = []
+
+    func log(_ level: LogLevel, category: String, _ message: String) {
+        lock.lock()
+        entries.append((level, category, message))
+        lock.unlock()
+    }
+
+    func recorded() -> [(level: LogLevel, category: String, message: String)] {
+        lock.lock()
+        defer { lock.unlock() }
+        return entries
+    }
+}
+
+@Test(.tags(.requiresTCC)) func keychainRoundTripOverwriteSingleFallbackLogAndConcurrentSameNewKey() async throws {
+    let sink = RecordingLogSink()
+    let store = KeychainSecretStore(service: "dev.versailles.tests.vauban", logSink: sink)
+    let ref = SecretRef(name: "versailles.test.overwrite.\(UUID().uuidString)")
+    let raceRef = SecretRef(name: "versailles.test.race.\(UUID().uuidString)")
+
+    // Read of absent item first, then writes that trigger the one-time -34018 fallback (when unsigned).
+    do {
+        _ = try await store.secret(for: ref)
+        try await store.setSecret(Secret("first-test-value"), for: ref)
+    } catch {
+        try? await store.removeSecret(for: ref)
+        try? await store.removeSecret(for: raceRef)
+        try Test.cancel("Keychain unavailable in this session (expected over SSH): \(error)")
+    }
+
+    do {
+        #expect(try await store.secret(for: ref) == Secret("first-test-value"))
+        try await store.setSecret(Secret("second-test-value"), for: ref)
+        #expect(try await store.secret(for: ref) == Secret("second-test-value"))
+
+        // Concurrent creation of the exact same new key must not fail with -25299.
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for index in 0..<8 {
+                group.addTask {
+                    try await store.setSecret(Secret("race-value-\(index)"), for: raceRef)
+                }
+            }
+            try await group.waitForAll()
+        }
+        let raceValue = try await store.secret(for: raceRef)
+        #expect(raceValue?.reveal().hasPrefix("race-value-") == true)
+
+        let fallbackLogs = sink.recorded().filter { $0.category == "secrets" }
+        if await store.resolvedImplementation() == .legacyLogin {
+            #expect(fallbackLogs.count == 1)
+        }
+        for entry in fallbackLogs {
+            #expect(!entry.message.contains("first-test-value"))
+            #expect(!entry.message.contains("second-test-value"))
+            #expect(!entry.message.contains(ref.name))
+            #expect(!entry.message.contains(raceRef.name))
+        }
+
+        try await store.removeSecret(for: ref)
+        try await store.removeSecret(for: raceRef)
+        #expect(try await store.secret(for: ref) == nil)
+        // Deleting an already-absent secret is idempotent.
+        try await store.removeSecret(for: ref)
+    } catch {
+        try? await store.removeSecret(for: ref)
+        try? await store.removeSecret(for: raceRef)
+        throw error
+    }
+}
+
+@Test func keychainAutomaticBackendStartsUnresolvedAndDefaultsToAutomatic() async {
+    let store = KeychainSecretStore(service: "dev.versailles.tests")
+    #expect(store.backend == .automatic)
+    #expect(store.service == "dev.versailles.tests")
+    await #expect(store.resolvedImplementation() == nil)
+
+    let forced = KeychainSecretStore(service: "dev.versailles.tests", backend: .legacyLogin)
+    #expect(forced.backend == .legacyLogin)
+}
+
+@Test func keychainErrorsNeverContainSecretValuesAndSurfaceAsSystem() async {
+    // Whatever the session allows, a thrown keychain error must be `.system` metadata only:
+    // operation, OSStatus — never the secret value, account or service contents.
+    let secretValue = "test-only-not-a-real-secret"
+    let store = KeychainSecretStore(service: "dev.versailles.tests", backend: .legacyLogin)
+    let ref = SecretRef(name: "versailles.test.error-shape-\(UUID().uuidString)")
+    do {
+        try await store.setSecret(Secret(secretValue), for: ref)
+        try? await store.removeSecret(for: ref)
+    } catch {
+        guard case .system = error as? VersaillesError else {
+            Issue.record("keychain failure must surface as VersaillesError.system, got \(error)")
+            return
+        }
+        let description = String(describing: error)
+        #expect(!description.contains(secretValue))
+        #expect(!description.contains(ref.name))
+    }
 }

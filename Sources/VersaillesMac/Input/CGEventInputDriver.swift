@@ -4,6 +4,30 @@ import os
 import VersaillesCore
 import VersaillesPlatform
 
+/// A real user input event on the Mac driver variant, carrying the global mouse-down position.
+///
+/// The portable `UserInputEvent` (VersaillesPlatform) has no payload for clicks; this variant
+/// exists so callers that must know *where* the user clicked (e.g. the session bridge that
+/// replaces `SessionMouseDown`) never have to pair two streams by arrival order.
+public enum MacUserInputEvent: Hashable, Sendable {
+    case escapePressed(Date)
+    case mouseMoved
+    /// Mouse button pressed by the user; `point` is the global location of the `CGEvent`
+    /// itself, in points (top-left origin, y down — the `CGEvent.location` convention).
+    case mouseClicked(point: Point)
+    case keyPressed
+
+    /// The portable equivalent event, for bridges that only need the interruption signal.
+    public var portable: UserInputEvent {
+        switch self {
+        case let .escapePressed(date): .escapePressed(date)
+        case .mouseMoved: .mouseMoved
+        case .mouseClicked: .mouseClicked
+        case .keyPressed: .keyPressed
+        }
+    }
+}
+
 /// Injects synthetic mouse, keyboard and scroll events via `CGEvent` and monitors real user input.
 ///
 /// Synthetic events are stamped with `agentTag` in `CGEventField.eventSourceUserData` using a
@@ -16,14 +40,35 @@ public final class CGEventInputDriver: InputDriver, @unchecked Sendable {
     private var lifecycleState = TapLifecycleState()
     private let activeTapPort = OSAllocatedUnfairLock<UncheckedBox<CFMachPort?> >(initialState: UncheckedBox(value: nil))
     private let monitorStatus = OSAllocatedUnfairLock<VersaillesError?>(initialState: nil)
-    private lazy var activityHub: UserActivityHub = UserActivityHub(
-        onFirstSubscriber: { [weak self] in
+    /// Combined subscriber gate (item B, rodada 5): the shared tap starts on the first
+    /// subscriber of either hub and stops only when the last subscriber of EITHER hub leaves.
+    /// Previously each hub called `stopMonitoring` on its own last removal, killing the tap
+    /// under the surviving hub's subscribers.
+    lazy var tapSubscriptionGate: TapSubscriptionGate = TapSubscriptionGate(
+        onStart: { [weak self] in
             _ = self?.startMonitoring()
         },
-        onLastSubscriberRemoved: { [weak self] in
+        onStop: { [weak self] in
             self?.stopMonitoring()
         }
     )
+
+    private lazy var activityHub: UserActivityHub = {
+        let hub = UserActivityHub()
+        hub.tapGate = tapSubscriptionGate
+        hub.onFinishAll = { [weak self] in self?.tapSubscriptionGate.hubEmptied(isMac: false) }
+        return hub
+    }()
+
+    /// Broadcast hub for the Mac variant stream. Shares the tap lifecycle with `activityHub`
+    /// through `tapSubscriptionGate` (combined count, qualquer hub): the biblical rule became
+    /// "tap stops only when the last subscriber of EITHER hub leaves".
+    private lazy var macActivityHub: MacUserActivityHub = {
+        let hub = MacUserActivityHub()
+        hub.tapGate = tapSubscriptionGate
+        hub.onFinishAll = { [weak self] in self?.tapSubscriptionGate.hubEmptied(isMac: true) }
+        return hub
+    }()
 
     private enum MonitorPhase {
         case stopped
@@ -84,6 +129,31 @@ public final class CGEventInputDriver: InputDriver, @unchecked Sendable {
     /// records `VersaillesError.permissionDenied(.inputMonitoring)` and the stream remains silent.
     public var userActivity: AsyncStream<UserInputEvent> {
         activityHub.makeStream()
+    }
+
+    /// Mac variant of `userActivity` whose `.mouseClicked` carries the global point of the
+    /// mouse-down event.
+    ///
+    /// Semantics mirror `userActivity` exactly — each access returns an independent broadcast
+    /// subscriber, the listen-only `CGEventTap` starts lazily on the first subscriber and is
+    /// removed entirely (run-loop source included) when the last subscriber leaves — with two
+    /// differences for the consumer:
+    ///
+    /// - mouse-down events yield `.mouseClicked(point:)` with the `CGEvent.location` of the
+    ///   event itself (never a position sampled from a second stream), so the click point and
+    ///   the click can never get mismatched;
+    /// - synthetic events are filtered on three signals for every event type (mouse-down,
+    ///   move and keyboard alike, on both this variant and the portable stream): the agent tag
+    ///   (`CGInputMapping.defaultAgentEventTag`, `0x5645_5253_0000_0001`), a non-HID event
+    ///   source (`eventSourceStateID != hidSystemState`) and events sourced from this process
+    ///   (`eventSourceUnixProcessID == getpid()`).
+    ///
+    /// Intended replacement for the `SessionMouseDown` bridge in `AppShell/`: subscribe here,
+    /// keep the set of streams the session needs, and yield `event.portable` downstream.
+    /// If macOS denies Input Monitoring the stream stays silent and `lastMonitoringError`
+    /// records `permissionDenied(.inputMonitoring)`, exactly like `userActivity`.
+    public var userActivityWithMouseDownPoint: AsyncStream<MacUserInputEvent> {
+        macActivityHub.makeStream()
     }
 
     /// Whether the listen-only `CGEventTap` monitor is currently running.
@@ -431,15 +501,33 @@ public final class CGEventInputDriver: InputDriver, @unchecked Sendable {
         let userData = event.getIntegerValueField(.eventSourceUserData)
         let keyCode = (type == .keyDown) ? event.getIntegerValueField(.keyboardEventKeycode) : 0
         let isAutoRepeat = (type == .keyDown) ? (event.getIntegerValueField(.keyboardEventAutorepeat) != 0) : false
+        let now = Date()
+        let sourceStateID = event.getIntegerValueField(.eventSourceStateID)
+        let sourceUnixProcessID = event.getIntegerValueField(.eventSourceUnixProcessID)
 
-        if let classified = classifier.classify(
+        // One classification per event, with the full synthetic filter (agent tag, non-HID
+        // source, own PID) on every signal: mouse-downs, moves and keys alike. Both the
+        // portable and Mac-variant streams consume the same verdict.
+        guard let classified = classifier.classify(
             type: type,
             keyCode: keyCode,
             isAutoRepeat: isAutoRepeat,
             userData: userData,
-            timestamp: Date()
-        ) {
-            activityHub.yield(classified)
+            sourceStateID: sourceStateID,
+            sourceUnixProcessID: sourceUnixProcessID,
+            timestamp: now
+        ) else { return }
+
+        activityHub.yield(classified)
+        switch classified {
+        case .escapePressed:
+            macActivityHub.yield(.escapePressed(now))
+        case .mouseMoved:
+            macActivityHub.yield(.mouseMoved)
+        case .mouseClicked:
+            macActivityHub.yield(.mouseClicked(point: Point(x: event.location.x, y: event.location.y)))
+        case .keyPressed:
+            macActivityHub.yield(.keyPressed)
         }
     }
 }

@@ -322,6 +322,7 @@ public final class ScreenCaptureKitSource: ScreenSource, @unchecked Sendable {
 final class ScreenStreamEmitter: @unchecked Sendable {
     private let continuation: AsyncThrowingStream<ScreenFrame, Error>.Continuation
     private let finished = MacLockedState(false)
+    private let startupFailure = MacLockedState<VersaillesError?>(nil)
 
     init(continuation: AsyncThrowingStream<ScreenFrame, Error>.Continuation) {
         self.continuation = continuation
@@ -330,6 +331,23 @@ final class ScreenStreamEmitter: @unchecked Sendable {
     func yield(_ frame: ScreenFrame) {
         guard !finished.read({ $0 }) else { return }
         continuation.yield(frame)
+    }
+
+    /// Records a startup failure so a later clean `stop()` cannot swallow it (finish is once-only).
+    func recordStartupFailure(_ error: VersaillesError) {
+        startupFailure.withValue { value in
+            if value == nil { value = error }
+        }
+    }
+
+    /// Finishes the stream for a stop: with the recorded startup failure when there is one,
+    /// otherwise cleanly.
+    func finishForStop() {
+        if let failure = startupFailure.read({ $0 }) {
+            finish(throwing: failure)
+        } else {
+            finish()
+        }
     }
 
     func finish(throwing error: (any Error)? = nil) {
@@ -401,9 +419,48 @@ final class ScreenStreamSession: NSObject, SCStreamDelegate, @unchecked Sendable
         var stopRequested = false
         var requestedActivity: CaptureActivity?
         var startWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+
+        /// Marks a stop. While a start is in flight the caller must wait for it (`waitForStart`);
+        /// otherwise the session is stopped now and its stream/output are handed over.
+        mutating func requestStop() -> StopAction {
+            guard !stopped else { return .none }
+            stopRequested = true
+            if startInProgress {
+                return .waitForStart
+            }
+            stopped = true
+            started = false
+            let stream = self.stream
+            let output = self.output
+            self.stream = nil
+            self.output = nil
+            return .stop(stream, output)
+        }
+
+        /// Finishes a successful start. Returns activity requested *after* the caller read the
+        /// desired activity (which must still be applied) and resumes start waiters. Activity
+        /// equal to the applied one is consumed; newer activity is never discarded here.
+        mutating func completeStart(appliedActivity: CaptureActivity) -> (pendingActivity: CaptureActivity?, waiters: [CheckedContinuation<Void, Never>]) {
+            startInProgress = false
+            started = !(stopRequested || stopped)
+            let pendingActivity = requestedActivity != nil && requestedActivity != appliedActivity ? requestedActivity : nil
+            if requestedActivity == appliedActivity {
+                requestedActivity = nil
+            }
+            let waiters = Array(startWaiters.values)
+            startWaiters.removeAll()
+            return (pendingActivity, waiters)
+        }
+
+        /// Clears the pending activity only if it is still the one that was just applied.
+        mutating func clearRequestedActivity(ifCurrent activity: CaptureActivity) {
+            if requestedActivity == activity {
+                requestedActivity = nil
+            }
+        }
     }
 
-    private enum StopAction {
+    enum StopAction {
         case none
         case waitForStart
         case stop(SCStream?, ScreenStreamOutputHandler?)
@@ -475,15 +532,17 @@ final class ScreenStreamSession: NSObject, SCStreamDelegate, @unchecked Sendable
         do {
             try stream.addStreamOutput(output, type: .screen, sampleHandlerQueue: sampleQueue)
         } catch {
-            clearFailedStart(stream: stream)
-            throw ScreenCaptureErrorMapper.map(error)
+            let mapped = ScreenCaptureErrorMapper.map(error)
+            clearFailedStart(stream: stream, error: mapped, isCancellation: error is CancellationError)
+            throw mapped
         }
 
         do {
             try await Self.startCapture(stream)
         } catch {
-            clearFailedStart(stream: stream)
-            throw ScreenCaptureErrorMapper.map(error)
+            let mapped = ScreenCaptureErrorMapper.map(error)
+            clearFailedStart(stream: stream, error: mapped, isCancellation: error is CancellationError)
+            throw mapped
         }
 
         let desiredActivity = state.read { $0.requestedActivity ?? activity }
@@ -492,16 +551,20 @@ final class ScreenStreamSession: NSObject, SCStreamDelegate, @unchecked Sendable
             try? await stream.updateConfiguration(configuration(for: desiredActivity))
         }
 
-        let waiters = state.withValue { value -> [CheckedContinuation<Void, Never>] in
-            value.startInProgress = false
-            value.started = !(value.stopRequested || value.stopped)
-            value.requestedActivity = nil
-            let waiters = Array(value.startWaiters.values)
-            value.startWaiters.removeAll()
-            return waiters
+        let completion = state.withValue { value -> (pendingActivity: CaptureActivity?, waiters: [CheckedContinuation<Void, Never>], started: Bool) in
+            let result = value.completeStart(appliedActivity: desiredActivity)
+            return (result.pendingActivity, result.waiters, value.started)
         }
-        for waiter in waiters {
+        for waiter in completion.waiters {
             waiter.resume()
+        }
+        // Activity requested between reading `desiredActivity` and completing the start was
+        // not applied yet; apply it now instead of losing it.
+        if let pendingActivity = completion.pendingActivity, completion.started {
+            try? await stream.updateConfiguration(configuration(for: pendingActivity))
+            state.withValue { value in
+                value.clearRequestedActivity(ifCurrent: pendingActivity)
+            }
         }
     }
 
@@ -518,32 +581,19 @@ final class ScreenStreamSession: NSObject, SCStreamDelegate, @unchecked Sendable
         guard let stream else { return }
         try? await stream.updateConfiguration(configuration(for: activity))
         state.withValue { value in
-            if value.requestedActivity == activity {
-                value.requestedActivity = nil
-            }
+            value.clearRequestedActivity(ifCurrent: activity)
         }
     }
 
     func stop() async {
         while true {
             let action = state.withValue { value -> StopAction in
-                guard !value.stopped else { return .none }
-                value.stopRequested = true
-                if value.startInProgress {
-                    return .waitForStart
-                }
-                value.stopped = true
-                value.started = false
-                let stream = value.stream
-                let output = value.output
-                value.stream = nil
-                value.output = nil
-                return .stop(stream, output)
+                value.requestStop()
             }
 
             switch action {
             case .none:
-                emitter.finish()
+                emitter.finishForStop()
                 return
             case .waitForStart:
                 await waitForStartCompletion()
@@ -554,7 +604,7 @@ final class ScreenStreamSession: NSObject, SCStreamDelegate, @unchecked Sendable
                 if let stream {
                     try? await Self.stopCapture(stream)
                 }
-                emitter.finish()
+                emitter.finishForStop()
                 return
             }
         }
@@ -582,7 +632,13 @@ final class ScreenStreamSession: NSObject, SCStreamDelegate, @unchecked Sendable
         emitter.finish(throwing: ScreenCaptureErrorMapper.map(error))
     }
 
-    private func clearFailedStart(stream: SCStream) {
+    private func clearFailedStart(stream: SCStream, error: VersaillesError, isCancellation: Bool) {
+        // A failed startup must surface to the consumer as a stream error, not a clean end:
+        // record it on the emitter before any stop() can finish the stream cleanly.
+        // Cancellation is not a failure; the consumer observes a clean end.
+        if !isCancellation {
+            emitter.recordStartupFailure(error)
+        }
         let result = state.withValue { value -> (output: ScreenStreamOutputHandler?, waiters: [CheckedContinuation<Void, Never>]) in
             value.startInProgress = false
             value.started = false

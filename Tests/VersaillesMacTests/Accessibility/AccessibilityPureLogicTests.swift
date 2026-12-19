@@ -56,6 +56,46 @@ import VersaillesTestSupport
     #expect(probe.maximumActive == 1)
 }
 
+@Test func snapshotBudgetBornBeforeResolveAndLockWaitIsChargedEndToEnd() async {
+    let reader = AXAccessibilityReader(snapshotTimeBudgetMilliseconds: 150)
+    let section = SynchronousCriticalSection()
+    let holderEntered = MacLockedState(false)
+    let secondRemaining = MacLockedState<UInt64?>(nil)
+
+    let holder = Task {
+        section.withLock {
+            holderEntered.withValue { $0 = true }
+            Thread.sleep(forTimeInterval: 0.08)
+        }
+    }
+    for _ in 0..<200 where !holderEntered.read({ $0 }) {
+        try? await Task.sleep(nanoseconds: 1_000_000)
+    }
+    #expect(holderEntered.read { $0 })
+
+    // The second snapshot follows snapshot()'s ordering: budget born first, then the lock wait
+    // (and, in the reader, application resolution before the lock) is charged against it.
+    let secondStarted = DispatchTime.now().uptimeNanoseconds
+    let secondBudget = reader.makeSnapshotBudget(startedNanoseconds: secondStarted)
+    let second = Task {
+        section.withLock {
+            secondRemaining.withValue { $0 = secondBudget.remainingNanoseconds() }
+        }
+    }
+    await second.value
+    await holder.value
+
+    let remaining = secondRemaining.read { $0 } ?? UInt64.max
+    // 150 ms budget minus 5 ms reserve minus ~80 ms lock wait: roughly 65 ms left, never a fresh 145 ms.
+    #expect(remaining < 100_000_000)
+    #expect(remaining > 20_000_000)
+}
+
+@Test func accessibilityReaderDefaultsToANonNilStderrLogSink() {
+    #expect(AXAccessibilityReader().testingUsesDefaultStderrLogSink)
+    #expect(!AXAccessibilityReader(logSink: FakeLogSink()).testingUsesDefaultStderrLogSink)
+}
+
 @Test func accessibilityObserverRunLoopStopsAfterStopRequest() {
     let runLoop = AccessibilityObserverRunLoop()
     runLoop.stop()

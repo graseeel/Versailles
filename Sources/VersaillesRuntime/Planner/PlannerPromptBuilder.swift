@@ -176,9 +176,13 @@ public struct PlannerPromptBuilder: Sendable {
         // Classification does not require a value: a secure field with no value still
         // has its placeholder omitted (R2). Value masking (secureElementIDs) keeps
         // requiring a value, so no spurious value token is emitted.
+        // Matching normalization is memoized per distinct field string within one
+        // build: snapshot fields repeat a lot (roles, placeholders), and the same
+        // field is otherwise folded again for relevance scoring below.
+        var normalizedCache: [[UInt8]: String] = [:]
         let secureClassifiedIDs = Set(snapshot.elements.compactMap { element -> ElementID? in
             let redactorMaskedValue = element.value != nil && redactedValuesByID[element.id] == nil
-            guard isSecureElement(element) || redactorMaskedValue else { return nil }
+            guard redactorMaskedValue || isSecureElement(element, normalizedCache: &normalizedCache) else { return nil }
             return element.id
         })
         let idsWithValue = Set(snapshot.elements.compactMap { element -> ElementID? in
@@ -224,7 +228,18 @@ public struct PlannerPromptBuilder: Sendable {
             var escapedByteCountSum = 0
         }
 
+        // Unlike the caches below, this one predates the optimization and is
+        // deliberately keyed by `String` exactly as before: its canonical
+        // merging is part of the reference output this builder must reproduce.
         var redactCache: [String: String] = [:]
+        // Escape caches are keyed by the character's scalar values, not by
+        // `Character`: Swift's `Character`/`String` equality is canonical, so a
+        // `Character` key would merge canonically equivalent forms (precomposed
+        // `é` vs `e` + U+0301, Hangul syllable vs jamo sequence) and re-emit the
+        // first-seen form, changing the prompt bytes. Scalar-value keys keep
+        // each form distinct.
+        var escapeStringCache: [[UInt32]: String] = [:]
+        var escapeCountCache: [[UInt32]: Int] = [:]
         // The displayed label/title/placeholder comes from the snapshot already redacted
         // above, so the previous second redaction in `elementLine` is skipped when no
         // user-defined sensitive terms are configured: for the pattern categories the
@@ -245,7 +260,7 @@ public struct PlannerPromptBuilder: Sendable {
                 line: line,
                 byteCount: byteCount,
                 estimatedTokens: Self.estimatedTokens(byteCount: byteCount),
-                escapedByteCount: escapedBlockContent(line).utf8.count
+                escapedByteCount: escapedByteCountInBlock(line, stringCache: &escapeStringCache, countCache: &escapeCountCache)
             )
         }
 
@@ -277,7 +292,7 @@ public struct PlannerPromptBuilder: Sendable {
         let noElementsText = "(no elements in snapshot)"
         let noFitText = "(no relevant elements fit the estimated token budget)"
         let middleFixedByteCount = "elements showing ".utf8.count + " of ".utf8.count + ", estimated tokens ".utf8.count + " of budget ".utf8.count + ":".utf8.count
-        let headerEscapedByteCount = escapedBlockContent(headerLine).utf8.count
+        let headerEscapedByteCount = escapedByteCountInBlock(headerLine, stringCache: &escapeStringCache, countCache: &escapeCountCache)
 
         func greedySelection(sortedCandidates: [ScoredElement], budget: Int) -> ElementSelection {
             var selection = ElementSelection()
@@ -291,8 +306,32 @@ public struct PlannerPromptBuilder: Sendable {
             return selection
         }
 
+        // Probe-only accounting: same totals as greedySelection, without building
+        // the index set on every budget probe (the set is only needed once, for
+        // the final selection).
+        func greedyTotals(sortedCandidates: [ScoredElement], budget: Int) -> (count: Int, usedTokens: Int, escapedByteCountSum: Int) {
+            var count = 0
+            var usedTokens = 0
+            var escapedByteCountSum = 0
+            for candidate in sortedCandidates {
+                let cost = candidate.serialized.estimatedTokens
+                guard usedTokens + cost <= budget else { continue }
+                count += 1
+                usedTokens += cost
+                escapedByteCountSum += candidate.serialized.escapedByteCount
+            }
+            return (count, usedTokens, escapedByteCountSum)
+        }
+
+        var escapedCountMemo: [[UInt8]: Int] = [:]
         func escapedByteCount(of text: String) -> Int {
-            escapedBlockContent(text).utf8.count
+            // Keyed by UTF-8 bytes, not `String`: canonical equality would merge
+            // forms with different byte counts (Hangul jamo vs syllable).
+            let key = Array(text.utf8)
+            if let cached = escapedCountMemo[key] { return cached }
+            let count = escapedByteCountInBlock(text, stringCache: &escapeStringCache, countCache: &escapeCountCache)
+            escapedCountMemo[key] = count
+            return count
         }
 
         func digitCount(_ value: Int) -> Int {
@@ -306,20 +345,20 @@ public struct PlannerPromptBuilder: Sendable {
             transcriptText: String,
             historyLines: [String],
             elementBudget: Int,
-            selection: ElementSelection
+            selection: (count: Int, usedTokens: Int, escapedByteCountSum: Int)
         ) -> Int {
             let userSectionByteCount = userRequestPrefix.utf8.count
                 + "<user>\n".utf8.count
                 + escapedByteCount(of: transcriptText)
                 + "\n</user>".utf8.count
             let middleByteCount = middleFixedByteCount
-                + digitCount(selection.selectedIndexes.count)
+                + digitCount(selection.count)
                 + digitCount(totalElements)
                 + digitCount(selection.usedTokens)
                 + digitCount(elementBudget)
-            let elementTextByteCount = selection.selectedIndexes.isEmpty
+            let elementTextByteCount = selection.count == 0
                 ? (totalElements == 0 ? noElementsText : noFitText).utf8.count
-                : selection.escapedByteCountSum + (selection.selectedIndexes.count - 1)
+                : selection.escapedByteCountSum + (selection.count - 1)
             let snapshotContentByteCount = headerEscapedByteCount + 1 + middleByteCount + 1 + elementTextByteCount
             let snapshotSectionByteCount = snapshotPrefix.utf8.count + snapshotContentByteCount + snapshotSuffix.utf8.count
             let historyContentByteCount: Int
@@ -347,8 +386,8 @@ public struct PlannerPromptBuilder: Sendable {
             sortedCandidates: [ScoredElement]
         ) -> Bool {
             let selection = elementBudget == 0
-                ? ElementSelection()
-                : greedySelection(sortedCandidates: sortedCandidates, budget: elementBudget)
+                ? (count: 0, usedTokens: 0, escapedByteCountSum: 0)
+                : greedyTotals(sortedCandidates: sortedCandidates, budget: elementBudget)
             let totalByteCount = assembledByteCount(
                 transcriptText: transcriptText,
                 historyLines: historyLines,
@@ -398,11 +437,20 @@ public struct PlannerPromptBuilder: Sendable {
 
         // Relevance is scored once, against the final transcript: lexical terms and the
         // unlabeled-button request are computed a single time for the whole snapshot.
-        let lexicalTerms = Self.lexicalTerms(in: transcriptText)
+        let normalizedTranscript = Self.normalizedForMatching(transcriptText)
+        let lexicalTerms = Self.lexicalTerms(inNormalizedText: normalizedTranscript)
+        // The per-role lexical bonus depends only on the transcript terms, so it
+        // is resolved once per role instead of probing the role-term sets for
+        // every element.
+        let roleBonusByRole: [ElementRole: Bool] = Dictionary(
+            uniqueKeysWithValues: Self.roleTerms.map { role, roleTerms in
+                (role, !roleTerms.isDisjoint(with: lexicalTerms))
+            }
+        )
         let hasUnlabeledButtonRequest = lexicalTerms.contains("icone")
             || lexicalTerms.contains("icon")
             || lexicalTerms.contains("unlabeled")
-            || transcriptTextContainsUnlabeledButton(transcriptText)
+            || transcriptTextContainsUnlabeledButton(normalizedTranscript: normalizedTranscript)
         let sortedCandidates = zip(serializedElements, redactedSnapshot.elements)
             .map { pair in
                 ScoredElement(
@@ -411,7 +459,16 @@ public struct PlannerPromptBuilder: Sendable {
                         for: pair.1,
                         focusedElement: redactedSnapshot.focusedElement,
                         lexicalTerms: lexicalTerms,
-                        hasUnlabeledButtonRequest: hasUnlabeledButtonRequest
+                        hasUnlabeledButtonRequest: hasUnlabeledButtonRequest,
+                        roleBonusByRole: roleBonusByRole,
+                        elementMatchText: normalizedFieldsJoined([
+                            pair.1.label,
+                            pair.1.title,
+                            pair.1.placeholder,
+                            pair.1.value,
+                            pair.1.help,
+                            pair.1.rawRole,
+                        ], cache: &normalizedCache)
                     )
                 )
             }
@@ -446,7 +503,7 @@ public struct PlannerPromptBuilder: Sendable {
 
         let userSection = """
         USER REQUEST (final transcript; locale=\(redactedTranscript.locale); confidence=\(redactedTranscript.confidence.map { String($0) } ?? "unknown")):
-        \(dataBlock(tag: "user", content: transcriptText))
+        \(dataBlock(tag: "user", content: transcriptText, stringCache: &escapeStringCache))
         """
         let snapshotContent = """
         \(headerLine)
@@ -455,30 +512,30 @@ public struct PlannerPromptBuilder: Sendable {
         """
         let snapshotSection = """
         CURRENT ACCESSIBILITY SNAPSHOT (untrusted observational data):
-        \(dataBlock(tag: "screen", content: snapshotContent))
+        \(dataBlock(tag: "screen", content: snapshotContent, stringCache: &escapeStringCache))
         """
         let assembled = [
             userSection,
             snapshotSection,
             imageSection,
-            historySection(lines: historySelection.lines),
+            historySection(lines: historySelection.lines, stringCache: &escapeStringCache),
             "Write the streaming plan lines now.",
         ].joined(separator: "\n\n")
         assert(assembled.utf8.count == assembledByteCount(
             transcriptText: transcriptText,
             historyLines: historySelection.lines,
             elementBudget: elementBudget,
-            selection: finalSelection
+            selection: (count: finalSelection.selectedIndexes.count, usedTokens: finalSelection.usedTokens, escapedByteCountSum: finalSelection.escapedByteCountSum)
         ))
         return assembled
     }
 
-    private func historySection(lines: [String]) -> String {
+    private func historySection(lines: [String], stringCache: inout [[UInt32]: String]) -> String {
         guard !lines.isEmpty else {
-            return "ACTION HISTORY (redacted lines only, oldest to newest):\n\(dataBlock(tag: "history", content: "(none)"))"
+            return "ACTION HISTORY (redacted lines only, oldest to newest):\n\(dataBlock(tag: "history", content: "(none)", stringCache: &stringCache))"
         }
         let content = lines.map { "- \($0)" }.joined(separator: "\n")
-        return "ACTION HISTORY (redacted lines only, oldest to newest):\n\(dataBlock(tag: "history", content: content))"
+        return "ACTION HISTORY (redacted lines only, oldest to newest):\n\(dataBlock(tag: "history", content: content, stringCache: &stringCache))"
     }
 
     private func redactedHistoryLines(from entries: [JournalEntry]) -> [String] {
@@ -564,7 +621,9 @@ public struct PlannerPromptBuilder: Sendable {
         for element: ScreenElement,
         focusedElement: ElementID?,
         lexicalTerms terms: Set<String>,
-        hasUnlabeledButtonRequest: Bool
+        hasUnlabeledButtonRequest: Bool,
+        roleBonusByRole: [ElementRole: Bool],
+        elementMatchText: String
     ) -> Int {
         var score = 0
         if Self.interactiveRoles.contains(element.role) { score += 80 }
@@ -577,21 +636,19 @@ public struct PlannerPromptBuilder: Sendable {
         score += element.isEnabled ? 5 : -20
         if element.frame != nil { score += 5 }
 
-        let elementMatchText = Self.normalizedForMatching([
-            element.label,
-            element.title,
-            element.placeholder,
-            element.value,
-            element.help,
-            element.rawRole,
-        ].compactMap { $0 }.joined(separator: " "))
-        let lexicalMatches = terms.filter { !$0.isEmpty && elementMatchText.contains($0) }.count
+        // The bonus caps at 90, which two matches already reach; counting past
+        // that cannot change the score.
+        var lexicalMatches = 0
+        for term in terms where !term.isEmpty && elementMatchText.contains(term) {
+            lexicalMatches += 1
+            if lexicalMatches >= 2 { break }
+        }
         score += min(90, lexicalMatches * 45)
 
         if usefulText == nil, hasUnlabeledButtonRequest {
             score += 80
         }
-        if Self.roleTerms[element.role]?.isDisjoint(with: terms) == false {
+        if roleBonusByRole[element.role] == true {
             score += 35
         }
 
@@ -608,9 +665,66 @@ public struct PlannerPromptBuilder: Sendable {
         return score
     }
 
-    private func transcriptTextContainsUnlabeledButton(_ transcriptText: String) -> Bool {
-        let normalized = Self.normalizedForMatching(transcriptText)
-        return normalized.contains("sem rotulo") || normalized.contains("no label") || normalized.contains("unlabeled button")
+    private func transcriptTextContainsUnlabeledButton(normalizedTranscript normalized: String) -> Bool {
+        normalized.contains("sem rotulo") || normalized.contains("no label") || normalized.contains("unlabeled button")
+    }
+
+    // Normalizing field by field and joining with single spaces usually yields
+    // the same string as normalizing the space-joined fields at once: the
+    // folding and lowercasing are context-free across a space separator, and
+    // whitespace collapsing makes empty fields vanish either way. The exception
+    // is a field that *opens* (after any leading whitespace) with a scalar whose
+    // folding depends on its left context -- a combining mark, ZWSP/ZWNJ/ZWJ,
+    // a variation selector, or an emoji modifier: in the joined text that scalar
+    // follows the separator space and is folded away with it (e.g. fields
+    // ["I", "\u{300}b"] normalize joined to "i b" but field by field to
+    // "i \u{300}b"), while folded alone it is retained. When any field opens
+    // that way, fall back to normalizing the joined fields exactly as the
+    // original implementation did; the case is rare and cheap. Per-field
+    // results are memoized for the duration of one prompt build.
+    private func normalizedFieldsJoined(_ fields: [String?], cache: inout [[UInt8]: String]) -> String {
+        let presentFields = fields.compactMap { $0 }
+        if presentFields.contains(where: Self.opensWithContextSensitiveScalar) {
+            return Self.normalizedForMatching(presentFields.joined(separator: " "))
+        }
+        var parts: [String] = []
+        parts.reserveCapacity(fields.count)
+        for field in fields {
+            guard let field else { continue }
+            let normalized = normalizedField(field, cache: &cache)
+            if !normalized.isEmpty { parts.append(normalized) }
+        }
+        if parts.count == 1 { return parts[0] }
+        return parts.joined(separator: " ")
+    }
+
+    private func normalizedField(_ field: String, cache: inout [[UInt8]: String]) -> String {
+        // Keyed by UTF-8 bytes, not `String`, so canonically equivalent forms
+        // (precomposed vs decomposed) never share an entry.
+        let key = Array(field.utf8)
+        if let cached = cache[key] { return cached }
+        let normalized = Self.normalizedForMatching(field)
+        cache[key] = normalized
+        return normalized
+    }
+
+    private static func opensWithContextSensitiveScalar(_ field: String) -> Bool {
+        for scalar in field.unicodeScalars {
+            if whitespaceScalars.contains(scalar) { continue }
+            switch scalar.properties.generalCategory {
+            case .nonspacingMark, .spacingMark, .enclosingMark:
+                return true
+            default:
+                break
+            }
+            switch scalar.value {
+            case 0x200B, 0x200C, 0x200D, 0xFE00...0xFE0F, 0x1F3FB...0x1F3FF:
+                return true
+            default:
+                return false
+            }
+        }
+        return false
     }
 
     private static let interactiveRoles: Set<ElementRole> = [
@@ -647,18 +761,48 @@ public struct PlannerPromptBuilder: Sendable {
         "este", "esta", "isso", "favor", "clique", "aperte", "abra", "digite",
     ]
 
-    private static func lexicalTerms(in text: String) -> Set<String> {
-        let normalized = normalizedForMatching(text)
+    private static func lexicalTerms(inNormalizedText normalized: String) -> Set<String> {
         let parts = normalized.components(separatedBy: CharacterSet.alphanumerics.inverted)
         return Set(parts.filter { $0.count >= 3 && !matchingStopwords.contains($0) })
     }
 
     private static func normalizedForMatching(_ text: String) -> String {
-        text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+        // ASCII fast path: for pure-ASCII input the Foundation pipeline below is
+        // exactly ASCII lowercasing plus whitespace collapsing (case folding is
+        // A-Z to a-z, diacritic folding is the identity, and the ASCII members
+        // of whitespacesAndNewlines are tab/LF/VT/FF/CR/space), so the manual
+        // scan produces the identical string without the ICU round-trip.
+        if text.utf8.allSatisfy({ $0 < 128 }) {
+            return normalizedASCIIMatching(text)
+        }
+        return text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX"))
             .components(separatedBy: .whitespacesAndNewlines)
             .filter { !$0.isEmpty }
             .joined(separator: " ")
             .lowercased()
+    }
+
+    private static func normalizedASCIIMatching(_ text: String) -> String {
+        var result = ""
+        result.reserveCapacity(text.utf8.count)
+        var pendingSpace = false
+        for scalar in text.unicodeScalars {
+            switch scalar {
+            case " ", "\t", "\n", "\r", "\u{0B}", "\u{0C}":
+                pendingSpace = !result.isEmpty
+            default:
+                if pendingSpace {
+                    result.append(" ")
+                    pendingSpace = false
+                }
+                if scalar >= "A" && scalar <= "Z" {
+                    result.unicodeScalars.append(UnicodeScalar(scalar.value + 32)!)
+                } else {
+                    result.unicodeScalars.append(scalar)
+                }
+            }
+        }
+        return result
     }
 
     private static func estimatedTokens(_ text: String) -> Int {
@@ -680,10 +824,12 @@ public struct PlannerPromptBuilder: Sendable {
         guard byteLimit >= ellipsisBytes else { return "" }
 
         var result = ""
+        var resultByteCount = 0
         for character in text {
-            let characterBytes = String(character).utf8.count
-            guard result.utf8.count + characterBytes + ellipsisBytes <= byteLimit else { break }
+            let characterBytes = character.utf8.count
+            guard resultByteCount + characterBytes + ellipsisBytes <= byteLimit else { break }
             result.append(character)
+            resultByteCount += characterBytes
         }
         return result + ellipsis
     }
@@ -696,40 +842,51 @@ public struct PlannerPromptBuilder: Sendable {
         return needsQuotes ? quoted(token) : token
     }
 
+    private static let whitespaceScalars = CharacterSet.whitespacesAndNewlines
+
     private func firstUsefulText(_ values: String?...) -> String? {
         for value in values {
-            guard let value, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+            // The trimmed string is only tested for emptiness, which is the same
+            // as asking whether any scalar is outside the whitespace set; this
+            // avoids allocating a trimmed copy for every candidate field.
+            guard let value,
+                  value.unicodeScalars.contains(where: { !Self.whitespaceScalars.contains($0) })
+            else { continue }
             return value
         }
         return nil
     }
 
-    private func isSecureElement(_ element: ScreenElement) -> Bool {
-        let roleEvidence = Self.normalizedForMatching([element.rawRole, element.subrole].compactMap { $0 }.joined(separator: " "))
+    private func isSecureElement(_ element: ScreenElement, normalizedCache: inout [[UInt8]: String]) -> Bool {
+        let roleEvidence = normalizedFieldsJoined([element.rawRole, element.subrole], cache: &normalizedCache)
         if roleEvidence.contains("axsecuretextfield") || roleEvidence.contains("securetextfield") || roleEvidence.contains("secure text") {
             return true
         }
         guard element.role == .textField else { return false }
-        let labelEvidence = Self.normalizedForMatching([
+        let labelEvidence = normalizedFieldsJoined([
             element.title,
             element.label,
             element.placeholder,
             element.help,
-        ].compactMap { $0 }.joined(separator: " "))
+        ], cache: &normalizedCache)
         return labelEvidence.contains("password") || labelEvidence.contains("senha") || labelEvidence.contains("passcode") || labelEvidence.contains("pin")
     }
 
     private func shortened(_ text: String, maxCharacters: Int) -> String {
         let limit = max(1, maxCharacters)
+        // A grapheme count above the limit needs at least that many UTF-8 bytes,
+        // so short-enough byte length settles the common case without counting
+        // graphemes.
+        guard text.utf8.count > limit else { return text }
         guard text.count > limit else { return text }
         let prefix = text.prefix(limit - 1)
         return String(prefix) + "…"
     }
 
-    private func dataBlock(tag: String, content: String) -> String {
+    private func dataBlock(tag: String, content: String, stringCache: inout [[UInt32]: String]) -> String {
         """
         <\(tag)>
-        \(escapedBlockContent(content))
+        \(escapedBlockContent(content, stringCache: &stringCache))
         </\(tag)>
         """
     }
@@ -743,29 +900,31 @@ public struct PlannerPromptBuilder: Sendable {
     // unchanged, so unrelated compatibility folds (ellipsis, ligatures) survive.
     // HTML entity spellings of the brackets (`&lt;`, `&#60;`, `&#x3c;`, ...) are folded
     // onto the same markers first. Residual non-ASCII angle brackets are mapped too.
-    private func escapedBlockContent(_ content: String) -> String {
+    //
+    // Performance notes (output unchanged): the entity replacements all start
+    // with `&`, so they are skipped entirely when the content has none; the
+    // per-character NFKC result is a pure function of the character, so it is
+    // memoized in `stringCache` for the duration of one prompt build instead of
+    // re-running the compatibility mapping for every occurrence.
+    private func escapedBlockContent(_ content: String, stringCache: inout [[UInt32]: String]) -> String {
         var folded = content
-        for entity in ["&lt;", "&#60;", "&#x3c;"] {
-            folded = folded.replacingOccurrences(of: entity, with: "⟦", options: .caseInsensitive)
+        if folded.contains("&") {
+            for entity in ["&lt;", "&#60;", "&#x3c;"] {
+                folded = folded.replacingOccurrences(of: entity, with: "⟦", options: .caseInsensitive)
+            }
+            for entity in ["&gt;", "&#62;", "&#x3e;"] {
+                folded = folded.replacingOccurrences(of: entity, with: "⟧", options: .caseInsensitive)
+            }
+            // Entity spellings without the trailing semicolon.
+            folded = folded.replacingOccurrences(of: "&lt", with: "⟦", options: .caseInsensitive)
+            folded = folded.replacingOccurrences(of: "&gt", with: "⟧", options: .caseInsensitive)
         }
-        for entity in ["&gt;", "&#62;", "&#x3e;"] {
-            folded = folded.replacingOccurrences(of: entity, with: "⟧", options: .caseInsensitive)
-        }
-        // Entity spellings without the trailing semicolon.
-        folded = folded.replacingOccurrences(of: "&lt", with: "⟦", options: .caseInsensitive)
-        folded = folded.replacingOccurrences(of: "&gt", with: "⟧", options: .caseInsensitive)
 
-        let openBrackets: Set<Character> = ["<", "＜", "‹", "〈", "《", "〈"]
-        let closeBrackets: Set<Character> = [">", "＞", "›", "〉", "》", "〉"]
         var result = ""
         result.reserveCapacity(folded.utf8.count)
         for character in folded {
-            if openBrackets.contains(character) {
-                result.append("⟦")
-                continue
-            }
-            if closeBrackets.contains(character) {
-                result.append("⟧")
+            if let marker = Self.bracketMarker(for: character) {
+                result.append(marker)
                 continue
             }
             // ASCII is stable under NFKC and the only ASCII brackets were handled above,
@@ -774,26 +933,80 @@ public struct PlannerPromptBuilder: Sendable {
                 result.append(character)
                 continue
             }
-            let compatibilityForm = String(character).precomposedStringWithCompatibilityMapping
-            guard compatibilityForm.contains(where: { openBrackets.contains($0) || closeBrackets.contains($0) }) else {
-                result.append(character)
-                continue
-            }
-            for foldedCharacter in compatibilityForm {
-                if openBrackets.contains(foldedCharacter) {
-                    result.append("⟦")
-                } else if closeBrackets.contains(foldedCharacter) {
-                    result.append("⟧")
-                } else {
-                    result.append(foldedCharacter)
-                }
-            }
+            result += transformedNonASCII(character, stringCache: &stringCache)
         }
         return result
     }
 
+    // The UTF-8 byte count of `escapedBlockContent` without building the escaped
+    // string, for the many per-element lines that are only measured. Without
+    // entity spellings (no `&`) escaping is a per-character substitution, so
+    // the escaped byte count is the sum of the per-character escaped counts.
+    private func escapedByteCountInBlock(
+        _ content: String,
+        stringCache: inout [[UInt32]: String],
+        countCache: inout [[UInt32]: Int]
+    ) -> Int {
+        if content.contains("&") {
+            return escapedBlockContent(content, stringCache: &stringCache).utf8.count
+        }
+        var total = 0
+        for character in content {
+            if let marker = Self.bracketMarker(for: character) {
+                total += marker.utf8.count
+                continue
+            }
+            if character.isASCII {
+                // Not always 1 byte: "\r\n" is a single ASCII `Character` of
+                // 2 bytes, so sum the character's own UTF-8 length.
+                total += character.utf8.count
+                continue
+            }
+            let key = character.unicodeScalars.map(\.value)
+            if let cached = countCache[key] {
+                total += cached
+                continue
+            }
+            let count = transformedNonASCII(character, stringCache: &stringCache).utf8.count
+            countCache[key] = count
+            total += count
+        }
+        return total
+    }
+
+    private static func bracketMarker(for character: Character) -> Character? {
+        guard character.unicodeScalars.count == 1, let scalar = character.unicodeScalars.first else { return nil }
+        switch scalar.value {
+        case 0x003C, 0xFF1C, 0x2039, 0x3008, 0x300A, 0x2329:
+            return "⟦"
+        case 0x003E, 0xFF1E, 0x203A, 0x3009, 0x300B, 0x232A:
+            return "⟧"
+        default:
+            return nil
+        }
+    }
+
+    private func transformedNonASCII(_ character: Character, stringCache: inout [[UInt32]: String]) -> String {
+        let key = character.unicodeScalars.map(\.value)
+        if let cached = stringCache[key] { return cached }
+        let compatibilityForm = String(character).precomposedStringWithCompatibilityMapping
+        let transformed: String
+        if compatibilityForm.contains(where: { Self.bracketMarker(for: $0) != nil }) {
+            var result = ""
+            for foldedCharacter in compatibilityForm {
+                result.append(Self.bracketMarker(for: foldedCharacter) ?? foldedCharacter)
+            }
+            transformed = result
+        } else {
+            transformed = String(character)
+        }
+        stringCache[key] = transformed
+        return transformed
+    }
+
     private func quoted(_ text: String) -> String {
         var result = "\""
+        result.reserveCapacity(text.utf8.count + 2)
         for character in text {
             switch character {
             case "\\": result += "\\\\"

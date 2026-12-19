@@ -275,3 +275,123 @@ Remover o `task.cancel()` do `onTermination` em `URLSessionTransport.stream` der
 - Ressalva de ambiente (já conhecida nestas notas): nesta máquina o toolchain CLT não produz o bundle `VersaillesMacTests`, então o `swift test` acusa esse alvo à parte; a suíte `HTTPTransport` roda e passa inteira via `--skip-build`. A prova final é o CI macOS.
 
 Nenhum pedido de contrato. Nenhuma dependência do Gabriel.
+
+---
+
+# Desempenho do `PlannerPromptBuilder`: escape e normalização (2026-12-20)
+
+**Âmbito:** `Sources/VersaillesRuntime/Planner/PlannerPromptBuilder.swift`, `Tests/VersaillesRuntimeTests/Planner/PlannerPromptBuilderTests.swift` (só o limite do teste de crescimento), esta seção. Responde à pendência de `docs/PLANO.md` ("ainda gasta cerca de 25 ms com 500 elementos em debug; a meta era 25 ms **no total**") e à meta de `docs/arquitetura/ciclo.md` §Metas. A otimização anterior (contabilidade incremental, sem re-renderizar o prompt por sonda) já estava na árvore; o gargalo restante era outro.
+
+## Medição antes (nesta máquina, mediana de 21 execuções após aquecimento)
+
+Snapshot sintético realista (mesmo formato do teste de desempenho: papéis variados, título/rótulo, campos de texto com valor e placeholder, ajuda em 10%, um focado, transcrição em português com termos presentes na tela, histórico de 8 entradas, configuração padrão):
+
+| Elementos | Antes (debug) | Antes (release) |
+|---|---|---|
+| 100 | 7,90 ms | 5,31 ms |
+| 500 | 31,16 ms | 18,93 ms |
+| 2.000 | 118,51 ms | 70,81 ms |
+
+Cronometrando as etapas dentro de `userPrompt` (debug, 500 elementos, medianas): escape/serialização ≈ 16,0 ms (do qual o `escapedBlockContent` por linha ≈ 13 ms), relevância+ordenação ≈ 5,4 ms, classificação de campo seguro ≈ 2,6 ms, `PrivacyRedactor` (transcrição+snapshot) ≈ 4,6 ms, buscas de orçamento ≈ 1,4 ms, montagem final ≈ 1,0 ms. Ou seja: o redator do Vauban não era mais o gargalo — ele já compila os regex uma vez e tem pré-filtro por categoria (medido à parte: 4,55 ms em debug e 0,87 ms em release para redactar o snapshot de 500; não toquei nesse caminho).
+
+Causas encontradas no builder, por ordem de custo:
+
+1. **`escapedBlockContent` fazia 8 `replacingOccurrences` case-insensitive por linha serializada** (500 linhas = 4.000 varreduras com alocação), mesmo quando a linha não tinha `&` — e todo padrão de entidade começa com `&`. Depois ainda construía a string escapada só para medir `utf8.count`.
+2. **`normalizedForMatching` (folding ICU + `components` + `joined` + `lowercased`) rodava ~3× por elemento**: duas vezes em `isSecureElement` (evidência de papel e de rótulo) e uma na relevância, com alocações de `String` intermediárias.
+3. **`firstUsefulText` alocava uma cópia aparada (`trimmingCharacters`) só para testar vazios.**
+4. **Cada sonda de orçamento montava o `Set` de índices selecionados** (~13 sondas × 500 inserções).
+5. `truncatedToEstimatedTokens` recomputava `result.utf8.count` a cada caractere (custo quadrático em linhas longas de histórico/transcrição) e alocava `String(character)` por caractere.
+6. `shortened` contava grafemas (`text.count`) mesmo quando o comprimento em bytes já provava que não havia corte.
+
+## O que mudou (só `PlannerPromptBuilder.swift`; formato do prompt intocado)
+
+- **Escape**: sem `&` no conteúdo, os 8 `replacingOccurrences` são pulados (são no-ops: todos exigem `&`). Os marcadores de colchete viraram um `switch` escalar pelos mesmos 12 codepoints dos conjuntos antigos. O resultado NFKC por caractere não-ASCII é memoizado por construção do prompt (a transformação é função pura do caractere). Para as linhas serializadas, que só são **medidas**, nova contagem `escapedByteCountInBlock` soma as contagens escapadas por caractere sem construir a string (com `&`, cai para o caminho antigo completo).
+- **Normalização para matching**: caminho rápido ASCII manual (minúsculas A–Z + colapso de espaços tab/LF/VT/FF/CR/espaço — para entrada só-ASCII é exatamente o pipeline ICU atual, sem a viagem ao ICU). Normalização por **campo** com memoização por construção: campo normalizado uma vez (`normalizedFieldsJoined`) e reusado entre classificação de campo seguro (que usa os campos do snapshot original) e relevância (snapshot redatado, campos em geral idênticos). Normalizar campo a campo e juntar com um espaço dá a mesma string que normalizar o texto já juntado — o folding/caixa não têm contexto através de um separador de espaço e o colapso de espaços apaga campos vazios dos dois lados. Conferido com fuzz dedicado (100 mil casos, alfabeto hostil: gregas com sigma final, `İ`, `ß`, ligaduras, marcas combinantes, fullwidth, emoji — 0 divergências nos dois algoritmos, por campo e ASCII).
+- A transcrição normalizada é computada **uma vez** e dela derivam termos lexicais e o sinal "botão sem rótulo" (antes: duas normalizações da mesma string).
+- O bônus lexical por papel (`roleTerms`) é resolvido uma vez por papel, não por elemento; a contagem de matches lexicais para no teto efetivo (2 matches já atingem o bônus máximo de 90).
+- Sondas de orçamento usam contagens inteiras (`greedyTotals`) sem montar o `Set` de índices; o conjunto só é montado na seleção final. O `assert` de contabilidade (debug) continua conferindo a conta contra o prompt montado.
+- `firstUsefulText` testa "algum escalar não-branco" sem alocar cópia aparada; `truncatedToEstimatedTokens` acumula bytes incrementalmente; `shortened` usa o comprimento UTF-8 como guarda antes de contar grafemas; `quoted` reserva capacidade.
+
+## Medição depois (mesma máquina, mesmo fixture, mediana de 21)
+
+| Elementos | Depois (debug) | Depois (release) | Antes → depois (debug) | Antes → depois (release) |
+|---|---|---|---|---|
+| 100 | 4,05 ms | ~2,1 ms | 7,90 → 4,05 ms | 5,31 → ~2,1 ms |
+| 500 | 17,8–18,0 ms | 6,9 ms | 31,16 → ~17,9 ms | 18,93 → 6,9 ms |
+| 2.000 | ~70 ms | 27,3 ms | 118,51 → ~70 ms | 70,81 → 27,3 ms |
+
+O trabalho próprio do builder (total menos a passagem do `PrivacyRedactor`, ≈ 4,6 ms debug / 0,9 ms release com 500) caiu de ≈ 26,6 ms para ≈ 13,3 ms em debug e de ≈ 18,1 ms para ≈ 6,0 ms em release. Perfil depois (debug, 500): serialização ≈ 5,7 ms, relevância+ordenação ≈ 5,3 ms (folding ICU dos títulos únicos não-ASCII ≈ 2,5 ms, pontuação ≈ 2,3 ms, ordenação ≈ 0,5 ms), classificação de campo seguro ≈ 1,7 ms, redator ≈ 4,6 ms, buscas ≈ 0,5 ms, montagem final ≈ 0,5 ms.
+
+## Meta: 25 ms no total até o primeiro token
+
+Em **release**, o builder inteiro com 500 elementos custa 6,9 ms — a meta de 25 ms **no total** fica com folga para o restante do caminho. Em **debug**, o builder sozinho (≈ 18 ms) já fica abaixo de 25 ms, mas com pouca margem para o resto do caminho medido em debug; debug não é a configuração de envio, e o restante do caminho até o primeiro token (rede/TTFT do provedor) não foi medido aqui. Se um dia a meta passar a valer em debug de ponta a ponta, o que falta é barato mas fora do meu caminho ou arriscado para equivalência: a passagem do `PrivacyRedactor` (4,6 ms em debug — caminho do Vauban, já com pré-filtro) e o folding ICU dos títulos únicos em português na relevância (≈ 2,5 ms — um caminho rápido latino exigiria tabela de dobramento, com risco de divergência do ICU em casos-limite). **Não é preciso mudar o formato do prompt** para atingir a meta em release; não mudei nada do formato.
+
+## Equivalência da saída (byte a byte)
+
+Antes de alterar o código, gravei os prompts (sistema+usuário) de 46 cenários num banco fora do repositório: tamanhos 0/1/3/100/500/2.000 (fixture grande incluso), orçamentos de prompt 0–4.000 × orçamentos de snapshot 0/28/1.200, orçamentos enormes, variantes de delimitador/entidade/fullwidth/NFKC em rótulos e transcrição, campos seguros e segredos em todos os canais (valor, rótulo, placeholder, ação AX, `rawRole`, nome do app, título da janela), redator com termos sensíveis adicionais, histórico longo com segredo, transcrição longa, snapshot vazio, comprimentos máximos de texto 1/2/3/80 e textos unicode hostis (sigma grego, `İ`, `ß`, ligaduras, marcas combinantes, emoji, colchetes compatíveis) sob orçamento apertado — onde decisões de relevância/classificação mudariam a saída. Depois da mudança, os 46 arquivos são **idênticos** (`diff -r` vazio), em debug (com o `assert` de contabilidade ativo) e em release. As suítes existentes do Planner passam sem alteração de expectativa.
+
+## Teste de crescimento e mutação
+
+`promptAssemblyForLargeSnapshotStaysFast` já comparava medianas intercaladas de 125 vs. 500 elementos sem prazo absoluto; apertei o limite de 10× para **8×** — a média geométrica entre a assinatura linear (~4× para 4× de elementos) e a quadrática (~16×), com margem igual dos dois lados. Mutação feita na cópia de trabalho e revertida: re-escapar todos os elementos anteriores para cada elemento durante a serialização (trabalho O(n²), saída inalterada) fez o teste falhar exatamente na razão — **10,06×** (mediana de 9,25 ms para 125 e 93,13 ms para 500, debug), acima do limite de 8×. Sem a mutação, o teste passou 5/5 vezes isolado e dentro da suíte.
+
+## Validação
+
+- `swift build --scratch-path ~/.versailles-build/levau --jobs 2 -Xswiftc -warnings-as-errors --target VersaillesRuntimeTests`: passa (só avisos de `ld` do CLT).
+- Suíte do Planner (`swift test --skip-build --filter 'Planner|StreamingPlanParser'`, como nas notas anteriores por causa do bundle `VersaillesMacTests` ausente neste toolchain CLT): **66/66 passam**.
+- `scripts/check-portable.sh`: passa.
+
+## Pedidos de contrato
+
+Nenhum. Nenhuma dependência do Gabriel. Registro factual para quem for mexer no `PrivacyRedactor` (Vauban): a passagem dele sobre o snapshot de 500 custa hoje ≈ 4,6 ms em debug / 0,9 ms em release nesta máquina — é o maior trecho único restante do caminho de montagem do prompt em debug, mas não bloqueia a meta em release.
+
+---
+
+# Correções L1–L4 da otimização do `PlannerPromptBuilder` (revisão da La Bruyère, 20/12/2026)
+
+**Âmbito:** `Sources/VersaillesRuntime/Planner/PlannerPromptBuilder.swift`, `Tests/VersaillesRuntimeTests/Planner/PlannerPromptBuilderTests.swift`, esta seção. Resposta a `revisao-levau-prompt-perf.md` (veredito: aprovado com ressalvas; L1/L2 antes do commit).
+
+## L1 — CRLF na contagem escapada (crash em debug)
+
+`escapedByteCountInBlock` somava `1` por `Character` ASCII, mas `"\r\n"` é um único `Character` de 2 bytes: transcrição/histórico com CRLF subcontavam 1 byte por quebra, deslocavam as sondas de orçamento em release e estouravam o `assert` de contabilidade em debug. Correção: o caminho ASCII soma `character.utf8.count`. Teste permanente `crlfInTranscriptAndHistoryAssemblesWithinTheAccounting`: transcrição e linha de histórico com CRLF sob orçamentos apertados (1.400–4.000), conferindo os bytes exatos no prompt — em debug, o `assert` é a rede que pegava a regressão.
+
+## L2 — caches sensíveis à forma canônica
+
+`Character`/`String` em Swift comparam por equivalência canônica; os caches novos fundiam formas distintas (`é` pré-composto × `e`+U+0301; sílaba Hangul × sequência de jamo) e reemitiam a primeira forma vista, mudando bytes do prompt e, no caso Hangul (9 B × 3 B), a seleção sob orçamento apertado. Correção: `escapeStringCache`/`escapeCountCache` passam a ser chaveados pelos valores escalares do caractere (`[UInt32]`) e `normalizedCache` — mais o `escapedCountMemo`, também novo e sensível a contagem — pelos bytes UTF-8 (`[UInt8]`). Teste permanente `canonicallyEquivalentFormsKeepTheirOwnBytesInOneAssembly`: as duas formas de cada par na mesma montagem, conferidas byte a byte (comparação por `String` não distingue as formas).
+
+Registro importante: o `redactCache` **não** foi re-chaveado. Ele já existia no builder antigo com chave `String`, e a forma fundida dele faz parte da saída de referência byte a byte — o cenário `fuzz1203` do harness diferencial prova: sem essa preservação, é o único cenário que diverge. Os três caches que a revisão mandou corrigir são exatamente os introduzidos pela otimização.
+
+## L3 — normalização campo a campo × texto juntado
+
+A alegação da seção anterior (“conferido com fuzz de 100 mil casos, 0 divergências”) está **incorreta como enunciada** e fica aqui retificada: quando um campo *abre* (após espaços iniciais) com marca combinante, ZWSP/ZWNJ/ZWJ, seletor de variação ou modificador de emoji, o scalar é dobrado junto ao espaço separador no texto juntado e retido quando o campo é dobrado sozinho — contraexemplos mínimos da revisão: `["I", "\u{300}b"]` e `["", "\u{FE0F}"]`. O fuzz anterior não cobria campo com marca inicial sob comparação sensível a bytes após concatenação. Correção: `normalizedFieldsJoined` detecta campo que abre com scalar dependente de contexto (categorias Mn/Mc/Me ou U+200B–U+200D, U+FE00–U+FE0F, U+1F3FB–U+1F3FF) e cai para o caminho antigo — normalizar os campos juntados por um espaço, exatamente como antes; é raro e barato. O comentário no código foi corrigido no mesmo sentido. Teste permanente `fieldsOpeningWithCombiningScalarsUseJoinedNormalizationForSecureDetection`, com um caso observável de verdade: `["secure", "\u{300}text"]` juntado é `"secure text"` (a evidência de campo seguro dispara); campo a campo, a marca retida quebra a substring e o valor vazaria sem máscara — o teste cobre marca combinante, VS16, ZWNJ e modificador de emoji.
+
+## L4 — margem do detector do mutante quadrático
+
+O teste de crescimento comparava 125 → 500 elementos: o overhead fixo por montagem diluía a razão de um mutante quadrático barato para ~10× contra o limite de 8×. Janela alargada para **500 → 2.000 elementos** (mesma razão 4×, limite 8×, medianas intercaladas de 5): a razão limpa continua ~4× e o mutante barato, re-medido na cópia (re-escape por elemento, saída inalterada), foi a **16,12×** (mediana 1,05 s para 500 × 16,96 s para 2.000, debug) — falha com margem de 2× sobre o limite. Mutante revertido e conferido por `diff`.
+
+## Prova
+
+- **Harness diferencial da La Bruyère** (o fonte dela estava na cópia de trabalho; recriado na minha cópia a partir do artefato, 3.049 cenários = os 3.047 originais + os 2 de CRLF que ela acrescentou): prompt antigo (`PlannerPromptBuilder.antes.swift`/`dump-antes-crlf.txt`) × novo, **0 divergências byte a byte em debug (com o `assert` ativo, sem crash) e em release**.
+- **Fuzz de funções** (120 mil casos, réplica fiel dos dois algoritmos — antigo dos `.antes.swift`, novo do arquivo atual — com caches compartilhados por todo o run, mais estrito que uma montagem): `escDiv=0 countDiv=0 normDiv=0 fieldDiv=0` (antes: contagem e campos divergiam). Artefato em `~/versailles-data/levau/funcfuzz2-novo.txt`.
+- **Suíte do Planner:** 69/69 em debug (66 anteriores + 3 testes permanentes L1/L2/L3). Teste de crescimento isolado **20/20**.
+
+## Desempenho depois das correções (mesma máquina, mesmo fixture realista do perfprobe)
+
+Medição alternada, builder pré-correção × corrigido, mediana (500 elementos):
+
+| Config. | Pré-correção | Corrigido | Delta |
+|---|---|---|---|
+| release | 8,71 ms | 9,09 ms | +0,38 ms (+4,4%) |
+| debug | 21,3 ms | 23,9 ms | +2,5 ms (+11,7%) |
+
+O custo é das chaves sensíveis à forma (alocação da chave por lookup nos campos de normalização e nos caracteres não-ASCII escapados) e da varredura do primeiro scalar dos campos no detector de L3. Tentativa de recuperar com structs de chave sem alocar array (hash/igualdade sobre bytes/scalars) saiu pior em debug (+21% — hash byte a byte) e foi descartada. Perda pequena frente ao ganho da otimização (release 6,9 ms no fixture da seção anterior continua com folga para a meta de 25 ms); em debug o builder segue acima da meta se ela um dia valer nessa configuração, pelo mesmo motivo já registrado (os trechos restantes caros em debug são do `PrivacyRedactor` e do folding ICU, fora destes caminhos).
+
+## Validação
+
+- `swift build --scratch-path ~/.versailles-build/levau --jobs 2 -Xswiftc -warnings-as-errors --target VersaillesRuntimeTests`: passa.
+- `swift test --skip-build --filter 'Planner|StreamingPlanParser'`: **69/69** (bundle `VersaillesMacTests` ausente neste toolchain CLT, ressalva já conhecida).
+- `sh scripts/check-portable.sh`: passa.
+- Mutante L4 aplicado só na cópia de trabalho e revertido; builder entregue confere por `diff` contra a cópia pré-mutante.
+
+## Pedidos de contrato
+
+Nenhum. Nenhuma dependência do Gabriel.

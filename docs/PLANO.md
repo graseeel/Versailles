@@ -78,6 +78,13 @@ Stack permitida (exclusiva deste projeto; Gabriel, 19/12/2026): qg muse-ember-1.
   - Donos de Execution, Routing e Observation: trocar limites absolutos de tempo dos testes por razões ou latches, se o CI acusar instabilidade.
   - Pedidos de contrato v2 do Racine; provedores de decisão OpenAI e OpenRouter.
   - Microfone do TestHost no imac (opcional; o teste real já passou no Mac do Gabriel).
+- **Achados do mapeamento do app para o teste de ponta a ponta (19/12/2026; a confirmar no teste do Gabriel):**
+  - Lully: o app nunca chama a rotina que baixa o modelo de fala pt-BR (`AppleSpeechProvider.swift:70-90` não tem chamador). Sem o modelo instalado, a voz falha.
+  - Racine e Le Brun: "Testar conexão" só confere localmente e não consulta a API. Uma chave errada só aparece como falha genérica no primeiro comando.
+  - Le Brun: as respostas de erro são só faladas, não aparecem na cápsula. No modo silencioso, o usuário não vê nada.
+  - Mansart e Racine: o log vai só para a saída de erro padrão. Aberto pelo Finder, ele se perde. Falta um log em arquivo ou no `os_log`, sem segredos.
+  - Bontemps (decisão de produto): qualquer movimento real do mouse interrompe, até durante "Ouvindo". Avaliar se, na escuta, só clique e tecla devem interromper.
+  - Colbert: o orçamento de decisão de 600 ms fica no limite do Jev com captura de tela (400 a 600 ms). Pode haver falhas intermitentes de "reformule o pedido".
 - **Futuro (ideia do Gabriel, 19/12/2026; nada a fazer agora):**
   - **Versailles Cloud:** serviço hospedado e pago por mês, entrando como mais um provedor na configuração. Leva modelos de decisão melhores (candidatos: Gemini Decision 2 e GLiDE v1.3, ambos com 79 no ranking do Artificial Analysis) e transcrição de ponta (candidatos em 19/12/2026: MAI-Transcribe-2.5, Scribe v3, Fun-Realtime-ASR; de pesos abertos, SOV-Transcribe-1), sem o usuário precisar de chave própria. O app continua aberto (Apache 2.0); o servidor do serviço pode ser próprio e fechado. Com contribuidores de fora, usar acordo de contribuição (CLA).
   - **Modo conversa (voz para voz):** o usuário conversa e o Versailles responde falando, como o modo voz do ChatGPT e do Gemini (candidatos: Gemini Live, Phonic 1.1, Gemini 4 Live). O controle do Mac continua no modelo de decisão; o voz para voz cuida da conversa e das respostas faladas.

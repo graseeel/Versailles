@@ -32,5 +32,7 @@
     <string>VersaillesTestHost runs automated accessibility and UI interaction tests inside the local Aqua session.</string>
     <key>NSInputMonitoringUsageDescription</key>
     <string>VersaillesTestHost listens for tagged vs. untagged events and the double-Escape kill switch during automated tests.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>VersaillesTestHost runs automated microphone capture tests inside the local Aqua session.</string>
 </dict>
 </plist>

@@ -9,3 +9,6 @@ build/
 DerivedData/
 *.xcuserstate
 xcuserdata/
+*.log
+bench/**/results/
+bench/**/*.out

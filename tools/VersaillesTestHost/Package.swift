@@ -14,6 +14,7 @@ let package = Package(
             name: "TestHostProtocol",
             path: "Sources/TestHostProtocol",
             linkerSettings: [
+                .linkedFramework("AVFoundation"),
                 .linkedFramework("ApplicationServices"),
                 .linkedFramework("CoreGraphics"),
             ]

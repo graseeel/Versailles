@@ -8,7 +8,7 @@ public enum AllowlistDecision: Sendable, Equatable {
 }
 
 /// Validates child executables before execution.
-/// Only canonical paths inside `~/Developer/Versailles/` or explicitly listed in
+/// Only canonical paths inside the synced repository root (`TestHostPaths.repoRootURL`) or explicitly listed in
 /// `~/.config/versailles/testhost-allow.txt` are permitted.
 public struct ExecutableAllowlist: Sendable {
     public let repoRootURL: URL

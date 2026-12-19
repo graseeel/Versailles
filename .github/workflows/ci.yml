@@ -18,10 +18,15 @@ jobs:
       # CI runner: they carry .enabled(if:) guards (missing TCC grant / non-Aqua
       # session) and are also excluded by name below. Run them locally via
       # VersaillesTestHost in an Aqua session (docs/arquitetura/testhost.md).
+      # Microphone capture, file-backed SpeechAnalyzer sessions and concrete
+      # Apple Speech session construction also stay out of the unprivileged runner.
+      # Real AVSpeechSynthesizer output is an Aqua-only integration test.
+      # Keychain writes and AppKit panels require the signed TestHost in Aqua.
       - name: Test
         run: |
           swift test -Xswiftc -warnings-as-errors \
             --skip 'DobraPanelTests' \
+            --skip 'AppShellPanelTests' \
             --skip 'screenCaptureKitListsDisplaysInGlobalPoints' \
             --skip 'screenCaptureKitCapturesOneJPEGFrameWithinPixelBudget' \
             --skip 'screenCaptureKitStreamsFirstFrameThenHonorsCancellation' \
@@ -30,7 +35,15 @@ jobs:
             --skip 'accessibilityReaderHitTestsTopLeftGlobalPoints' \
             --skip 'accessibilityReaderValidatesActionsAndMissingElementsBeforePerformingEffects' \
             --skip 'eventTapStartsAndStopsWhenInputMonitoringGranted' \
-            --skip 'droppingDriverWhileMonitoringDoesNotLeak'
+            --skip 'droppingDriverWhileMonitoringDoesNotLeak' \
+            --skip 'liveCapture' \
+            --skip 'AppleSpeechFileTranscriptionTests' \
+            --skip 'AppleTTSTerminationTests' \
+            --skip 'localeGate' \
+            --skip 'providersConveyThroughProtocols' \
+            --skip 'keychainSecretStoreRoundTripsAndDeletesTestSecret' \
+            --skip 'keychainRoundTripOverwriteSingleFallbackLogAndConcurrentSameNewKey' \
+            --skip 'keychainErrorsNeverContainSecretValuesAndSurfaceAsSystem'
 
   linux-portable:
     name: Linux portable build and tests

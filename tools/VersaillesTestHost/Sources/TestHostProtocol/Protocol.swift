@@ -5,6 +5,7 @@ public struct TestHostRequest: Codable, Sendable {
     public enum Kind: String, Codable, Sendable {
         case status
         case requestPermissions = "request_permissions"
+        case requestMicrophonePermission = "request_microphone_permission"
         case run
     }
 
@@ -46,6 +47,9 @@ public struct TestHostStatus: Codable, Sendable {
     public let screenCaptureAccess: Bool
     public let listenEventAccess: Bool
     public let postEventAccess: Bool
+    /// Name of `AVAuthorizationStatus` for `.audio`: `authorized`, `denied`,
+    /// `restricted`, `notDetermined`, or `unknown` for future raw values.
+    public let microphoneAuthorizationStatus: String
     public let sessionListenOnlyTapCreated: Bool
     public let activeJobCount: Int
     public let queuedJobCount: Int
@@ -66,6 +70,7 @@ public struct TestHostStatus: Codable, Sendable {
         screenCaptureAccess: Bool,
         listenEventAccess: Bool,
         postEventAccess: Bool,
+        microphoneAuthorizationStatus: String,
         sessionListenOnlyTapCreated: Bool,
         activeJobCount: Int,
         queuedJobCount: Int,
@@ -85,6 +90,7 @@ public struct TestHostStatus: Codable, Sendable {
         self.screenCaptureAccess = screenCaptureAccess
         self.listenEventAccess = listenEventAccess
         self.postEventAccess = postEventAccess
+        self.microphoneAuthorizationStatus = microphoneAuthorizationStatus
         self.sessionListenOnlyTapCreated = sessionListenOnlyTapCreated
         self.activeJobCount = activeJobCount
         self.queuedJobCount = queuedJobCount

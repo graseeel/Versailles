@@ -70,18 +70,27 @@ openssl req -x509 -newkey rsa:2048 -nodes \
     -config "${EXT_FILE}" >/dev/null 2>&1
 
 P12_PASS="$(openssl rand -hex 24)"
-openssl pkcs12 -export \
-    -inkey "${TMPDIR_CERT}/key.pem" \
-    -in "${TMPDIR_CERT}/cert.pem" \
-    -out "${TMPDIR_CERT}/identity.p12" \
-    -name "${CERT_NAME}" \
-    -passout "pass:${P12_PASS}" >/dev/null 2>&1
+export_and_import_pkcs12() {
+    openssl pkcs12 -export "$@" \
+        -inkey "${TMPDIR_CERT}/key.pem" \
+        -in "${TMPDIR_CERT}/cert.pem" \
+        -out "${TMPDIR_CERT}/identity.p12" \
+        -name "${CERT_NAME}" \
+        -passout "pass:${P12_PASS}" >/dev/null 2>&1
+    security import "${TMPDIR_CERT}/identity.p12" \
+        -k "${KEYCHAIN_PATH}" \
+        -P "${P12_PASS}" \
+        -T /usr/bin/codesign \
+        -T /usr/bin/security >/dev/null 2>&1
+}
 
-security import "${TMPDIR_CERT}/identity.p12" \
-    -k "${KEYCHAIN_PATH}" \
-    -P "${P12_PASS}" \
-    -T /usr/bin/codesign \
-    -T /usr/bin/security >/dev/null
+# New OpenSSL versions emit PKCS12 the Security framework rejects
+# ("MAC verification failed"); the legacy format imports fine there and
+# on remotes that reuse an existing identity this code never runs.
+if ! export_and_import_pkcs12; then
+    echo "[signing] Default PKCS12 format rejected by Security; retrying with -legacy."
+    export_and_import_pkcs12 -legacy
+fi
 
 # Allow codesign to access the private key without interactive GUI prompts.
 security set-key-partition-list \

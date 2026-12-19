@@ -21,7 +21,7 @@ O `VersaillesTestHost.app` resolve isso de forma limpa e sem contornar o TCC:
 | Componente | Caminho | Função |
 |---|---|---|
 | Pacote SwiftPM | `tools/VersaillesTestHost/Package.swift` | Alvos `TestHostProtocol`, `VersaillesTestHost` (app) e `versailles-testhost` (CLI) |
-| Bundle instalado | `~/Applications/VersaillesTestHost.app` | `Info.plist` com `LSUIElement = true` e `NS*UsageDescription` (Screen Capture, Accessibility, Input Monitoring) |
+| Bundle instalado | `~/Applications/VersaillesTestHost.app` | `Info.plist` com `LSUIElement = true` e `NS*UsageDescription` (Screen Capture, Accessibility, Input Monitoring, Microphone) |
 | CLI | `~/.local/bin/versailles-testhost` | Symlink para `VersaillesTestHost.app/Contents/Helpers/versailles-testhost` |
 | Socket Unix | `~/Library/Application Support/Versailles/testhost.sock` | Diretório `0700`, socket `0600`, checagem de UID via `getpeereid` |
 | Keychain de assinatura | `~/Library/Keychains/versailles-signing.keychain-db` | Certificado `Versailles Local TestHost Signing` (RSA 2048, `codeSigning`, 10 anos) |
@@ -34,7 +34,7 @@ O `VersaillesTestHost.app` resolve isso de forma limpa e sem contornar o TCC:
 
 Antes de lançar qualquer processo filho, o `JobRunner` resolve o caminho canônico com `realpath` (impedindo escape via symlink ou colisão de prefixo) e só aceita:
 
-1. Binários executáveis dentro de `~/Developer/Versailles/` (spikes, testes, `.build`).
+1. Binários executáveis dentro da raiz sincronizada do repositório (spikes, testes, `.build`): `~/Developer/Versailles/` nas máquinas remotas e `~/Developer/Projetos/Versailles/` no Mac do Gabriel — `TestHostPaths.repoRootURL` detecta os dois layouts, preferindo o remoto quando ambos existem.
 2. Caminhos exatos listados em `~/.config/versailles/testhost-allow.txt` (ou subdiretórios terminados em `/`). Regras que resolvem para `/` são ignoradas mesmo se inseridas no arquivo.
 
 Qualquer outro caminho é recusado com código `126` e registrado em log (`[WARN] DENIED ...`).
@@ -45,7 +45,8 @@ Qualquer outro caminho é recusado com código `126` e registrado em log (`[WARN
 
 - Requisições do cliente:
   - `{"type":"status"}` — respondida imediatamente, mesmo com job em andamento.
-  - `{"type":"request_permissions"}` — chama as APIs padrão do macOS (`AXIsProcessTrustedWithOptions`, `CGRequestScreenCaptureAccess`, `CGRequestListenEventAccess`, `CGRequestPostEventAccess`) para registrar o app nas listas de Ajustes do Sistema (não aprova nada automaticamente).
+  - `{"type":"request_permissions"}` — chama as APIs padrão do macOS (`AXIsProcessTrustedWithOptions`, `CGRequestScreenCaptureAccess`, `CGRequestListenEventAccess`, `CGRequestPostEventAccess`, `AVCaptureDevice.requestAccess(for: .audio)`) para registrar o app nas listas de Ajustes do Sistema (não aprova nada automaticamente).
+  - `{"type":"request_microphone_permission"}` — chama só `AVCaptureDevice.requestAccess(for: .audio)`, disparando apenas o aviso de Microfone. É o caminho do CLI `versailles-testhost request-permissions --microphone-only`, para não abrir os outros avisos. Como a lista de Microfone dos Ajustes do Sistema não tem botão `+`, esse pedido é o que faz o app aparecer lá (e, com o `NSMicrophoneUsageDescription` no plist, o macOS não mata o processo que usa o microfone).
   - `{"type":"run","executable":"...","arguments":[...],"cwd":"...","timeoutSeconds":120}` — executa na fila FIFO com streaming de `stdout`/`stderr` em base64, timeout (`SIGTERM` → 2 s → `SIGKILL`, exit `124`) e encerramento do filho se o cliente desconectar.
 
 ---
@@ -112,7 +113,7 @@ No terminal (pode ser por SSH):
 versailles-testhost request-permissions
 ```
 
-*(Opcional: se preferir não rodar o comando, basta clicar no botão **`+`** em cada tela abaixo e escolher `~/Applications/VersaillesTestHost.app`.)*
+*(Opcional: se preferir não rodar o comando, basta clicar no botão **`+`** em cada tela abaixo e escolher `~/Applications/VersaillesTestHost.app`. Exceção: a tela de **Microfone** não tem botão `+` — lá é preciso rodar `versailles-testhost request-permissions --microphone-only` (ou o `request-permissions` completo) para o app aparecer na lista. Se o aviso de permissão aparecer, clique em **Permitir**; nenhum agente clica em avisos de permissão, Chaves ou Touch ID (política AB-02.)*
 
 ### Tela 1 — Acessibilidade
 
@@ -143,7 +144,22 @@ versailles-testhost request-permissions
 
 *(Cobre `CGPreflightListenEventAccess()` e o `CGEvent.tapCreate` do kill switch.)*
 
-### Passo 4 — Confirmar
+### Tela 4 — Microfone
+
+1. Volte em **Privacidade e Segurança** → **Microfone**.
+   *(Print mental: lista de apps com toggles à direita; **não há botão `+`** nesta tela — o app só aparece depois de um pedido de permissão ter sido disparado a ele.)*
+2. Se `VersaillesTestHost` ainda não estiver na lista, rode antes, de qualquer terminal:
+
+   ```bash
+   versailles-testhost request-permissions --microphone-only
+   ```
+
+   O macOS mostra o aviso padrão ("`VersaillesTestHost` gostaria de acessar o microfone"); clique em **Permitir** — ou ligue o toggle na lista, se ela já trouxer o app. Sem o `NSMicrophoneUsageDescription` no `Info.plist` (já incluído), o macOS encerraria o processo ao tentar usar o microfone.
+3. Confira o estado final com `versailles-testhost status`: a linha do microfone deve mostrar `authorized` (o JSON traz o mesmo valor em `microphoneAuthorizationStatus`: `authorized`, `denied`, `restricted`, `notDetermined` ou `unknown`).
+
+*(Cobre `AVCaptureDevice.authorizationStatus(for: .audio) == .authorized` dentro do processo TestHost — é o que habilita os testes de captura de microfone real, como o `liveCapture`.)*
+
+### Passo 5 — Confirmar
 
 De qualquer terminal (inclusive SSH):
 
@@ -151,13 +167,14 @@ De qualquer terminal (inclusive SSH):
 versailles-testhost status
 ```
 
-Todos os 5 campos abaixo devem aparecer como **`true`**:
+Os campos abaixo devem aparecer como **`true`** — e o Microfone como **`authorized`**:
 
 ```text
   AXIsProcessTrusted():           true
   CGPreflightScreenCaptureAccess: true
   CGPreflightListenEventAccess:   true
   CGPreflightPostEventAccess:     true
+  Microphone (AVCaptureDevice):   authorized
   CGEventTap (.cgSession,listen): true
 ```
 
@@ -170,6 +187,9 @@ Estes comandos podem ser disparados **diretamente por SSH**, sem ninguém na fre
 ```bash
 # Confirmar permissões e sessão Aqua
 versailles-testhost status
+
+# Pedir só a permissão de Microfone (sem abrir os outros avisos)
+versailles-testhost request-permissions --microphone-only
 
 # Spike das mãos (clique, Unicode, Cmd+A, tag, kill switch Esc×2, Calculadora)
 swift build --package-path spikes/HandsSpike
@@ -199,3 +219,32 @@ tail -n 30 ~/Library/Logs/VersaillesTestHost/testhost.log
 # Reiniciar o app
 launchctl kickstart -k "gui/$(id -u)/dev.versailles.testhost"
 ```
+
+---
+
+## 7. Atualização — Rodada 2 (Couperin, 19/12/2026): Microfone no TestHost
+
+O teste de microfone real (`RequiresTCCTests.liveCapture`) só executa com Microfone concedido ao processo do TestHost, e ninguém pedia essa permissão. Nesta rodada:
+
+- `NSMicrophoneUsageDescription` (em inglês, como os demais) no `Info.plist` do bundle — sem essa chave, o macOS mata o processo que usa o microfone;
+- status do Microfone via `AVCaptureDevice.authorizationStatus(for: .audio)` no `TestHostStatus` (campo `microphoneAuthorizationStatus` no JSON; linha `Microphone (AVCaptureDevice):` na saída do CLI) e no `PermissionChecker.currentStatus`;
+- pedido de Microfone (`AVCaptureDevice.requestAccess(for: .audio)`) dentro de `requestAllPermissions()` e, isolado, em `requestMicrophonePermission()`, exposto pelo novo tipo `request_microphone_permission` do protocolo e pela opção de CLI `versailles-testhost request-permissions --microphone-only`. O pedido só dispara o aviso padrão do macOS — nunca aprova nada;
+- `TestHostPaths.repoRootURL` passa a detectar a raiz sincronizada: `~/Developer/Versailles/` (remotas) ou `~/Developer/Projetos/Versailles/` (Mac do Gabriel), preferindo o layout remoto quando ambos existem;
+- `setup-signing.sh`: se o PKCS12 exportado pelo OpenSSL da máquina for rejeitado pelo `security import` ("MAC verification failed"), a exportação é refeita com `-legacy` e importada em seguida. Nas remotas, que reusam a identidade existente, esse caminho não executa;
+- o requisito designado de assinatura **não mudou de forma**: continua `identifier "dev.versailles.testhost" and certificate leaf = H"<sha1 do certificado persistente da máquina>"`, para as permissões não se perderem ao recompilar.
+
+Testes do pacote (`Tests/TestHostProtocolTests/MicrophonePermissionTests.swift`, 5 novos): nomes dos status de microfone, presença do `NSMicrophoneUsageDescription` no plist, ida e volta do novo tipo de requisição, campo `microphoneAuthorizationStatus` no JSON do status e detecção da raiz do repositório nos dois layouts.
+
+### Validação no Mac do Gabriel (19/12/2026)
+
+Ambiente: Mac local do Gabriel (sessão `Aqua` dele mesmo) · macOS `27.2.1` · instalação a partir da cópia de trabalho do Couperin, com `--jobs 4` no máximo.
+
+| Verificação | Resultado | Detalhe |
+|---|---|---|
+| `install.sh` | **PASS** | Criou keychain/certificado autoassinado local (via fallback `-legacy`, ver acima), instalou o `.app` e subiu o LaunchAgent |
+| `versailles-testhost status` após instalar | **PASS** | `launchctl manager: Aqua`, `Microphone (AVCaptureDevice): notDetermined`, raiz `~/Developer/Projetos/Versailles` detectada |
+| `request-permissions --microphone-only` | **PASS** | Disparado apenas o pedido de Microfone; o **Gabriel clicou em Permitir** (agente não age em avisos — AB-02) |
+| `versailles-testhost status` após a concessão | **PASS** | `Microphone (AVCaptureDevice): authorized` |
+| `liveCapture` via TestHost em Aqua | **PASS (executou, não pulou)** | 1 teste aprovado em 0,482 s com chunks PCM16 16 kHz mono reais; log em `~/versailles-data/couperin/live-capture.log` (fora do repositório) |
+
+O passo a passo da seção 4 ganhou a **Tela 4 — Microfone**, com o caminho manual para quando o aviso não aparecer.

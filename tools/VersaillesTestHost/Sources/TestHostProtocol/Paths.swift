@@ -26,9 +26,26 @@ public enum TestHostPaths {
     }
 
     public static var repoRootURL: URL {
-        homeDirectory
-            .appendingPathComponent("Developer", isDirectory: true)
+        resolvedRepoRootURL(homeDirectory: homeDirectory)
+    }
+
+    /// Repository root under a home directory. Remote machines sync to
+    /// `~/Developer/Versailles`; Gabriel's own Mac syncs to
+    /// `~/Developer/Projetos/Versailles`. Prefer the remote layout when
+    /// both exist, and fall back to the remote layout when neither does.
+    public static func resolvedRepoRootURL(homeDirectory: URL) -> URL {
+        let developer = homeDirectory.appendingPathComponent("Developer", isDirectory: true)
+        let remote = developer.appendingPathComponent("Versailles", isDirectory: true)
+        if FileManager.default.fileExists(atPath: remote.path) {
+            return remote
+        }
+        let local = developer
+            .appendingPathComponent("Projetos", isDirectory: true)
             .appendingPathComponent("Versailles", isDirectory: true)
+        if FileManager.default.fileExists(atPath: local.path) {
+            return local
+        }
+        return remote
     }
 
     public static var configDirectory: URL {

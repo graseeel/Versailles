@@ -1,3 +1,4 @@
+import AVFoundation
 import ApplicationServices
 import CoreGraphics
 import Foundation
@@ -9,6 +10,7 @@ public enum PermissionChecker {
         let screenAccess = CGPreflightScreenCaptureAccess()
         let listenAccess = CGPreflightListenEventAccess()
         let postAccess = CGPreflightPostEventAccess()
+        let microphoneStatus = microphoneStatusName(for: AVCaptureDevice.authorizationStatus(for: .audio))
         let tapOK = probeListenOnlyTap()
 
         let sessionDict = CGSessionCopyCurrentDictionary() as? [String: Any]
@@ -32,6 +34,7 @@ public enum PermissionChecker {
             screenCaptureAccess: screenAccess,
             listenEventAccess: listenAccess,
             postEventAccess: postAccess,
+            microphoneAuthorizationStatus: microphoneStatus,
             sessionListenOnlyTapCreated: tapOK,
             activeJobCount: activeJobCount,
             queuedJobCount: queuedJobCount,
@@ -39,6 +42,23 @@ public enum PermissionChecker {
             repoRootPath: TestHostPaths.repoRootURL.path,
             timestampISO8601: formatter.string(from: Date())
         )
+    }
+
+    /// Stable name for a microphone authorization status, as reported in
+    /// `TestHostStatus.microphoneAuthorizationStatus`.
+    public static func microphoneStatusName(for status: AVAuthorizationStatus) -> String {
+        switch status {
+        case .authorized:
+            return "authorized"
+        case .denied:
+            return "denied"
+        case .restricted:
+            return "restricted"
+        case .notDetermined:
+            return "notDetermined"
+        @unknown default:
+            return "unknown"
+        }
     }
 
     /// Triggers standard macOS permission requests so the app appears in System Settings lists.
@@ -49,6 +69,14 @@ public enum PermissionChecker {
         _ = CGRequestScreenCaptureAccess()
         _ = CGRequestListenEventAccess()
         _ = CGRequestPostEventAccess()
+        requestMicrophonePermission()
+    }
+
+    /// Triggers only the Microphone prompt. This merely shows the standard
+    /// macOS prompt (or registers the app for System Settings); it never
+    /// grants anything on the user's behalf.
+    public static func requestMicrophonePermission() {
+        AVCaptureDevice.requestAccess(for: .audio) { _ in }
     }
 
     private static func probeListenOnlyTap() -> Bool {

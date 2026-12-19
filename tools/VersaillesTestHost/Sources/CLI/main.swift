@@ -17,7 +17,9 @@ enum CLI {
 
         case "request-permissions":
             let asJSON = args.contains("--json")
-            return runStatus(requestType: .requestPermissions, asJSON: asJSON)
+            let microphoneOnly = args.contains("--microphone-only")
+            let requestType: TestHostRequest.Kind = microphoneOnly ? .requestMicrophonePermission : .requestPermissions
+            return runStatus(requestType: requestType, asJSON: asJSON)
 
         case "run":
             return runJob(args: Array(args.dropFirst()))
@@ -189,6 +191,7 @@ enum CLI {
         print("  CGPreflightScreenCaptureAccess: \(s.screenCaptureAccess)")
         print("  CGPreflightListenEventAccess:   \(s.listenEventAccess)")
         print("  CGPreflightPostEventAccess:     \(s.postEventAccess)")
+        print("  Microphone (AVCaptureDevice):   \(s.microphoneAuthorizationStatus)")
         print("  CGEventTap (.cgSession,listen): \(s.sessionListenOnlyTapCreated)")
         print("  Jobs (active / queued):         \(s.activeJobCount) / \(s.queuedJobCount)")
         print("  Repo root allowlist:            \(s.repoRootPath)")
@@ -206,7 +209,7 @@ enum CLI {
             """
             Usage:
               versailles-testhost status [--json]
-              versailles-testhost request-permissions [--json]
+              versailles-testhost request-permissions [--microphone-only] [--json]
               versailles-testhost run [--timeout <seconds>] [--cwd <dir>] -- <command> [args...]
 
             """,

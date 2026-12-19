@@ -100,10 +100,17 @@ final class TestHostServer: @unchecked Sendable {
             UnixSocket.writeJSONLine(TestHostMessage.status(status), to: fd)
             Darwin.close(fd)
 
-        case .requestPermissions:
-            logger.log("INFO", "Explicit request_permissions received; invoking macOS permission prompts.")
+        case .requestPermissions, .requestMicrophonePermission:
+            let microphoneOnly = request.type == .requestMicrophonePermission
+            logger.log("INFO", microphoneOnly
+                ? "Explicit request_microphone_permission received; invoking the macOS Microphone prompt."
+                : "Explicit request_permissions received; invoking macOS permission prompts.")
             DispatchQueue.main.async {
-                PermissionChecker.requestAllPermissions()
+                if microphoneOnly {
+                    PermissionChecker.requestMicrophonePermission()
+                } else {
+                    PermissionChecker.requestAllPermissions()
+                }
             }
             // Give macOS a brief moment to register the prompt requests, then report status.
             usleep(250_000)

@@ -1,0 +1,40 @@
+{"id":"l01","text":"Versailles, abre o terminal","locale":"pt-BR","route":"local","expected":["open \"Terminal\""],"partials":["Versailles, abre","Versailles, abre o termi"]}
+{"id":"l02","text":"Versailles, abre o Safari","locale":"pt-BR","route":"local","expected":["open \"Safari\""],"partials":["Versailles, abre","Versailles, abre o Saf"]}
+{"id":"l03","text":"Versailles, abre o Chrome","locale":"pt-BR","route":"local","expected":["open \"Google Chrome\""],"partials":["Versailles, abre","Versailles, abre o Chro"]}
+{"id":"l04","text":"Versailles, fecha a aba","locale":"pt-BR","route":"local","expected":["press cmd+w"],"partials":["Versailles, fecha","Versailles, fecha a ab"]}
+{"id":"l05","text":"Versailles, volta","locale":"pt-BR","route":"local","expected":["press cmd+left-bracket"],"partials":["Versailles, vol","Versailles, volta"]}
+{"id":"l06","text":"Versailles, rola pra baixo","locale":"pt-BR","route":"local","expected":["scroll focused dy=-3"],"partials":["Versailles, rola","Versailles, rola pra bai"]}
+{"id":"l07","text":"Versailles, digita olá mundo","locale":"pt-BR","route":"local","expected":["type \"olá mundo\""],"partials":["Versailles, digita","Versailles, digita olá mun"]}
+{"id":"l08","text":"para","locale":"pt-BR","route":"local","expected":[],"partials":["par","para"]}
+{"id":"l09","text":"Versailles, abre o Spotify","locale":"pt-BR","route":"local","expected":["open \"Spotify\""],"partials":["Versailles, abre","Versailles, abre o Spot"]}
+{"id":"l10","text":"abre o Safari","locale":"pt-BR","route":"local","expected":["open \"Safari\""],"partials":["abre o","abre o Saf"]}
+{"id":"l11","text":"fecha a aba","locale":"pt-BR","route":"local","expected":["press cmd+w"],"partials":["fecha a","fecha a ab"]}
+{"id":"l12","text":"please please stop","locale":"en-US","route":"local","expected":[],"partials":["please please","please please stop"]}
+{"id":"d01","text":"Versailles, acha o botão de enviar","locale":"pt-BR","route":"decision","partials":["Versailles, acha o botão","Versailles, acha o botão de env"]}
+{"id":"d02","text":"Versailles, clica em Salvar","locale":"pt-BR","route":"decision","partials":["Versailles, clica","Versailles, clica em Sal"]}
+{"id":"d03","text":"Versailles, digita no campo de busca relatório","locale":"pt-BR","route":"decision","partials":["Versailles, digita no campo","Versailles, digita no campo de busca rela"]}
+{"id":"d04","text":"Versailles, open the bank website","locale":"en-US","route":"decision","partials":["Versailles, open the","Versailles, open the bank web"]}
+{"id":"d05","text":"Versailles, abre o aplicativo que eu uso para editar vídeo","locale":"pt-BR","route":"decision","partials":["Versailles, abre o aplicativo","Versailles, abre o aplicativo que eu uso para editar víd"]}
+{"id":"d06","text":"Versailles, click OK","locale":"en-US","route":"decision","partials":["Versailles, click","Versailles, click OK"]}
+{"id":"d07","text":"clica no enviar","locale":"pt-BR","route":"decision","partials":["clica no","clica no env"]}
+{"id":"d08","text":"acha o botão de enviar","locale":"pt-BR","route":"decision","partials":["acha o botão","acha o botão de env"]}
+{"id":"d09","text":"Versailles, abre 3 abas","locale":"pt-BR","route":"decision","partials":["Versailles, abre","Versailles, abre 3 ab"]}
+{"id":"d10","text":"Versailles, clica no botão azul","locale":"pt-BR","route":"decision","partials":["Versailles, clica no botão","Versailles, clica no botão az"]}
+{"id":"p01","text":"Versailles, organiza minha caixa de entrada","locale":"pt-BR","route":"planner","partials":["Versailles, organiza minha","Versailles, organiza minha caixa de ent"]}
+{"id":"p02","text":"Versailles, escreve um e-mail para o chefe pedindo folga amanhã","locale":"pt-BR","route":"planner","partials":["Versailles, escreve um e-mail","Versailles, escreve um e-mail para o chefe pedindo folga ama"]}
+{"id":"p03","text":"Versailles, abre o Safari e digita voos para Lisboa","locale":"pt-BR","route":"planner","partials":["Versailles, abre o Safari e","Versailles, abre o Safari e digita voos para Lis"]}
+{"id":"p04","text":"Versailles, que horas são?","locale":"pt-BR","route":"planner","partials":["Versailles, que","Versailles, que horas sã"]}
+{"id":"p05","text":"Versailles, resume este artigo para mim","locale":"pt-BR","route":"planner","partials":["Versailles, resume este","Versailles, resume este artigo para m"]}
+{"id":"p06","text":"Versailles, write an email to my boss asking for tomorrow off","locale":"en-US","route":"planner","partials":["Versailles, write an email","Versailles, write an email to my boss asking for tomorrow o"]}
+{"id":"p07","text":"Versailles, conta uma piada","locale":"pt-BR","route":"planner","partials":["Versailles, conta","Versailles, conta uma pia"]}
+{"id":"p08","text":"organiza minha caixa de entrada","locale":"pt-BR","route":"planner","partials":["organiza minha","organiza minha caixa de ent"]}
+{"id":"p09","text":"Versailles, compara os preços nos dois sites abertos","locale":"pt-BR","route":"planner","partials":["Versailles, compara os preços","Versailles, compara os preços nos dois sites aber"]}
+{"id":"p10","text":"Versailles, agenda uma reunião com a Ana amanhã às dez","locale":"pt-BR","route":"planner","partials":["Versailles, agenda uma reunião","Versailles, agenda uma reunião com a Ana amanhã às d"]}
+{"id":"i01","text":"minha mãe ligou ontem, parece que vai chover","locale":"pt-BR","route":"ignore","expected":[]}
+{"id":"i02","text":"ele disse 'para!' bem alto no meio da rua","locale":"pt-BR","route":"ignore","expected":[]}
+{"id":"i03","text":"como é que a gente chega na praia?","locale":"pt-BR","route":"ignore","expected":[]}
+{"id":"i04","text":"a Versailles de hoje está lotada de turistas","locale":"pt-BR","route":"ignore","expected":[]}
+{"id":"i05","text":"tá bom, valeu","locale":"pt-BR","route":"ignore","expected":[]}
+{"id":"i06","text":"depois a gente decide isso com calma","locale":"pt-BR","route":"ignore","expected":[]}
+{"id":"i07","text":"para onde fica o café?","locale":"pt-BR","route":"ignore","expected":[]}
+{"id":"i08","text":"para o café fica longe?","locale":"pt-BR","route":"ignore","expected":[]}

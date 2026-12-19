@@ -89,4 +89,8 @@ O TestHost do iMac já tinha as permissões concedidas. Nenhuma captura foi feit
 
 ## Pedidos de contrato
 
-Nenhum. Sem pedidos de alteração em `Package.swift`.
+Nenhuma alteração em `Package.swift` ou nos protocolos portáteis. Na revisão da Fase 2, o orquestrador aprovou uma variante exclusiva do Mac em `CGEventInputDriver` para expor a posição global do evento de clique. O Bontemps é o responsável pelo driver.
+
+## Atualização da composição na Fase 2
+
+O filtro de interrupção da Dobra usa o ponto do evento que iniciou o clique e mantém a validação física do controle. A ponte de entrada, as demais decisões da revisão, as limitações do gate atual e os locais exatos de substituição estão nas [notas da composição](../notas-2/lebrun.md#trocas-para-a-próxima-rodada).

@@ -139,7 +139,7 @@ Ou seja, a implementação “depende da versão” semanticamente, mas não pre
 
 ## 8. Validação integrada final
 
-Validação executada em `/tmp/vauban-final-validation`, uma cópia descartável do estado atual de `/Users/cpcom/Developer/Versailles` com os arquivos de Vauban sobrepostos. Como o `imac2` usa somente Command Line Tools e o CLT do macOS 27.3 não contém o plugin `SwiftUIMacros`, essa cópia removeu temporariamente `Sources/VersaillesApp`, `Sources/VersaillesMac/Overlay` e `Tests/VersaillesMacTests/Overlay` **somente para validar localmente**; esses arquivos não foram alterados na entrega. A limitação é ambiental e já está registrada na memória operacional: a validação SwiftUI completa precisa rodar em máquina com Xcode selecionado.
+Validação executada em `/tmp/vauban-final-validation`, uma cópia descartável do estado atual de `~/Developer/Versailles` com os arquivos de Vauban sobrepostos. Como o `imac2` usa somente Command Line Tools e o CLT do macOS 27.3 não contém o plugin `SwiftUIMacros`, essa cópia removeu temporariamente `Sources/VersaillesApp`, `Sources/VersaillesMac/Overlay` e `Tests/VersaillesMacTests/Overlay` **somente para validar localmente**; esses arquivos não foram alterados na entrega. A limitação é ambiental e já está registrada na memória operacional: a validação SwiftUI completa precisa rodar em máquina com Xcode selecionado.
 
 Comandos/resultados:
 
@@ -215,3 +215,25 @@ Executada em `~/work/versailles-vauban` (cópia fora da pasta sincronizada), com
 - `swift test` completo: **exit 0 — 344 testes passando, 0 falhas** nos cinco bundles (93 + 86 + 22 + 58 + 85), incluindo **147/147 vetores de segurança** e todos os testes de componente novos dos achados;
 - 14 testes explicitamente dependentes de recursos externos foram **skipped** (TCC e smokes live de providers) e o round-trip do Keychain permanece **cancelado intencionalmente** (−34018), como documentado;
 - nenhum código meu precisou de ajuste para os contratos novos: a minha cópia de trabalho já nasceu depois da entrega deles (as áreas congeladas estavam idênticas entre cópia e repo durante toda a rodada, o que conferi antes de entregar).
+
+
+## 10. Keychain em modo duplo e validação em Aqua (imac, 19/12/2026)
+
+### 10.1 Implementação
+
+`Sources/VersaillesMac/System/KeychainSecretStore.swift` foi atualizado para dois backends:
+
+- `.dataProtection`: usa `kSecUseDataProtectionKeychain = true` (e `kSecAttrAccessGroup` apenas quando configurado), para o app distribuído com Developer ID e entitlement `keychain-access-groups`.
+- `.legacyLogin`: usa o chaveiro de login baseado em arquivo para desenvolvimento e testes, com serviço padrão `dev.versailles.secrets`, `kSecAttrAccessible = kSecAttrAccessibleWhenUnlocked` e `kSecAttrSynchronizable = false` (sem sincronizar com o iCloud).
+- `.automatic` (padrão): sonda `.dataProtection` na primeira operação; apenas `errSecMissingEntitlement` (−34018) promove permanentemente a instância para `.legacyLogin` e registra um único aviso (`notice`, categoria `secrets`) sem dados sensíveis. Outros erros (por exemplo `-25308`, `errSecInteractionNotAllowed`) nunca rebaixam o backend.
+- Todos os erros passam por `KeychainSecretStore.keychainError(_:status:)` e retornam `VersaillesError.system(operation: "keychain.<op>", code: status)`.
+
+### 10.2 Validação no `imac` (Xcode + TestHost em Aqua)
+
+Executada em `~/work/versailles-vauban/` com `--scratch-path ~/.versailles-build/vauban --jobs 2 -Xswiftc -warnings-as-errors`:
+
+- `swift test --filter System` (sessão background/SSH): **12 passando, 1 cancelado intencionalmente** (`keychainSecretStoreRoundTripsAndDeletesTestSecret` — o fallback de `.dataProtection` −34018 para `.legacyLogin` ocorreu e foi registrado no log; em SSH o chaveiro de login retornou `.system(operation: "keychain.write", code: -25308)`).
+- Receita em Aqua de `docs/arquitetura/notas-1b/lebrun.md` com `versailles-testhost run -- ~/.versailles-build/vauban/swiftpm-testing-helper --test-bundle-path ...`:
+  - `--filter keychain`: **6/6 passando, 0 pulados, 0 falhas** (0,036 s). Log confirmou o fallback único de −34018 para `.legacyLogin` e a ida e volta completa (gravar, ler, comparar, apagar e confirmar ausência).
+  - `--filter "keychain|macPermission|macHardware|macAccessibility|macBoolean"`: **13/13 passando, 0 pulados, 0 falhas** (0,026 s).
+- Nenhuma alteração foi feita na allowlist nem na assinatura do TestHost.

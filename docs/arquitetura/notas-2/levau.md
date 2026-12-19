@@ -1,0 +1,215 @@
+# Notas do Le Vau — correções do planejador (F1–F13) e `StepProvenance`
+
+**Data:** 20/12/2026 · **Âmbito:** `Sources/VersaillesRuntime/Planner/`, testes do Planner,
+`Sources/VersaillesCore/Model/Actions.swift` (`StepProvenance`/`ActionStep.provenance`),
+`docs/arquitetura/contratos.md` §3, `docs/arquitetura/planner.md`.
+
+## Status por achado (revisão `revisao-f2-planner.md` do Dangeau)
+
+| Achado | Status | Como |
+|---|---|---|
+| F1 (alta) valor cru ao provedor | **feito** | Builder aplica o `PrivacyRedactor` do Vauban ao snapshot, à transcrição e ao histórico antes de serializar. Campo seguro (detector local **ou** valor anulado pelo redator — união dos dois) sai só como `value="<secure>"`. Teste com as sondas do Dangeau (campo seguro, `sk-ant-…`, cartão, segredo na transcrição). |
+| F2 proveniência/taint | **feito** | Decisão do orquestrador: `StepProvenance` no Core, carimbada em `ActionStep.provenance` para toda origem. O parser preenche referências explicitadas, `textFromScreen` (payload de `type`/`set-value` igual, após normalizar espaços, a texto do snapshot) e `snapshotGeneration`. Ver “Integração” abaixo. |
+| F3 dados delimitados | **feito** | Blocos `<user>`, `<screen>`, `<history>` com escape de delimitadores internos; system diz que conteúdo de bloco é dado, nunca instrução. Teste: transcrição e rótulo AX com `</screen>`/`</user>` saem escapados e cada bloco abre/fecha uma vez. |
+| F4 upstream após `done`/`ask`/abort | **feito** | O parser consome o gerador por uma tarefa de encaminhamento cancelável; ao sair por controle terminal, abort ou fim do consumo, cancela o upstream (`defer` + término explícito), não só no cancelamento do consumidor. Testes com provedor que nunca termina sozinho (`done`, `ask`, abort). |
+| F5 parsing linear | **feito** | Buffer em bytes com cursor de varredura, contagem incremental e compactação preguiçosa. Teste de desempenho: linha de 20 mil caracteres em deltas de 1 caractere parseia em < 100 ms (medido ~15–50 ms na máquina). |
+| F6 poda cega ao pedido | **feito** | Relevância ganha bônus lexical com a transcrição (rótulo/título/valor/ajuda, papel e “sem rótulo/ícone”); com orçamento folgado entram também os elementos de relevância baixa. Testes das sondas P11 (alvo sem rótulo com pedido “sem rótulo”; grupo inerte com orçamento 100 000). |
+| F7 orçamento só dos elementos | **feito** | `promptTokenBudget` (4000) cobre sistema + transcrição (`transcriptTokenBudget`) + histórico (`historyTokenBudget`, também em bytes, não só entradas) + elementos; a seleção é conferida contra o prompt montado. A estimativa continua interna e não verificada contra tokenizer — redação ajustada no código e no `planner.md`. Teste que recalcula a estimativa por fora e confere o prompt inteiro em vários orçamentos, além do teste de uso do snapshot com estimativa independente. |
+| F8 sem teto total de saída | **feito (barato)** | `maxOutputLines` (256) e `maxOutputBytes` (256 KiB) em `StreamingPlanParserConfiguration`. Testes dos dois tetos. |
+| F9 caixa/`ask` | **feito** | `done`/`ask` insensíveis a caixa; pergunta aparada. `ask` continua exigindo espaço/tab antes das aspas (documentado). |
+| F10 CR solitário e BOM | **feito** | CR isolado é quebra; BOM inicial descartado. Teste combinado, inclusive CR no fim sem LF. |
+| F11 ruído e contador | **feito** | Linha de ruído (vazia, comentário, cerca) zera o contador de inválidas consecutivas; desenho e código alinhados. Teste espelhando a sonda P3 + fronteira exata do padrão (3 passam, a 4ª aborta emitindo o erro). |
+| F12 ordem do histórico | **feito** | Filtra `nil` antes do `suffix`. Teste `[válida, nil, nil]` com limite 2. |
+| F13 elemento desabilitado | **feito** | Referência explícita a elemento desabilitado vira `lineError` (“disabled element reference”). Validação continua contra o snapshot inteiro (inclusive elemento podado do prompt), agora documentado. Alvos implícitos (`.focused`) não são resolvidos pelo parser — ficam com coordenador/gate. |
+
+## Decisão de formato (F2 + geração)
+
+O `PlannedStep.action(ActionStep)` **não mudou** (decisão do orquestrador de 20/12/2026,
+para não quebrar Loop/Routing/Mac). A proveniência mora no contrato:
+
+- `StepProvenance` em `VersaillesCore/Model`: `referencedElementIDs` ordenados sem
+  duplicatas (normalizado no `init`), `textFromScreen: Bool`, `snapshotGeneration: UInt64`
+  (`0` = produtor sem geração).
+- `ActionStep.provenance: StepProvenance?` com padrão `nil`; `Codable` sintetizado aceita
+  JSON legado sem a chave (testado).
+- `StreamingPlanParser.parse(_:snapshot:snapshotGeneration:)` recebe a geração da
+  observação (padrão `0`, compatível com chamadas existentes); `PlannedStep.provenance` e
+  `.snapshotGeneration` projetam o valor do passo.
+- Registrado em `contratos.md` §3 e no `planner.md` §2/§5.
+
+## Integração (o que falta nos outros — não editei essas áreas)
+
+1. **Coordenador (Bontemps):** para cada passo do planejador, validar `(ElementID,
+   snapshotGeneration)` de `step.provenance` contra a observação vigente **antes** do
+   `StepGate`; derivar daí o `StepGateContext.plannerProvenance` do Vauban
+   (`PlannerStepProvenance`: `Set(referencedElementIDs)` + `textFromScreen`). Passo sem
+   proveniência (origens que não carimbam) segue o fluxo atual, sem validação de geração.
+2. **Roteador local/decision (Colbert):** carimbar `provenance` nos `ActionStep` que
+   derivam de snapshot (a decisão vale para toda origem). O contrato já aceita.
+3. **Montagem (quem chama `parse`, p. ex. `SessionAssembly`):** passar a
+   `snapshotGeneration` da observação ao parser; sem isso os passos saem com geração `0`
+   e a validação de frescor não tem o que conferir. O observador do Le Nôtre já expõe a
+   geração.
+
+## Limites conhecidos
+
+- `textFromScreen` é igualdade após normalizar espaços (caixa importa). Texto de tela que
+  o usuário mandou copiar também marca `true` — intencional: o gate trata como
+  desconfiança só naquela avaliação, com confirmação física como saída.
+- O detector local de campo seguro do builder é heurístico (subrole/papel + rótulo de
+  senha); a garantia de privacidade não depende dele, porque os valores serializados vêm
+  sempre do snapshot redigido pelo `PrivacyRedactor`.
+- Estimativa de tokens interna, não verificada contra tokenizer de provedor (F7).
+- O budget inteiro é binário-busca sobre o prompt montado: correto, mas monta o prompt
+  várias vezes por chamada (ordem de dezenas de montagens para snapshots grandes).
+
+## Validação
+
+- `swift build --target VersaillesRuntime -Xswiftc -warnings-as-errors` (scratch
+  `~/.versailles-build/levau`): passa (só avisos de `ld` do CLT).
+- Testes do Planner (`PlannerPromptBuilder` + `StreamingPlanParser`): **47/47 passam**,
+  incluindo desempenho < 100 ms.
+- Consumidores com o novo contrato: suítes `SessionCoordinator`/`TurnRouter*` **33/33**.
+- Core: testes novos de `StepProvenance`/JSON legado **4/4** no filtro focado.
+- `scripts/check-portable.sh`: passa.
+- Ressalva de ambiente (já registrada pelo Dangeau): `swift test` completo não compila
+  `VersaillesMac` neste toolchain CLT; rodei os alvos portáteis compilando seus alvos de
+  teste e executando o bundle do Runtime/Core.
+
+## Pedidos de contrato
+
+Nenhum pendente. A única mudança de contrato foi a decidida pelo orquestrador e já
+entregue no Core (`StepProvenance`), com registro em `contratos.md`.
+
+## Dependência do Gabriel
+
+Nenhuma.
+
+---
+
+# Residuais R1 e R2 da re-revisão do La Bruyère (19/12/2026)
+
+**Data:** 20/12/2026 · **Âmbito:** `Sources/VersaillesRuntime/Planner/PlannerPromptBuilder.swift`, testes do `PlannerPromptBuilder`, `docs/arquitetura/planner.md` §2. Resposta às ressalvas R1/R2 da re-revisão (`revisao-f2-planner.md`, La Bruyère); R3/R4 eram INFO e não pediam mudança.
+
+## R1 — delimitadores (decisão do orquestrador: regra simples e robusta)
+
+`escapedBlockContent` não enumera mais grafias de delimitador. Dentro dos blocos `<user>`/`<screen>`/`<history>`, **todo** `<` e `>` vira marcador neutro `⟦`/`⟧`, então nenhuma variante fecha o bloco:
+
+- espaços (`</screen >`, `< /screen>`), auto-fechamento (`</screen/>`), barra escapada (`<\/user>`) e caixa alta/baixa morrem na substituição do colchete;
+- NFKC por caractere antes de testar: se a forma compatível do caractere contém colchete angular, emite-se a forma dobrada já substituída (fullwidth `＜/screen＞` → `⟦/screen⟧`); os demais caracteres passam intactos — dobrar a string inteira converteria `…` em `...` e ligaduras, sem ganho de segurança;
+- entidades HTML do colchete (`&lt;`, `&#60;`, `&#x3c;`, `&gt;`, `&#62;`, `&#x3e;`, com ou sem `;`, qualquer caixa) dobram para o mesmo marcador;
+- colchetes angulares não-ASCII residuais (`‹›`, `〈〉`, `《》`, `〈〉`) também viram `⟦`/`⟧`.
+
+Efeito visível: máscaras de redação e o marcador de campo seguro aparecem dentro dos blocos como `⟦redacted:api-key⟧` e `value="⟦secure⟧"` (a instrução de sistema foi alinhada). Fora dos blocos, nada muda. `planner.md` §2 atualizado.
+
+## R2 — canais fora do `value`
+
+Tudo pelo `PrivacyRedactor` do builder, no ponto de serialização:
+
+| Canal | Antes | Agora |
+|---|---|---|
+| nome do app (`app "…"`) | cru (`redactAccessibilitySnapshot` preserva `app`) | `privacyRedactor.redactText(snapshot.app.name)` |
+| ações AX (`actions=[…]`) | cruas | cada nome redigido |
+| `rawRole` (papel `.other`) | cru | redigido antes de truncar/citar |
+| rótulo/título exibido | cru no builder (só o snapshot redigia) | redigido no `elementLine` |
+| `placeholder` de campo seguro | podia virar o rótulo exibido | **omitido**; campo seguro só exibe `label`/`title` |
+
+Para o placeholder, a classificação de campo seguro foi separada da máscara de valor: `secureClassifiedIDs` não exige valor (campo seguro sem valor continua com placeholder omitido), enquanto `secureElementIDs` (máscara `⟦secure⟧`) segue exigindo valor, para não emitir token de valor espúrio. A omissão usa a união dos detectores (heurística local ou máscara do redator), como antes.
+
+Limite conhecido, inalterado: segredo arbitrário (sem padrão reconhecido) em campo **não** classificado como seguro, ou dentro do rótulo de um campo seguro, continua passando — a redação é por padrão de formato. É a decisão registrada na re-revisão; o placeholder de campo seguro, que era o canal arbitrário ao alcance, agora é omitido.
+
+## Testes (as 4 sondas do La Bruyère viraram teste permanente)
+
+- **L2** `delimiterVariantsInElementLabelsCannotCloseTheScreenBlock`: `</screen >`, `</ screen>`, `< /screen>`, `</screen/>`, `&lt;/screen&gt;`, fullwidth, zero-width interna e caixa alta em rótulo — nenhuma sobrevive verbatim; exatamente um abre/fecha `<screen>`.
+- **L2b** `delimiterVariantsInTranscriptCannotCloseTheUserBlock`: idem na transcrição (`</user >`, `</user/>`, `<\/user>`, entidade, fullwidth, caixa alta).
+- **L3b** `secretsOutsideTheValueChannelAreRedactedOrOmitted`: placeholder arbitrário de campo seguro sem rótulo (omitido), segredo-padrão no rótulo de campo seguro, ação AX e `rawRole` com `sk-ant-api03-…` — nada vazia; valores seguem mascarados.
+- **L3c** `appNamePassesThroughThePrivacyRedactor`: nome de app com `sk-ant-api03-…` sai como `⟦redacted:api-key⟧`.
+- Expectativas antigas ajustadas ao marcador neutro (`⟦secure⟧`, `⟦redacted:…⟧`, `⟦/screen⟧`) nos testes de campo seguro e de delimitadores.
+
+## Validação
+
+- `swift build --target VersaillesRuntime -Xswiftc -warnings-as-errors` (scratch `~/.versailles-build/levau`, `--jobs 2`): passa.
+- Testes do Planner (`PlannerPromptBuilder` + `StreamingPlanParser`): **51/51** (47 anteriores + 4 sondas). Numa rodada sob carga paralela o teste de desempenho do parser estourou o teto de 100 ms uma vez (268 ms); isolado passa 3/3 a ~34 ms — arquivo não tocado nesta entrega.
+- `scripts/check-portable.sh`: passa.
+
+## Pedidos de contrato
+
+Nenhum. Nenhuma dependência do Gabriel.
+
+---
+
+# Desempenho do `PlannerPromptBuilder`: contabilidade incremental (2026)
+
+**Âmbito:** `Sources/VersaillesRuntime/Planner/PlannerPromptBuilder.swift`, teste de desempenho em `PlannerPromptBuilderTests`, `docs/arquitetura/planner.md` §2. Resposta à medição do Colbert (fallback ao planejador: montar o prompt levava ~101 ms no contexto dele) e ao desenho de `ciclo.md` (primeira ação do planejador o mais cedo possível).
+
+## O que mudou
+
+- Cada elemento é serializado **uma vez só**, guardando a linha, o tamanho em bytes, a estimativa de tokens e o tamanho já escapado (`⟦/⟧`). A seleção gulosa por relevância (mesma pontuação, mesmo desempate pela ordem original, mesmos bônus lexical e de elemento sem rótulo) opera só sobre esses números pré-computados.
+- Os termos lexicais da transcrição e o sinal de “botão sem rótulo” são calculados **uma vez** para o snapshot inteiro (antes: por elemento, por montagem).
+- O tamanho final do prompt é contabilizado por peças (`assembledByteCount`): o escape é aditivo entre pedaços separados por quebra de linha, então a soma dos tamanhos escapados é o tamanho do prompt montado. As buscas de orçamento (histórico, transcrição, elementos) mantêm o mesmo algoritmo de sondagem e o mesmo predicado da implementação anterior — só que agora o predicado é aritmética inteira, sem re-renderizar nada; o texto final é montado **uma vez**. Em debug, um `assert` confere que a contabilidade reproduz exatamente o `utf8.count` do prompt montado.
+- A redação de strings repetidas (nomes de ações AX, `rawRole`) é cacheada dentro da montagem; o resultado é o mesmo `PrivacyRedactor` de antes. O rótulo exibido, que já vem do snapshot redigido, não passa por uma segunda redação quando não há termos sensíveis adicionais configurados (as máscaras `<redacted:...>` não casam com nenhum padrão numa segunda passagem); com termos adicionais configurados, a segunda passagem antiga é mantida.
+- `escapedBlockContent` ganhou caminho rápido para ASCII (estável sob NFKC; só os colchetes já tratados importam) — não-ASCII segue com a verificação NFKC por caractere.
+- `secureElementIDs` virou interseção de conjuntos (antes: varredura linear por elemento classificado).
+
+Segurança **não mudou**: `PrivacyRedactor` aplicado ao snapshot, à transcrição, ao histórico, ao nome do app, às ações e ao `rawRole`; `⟦/⟧` em todo bloco de dados; `value="⟦secure⟧"` em campo seguro. As sondas L2, L2b, L3b e L3c passam inalteradas.
+
+## Medição antes/depois
+
+Snapshots realistas gerados (100/500/2000 elementos: papéis variados, título/rótulo, campos de texto com valor e placeholder, ajuda em 10%, um focado, transcrição em português com termos presentes na tela e histórico de 8 entradas; configuração padrão do builder). Mediana de 20–30 execuções (500) após aquecimento, nesta máquina (M1, imac2):
+
+| Elementos | Antes (debug) | Antes (release) | Depois (debug) | Depois (release) |
+|---|---|---|---|---|
+| 100 | 781 ms | 727 ms | 52 ms | 43 ms |
+| 500 | 3799 ms | 3525 ms | 241 ms | 194 ms |
+| 2000 | 15146 ms | 14038 ms | 976 ms | 759 ms |
+
+O “antes” aqui é bem maior que os ~101 ms do Colbert porque o fixture e a máquina são outros — e porque o custo dominante, medido, é a compilação de regex do `PrivacyRedactor`: cada `redactText` compila 11 `NSRegularExpression` (≈235 µs por chamada; 500 chamadas = 118–122 ms), e a implementação anterior chamava isso por elemento **a cada montagem** (rótulo + ações, ~14 montagens por prompt). Depois da mudança, restam ~21 ms de trabalho do builder para 500 elementos; o restante (~172 ms dos 194 ms em release) é a única passagem de redação do snapshot.
+
+## Metas e limite conhecido
+
+As metas do briefing (< 5 ms em release e < 25 ms em debug para 500 elementos) **não foram atingidas**, por um motivo fora dos caminhos do Le Vau: a passagem única de `redactAccessibilitySnapshot` custa ~172 ms para 500 elementos nesta máquina, porque o `PrivacyRedactor`/`SecretPatternMatcher` (Core/Safety, caminho do Vauban) recompila os padrões a cada chamada. Corrigir isso (cachear os `NSRegularExpression` compilados por padrão) é mudança de uma assinatura no redator, mas está fora da minha escrita, e mexer na segurança seria exatamente o que o briefing proibiu. Fica o pedido de contrato ao Vauban abaixo; com o cache, a passagem única cai para custo de *matching* sobre strings curtas e o total se aproxima do trabalho próprio do builder (~21 ms), ainda não dos 5 ms — para isso seria preciso também rever o custo do *matching* lexical por elemento.
+
+O teste de desempenho entregue usa folga generosa coerente com essa realidade: mediana de 5 montagens de 500 elementos < 1500 ms em debug (a regressão para re-renderização medida aqui era > 3500 ms).
+
+## Equivalência da saída
+
+- Os 51 testes do Planner anteriores passam **sem alteração** (incluindo L2/L2b/L3b/L3c) e há 1 teste novo de desempenho (52 no total).
+- Verificação adicional fora da suíte: despejo do prompt (sistema + usuário) de 27 cenários — orçamentos apertados de 0 a 100 000, orçamentos de snapshot de 0 a 1200, rótulos com delimitadores/entidades/fullwidth, segredos nos canais do R2, snapshot vazio, imagem anexada, redator customizado com termos adicionais e snapshots de 500/2000 elementos — comparado byte a byte entre a implementação antiga e a nova: **idêntico**.
+
+## Validação
+
+- `swift build --target VersaillesRuntime -Xswiftc -warnings-as-errors` (scratch `~/.versailles-build/levau`, `--jobs 2`): passa.
+- Testes do Planner (`PlannerPromptBuilder` + `StreamingPlanParser`): **52/52** (51 anteriores sem alteração + teste de desempenho novo). Rodados com `swift build --target VersaillesRuntimeTests` + `swift test --skip-build` (toolchain CLT não compila `VersaillesMac`; bundles de outros alvos não construídos são ignorados nesta máquina, como já registrado nas notas anteriores).
+- `scripts/check-portable.sh`: passa.
+
+## Pedidos de contrato
+
+Ao Vauban (Core/Safety, fora dos meus caminhos): cachear os `NSRegularExpression` compilados no `SecretPatternMatcher` (hoje `containsMatch`/`replacingMatches`/`paymentCardMatches` compilam por chamada). É o gargalo restante do prompt do planejador — e, imagino, de todo chamador de `redactText` em volume. Nenhuma mudança de comportamento: mesmo padrão, compilado uma vez.
+
+Nenhuma dependência do Gabriel.
+
+---
+
+# Teste de linearidade do parser sem prazo absoluto (flaky < 100 ms)
+
+**Âmbito:** só testes do Planner — `StreamingPlanParserTests`, `PlannerPromptBuilderTests`, `PlannerTestFixtures`. Nenhuma mudança em `Sources/`.
+
+## O problema
+
+`longLineInSingleCharacterDeltasParsesInLinearTime` exigia `elapsed < 100 ms` para uma linha de 20 mil caracteres em deltas de 1 caractere. Isolado passava em ~37–48 ms, mas a suíte inteira roda em paralelo e sob carga estourou o teto uma vez (268 ms já registrado nestas notas). No CI (macOS e Linux, máquinas compartilhadas) isso é vermelho por acaso. A linha de desempenho da tabela F5 acima (“< 100 ms”) está substituída por esta seção.
+
+## A correção: razão entre dois tamanhos, não prazo absoluto
+
+- **Parser:** payloads de 10 mil e 40 mil caracteres (4×), ambos em deltas de 1 caractere, com limites de linha/saída ampliados na configuração do teste. Warm-up sem cronômetro nos dois tamanhos; depois 3 medições intercaladas por tamanho e vale o **mínimo** de cada um (mínimo descarta pico de escalonamento; intercalar faz os dois tamanhos verem a mesma carga). Crescimento linear prevê ~4×; quadrático, ~16×. O teste exige **< 8×** (ponto entre as duas assinaturas) e confere que cada rodada produz exatamente 1 ação. Sob carga da máquina inteira, os dois lados inflam juntos e a razão se mantém — é isso que o prazo absoluto não tinha.
+- **Prompt builder (mesmo problema, outro teste):** `promptAssemblyForLargeSnapshotStaysFast` exigia mediana < 1500 ms para 500 elementos. Virou razão: mediana de 5 montagens intercaladas para 125 e 500 elementos, exigindo **< 10×** (linear prevê ~4×; a regressão antiga de re-renderizar o prompt a cada sonda de orçamento crescia muito mais rápido e levava ~3,5 s). A conferência de correção (`@e43` presente) continua no prompt de 500.
+- **Guardas de sincronização (não são asserções de desempenho):** os prazos de espera do `PlannerCancellationProbe` (100 × 5 ms) e o tempo-limite padrão de `withPlannerTestTimeout` (500 ms) viraram 10 s e 5 s. São travas contra deadlock: folga só atrasa a detecção de uma trava real, que continua falhando — e deixa de acusar um parser vivo só porque o escalonador atrasou sob carga paralela.
+
+## Confirmação por mutação
+
+Na cópia de trabalho, tornei o parse quadrático de propósito (revarrer o buffer inteiro a cada delta dentro de `append`, mantendo os resultados corretos) e o teste caiu exatamente na razão: **15,96×** (5,09 s para 10 mil × 81,24 s para 40 mil, em debug `-Onone`), ou seja, a assinatura de 16×. Mutante revertido; `StreamingPlanParser.swift` entregue é idêntico ao original — a mudança é só nos testes.
+
+## Validação
+
+- Build: `swift build --target VersaillesRuntimeTests --jobs 2 -Xswiftc -warnings-as-errors` (scratch `~/.versailles-build/levau`): passa. O comando do briefing combinava `--build-tests` com `--target` (o SwiftPM recusa a combinação) e o build completo quebra em `VersaillesMac` neste toolchain CLT (macro `SwiftUIMacros` não encontrada, ressalva já registrada nestas notas). Para rodar `swift test` na cópia de trabalho, removi os alvos macOS do `Package.swift` **localmente** — esse arquivo não faz parte da entrega (entregue só os 3 arquivos de teste do Planner e esta nota).
+- Filtro `Planner|StreamingPlanParser`: **10/10 execuções verdes**, 66 testes por rodada (~2,1–2,3 s cada).
+- Outros limites absolutos existem fora do meu âmbito (Execution, Routing, Loop, Observation — ex.: `elapsed < 300 ms`, `< 600 ms`); não toquei neles, ficam registrados para os respectivos donos.

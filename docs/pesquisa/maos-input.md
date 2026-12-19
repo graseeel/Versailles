@@ -42,10 +42,10 @@ Cadeia coletada com `ps -ww -o pid=,ppid=,uid=,user=,args=` durante a execução
 | PID | PPID | Usuário | Assinatura (`codesign`) | Processo / comando (resumido) |
 |---:|---:|---|---|---|
 | `1` | `0` | `root` | binário do sistema | `/sbin/launchd` |
-| `52462` | `1` | `cpcom` | binário do sistema | `/bin/sh -c cd '/Users/cpcom/.elyra-remote/relay-0.1.0+f27aa2668332' && ... nohup '/opt/homebrew/bin/node' relay.js --detached ... &` |
+| `52462` | `1` | `cpcom` | binário do sistema | `/bin/sh -c cd '~/.elyra-remote/relay-0.1.0+f27aa2668332' && ... nohup '/opt/homebrew/bin/node' relay.js --detached ... &` |
 | `52464` | `52462` | `cpcom` | **ad-hoc**, `Info.plist=not bound`, sem `TeamIdentifier` | `/opt/homebrew/bin/node relay.js --detached ...` → `/opt/homebrew/Cellar/node/26.15.0/bin/node` |
 | `7704` | `52464` | `cpcom` | binário do sistema | `/bin/zsh -l` |
-| `7707` | `7704` | `cpcom` | Developer ID: `Google LLC (EQHXZ8M8AV)`, hardened runtime | `/Users/cpcom/.local/bin/agy --gemini_dir=... --model gemini-helium-high ...` |
+| `7707` | `7704` | `cpcom` | Developer ID: `Google LLC (EQHXZ8M8AV)`, hardened runtime | `~/.local/bin/agy --gemini_dir=... --model gemini-helium-high ...` |
 | `16191` | `7707` | `cpcom` | ad-hoc (build local Debug) | `spikes/HandsSpike/.build/out/Products/Debug/hands-spike all --json ...` |
 
 ### Leitura para o TCC

@@ -37,21 +37,23 @@ Regra: os alvos portáteis nunca importam frameworks da Apple. O CI compila os a
 Depois virão `VersaillesWindows` (WGC, UI Automation, SendInput, WASAPI, Credential Manager) e `VersaillesLinux` (portal do PipeWire, AT-SPI, libei, Secret Service).
 
 ## Time (nomes da corte de Versalhes)
-Stack permitida (exclusiva deste projeto). Código: muse-ember-1.1 (qg e Pi), Devin SWE 2.1 (variantes gratuitas), Gemini Helium (Agy). Visual: GPT Astra 6.3 (preferido), kimi-k3.1-pro (qg), Gemini Neon (Agy). O gpt-6-luna-free só existe no qg do Mac local, onde não rodamos agentes.
+Stack permitida (exclusiva deste projeto; Gabriel, 19/12/2026): qg muse-ember-1.1 e kimi-k3.1-pro; Codex GPT Astra 6.3; Pi muse-ember-1.1; Agy Gemini Neon e Gemini Helium; Claude Code Haiku 5.5, Sonnet 5.5 e Opus 5.5. GPT Astra 6.3 e Gemini Neon ficam focados no visual; os outros são livres para código e revisão. Fora: Devin SWE 2.1 (lento demais) e gpt-6-luna-free.
 
 | Agente | Função | CLI e modelo | Máquina | Fase |
 |---|---|---|---|---|
 | Mansart | Integrador, o único que mexe no git: estrutura do projeto, build, assinatura, CI | qg muse-ember-1.1 | imac | 0+ |
 | Perrault | Batedor: estudos do Benson, do Freefall, das plataformas e da voz (entregue; card fechado) | qg muse-ember-1.1 | imac2 | 0 |
-| Colbert | Motor de decisão: benchmark e latência (entregues), depois os provedores de decisão e a camada local sem modelo (FastPath) | qg muse-ember-1.1 | macmini | 0, 1b |
-| Le Vau | Arquiteto-executor dos contratos (`docs/arquitetura/contratos.md`) | Devin swe-2-1-max | imac2 | 1a |
+| Colbert | Motor de decisão: benchmark e latência (entregues), depois os provedores de decisão e a camada local sem modelo (FastPath); na Fase 2, o roteador | Agy Gemini Helium | macmini | 0, 1b, 2 |
+| Le Vau | Arquiteto-executor dos contratos (`docs/arquitetura/contratos.md`); na Fase 2, o planejador | Pi muse-ember-1.1 | imac2 | 1a, 2 |
 | Racine | Geradores de texto: compatível com OpenAI, Anthropic e Gemini, em streaming | Agy Gemini Helium | imac | 1b |
 | Lully | Voz: spike do Apple Speech, depois entrada (VAD, STT, fim de turno) e saída (TTS) | qg muse-ember-1.1 | imac | 1 |
-| Le Nôtre | Olhos: ScreenCaptureKit, diff de tela, árvore AX (leitura e ações AX) | Devin swe-2-1-xhigh | macmini | 1 |
-| Bontemps | Mãos: CGEvent, kill switch, apps, ActionExecutor, diário e undo | Agy Gemini Helium | imac | 1 |
-| Vauban | Segurança: modelo de ameaças, SafetyGate, privacidade, Keychain e permissões | Devin swe-2-1-max | imac2 | 1 |
+| Le Nôtre | Olhos: ScreenCaptureKit, diff de tela, árvore AX (leitura e ações AX); na Fase 2, o observador | Pi muse-ember-1.1 | macmini | 1, 2 |
+| Bontemps | Mãos: CGEvent, kill switch, apps, ActionExecutor, diário e undo; na Fase 2, o coordenador do ciclo | qg muse-ember-1.1 | imac2 | 1, 2 |
+| Vauban | Segurança: modelo de ameaças, SafetyGate, privacidade, Keychain e permissões | Agy Gemini Helium | imac | 1, 2 |
 | Saint-Simon | Revisor independente (não edita) | Pi muse-ember-1.1 | imac2 | 1+ |
 | Dangeau | Segundo revisor independente (não edita), em paralelo ao Saint-Simon | Pi muse-ember-1.1 | imac | 1b+ |
+| La Bruyère | Terceiro revisor independente (não edita), com outro modelo para variar o olhar | qg kimi-k3.1-pro | imac2 | 2+ |
+| Sévigné | Quarta revisora independente (não edita) | Agy Gemini Helium | imac | 2+ |
 | Le Brun, Mignard, Rigaud | Propostas de identidade visual (Astra, Kimi e Neon); quem vencer segue com o HUD e o app | Codex / qg / Agy | imac / imac2 / macmini | 1 |
 
 ## Fases
@@ -67,6 +69,16 @@ Stack permitida (exclusiva deste projeto). Código: muse-ember-1.1 (qg e Pi), De
 - **Fase 1b, módulos:** cada um no seu diretório (mapa de donos em `contratos.md` §2), sem arquivos em comum.
 - **Fase 2:** o ciclo em tempo real integrado (desenho em `docs/arquitetura/ciclo.md`). Meta: ~300 ms do fim da fala à ação no caminho com Jev, ~110 ms no caminho local, e interrupção por voz, mouse ou Esc.
 - **Fase 3:** MCP, modos Padrão e Rápido, e avaliação com tarefas no estilo OSWorld.
+- **Pendências baixas para depois do lote 4 (19/12/2026):**
+  - Lully: falha terminal da sessão Apple pode publicar o mesmo erro duas vezes em `VoicePipeline.errors` (R7 do Dangeau).
+  - Le Vau: `PlannerPromptBuilder` ainda gasta cerca de 25 ms com 500 elementos em debug; a meta era 25 ms no total.
+  - Donos de Execution, Routing e Observation: trocar limites absolutos de tempo dos testes por razões ou latches, se o CI acusar instabilidade.
+  - Pedidos de contrato v2 do Racine; provedores de decisão OpenAI e OpenRouter.
+  - Microfone do TestHost no imac (opcional; o teste real já passou no Mac do Gabriel).
+- **Futuro (ideia do Gabriel, 19/12/2026; nada a fazer agora):**
+  - **Versailles Cloud:** serviço hospedado e pago por mês, entrando como mais um provedor na configuração. Leva modelos de decisão melhores (candidatos: Gemini Decision 2 e GLiDE v1.3, ambos com 79 no ranking do Artificial Analysis) e transcrição de ponta (candidatos em 19/12/2026: MAI-Transcribe-2.5, Scribe v3, Fun-Realtime-ASR; de pesos abertos, SOV-Transcribe-1), sem o usuário precisar de chave própria. O app continua aberto (Apache 2.0); o servidor do serviço pode ser próprio e fechado. Com contribuidores de fora, usar acordo de contribuição (CLA).
+  - **Modo conversa (voz para voz):** o usuário conversa e o Versailles responde falando, como o modo voz do ChatGPT e do Gemini (candidatos: Gemini Live, Phonic 1.1, Gemini 4 Live). O controle do Mac continua no modelo de decisão; o voz para voz cuida da conversa e das respostas faladas.
+  - Antes de escolher qualquer modelo de voz, testar em pt-BR: o ranking não tem dados em português.
 
 ## Regras de trabalho
 - Só o Mansart usa git. Os demais nunca fazem commit, push, branch, stash ou reset.
@@ -79,4 +91,4 @@ Stack permitida (exclusiva deste projeto). Código: muse-ember-1.1 (qg e Pi), De
 - **Builds sempre fora da pasta sincronizada.** O Elyra Sync não ignora a pasta `.build/` do SwiftPM, e copiar builds entre as máquinas gera conflitos. Use `swift build --scratch-path ~/.versailles-build/<pacote>` (e o mesmo no `swift test` e no `swift run`). Nunca deixe uma `.build/` dentro de `~/Developer/Versailles`.
 - **Agentes ociosos são encerrados** (pedido do Gabriel: as máquinas têm 8 GB). Quando um agente entrega e não há próxima tarefa imediata, o card é fechado. Para retomar, ele é recriado com um briefing; o contexto fica nos documentos e no `~/versailles-briefs/`.
 - Chaves só em `~/.config/versailles/keys.env`, fora do repositório. Dados e capturas em `~/versailles-data/`, também fora.
-- Toda entrega passa por um revisor (Saint-Simon ou Dangeau) e depois pela validação do orquestrador contra o critério de aceite. O commit é do Mansart.
+- Toda entrega passa por um revisor (Saint-Simon, Dangeau, La Bruyère ou Sévigné) e depois pela validação do orquestrador contra o critério de aceite. O commit é do Mansart.

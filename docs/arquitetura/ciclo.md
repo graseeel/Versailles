@@ -43,6 +43,7 @@ Tudo o que compõe protocolos de plataforma fica no alvo portátil `VersaillesRu
    - em ~50% do enunciado, "é comigo?", que acertou 17/18 na pesquisa;
    - em ~75%, a rota provável. Se for decisão, o lote de perguntas é pré-montado; se for planejador, o prompt é pré-montado.
    - Ação especulada **nunca** executa antes da transcrição final.
+   - **Decisão (19/12/2026, achado B6 do Dangeau):** a fração do enunciado não é medida. Durante a fala não há como saber quanto falta, e estimar por parcial contra final é frágil. Os "50%" e "75%" são heurísticas do roteador sobre cada parcial (rota incerta → pergunta "é comigo?"; rota provável → pré-monta). A voz não emite fração. O parâmetro `utteranceFraction` do roteador fica opcional, para testes e bench, e nenhum produtor o preenche hoje. O reaproveitamento continua exigindo igualdade exata do texto final (RT3b).
 3. **Fim da fala.** O pipeline de voz detecta o fim (endpointing do SpeechAnalyzer mais silêncio) e entrega o `Transcript` final. O roteador decide:
    - **local:** os passos saem do FastPath;
    - **decisão:** um `DecisionRequest` em lote (o `state` define a semântica de todas as perguntas, regra do Colbert), e a resposta vira passos;
@@ -78,6 +79,13 @@ Tudo o que compõe protocolos de plataforma fica no alvo portátil `VersaillesRu
   - o diário guarda tudo;
   - "desfaz" no turno seguinte usa as estratégias de undo do diário.
 - **Nunca há duas ações de entrada ao mesmo tempo.** A execução é serial; só observação e rede rodam em paralelo.
+- **Semântica de parada da voz (decisão de 19/12/2026, achado B4 do Dangeau):**
+  - `VoicePipeline.stop()` encerra tudo: escuta, STT **e** a fala em curso (cancela o TTS e para o playback).
+  - `stopSpeaking()` para só a fala; a escuta continua (é o caminho do barge-in).
+  - Cancelar a `Task` de quem chamou `speak()` para o playback. A fala é trabalho estruturado, não `Task` solta.
+  - Em qualquer desses caminhos, `speechFinished` sai **exatamente uma vez** por fala iniciada, inclusive quando interrompida.
+  - Parar fala é rápido: a meta de Stop ≤10 ms vale para o playback.
+- **Final do STT (decisão de 19/12/2026, pedido de contrato nº 2 do Lully):** a sessão de STT garante que `finishInput()` só retorna depois de emitir o transcript final, ou depois de fechar o stream sem final. O `VoicePipeline` não usa espera fixa: aguarda `finishInput()` e drena o stream antes de declarar o fim do enunciado.
 
 ## 4. Estados
 

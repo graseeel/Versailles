@@ -86,6 +86,13 @@ Tudo o que compõe protocolos de plataforma fica no alvo portátil `VersaillesRu
   - Em qualquer desses caminhos, `speechFinished` sai **exatamente uma vez** por fala iniciada, inclusive quando interrompida.
   - Parar fala é rápido: a meta de Stop ≤10 ms vale para o playback.
 - **Final do STT (decisão de 19/12/2026, pedido de contrato nº 2 do Lully):** a sessão de STT garante que `finishInput()` só retorna depois de emitir o transcript final, ou depois de fechar o stream sem final. O `VoicePipeline` não usa espera fixa: aguarda `finishInput()` e drena o stream antes de declarar o fim do enunciado.
+- **Geração do turno (decisão de 19/12/2026, rodada 8 do Bontemps):**
+  - Todo efeito depois de um `await` (falar, publicar estado, mexer em observação, token ou turno) confere antes se a geração do turno ainda é a ativa. Se não for, o efeito é descartado.
+  - Abrir a escuta (`beginListening()`) começa uma geração nova.
+- **Coordenador de uso único (decisão de 19/12/2026, L-R7-3):**
+  - Depois de `stop()`, o `SessionCoordinator` não volta a funcionar. Cada sessão cria um coordenador novo (`SessionAssembly.makeSession`).
+  - Um `start()` depois de `stop()` é recusado e registra `SessionCoordinatorStartError.alreadyStopped` em `startError`. Não lança erro, para não mudar a assinatura usada pela `AppComposition`.
+  - Se um dia alguém precisar reiniciar a mesma instância, essa recusa tem de virar erro lançado, com log.
 
 ## 4. Estados
 

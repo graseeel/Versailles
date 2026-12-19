@@ -458,3 +458,72 @@ metadata e a conformance o repassa.
   **31/31**. Suíte inteira do Runtime não rodada, conforme o briefing
   (teste de voz que trava no imac2).
 - **Teto do timeout (ajuste curto, re-revisão 3):** `decisionTimeoutAbandonsStubbornProviderThatIgnoresCancellation` trocou `elapsed < .seconds(1)` por `elapsed < .milliseconds(250)` mantendo a asserção estrita de `decisionDuration`; 20/20 verdes (64–79 ms) e filtro `TurnRouter|Routing` verde (35/35 + 1) no Mac local.
+
+## Timeout sem teto absoluto de tempo (CI) — 19/12/2026
+
+O ajuste da re-revisão 3 acima não segurou no CI: com 150 ms
+(`metrics.decisionDuration`) e 250 ms (`elapsed` total), os dois jobs
+(Linux e macOS) falharam na linha 594 — os runners do GitHub são lentos e
+variáveis demais para limites absolutos apertados. Reescrita da prova,
+linha do PLANO (“trocar limites absolutos de tempo dos testes por razões
+ou latches”).
+
+### Escolha: margem relativa + ordem de eventos (sem porta nova em produção)
+
+- **Saída preferível descartada com motivo:** o motor não tem relógio nem
+  espera injetável para a corrida da decisão — `withDecisionTimeout` usa
+  `ContinuousClock` e `Task.sleep(for: budget)` fixos no código, e
+  `TurnRouterConfiguration` só expõe `decisionTimeout`. Criar essa porta
+  em produção só para o teste exigia consulta ao orquestrador (briefing);
+  não foi criada.
+- **O que o teste prova agora**
+  (`decisionTimeoutAbandonsStubbornProviderThatIgnoresCancellation`):
+  1. **Razão:** `metrics.decisionDuration < stubbornDuration / 4` — a
+     corrida ocupa menos de um quarto dos 2 s do provedor teimoso (10× o
+     orçamento de 50 ms). `decisionDuration` mede só a corrida, sem o
+     `plannerPromptDuration` do fallback, que era quem estourava o teto
+     absoluto do `elapsed`.
+  2. **Ordem de eventos:** `StubbornDecisionProvider` ganhou
+     `hasFinished()`; o teste lê o flag no retorno imediato de `route()`
+     e exige `false` — o roteador abandonou o provedor antes de ele
+     terminar, qualquer que seja a velocidade do runner.
+  3. **Flags:** `decisionTimedOut` e `usedPlannerFallback` mantidas.
+- **Mutação conferida em execução** (só na cópia de trabalho): trocar
+  `let budget = configuration.decisionTimeout` por `Duration.seconds(3600)`
+  em `withDecisionTimeout` derruba o teste nas quatro asserções novas
+  (provedor terminou, duração ~2 s, sem flag de timeout, sem flag de
+  fallback) e também `decisionTimeoutFallsBackToPlanner`; restaurado,
+  volta a passar. Um roteador que ignora o `decisionTimeout` e espera o
+  provedor não passa despercebido.
+
+### Varredura em `Tests/VersaillesRuntimeTests/Routing/`
+
+- Suíte `TurnRouterDecision` (o caso do CI): acima.
+- `decisionTimeoutFallsBackToPlanner`: provedor de 50 ms contra orçamento
+  de 5 ms (razão 10×) → latência de 2 s (400×). O fake dorme de forma
+  cancelável, então alargar não custa nada quando o timeout funciona (a
+  corrida cancela em ~5 ms); sob mutação, o teste espera os 2 s e falha
+  nas flags.
+- `routeCancellationPropagatesToDecision`: latência 200 ms/orçamento 5 s
+  com cancelamento aos ~20 ms → latência 10 s/orçamento 60 s. Um runner
+  que dormisse além dos 200 ms deixaria o provedor terminar antes do
+  cancelamento (flake); agora o cancelamento cai durante a chamada com
+  margem de ~500× sobre a intenção, e no caminho feliz tudo é cancelado
+  aos ~20 ms.
+- Sem limite absoluto restante: `metrics.*Duration >= .zero` não é teto;
+  o poll de 50 ms interno do provedor teimoso não é asserção;
+  `TurnRouterCorpusTests`, `TurnRouterSpeculationTests` e
+  `DecisionRedactionTests` não têm limite de tempo (conferido por busca).
+
+### Validação desta rodada
+
+- Cópia `~/work/versailles-colbert/`; build `--target
+  VersaillesRuntimeTests --jobs 2 -Xswiftc -warnings-as-errors` com
+  `--scratch-path ~/.versailles-build/colbert`: limpo;
+  `scripts/check-portable.sh`: aprovado.
+- Filtro `TurnRouter`: **20/20** sozinho (35 testes, 2 suítes, por rodada)
+  e **10/10** rodadas em paralelo com `--filter StreamingPlanParser`
+  (30 testes por rodada), logs em `~/versailles-data/colbert/`.
+- Entrega arquivo por arquivo, sem `--delete`: só
+  `Tests/VersaillesRuntimeTests/Routing/TurnRouterDecisionTests.swift`
+  e esta seção. Nenhuma fonte de produção tocada.

@@ -48,6 +48,7 @@ private actor StubbornDecisionProvider: DecisionProvider {
     nonisolated let limits = DecisionLimits(maxQuestions: 16, contextTokens: 128_000)
 
     private let totalDuration: Duration
+    private var finished = false
 
     init(totalDuration: Duration) {
         self.totalDuration = totalDuration
@@ -55,12 +56,19 @@ private actor StubbornDecisionProvider: DecisionProvider {
 
     func warmUp() async {}
 
+    /// Whether `decide` has run to completion. The timeout test reads this
+    /// the moment `route` returns: order of events (route returned while
+    /// the provider was still running) proves abandonment without any
+    /// absolute wall-clock bound.
+    func hasFinished() -> Bool { finished }
+
     func decide(_ request: DecisionRequest) async throws -> DecisionResponse {
         let deadline = ContinuousClock.now.advanced(by: totalDuration)
         // Intentionally swallows cancellation, simulating a non-cooperative provider.
         while ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(50))
         }
+        finished = true
         return DecisionResponse(
             answers: ["route": .choice(key: "agent_task", scores: ["agent_task": 1.0])],
             usage: DecisionUsage(model: "stubborn", latency: totalDuration)
@@ -515,9 +523,16 @@ struct TurnRouterDecisionTests {
 
     @Test func decisionTimeoutFallsBackToPlanner() async throws {
         let snapshot = snapshotWithButton()
+        // Provider latency is 400x the 5 ms budget (was 50 ms = 10x). The
+        // fake sleeps cancellably, so widening costs nothing when the
+        // timeout works — the race gate cancels it at ~5 ms — but it keeps
+        // slow/loaded CI schedulers from ever letting the provider win
+        // merely because the timer task started late. A router that ignored
+        // `decisionTimeout` would wait the full 2 s and fail
+        // `decisionTimedOut` below.
         let slow = FakeDecisionProvider(
             answers: ["route": .choice(key: "local_command", scores: [:])],
-            latency: .milliseconds(50)
+            latency: .seconds(2)
         )
         let generator = FakeGeneratorProvider(events: [
             .textDelta("click @e12\n"),
@@ -554,11 +569,27 @@ struct TurnRouterDecisionTests {
 
     @Test func decisionTimeoutAbandonsStubbornProviderThatIgnoresCancellation() async throws {
         // RT2: 50 ms budget abandons the stubborn provider (which would run
-        // 2 s ignoring cancellation) and falls back. The ceiling is generous
-        // because the measured window also covers the planner-prompt build on
-        // the fallback path (~100 ms in debug); the strict race check is
-        // `metrics.decisionDuration`/`decisionTimedOut` below.
-        let stubborn = StubbornDecisionProvider(totalDuration: .seconds(2))
+        // 2 s ignoring cancellation) and falls back.
+        //
+        // No absolute wall-clock bound: GitHub's Linux/macOS runners are
+        // slow and variable enough to blow past any tight millisecond
+        // ceiling (150/250 ms failed both CI jobs). The engine has no
+        // injectable clock/sleep for the race (`ContinuousClock` +
+        // `Task.sleep` are hard-wired in `withDecisionTimeout`), and adding
+        // a production injection point just for tests was not approved —
+        // so the proof is relative + event-ordered instead:
+        //   1. `decisionDuration` (the race itself, excluding the planner
+        //      prompt build) is a small fraction of the stubborn provider's
+        //      own 2 s runtime — 1/4 of it, i.e. 10x the 50 ms budget;
+        //   2. at the moment `route` returned, the provider had NOT
+        //      finished (`hasFinished() == false`): the router gave up on
+        //      it before it completed, whatever the runner's speed;
+        //   3. `decisionTimedOut` + `usedPlannerFallback` fired.
+        // A router that ignored `decisionTimeout` and awaited the provider
+        // would fail all three: ~2 s decision, provider finished, no
+        // timeout flag.
+        let stubbornDuration = Duration.seconds(2)
+        let stubborn = StubbornDecisionProvider(totalDuration: stubbornDuration)
         let generator = FakeGeneratorProvider(events: [
             .textDelta("done\n"),
             .finished(GenerationUsage(model: "fake", total: .zero)),
@@ -579,19 +610,21 @@ struct TurnRouterDecisionTests {
             snapshot: snapshotWithButton(),
             context: RouterSessionContext(sessionOpen: true)
         )
-        let started = ContinuousClock.now
         let decision = try await router.route(
             transcript: RoutingFixtures.transcript("acha o botão de enviar"),
             snapshot: snapshotWithButton(),
             context: RouterSessionContext(sessionOpen: true)
         )
-        let elapsed = started.duration(to: ContinuousClock.now)
+        // Event order, checked immediately on return (~0 ms after route):
+        // the stubborn provider must still be running. Reading this later
+        // (after its 2 s) would be meaningless, so this comes first.
+        let providerFinishedAtReturn = await stubborn.hasFinished()
         guard case let .planned(_, metrics) = decision else {
             Issue.record("esperado fallback planner, veio \(decision.turnRoute.rawValue)")
             return
         }
-        #expect(elapsed < .milliseconds(250), "timeout real falhou: retornou em \(elapsed) decisionDuration=\(metrics.decisionDuration) fastPath=\(metrics.fastPathDuration) plannerPrompt=\(metrics.plannerPromptDuration) total=\(metrics.totalDuration)")
-        #expect(metrics.decisionDuration < .milliseconds(150), "race esperada ~50 ms, veio \(metrics.decisionDuration)")
+        #expect(!providerFinishedAtReturn, "route só retornou depois que o provedor teimoso terminou — o timeout não abandonou a corrida")
+        #expect(metrics.decisionDuration < stubbornDuration / 4, "race \(metrics.decisionDuration) não é fração pequena dos \(stubbornDuration) do provedor teimoso")
         #expect(metrics.decisionTimedOut)
         #expect(metrics.usedPlannerFallback)
     }
@@ -755,12 +788,19 @@ struct TurnRouterDecisionTests {
     }
 
     @Test func routeCancellationPropagatesToDecision() async throws {
+        // Margin is relative, not absolute: the provider (10 s, cancellable
+        // sleep) and the decision budget (60 s) dwarf the ~20 ms after
+        // which the caller cancels, so even a heavily oversleeping CI
+        // scheduler still cancels *during* the provider call. (Was
+        // 200 ms/5 s: a runner that overslept the 20 ms pause past 200 ms
+        // would let the provider finish and flake this test.) On the happy
+        // path both sleeps are cancelled at ~20 ms, so this costs nothing.
         let slow = FakeDecisionProvider(
             answers: ["route": .choice(key: "agent_task", scores: [:])],
-            latency: .milliseconds(200)
+            latency: .seconds(10)
         )
         let router = TurnRouterEngine(
-            configuration: TurnRouterConfiguration(decisionTimeout: .seconds(5)),
+            configuration: TurnRouterConfiguration(decisionTimeout: .seconds(60)),
             decisionProvider: slow
         )
         let task = Task {

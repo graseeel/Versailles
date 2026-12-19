@@ -68,3 +68,33 @@ enum PCMBufferAccess {
         return Int16(bounded)
     }
 }
+
+/// One-shot holder for the single input buffer of an `AVAudioConverter`
+/// conversion.
+///
+/// The converter input block is `@Sendable` on SDK 26 but non-Sendable on
+/// SDK 27, and `AVAudioPCMBuffer` is not `Sendable`, so the block may not
+/// capture the buffer (nor a captured `var` flag) directly on the older
+/// SDK. This box is the one justified `@unchecked Sendable` here:
+/// `convert(to:error:withInputFrom:)` invokes the block synchronously on
+/// the calling thread, the lock serializes `take()`, and the buffered
+/// buffer is never mutated through the box after creation (the converter
+/// only reads it). `take()` returns the buffer on the first call and
+/// `nil` afterwards, replacing the old captured `consumed` flag.
+final class ConverterInputBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var buffer: AVAudioPCMBuffer?
+
+    init(_ buffer: AVAudioPCMBuffer) {
+        self.buffer = buffer
+    }
+
+    /// Returns the buffered buffer exactly once; `nil` on later calls.
+    func take() -> AVAudioPCMBuffer? {
+        lock.lock()
+        defer { lock.unlock() }
+        let taken = buffer
+        buffer = nil
+        return taken
+    }
+}

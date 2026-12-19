@@ -21,7 +21,6 @@ private final class FakePermissionProbe: @unchecked Sendable {
     private let lock = NSLock()
     private var heldHandlers: [@Sendable (Bool) -> Void] = []
     private var denied = false
-    private let entered = DispatchSemaphore(value: 0)
     private(set) var requestCount = 0
 
     var probe: EngineAudioInput.PermissionProbe {
@@ -46,12 +45,32 @@ private final class FakePermissionProbe: @unchecked Sendable {
         }
         heldHandlers.append(handler)
         lock.unlock()
-        entered.signal()
     }
 
-    /// Waits until a start is parked in the (simulated slow) prompt.
-    func waitUntilPromptEntered(timeoutSeconds: Double = 10) -> Bool {
-        entered.wait(timeout: .now() + timeoutSeconds) == .success
+    private func promptCount() -> Int {
+        lock.lock(); defer { lock.unlock() }
+        return requestCount
+    }
+
+    /// Waits asynchronously until `targetCount` starts are parked in the
+    /// (simulated slow) prompt.
+    ///
+    /// The latch is `requestCount` under `lock`: the wait only observes
+    /// that state, and `Task.sleep` suspends instead of blocking the
+    /// cooperative thread. The previous DispatchSemaphore wait blocked
+    /// the test's own thread; on a low-core CI runner the blocked tests
+    /// could starve the cooperative pool so the starter task never got
+    /// scheduled to reach the prompt, and the wait timed out spuriously
+    /// (on a many-core machine the starter always found a free thread).
+    /// The deadline is a generous safety net only, never synchronization:
+    /// when it fires the caller fails loudly instead of hanging the suite.
+    func waitUntilPromptEntered(_ targetCount: Int = 1, timeoutSeconds: Double = 60) async -> Bool {
+        let deadline = ContinuousClock.now + .seconds(Int(timeoutSeconds))
+        while promptCount() < targetCount {
+            guard ContinuousClock.now < deadline else { return false }
+            try? await Task.sleep(nanoseconds: 5_000_000)
+        }
+        return true
     }
 
     /// Resolves every held prompt; permission is denied from now on.
@@ -93,8 +112,10 @@ private func expectStartError(_ body: () async throws -> AsyncThrowingStream<Aud
     }
 }
 
-/// Awaits a start task with a budget so a wedged starter fails instead of hanging the suite.
-private func awaitStart(_ task: Task<AsyncThrowingStream<AudioChunk, Error>, Error>, seconds: Double = 10) async -> Result<AsyncThrowingStream<AudioChunk, Error>, Error> {
+/// Awaits a start task with a budget so a wedged starter fails instead of
+/// hanging the suite. The budget is a generous safety net only: on a slow
+/// CI runner a wedged-looking start must not be timed out spuriously.
+private func awaitStart(_ task: Task<AsyncThrowingStream<AudioChunk, Error>, Error>, seconds: Double = 60) async -> Result<AsyncThrowingStream<AudioChunk, Error>, Error> {
     await withTaskGroup(of: Result<AsyncThrowingStream<AudioChunk, Error>, Error>?.self) { group in
         group.addTask {
             do { return .success(try await task.value) }
@@ -150,7 +171,7 @@ struct EngineAudioInputLifecycleTests {
         let input = EngineAudioInput(permissionProbe: fake.probe)
 
         let starter = Task { try await input.start(audioConfig) }
-        #expect(fake.waitUntilPromptEntered())
+        #expect(await fake.waitUntilPromptEntered())
 
         // Stop (twice) while the starter is parked in the permission prompt,
         // then let the prompt resolve as granted: the starter must abort.
@@ -179,7 +200,7 @@ struct EngineAudioInputLifecycleTests {
         let input = EngineAudioInput(permissionProbe: fake.probe)
 
         let starter = Task { try await input.start(audioConfig) }
-        #expect(fake.waitUntilPromptEntered())
+        #expect(await fake.waitUntilPromptEntered())
 
         let second = await expectStartError { try await input.start(audioConfig) }
         #expect(second as? VersaillesError == .invalidInput("Audio input is already started"))
@@ -211,14 +232,14 @@ struct EngineAudioInputLifecycleTests {
         let input = EngineAudioInput(permissionProbe: fake.probe)
 
         let starter = Task { try await input.start(audioConfig) }
-        #expect(fake.waitUntilPromptEntered())
+        #expect(await fake.waitUntilPromptEntered())
 
         // Stop and immediately start again, WITHOUT releasing the first
         // prompt: the first starter is still parked when the second start
         // must already be able to claim the slot and reach its own prompt.
         await input.stop()
         let resumed = Task { try await input.start(audioConfig) }
-        let resumedReachedPrompt = fake.waitUntilPromptEntered(timeoutSeconds: 5)
+        let resumedReachedPrompt = await fake.waitUntilPromptEntered(2)
         #expect(resumedReachedPrompt)
 
         // Cancel the resumed starter too, then release both held prompts as

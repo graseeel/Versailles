@@ -306,3 +306,126 @@ Background. Logs: `~/versailles-data/couperin/c1-lifecycle-before-mutation.log`,
 - `Tests/VersaillesMacTests/Audio/EngineAudioInputLifecycleTests.swift` (C1)
 - `docs/arquitetura/testhost.md`
 - `docs/arquitetura/notas-2/couperin.md` (esta seção)
+
+## Rodada 3: SDK 26 do CI e latch dos testes de ciclo de vida
+
+**Data:** 20/12/2026 · **Máquina:** imac · **Cópia:** `~/work/versailles-couperin/`,
+scratch `~/.versailles-build/couperin` (`--jobs 2`)
+
+Duas frentes, na ordem em que o orquestrador as colocou: o erro de
+`Sendable` do SDK 26.5 no bloco de entrada do `AVAudioConverter` e, depois
+que o CI migrou para Xcode 27.3/Swift 6.4.4 (build verde), a falha de três
+testes de `EngineAudioInputLifecycleTests` no runner do CI.
+
+### SDK 26.5: o bloco de entrada do conversor captando o buffer
+
+Nos headers do SDK 26.5, `AVAudioConverterInputBlock` é `NS_SWIFT_SENDABLE`;
+no 27.3 virou `NS_SWIFT_NONSENDABLE` (e `NS_NOESCAPE`). Por isso o código
+compilava aqui e falhava no CI antigo: capturar `buffer` (não `Sendable`) e
+a `var consumed` num closure `@Sendable` é erro no 26.5.
+
+Correção nos meus dois pontos com esse padrão — `EngineAudioInput.swift`
+(entrada do tap) e `EngineAudioOutput.swift` (`buffer(from:)`) — sem
+`@preconcurrency import`:
+
+- Nova caixa compartilhada `ConverterInputBox` em `PCMBufferAccess.swift`:
+  classe `final` com `NSLock`, `take()` devolve o buffer uma única vez e
+  `nil` depois (substitui o `var consumed`). É o único `@unchecked
+  Sendable` novo, e é necessário: `AVAudioPCMBuffer` não é `Sendable` e
+  `OSAllocatedUnfairLock<AVAudioPCMBuffer?>` exige `Sendable` na
+  inicialização em Swift 6 (conferido com probe `swiftc -typecheck
+  -swift-version 6 -warnings-as-errors` contra os dois SDKs — o probe em
+  modo Swift 5 aceitava, o modo 6 rejeita). A justificativa está no
+  comentário da caixa: `convert(to:error:withInputFrom:)` invoca o bloco
+  sincronamente na thread chamadora, o lock serializa o `take()` e o
+  buffer nunca é mutado através da caixa depois da criação (o conversor
+  apenas lê).
+- O bloco de entrada agora captura só a caixa (`Sendable`):
+  `if let input = inputBox.take() { .haveData; return input }`, senão
+  `.endOfStream`/`nil` — semântica idêntica à anterior.
+
+**Outros pontos do mesmo risco:** nos meus arquivos de áudio, só esses
+dois. Auditoria dos demais pontos de AVFoundation nos meus arquivos
+(`installTap` — bloco não-`Sendable` nos dois SDKs; `scheduleBuffer` com
+completion `@Sendable` capturando apenas o `Continuation`, que é
+`Sendable`; `onTermination`, sonda de permissão e `LevelBroadcast` já
+usavam caixas com lock) não encontrou outros. Fora dos meus arquivos,
+**não corrigi**, só listo para o dono:
+
+- `Sources/VersaillesMac/Speech/AppleSpeechTypes.swift:100-110` — mesmo
+  padrão exato (`var consumed` + retorno de `decoded` capturado no bloco
+  de `convert(to:error:withInputFrom:)`), em `PCMBufferDecoder`. No SDK 27
+  atual compila; no 26.5 daria o mesmo erro do CI.
+
+Ressalva de método: o SwiftPM desta máquina ignorou `--sdk MacOSX26.5.sdk`
+e `SDKROOT=...26.5` (o manifesto do build mostra `MacOSX27.0.sdk` do
+Xcode), então o pacote inteiro contra o 26.5 não foi reproduzível aqui; a
+validação foram os probes `swiftc` diretos contra os SDKs 26.5 e 27.3
+presentes na máquina, ambos limpos com `-warnings-as-errors`. Como o CI
+macOS já está no Xcode 27.3, o SDK 26 deixou de ser bloqueio; fica a
+correção pronta e provada nos dois SDKs.
+
+### CI: `waitUntilPromptEntered` falhando nos testes A1/C1
+
+Falhas no runner (linhas 153/166, 182/185/191 e 214/237 do arquivo de
+teste): o latch da sonda nunca sinalizava, o wait estourava o prazo e o
+starter terminava com erro diferente de `.cancelled`. No imac passava.
+
+**Causa:** o latch antigo era um `DispatchSemaphore`: `waitUntilPromptEntered()`
+bloqueava sincronamente a thread do teste — que é uma thread do pool
+cooperativo do Swift — por até 10 s (5 s no segundo wait do C1). Num
+runner com poucos núcleos e a suíte inteira em paralelo, os testes
+bloqueados podiam esgotar o pool e o `Task` do starter nunca era
+escalonado para despachar ao GCD e chegar ao prompt: o prazo estourava
+sem o prompt jamais ser tentado. Num imac de 10 núcleos sempre sobrava
+thread livre, por isso passava aqui. (A sonda injetada é usada em todos
+os caminhos — `PermissionProbe` é o único caminho de permissão em
+`startOnBackground` —, então não era o runner sem microfone respondendo
+antes.)
+
+**Correção** (`EngineAudioInputLifecycleTests.swift`), sem perder o que
+os testes provam (as três cenas continuam determinísticas nos mesmos
+pontos):
+
+- O latch agora é o estado `requestCount` sob `lock` da sonda:
+  `waitUntilPromptEntered(_ targetCount:async)` observa esse contador com
+  `Task.sleep` de 5 ms entre leituras — suspende e devolve a thread ao
+  pool, nunca bloqueia. O segundo wait do C1 espera o 2º prompt
+  explicitamente (`waitUntilPromptEntered(2)`).
+- Prazo só como rede de segurança, generoso: 60 s no latch (era 10 s/5 s
+  bloqueantes) e 60 s no `awaitStart` (era 10 s). Quando o prazo estoura,
+  o teste falha alto em vez de travar a suíte.
+- Nenhuma mudança de produção nesta frente: o `startOnBackground` roda na
+  fila GCD global e o seu `DispatchSemaphore` de 30 s bloqueia uma thread
+  do GCD, não do pool cooperativo.
+
+**Mutação:** removendo só a liberação do slot no `stop()`
+(`state.startingGeneration = nil`, mutação feita só na cópia de trabalho),
+o teste C1 `immediateResumeAfterStop` **falhou como esperado**:
+`resumedReachedPrompt` falso (o segundo start nunca chega ao prompt) e
+erro `invalidInput("already started")` ≠ `.cancelled` — exatamente o
+defeito C1. Log: `~/versailles-data/couperin/mutation-c1.log`. Mutação
+removida restaurando o arquivo da cópia sincronizada (`diff` vazio).
+
+**20 rodadas:** a suíte `EngineAudioInputLifecycleTests` (6 testes)
+rodou 20 vezes seguidas no imac — **20/20 verdes** (logs em
+`~/versailles-data/couperin/lifecycle-round-N.log`).
+
+### Validação
+
+| Comando | Resultado |
+|---|---|
+| Probe da caixa do conversor (`swiftc -typecheck -swift-version 6 -warnings-as-errors`, SDKs 26.5 e 27.3) | ✅ limpo nos dois |
+| `swift build --build-tests --scratch-path ~/.versailles-build/couperin --jobs 2 -Xswiftc -warnings-as-errors` | ✅ `Build complete!` |
+| `sh scripts/check-portable.sh` | ✅ verde |
+| `swift test --filter 'Audio\|PCM\|EngineAudioInput\|RequiresTCC'` | ✅ 21/21 |
+| Suíte de ciclo de vida × 20 rodadas | ✅ 20/20 (6 testes cada) |
+| Mutação C1 (sem liberação do slot no `stop()`) | ❌ `immediateResumeAfterStop` falha (prompt nunca atingido; erro ≠ `.cancelled`) |
+
+### Arquivos desta rodada
+
+- `Sources/VersaillesMac/Audio/PCMBufferAccess.swift` (`ConverterInputBox`)
+- `Sources/VersaillesMac/Audio/EngineAudioInput.swift` (conversor via caixa)
+- `Sources/VersaillesMac/Audio/EngineAudioOutput.swift` (conversor via caixa)
+- `Tests/VersaillesMacTests/Audio/EngineAudioInputLifecycleTests.swift` (latch assíncrono + prazos de segurança)
+- `docs/arquitetura/notas-2/couperin.md` (esta seção)

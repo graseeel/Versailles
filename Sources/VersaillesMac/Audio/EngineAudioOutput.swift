@@ -176,15 +176,17 @@ public final class EngineAudioOutput: AudioOutput, @unchecked Sendable {
         let capacity = max(1, AVAudioFrameCount(Double(decoded.frameLength) * ratio) + 64)
         guard let converted = AVAudioPCMBuffer(pcmFormat: playerFormat, frameCapacity: capacity) else { return nil }
         var conversionError: NSError?
-        var consumed = false
+        // ConverterInputBox: see PCMBufferAccess.swift. The input block
+        // must capture a Sendable box, not the non-Sendable buffer or a
+        // captured var flag (SDK 26 @Sendable rule).
+        let inputBox = ConverterInputBox(decoded)
         converter.convert(to: converted, error: &conversionError) { _, outStatus in
-            if consumed {
-                outStatus.pointee = .endOfStream
-                return nil
+            if let input = inputBox.take() {
+                outStatus.pointee = .haveData
+                return input
             }
-            consumed = true
-            outStatus.pointee = .haveData
-            return decoded
+            outStatus.pointee = .endOfStream
+            return nil
         }
         return converted.frameLength > 0 ? converted : nil
     }

@@ -68,6 +68,8 @@ Stack permitida (exclusiva deste projeto; Gabriel, 19/12/2026): qg muse-ember-1.
   - Colbert: desenho e corpus do FastPath.
 - **Fase 1b, módulos:** cada um no seu diretório (mapa de donos em `contratos.md` §2), sem arquivos em comum.
 - **Fase 2:** o ciclo em tempo real integrado (desenho em `docs/arquitetura/ciclo.md`). Meta: ~300 ms do fim da fala à ação no caminho com Jev, ~110 ms no caminho local, e interrupção por voz, mouse ou Esc.
+  - **Integrada na `main` em 19/12/2026** (lote 4, fast-forward até `5682252`), com CI verde no macOS (Xcode 27.3, Swift 6.4.4) e no Linux (`swift:6.4`).
+  - Falta o teste de ponta a ponta no Mac do Gabriel: voz, ⌥Espaço, clique físico de confirmação, chave no Keychain e monitor secundário. Para isso, o app ganha um pacote `.app` assinado com a identidade local do TestHost (`scripts/package-app.sh`).
 - **Fase 3:** MCP, modos Padrão e Rápido, e avaliação com tarefas no estilo OSWorld.
 - **Pendências baixas para depois do lote 4 (19/12/2026):**
   - Lully: falha terminal da sessão Apple pode publicar o mesmo erro duas vezes em `VoicePipeline.errors` (R7 do Dangeau).

@@ -455,3 +455,67 @@ executado, arquivo restaurado e conferido por `diff -u` (limpo):
   - `VersaillesCoreTests`: **2/2** (0,005 s).
 - `swift test --skip-build --scratch-path ~/.versailles-build/lully --no-parallel --filter "WithTimeout|AppleConformance|fileTranscription" --skip RequiresTCC`: **3/3** (0,441 s; A2 `withTimeout` em 0,100 s).
 - Laço `bargeInDuringTTSSStopsPlaybackAndEmitsEvent` (30× seguidas): **30/30 verde, 0 falhas**.
+
+---
+
+## Rodada 5
+
+**Data:** 20/12/2026 · **Base:** briefing `lully-voz-r5.md` (R7, guarda de
+idioma no CI e padrão Sendable do SDK 26).
+
+### Correções aplicadas
+
+- **R7 — publicação única de falha terminal (`VoicePipeline.swift`,
+  `VoicePipelineTests.swift`):** o erro do `transcriptTask` agora passa por
+  `handleListeningFailure(_:session:generation:)`, a mesma fonte única usada
+  pelas falhas de áudio, `append` e `finishInput`. A guarda de geração invalida
+  a escuta antes do teardown e da publicação; uma segunda chegada da mesma
+  falha é suprimida. O auxiliar `emitFailure` e o `forwardTranscript` sem uso
+  foram removidos. O teste existente de erro no stream agora também confirma
+  que a escuta foi encerrada, em vez de esperar um endpoint após falha terminal.
+- **Teste de contagem determinístico:** `terminalTranscriptFailurePublishesExactlyOnce`
+  usa uma sessão fake cujo primeiro `append` fecha o stream de transcrições com
+  `.network("terminal")`, aguarda 100 ms e lança o mesmo erro. Essa ordem força
+  a chegada do erro do stream antes da falha de `append`; um segundo chunk
+  cobre a reentrada e o consumidor conta todas as publicações.
+- **Guarda de pt-BR (`DangeauRegressionTests.swift`):**
+  `providersConveyThroughProtocols` usa a sobrecarga assíncrona
+  `.enabled(_:_:)` do swift-testing, consultando
+  `AppleSpeechProvider.isSystemLocaleAvailable("pt-BR")` — o mesmo
+  `SpeechTranscriber.supportedLocales` usado pelo provedor. Sem o idioma, o
+  teste é reportado como **skipped** com o motivo declarado; não há retorno
+  antecipado no corpo. O caminho de erro de idioma continua coberto por
+  `AppleSpeechNoTCCTests.localeGate`, sem dependência do asset pt-BR.
+- **SDK 26 (`AppleSpeechTypes.swift`):** `PCMBufferDecoder` agora reutiliza a
+  `ConverterInputBox` já existente em `PCMBufferAccess.swift`, sem alterar a
+  caixa nem os arquivos do Couperin. O bloco captura apenas a caixa Sendable;
+  `take()` preserva a semântica one-shot e o resultado da conversão.
+
+### Mutação real (R7)
+
+Revertida temporariamente a chamada de `handleListeningFailure` para o antigo
+`emitFailure` direto. O teste novo **falhou pela contagem esperada**, com
+`errors == [.network("terminal"), .network("terminal")]` em vez de uma única
+publicação. A correção foi restaurada antes do build e das dez rodadas finais.
+
+### Validação final
+
+- `swift build --scratch-path ~/.versailles-build/lully --jobs 2 -Xswiftc -warnings-as-errors --build-tests`: **limpo** (8,65 s no build final).
+- `sh scripts/check-portable.sh`: **verde**.
+- `swift test --skip-build --scratch-path ~/.versailles-build/lully --no-parallel --filter "VoicePipeline|AppleSpeech|DangeauRegression"`, **10/10 rodadas verdes**, cada uma com:
+  - `VersaillesRuntimeTests`: **26/26**;
+  - `VersaillesProvidersTests`: **7/7**;
+  - `VersaillesMacTests`: **19 aprovados + 2 skips explícitos por fixture ausente**, total 21.
+- `providersConveyThroughProtocols`: **executou e passou nas 10 rodadas** com
+  pt-BR nesta máquina (não foi pulado). `localeGate`: **passou nas 10 rodadas**.
+- Os dois skips em cada rodada são os testes de arquivo existentes, pela
+  ausência de `~/versailles-data/lully/audio/pt01_v1.wav`; não pertencem a esta
+  alteração e exibem o motivo no relatório.
+
+### Arquivos desta entrega
+
+- `Sources/VersaillesRuntime/Voice/VoicePipeline.swift`
+- `Tests/VersaillesRuntimeTests/Voice/VoicePipelineTests.swift`
+- `Sources/VersaillesMac/Speech/AppleSpeechTypes.swift`
+- `Tests/VersaillesMacTests/Speech/DangeauRegressionTests.swift`
+- `docs/arquitetura/notas-2/lully.md` (esta seção)

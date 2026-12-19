@@ -97,15 +97,14 @@ public enum PCMBufferDecoder {
         let capacity = max(1, AVAudioFrameCount(Double(decoded.frameLength) * ratio * Double(targetFormat.channelCount) / Double(max(1, decoded.format.channelCount))) + 64)
         guard let converted = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: capacity) else { return nil }
         var conversionError: NSError?
-        var consumed = false
+        let inputBox = ConverterInputBox(decoded)
         converter.convert(to: converted, error: &conversionError) { _, outStatus in
-            if consumed {
+            guard let input = inputBox.take() else {
                 outStatus.pointee = .endOfStream
                 return nil
             }
-            consumed = true
             outStatus.pointee = .haveData
-            return decoded
+            return input
         }
         return converted.frameLength > 0 ? converted : nil
     }

@@ -225,7 +225,12 @@ struct WithTimeoutRegressionTests {
 
 @Suite("Dangeau regression: concrete Apple types conform to frozen protocols (achado 3)")
 struct AppleConformanceRegressionTests {
-    @Test("Apple providers are usable through SpeechToTextProvider/TextToSpeechProvider")
+    @Test("Apple providers are usable through SpeechToTextProvider/TextToSpeechProvider",
+          .enabled("Locale pt-BR is not supported by SpeechTranscriber on this machine.") {
+              guard #available(macOS 26, *) else { return false }
+              return await AppleSpeechProvider.isSystemLocaleAvailable("pt-BR")
+          })
+    @available(macOS 26, *)
     func providersConveyThroughProtocols() async throws {
         let stt: any SpeechToTextProvider = AppleSpeechProvider()
         let tts: any TextToSpeechProvider = AppleTextToSpeechProvider()
@@ -237,11 +242,9 @@ struct AppleConformanceRegressionTests {
         for try await _ in tts.synthesize("   ", voice: nil, locale: "pt-BR") { count += 1 }
         #expect(count == 0)
         // Session through the protocol exists (conformance of AppleSpeechSession).
-        if #available(macOS 26, *) {
-            let session = try await stt.makeSession(locale: "pt-BR", format: AudioFormat(sampleRate: 16_000, channelCount: 1, encoding: .pcmInt16))
-            let _: any SpeechToTextSession = session
-            await session.cancel()
-        }
+        let session = try await stt.makeSession(locale: "pt-BR", format: AudioFormat(sampleRate: 16_000, channelCount: 1, encoding: .pcmInt16))
+        let _: any SpeechToTextSession = session
+        await session.cancel()
     }
 
     @Test("Apple providers register in ProviderRegistry")

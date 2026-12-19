@@ -715,14 +715,6 @@ struct VoicePipelineTests {
             silentChunk(at: 900_000_000),
         ])
         let pipeline = VoicePipeline(dependencies: .init(audioInput: input, speechToText: FailingSTT()))
-        let eventsTask = Task {
-            await collectEvents(
-                from: pipeline.events,
-                timeout: .seconds(5),
-                description: ".endpointReached",
-                until: { $0 == .endpointReached }
-            )
-        }
         let errorsStream = await pipeline.errors
         let errorTask = Task {
             await withTaskGroup(of: (error: VersaillesError?, timedOut: Bool).self) { group in
@@ -749,15 +741,67 @@ struct VoicePipelineTests {
             }
         }
         try await pipeline.start(locale: "pt-BR", format: testFormat)
-        let events = await eventsTask.value
         let emittedError = await errorTask.value
-        let transcripts = events.compactMap { event -> Transcript? in
-            guard case let .transcript(t) = event else { return nil }
-            return t
-        }
-        #expect(transcripts.isEmpty)
         #expect(emittedError == .network("dropped"))
+        #expect(!(await pipeline.isListeningNow))
         await pipeline.stop()
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func terminalTranscriptFailurePublishesExactlyOnce() async throws {
+        final class TerminalFailureSession: SpeechToTextSession, @unchecked Sendable {
+            let transcripts: AsyncThrowingStream<Transcript, Error>
+            private let continuation: AsyncThrowingStream<Transcript, Error>.Continuation
+
+            init() {
+                var continuation: AsyncThrowingStream<Transcript, Error>.Continuation?
+                self.transcripts = AsyncThrowingStream { continuation = $0 }
+                self.continuation = continuation!
+            }
+
+            func append(_ chunk: AudioChunk) async throws {
+                continuation.finish(throwing: VersaillesError.network("terminal"))
+                try? await Task.sleep(for: .milliseconds(100))
+                throw VersaillesError.network("terminal")
+            }
+
+            func finishInput() async throws {}
+
+            func cancel() async {}
+        }
+        actor TerminalFailureSTT: SpeechToTextProvider {
+            nonisolated let id = ProviderID(rawValue: "terminal-failure-stt")
+            nonisolated let kind = ProviderKind.speechToText
+            nonisolated let displayName = "Terminal Failure STT"
+            nonisolated let capabilities: Set<Capability> = [.speechToText, .streamingSpeechToText]
+            let session = TerminalFailureSession()
+            func supportedLocales() async -> [String] { ["pt-BR"] }
+            func makeSession(locale: String, format: AudioFormat) async throws -> any SpeechToTextSession { session }
+        }
+
+        let input = ControlledAudioInput()
+        let stt = TerminalFailureSTT()
+        let pipeline = VoicePipeline(dependencies: .init(audioInput: input, speechToText: stt))
+        let errorsStream = await pipeline.errors
+        let errorsTask = Task {
+            var errors: [VersaillesError] = []
+            for await error in errorsStream {
+                errors.append(error)
+                if errors.count == 2 { break }
+            }
+            return errors
+        }
+
+        try await pipeline.start(locale: "pt-BR", format: testFormat)
+        input.emit(loudChunk(at: 0))
+        try? await Task.sleep(for: .milliseconds(100))
+        input.emit(loudChunk(at: 100_000_000))
+        try? await Task.sleep(for: .milliseconds(100))
+        await pipeline.stop()
+        errorsTask.cancel()
+        let errors = await errorsTask.value
+
+        #expect(errors == [.network("terminal")])
     }
 
     @Test(.timeLimit(.minutes(1)))

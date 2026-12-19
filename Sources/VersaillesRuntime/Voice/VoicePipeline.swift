@@ -474,8 +474,9 @@ public actor VoicePipeline {
                 }
             } catch {
                 // Do not invent fake empty transcripts on stream errors or
-                // cancellation (Dangeau B9).
-                await self?.emitFailure(error, forGeneration: generation)
+                // cancellation (Dangeau B9). Route terminal failures through
+                // the single generation-guarded teardown/publication path (R7).
+                await self?.handleListeningFailure(error, session: session, generation: generation)
             }
         }
         defer {
@@ -527,10 +528,6 @@ public actor VoicePipeline {
         }
     }
 
-    private func forwardTranscript(_ transcript: Transcript) {
-        eventsContinuation.yield(.transcript(transcript))
-    }
-
     private static func wrapError(_ error: any Error) -> VersaillesError {
         if let versailles = error as? VersaillesError {
             return versailles
@@ -539,13 +536,6 @@ public actor VoicePipeline {
             return .cancelled
         }
         return .providerUnavailable(error.localizedDescription)
-    }
-
-    private func emitFailure(_ error: any Error, forGeneration generation: UInt64) {
-        guard listenGeneration == generation, isListening else { return }
-        guard !(error is CancellationError) else { return }
-        if case .cancelled = error as? VersaillesError { return }
-        errorsContinuation.yield(Self.wrapError(error))
     }
 
     /// Transitions listening back to a coherent stopped state without awaiting

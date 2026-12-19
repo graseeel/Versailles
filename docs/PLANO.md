@@ -71,6 +71,7 @@ Stack permitida (exclusiva deste projeto; Gabriel, 19/12/2026): qg muse-ember-1.
 - **Fase 3:** MCP, modos Padrão e Rápido, e avaliação com tarefas no estilo OSWorld.
 - **Pendências baixas para depois do lote 4 (19/12/2026):**
   - Lully: falha terminal da sessão Apple pode publicar o mesmo erro duas vezes em `VoicePipeline.errors` (R7 do Dangeau).
+  - Vauban: `ClipboardClassifier` marca como cartão sufixos de IDs arbitrários que passam no Luhn (`ClipboardClassifier.swift:101-110`, La Bruyère). É falso positivo: pede confirmação a mais, não abre brecha.
   - Le Vau: `PlannerPromptBuilder` ainda gasta cerca de 25 ms com 500 elementos em debug; a meta era 25 ms no total.
   - Donos de Execution, Routing e Observation: trocar limites absolutos de tempo dos testes por razões ou latches, se o CI acusar instabilidade.
   - Pedidos de contrato v2 do Racine; provedores de decisão OpenAI e OpenRouter.

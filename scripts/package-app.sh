@@ -1,0 +1,187 @@
+#!/bin/sh
+# Builds VersaillesApp in release and assembles a signed Versailles.app bundle
+# with a stable identity, so macOS TCC grants belong to the app (not to the
+# terminal that launched it) and survive rebuilds.
+#
+# Signing reuses the dedicated local identity created by
+# tools/VersaillesTestHost/setup-signing.sh (its own keychain). This script
+# never uses personal signing identities or the login keychain, never touches
+# TCC (no tccutil, no TCC.db, no sudo): only the user grants permissions.
+#
+# Usage:
+#   scripts/package-app.sh             build + sign, leave bundle in the scratch path
+#   scripts/package-app.sh --install   also install to ~/Applications/Versailles.app
+#
+# The bundle is written outside the repository, under ~/.versailles-build/.
+set -eu
+
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+
+BUNDLE_ID="dev.versailles.app"
+APP_NAME="Versailles.app"
+SCRATCH_PATH="${HOME}/.versailles-build/app-local"
+APP_DEST="${SCRATCH_PATH}/${APP_NAME}"
+INSTALL_DIR="${HOME}/Applications"
+INSTALL_DEST="${INSTALL_DIR}/${APP_NAME}"
+
+# Same constants as tools/VersaillesTestHost/setup-signing.sh / install.sh.
+CERT_NAME="Versailles Local TestHost Signing"
+KEYCHAIN_PATH="${HOME}/Library/Keychains/versailles-signing.keychain-db"
+PASS_FILE="${HOME}/.config/versailles/testhost-keychain.password"
+
+INSTALL=0
+for arg in "$@"; do
+    case "$arg" in
+        --install)
+            INSTALL=1
+            ;;
+        -h|--help)
+            echo "Usage: $0 [--install]"
+            exit 0
+            ;;
+        *)
+            echo "package-app: unknown argument: $arg" >&2
+            echo "Usage: $0 [--install]" >&2
+            exit 2
+            ;;
+    esac
+done
+
+cd "$ROOT"
+
+# 1. Build in release, outside the repository.
+echo "[package-app] Building VersaillesApp (release, scratch=${SCRATCH_PATH})..."
+mkdir -p "$SCRATCH_PATH"
+swift build -c release --product VersaillesApp --scratch-path "$SCRATCH_PATH" --jobs 2
+
+BIN_DIR=$(swift build -c release --product VersaillesApp --scratch-path "$SCRATCH_PATH" --show-bin-path)
+BIN="$BIN_DIR/VersaillesApp"
+if [ ! -x "$BIN" ]; then
+    BIN=$(find "$SCRATCH_PATH" -type f -name VersaillesApp -path '*/release/*' | head -n 1)
+fi
+if [ -z "$BIN" ] || [ ! -x "$BIN" ]; then
+    echo "[package-app] ERROR: VersaillesApp binary not found under $SCRATCH_PATH" >&2
+    exit 1
+fi
+
+# 2. Ensure the dedicated local signing identity exists (idempotent; reuses
+#    the TestHost keychain and certificate, never creates a second one here).
+echo "[package-app] Ensuring local signing identity via setup-signing.sh..."
+"$ROOT/tools/VersaillesTestHost/setup-signing.sh"
+
+if [ ! -f "$PASS_FILE" ]; then
+    echo "[package-app] ERROR: keychain password file missing: $PASS_FILE" >&2
+    exit 1
+fi
+KEYCHAIN_PASS=$(cat "$PASS_FILE")
+security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+
+# Stable designated requirement: bundle identifier + certificate leaf hash.
+# (Based on the certificate, not the cdhash, so rebuilds keep the same DR.)
+CERT_PEM=$(mktemp)
+trap 'rm -f "$CERT_PEM"' EXIT
+if ! security find-certificate -c "$CERT_NAME" -p "$KEYCHAIN_PATH" > "$CERT_PEM" 2>/dev/null; then
+    echo "[package-app] ERROR: signing certificate not found in $KEYCHAIN_PATH" >&2
+    exit 1
+fi
+CERT_SHA1=$(openssl x509 -in "$CERT_PEM" -noout -fingerprint -sha1 | cut -d= -f2 | tr -d ':' | tr '[:upper:]' '[:lower:]')
+REQ_STRING="=designated => identifier \"${BUNDLE_ID}\" and certificate leaf = H\"${CERT_SHA1}\""
+
+# 3. Assemble the .app bundle. LSMinimumSystemVersion matches Package.swift
+#    (.macOS(.v14)); the two usage descriptions match main.swift exactly.
+echo "[package-app] Assembling $APP_DEST..."
+rm -rf "$APP_DEST"
+mkdir -p "$APP_DEST/Contents/MacOS"
+cp "$BIN" "$APP_DEST/Contents/MacOS/Versailles"
+chmod 755 "$APP_DEST/Contents/MacOS/Versailles"
+
+cat > "$APP_DEST/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleDisplayName</key>
+    <string>Versailles</string>
+    <key>CFBundleExecutable</key>
+    <string>Versailles</string>
+    <key>CFBundleIdentifier</key>
+    <string>dev.versailles.app</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>Versailles</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.1.0</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>14.0</string>
+    <key>LSUIElement</key>
+    <true/>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Ouvir seus comandos quando você ativa a escuta.</string>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>Transcrever comandos de voz para o Versailles.</string>
+</dict>
+</plist>
+PLIST
+
+plutil -lint "$APP_DEST/Contents/Info.plist"
+PLIST_ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_DEST/Contents/Info.plist")
+if [ "$PLIST_ID" != "$BUNDLE_ID" ]; then
+    echo "[package-app] ERROR: CFBundleIdentifier is '$PLIST_ID', expected '$BUNDLE_ID'" >&2
+    exit 1
+fi
+
+# 4. Sign with the local identity. No hardened runtime and no entitlements
+#    in this phase, so no entitlement file is needed.
+echo "[package-app] Signing ${APP_NAME} (certificate sha1=${CERT_SHA1})..."
+codesign --force \
+    --sign "$CERT_NAME" \
+    --keychain "$KEYCHAIN_PATH" \
+    --timestamp=none \
+    --identifier "$BUNDLE_ID" \
+    --requirements "$REQ_STRING" \
+    "$APP_DEST"
+
+echo "[package-app] Verifying signature..."
+codesign --verify --deep --strict "$APP_DEST"
+codesign -dv --verbose=2 "$APP_DEST"
+DR_LINE=$(codesign -d -r- "$APP_DEST" 2>&1)
+printf '%s\n' "$DR_LINE"
+case "$DR_LINE" in
+    *"certificate leaf"*)
+        ;;
+    *)
+        echo "[package-app] ERROR: designated requirement is not certificate-based: $DR_LINE" >&2
+        exit 1
+        ;;
+esac
+
+# 5. Optional install to ~/Applications, replacing the previous copy.
+if [ "$INSTALL" -eq 1 ]; then
+    if pgrep -f "${INSTALL_DEST}/Contents/MacOS/Versailles" >/dev/null 2>&1; then
+        echo "[package-app] ERROR: Versailles appears to be running from $INSTALL_DEST" >&2
+        echo "[package-app] Quit it first, then re-run with --install." >&2
+        exit 1
+    fi
+    echo "[package-app] Installing to $INSTALL_DEST..."
+    mkdir -p "$INSTALL_DIR"
+    rm -rf "${INSTALL_DEST}.new"
+    cp -R "$APP_DEST" "${INSTALL_DEST}.new"
+    rm -rf "$INSTALL_DEST"
+    mv "${INSTALL_DEST}.new" "$INSTALL_DEST"
+    codesign --verify --deep --strict "$INSTALL_DEST"
+    echo "[package-app] Installed: $INSTALL_DEST"
+    echo "[package-app] Designated requirement:"
+    codesign -d -r- "$INSTALL_DEST" 2>&1 || true
+fi
+
+echo "[package-app] Done. Bundle: $APP_DEST"
+if [ "$INSTALL" -eq 1 ]; then
+    echo "[package-app] Open it with: open ~/Applications/Versailles.app"
+fi

@@ -246,3 +246,32 @@ As asserções são as mesmas, mais a sequência exata de primitivos no arrasto 
 - Ressalva de ambiente (já conhecida nestas notas): nesta máquina o toolchain CLT não produz o bundle `VersaillesMacTests`, então o `swift test` acusa esse alvo à parte; a suíte `ActionExecutor` roda e passa inteira. **A prova final é o CI Linux** (`swift:6.4`, ramo `fase-2`) — não temos Linux local.
 
 Nenhum pedido de contrato. Nenhuma dependência do Gabriel.
+
+---
+
+# HTTP instável no CI macOS: cancelamento determinístico do stream (2026-12-19)
+
+**Âmbito:** só `Tests/VersaillesProvidersTests/Contracts/HTTPTransportTests.swift`. Nenhuma mudança em `Sources/` — `HTTP.swift` entregue é idêntico ao original (conferido com `diff` após a mutação).
+
+## O problema
+
+`urlSessionTransportStreamCancellationReachesLoopbackConnection` cancelava o consumidor depois de 50 ms fixos e consultava o servidor por até 500 ms. No runner do macOS (Xcode 27.3/Swift 6.4.4), o cancelamento podia chegar antes de a conexão começar a receber dados; sem escrita em curso, o servidor nunca observava a falha de escrita (`observedClose`).
+
+## A correção: sinal, não relógio
+
+- O consumidor sinaliza (`FirstChunkSignal`, actor local ao arquivo) ao receber o **primeiro chunk**. Receber um chunk prova que a conexão de loopback está estabelecida e que o servidor está dentro do laço de escrita infinita — só então o teste cancela.
+- As duas consultas (primeiro chunk; `observedWriteFailures > 0`) usam `httpTransportWaitUntil` com prazo de **5 s** por `ContinuousClock`, sondando a cada 5 ms e parando assim que a condição vale. O prazo é rede de segurança contra travamento real, não espera esperada: no caminho feliz o teste passa em ~60 ms.
+- Auditoria no mesmo arquivo: nenhum outro `sleep` fixo. Os `250 ms` restantes são valores de `timeout` de `HTTPRequest` em testes de `Codable`, não esperas.
+
+## Mutação (na cópia de trabalho, revertida)
+
+Remover o `task.cancel()` do `onTermination` em `URLSessionTransport.stream` derruba o teste exatamente em `observedClose` (1 issue, ~5,0 s) — o primeiro chunk continua chegando, então `receivedFirstChunk` passa; só a propagação ao servidor quebra. Mutante revertido; transporte entregue idêntico.
+
+## Validação
+
+- Build: `swift build --scratch-path ~/.versailles-build/levau --jobs 2 -Xswiftc -warnings-as-errors --target VersaillesProvidersTests`: passa (só avisos de `ld` do CLT).
+- Filtro `HTTPTransport`: **20/20 execuções verdes**, 10 testes por rodada.
+- `scripts/check-portable.sh`: passa.
+- Ressalva de ambiente (já conhecida nestas notas): nesta máquina o toolchain CLT não produz o bundle `VersaillesMacTests`, então o `swift test` acusa esse alvo à parte; a suíte `HTTPTransport` roda e passa inteira via `--skip-build`. A prova final é o CI macOS.
+
+Nenhum pedido de contrato. Nenhuma dependência do Gabriel.

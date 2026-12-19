@@ -226,25 +226,64 @@ import VersaillesTestSupport
     defer { server.stop() }
     let transport = URLSessionTransport()
     let stream = transport.stream(HTTPRequest(url: server.url("/stream-endless")))
+    let firstChunk = FirstChunkSignal()
     let consumer = Task {
         do {
-            for try await _ in stream {}
+            var signaledFirstChunk = false
+            for try await _ in stream {
+                if !signaledFirstChunk {
+                    signaledFirstChunk = true
+                    // Receiving a chunk proves the loopback connection is established
+                    // and the server is inside its endless write loop.
+                    await firstChunk.signal()
+                }
+            }
         } catch {
             // Cancellation is the expected outcome; the server-side close is asserted below.
         }
     }
 
-    try await Task.sleep(for: .milliseconds(50))
+    // Cancel only after the first chunk arrives: a fixed sleep can fire before the
+    // connection starts on a slow/shared CI runner, in which case the server may
+    // never attempt the write that would fail. The timeout is a deadline safety
+    // net against a real hang, not an expected wait.
+    let receivedFirstChunk = await httpTransportWaitUntil(timeout: .seconds(5)) {
+        await firstChunk.hasSignaled
+    }
+    #expect(receivedFirstChunk)
     consumer.cancel()
     _ = await consumer.value
 
-    var observedClose = false
-    for _ in 0..<100 {
-        if server.observedWriteFailures > 0 {
-            observedClose = true
-            break
-        }
-        try await Task.sleep(for: .milliseconds(5))
+    // Deadline, not a fixed wait: polling stops as soon as the server observes the
+    // closed connection, and the generous bound only guards against a real failure
+    // (e.g. a transport that never cancels its network task) hanging forever.
+    let observedClose = await httpTransportWaitUntil(timeout: .seconds(5)) {
+        server.observedWriteFailures > 0
     }
     #expect(observedClose)
+}
+
+/// One-way signal set when the stream consumer receives its first chunk.
+private actor FirstChunkSignal {
+    private var signaled = false
+
+    func signal() {
+        signaled = true
+    }
+
+    var hasSignaled: Bool { signaled }
+}
+
+/// Polls `condition` until it holds or `timeout` elapses; returns the final value.
+private func httpTransportWaitUntil(
+    timeout: Duration = .seconds(5),
+    _ condition: @Sendable () async -> Bool
+) async -> Bool {
+    let clock = ContinuousClock()
+    let deadline = clock.now.advanced(by: timeout)
+    while clock.now < deadline {
+        if await condition() { return true }
+        try? await Task.sleep(for: .milliseconds(5))
+    }
+    return await condition()
 }

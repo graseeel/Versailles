@@ -4,6 +4,31 @@ import FoundationNetworking
 #endif
 import VersaillesCore
 
+/// Typed errors raised by `GeminiGenerator` itself.
+///
+/// The frozen `VersaillesError` contract has no model-specific case, and adding one would
+/// change exhaustive switches owned by other modules. This generator-local type keeps the
+/// retired-model failure (HTTP 404 / `NOT_FOUND` from `streamGenerateContent`) distinct
+/// from generic HTTP errors without leaking the request URL or any credential: it carries
+/// only the bare model name (no `models/` prefix).
+public enum GeminiGeneratorError: Error, Hashable, Sendable {
+    /// The configured model was reported as not found / no longer available (HTTP 404).
+    case modelNotFound(model: String)
+}
+
+extension GeminiGeneratorError: LocalizedError {
+    public var errorDescription: String? { description }
+}
+
+extension GeminiGeneratorError: CustomStringConvertible {
+    public var description: String {
+        switch self {
+        case let .modelNotFound(model):
+            return "Gemini model not found: \(model)"
+        }
+    }
+}
+
 /// Portable streaming generator for Google Gemini (`streamGenerateContent` with `alt=sse`).
 public struct GeminiGenerator: GeneratorProvider, Sendable {
     /// Configuration for a Gemini generator endpoint.
@@ -65,6 +90,7 @@ public struct GeminiGenerator: GeneratorProvider, Sendable {
             buildRequest: { try Self.makeHTTPRequest(for: richRequest, configuration: config) },
             transport: transport,
             initialModel: selectedModel,
+            httpErrorMapper: { Self.mapModelNotFoundHTTPError($0, model: selectedModel) },
             processEvent: { sseEvent, state in
                 try Self.processSSEEvent(sseEvent, state: &state, includeToolCalls: false)
                     .mapToGenerationEvents()
@@ -86,6 +112,7 @@ public struct GeminiGenerator: GeneratorProvider, Sendable {
             buildRequest: { try Self.makeHTTPRequest(for: request, configuration: config) },
             transport: transport,
             initialModel: selectedModel,
+            httpErrorMapper: { Self.mapModelNotFoundHTTPError($0, model: selectedModel) },
             processEvent: { sseEvent, state in
                 try Self.processSSEEvent(sseEvent, state: &state, includeToolCalls: true)
             },
@@ -235,7 +262,7 @@ public struct GeminiGenerator: GeneratorProvider, Sendable {
         }
 
         if sseEvent.event == "error" {
-            throw parseError(from: trimmed, apiKey: state.apiKey)
+            throw parseError(from: trimmed, model: state.model, apiKey: state.apiKey)
         }
 
         if trimmed == "[DONE]" {
@@ -249,7 +276,7 @@ public struct GeminiGenerator: GeneratorProvider, Sendable {
         )
 
         if let errorObject = json["error"] as? [String: Any] {
-            throw mapErrorObject(errorObject, raw: trimmed, apiKey: state.apiKey)
+            throw mapErrorObject(errorObject, model: state.model, raw: trimmed, apiKey: state.apiKey)
         }
 
         if let modelVersion = json["modelVersion"] as? String, !modelVersion.isEmpty {
@@ -317,13 +344,41 @@ public struct GeminiGenerator: GeneratorProvider, Sendable {
         return .init(events: events, isDone: false)
     }
 
-    private static func parseError(from data: String, apiKey: Secret?) -> VersaillesError {
+    /// Bare model name for error reporting: trimmed, without any `models/` prefix, never a URL.
+    static func normalizedModelName(_ rawModel: String) -> String {
+        let trimmed = rawModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.hasPrefix("models/") ? String(trimmed.dropFirst("models/".count)) : trimmed
+    }
+
+    /// Maps a transport-level HTTP 404 that Google reports for a retired/unavailable model
+    /// (`NOT_FOUND`, "not found", or "no longer available" in the redacted body preview) to
+    /// the typed `GeminiGeneratorError.modelNotFound`. Any other error keeps the generic
+    /// normalized handling. The result carries only the model name: no URL, no body preview.
+    static func mapModelNotFoundHTTPError(_ error: any Error, model: String) -> (any Error)? {
+        guard let versaillesError = error as? VersaillesError,
+              case let .http(status, bodyPreview) = versaillesError,
+              status == 404 else {
+            return nil
+        }
+        let modelName = normalizedModelName(model)
+        let loweredPreview = bodyPreview.lowercased()
+        let looksLikeModelNotFound = loweredPreview.contains("not_found")
+            || loweredPreview.contains("not found")
+            || loweredPreview.contains("no longer available")
+            || (!modelName.isEmpty && bodyPreview.contains(modelName))
+        guard looksLikeModelNotFound else {
+            return nil
+        }
+        return GeminiGeneratorError.modelNotFound(model: modelName)
+    }
+
+    private static func parseError(from data: String, model: String, apiKey: Secret?) -> any Error {
         if let jsonData = data.data(using: .utf8),
            let object = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any] {
             if let errorObject = object["error"] as? [String: Any] {
-                return mapErrorObject(errorObject, raw: data, apiKey: apiKey)
+                return mapErrorObject(errorObject, model: model, raw: data, apiKey: apiKey)
             }
-            return mapErrorObject(object, raw: data, apiKey: apiKey)
+            return mapErrorObject(object, model: model, raw: data, apiKey: apiKey)
         }
         return GeneratorSupport.mapErrorPayload(
             status: nil,
@@ -335,10 +390,15 @@ public struct GeminiGenerator: GeneratorProvider, Sendable {
 
     private static func mapErrorObject(
         _ errorObject: [String: Any],
+        model: String,
         raw: String,
         apiKey: Secret?
-    ) -> VersaillesError {
+    ) -> any Error {
         let httpStatus = GeneratorSupport.httpStatusValue(errorObject["code"])
+        let statusText = errorObject["status"] as? String
+        if httpStatus == 404 || statusText == "NOT_FOUND" {
+            return GeminiGeneratorError.modelNotFound(model: normalizedModelName(model))
+        }
         let message = (errorObject["message"] as? String) ?? raw
         return GeneratorSupport.mapErrorPayload(
             status: httpStatus,

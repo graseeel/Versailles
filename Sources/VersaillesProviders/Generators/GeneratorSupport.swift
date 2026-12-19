@@ -113,6 +113,16 @@ enum GeneratorSupport {
         if cancelled || error is CancellationError {
             return VersaillesError.cancelled
         }
+        if let geminiError = error as? GeminiGeneratorError {
+            // Typed generator errors pass through, with the model name scrubbed like any
+            // other string-bearing error (it must never carry a secret or a URL).
+            switch geminiError {
+            case let .modelNotFound(model):
+                return GeminiGeneratorError.modelNotFound(
+                    model: preview(model, limit: errorPreviewLimit, apiKey: apiKey)
+                )
+            }
+        }
         if let urlError = error as? URLError {
             if urlError.code == .cancelled {
                 return VersaillesError.cancelled
@@ -278,6 +288,10 @@ enum GeneratorSupport {
 
     /// Runs a streaming request over `HTTPTransport`, wiring immediate task cancellation,
     /// SSE framing/terminator validation, and normalized redacted errors.
+    ///
+    /// `httpErrorMapper`, when provided, may translate a raw error (typically a transport
+    /// `VersaillesError.http`) into a typed provider error before generic normalization;
+    /// returning `nil` keeps the normalized error. It is never consulted after cancellation.
     static func runStream<Event: Sendable>(
         providerName: String,
         apiKey: Secret? = nil,
@@ -285,6 +299,7 @@ enum GeneratorSupport {
         buildRequest: @escaping @Sendable () throws -> HTTPRequest,
         transport: any HTTPTransport,
         initialModel: String,
+        httpErrorMapper: (@Sendable (any Error) -> (any Error)?)? = nil,
         processEvent: @escaping @Sendable (SSEEvent, inout StreamState) throws -> StreamStep<Event>,
         finalize: @escaping @Sendable (inout StreamState) -> [Event]
     ) -> AsyncThrowingStream<Event, Error> {
@@ -378,8 +393,10 @@ enum GeneratorSupport {
 
                     continuation.finish()
                 } catch {
+                    let mappedError: (any Error)? = Task.isCancelled ? nil : httpErrorMapper?(error)
                     continuation.finish(
-                        throwing: normalizeError(error, cancelled: Task.isCancelled, apiKey: apiKey)
+                        throwing: mappedError
+                            ?? normalizeError(error, cancelled: Task.isCancelled, apiKey: apiKey)
                     )
                 }
             }

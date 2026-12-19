@@ -58,7 +58,22 @@ enum DecisionSupport {
                 guard !options.isEmpty else {
                     throw VersaillesError.invalidInput("\(providerName) choice question `\(key)` has no options")
                 }
-                if allowNone, options.contains(where: { $0.key == "none" }) {
+                // C-R2: reject empty or duplicate option keys pre-flight so
+                // criteria never collapse silently in the wire dictionary.
+                var seenOptionKeys = Set<String>()
+                for option in options {
+                    guard !option.key.isEmpty else {
+                        throw VersaillesError.invalidInput(
+                            "\(providerName) choice question `\(key)` has an empty option key"
+                        )
+                    }
+                    guard seenOptionKeys.insert(option.key).inserted else {
+                        throw VersaillesError.invalidInput(
+                            "\(providerName) choice question `\(key)` has duplicate option key `\(option.key)`"
+                        )
+                    }
+                }
+                if allowNone, seenOptionKeys.contains("none") {
                     throw VersaillesError.invalidInput(
                         "\(providerName) choice question `\(key)` uses option key `none` with allowNone; `none` is the sentinel"
                     )
@@ -196,13 +211,22 @@ enum DecisionSupport {
             throw VersaillesError.decoding("\(providerName) choice answer is missing its `choice` key")
         }
         let optionKeys = Set(options.map(\.key))
-        let isNone = rawChoice == "none"
-        if isNone {
-            guard allowNone, !optionKeys.contains("none") else {
+        // C-R1: when allowNone is false and the caller declared a literal
+        // "none" option, treat "none" as that option instead of the sentinel.
+        let isNoneSentinel: Bool
+        if rawChoice == "none" {
+            if optionKeys.contains("none"), !allowNone {
+                isNoneSentinel = false
+            } else if allowNone {
+                isNoneSentinel = true
+            } else {
                 throw VersaillesError.decoding("\(providerName) choice answer `none` is not allowed for this question")
             }
-        } else if !optionKeys.contains(rawChoice) {
-            throw VersaillesError.decoding("\(providerName) choice answer `\(rawChoice)` is not one of the declared options")
+        } else {
+            guard optionKeys.contains(rawChoice) else {
+                throw VersaillesError.decoding("\(providerName) choice answer `\(rawChoice)` is not one of the declared options")
+            }
+            isNoneSentinel = false
         }
 
         var scores: [String: Double] = [:]
@@ -211,7 +235,7 @@ enum DecisionSupport {
                 guard let number = validatedProbability(value) else {
                     throw VersaillesError.decoding("\(providerName) choice score for `\(key)` is not a valid probability in [0,1]")
                 }
-                guard key == "none" ? allowNone : optionKeys.contains(key) else {
+                guard key == "none" ? (allowNone || optionKeys.contains("none")) : optionKeys.contains(key) else {
                     throw VersaillesError.decoding("\(providerName) choice score key `\(key)` is not a declared option")
                 }
                 scores[key] = number
@@ -221,11 +245,11 @@ enum DecisionSupport {
             for option in options {
                 scores[option.key] = option.key == rawChoice ? confidence : 0.0
             }
-            if isNone {
+            if isNoneSentinel {
                 scores["none"] = confidence
             }
         }
-        return .choice(key: isNone ? nil : rawChoice, scores: scores)
+        return .choice(key: isNoneSentinel ? nil : rawChoice, scores: scores)
     }
 
     private static func decodeBox(object: [String: Any], providerName: String) throws -> DecisionAnswer {
@@ -239,7 +263,17 @@ enum DecisionSupport {
         guard right >= left, bottom >= top else {
             throw VersaillesError.decoding("\(providerName) box answer is inverted (right < left or bottom < top)")
         }
-        let confidence = validatedProbability(object["confidence"])
+        // C-R4: reject present-but-invalid box confidence instead of silently
+        // coercing it to nil.
+        let confidence: Double?
+        if let rawConfidence = object["confidence"], !(rawConfidence is NSNull) {
+            guard let valid = validatedProbability(rawConfidence) else {
+                throw VersaillesError.decoding("\(providerName) box answer `confidence` must be a number in [0,1]")
+            }
+            confidence = valid
+        } else {
+            confidence = nil
+        }
         let rect = Rect(x: left, y: top, width: right - left, height: bottom - top)
         return .box(rect, confidence: confidence)
     }

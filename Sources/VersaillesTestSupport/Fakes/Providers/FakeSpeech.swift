@@ -68,6 +68,8 @@ public final class FakeSpeechToTextSession: SpeechToTextSession, @unchecked Send
         }
     }
 
+    /// Yields all remaining scripted transcripts synchronously before
+    /// returning (contract #2 guarantee: final delivered before return).
     public func finishInput() async throws {
         let transcripts = state.withValue { value -> [Transcript] in
             guard !value.cancelled else { return [] }

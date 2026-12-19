@@ -284,6 +284,95 @@ struct JevDecisionProviderTests {
         #expect(transport.recordedRequests().isEmpty)
     }
 
+    @Test func acceptsLiteralNoneOptionWithoutAllowNone() async throws {
+        // C-R1: user option keyed "none" with allowNone == false decodes as "none", not nil.
+        let transport = MockHTTPTransport()
+        transport.addResponse(
+            HTTPResponse(statusCode: 200, body: Data(#"{"answers":{"q":{"choice":"none","confidence":0.85}}}"#.utf8)),
+            for: Self.endpoint
+        )
+        let provider = makeProvider(transport: transport)
+        let request = DecisionRequest(
+            evidence: [NamedEvidence(key: "u", value: .text("oi"))],
+            questions: ["q": DecisionQuestion(
+                instructions: "?",
+                kind: .choice(options: [ChoiceOption(key: "none", label: "The None Button"), ChoiceOption(key: "x", label: "X")], allowNone: false)
+            )]
+        )
+        let response = try await provider.decide(request)
+        #expect(response.answers["q"] == .choice(key: "none", scores: ["none": 0.85, "x": 0.0]))
+    }
+
+    @Test func rejectsDuplicateChoiceOptionKeysPreflight() async throws {
+        // C-R2: duplicate option keys must fail pre-flight instead of collapsing silently.
+        let transport = MockHTTPTransport()
+        let provider = makeProvider(transport: transport)
+        let request = DecisionRequest(
+            evidence: [NamedEvidence(key: "u", value: .text("oi"))],
+            questions: ["q": DecisionQuestion(
+                instructions: "?",
+                kind: .choice(options: [ChoiceOption(key: "a", label: "One"), ChoiceOption(key: "a", label: "Two")], allowNone: false)
+            )]
+        )
+        await #expect(throws: VersaillesError.self) { _ = try await provider.decide(request) }
+        #expect(transport.recordedRequests().isEmpty)
+    }
+
+    @Test func trimsModelOverrideWhitespaceAndRejectsBlank() async throws {
+        // C-R3: surrounding whitespace is trimmed before validation; blank fails pre-flight.
+        let transport = MockHTTPTransport()
+        transport.addResponse(
+            HTTPResponse(statusCode: 200, body: Data(#"{"answers":{"q":{"noul":0.9}}}"#.utf8)),
+            for: Self.endpoint
+        )
+        let provider = makeProvider(transport: transport)
+        let trimmed = DecisionRequest(
+            evidence: [NamedEvidence(key: "u", value: .text("oi"))],
+            questions: ["q": DecisionQuestion(instructions: "?", kind: .noul)],
+            modelOverride: "  jev-custom  "
+        )
+        _ = try await provider.decide(trimmed)
+        let body = try jsonObject(transport.recordedRequests().first?.body)
+        #expect(body["model"] as? String == "jev-custom")
+
+        let blank = DecisionRequest(
+            evidence: [NamedEvidence(key: "u", value: .text("oi"))],
+            questions: ["q": DecisionQuestion(instructions: "?", kind: .noul)],
+            modelOverride: "   "
+        )
+        await #expect(throws: VersaillesError.self) { _ = try await provider.decide(blank) }
+    }
+
+    @Test func rejectsInvalidBoxConfidence() async throws {
+        // C-R4: present-but-invalid confidence is a decoding error, never coerced to nil.
+        let img = ImagePayload(data: Data([1, 2, 3]), mimeType: "image/png", pixelWidth: 300, pixelHeight: 300)
+        for badBody in [
+            #"{"answers":{"b":{"left":0.1,"top":0.2,"right":0.5,"bottom":0.6,"confidence":2.0}}}"#,
+            #"{"answers":{"b":{"left":0.1,"top":0.2,"right":0.5,"bottom":0.6,"confidence":-0.1}}}"#,
+            #"{"answers":{"b":{"left":0.1,"top":0.2,"right":0.5,"bottom":0.6,"confidence":true}}}"#,
+        ] {
+            let transport = MockHTTPTransport()
+            transport.addResponse(
+                HTTPResponse(statusCode: 200, body: Data(badBody.utf8)),
+                for: Self.endpoint
+            )
+            let provider = makeProvider(transport: transport)
+            let request = DecisionRequest(
+                evidence: [NamedEvidence(key: "screen", value: .image(img))],
+                questions: ["b": DecisionQuestion(instructions: "?", kind: .box(imageEvidenceKey: "screen"))]
+            )
+            do {
+                _ = try await provider.decide(request)
+                Issue.record("expected .decoding for \(badBody)")
+            } catch let error as VersaillesError {
+                guard case .decoding = error else {
+                    Issue.record("expected .decoding for \(badBody), got \(error)")
+                    return
+                }
+            }
+        }
+    }
+
     @Test func rejectsRequestsAboveMaxQuestions() async throws {
         let transport = MockHTTPTransport()
         let provider = makeProvider(

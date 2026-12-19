@@ -149,6 +149,88 @@ struct GeminiGeneratorTests {
         #expect(!preview.contains(secret))
     }
 
+    @Test func mapsTransport404ModelNotFoundToTypedError() async {
+        // Message shape returned by Google for a retired model (HTTP 404, status
+        // NOT_FOUND), as surfaced by URLSessionTransport as VersaillesError.http.
+        let bodyPreview = """
+        {"error":{"code":404,"message":"This model models/gemini-2.5-flash is no longer available to new users.","status":"NOT_FOUND"}}
+        """
+        let secret = "AIzaSyTransport404Secret9999"
+        let transport = ScriptedSSEHTTPTransport(steps: [
+            .fail(VersaillesError.http(status: 404, bodyPreview: bodyPreview)),
+        ])
+        let generator = GeminiGenerator(
+            configuration: .init(model: "gemini-2.5-flash", apiKey: Secret(secret)),
+            transport: transport
+        )
+
+        var caught: GeminiGeneratorError?
+        do {
+            for try await _ in generator.generate(GenerationRequest(messages: [ChatMessage(role: .user, content: [.text("hi")])])) {}
+        } catch let error as GeminiGeneratorError {
+            caught = error
+        } catch {
+            Issue.record("Expected GeminiGeneratorError, got \(error)")
+        }
+
+        #expect(caught == .modelNotFound(model: "gemini-2.5-flash"))
+        #expect(caught?.description == "Gemini model not found: gemini-2.5-flash")
+        // The typed error carries only the model name: no URL, no body preview, no secret.
+        #expect(!(caught?.description.contains("https://") ?? true))
+        #expect(!(caught?.description.contains(secret) ?? true))
+        #expect(!(caught?.description.contains("NOT_FOUND") ?? true))
+    }
+
+    @Test func mapsMidStream404NotFoundToTypedError() async {
+        let fixture = """
+        data: {"error":{"code":404,"message":"This model models/gemini-2.5-flash is no longer available to new users.","status":"NOT_FOUND"}}
+
+        """
+        let transport = ScriptedSSEHTTPTransport(steps: [.text(fixture)])
+        let generator = GeminiGenerator(
+            configuration: .init(model: "models/gemini-2.5-flash", apiKey: Secret("AIzaSyFakeKey123456789")),
+            transport: transport
+        )
+
+        var caught: GeminiGeneratorError?
+        do {
+            for try await _ in generator.generate(GenerationRequest(messages: [ChatMessage(role: .user, content: [.text("hi")])])) {}
+        } catch let error as GeminiGeneratorError {
+            caught = error
+        } catch {
+            Issue.record("Expected GeminiGeneratorError, got \(error)")
+        }
+
+        // `models/` prefix is stripped so the error names the bare model only.
+        #expect(caught == .modelNotFound(model: "gemini-2.5-flash"))
+    }
+
+    @Test func keepsGenericHTTPErrorFor404WithoutModelNotFoundMarkers() async {
+        let transport = ScriptedSSEHTTPTransport(steps: [
+            .fail(VersaillesError.http(status: 404, bodyPreview: "missing route")),
+        ])
+        let generator = GeminiGenerator(
+            configuration: .init(model: "gemini-3.5-flash-lite", apiKey: Secret("AIzaSyFakeKey123456789")),
+            transport: transport
+        )
+
+        var caught: VersaillesError?
+        do {
+            for try await _ in generator.generate(GenerationRequest(messages: [ChatMessage(role: .user, content: [.text("hi")])])) {}
+        } catch let error as VersaillesError {
+            caught = error
+        } catch {
+            Issue.record("Expected VersaillesError, got \(error)")
+        }
+
+        guard case let .http(status, preview) = caught else {
+            Issue.record("Expected VersaillesError.http, got \(String(describing: caught))")
+            return
+        }
+        #expect(status == 404)
+        #expect(preview == "missing route")
+    }
+
     @Test func cancelsImmediately() async {
         let transport = ScriptedSSEHTTPTransport(steps: [
             .text("data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"wait\"}]}}]}\n\n"),

@@ -260,6 +260,26 @@ struct SessionCoordinatorR6Tests {
         // has already returned, proving the terminal path launched the
         // detached teardown instead of awaiting it.
         let turn = Task { await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("executa lote")) }
+        // Generous deadline with an explicit failure (Sévigné A1, R8): with the
+        // synchronous-teardown mutation M8 this await would hang forever on the
+        // parked latch and only die by the external 15 s watchdog. The latch
+        // above still proves the ordering; the deadline only reports it clearly.
+        // `Task.value` cannot be raced, so observe completion through a
+        // lock-protected flag set by a detached task: if the turn ever blocks
+        // on the (parked) teardown, the flag stays false and the expect below
+        // reports the invariant instead of the test hanging until the
+        // external watchdog kills it.
+        final class TurnFinishedFlag: @unchecked Sendable {
+            private let lock = NSLock()
+            private var finishedFlag = false
+            func markFinished() { lock.lock(); finishedFlag = true; lock.unlock() }
+            var isFinished: Bool { lock.lock(); defer { lock.unlock() }; return finishedFlag }
+        }
+        let flag = TurnFinishedFlag()
+        let turnObserver = Task { await turn.value; flag.markFinished() }
+        _ = turnObserver
+        let finished = await waitUntil(timeout: .seconds(5)) { flag.isFinished }
+        #expect(finished, "runTurn hung waiting for the observer teardown (synchronous teardown? mutation M8)")
         await turn.value
         #expect(await executor.executedSteps.count == 1, "turn body never executed its step (vacuous again?)")
         #expect(await harness.coordinator.state == .idle)

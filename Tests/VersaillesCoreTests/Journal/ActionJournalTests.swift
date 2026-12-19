@@ -302,16 +302,50 @@ struct ActionJournalTests {
         var dumped = ""
         dump(allEntries, to: &dumped)
 
-        let forbidden = [password, "hunter2", card, "4111", previousCard, "4222", cpf, bearer]
+        let forbidden = [password, "hunter2", card, previousCard, cpf, bearer]
+        // Short digit fragments ("4111", "4222") would have matched the card prefixes,
+        // but they also occur by chance inside random UUIDs and the recordedAt
+        // timestamp that JSONEncoder/dump emit (a fixed-UUID/date probe containing
+        // "4111" fails both surfaces together, which was the intermittent CI
+        // failure). Scrub those non-secret fields from the text before scanning
+        // for the fragments, so the check stays deterministic without weakening
+        // the privacy proof: if redaction ever let the card number through, the
+        // fragments still appear outside UUID/date fields and fail the test.
+        let shortFragments = ["4111", "4222"]
+        let uuidPattern = "[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}"
+        let datePattern = "\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2} [+-]\\d{4}|\\d+\\.\\d+"
+        func scrubbed(_ text: String) -> String {
+            var result = text
+            if let uuidRegex = try? NSRegularExpression(pattern: uuidPattern),
+               let dateRegex = try? NSRegularExpression(pattern: datePattern) {
+                result = uuidRegex.stringByReplacingMatches(
+                    in: result, range: NSRange(result.startIndex..., in: result), withTemplate: "<id>"
+                )
+                result = dateRegex.stringByReplacingMatches(
+                    in: result, range: NSRange(result.startIndex..., in: result), withTemplate: "<date>"
+                )
+            }
+            return result
+        }
         for entry in [e1, e2, e3, e4] {
             for secret in forbidden {
                 #expect(!entry.redactedSummary.contains(secret))
                 #expect(!entry.description.contains(secret))
             }
+            for fragment in shortFragments {
+                #expect(!scrubbed(entry.redactedSummary).contains(fragment))
+                #expect(!scrubbed(entry.description).contains(fragment))
+            }
         }
+        let scrubbedJSON = scrubbed(json)
+        let scrubbedDumped = scrubbed(dumped)
         for secret in forbidden {
             #expect(!json.contains(secret))
             #expect(!dumped.contains(secret))
+        }
+        for fragment in shortFragments {
+            #expect(!scrubbedJSON.contains(fragment))
+            #expect(!scrubbedDumped.contains(fragment))
         }
     }
 }

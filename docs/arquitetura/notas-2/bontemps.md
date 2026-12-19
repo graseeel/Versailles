@@ -507,3 +507,78 @@ Restaurado.
 - `Tests/VersaillesRuntimeTests/Loop/SessionCoordinatorR6Tests.swift` (L-R7-4: os dois testes corrigidos + `ParkBeforeRecordVoice`)
 - `Tests/VersaillesRuntimeTests/Loop/SessionCoordinatorTests.swift` (dreno do coletor no teste de interrupção)
 - `docs/arquitetura/notas-2/bontemps.md` (esta nota)
+
+---
+
+## Rodada 9 (brief `bontemps-loop-r9.md`) — 2026-12-19
+
+Rodada curta, só testes: falso positivo intermitente no CI Linux do teste do
+diário + prazo explícito no teste R6 (ressalva A1 da Sévigné, §Ressalva A1).
+**Nenhum código de produção tocado.**
+
+### 1. Falso positivo no teste do diário — causa provada, sem vazamento
+
+`ActionJournalTests.swift:313-314` falhou uma vez no CI Linux
+(`!json.contains(secret)` e `!dumped.contains(secret)`, juntos) e não se
+repetiu. Hipótese do orquestrador **confirmada por sonda direta**: a lista
+`forbidden` incluía fragmentos curtos de dígitos (`"4111"`, `"4222"` — prefixos
+dos dois cartões do teste) e `JournalEntry` carrega `id`/`stepID` (UUID
+aleatório) e `recordedAt` (`Date()`), que o `JSONEncoder` grava como número com
+muitas casas e o `dump` como `timeIntervalSinceReferenceDate`. Sonda com
+UUID/data **fixos** contendo "4111"/"4222" (`41111111-…`, `…000000004222`,
+`790411111.4222`):
+
+```
+JSON: [{"duration":[0,1000000000000000],"recordedAt":790411111.4222,
+        "id":"41111111-2222-…","stepID":"…000000004222"}]
+json contains 4111: true | 4222: true
+dump contains 4111: true | 4222: true
+```
+
+Ou seja: por acaso, um UUID ou timestamp contém o fragmento e o JSON e o
+`dump` falham **juntos** — exatamente o par de falhas observado. Não é
+vazamento: com os valores reais o teste só compara fragmentos de 4 dígitos.
+
+**Correção (sem enfraquecer a prova):** os fragmentos curtos são verificados
+só depois de remover do texto os campos UUID e data/timestamp (regex sobre o
+JSON e o `dump` já montados; também sobre `redactedSummary`/`description`).
+Segredos completos (senha, cartão inteiro, CPF, bearer, `hunter2`) seguem
+verificados no texto bruto. Se a redação deixar passar o número do cartão, os
+fragmentos aparecem fora dos campos UUID/data e o teste falha — **mutação
+real** (linha `set-value` incluindo o valor) derrubou o teste com 9 issues
+(incluindo `fragment → "4111"`); restaurada byte a byte (`cmp`).
+
+**Estabilidade:** teste isolado **200/200** sem falha (Swift 6.4.2).
+
+### 2. Ressalva A1 — prazo explícito no `await turn.value` do R6
+
+`SessionCoordinatorR6Tests.swift` (`batchTerminalDoesNotAwaitSlowTeardown`):
+com a mutação M8 (teardown síncrono no fim do lote), o teste só morria por
+travamento no vigia externo de 15 s. Agora a conclusão do turno é observada
+por um sinalizador com lock (uma task destacada marca ao fim de `turn.value`,
+que não pode ser disputado diretamente) sob `waitUntil(timeout: 5 s)` com
+falha explícita — *"runTurn hung waiting for the observer teardown
+(synchronous teardown? mutation M8)"* — mantendo o latch
+`teardownLatch`/`endCount == 1` para a prova por ordem. **Mutação M8 real**
+(`await endActiveObservation()` síncrono no fim de `executeBatchRoute`):
+falha explícita com a mensagem acima (2 issues); restaurada byte a byte
+(`cmp`).
+
+### Validação (cópia `~/work/versailles-bontemps`, macmini)
+
+> O sandbox-rw do harness não alcança a cópia de trabalho; builds/testes
+> rodaram escalados, restritos a `swift build`/`swift test`/`sh
+> scripts/check-portable.sh` neste pacote.
+
+- `swift build --build-tests --scratch-path ~/.versailles-build/bontemps --jobs 2 -Xswiftc -warnings-as-errors` → **limpo**
+- `swift test --filter sensitivePortugueseTextAndCardNeverAppearInSummaryDescriptionDumpOrJSON` ×200 → **200/200**
+- `swift test --filter SessionCoordinator` ×10 → **10/10** (76 testes, 7 suítes, ~2,58 s cada)
+- Mutações reais executadas e restauradas com `cmp`: redação deixa passar o
+  cartão (9 issues) e M8 (falha explícita, sem travamento pelo vigia externo).
+- `sh scripts/check-portable.sh` → **passa**
+
+### Arquivos desta rodada
+
+- `Tests/VersaillesCoreTests/Journal/ActionJournalTests.swift` (fragmentos curtos após remover UUID/data)
+- `Tests/VersaillesRuntimeTests/Loop/SessionCoordinatorR6Tests.swift` (prazo explícito no `await turn.value`, A1)
+- `docs/arquitetura/notas-2/bontemps.md` (esta nota)

@@ -388,3 +388,122 @@ Brief: `~/versailles-briefs/bontemps-loop-r6.md` (itens da seção "Re-revisão 
 - `Sources/VersaillesMac/Input/UserActivityHub.swift` (L-R5-5, nos dois hubs)
 - `Tests/VersaillesRuntimeTests/Loop/SessionCoordinatorR6Tests.swift` (novo), `SessionCoordinatorR4Tests.swift` (`waitUntil` watchdog), `SessionCoordinatorTests.swift` (dreno do coletor com `waitUntil`), `LoopTestFakes.swift` (`speculatedContexts`)
 - `docs/arquitetura/notas-2/bontemps.md` (esta nota)
+
+---
+
+## Rodada 8 (revisão da Sévigné 7, brief `bontemps-loop-r8.md`) — 2026-12-19
+
+Fecho das pendências L-R7-1..4 da conferência de 19/12/2026 (PROBEs 2/3/5/6
+promovidos a testes reais). Arquitetura e contratos inalterados; só caminhos do
+Loop. Falha de CI em `Execution/` (2 testes de tempo) está com o Le Vau nesta
+rodada — **não toquei em `Execution/`**.
+
+### L-R7-1 — janela nova de listening tem geração própria
+
+`beginListening` incrementa `activeTurnGeneration` na abertura (antes de qualquer
+`await`), então a janela nova é uma geração limpa: a geração expirada pelo watchdog
+permanece cercada em `expiredTurnGenerations`, mas já não é a geração ativa — a
+falha de voz da janela nova deixa de ser descartada como "da geração expirada" e
+`transition(..., expectedGeneration:)` antigo não pousa na janela nova. As
+transições de abertura/fechamento de `beginListening` passam a carregar a geração
+capturada. Teste promovido do PROBE 5:
+`voiceFailureAfterWatchdogExpiryIsNotDropped` (R8) — turno 1 expira parque no
+router, turno 2 abre e a falha de voz publica `.failure` e sai de `.listening`.
+**Mutação** (remover o bump): teste falha (10,1 s, 2 issues) — pré-R8 o turno
+ficava preso em `.listening` para sempre. Restaurado.
+
+### L-R7-2 — auditoria: todo `await` → efeito tem guarda de geração/expiry
+
+Auditoria completa dos `await` de `SessionCoordinator.swift` (grep + leitura).
+Regra aplicada: **todo efeito posterior a ponto de suspensão revalida**
+(`!Task.isCancelled && activeTurnGeneration == generation &&
+!expiredTurnGenerations.contains(generation)`) ou passa por
+`launchDetachedTeardownIfActive`. Helper novo `canContinueGeneration(_:)`.
+Tabela resumida (sítio → efeito → guarda):
+
+| Sítio | Efeito pós-`await` | Guarda |
+|---|---|---|
+| `executeBatchRoute` fim (pós-`speakReply`) | teardown + `.idle` | `canContinueGeneration` + `launchDetachedTeardownIfActive` |
+| `executeBatchRoute` `.failure` | teardown + `.idle` após `speakReply` | idem |
+| `executeBatchRoute` `.stopTurnCleanly`/limit | teardown + timing + `.idle` | `launchDetachedTeardownIfActive`* |
+| `executePlannerLoop` `.stopTurnCleanly`/limit, `.failure`, no-progress, ask, done, continue-limit, falha de replan | teardown/fala/timing/`.idle`/reopen listening | `canContinueGeneration` pós-cada `await` + `launchDetachedTeardownIfActive` |
+| `handleTurnLimitReached` (pós-`speakReply`) | teardown + timing + `.idle` | `canContinueGeneration` + `launchDetachedTeardownIfActive` |
+| `performTurn` `.ignore` e catch genérico | teardown + timing + `.idle`/falha | `canContinueGeneration` + `launchDetachedTeardownIfActive` |
+| `runSingleStep` erro de resolução | jornal/evento stepFinished | revalidação de geração no catch |
+| `runSingleStep` erro de reobservação | `currentObservation = nil` | só se a geração ainda é a ativa |
+| `beginListening` catch de `startListening` | `.idle`/falha | `expectedGeneration` + `canContinueGeneration` |
+| **Já guardados (sem mudança)** | `transition(expectedGeneration:)`, `launchDetachedTeardownIfActive` (catches de cancelamento), `speakReply` (guarda de geração pré-`publish`/`speak`), `expireTurnForTimeLimit`, token de cleanup | — |
+
+\* Os `.stopTurn*` saem de `runSingleStep`, que já retorna `.stopTurnInterrupted`
+quando a geração muda; troca-se o launch direto pelo helper cercado — mesma
+classe de defeito, defesa em profundidade sem mudança de comportamento.
+
+Restam apenas três lançamentos diretos, legítimos por construção: shutdown em
+`stop()` (a instância está morrendo), o `else` do watchdog já sob a guarda de
+expiry, e o interior do próprio `launchDetachedTeardownIfActive`.
+
+Teste promovido do PROBE 2: `abandonedBatchSpeakReplyDoesNotLeakIntoNextTurn`
+(R8) — turno 1 expira estacionado dentro do `speakReply` do fim de lote; ao
+retomar, nem teardown nem `.idle` vazam para o turno 2 em `.listening`.
+**Mutação forma pré-R8** (sem guarda + launch direto): teste falha (vazamento
+de teardown). Restaurado.
+
+### L-R7-3 — ciclo de vida single-use: erro tipado, sem trap
+
+`SessionCoordinator` é single-use: `stop()` marca `hasStopped` (terminal);
+`start()` posterior **recusa** registrando `SessionCoordinatorStartError.alreadyStopped`
+em `startError` (propriedade pública observável) e retorna — sem trap, sem
+reiniciar monitores mortos em streams single-consumer. A assinatura pública de
+`start()` não mudou (único chamador de produção,
+`VersaillesApp/AppComposition.swift:109`, continua compilando sem `try`; a
+composição já cria coordinator+`VoicePipeline` novos por sessão via
+`SessionAssembly.makeSession`). Se o orquestrador preferir `throws`, é troca de
+uma chamada fora dos meus caminhos — registrado aqui, não aplicado.
+Teste: `startAfterStopRecordsTypedErrorAndDoesNotRestart` (R8), incluindo
+"nenhum `.failure` ressuscitado após `stop()`".
+**Mutação** (remover a recusa): `startError` fica `nil` → teste falha.
+Restaurado.
+
+### L-R7-4 — fim dos dois testes vacuous da R6 (M4/M6/M8 morrem)
+
+- `batchTerminalDoesNotAwaitSlowTeardown`: `"espera"` (stop phrase!) →
+  `"executa lote"`; asserções por ordem — o passo executou exatamente 1 vez, o
+  latch de teardown **entrou com o latch ainda fechado** quando `runTurn` já
+  retornou, `endCount == 1`. **M4** (remover o launch): falha (2 issues).
+  **M8** (teardown síncrono bloqueante): processo travado >15 s, morto por
+  hang. Restauradas.
+- `delayedWatchdogCleanupDoesNotSpeakIntoNextTurn`: voz nova
+  `ParkBeforeRecordVoice` estaciona a fala **antes** de registrar e aborta se
+  cancelada ao acordar; barreira determinística — teardown e fala estacionados
+  com contagem 0 **antes** do `beginListening`, que só então abre o turno 2 e
+  cerca o cleanup. **M6** (remover `invalidateTerminalCleanups()` do
+  `beginListening`): a fala tardia registra → falha. Restaurado.
+- Bônus (flake pré-existente exposto pela prova paralela):
+  `interruptCancelsGeneratorAndSkipsNextStep` lia `collector.interrupts()`
+  sem esperar o coletor anexar (1/10 em paralelo sob carga). Agora espera via
+  `collector.waitFor` por ordem, mantida a igualdade exata `[.ui]`.
+
+### Validação (cópia `~/work/versailles-bontemps`, macmini)
+
+> O sandbox bloqueia o manifesto do SwiftPM e a escrita fora do workspace; builds/testes
+> rodaram escalados, restritos a `swift build`/`swift test`/`cp` neste pacote/cópia.
+> `Execution/` não foi tocado (com o Le Vau nesta rodada).
+
+- `swift build --build-tests --scratch-path ~/.versailles-build/bontemps --jobs 2 -Xswiftc -warnings-as-errors` → **limpo**
+- `swift test --filter SessionCoordinator` → **76/76 em 7 suítes, 0 pulados**
+- Prova de estabilidade **30/30**: 20× solo `--filter SessionCoordinator` +
+  10× `--filter 'SessionCoordinator|ScreenObserver'` (119 testes/corrida).
+  Rodada paralela A registrou 1 flake pré-existente
+  (`interruptCancelsGeneratorAndSkipsNextStep`, coletor sem dreno) — corrigido
+  acima; repetição completa **20/20 + 10/10**.
+- Mutações reais executadas e restauradas com `cmp`: M4, M6, M8 (hang),
+  forma pré-R8 do PROBE 2, remoção do bump L-R7-1, remoção da recusa L-R7-3.
+- `sh scripts/check-portable.sh` → **passa**
+
+### Arquivos desta rodada
+
+- `Sources/VersaillesRuntime/Loop/SessionCoordinator.swift` (L-R7-1, L-R7-2, L-R7-3)
+- `Tests/VersaillesRuntimeTests/Loop/SessionCoordinatorR8Tests.swift` (novo: PROBE 5, PROBE 2, L-R7-3)
+- `Tests/VersaillesRuntimeTests/Loop/SessionCoordinatorR6Tests.swift` (L-R7-4: os dois testes corrigidos + `ParkBeforeRecordVoice`)
+- `Tests/VersaillesRuntimeTests/Loop/SessionCoordinatorTests.swift` (dreno do coletor no teste de interrupção)
+- `docs/arquitetura/notas-2/bontemps.md` (esta nota)

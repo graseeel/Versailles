@@ -629,6 +629,13 @@ struct SessionCoordinatorTests {
         await harness.coordinator.interrupt(source: .ui)
 
         #expect(await harness.coordinator.state == .interrupted)
+        // The interrupted event is published on the bus before the state flips,
+        // but the test-side collector appends asynchronously — under parallel
+        // load it can lag the assertion by a scheduling slice (the 1/10 flake
+        // of the R8 parallel proof). Wait for the event by order, still an
+        // exact-equality check, never a clock deadline of correctness.
+        let sawInterrupt = await collector.waitFor(timeout: .seconds(2)) { $0.contains(.interrupted(.ui)) }
+        #expect(sawInterrupt)
         #expect(await collector.interrupts() == [.ui])
 
         // Wait past the generator's sleep to prove it stopped emitting and step 2 never ran.

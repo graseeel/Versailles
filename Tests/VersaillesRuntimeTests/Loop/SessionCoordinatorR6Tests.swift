@@ -26,6 +26,30 @@ private actor SlowTeardownObserver: Observer {
     }
 }
 
+/// Voice that parks speech BEFORE recording anything, and aborts the recording
+/// if its task was cancelled while parked (L-R7-4 barrier voice): entry into
+/// `speak` is observable via the latch, but nothing is recorded until release,
+/// and a cancelled release records nothing — so the terminal-cleanup fence is
+/// what decides whether a late speak lands.
+private actor ParkBeforeRecordVoice: VoiceIO {
+    nonisolated let events = AsyncStream<VoiceEvent> { _ in }
+    private let parkLatch: LoopLatch
+    private(set) var spokenTexts: [String] = []
+
+    init(parkLatch: LoopLatch) { self.parkLatch = parkLatch }
+
+    func startListening(locale: String, format: AudioFormat) async throws {}
+    func stopListening() async {}
+
+    func speak(_ text: String, voice: String?, locale: String) async throws {
+        await parkLatch.enterAndWait()
+        guard !Task.isCancelled else { return }
+        spokenTexts.append(text)
+    }
+
+    func stopSpeaking() async {}
+}
+
 /// Voice that records every utterance at entry and (optionally) parks speech on
 /// a latch, so a late `speak` after the turn was abandoned is observable by order.
 private actor RecordingSlowVoice: VoiceIO {
@@ -159,7 +183,14 @@ struct SessionCoordinatorR6Tests {
         let observer = SlowTeardownObserver(
             update: ObservationUpdate(snapshot: LoopTestFixtures.snapshot(), generation: 1)
         )
-        let voice = RecordingSlowVoice(speakLatch: nil)
+        // The speak attempt parks BEFORE recording (L-R7-4): entry on the latch
+        // is the barrier, the recording happens only after release — and the
+        // voice is COOPERATIVE about cancellation, so a fenced-off cleanup
+        // never records. Before the latch the cleanup spoke before the barrier
+        // in 20/20 trials (Sévigné PROBE 3) and mutation M6 (no
+        // `invalidateTerminalCleanups()` in `beginListening`) survived.
+        let speakParkLatch = LoopLatch()
+        let voice = ParkBeforeRecordVoice(parkLatch: speakParkLatch)
         let step = LoopTestFixtures.step(.wait(milliseconds: 1))
         let router = FakeTurnRouter { _, _ in .local(steps: [step]) }
         let gate = FakeStepGate { _, _ in
@@ -168,25 +199,35 @@ struct SessionCoordinatorR6Tests {
         }
         let harness = makeR6Coordinator(router: router, observer: observer, voice: voice, gate: gate)
 
-        // Turn 1 expires by the watchdog (120 ms); its detached cleanup parks the
-        // teardown on the latch (non-cooperative) under the 100 ms budget.
+        // Turn 1 expires by the watchdog (120 ms); its detached cleanup starts
+        // concurrently: the teardown parks on its latch and the speak parks on
+        // OURS — both entered, neither recorded/effective yet.
         let turn = Task { await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("devagar")) }
         #expect(await gateLatch.waitUntilEntered())
         await turn.value
         #expect(await harness.coordinator.state == .idle)
-        // Deterministic barrier: wait until the detached cleanup has ENTERED the
-        // parked teardown, so `beginListening` provably runs after the cleanup
-        // started (no 3-way race around speaksAtExpiry).
         #expect(await observer.teardownLatch.waitUntilEntered())
+        #expect(await speakParkLatch.waitUntilEntered())
         let speaksAtBarrier = await voice.spokenTexts.count
+        #expect(speaksAtBarrier == 0, "cleanup spoke before the barrier (the L-R7-4 race is back)")
 
-        // Open a NEW turn immediately: the token bump + task cancellation fence off the
-        // pending cleanup, so its late notice can never fire into turn 2.
+        // Open a NEW turn strictly after both entries (the barrier): the token
+        // bump + task cancellation must fence the parked cleanup so it can
+        // never record a speak into turn 2, even after every port is released.
         _ = await harness.coordinator.beginListening()
-        // Release the parked teardown: even now nothing may speak into turn 2.
+        #expect(await harness.coordinator.state == .listening)
+
         await observer.teardownLatch.open()
         await gateLatch.open()
+        await speakParkLatch.open()
+
+        // Bounded window for a buggy late flight (mutation M6 shape: delete the
+        // fence) to land; a correct fence keeps the count frozen forever.
+        _ = await waitUntil(timeout: .milliseconds(300)) {
+            await voice.spokenTexts.count > speaksAtBarrier
+        }
         #expect(await voice.spokenTexts.count == speaksAtBarrier)
+        #expect(await harness.coordinator.state == .listening)
         await harness.coordinator.stop()
     }
 
@@ -196,9 +237,11 @@ struct SessionCoordinatorR6Tests {
             update: ObservationUpdate(snapshot: LoopTestFixtures.snapshot(), generation: 1)
         )
         let step = LoopTestFixtures.step(.wait(milliseconds: 1))
+        let executor = FakeStepExecutor()
         let router = FakeTurnRouter { _, _ in .local(steps: [step]) }
         let harness = makeR6Coordinator(
             router: router,
+            executor: executor,
             observer: observer,
             configuration: SessionCoordinatorConfiguration(
                 turnTimeLimit: .seconds(90),
@@ -206,12 +249,25 @@ struct SessionCoordinatorR6Tests {
             )
         )
 
-        let turn = Task { await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("espera")) }
-        // Order proof: runTurn returns while the teardown latch is held unreleased.
-        // The detached teardown may be abandoned by its 100 ms budget before it
-        // even enters on a loaded runner, so entry is not asserted here.
+        // L-R7-4: the transcript must NOT be a stop phrase. The old `"espera"`
+        // IS one (`StopPhrases`, `VersaillesCore`), so `processIncomingTranscript`
+        // returned before routing and mutations M4 (drop the teardown launch)
+        // and M8 (synchronous blocking teardown) both survived vacuously.
+        // `"executa lote"` actually routes, executes the wait step, and reaches
+        // the detached terminal teardown — asserted below by order, not clock:
+        // (a) the step really executed (the turn body ran end-to-end), and
+        // (b) the teardown latch is entered while still closed when `runTurn`
+        // has already returned, proving the terminal path launched the
+        // detached teardown instead of awaiting it.
+        let turn = Task { await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("executa lote")) }
         await turn.value
+        #expect(await executor.executedSteps.count == 1, "turn body never executed its step (vacuous again?)")
         #expect(await harness.coordinator.state == .idle)
+        let teardownEntered = await waitUntil(timeout: .seconds(2)) {
+            await observer.teardownLatch.hasEntered
+        }
+        #expect(teardownEntered, "terminal teardown was never launched (mutation M4 shape)")
+        #expect(await observer.endCount == 1)
         await observer.teardownLatch.open()
         await harness.coordinator.stop()
     }

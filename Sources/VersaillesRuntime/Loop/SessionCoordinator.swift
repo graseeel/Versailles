@@ -76,9 +76,25 @@ public struct SessionCoordinatorConfiguration: Hashable, Sendable {
     }
 }
 
+/// Typed refusal recorded when `start()` is called on a coordinator that was
+/// already stopped (L-R7-3). `SessionCoordinator` is single-use: the app builds a
+/// fresh coordinator (and voice pipeline) per session via
+/// `SessionAssembly.makeSession`, so after `stop()` the single-consumer `VoiceIO`
+/// streams cannot be re-subscribed. Instead of trapping or silently going deaf to
+/// voice failures, `start()` records this error in `startError` and refuses to
+/// restart; create a new instance for a new session.
+public enum SessionCoordinatorStartError: Error, Hashable, Sendable {
+    case alreadyStopped
+}
+
 /// Coordinates the real-time agent cycle: state machine, structured turn task tree,
 /// interruption, barge-in, validation, safety gate, serial execution, journaling,
 /// re-observation, and planner observe → act iterations.
+///
+/// Lifecycle (single-use, L-R7-3): construct → `start()` → turns → `stop()`
+/// (terminal). After `stop()`, `start()` refuses and records
+/// `SessionCoordinatorStartError.alreadyStopped` in `startError` — it never traps
+/// and never silently drops the voice streams.
 public actor SessionCoordinator {
     /// All injected ports required by the coordinator.
     public struct Dependencies: Sendable {
@@ -222,6 +238,9 @@ public actor SessionCoordinator {
     private var activityMonitorTask: Task<Void, Never>?
     private var warmUpTask: Task<Void, Never>?
     private var isStarted = false
+    private var hasStopped = false
+    /// Typed refusal from a `start()` call after `stop()` (L-R7-3); `nil` while unused.
+    public private(set) var startError: SessionCoordinatorStartError?
     private var latestPartialText: String?
     private var pendingPreparedRoute: PendingPreparedRoute?
 
@@ -254,8 +273,15 @@ public actor SessionCoordinator {
         }
     }
 
-    /// Starts listening to `voice.events` and `userActivity` streams. Idempotent.
+    /// Starts listening to `voice.events` and `userActivity` streams. Idempotent
+    /// while running, but single-use across a stop (L-R7-3): once `stop()` ran,
+    /// further `start()` calls refuse and record `.alreadyStopped` in `startError`
+    /// (the `VoiceIO` streams are single-consumer and cannot be re-subscribed).
     public func start() {
+        if hasStopped {
+            startError = .alreadyStopped
+            return
+        }
         guard !isStarted else { return }
         isStarted = true
 
@@ -287,8 +313,11 @@ public actor SessionCoordinator {
         }
     }
 
-    /// Stops background monitors, cancels any active turn, and hides the overlay. Idempotent.
+    /// Stops background monitors, cancels any active turn, and hides the overlay. Idempotent
+    /// and terminal (L-R7-3): after `stop()` this instance cannot be restarted — build a new
+    /// coordinator for a new session (`SessionAssembly.makeSession` already does).
     public func stop() async {
+        hasStopped = true
         isStarted = false
         // Fence and cancel in-flight detached terminal cleanups first (L-R6-3): stop()
         // must never let a late cleanup speak/teardown after shutdown.
@@ -319,6 +348,13 @@ public actor SessionCoordinator {
         // New turn opens: fence off any detached terminal cleanup still in flight from a
         // previous turn so its late steps never reach the shared ports (L-R5-3).
         invalidateTerminalCleanups()
+        // L-R7-1: the fresh listening window owns a fresh generation. The previous
+        // (possibly watchdog-expired) generation stays fenced in
+        // `expiredTurnGenerations` for the abandoned body, while the new generation
+        // is clean — so a voice failure during THIS listening window is handled
+        // instead of being dropped as belonging to the expired turn, and a stale
+        // `transition(expectedGeneration:)` from the old turn can no longer land.
+        activeTurnGeneration &+= 1
         lastInterruptedGeneration = nil
         interruptedResetTask?.cancel()
         interruptedResetTask = nil
@@ -333,7 +369,8 @@ public actor SessionCoordinator {
         activeTurnClock = TurnClock(turnID: turnID, startedAt: startedAt)
         latestPartialText = nil
 
-        await transition(to: .listening, detail: nil)
+        let generation = activeTurnGeneration
+        await transition(to: .listening, detail: nil, expectedGeneration: generation)
         await emitTiming(stage: .trigger, detail: "listen")
 
         // Parallel warm-up: never blocks listening.
@@ -363,9 +400,10 @@ public actor SessionCoordinator {
                 format: configuration.defaultAudioFormat
             )
         } catch is CancellationError {
-            await transition(to: .idle, detail: nil)
+            await transition(to: .idle, detail: nil, expectedGeneration: generation)
         } catch {
-            await publishFailure(error, detail: "Failed to start listening")
+            guard canContinueGeneration(generation) else { return }
+            await publishFailure(error, detail: "Failed to start listening", expectedGeneration: generation)
         }
     }
 
@@ -926,7 +964,9 @@ public actor SessionCoordinator {
             switch route {
             case .ignore:
                 await emitTiming(stage: .routeDecided, detail: "ignore")
-                launchDetachedObserverTeardown(token: nextTerminalCleanupToken())
+                // L-R7-2: recheck generation/expiry after the await before any effect.
+                guard canContinueGeneration(generation) else { return }
+                launchDetachedTeardownIfActive(generation: generation)
                 await emitTiming(stage: .turnFinished, turnID: turnID, detail: "ignored")
                 await transition(to: .idle, detail: nil, expectedGeneration: generation)
 
@@ -972,7 +1012,7 @@ public actor SessionCoordinator {
             await emitTiming(stage: .turnFinished, turnID: turnID, detail: cancellationFinishDetail(generation: generation))
         } catch {
             guard !Task.isCancelled, activeTurnGeneration == generation else { return }
-            launchDetachedObserverTeardown(token: nextTerminalCleanupToken())
+            launchDetachedTeardownIfActive(generation: generation)
             await publishFailure(error, detail: "Turn failed", expectedGeneration: generation)
             await emitTiming(stage: .turnFinished, turnID: turnID, detail: "error")
         }
@@ -999,7 +1039,7 @@ public actor SessionCoordinator {
             case .continueTurn:
                 continue
             case .stopTurnCleanly, .stopTurnLimitReached:
-                launchDetachedObserverTeardown(token: nextTerminalCleanupToken())
+                launchDetachedTeardownIfActive(generation: generation)
                 await emitTiming(stage: .turnFinished, detail: result.isStopTurnLimitReached ? "limit" : "stopped")
                 await transition(to: .idle, detail: nil, expectedGeneration: generation)
                 return
@@ -1007,8 +1047,9 @@ public actor SessionCoordinator {
                 launchDetachedTeardownIfActive(generation: generation)
                 return
             case let .failure(_, userMessage):
-                launchDetachedObserverTeardown(token: nextTerminalCleanupToken())
+                launchDetachedTeardownIfActive(generation: generation)
                 await speakReply(userMessage, generation: generation)
+                guard canContinueGeneration(generation) else { return }
                 await emitTiming(stage: .turnFinished, detail: "failed")
                 await transition(to: .idle, detail: nil, expectedGeneration: generation)
                 return
@@ -1019,7 +1060,10 @@ public actor SessionCoordinator {
         if let spokenReply, !spokenReply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             await speakReply(spokenReply, generation: generation)
         }
-        launchDetachedObserverTeardown(token: nextTerminalCleanupToken())
+        // L-R7-2 (PROBE 2): `speakReply` above is a suspension point — a watchdog-expired
+        // or superseded turn must not launch teardown nor drop the next turn's state.
+        guard canContinueGeneration(generation) else { return }
+        launchDetachedTeardownIfActive(generation: generation)
         await emitTiming(stage: .turnFinished, detail: "done")
         await transition(to: .idle, detail: nil, expectedGeneration: generation)
     }
@@ -1101,7 +1145,7 @@ public actor SessionCoordinator {
                                 shouldReplan = true
                             }
                         case .stopTurnCleanly, .stopTurnLimitReached:
-                            launchDetachedObserverTeardown(token: nextTerminalCleanupToken())
+                            launchDetachedTeardownIfActive(generation: generation)
                             await emitTiming(
                                 stage: .turnFinished,
                                 detail: flow.isStopTurnLimitReached ? "limit" : "stopped"
@@ -1113,8 +1157,9 @@ public actor SessionCoordinator {
                             return
                         case let .failure(reason, userMessage):
                             guard !failureReplanUsed else {
-                                launchDetachedObserverTeardown(token: nextTerminalCleanupToken())
+                                launchDetachedTeardownIfActive(generation: generation)
                                 await speakReply(userMessage, generation: generation)
+                                guard canContinueGeneration(generation) else { return }
                                 await emitTiming(stage: .turnFinished, detail: "failed")
                                 await transition(to: .idle, detail: nil, expectedGeneration: generation)
                                 return
@@ -1139,7 +1184,7 @@ public actor SessionCoordinator {
                 return
             } catch {
                 guard !Task.isCancelled, activeTurnGeneration == generation else { return }
-                launchDetachedObserverTeardown(token: nextTerminalCleanupToken())
+                launchDetachedTeardownIfActive(generation: generation)
                 await publishFailure(error, detail: "Planner stream failed", expectedGeneration: generation)
                 await emitTiming(stage: .turnFinished, detail: "error")
                 return
@@ -1159,8 +1204,9 @@ public actor SessionCoordinator {
                 }
                 streamExecutableActions = 0
                 if consecutiveNoProgress >= 2 {
-                    launchDetachedObserverTeardown(token: nextTerminalCleanupToken())
+                    launchDetachedTeardownIfActive(generation: generation)
                     await speakReply("Não fiz nada dessa vez.", generation: generation)
+                    guard canContinueGeneration(generation) else { return }
                     await emitTiming(stage: .turnFinished, detail: "nothing-done")
                     await transition(to: .idle, detail: nil, expectedGeneration: generation)
                     return
@@ -1172,25 +1218,29 @@ public actor SessionCoordinator {
             if shouldAskAndListen {
                 guard !Task.isCancelled, activeTurnGeneration == generation else { return }
                 await emitTiming(stage: .turnFinished, detail: "ask")
+                // L-R7-2: recheck after the timing await before reopening listening.
+                guard canContinueGeneration(generation) else { return }
                 if configuration.reopenListeningOnAsk {
                     await transition(to: .listening, detail: nil, expectedGeneration: generation)
+                    guard canContinueGeneration(generation) else { return }
                     do {
                         try await dependencies.voice.startListening(
                             locale: configuration.defaultLocale,
                             format: configuration.defaultAudioFormat
                         )
                     } catch {
+                        guard canContinueGeneration(generation) else { return }
                         await publishFailure(error, detail: "Failed to reopen listening", expectedGeneration: generation)
                     }
                 } else {
-                    launchDetachedObserverTeardown(token: nextTerminalCleanupToken())
+                    launchDetachedTeardownIfActive(generation: generation)
                     await transition(to: .idle, detail: nil, expectedGeneration: generation)
                 }
                 return
             }
 
             if sawTerminal {
-                launchDetachedObserverTeardown(token: nextTerminalCleanupToken())
+                launchDetachedTeardownIfActive(generation: generation)
                 await emitTiming(stage: .turnFinished, detail: "done")
                 await transition(to: .idle, detail: nil, expectedGeneration: generation)
                 return
@@ -1208,13 +1258,14 @@ public actor SessionCoordinator {
             }
 
             guard continueCalls < maxContinueCalls else {
-                launchDetachedObserverTeardown(token: nextTerminalCleanupToken())
+                launchDetachedTeardownIfActive(generation: generation)
                 await speakReply(
                     pendingFailureReplanReason != nil
                         ? "Não consegui recuperar o plano depois dessa falha."
                         : "Não fiz nada dessa vez.",
                     generation: generation
                 )
+                guard canContinueGeneration(generation) else { return }
                 await emitTiming(stage: .turnFinished, detail: "nothing-done")
                 await transition(to: .idle, detail: nil, expectedGeneration: generation)
                 return
@@ -1252,8 +1303,9 @@ public actor SessionCoordinator {
                     context: nextContext
                 ) else {
                     if replanReason != nil {
-                        launchDetachedObserverTeardown(token: nextTerminalCleanupToken())
+                        launchDetachedTeardownIfActive(generation: generation)
                         await speakReply("Não consegui recuperar o plano depois dessa falha.", generation: generation)
+                        guard canContinueGeneration(generation) else { return }
                         await emitTiming(stage: .turnFinished, detail: "failed")
                         await transition(to: .idle, detail: nil, expectedGeneration: generation)
                         return
@@ -1269,10 +1321,11 @@ public actor SessionCoordinator {
                 return
             } catch {
                 guard !Task.isCancelled, activeTurnGeneration == generation else { return }
-                launchDetachedObserverTeardown(token: nextTerminalCleanupToken())
+                launchDetachedTeardownIfActive(generation: generation)
                 if replanReason != nil {
                     await speakReply("Não consegui recuperar o plano depois dessa falha.", generation: generation)
                 }
+                guard canContinueGeneration(generation) else { return }
                 await publishFailure(error, detail: "Planner continuation failed", expectedGeneration: generation)
                 await emitTiming(stage: .turnFinished, detail: "error")
                 return
@@ -1280,7 +1333,7 @@ public actor SessionCoordinator {
         }
 
         guard !Task.isCancelled, activeTurnGeneration == generation else { return }
-        launchDetachedObserverTeardown(token: nextTerminalCleanupToken())
+        launchDetachedTeardownIfActive(generation: generation)
         await emitTiming(stage: .turnFinished, detail: "done")
         await transition(to: .idle, detail: nil, expectedGeneration: generation)
     }
@@ -1300,7 +1353,10 @@ public actor SessionCoordinator {
 
     private func handleTurnLimitReached(message: String, generation: UInt64) async {
         await speakReply(message, generation: generation)
-        launchDetachedObserverTeardown(token: nextTerminalCleanupToken())
+        // L-R7-2: `speakReply` is a suspension point; never teardown/transition for a
+        // superseded or watchdog-expired generation.
+        guard canContinueGeneration(generation) else { return }
+        launchDetachedTeardownIfActive(generation: generation)
         await emitTiming(stage: .turnFinished, detail: "limit")
         await transition(to: .idle, detail: nil, expectedGeneration: generation)
     }
@@ -1370,6 +1426,7 @@ public actor SessionCoordinator {
                 observation: currentObservation
             )
         } catch {
+            guard activeTurnGeneration == generation else { return .stopTurnInterrupted }
             let reason = Self.describeValidationError(error)
             let outcome: ActionOutcome = .failed(reason: reason)
             await dependencies.journal.record(
@@ -1518,7 +1575,10 @@ public actor SessionCoordinator {
             // After a failed re-observation the provenance of every element reference is
             // uncertain. Drop the stale observation and fail the batch; the planner route gets
             // exactly one failure-described replan instead of executing blind references.
-            currentObservation = nil
+            // Guarded (L-R7-2 audit): never clear a newer turn's observation.
+            if activeTurnGeneration == generation {
+                currentObservation = nil
+            }
             await emitTiming(stage: .snapshotUpdated, detail: "reobserve-error")
             return .failure(
                 reason: "Reobservation failed: \(String(describing: error))",
@@ -1903,12 +1963,22 @@ public actor SessionCoordinator {
         for task in pending { task.cancel() }
     }
 
+    /// Whether `generation` may still produce effects (speech, transitions, teardown)
+    /// right now: the task is alive, the generation is still the active one, and it
+    /// was not expired by the watchdog. Checked after every suspension point on the
+    /// terminal paths (L-R7-2) so an abandoned turn never touches the next turn.
+    private func canContinueGeneration(_ generation: UInt64) -> Bool {
+        !Task.isCancelled
+            && activeTurnGeneration == generation
+            && !expiredTurnGenerations.contains(generation)
+    }
+
     /// Launches the detached observer teardown used by every terminal path (L-R5-3): the turn
     /// concludes without awaiting it, the operation runs under the 100 ms budget
     /// (`runBoundedTerminalCleanup`), and the token fences any late step from a newer turn.
-    /// Launches the detached observer teardown only when `generation` is still the
-    /// active, unexpired turn (L-R6-1). An abandoned turn must never mint a cleanup
-    /// token nor call `endActiveObservation()` inside a newer turn.
+    /// Launches only when `generation` is still the active, unexpired turn (L-R6-1):
+    /// an abandoned turn must never mint a cleanup token nor call
+    /// `endActiveObservation()` inside a newer turn.
     private func launchDetachedTeardownIfActive(generation: UInt64) {
         guard activeTurnGeneration == generation,
               !expiredTurnGenerations.contains(generation) else { return }

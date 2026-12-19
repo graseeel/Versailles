@@ -1803,7 +1803,7 @@ struct ScreenObserverTests {
         }
     }
 
-    @Test func classifyingFiveThousandFlatElementsMeetsPerformanceBudget() {
+    @Test func classifyingFlatElementsScalesLinearlyNotQuadratically() {
         func makeFlatSnapshot(count: Int) -> AccessibilitySnapshot {
             let app = makeApp("LargeApp", pid: 610)
             var elements: [ScreenElement] = []
@@ -1829,33 +1829,45 @@ struct ScreenObserverTests {
             return makeSnapshot(app: app, elements: elements)
         }
 
-        let smallSnapshot = makeFlatSnapshot(count: 1_000)
-        let largeSnapshot = makeFlatSnapshot(count: 5_000)
         let clock = ContinuousClock()
 
-        func medianDuration(of snapshot: AccessibilitySnapshot) -> (result: ObservationValueClassification, duration: Duration) {
+        // Scaling check over doubling scales with the median of 5 timed runs each
+        // (after one warm-up). A linear pass roughly doubles per step; a quadratic
+        // pass roughly quadruples. The 1 ms floor only stabilizes a tiny measured
+        // denominator on very fast machines -- every ceiling below is a multiple
+        // of a measured median, never an independent absolute bound, so a
+        // quadratic mutant cannot hide under a fixed floor.
+        let denominatorFloor = Duration.milliseconds(1)
+        func medianDuration(of snapshot: AccessibilitySnapshot) -> Duration {
+            _ = ObservationValuePolicy.classify(snapshot)
             var durations: [Duration] = []
-            var lastResult = ObservationValuePolicy.classify(snapshot)
-            for _ in 0..<3 {
+            for _ in 0..<5 {
                 let start = clock.now
-                lastResult = ObservationValuePolicy.classify(snapshot)
+                _ = ObservationValuePolicy.classify(snapshot)
                 durations.append(start.duration(to: clock.now))
             }
             durations.sort()
-            return (lastResult, durations[1])
+            return durations[2]
         }
 
-        let small = medianDuration(of: smallSnapshot)
-        let large = medianDuration(of: largeSnapshot)
+        let scales = [2_000, 4_000, 8_000]
+        let durations = scales.map { medianDuration(of: makeFlatSnapshot(count: $0)) }
+        let largestResult = ObservationValuePolicy.classify(makeFlatSnapshot(count: scales[scales.count - 1]))
 
-        #expect(large.result.hiddenElementIDs.contains(ElementID(rawValue: "tf-0")))
-        #expect(large.result.hiddenElementIDs.contains(ElementID(rawValue: "tf-5"))) // flat neighbor of tf-0
-        #expect(!large.result.hiddenElementIDs.contains(ElementID(rawValue: "tf-15")))
-        // Scaling check (5x input should stay far below quadratic 25x), floored for fast CPUs.
-        let ceiling = max(small.duration * 15, .milliseconds(500))
+        #expect(largestResult.hiddenElementIDs.contains(ElementID(rawValue: "tf-0")))
+        #expect(largestResult.hiddenElementIDs.contains(ElementID(rawValue: "tf-5"))) // flat neighbor of tf-0
+        #expect(!largestResult.hiddenElementIDs.contains(ElementID(rawValue: "tf-15")))
+        for step in 0..<(durations.count - 1) {
+            let base = max(durations[step], denominatorFloor)
+            #expect(
+                durations[step + 1] < base * 3,
+                "classification scaling regressed between \(scales[step]) and \(scales[step + 1]) elements: \(durations[step]) -> \(durations[step + 1]) (linear step must stay below 3x, quadratic would be ~4x; all medians: \(durations))"
+            )
+        }
+        let overallBase = max(durations[0], denominatorFloor)
         #expect(
-            large.duration < ceiling,
-            "classification scaling regressed: 1000 took \(small.duration), 5000 took \(large.duration) (ceiling \(ceiling))"
+            durations[durations.count - 1] < overallBase * 8,
+            "classification scaling regressed between \(scales[0]) and \(scales[scales.count - 1]) elements: \(durations[0]) -> \(durations[durations.count - 1]) (linear 4x input must stay below 8x, quadratic would be ~16x; all medians: \(durations))"
         )
     }
 
@@ -2249,7 +2261,7 @@ struct ScreenObserverTests {
         await observer.stop()
     }
 
-    @Test func hitTestOnFiveThousandElementsRunsLinearlyWithinBudget() async throws {
+    @Test func hitTestScalesLinearlyNotQuadratically() async throws {
         func makeGridSnapshot(count: Int) -> AccessibilitySnapshot {
             let app = makeApp("LargeApp", pid: 910)
             var elements: [ScreenElement] = []
@@ -2268,53 +2280,72 @@ struct ScreenObserverTests {
             return makeSnapshot(app: app, elements: elements)
         }
 
-        let smallObserver = ScreenObserver(
-            accessibilityReader: ControlledAccessibilityReader(snapshots: [makeGridSnapshot(count: 1_000)]),
-            screenSource: ControlledScreenSource(),
-            configuration: makeConfiguration()
-        )
-        let largeObserver = ScreenObserver(
-            accessibilityReader: ControlledAccessibilityReader(snapshots: [makeGridSnapshot(count: 5_000)]),
-            screenSource: ControlledScreenSource(),
-            configuration: makeConfiguration()
-        )
-        _ = try await smallObserver.currentDetailedObservation()
-        _ = try await largeObserver.currentDetailedObservation()
-
-        let clock = ContinuousClock()
-        func medianProbeDuration(on observer: ScreenObserver) async -> (hits: Int, duration: Duration) {
-            var durations: [Duration] = []
-            var lastHits = 0
-            for _ in 0..<3 {
-                let start = clock.now
-                var hits = 0
-                for probe in 0..<200 {
-                    let x = Double((probe % 100) * 20 + 5)
-                    let y = Double((probe / 100) * 20 + 5)
-                    if await observer.hitTest(Point(x: x, y: y)) != nil {
-                        hits += 1
-                    }
-                }
-                durations.append(start.duration(to: clock.now))
-                lastHits = hits
-            }
-            durations.sort()
-            return (lastHits, durations[1])
+        // Scaling check over doubling scales with the median of 5 timed rounds of
+        // 200 probes each (after one warm-up round). A linear scan roughly doubles
+        // per step; a quadratic scan roughly quadruples. The 1 ms floor only
+        // stabilizes a tiny measured denominator on very fast machines -- every
+        // ceiling below is a multiple of a measured median, never an independent
+        // absolute bound, so a quadratic mutant cannot hide under a fixed floor.
+        let scales = [1_000, 2_000, 4_000]
+        var observers: [ScreenObserver] = []
+        for count in scales {
+            let observer = ScreenObserver(
+                accessibilityReader: ControlledAccessibilityReader(snapshots: [makeGridSnapshot(count: count)]),
+                screenSource: ControlledScreenSource(),
+                configuration: makeConfiguration()
+            )
+            _ = try await observer.currentDetailedObservation()
+            observers.append(observer)
         }
 
-        let small = await medianProbeDuration(on: smallObserver)
-        let large = await medianProbeDuration(on: largeObserver)
+        let clock = ContinuousClock()
+        let denominatorFloor = Duration.milliseconds(1)
+        func probeRound(on observer: ScreenObserver) async -> Int {
+            var hits = 0
+            for probe in 0..<200 {
+                let x = Double((probe % 100) * 20 + 5)
+                let y = Double((probe / 100) * 20 + 5)
+                if await observer.hitTest(Point(x: x, y: y)) != nil {
+                    hits += 1
+                }
+            }
+            return hits
+        }
+        func medianProbeDuration(on observer: ScreenObserver) async -> (hits: Int, duration: Duration) {
+            _ = await probeRound(on: observer)
+            var durations: [Duration] = []
+            var lastHits = 0
+            for _ in 0..<5 {
+                let start = clock.now
+                lastHits = await probeRound(on: observer)
+                durations.append(start.duration(to: clock.now))
+            }
+            durations.sort()
+            return (lastHits, durations[2])
+        }
 
-        #expect(small.hits == 200)
-        #expect(large.hits == 200)
-        #expect(await largeObserver.hitTest(Point(x: 9999, y: 9999)) == nil)
-        // Scaling check (5x elements should stay far below quadratic 25x), floored for fast CPUs.
-        let ceiling = max(small.duration * 15, .milliseconds(500))
+        var durations: [Duration] = []
+        for observer in observers {
+            let measured = await medianProbeDuration(on: observer)
+            #expect(measured.hits == 200)
+            durations.append(measured.duration)
+        }
+
+        #expect(await observers[observers.count - 1].hitTest(Point(x: 9999, y: 9999)) == nil)
+        for step in 0..<(durations.count - 1) {
+            let base = max(durations[step], denominatorFloor)
+            #expect(
+                durations[step + 1] < base * 3,
+                "hitTest scaling regressed between \(scales[step]) and \(scales[step + 1]) elements: \(durations[step]) -> \(durations[step + 1]) (linear step must stay below 3x, quadratic would be ~4x; all medians: \(durations))"
+            )
+        }
+        let overallBase = max(durations[0], denominatorFloor)
         #expect(
-            large.duration < ceiling,
-            "hitTest scaling regressed: 1000 took \(small.duration), 5000 took \(large.duration) (ceiling \(ceiling))"
+            durations[durations.count - 1] < overallBase * 8,
+            "hitTest scaling regressed between \(scales[0]) and \(scales[scales.count - 1]) elements: \(durations[0]) -> \(durations[durations.count - 1]) (linear 4x input must stay below 8x, quadratic would be ~16x; all medians: \(durations))"
         )
-        await smallObserver.stop()
-        await largeObserver.stop()
+        for observer in observers {
+            await observer.stop()
+        }
     }
 }

@@ -437,3 +437,49 @@ Movendo a criação de `budget` para dentro de `snapshotCriticalSection.withLock
 - `Tests/VersaillesMacTests/Screen/ScreenCaptureKitSourceTests.swift`
 - `Tests/VersaillesRuntimeTests/Observation/ScreenObserverTests.swift`
 - `docs/arquitetura/notas-2/lenotre.md`
+
+## Rodada B1 — teste de razão que não deixa passar mutante quadrático (classificação de valores)
+
+Data: 19/12/2026 · Briefing: `~/versailles-briefs/lenotre-b1-razao.md` · Conferência da Sévigné, rodada 8, veredito B, achado B1.
+
+### O defeito
+
+`classifyingFiveThousandFlatElementsMeetsPerformanceBudget` comparava 1.000 vs 5.000 elementos com teto `max(pequena * 15, 500 ms)`. O piso absoluto de 500 ms funcionava como teto independente: um mutante O(N²) na passada linear reversa da vizinhança plana (`ObservationValuePolicy.swift`) cabia abaixo dele e o teste passava.
+
+### Correção (`ScreenObserverTests.swift`)
+
+Os dois testes de razão convertidos na rodada 6 — classificação de valores e `hitTest` — foram reescritos no mesmo molde:
+
+- **Várias escalas em dobro**, não duas: classificação em 2.000/4.000/8.000 elementos (`classifyingFlatElementsScalesLinearlyNotQuadratically`); `hitTest` em 1.000/2.000/4.000 elementos com 200 consultas por rodada (`hitTestScalesLinearlyNotQuadratically`). Os nomes antigos foram trocados porque já não descrevem 5.000 elementos.
+- **Mediana de 5 execuções** cronometradas por escala, após uma rodada de aquecimento.
+- **Razão compatível com linear, incompatível com quadrático:** cada passo de dobro deve ficar abaixo de 3× a mediana anterior (linear ≈ 2×, quadrático ≈ 4×) e o salto total de 4× na entrada abaixo de 8× a primeira mediana (linear ≈ 4×, quadrático ≈ 16×).
+- **Sem piso como teto:** o único piso é `1 ms` sobre o *denominador* medido (`max(mediana, 1 ms)`), para estabilizar razões em máquinas muito rápidas. Todo teto é múltiplo de uma mediana medida; nenhum valor absoluto pode abrigar um mutante quadrático.
+- As asserções semânticas foram preservadas (elemento oculto por vizinho secreto na classificação; 200 acertos e ponto vazio no `hitTest`).
+
+### Levantamento nos demais testes de razão
+
+Busca por `max(..., piso)` atuando como teto nos dois arquivos indicados:
+
+- `ScreenObserverTests.swift`: só havia os dois tetos acima (linhas 1855 e 2312 na versão anterior); ambos corrigidos. Os demais `max` restantes são exatamente os pisos de denominador novos.
+- `AccessibilityPureLogicTests.swift`: nenhum teste de razão nem teto `max(..., piso)` — o único `max` é o contador `observedMaximum`. Nada a corrigir nesse arquivo.
+
+### Mutantes repetidos (só na cópia, produção restaurada byte a byte)
+
+A passada linear reversa da vizinhança plana foi substituída por laços aninhados O(N²) sobre todos os vizinhos planos (sem cortar a varredura no próximo editável), preservando a semântica da vizinhança, com trabalho real por par via `cachedContainsSecret`:
+
+- **Mutante 1 — uma normalização por vizinho:** o teste novo falhou com 3 issues (os dois passos e o salto total) em 45,628 s. Medianas medidas em sonda: 500 → 21,5 ms, 1.000 → 81,1 ms, 2.000 → 317 ms, 4.000 → 1,257 s, 8.000 → 5,053 s (≈3,9× por dobro), contra 3,07/5,18/9,51/18,17 ms do código correto nas mesmas escalas.
+- **Mutante 2 — duas normalizações por vizinho** (rótulo e valor, separadamente): falhou com as mesmas 3 issues em 48,967 s.
+
+Restauração confirmada por `cmp` com o repositório; nenhum código de produção integra esta entrega.
+
+### Estabilidade de CI
+
+- `swift test --filter ScreenObserver` sozinho: **20/20** passando (suíte entre 1,211 s e 1,282 s).
+- `swift test --filter 'ScreenObserver|SessionCoordinator'` em paralelo: **10/10** passando.
+
+Comandos com `--scratch-path ~/.versailles-build/lenotre --jobs 2 -Xswiftc -warnings-as-errors`; build limpo.
+
+### Arquivos entregues
+
+- `Tests/VersaillesRuntimeTests/Observation/ScreenObserverTests.swift`
+- `docs/arquitetura/notas-2/lenotre.md`

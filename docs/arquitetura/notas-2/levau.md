@@ -395,3 +395,45 @@ O custo é das chaves sensíveis à forma (alocação da chave por lookup nos ca
 ## Pedidos de contrato
 
 Nenhum. Nenhuma dependência do Gabriel.
+
+---
+
+# Redirect cross-origin recusado e userinfo fora do `Codable` do `HTTPRequest` (A2/M1 da revisão da La Bruyère, 2026-12-19)
+
+**Âmbito:** `Sources/VersaillesProviders/Contracts/HTTP.swift`, `Tests/VersaillesProvidersTests/Contracts/HTTPTransportTests.swift`, `Tests/VersaillesProvidersTests/Contracts/LocalHTTPServer.swift`, esta seção. Decisão do orquestrador sobre o A2 da `revisao-racine-provedores-v2.md`; o lado da configuração (A1) é do Racine, em paralelo — `Sources/VersaillesRuntime/Configuration/` não foi tocada.
+
+## A2 — redirect para outra origem não é seguido
+
+`URLSessionTransport` agora implementa `urlSession(_:task:willPerformHTTPRedirection:newRequest:completionHandler:)` no `HTTPStreamDelegate` (compartilhado por `send` e `stream`):
+
+- Origem = esquema + host (caixa-insensível) + porta efetiva (explícita ou 80/443). A comparação vale contra o pedido original **e** contra o salto vigente, para uma cadeia não derivar de origem um salto “parecido” de cada vez.
+- Outra origem, ou rebaixamento https→http: o delegate responde `nil` **antes** de o segundo pedido existir — o segundo servidor não recebe nada. No `stream`, o término lança `VersaillesError.network("The server tried to redirect to another origin; refused")` (ou “…from https to http; refused”); no `send`, a resposta 3xx não seguida é traduzida no transporte para o mesmo erro claro, em vez de voltar como resultado normal.
+- Mesma origem: o pedido proposto é seguido com os headers — provado com servidor real (o segundo pedido chega com `x-goog-api-key`, `x-api-key`, `anthropic-api-key` e header comum).
+- Defesa extra: `HTTPRedirectPolicy.requestByStrippingSensitiveHeaders` monta um pedido sem nenhum header sensível (definição única em `HTTPSafeDescription.isSensitiveHeader`: fragmentos `authorization`/`key`/`token`/`secret`/`password`/`cookie` — que já cobrem `Authorization`, `x-api-key`, `x-goog-api-key`, `api-key`, `Cookie`, `Proxy-Authorization` — mais o prefixo `anthropic-`). Como a política atual recusa em vez de seguir, esse caminho não é exercitado pelo delegate; ele fica testado isoladamente e pronto para qualquer caminho futuro que siga cross-origin. A definição de “sensível” passou a ser compartilhada com a redação do `Codable`, para os dois lados não divergirem.
+
+## M1 — userinfo fora do JSON
+
+O `encode` do `HTTPRequest` grava a URL sem userinfo (`URLComponents` com `user`/`password` anulados; URLs sem userinfo passam intactas, então o round-trip existente não muda). O valor em memória não muda — só a forma codificada perde o userinfo, como já acontece com os headers `<redacted>` — e uma requisição decodificada não deve ser reenviada esperando as credenciais. Compatibilidade: o `Decodable` sintetizado continua aceitando JSON antigo com userinfo (provado com JSON literal legado no teste).
+
+## Testes (6 novos; filtro `HTTPTransport`, 16 no total)
+
+- `crossOriginRedirectIsRefusedAndSecondServerReceivesNothing`: dois `LocalHTTPServer` (portas diferentes = origens diferentes); redirect 302 do primeiro para `/target` do segundo. Erro claro de rede, sem segredo na mensagem, e **`recordedRequests` do segundo servidor vazio** — o `LocalHTTPServer` passou a registrar caminho e headers de cada pedido e ganhou os endpoints `/redirect-same`, `/redirect-elsewhere` (Location absoluto configurável) e `/redirect-https`.
+- `crossOriginRedirectIsRefusedForStreamingAndSecondServerReceivesNothing`: o mesmo pelo `stream`.
+- `sameOriginRedirectIsFollowedKeepingHeaders`: 302 relativo para `/ok` no mesmo servidor, seguido com os headers.
+- `httpsToHTTPRedirectIsRefused`: um servidor loopback puro não fala TLS, então o rebaixamento é provado na política (`HTTPRedirectPolicy`) e na entrada real do delegate, com uma task não retomada cujo pedido original é https — completion `nil` no downgrade e pedido intacto na mesma origem. O caminho cruzado com mudança de esquema é o mesmo código provado contra servidores reais nos dois testes acima.
+- `strippingSensitiveHeadersRemovesEveryCredentialHeader`: todos os headers da lista (incluindo `anthropic-version`, pelo prefixo `anthropic-*`) removidos; `Content-Type`, header comum, método, corpo e URL preservados.
+- `httpRequestEncodingStripsURLUserinfoButDecodesLegacyJSONWithUserinfo`: nem usuário nem senha no JSON (inclusive userinfo só com usuário), host/caminho/query preservados, JSON legado decodifica.
+
+## Mutação (cópia de trabalho, revertida)
+
+Trocar o `completionHandler(nil)` da recusa por `completionHandler(request)` (“segue para outra origem”) derrubou exatamente os três testes cruzados: `crossOriginRedirectIsRefusedAndSecondServerReceivesNothing` (o segundo servidor recebeu e respondeu 200, sem erro), `crossOriginRedirectIsRefusedForStreamingAndSecondServerReceivesNothing` (`second.recordedRequests` não vazio) e `httpsToHTTPRedirectIsRefused` (completion não-nula). Mutante revertido e conferido por `diff` contra a cópia pré-mutação (guardada fora do repositório).
+
+## Validação
+
+- `swift build --scratch-path ~/.versailles-build/levau --jobs 2 -Xswiftc -warnings-as-errors --target VersaillesProvidersTests` (na cópia de trabalho): passa.
+- Filtro `HTTPTransport`: **16/16, 10/10 execuções verdes** (`swift test --skip-build`; o bundle `VersaillesMacTests` ausente neste toolchain CLT produz o erro já conhecido no fim, sem relação com estes testes). A prova final no Linux é o CI (`swift:6.4`), que também exercita o delegate via `FoundationNetworking`.
+- `sh scripts/check-portable.sh`: passa.
+
+## Pedidos de contrato
+
+Nenhum. Nenhuma dependência do Gabriel.

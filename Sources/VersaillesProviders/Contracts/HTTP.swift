@@ -36,7 +36,11 @@ public struct HTTPRequest: Hashable, Sendable, Codable, CustomStringConvertible,
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(url, forKey: .url)
+        // Lossy like the redacted headers: userinfo (user:password@) is never
+        // written to JSON. Decoding stays compatible with previously written
+        // JSON that still carries userinfo; such a decoded request must not be
+        // resent expecting the credentials to be intact.
+        try container.encode(HTTPSafeDescription.urlWithoutUserinfo(url), forKey: .url)
         try container.encode(method, forKey: .method)
         try container.encode(HTTPSafeDescription.redactedHeaders(headers), forKey: .headers)
         try container.encodeIfPresent(body, forKey: .body)
@@ -98,6 +102,27 @@ private enum HTTPSafeDescription {
         Redactor.redact(url.absoluteString)
     }
 
+    /// The URL without userinfo, for Codable persistence and diagnostics.
+    static func urlWithoutUserinfo(_ url: URL) -> URL {
+        guard url.user != nil || url.password != nil else { return url }
+        var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        components?.user = nil
+        components?.password = nil
+        if let stripped = components?.url {
+            return stripped
+        }
+        // Fallback: never encode the raw absolute string when components fail.
+        return URL(string: Redactor.redact(url.absoluteString)) ?? url
+    }
+
+    /// Whether a header carries credentials. One definition shared by Codable
+    /// redaction, log descriptions, and redirect header stripping.
+    static func isSensitiveHeader(_ name: String) -> Bool {
+        let lowercased = name.lowercased()
+        return lowercased.hasPrefix("anthropic-")
+            || sensitiveFragments.contains(where: { lowercased.contains($0) })
+    }
+
     static func headers(_ headers: [String: String]) -> String {
         headers.keys.sorted().map { key in
             "\(key): \(redactedHeaders(headers)[key] ?? "<redacted>")"
@@ -107,14 +132,71 @@ private enum HTTPSafeDescription {
     static func redactedHeaders(_ headers: [String: String]) -> [String: String] {
         var result: [String: String] = [:]
         for (name, value) in headers {
-            let lowercasedName = name.lowercased()
-            if sensitiveFragments.contains(where: { lowercasedName.contains($0) }) {
+            if isSensitiveHeader(name) {
                 result[name] = "<redacted>"
             } else {
                 result[name] = Redactor.redact(value)
             }
         }
         return result
+    }
+}
+
+/// Redirect policy for API calls made through `URLSessionTransport`.
+///
+/// A redirect to another origin (scheme, host, or effective port differs) is
+/// refused, as is any https-to-http downgrade: the second origin never
+/// receives the request, so no credential header can leak to it. Same-origin
+/// redirects are followed with headers intact. As defense in depth, if a
+/// future code path ever follows a redirect to another origin, it must go
+/// through ``requestByStrippingSensitiveHeaders(_:)`` first.
+enum HTTPRedirectPolicy {
+    /// Statuses URLSession would normally follow when a Location is present.
+    static let redirectStatusCodes: Set<Int> = [301, 302, 303, 307, 308]
+
+    static func effectivePort(for url: URL) -> Int? {
+        if let port = url.port { return port }
+        switch url.scheme?.lowercased() {
+        case "https": return 443
+        case "http": return 80
+        default: return nil
+        }
+    }
+
+    static func sameOrigin(_ lhs: URL, _ rhs: URL) -> Bool {
+        lhs.scheme?.lowercased() == rhs.scheme?.lowercased()
+            && lhs.host?.lowercased() == rhs.host?.lowercased()
+            && effectivePort(for: lhs) == effectivePort(for: rhs)
+    }
+
+    static func isDowngrade(from original: URL, to target: URL) -> Bool {
+        original.scheme?.lowercased() == "https" && target.scheme?.lowercased() == "http"
+    }
+
+    /// Nil when the redirect may be followed; otherwise a clear refusal reason.
+    static func refusalReason(from original: URL, to target: URL) -> String? {
+        if sameOrigin(original, target) { return nil }
+        if isDowngrade(from: original, to: target) {
+            return "The server tried to redirect from https to http; refused"
+        }
+        return "The server tried to redirect to another origin; refused"
+    }
+
+    /// A copy of the request without any credential-carrying header. Defense
+    /// in depth for any path that might follow a cross-origin redirect: the
+    /// current delegate refuses those instead of following them stripped.
+    static func requestByStrippingSensitiveHeaders(_ request: URLRequest) -> URLRequest {
+        guard let url = request.url else { return request }
+        var stripped = URLRequest(url: url, cachePolicy: request.cachePolicy, timeoutInterval: request.timeoutInterval)
+        stripped.httpMethod = request.httpMethod
+        stripped.httpBody = request.httpBody
+        if let bodyStream = request.httpBodyStream {
+            stripped.httpBodyStream = bodyStream
+        }
+        for (name, value) in request.allHTTPHeaderFields ?? [:] where !HTTPSafeDescription.isSensitiveHeader(name) {
+            stripped.setValue(value, forHTTPHeaderField: name)
+        }
+        return stripped
     }
 }
 
@@ -142,6 +224,15 @@ public final class URLSessionTransport: HTTPTransport, @unchecked Sendable {
         let (data, response) = try await session.data(for: urlRequest)
         guard let httpResponse = response as? HTTPURLResponse else {
             throw VersaillesError.network("Response was not HTTP")
+        }
+        // A refused cross-origin redirect surfaces here as its unfollowed 3xx
+        // response (the delegate is what stops the follow). Translate it into
+        // a clear error instead of returning the redirect as a normal result.
+        if HTTPRedirectPolicy.redirectStatusCodes.contains(httpResponse.statusCode),
+           let location = Self.headerValue("Location", in: httpResponse),
+           let target = URL(string: location, relativeTo: request.url)?.absoluteURL,
+           let reason = HTTPRedirectPolicy.refusalReason(from: request.url, to: target) {
+            throw VersaillesError.network(reason)
         }
         return HTTPResponse(
             statusCode: httpResponse.statusCode,
@@ -175,6 +266,13 @@ public final class URLSessionTransport: HTTPTransport, @unchecked Sendable {
         return urlRequest
     }
 
+    private static func headerValue(_ name: String, in response: HTTPURLResponse) -> String? {
+        for (key, value) in response.allHeaderFields where String(describing: key).lowercased() == name.lowercased() {
+            return String(describing: value)
+        }
+        return nil
+    }
+
     private static func headers(from response: HTTPURLResponse) -> [String: String] {
         var result: [String: String] = [:]
         for (key, value) in response.allHeaderFields {
@@ -198,6 +296,7 @@ final class HTTPStreamDelegate: NSObject, URLSessionDataDelegate, @unchecked Sen
 
     private let lock = NSLock()
     private var lanes: [Int: Lane] = [:]
+    private var refusedRedirects: [Int: String] = [:]
 
     func register(_ continuation: AsyncThrowingStream<Data, Error>.Continuation, for taskIdentifier: Int) {
         lock.lock()
@@ -209,6 +308,38 @@ final class HTTPStreamDelegate: NSObject, URLSessionDataDelegate, @unchecked Sen
         lock.lock()
         lanes.removeValue(forKey: taskIdentifier)
         lock.unlock()
+    }
+
+    /// Refuses cross-origin redirects (and https-to-http downgrades) before
+    /// URLSession issues the second request, so no credential header reaches
+    /// the other origin. Same-origin redirects keep the proposed request and
+    /// its headers. `session.data(for:)` consults this delegate too; the
+    /// refusal then surfaces to `send` as the unfollowed 3xx response, which
+    /// `URLSessionTransport.send` translates into the same clear error.
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        guard let target = request.url,
+              let original = task.originalRequest?.url ?? task.currentRequest?.url else {
+            completionHandler(nil)
+            return
+        }
+        // Compare against both the first request and the current hop, so a
+        // chain cannot drift origin one same-looking hop at a time.
+        let reason = HTTPRedirectPolicy.refusalReason(from: original, to: target)
+            ?? task.currentRequest?.url.flatMap { HTTPRedirectPolicy.refusalReason(from: $0, to: target) }
+        if let reason {
+            lock.lock()
+            refusedRedirects[task.taskIdentifier] = reason
+            lock.unlock()
+            completionHandler(nil)
+            return
+        }
+        completionHandler(request)
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
@@ -242,8 +373,13 @@ final class HTTPStreamDelegate: NSObject, URLSessionDataDelegate, @unchecked Sen
             return
         }
         let statusCode = (task.response as? HTTPURLResponse)?.statusCode
+        let refusedReason = refusedRedirects.removeValue(forKey: task.taskIdentifier)
         lock.unlock()
 
+        if let refusedReason {
+            lane.continuation.finish(throwing: VersaillesError.network(refusedReason))
+            return
+        }
         if let error {
             lane.continuation.finish(throwing: error)
             return

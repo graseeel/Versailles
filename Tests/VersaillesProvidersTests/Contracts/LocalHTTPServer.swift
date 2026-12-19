@@ -8,6 +8,13 @@ import Glibc
 /// A tiny loopback HTTP server used only by transport tests. It has no TLS, virtual hosts,
 /// or external network exposure; every listener is bound to 127.0.0.1 on an ephemeral port.
 final class LocalHTTPServer: @unchecked Sendable {
+    /// One received request: the path from the request line and its headers
+    /// keyed by lowercased name, so tests can prove what a redirect carried.
+    struct RecordedRequest: Sendable {
+        var path: String
+        var headers: [String: String]
+    }
+
     private struct SocketError: Error, CustomStringConvertible {
         var description: String
     }
@@ -23,6 +30,8 @@ final class LocalHTTPServer: @unchecked Sendable {
     private let listenSocket: Int32
     private let lock = NSLock()
     private var stopping = false
+    private var requestLog: [RecordedRequest] = []
+    private var redirectLocationValue: String?
     private var writeFailureCount = 0
     private var acceptThread: Thread?
     let port: UInt16
@@ -87,6 +96,21 @@ final class LocalHTTPServer: @unchecked Sendable {
 
     var observedWriteFailures: Int {
         locked { writeFailureCount }
+    }
+
+    var recordedRequests: [RecordedRequest] {
+        locked { requestLog }
+    }
+
+    /// Absolute Location used by the `/redirect-elsewhere` endpoint, so a test
+    /// can point one loopback server at another (a different origin).
+    var redirectLocation: String? {
+        get { locked { redirectLocationValue } }
+        set { locked { redirectLocationValue = newValue } }
+    }
+
+    private func record(path: String, headers: [String: String]) {
+        locked { requestLog.append(RecordedRequest(path: path, headers: headers)) }
     }
 
     func stop() {
@@ -164,8 +188,15 @@ final class LocalHTTPServer: @unchecked Sendable {
               let firstLine = request.components(separatedBy: "\r\n").first else { return }
         let parts = firstLine.split(separator: " ")
         let path = parts.count >= 2 ? String(parts[1]) : "/"
+        record(path: path, headers: Self.parseHeaders(request))
 
-        if path.hasPrefix("/stream-endless") {
+        if path.hasPrefix("/redirect-same") {
+            sendRedirect(location: "/ok", to: client)
+        } else if path.hasPrefix("/redirect-elsewhere") {
+            sendRedirect(location: redirectLocation ?? "/ok", to: client)
+        } else if path.hasPrefix("/redirect-https") {
+            sendRedirect(location: "https://127.0.0.1:\(port)/ok", to: client)
+        } else if path.hasPrefix("/stream-endless") {
             sendEndlessStream(to: client)
         } else if path.hasPrefix("/stream") {
             sendFiniteStream(to: client)
@@ -190,8 +221,30 @@ final class LocalHTTPServer: @unchecked Sendable {
         return String(data: data, encoding: .utf8)
     }
 
-    private func sendFixedResponse(status: Int, reason: String, body: String, to client: Int32) {
-        let response = "HTTP/1.1 \(status) \(reason)\r\nContent-Type: text/plain\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
+    private static func parseHeaders(_ request: String) -> [String: String] {
+        var headers: [String: String] = [:]
+        for line in request.components(separatedBy: "\r\n").dropFirst() {
+            guard !line.isEmpty, let separator = line.firstIndex(of: ":") else { continue }
+            let name = String(line[..<separator]).trimmingCharacters(in: .whitespaces).lowercased()
+            let value = String(line[line.index(after: separator)...]).trimmingCharacters(in: .whitespaces)
+            headers[name] = value
+        }
+        return headers
+    }
+
+    private func sendRedirect(location: String, to client: Int32) {
+        sendFixedResponse(
+            status: 302,
+            reason: "Found",
+            body: "redirecting",
+            headers: ["Location": location],
+            to: client
+        )
+    }
+
+    private func sendFixedResponse(status: Int, reason: String, body: String, headers: [String: String] = [:], to client: Int32) {
+        let extraHeaders = headers.map { "\($0.key): \($0.value)\r\n" }.joined()
+        let response = "HTTP/1.1 \(status) \(reason)\r\nContent-Type: text/plain\r\n\(extraHeaders)Content-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
         _ = sendAll(Data(response.utf8), to: client)
     }
 

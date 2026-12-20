@@ -17,9 +17,14 @@ public enum CommandMatch: Sendable, Equatable {
 public struct CommandGrammar: Sendable {
     /// Current config snapshot (aliases are looked up per call so tests can vary them).
     public var config: FastPathConfig
+    private let appResolver: (any FastPathApplicationResolving)?
 
-    public init(config: FastPathConfig = .default) {
+    public init(
+        config: FastPathConfig = .default,
+        appResolver: (any FastPathApplicationResolving)? = nil
+    ) {
         self.config = config
+        self.appResolver = appResolver
     }
 
     // MARK: - helpers
@@ -396,6 +401,23 @@ public struct CommandGrammar: Sendable {
             return .local([action])
         }
 
+        // An injected installed-app catalog resolves locally. The display name
+        // stays in the action so RiskClassifier sees installers/password managers.
+        if let appResolver {
+            if let app = appResolver.resolveApplication(named: object) {
+                return .local([.openApplication(name: app.displayName)])
+            }
+            // A legacy alias is only a fallback for spellings absent from the
+            // catalog's own alias table; an explicit catalog rejection is final.
+            if !appResolver.hasApplicationAlias(object) {
+                let canonical = config.appAliases[object] ?? fuzzyAlias(object)
+                if let canonical, let app = appResolver.resolveApplication(named: canonical) {
+                    return .local([.openApplication(name: app.displayName)])
+                }
+            }
+            return .decision(.unresolvedTarget)
+        }
+
         // App alias (exact normalized key), then fuzzy alias for STT errors.
         if let canonical = config.appAliases[object] {
             return .local([.openApplication(name: canonical)])
@@ -466,16 +488,19 @@ public struct CommandGrammar: Sendable {
 
     private func fuzzyAlias(_ object: String) -> String? {
         // STT-error tolerance for known aliases (edit distance <= 3 on the key).
-        var best: (key: String, distance: Int)?
-        for key in config.appAliases.keys where key.count >= 4 {
-            let d = editDistance(object, key)
-            if d <= 3 {
-                if let current = best, d >= current.distance { continue }
-                best = (key, d)
+        var bestDistance = Int.max
+        var bestTargets: Set<String> = []
+        for (key, target) in config.appAliases where key.count >= 4 {
+            let distance = editDistance(object, key)
+            guard distance <= 3 else { continue }
+            if distance < bestDistance {
+                bestDistance = distance
+                bestTargets = [target]
+            } else if distance == bestDistance {
+                bestTargets.insert(target)
             }
         }
-        guard let best else { return nil }
-        return config.appAliases[best.key]
+        return bestTargets.count == 1 ? bestTargets.first : nil
     }
 
     private func editDistance(_ a: String, _ b: String) -> Int {

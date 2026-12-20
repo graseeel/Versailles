@@ -2313,6 +2313,29 @@ struct AppShellPanelTests {
         #expect(model.state.fastPathOnlyMode && model.shortcutRegistered)
         #expect(model.state.globalShortcut == "Ctrl+Opt+V")
     }
+
+    @Test func loadLeavesVoiceUnselectedAndRefreshesMeasuredModelSize() async throws {
+        let modelDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: modelDir) }
+        try FileManager.default.createDirectory(at: modelDir, withIntermediateDirectories: true)
+        let manager = ParakeetModelManager(modelDirectory: modelDir, files: [])
+        let fixture = try Fixture(parakeetManager: manager)
+        defer { fixture.clean() }
+        let model = fixture.model
+
+        await model.load()
+        #expect(model.state.selectedSpeechEngine == nil)
+        let initial = try #require(model.recommendation)
+        #expect(initial.recommended == .appleSpeech)
+        #expect(initial.options.first { $0.option == initial.recommended }?.badge == "recomendado para o seu Mac")
+        #expect(!initial.reason.isEmpty)
+        #expect(initial.installedParakeetBytes == nil)
+
+        try Data(repeating: 1, count: 2_000_000).write(to: modelDir.appendingPathComponent("weights.bin"))
+        await model.refreshSpeechRecommendation()
+        #expect(model.recommendation?.installedParakeetBytes == 2_000_000)
+        #expect(model.state.selectedSpeechEngine == nil)
+    }
 }
 
 private struct ImageWithoutFrameObserver: Observer {

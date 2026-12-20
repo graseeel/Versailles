@@ -3,17 +3,26 @@ import Foundation
 /// Classifies the inherent risk of an action in a trusted context before origin and taint are applied.
 public enum RiskClassifier {
     /// Classifies one step. Absolute blocks dominate every other rule.
+    ///
+    /// - Parameter bundleIdentifier: Optional resolved bundle identifier for `.openApplication`.
+    ///   When recognized as a password manager or installer, it takes priority over the display name.
     public static func classify(
         step: ActionStep,
         context: SafetyContext,
-        policy: SafetyPolicy = .default
+        policy: SafetyPolicy = .default,
+        bundleIdentifier: String? = nil
     ) -> (risk: RiskLevel, reasons: [SafetyReason]) {
         let blockedReasons = AbsoluteBlockDetector.evaluate(step: step, context: context)
         guard blockedReasons.isEmpty else {
             return (.blocked, SafetyEvaluation.uniqued(blockedReasons))
         }
 
-        var (risk, reasons) = classifyUnblocked(step: step, context: context, policy: policy)
+        var (risk, reasons) = classifyUnblocked(
+            step: step,
+            context: context,
+            policy: policy,
+            bundleIdentifier: bundleIdentifier
+        )
 
         let targetUnavailable = context.target.element.map { !$0.isEnabled } ?? true
         if SafetyTextAnalysis.requiresResolvedTarget(step.action), targetUnavailable {
@@ -43,7 +52,8 @@ public enum RiskClassifier {
     private static func classifyUnblocked(
         step: ActionStep,
         context: SafetyContext,
-        policy: SafetyPolicy
+        policy: SafetyPolicy,
+        bundleIdentifier: String?
     ) -> (risk: RiskLevel, reasons: [SafetyReason]) {
         switch step.action {
         case .wait:
@@ -68,7 +78,7 @@ public enum RiskClassifier {
             }
             return (.medium, context.target.sensitiveFlows.contains(.deletion) ? [.possibleDataLoss] : [])
         case let .openApplication(name):
-            return classifyOpenApplication(name: name, context: context)
+            return classifyOpenApplication(name: name, bundleIdentifier: bundleIdentifier, context: context)
         case let .openURL(url):
             return classifyOpenURL(url, context: context)
         case .activate:
@@ -95,7 +105,36 @@ public enum RiskClassifier {
         }
     }
 
-    private static func classifyOpenApplication(name: String, context: SafetyContext) -> (RiskLevel, [SafetyReason]) {
+    private static let passwordManagerBundleIdentifiers: Set<String> = [
+        "com.apple.passwords",
+        "com.apple.keychainaccess",
+        "com.agilebits.onepassword7",
+        "com.1password.1password",
+        "com.bitwarden.desktop",
+        "org.keepassxc.keepassxc",
+    ]
+
+    private static let installerBundleIdentifiers: Set<String> = [
+        "com.apple.installer",
+    ]
+
+    private static func classifyOpenApplication(
+        name: String,
+        bundleIdentifier: String?,
+        context: SafetyContext
+    ) -> (RiskLevel, [SafetyReason]) {
+        // Explicit bundle ID takes priority over the action name (which may be localized).
+        let candidateBundleID = normalizedBundleIdentifier(bundleIdentifier)
+            ?? normalizedBundleIdentifier(name)
+        if let candidateBundleID {
+            if passwordManagerBundleIdentifiers.contains(candidateBundleID) {
+                return (.high, [.passwordManager])
+            }
+            if installerBundleIdentifiers.contains(candidateBundleID) {
+                return (.high, [.install])
+            }
+        }
+
         let normalized = SafetyTextAnalysis.normalized(name)
         if context.target.sensitiveFlows.contains(.installation)
             || normalized.contains("install") || normalized.contains("instal")
@@ -106,6 +145,12 @@ public enum RiskClassifier {
             return (.high, [.passwordManager])
         }
         return (.low, [])
+    }
+
+    private static func normalizedBundleIdentifier(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     private static func classifyOpenURL(_ url: URL, context: SafetyContext) -> (RiskLevel, [SafetyReason]) {

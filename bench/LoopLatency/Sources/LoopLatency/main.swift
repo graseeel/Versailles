@@ -18,7 +18,7 @@ import VersaillesRuntime
 // Usage:
 //   swift run --package-path bench/LoopLatency --scratch-path ~/.versailles-build/colbert-bench loop-latency [fake|live] [--spec|--nospec]
 // Env:
-//   VERSAILLES_LIVE=1   enable live arm (reads TYPESAFE_API_KEY from env; never printed)
+//   VERSAILLES_LIVE=1   enable live arm (reads VERSAILLES_TYPESAFE_API_KEY; never printed)
 //   LAT_REPS            repetitions per case per arm (default 3)
 //   LAT_DECISION_MS     fake decision latency ms (default 120)
 //   LAT_GENERATOR_MS    fake per-line generation latency ms (default 80)
@@ -133,9 +133,9 @@ func stageMs(_ events: [LoopTimingEvent], _ stage: LoopTimingStage) -> Double {
 
 func makeDecisionProvider(arm: Arm) -> any DecisionProvider {
     if arm.provider == "live" {
-        let key = env["TYPESAFE_API_KEY"] ?? ""
+        let key = env["VERSAILLES_TYPESAFE_API_KEY"] ?? ""
         guard !key.isEmpty else {
-            FileHandle.standardError.write("Missing TYPESAFE_API_KEY for live arm\n".data(using: .utf8)!)
+            FileHandle.standardError.write("Missing VERSAILLES_TYPESAFE_API_KEY for live arm\n".data(using: .utf8)!)
             exit(2)
         }
         return JevDecisionProvider(configuration: .init(

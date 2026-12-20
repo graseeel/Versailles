@@ -1,0 +1,400 @@
+@preconcurrency import CoreML
+import Foundation
+import VersaillesCore
+
+/// A loaded recognizer; the production one wraps the four CoreML graphs.
+protocol ParakeetRuntime: Sendable {
+    func transcribe(_ samples: [Float]) async throws -> (text: String, confidence: Double?)
+}
+
+/// Model loading policy: cancellation between loads, release on cancel, compute-unit fallback.
+enum ParakeetModelLoading {
+    /// Loads `names` in order, checking cancellation before and after every load. Models already
+    /// loaded are released (they are local to this call) when a later step is cancelled or fails.
+    ///
+    /// A `MLModel.load` that is already running cannot be interrupted, so cancellation takes effect
+    /// when the load in progress finishes; the cold limit is therefore one model load (the 595 MB
+    /// encoder dominates).
+    static func loadAll<Model>(
+        _ names: [String], load: (String) async throws -> Model
+    ) async throws -> [Model] {
+        var loaded: [Model] = []
+        for name in names {
+            try Task.checkCancellation()
+            loaded.append(try await load(name))
+        }
+        try Task.checkCancellation()
+        return loaded
+    }
+
+    /// Tries `preferred`; when the system rejects it, retries once with `fallback`.
+    /// Cancellation is never retried.
+    static func load<Model>(
+        preferred: MLComputeUnits, fallback: MLComputeUnits = .all,
+        using load: (MLComputeUnits) async throws -> Model
+    ) async throws -> Model {
+        do { return try await load(preferred) } catch {
+            if error is CancellationError || Task.isCancelled { throw CancellationError() }
+            guard preferred != fallback else { throw error }
+            return try await load(fallback)
+        }
+    }
+}
+
+/// Owns the large CoreML graphs and releases them after an idle period.
+actor ParakeetCoreMLInference {
+    private let idleTimeout: Duration
+    private let loader: @Sendable () async throws -> any ParakeetRuntime
+    private var runtime: (any ParakeetRuntime)?
+    private var loading: Task<any ParakeetRuntime, Error>?
+    private var idleTask: Task<Void, Never>?
+
+    init(directory: URL, idleTimeout: Duration = .seconds(60)) {
+        self.idleTimeout = idleTimeout
+        loader = { try await ParakeetTDTRuntime(directory: directory) }
+    }
+
+    init(idleTimeout: Duration, loader: @escaping @Sendable () async throws -> any ParakeetRuntime) {
+        self.idleTimeout = idleTimeout
+        self.loader = loader
+    }
+
+    var isLoaded: Bool { runtime != nil }
+
+    /// Loads the models (if needed) and runs one second of silence so the first real utterance is
+    /// fast. Cancellable; see ``ParakeetModelLoading/loadAll(_:load:)`` for the cold-load limit.
+    func warmUp() async throws {
+        _ = try await transcribe(Array(repeating: 0, count: ParakeetWindowing.sampleRate))
+    }
+
+    func transcribe(_ samples: [Float]) async throws -> (text: String, confidence: Double?) {
+        idleTask?.cancel()
+        // Every exit with a loaded runtime re-arms the idle unload, including a cancelled caller
+        // that never reaches the inference: otherwise the cancel above would leave no timer.
+        defer { if runtime != nil { scheduleUnload() } }
+        let ready = try await loadedRuntime()
+        try Task.checkCancellation()
+        do {
+            return try await ready.transcribe(samples)
+        } catch {
+            if !(error is CancellationError) { runtime = nil }
+            throw error
+        }
+    }
+
+    func unload() {
+        idleTask?.cancel()
+        loading?.cancel()
+        runtime = nil
+    }
+
+    /// Returns the loaded runtime, starting (or joining) the one shared load.
+    ///
+    /// A caller that is cancelled stops waiting **immediately**: the load task is cancelled and
+    /// stops before its next model load, but a `MLModel.load` already running cannot be
+    /// interrupted, so it runs to its end in the background and the models it produced are then
+    /// released. The shared `loading` task stays registered until that unwind finishes, so a later
+    /// caller waits for it instead of starting a second concurrent load (no double peak memory).
+    private func loadedRuntime() async throws -> any ParakeetRuntime {
+        while true {
+            if let runtime { return runtime }
+            let task: Task<any ParakeetRuntime, Error>
+            if let loading { task = loading } else {
+                task = Task { [loader] in try await loader() }
+                loading = task
+                Task { [weak self] in
+                    let result = await task.result
+                    await self?.finishLoading(task, result)
+                }
+            }
+            do {
+                return try await ParakeetLoadWait.wait(for: task)
+            } catch {
+                guard error is CancellationError, !Task.isCancelled else { throw error }
+                // The shared load was cancelled by another caller and has now unwound; this caller
+                // is still wanted, so start over.
+                if loading == task { loading = nil }
+            }
+        }
+    }
+
+    private func finishLoading(_ task: Task<any ParakeetRuntime, Error>, _ result: Result<any ParakeetRuntime, Error>) {
+        if loading == task { loading = nil }
+        if case .success(let loaded) = result, runtime == nil {
+            runtime = loaded
+            // Nobody may be waiting any more (all callers cancelled): keep the idle policy anyway.
+            scheduleUnload()
+        }
+    }
+
+    private func scheduleUnload() {
+        idleTask?.cancel()
+        let task = Task { [weak self, idleTimeout] in
+            do { try await Task.sleep(for: idleTimeout) } catch { return }
+            await self?.unload()
+        }
+        idleTask = task
+    }
+}
+
+/// CoreML implementation of Parakeet v3-family greedy TDT decoding.
+/// Adapted from FluidAudio's Apache-2.0 ASR pipeline (see NOTICE).
+///
+/// `@unchecked Sendable` justification: `MLModel` is not annotated `Sendable`, but the four models
+/// are `let`s that are never mutated after `init`, and Core ML documents `prediction` as safe to
+/// call concurrently. All per-utterance state (decoder LSTM, `MLMultiArray` scratch buffers,
+/// prediction options) is created inside `transcribe` and never stored on `self`, so concurrent
+/// calls (possible through actor reentrancy in `ParakeetCoreMLInference`) share nothing mutable.
+private final class ParakeetTDTRuntime: ParakeetRuntime, @unchecked Sendable {
+    private let preprocessor: MLModel
+    private let encoder: MLModel
+    private let decoder: MLModel
+    private let joint: MLModel
+    private let tokenizer: ParakeetTokenizer
+    private let pureDecoder = ParakeetTDTDecoder()
+
+    init(directory: URL) async throws {
+        let names = ["Preprocessor.mlmodelc", "Encoder.mlmodelc", "Decoder.mlmodelc", "JointDecisionv3.mlmodelc"]
+        let models = try await ParakeetModelLoading.loadAll(names) { name in
+            let url = directory.appendingPathComponent(name)
+            func load(_ units: MLComputeUnits) async throws -> MLModel {
+                let configuration = MLModelConfiguration()
+                configuration.computeUnits = units
+                return try await MLModel.load(contentsOf: url, configuration: configuration)
+            }
+            // The preprocessor is CPU-only by design; the others prefer the Neural Engine and fall
+            // back to every unit when the system rejects that configuration.
+            if name == names[0] { return try await load(.cpuOnly) }
+            return try await ParakeetModelLoading.load(preferred: .cpuAndNeuralEngine, using: load)
+        }
+        preprocessor = models[0]
+        encoder = models[1]
+        decoder = models[2]
+        joint = models[3]
+        tokenizer = try ParakeetTokenizer(url: directory.appendingPathComponent("parakeet_vocab.json"))
+    }
+
+    func transcribe(_ input: [Float]) async throws -> (text: String, confidence: Double?) {
+        guard !input.isEmpty else { return ("", nil) }
+        let samples = input.count < 16_000 ? input + Array(repeating: 0, count: 16_000 - input.count) : input
+        var state = try DecoderState()
+        let merged = try await ParakeetWindowing.decodeUtterance(totalSamples: samples.count) { range, isLast, startFrame in
+            let alignedCount = min(ParakeetWindowing.modelSamples, ((range.count + 1279) / 1280) * 1280)
+            var window = Array(samples[range])
+            window.append(contentsOf: repeatElement(0, count: ParakeetWindowing.modelSamples - window.count))
+            return try await runWindow(window, actualLength: alignedCount, isLast: isLast, startFrame: startFrame, state: &state)
+        }
+        let confidence = merged.isEmpty ? nil : Double(merged.reduce(0) { $0 + $1.probability } / Float(merged.count))
+        return (tokenizer.decode(merged.map(\.id)), confidence)
+    }
+
+    private func runWindow(
+        _ audio: [Float],
+        actualLength: Int,
+        isLast: Bool,
+        startFrame: Int,
+        state: inout DecoderState
+    ) async throws -> ParakeetWindowDecoding {
+        let audioArray = try MLMultiArray(shape: [1, 240_000], dataType: .float32)
+        audio.withUnsafeBufferPointer { source in
+            audioArray.dataPointer.bindMemory(to: Float.self, capacity: audio.count)
+                .update(from: source.baseAddress!, count: audio.count)
+        }
+        let length = try MLMultiArray(shape: [1], dataType: .int32)
+        length[0] = NSNumber(value: actualLength)
+        let input = try MLDictionaryFeatureProvider(dictionary: [
+            "audio_signal": MLFeatureValue(multiArray: audioArray),
+            "audio_length": MLFeatureValue(multiArray: length),
+        ])
+        let mel = try await preprocessor.prediction(from: input)
+        try Task.checkCancellation()
+        let encoded = try await encoder.prediction(from: mel)
+        try Task.checkCancellation()
+        guard let frames = encoded.featureValue(for: "encoder")?.multiArrayValue,
+            let count = encoded.featureValue(for: "encoder_length")?.multiArrayValue?[0].intValue
+        else { throw VersaillesError.providerUnavailable("Parakeet encoder returned an invalid output") }
+        let actualFrames = Int(ceil(Double(actualLength) / 1280.0))
+        return try decode(frames: frames, frameCount: min(count, actualFrames), isLast: isLast, startFrame: startFrame, state: &state)
+    }
+
+    private func decode(
+        frames: MLMultiArray,
+        frameCount: Int,
+        isLast: Bool,
+        startFrame: Int,
+        state: inout DecoderState
+    ) throws -> ParakeetWindowDecoding {
+        guard frameCount > 1 else { return .init(tokens: [], timeJump: 0) }
+        let view = try EncoderFrames(frames)
+        let options = MLPredictionOptions()
+        let hidden = try MLMultiArray(shape: [1, 640, 1], dataType: .float32)
+        let encoderStep = try MLMultiArray(shape: [1, 1024, 1], dataType: .float32)
+        let target = try MLMultiArray(shape: [1, 1], dataType: .int32)
+        let targetLength = try MLMultiArray(shape: [1], dataType: .int32)
+        targetLength[0] = 1
+        let tokenBacking = try MLMultiArray(shape: [1, 1, 1], dataType: .int32)
+        let probabilityBacking = try MLMultiArray(shape: [1, 1, 1], dataType: .float32)
+        let durationBacking = try MLMultiArray(shape: [1, 1, 1], dataType: .int32)
+        let topIDs = try MLMultiArray(shape: [1, 1, 1, 64], dataType: .int32)
+        let topLogits = try MLMultiArray(shape: [1, 1, 1, 64], dataType: .float32)
+
+        func predict(_ token: Int) throws -> MLFeatureProvider {
+            target[0] = NSNumber(value: token)
+            let input = try MLDictionaryFeatureProvider(dictionary: [
+                "targets": MLFeatureValue(multiArray: target),
+                "target_length": MLFeatureValue(multiArray: targetLength),
+                "h_in": MLFeatureValue(multiArray: state.hidden),
+                "c_in": MLFeatureValue(multiArray: state.cell),
+            ])
+            options.outputBackings = ["h_out": state.hidden, "c_out": state.cell]
+            let output = try decoder.prediction(from: input, options: options)
+            guard let h = output.featureValue(for: "h_out")?.multiArrayValue,
+                let c = output.featureValue(for: "c_out")?.multiArrayValue
+            else { throw VersaillesError.providerUnavailable("Parakeet decoder returned no LSTM state") }
+            state.hidden = h
+            state.cell = c
+            return output
+        }
+
+        func jointDecision(at index: Int, predictor: MLFeatureProvider) throws -> ParakeetJointDecision {
+            guard let projection = predictor.featureValue(for: "decoder")?.multiArrayValue else {
+                throw VersaillesError.providerUnavailable("Parakeet decoder returned no projection")
+            }
+            try copy(projection, to: hidden, hiddenSize: 640)
+            try view.copyFrame(index, to: encoderStep)
+            let input = try MLDictionaryFeatureProvider(dictionary: [
+                "encoder_step": MLFeatureValue(multiArray: encoderStep),
+                "decoder_step": MLFeatureValue(multiArray: hidden),
+            ])
+            options.outputBackings = [
+                "token_id": tokenBacking, "token_prob": probabilityBacking, "duration": durationBacking,
+                "top_k_ids": topIDs, "top_k_logits": topLogits,
+            ]
+            _ = try joint.prediction(from: input, options: options)
+            return ParakeetJointDecision(
+                token: tokenBacking.dataPointer.assumingMemoryBound(to: Int32.self).pointee.int,
+                probability: probabilityBacking.dataPointer.assumingMemoryBound(to: Float.self).pointee,
+                durationBin: durationBacking.dataPointer.assumingMemoryBound(to: Int32.self).pointee.int
+            )
+        }
+
+        if state.cachedPrediction == nil {
+            state.cachedPrediction = try predict(state.lastToken ?? pureDecoder.blankID)
+        }
+        let result = try pureDecoder.decodeWindow(
+            frameCount: frameCount, startFrame: startFrame, isLast: isLast, previousToken: state.lastToken,
+            decide: { frame, previous in
+                let prediction = try state.cachedPrediction ?? predict(previous ?? pureDecoder.blankID)
+                return try jointDecision(at: frame, predictor: prediction)
+            },
+            emitted: { token in state.cachedPrediction = try predict(token) }
+        )
+        if let last = result.tokens.last { state.lastToken = last.id }
+        if isLast { state.cachedPrediction = nil }
+        return result
+    }
+}
+
+private struct DecoderState {
+    var hidden: MLMultiArray
+    var cell: MLMultiArray
+    var lastToken: Int?
+    var cachedPrediction: MLFeatureProvider?
+    init() throws {
+        hidden = try MLMultiArray(shape: [2, 1, 640], dataType: .float32)
+        cell = try MLMultiArray(shape: [2, 1, 640], dataType: .float32)
+        hidden.dataPointer.assumingMemoryBound(to: Float.self).initialize(repeating: 0, count: hidden.count)
+        cell.dataPointer.assumingMemoryBound(to: Float.self).initialize(repeating: 0, count: cell.count)
+    }
+}
+
+private struct EncoderFrames {
+    let array: MLMultiArray
+    let timeAxis: Int
+    let hiddenAxis: Int
+    init(_ array: MLMultiArray) throws {
+        let shape = array.shape.map(\.intValue)
+        guard array.dataType == .float32, shape.count == 3, shape[0] == 1 else {
+            throw VersaillesError.providerUnavailable("Invalid Parakeet encoder tensor")
+        }
+        if shape[1] == 1024 { hiddenAxis = 1; timeAxis = 2 } else if shape[2] == 1024 { hiddenAxis = 2; timeAxis = 1 } else {
+            throw VersaillesError.providerUnavailable("Unexpected Parakeet encoder hidden size")
+        }
+        self.array = array
+    }
+
+    func copyFrame(_ frame: Int, to destination: MLMultiArray) throws {
+        let shape = array.shape.map(\.intValue)
+        guard frame >= 0, frame < shape[timeAxis] else { throw VersaillesError.providerUnavailable("Parakeet frame index out of bounds") }
+        let source = array.dataPointer.assumingMemoryBound(to: Float.self)
+        let target = destination.dataPointer.assumingMemoryBound(to: Float.self)
+        let sourceStrides = array.strides.map(\.intValue)
+        let targetStride = destination.strides[1].intValue
+        for index in 0..<1024 {
+            target[index * targetStride] = source[frame * sourceStrides[timeAxis] + index * sourceStrides[hiddenAxis]]
+        }
+    }
+}
+
+private func copy(_ source: MLMultiArray, to destination: MLMultiArray, hiddenSize: Int) throws {
+    let shape = source.shape.map(\.intValue)
+    guard source.dataType == .float32, shape.count == 3 else { throw VersaillesError.providerUnavailable("Invalid Parakeet decoder tensor") }
+    let axis = shape[1] == hiddenSize ? 1 : shape[2] == hiddenSize ? 2 : -1
+    guard axis >= 0 else { throw VersaillesError.providerUnavailable("Unexpected Parakeet decoder hidden size") }
+    let sourcePointer = source.dataPointer.assumingMemoryBound(to: Float.self)
+    let targetPointer = destination.dataPointer.assumingMemoryBound(to: Float.self)
+    let stride = source.strides[axis].intValue
+    for index in 0..<hiddenSize { targetPointer[index] = sourcePointer[index * stride] }
+}
+
+private extension Int32 { var int: Int { Int(self) } }
+private extension Array {
+    subscript(safe index: Int) -> Element? { indices.contains(index) ? self[index] : nil }
+}
+
+/// Waits for a load task but can be abandoned: cancelling the waiter cancels the task and resumes
+/// the waiter at once with `CancellationError`, without waiting for a non-interruptible load.
+private enum ParakeetLoadWait {
+    private final class Gate<Value: Sendable>: @unchecked Sendable {
+        // Justification: all state is guarded by `lock`; the continuation is resumed exactly once.
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<Value, Error>?
+        private var pending: Result<Value, Error>?
+        private var done = false
+
+        func install(_ continuation: CheckedContinuation<Value, Error>) {
+            lock.lock()
+            if let pending { done = true; lock.unlock(); continuation.resume(with: pending) } else {
+                self.continuation = continuation
+                lock.unlock()
+            }
+        }
+
+        func finish(_ result: Result<Value, Error>) {
+            lock.lock()
+            guard !done else { lock.unlock(); return }
+            if let continuation {
+                done = true
+                self.continuation = nil
+                lock.unlock()
+                continuation.resume(with: result)
+            } else {
+                pending = result
+                lock.unlock()
+            }
+        }
+    }
+
+    static func wait<Value: Sendable>(for task: Task<Value, Error>) async throws -> Value {
+        let gate = Gate<Value>()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                gate.install(continuation)
+                Task { gate.finish(await task.result) }
+            }
+        } onCancel: {
+            task.cancel()
+            gate.finish(.failure(CancellationError()))
+        }
+    }
+}

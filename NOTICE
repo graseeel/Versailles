@@ -15,3 +15,19 @@ distributed under the License is distributed on an "AS IS" BASIS,
 WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
+
+---
+
+Parakeet CoreML inference
+Adapted from FluidAudio (https://github.com/FluidInference/FluidAudio),
+Copyright FluidInference, licensed under Apache License 2.0.
+
+Parakeet Ultra model (not distributed in this repository)
+FluidInference/parakeet-ultra-coreml, derived from moondream/parakeet-ultra
+and nvidia/parakeet-tdt-0.6b-v3. Licensed CC-BY-4.0:
+https://creativecommons.org/licenses/by/4.0/
+Attribution: FluidInference / Moondream / NVIDIA.
+
+Sotto (https://github.com/evertjr/Sotto), Copyright (c) 2026 Evert Junior,
+was studied as an integration reference under the MIT License. No source
+code was copied.

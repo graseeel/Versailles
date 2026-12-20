@@ -519,3 +519,78 @@ publicação. A correção foi restaurada antes do build e das dez rodadas finai
 - `Sources/VersaillesMac/Speech/AppleSpeechTypes.swift`
 - `Tests/VersaillesMacTests/Speech/DangeauRegressionTests.swift`
 - `docs/arquitetura/notas-2/lully.md` (esta seção)
+# Notas do Lully — Parakeet local
+
+## Parakeet: interface para onboarding e UI
+
+Implementação em `Sources/VersaillesMac/Speech/Parakeet/`. Não altera `Onboarding/` nem `AppShell/` e não baixa nada na inicialização, na consulta de estado nem na criação de sessão. Só `download()` inicia rede, sempre após ação explícita da pessoa.
+
+```swift
+let manager = ParakeetModelManager()
+let estado = await manager.state
+// .notDownloaded | .downloading(progress: Double) | .ready | .error(String)
+let mudanças: AsyncStream<ParakeetModelState> = await manager.states
+let tamanho: Int64 = manager.expectedDownloadSize // bytes; rótulo público: "630 MB"
+let destino: URL = manager.modelDirectory
+// ~/Library/Application Support/Versailles/Models/parakeet-ultra-coreml/
+
+try await manager.download() // começa ou retoma o .partial; emite progresso
+await manager.cancelDownload() // conserva bytes parciais para retomar
+try await manager.remove() // remove somente o modelo desta variante
+let provider = ParakeetSpeechToTextProvider(modelManager: manager)
+// ParakeetSpeechToTextProvider: SpeechToTextProvider, id "parakeet-local".
+// "Usar" = registrar provider após state == .ready; makeSession falha se não estiver pronto.
+```
+
+`ParakeetModelAttribution` expõe `displayText` para a interface:
+"Parakeet Ultra · FluidInference / Moondream / NVIDIA · CC BY 4.0".
+
+A consulta `state` confere todos os arquivos e seus SHA-256, não apenas a presença da pasta. Download usa requisições `Range` e `.partial`; arquivo com digest incorreto falha e não é aceito como pronto. Remover não está disponível durante um download ativo.
+
+## Medição real em pt-BR (macmini)
+
+Modelo verificado em `~/Library/Application Support/Versailles/Models/parakeet-ultra-coreml`, fora do repositório. Áudios Luciana e Eddy via `say`, WAV mono 16 kHz. WER usa distância de Levenshtein por palavras, minúsculas e sem pontuação. `finishInput()` inclui inferência, mas não criação do provider. Primeira execução fria mediu 19,08 s de carregamento/inferência; otimização posterior reutiliza todos os backings do joint.
+
+| Áudio | Ultra: WER / final | Apple Speech: WER / final |
+|---|---|---|
+| abre-safari | 33,3% / 0,404 s | 33,3% / 0,178 s |
+| clica-enviar | 0% / 0,092 s | 33,3% / 0,071 s |
+| para | 0% / 0,081 s | 0% / 0,057 s |
+| versailles | 0% / 0,105 s | 20% / 0,105 s |
+| frase Luciana | 16,7% / 0,115 s | 0% / 0,107 s |
+| frase Eddy | 25% / 0,115 s | 91,7% / 0,111 s |
+| longo 15,07 s, múltiplas janelas | 3,03% / 0,290 s | 9,09% / 0,233 s |
+
+Nas seis frases do benchmark curto: Ultra 12,5% WER agregado simples; Apple 27,8%. `/usr/bin/time -l` na suíte completa otimizada: **743.342.080 bytes de RSS máximo** (~709 MiB); `peak memory footprint` reportado: 200.852.560 bytes. O teste real está atrás de `VERSAILLES_PARAKEET_REAL=1`, não roda no CI, grava `~/versailles-data/lully/parakeet/benchmark.tsv` e compara a Ultra com a Apple nos mesmos WAVs.
+
+## Validação
+
+- Build `--build-tests --jobs 2 -Xswiftc -warnings-as-errors`: verde.
+- `VersaillesMacTests` sem TCC: **174 testes aprovados**, zero crashes; skips apenas por hardware/permissões. Suíte portátil completa sem TCC também verde.
+- `scripts/check-portable.sh`: verde; nenhum import Apple foi acrescentado aos alvos portáteis.
+- Dez testes locais: tokenizer, TDT (inclusive duração zero e último frame), SHA corrompido, partial completo corrompido com retry, Range/retomada, cancelamento e remoção; hardware permanece pulado por padrão. O servidor HTTP local é implementado no próprio teste, sem Python nem arquivos externos.
+- Revisão independente: corrigidos emissões na borda do TDT, avanço prematuro com duração zero, retry após SHA inválido, hermeticidade dos testes, cancelamento da inferência/SHA e escrita de downloads em blocos de 64 KiB.
+- Sem downloads automáticos; modelos nunca entram no repositório.
+
+## Modelo, licença e atribuição
+
+- Escolha: `FluidInference/parakeet-ultra-coreml`, revisão fixa `5656a47892b4a1f6fa2d4234d1f08abc4900a23a`.
+- Deriva de `moondream/parakeet-ultra`, pós-treinamento de `nvidia/parakeet-tdt-0.6b-v3`.
+- Português consta na lista oficial de 25 idiomas, assim como na v3; a Ultra melhora a média FLEURS publicada de 14,81% para 11,67% WER.
+- Licença confirmada no cartão oficial: **CC-BY-4.0**. Atribuição também registrada no `NOTICE` e exposta pela API acima.
+- O diretório publicado tem cerca de 630 MB; a API mostra o total exato de bytes dos artefatos necessários antes do download (632.163.378 bytes nesta revisão). O encoder sozinho tem 595 MB.
+- Sem dependência externa: CoreML, CryptoKit e Foundation. Partes do pipeline são adaptações do FluidAudio, Apache-2.0; o histórico e a atribuição ficam no `NOTICE`.
+
+## Estudo do Sotto
+
+Código conferido em `Sotto/Core/ParakeetEngine.swift`, `ModelManager.swift`, `AudioCaptureService.swift` e `DictationCoordinator.swift`; licença MIT de Evert Junior. Nenhum trecho foi copiado.
+
+- Usa `AsrModelVersion.ultra` (`parakeet-ultra`, ~630 MB), de `FluidInference/parakeet-ultra-coreml`, com os quatro `.mlmodelc` e `parakeet_vocab.json`; substituiu a v3 pela Ultra.
+- Converte para Float32 mono 16 kHz, sem normalizar ganho nem VAD específico no caminho Parakeet. A ditagem é push-to-talk; áudio abaixo de 1 s é preenchido com zeros.
+- Passa o idioma primário escolhido (`pt-BR` → `pt`) ao decoder. Não injeta prompt, contexto ou vocabulário e não altera a pontuação do Parakeet. O "polish" posterior é um serviço de IA independente e opcional, não parte do STT.
+- Adotado: Ultra, idioma primário, PCM 16 kHz, preenchimento mínimo, sem pós-processamento que mude o comando do usuário. Não adotado: dependência FluidAudio, exclusão do cache ao cancelar (aqui retomamos com Range e SHA), nem IA posterior.
+- A comparação abaixo usa exatamente a Ultra e o Apple Speech nos mesmos arquivos.
+
+## Sessão e memória
+
+O TDT é em lote. `append` acumula PCM mono 16 kHz; não há parciais nem retranscrição periódica. `finishInput()` executa o enunciado inteiro, emite exatamente um final no stream e só então retorna; o stream permanece aberto para o próximo enunciado. `cancel()` fecha a sessão. O provedor carrega os quatro modelos sob demanda e descarrega após 60 s ocioso, para conviver com máquinas de 8 GB. A preferência de compute é `.cpuAndNeuralEngine`, com fallback para `.all` quando o sistema rejeitar essa configuração.

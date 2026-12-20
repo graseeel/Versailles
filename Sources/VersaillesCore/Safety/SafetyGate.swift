@@ -12,9 +12,11 @@ public struct SafetyGate: Sendable {
     }
 
     /// Evaluates one step using the risk taxonomy, absolute blocks, origin matrix and taint rules.
-    public func evaluate(step: ActionStep, context: SafetyContext, taint: TaintState) -> SafetyEvaluation {
+    public func evaluate(step: ActionStep, context: SafetyContext, taint: TaintState,
+                         bundleIdentifier: String? = nil) -> SafetyEvaluation {
         let absoluteReasons = AbsoluteBlockDetector.evaluate(step: step, context: context)
-        let classification = RiskClassifier.classify(step: step, context: context, policy: policy)
+        let classification = RiskClassifier.classify(step: step, context: context, policy: policy,
+                                                     bundleIdentifier: bundleIdentifier)
         let risk = absoluteReasons.isEmpty ? classification.risk : .blocked
 
         var reasons = absoluteReasons.isEmpty ? classification.reasons : absoluteReasons

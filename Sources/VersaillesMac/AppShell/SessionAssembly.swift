@@ -11,12 +11,13 @@ public struct RoutingServices: Sendable {
     public let prompt = PlannerPromptBuilder()
     public let parser = StreamingPlanParser()
 
-    public init(registry: ProviderRegistry) {
+    public init(registry: ProviderRegistry,
+                applications: (any FastPathApplicationResolving)? = nil) {
         self.registry = registry
         var config = FastPathConfig.default
         config.appAliases["calculadora"] = "com.apple.calculator"
         config.appAliases["calculator"] = "com.apple.calculator"
-        fastPath = FastPathEngine(config: config)
+        fastPath = FastPathEngine(config: config, appResolver: applications)
     }
 
     public func makeRouter() async -> any TurnRouter {
@@ -162,6 +163,7 @@ public struct SessionAssembly: Sendable {
     public let journal = ActionJournal()
     /// Session-safety facts handed to the coordinator before each gate evaluation.
     public let gateEnrichment: any StepGateContextEnrichmentProvider
+    public let installedApplications: (any FastPathApplicationResolving)?
     let acceptsInput: @MainActor @Sendable (UserInputEvent, Point?) -> Bool
 
     public init(screen: any ScreenSource, accessibility: any AccessibilityReader,
@@ -169,6 +171,7 @@ public struct SessionAssembly: Sendable {
                 microphone: any AudioInput, speakers: any AudioOutput, overlay: any Overlay,
                 observer: (any Observer)? = nil,
                 gateEnrichment: any StepGateContextEnrichmentProvider = SessionGateEnrichment(),
+                installedApplications: (any FastPathApplicationResolving)? = nil,
                 acceptsInput: @escaping @MainActor @Sendable (UserInputEvent, Point?) -> Bool = { _, _ in true }) {
         let selected = observer ?? ScreenObserver(accessibilityReader: accessibility, screenSource: screen,
             configuration: .init(ownProcessID: ShellIdentity.pid, ownBundleIdentifiers: ShellIdentity.bundles))
@@ -181,6 +184,7 @@ public struct SessionAssembly: Sendable {
         self.speakers = speakers
         self.overlay = overlay
         self.gateEnrichment = gateEnrichment
+        self.installedApplications = installedApplications
         self.acceptsInput = acceptsInput
     }
 
@@ -196,12 +200,14 @@ public struct SessionAssembly: Sendable {
                             events: EventBus, reopenListeningOnAsk: Bool = false) throws -> SessionCoordinator {
         let filtered = try filteredActivity()
         let executor = ActionExecutor(input: input, applications: applications,
-                                      accessibility: accessibility, eventBus: events)
+                                      accessibility: accessibility, eventBus: events,
+                                      applicationResolver: installedApplications)
         let voice = VoicePipeline(dependencies: .init(audioInput: microphone, speechToText: speech,
                                                       textToSpeech: synthesis, audioOutput: speakers))
         return SessionCoordinator(dependencies: .init(router: router, gate: makeGate(), executor: executor,
             observer: observer, voice: voice, overlay: overlay, journal: journal, eventBus: events,
-            userActivity: filtered, gateContextEnrichmentProvider: gateEnrichment), configuration: .init(silentMode: silent, reopenListeningOnAsk: reopenListeningOnAsk))
+            userActivity: filtered, gateContextEnrichmentProvider: gateEnrichment), configuration: .init(silentMode: silent, reopenListeningOnAsk: reopenListeningOnAsk),
+            applicationResolver: installedApplications)
     }
 
     /// A dedicated, text-only turn. A skipped or interrupted action cannot complete onboarding.

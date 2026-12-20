@@ -141,7 +141,7 @@ private final class AppAgentTestHost: AgentTestHost {
             registry: registry,
             event: { event in await onEvent(event) },
             timing: { timing in await onTiming(timing) })
-        let succeeded = await app.run(.text(command), agentTest: hooks)
+        let succeeded = await app.runInvocationForAgentTest(command, hooks: hooks)
         return AgentTestTurnOutcome(succeeded: succeeded, notice: app.model.notice)
     }
 

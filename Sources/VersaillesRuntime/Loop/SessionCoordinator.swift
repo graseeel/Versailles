@@ -202,6 +202,7 @@ public actor SessionCoordinator {
     private var configuration: SessionCoordinatorConfiguration
     private let timingBus = LoopTimingBus()
     private var interruptDetector: ExecutionInterruptDetector
+    private let applicationResolver: (any FastPathApplicationResolving)?
 
     /// Current user-visible state mirrored on `EventBus` and `Overlay`.
     public private(set) var state: AgentState = .idle
@@ -246,10 +247,12 @@ public actor SessionCoordinator {
 
     public init(
         dependencies: Dependencies,
-        configuration: SessionCoordinatorConfiguration = SessionCoordinatorConfiguration()
+        configuration: SessionCoordinatorConfiguration = SessionCoordinatorConfiguration(),
+        applicationResolver: (any FastPathApplicationResolving)? = nil
     ) {
         self.dependencies = dependencies
         self.configuration = configuration
+        self.applicationResolver = applicationResolver
         self.interruptDetector = ExecutionInterruptDetector(
             doubleEscapeWindow: configuration.doubleEscapeWindow,
             interruptOnMouseMove: configuration.interruptOnMouseMove,
@@ -259,6 +262,11 @@ public actor SessionCoordinator {
     }
 
     // MARK: - Public API
+
+    /// The concrete pipeline used by the app-shell invocation bridge.
+    public var invocationVoicePipeline: VoicePipeline? {
+        dependencies.voice as? VoicePipeline
+    }
 
     /// Subscribes to monotonic timing events for latency measurement.
     public func subscribeTiming() async -> AsyncStream<LoopTimingEvent> {
@@ -277,7 +285,7 @@ public actor SessionCoordinator {
     /// while running, but single-use across a stop (L-R7-3): once `stop()` ran,
     /// further `start()` calls refuse and record `.alreadyStopped` in `startError`
     /// (the `VoiceIO` streams are single-consumer and cannot be re-subscribed).
-    public func start() {
+    public func start(monitorVoice: Bool = true) {
         if hasStopped {
             startError = .alreadyStopped
             return
@@ -286,10 +294,12 @@ public actor SessionCoordinator {
         isStarted = true
 
         let voiceEvents = dependencies.voice.events
-        voiceMonitorTask = Task { [weak self] in
-            for await event in voiceEvents {
-                if Task.isCancelled { break }
-                await self?.handleVoiceEvent(event)
+        if monitorVoice {
+            voiceMonitorTask = Task { [weak self] in
+                for await event in voiceEvents {
+                    if Task.isCancelled { break }
+                    await self?.handleVoiceEvent(event)
+                }
             }
         }
 
@@ -1603,6 +1613,10 @@ public actor SessionCoordinator {
     ) async -> StepGateContext {
         let observation = currentObservation
         let snapshot = observation?.snapshot
+        var resolvedBundleID: String?
+        if case let .openApplication(name) = step.action {
+            resolvedBundleID = applicationResolver?.resolveExactApplication(named: name)?.bundleID
+        }
         let enrichment = await dependencies.gateContextEnrichmentProvider?.enrichment(
             for: step,
             snapshot: snapshot
@@ -1630,7 +1644,8 @@ public actor SessionCoordinator {
             effectiveInput: enrichment?.effectiveInput,
             sensitiveFlows: enrichment?.sensitiveFlows ?? [],
             expectedConfirmationTerms: enrichment?.expectedConfirmationTerms ?? [],
-            stepProvenance: step.provenance
+            stepProvenance: step.provenance,
+            resolvedApplicationBundleID: resolvedBundleID
         )
     }
 

@@ -31,6 +31,7 @@ final class MenuController: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        Task { await app.startInstalledApplications() }
         let menu = NSMenu()
         listen.target = self
         activate.target = self
@@ -146,32 +147,18 @@ final class MenuController: NSObject, NSApplicationDelegate {
 
     @objc private func toggleListening() {
         if demo != nil { stop(); return }
+        if app.invoking { app.toggleInvocation(); return }
         if app.running { app.stop(); return }
         guard configured else { preferences(); return }
-        if app.model.state.selectedSpeechEngine == nil || app.model.state.skippedSteps.contains(.voice) {
-            typeCommand()
-            return
-        }
-        invoke(.listen)
+        app.model.notice = nil
+        app.toggleInvocation()
     }
 
     @objc private func typeCommand() {
         guard demo == nil, !app.running else { return }
         guard configured else { preferences(); return }
-        let previous = NSWorkspace.shared.frontmostApplication
-        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 360, height: 26))
-        field.placeholderString = "Abre a Calculadora"
-        let alert = NSAlert()
-        alert.messageText = "Comando do Versailles"
-        alert.accessoryView = field
-        alert.addButton(withTitle: "Executar")
-        alert.addButton(withTitle: "Cancelar")
-        alert.window.initialFirstResponder = field
-        NSApp.activate(ignoringOtherApps: true)
-        let result = alert.runModal()
-        guard result == .alertFirstButtonReturn, !field.stringValue.isEmpty else { return }
-        previous?.activate()
-        invoke(.text(field.stringValue))
+        app.model.notice = nil
+        app.toggleInvocation(textOnly: true)
     }
 
     @objc private func calculator() {

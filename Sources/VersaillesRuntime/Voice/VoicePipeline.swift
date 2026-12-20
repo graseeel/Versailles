@@ -172,6 +172,11 @@ public actor VoicePipeline {
 
     // MARK: - Listening
 
+    /// Test-only event injection for integration tests in this package.
+    public func emitForInvocationTest(_ event: VoiceEvent) {
+        eventsContinuation.yield(event)
+    }
+
     /// Opens the microphone and an STT session and starts forwarding chunks.
     ///
     /// Idempotent: calling `start` while already listening or starting is a no-op.

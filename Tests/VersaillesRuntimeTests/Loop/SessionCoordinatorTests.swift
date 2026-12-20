@@ -516,8 +516,30 @@ struct SessionCoordinatorTests {
         await harness.coordinator.stop()
     }
 
-    @Test("Mouse move during thinking cancels observation/routing child and resets to idle")
-    func interruptMouseDuringThinking() async {
+    @Test("Mouse and keyboard during listening do not interrupt")
+    func mouseAndKeyboardDoNotInterruptListening() async {
+        let router = FakeTurnRouter { _, _ in .ignore }
+        let harness = LoopTestHarness(router: router)
+        let collector = await EventCollector(bus: harness.eventBus)
+
+        await harness.coordinator.start()
+        await harness.coordinator.beginListening()
+        #expect(await harness.coordinator.state == .listening)
+
+        harness.activityContinuation.yield(.mouseMoved)
+        harness.activityContinuation.yield(.mouseClicked)
+        harness.activityContinuation.yield(.keyPressed)
+        try? await Task.sleep(for: .milliseconds(30))
+
+        #expect(await harness.coordinator.state == .listening)
+        #expect(await collector.interrupts().isEmpty)
+
+        await collector.stop()
+        await harness.coordinator.stop()
+    }
+
+    @Test("Mouse move during thinking does not cancel observation or routing")
+    func mouseDoesNotInterruptThinking() async {
         let observer = FakeObserver(currentWaitGate: {
             try? await Task.sleep(for: .seconds(5))
         })
@@ -533,14 +555,35 @@ struct SessionCoordinatorTests {
         #expect(thinking)
 
         harness.activityContinuation.yield(.mouseMoved)
+        try? await Task.sleep(for: .milliseconds(30))
+
+        #expect(await harness.coordinator.state == .thinking)
+        #expect(await collector.interrupts().isEmpty)
+        #expect(await harness.executor.executedSteps.isEmpty)
+
+        await collector.stop()
+        await harness.coordinator.stop()
+    }
+
+    @Test("Mouse click during acting interrupts immediately")
+    func mouseClickInterruptsActing() async {
+        let step = LoopTestFixtures.step(.wait(milliseconds: 5_000))
+        let router = FakeTurnRouter { _, _ in .local(steps: [step]) }
+        let executor = FakeStepExecutor(stepDelay: .seconds(5))
+        let harness = LoopTestHarness(router: router, executor: executor)
+        let collector = await EventCollector(bus: harness.eventBus)
+
+        await harness.coordinator.start()
+        await harness.coordinator.handleTranscript(LoopTestFixtures.transcript("executa ação"))
+        let acting = await waitUntil { await harness.coordinator.state == .acting }
+        #expect(acting)
+
+        harness.activityContinuation.yield(.mouseClicked)
 
         let interrupted = await waitUntil { await harness.coordinator.state == .interrupted }
         #expect(interrupted)
-        #expect(await collector.interrupts() == [.userMouse])
-        #expect(await harness.executor.executedSteps.isEmpty)
-
-        let idle = await waitUntil { await harness.coordinator.state == .idle }
-        #expect(idle)
+        let sawInterrupt = await waitUntil { await collector.interrupts() == [.userMouse] }
+        #expect(sawInterrupt)
 
         await collector.stop()
         await harness.coordinator.stop()

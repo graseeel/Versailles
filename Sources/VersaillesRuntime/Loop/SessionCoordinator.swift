@@ -510,7 +510,7 @@ public actor SessionCoordinator {
             return
         }
 
-        guard isInterruptibleState, let source = interruptDetector.consume(event) else { return }
+        guard state == .acting, let source = interruptDetector.consume(event) else { return }
         await interrupt(source: source)
     }
 

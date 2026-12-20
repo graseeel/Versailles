@@ -48,9 +48,6 @@ public struct ActionExecutionResult: Hashable, Sendable {
     /// Whether the step was refused because its target is no longer the element the safety check approved.
     /// Nothing was sent to the screen; the caller should observe again and decide again.
     public var targetChanged: Bool
-    /// How the step reached the screen: the most intrusive of accessibility, keystrokes and the real mouse.
-    /// Nil when it touched none of them (waiting, opening an application).
-    public var inputLevel: InputLevel?
 
     /// True when cancellation arrived after the action's effect had already been applied.
     public var interruptedAfterApply: Bool {
@@ -66,8 +63,7 @@ public struct ActionExecutionResult: Hashable, Sendable {
         usedAccessibilityAction: String? = nil,
         openedApplication: AppRef? = nil,
         effectApplied: Bool? = nil,
-        targetChanged: Bool = false,
-        inputLevel: InputLevel? = nil
+        targetChanged: Bool = false
     ) {
         self.step = step
         self.outcome = outcome
@@ -78,7 +74,6 @@ public struct ActionExecutionResult: Hashable, Sendable {
         self.openedApplication = openedApplication
         self.effectApplied = effectApplied ?? (outcome == .success)
         self.targetChanged = targetChanged
-        self.inputLevel = inputLevel
     }
 }
 
@@ -93,8 +88,7 @@ public extension ActionJournal {
             recordedAt: recordedAt,
             interruptSource: result.interruptSource,
             previousValue: result.previousValue,
-            effectApplied: result.effectApplied,
-            inputLevel: result.inputLevel
+            effectApplied: result.effectApplied
         )
     }
 }
@@ -105,7 +99,6 @@ private enum TargetResolutionError: Error {
     case elementDisabled(ElementID)
     case noFocusedElement
     case missingFrame(ElementID)
-    case appNotInFront(String)
 }
 
 private struct StepExecutionMetadata: Sendable {
@@ -114,7 +107,6 @@ private struct StepExecutionMetadata: Sendable {
     var openedApplication: AppRef?
     var effectApplied = false
     var targetChanged = false
-    var inputLevel: InputLevel?
 }
 
 private actor StepMetadataTracker {
@@ -138,12 +130,6 @@ private actor StepMetadataTracker {
 
     func markTargetChanged() {
         metadata.targetChanged = true
-    }
-
-    /// Keeps the most intrusive level the step has used so far.
-    func use(_ level: InputLevel) {
-        if let current = metadata.inputLevel, current >= level { return }
-        metadata.inputLevel = level
     }
 
     func snapshot() -> StepExecutionMetadata {
@@ -209,7 +195,6 @@ private final class InterruptSession: @unchecked Sendable {
     let state: ExecutorInterruptState
     private let lock = NSLock()
     private var monitorTask: Task<Void, Never>?
-    private var pendingActivityStream: AsyncStream<UserInputEvent>?
 
     init(configuration: ActionExecutorConfiguration) {
         let detector = ExecutionInterruptDetector(
@@ -225,22 +210,13 @@ private final class InterruptSession: @unchecked Sendable {
         stopMonitoring()
     }
 
-    func prepareMonitoring(input: any InputDriver) {
+    func ensureMonitoringStarted(input: any InputDriver, eventBus: EventBus?) {
         lock.lock()
         defer { lock.unlock() }
-        guard monitorTask == nil, pendingActivityStream == nil else { return }
+        guard monitorTask == nil else { return }
 
         // Subscribe synchronously before returning so early user activity is not missed.
-        pendingActivityStream = input.userActivity
-    }
-
-    func startMonitoring(eventBus: EventBus?) {
-        lock.lock()
-        guard monitorTask == nil, let activityStream = pendingActivityStream else {
-            lock.unlock()
-            return
-        }
-        pendingActivityStream = nil
+        let activityStream = input.userActivity
         let state = self.state
         monitorTask = Task {
             for await event in activityStream {
@@ -248,14 +224,12 @@ private final class InterruptSession: @unchecked Sendable {
                 await state.handle(event, eventBus: eventBus)
             }
         }
-        lock.unlock()
     }
 
     func stopMonitoring() {
         lock.lock()
         let task = monitorTask
         monitorTask = nil
-        pendingActivityStream = nil
         lock.unlock()
         task?.cancel()
     }
@@ -273,33 +247,15 @@ public struct ActionExecutor: Sendable {
     public let eventBus: EventBus?
     public let configuration: ActionExecutorConfiguration
     private let applicationResolver: (any FastPathApplicationResolving)?
-    private let textInserter: (any TextInserter)?
-    private let pointerGuide: (any PointerGuide)?
-    private let clock: any Clock<Duration>
-    private let typingPacing: TypingPacing
-    private let style: @Sendable () -> ActionStyle
     private let interruptSession: InterruptSession
 
-    /// - Parameters:
-    ///   - textInserter: writes a whole text at the keyboard focus without keystrokes ("só colar o texto").
-    ///     Without one, that mode types the text in a single burst instead.
-    ///   - pointerGuide: the visible cursor shown going to a point before the real mouse clicks there, in
-    ///     foreground mode. Without one nothing is drawn.
-    ///   - clock: paces the typing and the waits for the target app to come to the front.
-    ///   - typingPacing: the limits that keep typing fast and visible.
-    ///   - style: the person's "Como escrever" and "Onde agir" choices; read once at the start of every step.
     public init(
         input: any InputDriver,
         applications: any ApplicationController,
         accessibility: any AccessibilityReader,
         eventBus: EventBus? = nil,
         configuration: ActionExecutorConfiguration = ActionExecutorConfiguration(),
-        applicationResolver: (any FastPathApplicationResolving)? = nil,
-        textInserter: (any TextInserter)? = nil,
-        pointerGuide: (any PointerGuide)? = nil,
-        clock: any Clock<Duration> = ContinuousClock(),
-        typingPacing: TypingPacing = TypingPacing(),
-        style: @escaping @Sendable () -> ActionStyle = { ActionStyle.load() }
+        applicationResolver: (any FastPathApplicationResolving)? = nil
     ) {
         self.input = input
         self.applications = applications
@@ -307,11 +263,6 @@ public struct ActionExecutor: Sendable {
         self.eventBus = eventBus
         self.configuration = configuration
         self.applicationResolver = applicationResolver
-        self.textInserter = textInserter
-        self.pointerGuide = pointerGuide
-        self.clock = clock
-        self.typingPacing = typingPacing
-        self.style = style
         self.interruptSession = InterruptSession(configuration: configuration)
     }
 
@@ -370,9 +321,8 @@ public struct ActionExecutor: Sendable {
             )
         }
 
-        interruptSession.prepareMonitoring(input: input)
+        interruptSession.ensureMonitoringStarted(input: input, eventBus: eventBus)
 
-        let style = self.style()
         let stepID = UUID()
         let tracker = StepMetadataTracker()
         let executionTask = Task<Void, Error> {
@@ -380,7 +330,6 @@ public struct ActionExecutor: Sendable {
                 try await self.performAction(
                     step.action,
                     approvedTarget: approvedTarget,
-                    style: style,
                     tracker: tracker
                 )
             } catch let error as ApprovedElementError {
@@ -399,7 +348,6 @@ public struct ActionExecutor: Sendable {
         await interruptSession.state.beginStep(id: stepID) {
             executionTask.cancel()
         }
-        interruptSession.startMonitoring(eventBus: eventBus)
 
         var outcome: ActionOutcome
         do {
@@ -416,9 +364,6 @@ public struct ActionExecutor: Sendable {
         } catch {
             outcome = Task.isCancelled ? .cancelled : .failed(reason: Self.describe(error))
         }
-
-        // Whatever happened, the cursor drawing goes away before the next safety check looks at the screen.
-        await pointerGuide?.finish()
 
         let interruptSource = await interruptSession.state.endStep(id: stepID)
         if interruptSource != nil {
@@ -457,36 +402,23 @@ public struct ActionExecutor: Sendable {
             usedAccessibilityAction: metadata.usedAccessibilityAction,
             openedApplication: metadata.openedApplication,
             effectApplied: metadata.effectApplied,
-            targetChanged: metadata.targetChanged,
-            inputLevel: metadata.inputLevel
+            targetChanged: metadata.targetChanged
         )
     }
 
-    /// What one step needs while it runs: the person's choices and the element the safety check approved.
+    /// What one step needs while it runs: the element the safety check approved.
     private struct StepContext: Sendable {
-        let style: ActionStyle
         let approvedTarget: ScreenElement?
         let tracker: StepMetadataTracker
     }
 
-    /// How long the target application gets to come to the front, and how often that is checked.
-    private static let frontTimeout = Duration.milliseconds(750)
-    private static let frontPoll = Duration.milliseconds(25)
-
     private func performAction(
         _ action: Action,
         approvedTarget: ScreenElement?,
-        style: ActionStyle,
         tracker: StepMetadataTracker
     ) async throws {
         try Task.checkCancellation()
-        let context = StepContext(style: style, approvedTarget: approvedTarget, tracker: tracker)
-
-        // Foreground mode acts in front of the screen so the person can see it. Background mode brings the
-        // window forward only when keystrokes or the mouse leave no other way (see `bringTargetToFront`).
-        if style.visibility == .foreground, Self.actsOnTargetApplication(action) {
-            try await bringTargetToFront(approvedTarget)
-        }
+        let context = StepContext(approvedTarget: approvedTarget, tracker: tracker)
 
         switch action {
         case let .click(target, button, count):
@@ -495,7 +427,7 @@ public struct ActionExecutor: Sendable {
             await tracker.markEffectApplied()
 
         case let .moveMouse(to):
-            try await mouse(.moveMouse(to: to), at: to, pulse: false, context: context)
+            try await input.execute(.moveMouse(to: to))
             await tracker.markEffectApplied()
 
         case let .drag(from, to):
@@ -504,20 +436,32 @@ public struct ActionExecutor: Sendable {
         case let .scroll(target, dx, dy):
             let point = try await resolvePoint(for: target, approvedTarget: approvedTarget)
             try Task.checkCancellation()
-            try await mouse(.scroll(at: point, dx: dx, dy: dy), at: point, pulse: false, context: context)
+            try await input.execute(.scroll(at: point, dx: dx, dy: dy))
             await tracker.markEffectApplied()
 
         case let .typeText(text, target):
             try await focusTarget(target ?? .focused, context: context)
             try Task.checkCancellation()
-            try await write(text, context: context)
+            do {
+                try await input.execute(.typeText(text))
+                if !text.isEmpty {
+                    await tracker.markEffectApplied()
+                }
+            } catch is CancellationError {
+                if !text.isEmpty {
+                    await tracker.markEffectApplied()
+                }
+                throw CancellationError()
+            } catch VersaillesError.cancelled {
+                if !text.isEmpty {
+                    await tracker.markEffectApplied()
+                }
+                throw VersaillesError.cancelled
+            }
 
         case let .press(combo):
             try await confirmFocus(approvedTarget)
             try Task.checkCancellation()
-            // Keystrokes go to whichever application is in front, not to the one that owns the element.
-            try await bringTargetToFront(approvedTarget)
-            await tracker.use(.keys)
             try await input.execute(.press(combo))
             await tracker.markEffectApplied()
 
@@ -546,7 +490,6 @@ public struct ActionExecutor: Sendable {
         case let .performElementAction(elementID, name):
             let element = try await pinElement(elementID, approvedTarget: approvedTarget)
             try Task.checkCancellation()
-            await tracker.use(.accessibility)
             try await accessibility.perform(name, on: element.id)
             await tracker.setUsedAccessibilityAction(name)
             await tracker.markEffectApplied()
@@ -555,7 +498,6 @@ public struct ActionExecutor: Sendable {
             let element = try await pinElement(elementID, approvedTarget: approvedTarget)
             await tracker.setPreviousValue(element.value)
             try Task.checkCancellation()
-            await tracker.use(.accessibility)
             try await accessibility.setValue(value, on: element.id)
             await tracker.markEffectApplied()
 
@@ -564,63 +506,6 @@ public struct ActionExecutor: Sendable {
         }
 
         try Task.checkCancellation()
-    }
-
-    /// Whether the action is carried out on the application the approved element belongs to.
-    private static func actsOnTargetApplication(_ action: Action) -> Bool {
-        switch action {
-        case .openApplication, .openURL, .activate, .wait: false
-        default: true
-        }
-    }
-
-    // MARK: Front application and visible pointer
-
-    private func isFrontmost(_ app: AppRef) async -> Bool {
-        guard case let .external(front)? = try? await accessibility.frontmostResolution() else { return false }
-        return front.pid == app.pid
-    }
-
-    /// Brings the application of the approved element to the front and waits until it is there.
-    ///
-    /// Keystrokes and mouse events always go to the application in front, whichever window the approved
-    /// element sits in, so every path that uses them calls this first, in either mode. Foreground mode also
-    /// calls it before accessibility actions, so the person sees the app being worked on.
-    /// Does nothing when the element names no application or the application is already in front.
-    /// If the application does not come forward in time, nothing is sent to the screen.
-    private func bringTargetToFront(_ target: ScreenElement?) async throws {
-        guard let app = target?.app else { return }
-        if await isFrontmost(app) { return }
-        try await applications.activate(app)
-        let polls = max(1, Int(Self.frontTimeout / Self.frontPoll))
-        for _ in 0..<polls {
-            try Task.checkCancellation()
-            try await clock.sleep(for: Self.frontPoll)
-            if await isFrontmost(app) { return }
-        }
-        throw TargetResolutionError.appNotInFront(app.name)
-    }
-
-    /// Sends one mouse primitive after the front application is right and, in foreground mode, after the
-    /// visible cursor has finished travelling to `point`: the cursor arrives, then the mouse acts.
-    private func mouse(
-        _ primitive: InputPrimitive,
-        at point: Point,
-        pulse: Bool,
-        context: StepContext
-    ) async throws {
-        try await bringTargetToFront(context.approvedTarget)
-        try await showPointer(at: point, pulse: pulse, context: context)
-        try Task.checkCancellation()
-        await context.tracker.use(.mouse)
-        try await input.execute(primitive)
-    }
-
-    private func showPointer(at point: Point, pulse: Bool, context: StepContext) async throws {
-        guard context.style.visibility == .foreground, let pointerGuide else { return }
-        await pointerGuide.travel(to: point)
-        try Task.checkCancellation()
-        if pulse { await pointerGuide.click() }
     }
 
     // MARK: Clicking
@@ -633,7 +518,7 @@ public struct ActionExecutor: Sendable {
     ) async throws -> String? {
         switch target {
         case let .point(point):
-            try await mouse(.click(button: button, at: point, count: count), at: point, pulse: true, context: context)
+            try await input.execute(.click(button: button, at: point, count: count))
             return nil
 
         case let .element(elementID):
@@ -665,7 +550,6 @@ public struct ActionExecutor: Sendable {
         // AXPress represents a single primary click only.
         if button == .left && count == 1 && element.actions.contains(preferred) {
             do {
-                await context.tracker.use(.accessibility)
                 try await accessibility.perform(preferred, on: element.id)
                 return preferred
             } catch is CancellationError {
@@ -683,21 +567,12 @@ public struct ActionExecutor: Sendable {
             throw TargetResolutionError.missingFrame(approvedID)
         }
         try Task.checkCancellation()
-        try await mouse(
-            .click(button: button, at: frame.center, count: count),
-            at: frame.center,
-            pulse: true,
-            context: context
-        )
+        try await input.execute(.click(button: button, at: frame.center, count: count))
         return nil
     }
 
     private func performDrag(from: Point, to: Point, context: StepContext) async throws {
         let tracker = context.tracker
-        try await bringTargetToFront(context.approvedTarget)
-        try await showPointer(at: from, pulse: false, context: context)
-        try Task.checkCancellation()
-        await tracker.use(.mouse)
         try await input.execute(.moveMouse(to: from))
         try Task.checkCancellation()
         try await input.execute(.mouseDown(button: .left, at: from))
@@ -722,13 +597,12 @@ public struct ActionExecutor: Sendable {
     private func focusTarget(_ target: ActionTarget, context: StepContext) async throws {
         switch target {
         case let .point(point):
-            try await mouse(.click(button: .left, at: point, count: 1), at: point, pulse: true, context: context)
+            try await input.execute(.click(button: .left, at: point, count: 1))
 
         case let .element(elementID):
             let element = try await pinEnabledElement(elementID, approvedTarget: context.approvedTarget)
             try Task.checkCancellation()
             do {
-                await context.tracker.use(.accessibility)
                 try await accessibility.focus(element.id)
             } catch is CancellationError {
                 throw CancellationError()
@@ -741,82 +615,11 @@ public struct ActionExecutor: Sendable {
                 guard let frame = element.frame else {
                     throw error
                 }
-                try await mouse(
-                    .click(button: .left, at: frame.center, count: 1),
-                    at: frame.center,
-                    pulse: true,
-                    context: context
-                )
+                try await input.execute(.click(button: .left, at: frame.center, count: 1))
             }
 
         case .focused:
             try await confirmFocus(context.approvedTarget)
-        }
-    }
-
-    // MARK: Writing text
-
-    /// Writes `text` at the focus the way the person chose: real fast typing, or the whole text at once.
-    ///
-    /// Text from the model reaches this point only after the safety check approved the step, and a secure
-    /// field is refused there; the inserter refuses one again on its own.
-    private func write(_ text: String, context: StepContext) async throws {
-        guard !text.isEmpty else { return }
-
-        let plan: TypingPlan = context.style.typingMode == .paste
-            ? .insertAtOnce
-            : TypingPlan.make(text, pacing: typingPacing)
-
-        if context.style.visibility == .foreground, let pointerGuide {
-            await pointerGuide.beginTyping(near: context.approvedTarget?.frame?.center)
-        }
-
-        switch plan {
-        case let .groups(groups, interval):
-            try await bringTargetToFront(context.approvedTarget)
-            await context.tracker.use(.keys)
-            for (index, group) in groups.enumerated() {
-                try Task.checkCancellation()
-                try await sendKeys(group, tracker: context.tracker)
-                if index < groups.count - 1 {
-                    try await clock.sleep(for: interval)
-                }
-            }
-
-        case .insertAtOnce:
-            if let textInserter {
-                do {
-                    await context.tracker.use(.accessibility)
-                    try await textInserter.insert(text, in: context.approvedTarget?.app)
-                    await context.tracker.markEffectApplied()
-                    return
-                } catch TextInsertionError.notApplied {
-                    // Nothing changed on screen, so writing it another way cannot duplicate it.
-                } catch is CancellationError {
-                    await context.tracker.markEffectApplied()
-                    throw CancellationError()
-                } catch VersaillesError.cancelled {
-                    await context.tracker.markEffectApplied()
-                    throw VersaillesError.cancelled
-                }
-            }
-            try await bringTargetToFront(context.approvedTarget)
-            await context.tracker.use(.keys)
-            try await sendKeys(text, tracker: context.tracker)
-        }
-    }
-
-    /// One keyboard burst. Cancellation during it counts as applied: the driver may have posted some of it.
-    private func sendKeys(_ text: String, tracker: StepMetadataTracker) async throws {
-        do {
-            try await input.execute(.typeText(text))
-            await tracker.markEffectApplied()
-        } catch is CancellationError {
-            await tracker.markEffectApplied()
-            throw CancellationError()
-        } catch VersaillesError.cancelled {
-            await tracker.markEffectApplied()
-            throw VersaillesError.cancelled
         }
     }
 
@@ -914,8 +717,6 @@ public struct ActionExecutor: Sendable {
                 return "No focused element available"
             case let .missingFrame(id):
                 return "Element has no screen frame: \(id.rawValue)"
-            case let .appNotInFront(name):
-                return "Could not bring \(name) to the front"
             }
         }
         if let versaillesError = error as? VersaillesError {

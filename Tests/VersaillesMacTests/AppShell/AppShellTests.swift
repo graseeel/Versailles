@@ -294,21 +294,38 @@ struct AppShellTests {
     }
 
     @Test func successiveSessionsResubscribeToUserInputAndRestartAudio() async throws {
+        /// Holds the turn in `.acting` until the click cancels it.
+        struct WaitingRouter: TurnRouter {
+            func warmUp() async {}
+            func speculate(transcript: Transcript, context: RoutingContext) async -> PreparedRoute? { nil }
+            func route(transcript: Transcript, context: RoutingContext) async throws -> TurnRoute {
+                .local(steps: [ActionStep(id: UUID(), action: .wait(milliseconds: 5_000), origin: .fastPath)],
+                       spokenReply: nil)
+            }
+        }
         let fixture = try Fixture()
         defer { fixture.clean() }
         let assembly = fixture.assembly()
         for count in 1...2 {
-            let session = try assembly.makeSession(router: await RoutingServices(registry: ProviderRegistry()).makeRouter(),
+            let session = try assembly.makeSession(router: WaitingRouter(),
                 speech: FakeSpeechToText(), synthesis: nil, silent: true, events: EventBus())
             let completion = await TurnCompletion(session: session)
             await session.start()
             await session.beginListening()
             #expect(await session.state == .listening)
+            // Issue #59: mouse and keyboard interrupt only while acting, never while listening.
             fixture.input.simulateUserActivity(.mouseClicked)
-            for _ in 0..<100 {
-                if await session.state == .interrupted { break }
+            try await Task.sleep(for: .milliseconds(100))
+            #expect(await session.state == .listening)
+
+            let turn = Task { await session.runTurn(transcript: transcript("organiza os arquivos")) }
+            for _ in 0..<200 {
+                if await session.state == .acting { break }
                 try await Task.sleep(for: .milliseconds(5))
             }
+            #expect(await session.state == .acting)
+            fixture.input.simulateUserActivity(.mouseClicked)
+            await turn.value
             #expect(await session.state == .interrupted)
             #expect(!(await completion.succeeded()))
             await session.stop()
@@ -316,7 +333,7 @@ struct AppShellTests {
             #expect(fixture.microphone.stopCount() == count)
             #expect(fixture.overlay.hideCount() == count)
         }
-        #expect(await assembly.journal.count() == 0)
+        #expect(await assembly.journal.entries().map(\.outcome) == [.cancelled, .cancelled])
     }
 
     @Test func ignoredAndStoppedTextDoNotReportSuccessAtIdle() async throws {
@@ -2295,6 +2312,29 @@ struct AppShellPanelTests {
         #expect(model.state.currentStep == .completed)
         #expect(model.state.fastPathOnlyMode && model.shortcutRegistered)
         #expect(model.state.globalShortcut == "Ctrl+Opt+V")
+    }
+
+    @Test func loadLeavesVoiceUnselectedAndRefreshesMeasuredModelSize() async throws {
+        let modelDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: modelDir) }
+        try FileManager.default.createDirectory(at: modelDir, withIntermediateDirectories: true)
+        let manager = ParakeetModelManager(modelDirectory: modelDir, files: [])
+        let fixture = try Fixture(parakeetManager: manager)
+        defer { fixture.clean() }
+        let model = fixture.model
+
+        await model.load()
+        #expect(model.state.selectedSpeechEngine == nil)
+        let initial = try #require(model.recommendation)
+        #expect(initial.recommended == .appleSpeech)
+        #expect(initial.options.first { $0.option == initial.recommended }?.badge == "recomendado para o seu Mac")
+        #expect(!initial.reason.isEmpty)
+        #expect(initial.installedParakeetBytes == nil)
+
+        try Data(repeating: 1, count: 2_000_000).write(to: modelDir.appendingPathComponent("weights.bin"))
+        await model.refreshSpeechRecommendation()
+        #expect(model.recommendation?.installedParakeetBytes == 2_000_000)
+        #expect(model.state.selectedSpeechEngine == nil)
     }
 }
 

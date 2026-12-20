@@ -1,4 +1,5 @@
 import SwiftUI
+import VersaillesRuntime
 
 extension Color {
     init(dobra rgb: Int) {
@@ -6,96 +7,34 @@ extension Color {
                   green: Double(rgb >> 8 & 255) / 255, blue: Double(rgb & 255) / 255)
     }
 
-    static let reflection = Color(dobra: 0x65f3ff)
-    static let action = Color(dobra: 0xa9edff)
+    static let reflection = Color(dobra: 0xffe4b8)
+    static let action = Color(dobra: 0xead1aa)
 }
 
-private let prism = LinearGradient(
-    colors: [.white, Color(dobra: 0x9eeaff), Color(dobra: 0x3abfff), Color(dobra: 0x1162ff),
-             Color(dobra: 0x1925c4), Color(dobra: 0xa185ff), .white],
-    startPoint: .topLeading, endPoint: .bottomTrailing
-)
+// Compatibility entry points for the HUD and invocation editor.
+struct DobraRibbon: View {
+    var showTip = true
+    var body: some View { AzougueMark().opacity(showTip ? 1 : 0.6) }
+}
 
 struct DobraPointer: View {
     var body: some View {
-        let arrow = Path { p in
-            p.move(to: CGPoint(x: 2, y: 4))
-            p.addQuadCurve(to: CGPoint(x: 5, y: 2), control: CGPoint(x: 1, y: 0))
-            p.addLine(to: CGPoint(x: 29, y: 18))
-            p.addQuadCurve(to: CGPoint(x: 28, y: 22), control: CGPoint(x: 32, y: 21))
-            p.addLine(to: CGPoint(x: 17, y: 23))
-            p.addLine(to: CGPoint(x: 11, y: 34))
-            p.addQuadCurve(to: CGPoint(x: 8, y: 33), control: CGPoint(x: 9, y: 37))
-            p.closeSubpath()
+        if let image = AzougueArt.images[.idle] ?? nil {
+            Image(nsImage: image).resizable().frame(width: 48, height: 48)
+                .offset(x: -5, y: -2).frame(width: 32, height: 38)
         }
-        arrow.fill(prism)
-            .overlay(arrow.stroke(.white, lineWidth: 2.5))
-            .frame(width: 32, height: 38)
-            .shadow(color: .black.opacity(0.46), radius: 3, y: 2)
-    }
-}
-
-struct DobraRibbon: View {
-    var showTip = true
-
-    static func tip(reach: CGFloat = 0) -> Path {
-        Path { p in
-            p.move(to: CGPoint(x: 27, y: 89))
-            p.addCurve(to: CGPoint(x: 70, y: 51), control1: CGPoint(x: 19, y: 57), control2: CGPoint(x: 40, y: 39))
-            p.addLine(to: CGPoint(x: 200, y: 111))
-            p.addQuadCurve(to: CGPoint(x: 203, y: 149), control: CGPoint(x: 237, y: 128))
-            p.addLine(to: CGPoint(x: 179, y: 163))
-            p.addQuadCurve(to: CGPoint(x: 176, y: 193), control: CGPoint(x: 166, y: 171))
-            p.addLine(to: CGPoint(x: 229 + 69 * reach, y: 290 + 135 * reach))
-            p.addQuadCurve(to: CGPoint(x: 265 + 18 * reach, y: 324 + 144 * reach),
-                           control: CGPoint(x: 247 + 64 * reach, y: 326 + 125 * reach))
-            p.addCurve(to: CGPoint(x: 140 + 51 * reach, y: 325 + 97 * reach),
-                       control1: CGPoint(x: 243 + 10 * reach, y: 376 + 118 * reach),
-                       control2: CGPoint(x: 168 + 46 * reach, y: 376 + 113 * reach))
-            p.addLine(to: CGPoint(x: 109, y: 263))
-            p.addQuadCurve(to: CGPoint(x: 90, y: 259), control: CGPoint(x: 102, y: 249))
-            p.addQuadCurve(to: CGPoint(x: 66, y: 247), control: CGPoint(x: 73, y: 274))
-            p.closeSubpath()
-        }
-    }
-
-
-    var body: some View {
-        let tail = Path { p in
-            p.move(to: CGPoint(x: 144, y: 305))
-            p.addCurve(to: CGPoint(x: 266, y: 70), control1: CGPoint(x: 179, y: 246), control2: CGPoint(x: 237, y: 121))
-            p.addCurve(to: CGPoint(x: 346, y: 44), control1: CGPoint(x: 284, y: 38), control2: CGPoint(x: 317, y: 30))
-            p.addCurve(to: CGPoint(x: 367, y: 124), control1: CGPoint(x: 378, y: 60), control2: CGPoint(x: 382, y: 91))
-            p.addLine(to: CGPoint(x: 265, y: 324))
-            p.addCurve(to: CGPoint(x: 144, y: 305), control1: CGPoint(x: 238, y: 378), control2: CGPoint(x: 164, y: 373))
-        }
-        let tip = Self.tip()
-        let rim = LinearGradient(colors: [.white, .reflection, Color(dobra: 0x669cff), .white],
-                                 startPoint: .topLeading, endPoint: .bottomTrailing)
-        ZStack {
-            tail.fill(prism)
-            tail.stroke(rim, lineWidth: 10)
-            Path { p in
-                p.move(to: CGPoint(x: 240, y: 237))
-                p.addCurve(to: CGPoint(x: 357, y: 56), control1: CGPoint(x: 283, y: 134), control2: CGPoint(x: 314, y: 25))
-            }.stroke(.white.opacity(0.92), lineWidth: 9)
-            tip.fill(LinearGradient(colors: [.white, .reflection, Color(dobra: 0x309fff),
-                                             Color(dobra: 0x305bff), .action],
-                                    startPoint: .top, endPoint: .bottom))
-                .overlay(tip.fill(RadialGradient(colors: [.white, .white.opacity(0.55), .clear],
-                                                 center: UnitPoint(x: 0.2, y: 0.1), startRadius: 5, endRadius: 158)))
-                .overlay(tip.stroke(rim, lineWidth: 10))
-                .opacity(showTip ? 1 : 0)
-        }
-        .frame(width: 400, height: 400)
-        .scaleEffect(0.08)
-        .frame(width: 32, height: 32)
     }
 }
 
 /// Smooth union of the menu edge and the drop. A pinched neck can produce two disjoint lobes.
 struct GlassDrop: View {
     let time: Double
+    var theme: PillTheme = .dark
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var systemOpaque
+    @Environment(\.pillReduceTransparencyOverride) private var opaqueOverride
+
+    private var opaque: Bool { opaqueOverride ?? systemOpaque }
 
     var body: some View {
         Canvas { context, size in
@@ -107,22 +46,43 @@ struct GlassDrop: View {
             let path = Self.outline(center: CGPoint(x: size.width / 2, y: y), radius: radius, neck: neck)
             let top = CGPoint(x: 0, y: max(0, y - radius))
             let base = CGPoint(x: 0, y: max(1, y + radius))
-            context.fill(path, with: .linearGradient(Gradient(stops: [
-                .init(color: Color(dobra: 0x06070c), location: 0),
-                .init(color: Color(dobra: 0x12265e).opacity(0.9), location: 0.4),
-                .init(color: Color(dobra: 0x2559b1).opacity(0.68), location: 0.72),
-                .init(color: Color(dobra: 0x84eeff).opacity(0.88), location: 0.91),
-                .init(color: .white, location: 1)
-            ]), startPoint: top, endPoint: base))
-            context.opacity = release
-            context.fill(path, with: .linearGradient(Gradient(colors: [Color(dobra: 0x233866),
-                Color(dobra: 0x070e25), Color(dobra: 0x171d43)]), startPoint: top, endPoint: base))
-            context.opacity = 1
-            context.stroke(path, with: .linearGradient(Gradient(colors: [.clear, .action,
-                Color(dobra: 0x85acff), .white]), startPoint: .zero, endPoint: base), lineWidth: 1.35)
-            context.opacity = 0.54 * (1 - release)
-            context.fill(path, with: .radialGradient(Gradient(colors: [.white, .clear]),
-                         center: CGPoint(x: size.width / 2 - 15, y: y - 5), startRadius: 0, endRadius: 17))
+            let darkAppearance = theme == .dark || (theme == .liquidGlass && colorScheme == .dark)
+            if darkAppearance {
+                let glassAlpha = theme == .liquidGlass && !opaque ? 0.65 : 1.0
+                context.opacity = glassAlpha
+                context.fill(path, with: .linearGradient(Gradient(stops: [
+                    .init(color: Color(dobra: 0x06070c), location: 0),
+                    .init(color: Color(dobra: 0x343740).opacity(0.9), location: 0.4),
+                    .init(color: Color(dobra: 0x93969f).opacity(0.68), location: 0.72),
+                    .init(color: Color(dobra: 0xffe2b4).opacity(0.88), location: 0.91),
+                    .init(color: .white, location: 1)
+                ]), startPoint: top, endPoint: base))
+                context.opacity = release * glassAlpha
+                context.fill(path, with: .linearGradient(Gradient(colors: [Color(dobra: 0x37393e),
+                    Color(dobra: 0x09090b), Color(dobra: 0x252528)]), startPoint: top, endPoint: base))
+                context.opacity = 1
+                context.stroke(path, with: .linearGradient(Gradient(colors: [.clear, .action,
+                    Color(dobra: 0xb2b6c0), .white]), startPoint: .zero, endPoint: base), lineWidth: 1.35)
+                context.opacity = 0.54 * (1 - release)
+                context.fill(path, with: .radialGradient(Gradient(colors: [.white, .clear]),
+                             center: CGPoint(x: size.width / 2 - 15, y: y - 5), startRadius: 0, endRadius: 17))
+            } else {
+                let alpha = theme == .liquidGlass && !opaque ? 0.68 : 0.94
+                context.opacity = opaque ? 1.0 : alpha
+                context.fill(path, with: .linearGradient(Gradient(stops: [
+                    .init(color: Color(dobra: 0xf7f9fc), location: 0),
+                    .init(color: Color(dobra: 0xebf0f7), location: 0.55),
+                    .init(color: Color(dobra: 0xdbe6f6), location: 0.88),
+                    .init(color: .white, location: 1)
+                ]), startPoint: top, endPoint: base))
+                context.opacity = 1
+                context.stroke(path, with: .linearGradient(Gradient(colors: [
+                    .white.opacity(0.92), Color(dobra: 0x162a4d).opacity(0.28), .white.opacity(0.8)
+                ]), startPoint: .zero, endPoint: base), lineWidth: 1.35)
+                context.opacity = 0.6 * (1 - release)
+                context.fill(path, with: .radialGradient(Gradient(colors: [.white, .clear]),
+                             center: CGPoint(x: size.width / 2 - 15, y: y - 5), startRadius: 0, endRadius: 17))
+            }
         }
         .frame(width: 180, height: 116)
     }

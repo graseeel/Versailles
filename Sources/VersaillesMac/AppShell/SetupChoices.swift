@@ -13,7 +13,7 @@ struct PermissionRows: View {
             ForEach(model.rows, id: \.permission) { item in
                 let granted = item.status == .granted
                 HStack(spacing: 10) {
-                    Image(systemName: granted ? "checkmark.circle.fill" : "circle")
+                    AzougueIcon(systemName: granted ? "checkmark.circle.fill" : "circle")
                         .font(.system(size: 19)).foregroundStyle(granted ? Color.green : .secondary)
                         .contentTransition(reduced ? .opacity : .symbolEffect(.replace))
                         .accessibilityLabel(granted ? "Concedida" : "Pendente")
@@ -21,7 +21,7 @@ struct PermissionRows: View {
                         Text(item.title).font(.system(size: 14, weight: .semibold))
                         Text((item.isRequired ? "" : "Opcional · ") + item.reason).font(.system(size: 12)).foregroundStyle(.secondary)
                         if !granted && item.title != item.panelName {
-                            Text(item.panelName).font(.caption).foregroundStyle(Color.setupBlue)
+                            Text(item.panelName).font(.caption).foregroundStyle(Color.setupAccent)
                         }
                     }.fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
@@ -32,7 +32,7 @@ struct PermissionRows: View {
                         HStack {
                             Button(item.openSettingsLabel) {
                                 Task { await model.flow.openSystemSettings(for: item.permission) }
-                            }.buttonStyle(.plain).foregroundStyle(Color.setupBlue).accessibilityLabel(item.openSettingsLabel + " · " + item.title)
+                            }.buttonStyle(.plain).foregroundStyle(Color.setupAccent).accessibilityLabel(item.openSettingsLabel + " · " + item.title)
                             if item.status == .notDetermined || item.status == .unknown {
                                 Button("Solicitar") { model.perform { await model.request(item.permission) } }
                                     .accessibilityLabel("Solicitar " + item.title)
@@ -81,8 +81,8 @@ struct VoiceChoices: View {
                         model.perform { try await model.choose(option.option) }
                     } label: {
                         HStack(spacing: 12) {
-                            Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                                .foregroundStyle(selected ? Color.setupBlue : .secondary)
+                            AzougueIcon(systemName: selected ? "checkmark.circle.fill" : "circle")
+                                .foregroundStyle(selected ? Color.setupAccent : .secondary)
                                 .font(.system(size: 18))
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(option.title).bold()
@@ -90,7 +90,7 @@ struct VoiceChoices: View {
                                 if let note = option.note { Text(note).font(.caption) }
                             }.fixedSize(horizontal: false, vertical: true)
                             Spacer()
-                            if let badge = option.badge { Text(badge).font(.caption.bold()).foregroundStyle(Color.setupBlue) }
+                            if let badge = option.badge { Text(badge).font(.caption.bold()).foregroundStyle(Color.setupAccent) }
                         }.padding(.vertical, 4).contentShape(Rectangle())
                     }.buttonStyle(.plain).disabled(!option.isAvailableNow || model.busy)
                         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -170,7 +170,7 @@ struct PermissionDial: View {
                 let granted = item.status == .granted
                 ZStack {
                     Circle().trim(from: 0, to: 0.16).stroke(.primary.opacity(0.09), style: StrokeStyle(lineWidth: 8, lineCap: .round))
-                    Circle().trim(from: 0, to: granted ? 0.16 : 0).stroke(Color.setupBlue,
+                    Circle().trim(from: 0, to: granted ? 0.16 : 0).stroke(Color.setupAccent,
                         style: StrokeStyle(lineWidth: 8, lineCap: .round)).opacity(granted ? 1 : 0)
                 }
                 .rotationEffect(.degrees(Double(index) * 72 - 90))
@@ -195,7 +195,7 @@ private struct MareWave: View {
             let t = live ? time.date.timeIntervalSinceReferenceDate : 0
             Canvas { context, size in
                 let ink = GraphicsContext.Shading.linearGradient(Gradient(colors: [.reflection.opacity(0.35),
-                    .setupBlue, Color(dobra: 0x16b3ed), Color(dobra: 0x2748d6), .action]),
+                    .setupAccent, Color(dobra: 0xebc993), Color(dobra: 0x747882), .action]),
                     startPoint: .zero, endPoint: CGPoint(x: size.width, y: 0))
                 for j in 0..<38 {
                     let k = Double(j) / 38

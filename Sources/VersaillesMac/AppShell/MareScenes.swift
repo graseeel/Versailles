@@ -14,7 +14,7 @@ struct CalendarDemo: View {
             calendar.offset(x: -4, y: -18)
             clock.rotationEffect(.degrees(9)).offset(x: 98, y: 58)
             HStack(spacing: 8) {
-                DobraRibbon()
+                AzougueMark()
                 Text("Mude para sexta, às 10h").font(.system(size: 15, weight: .medium))
             }
             .foregroundStyle(.white)
@@ -74,7 +74,7 @@ struct CalendarDemo: View {
         VStack(spacing: 0) {
             Text(day).font(.system(size: 21, weight: .semibold)).tracking(1.6)
                 .foregroundStyle(.white).frame(width: 218, height: 62)
-                .background(Color(dobra: 0xff493b).gradient)
+                .background(Color(dobra: 0x373431).gradient)
             Text(String(number)).font(.system(size: 144, weight: .medium)).tracking(-9)
                 .foregroundStyle(Color(dobra: 0x141b23)).frame(width: 218, height: 175)
         }
@@ -165,12 +165,10 @@ struct CompletionDemo: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
     @State private var shown = false
     var body: some View {
-        Image(systemName: "checkmark").font(.system(size: 74, weight: .medium))
-            .foregroundStyle(.white).frame(width: 165, height: 165)
-            .background(LinearGradient(colors: [.action, .setupBlue, Color(dobra: 0x0042c2)],
-                                       startPoint: .topLeading, endPoint: .bottomTrailing), in: Circle())
-            .overlay(Circle().strokeBorder(.white.opacity(0.5)))
-            .shadow(color: Color.setupBlue.opacity(0.23), radius: 19, y: 16)
+        AzougueMark(size: 118)
+            .frame(width: 165, height: 165)
+            .background(Color(dobra: 0x151619).gradient, in: RoundedRectangle(cornerRadius: 40))
+            .overlay(RoundedRectangle(cornerRadius: 40).strokeBorder(Color.mercury))
             .scaleEffect(shown || reduced ? 1 : 0.35).rotationEffect(.degrees(shown || reduced ? 0 : -54))
             .task(id: playing) {
                 guard playing else { return }

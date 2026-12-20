@@ -22,8 +22,8 @@ struct ParakeetCard: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: selected ? "checkmark.circle.fill" : "waveform")
-                .font(.system(size: 17)).foregroundStyle(Color.setupBlue)
+            AzougueIcon(systemName: selected ? "checkmark.circle.fill" : "waveform")
+                .font(.system(size: 17)).foregroundStyle(Color.setupAccent)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 Text("Parakeet Ultra").font(.headline)
@@ -78,7 +78,7 @@ struct ParakeetCard: View {
                 GeometryReader { proxy in
                     Capsule().fill(.primary.opacity(0.12))
                         .overlay(alignment: .leading) {
-                            Capsule().fill(Color.setupBlue).frame(width: proxy.size.width * value)
+                            Capsule().fill(Color.setupAccent).frame(width: proxy.size.width * value)
                         }
                 }.frame(height: 5).accessibilityHidden(true)
             } else {

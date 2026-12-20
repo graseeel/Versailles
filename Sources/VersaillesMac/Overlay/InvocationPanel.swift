@@ -27,10 +27,27 @@ public struct InvocationPanel: View {
 
 private struct InvocationEditor: View {
     @Bindable var model: InvocationPanelModel
+    @AppStorage(PillThemeSettings.themeKey) private var storedTheme = PillThemeSettings.defaultTheme.rawValue
+    @Environment(\.pillThemeOverride) private var themeOverride
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.accessibilityReduceTransparency) private var systemOpaque
+    @Environment(\.pillReduceTransparencyOverride) private var opaqueOverride
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.pillIncreasedContrastOverride) private var contrastOverride
     @FocusState private var editing: Bool
     @State private var start = CACurrentMediaTime()
     @State private var settled = false
+
+    private var theme: PillTheme {
+        themeOverride ?? PillThemeSettings.resolve(storedRawValue: storedTheme)
+    }
+
+    private var palette: DobraPalette {
+        DobraPalette(theme: theme, colorScheme: colorScheme,
+                     opaque: opaqueOverride ?? systemOpaque,
+                     increasedContrast: contrastOverride ?? (contrast == .increased))
+    }
 
     private var title: String {
         if model.phase == .typing || model.mode == .textOnly { return "Digite seu pedido" }
@@ -41,21 +58,21 @@ private struct InvocationEditor: View {
     var body: some View {
         let motion = DobraMotion(start: start, fromWidth: 56, toWidth: editorWidth,
                                  opening: true, closing: false, reduced: reduced)
+        let palette = palette
         TimelineView(.animation(paused: settled)) { _ in
             let frame = motion.frame(at: CACurrentMediaTime())
             ZStack(alignment: .top) {
                 if let time = frame.dropTime {
-                    GlassDrop(time: time)
+                    GlassDrop(time: time, theme: theme)
                         .opacity((1 - frame.opacity) * DobraMotion.ease(time / 0.09))
                 }
-                editor
+                editor(palette: palette)
                     .opacity(reduced ? 1 : frame.contentOpacity)
-                    .background(DobraSurface(shape: shape))
                     .clipShape(shape)
-                    .overlay(shape.strokeBorder(
-                        LinearGradient(colors: [.white.opacity(0.6), .clear, Color.action.opacity(0.6)],
-                                       startPoint: .top, endPoint: .bottom)))
-                    .shadow(color: Color(dobra: 0x03153d).opacity(0.31), radius: 16, y: 12)
+                    .background(DobraSurface(shape: shape, theme: theme))
+                    .overlay(shape.strokeBorder(palette.borderGradient, lineWidth: palette.borderWidth))
+                    .shadow(color: palette.primaryShadowColor, radius: 16, y: 12)
+                    .shadow(color: palette.secondaryShadowColor, radius: 4, y: 4)
                     .scaleEffect(x: frame.width / motion.toWidth, y: reduced ? 1 : 0.6 + 0.4 * frame.contentOpacity)
                     .opacity(frame.opacity)
                     .padding(.top, 36)
@@ -75,24 +92,28 @@ private struct InvocationEditor: View {
 
     private let shape = RoundedRectangle(cornerRadius: 26, style: .continuous)
 
-    private var editor: some View {
+    private func editor(palette: DobraPalette) -> some View {
         VStack(spacing: 10) {
             HStack(spacing: 10) {
                 DobraRibbon().accessibilityHidden(true)
                 Text(title).font(.system(size: 15, weight: .semibold))
                 Spacer(minLength: 0)
                 if model.phase == .listening && model.mode != .textOnly {
-                    levelMeter
+                    levelMeter(palette: palette)
                 }
                 Button(action: model.cancel) {
                     Image(systemName: "xmark").frame(width: 28, height: 28)
-                        .background(.white.opacity(0.12), in: Circle())
+                        .foregroundStyle(palette.secondaryButtonForeground)
+                        .background(palette.secondaryButtonFill(hovered: false), in: Circle())
+                        .overlay(Circle().strokeBorder(palette.secondaryButtonBorder,
+                                                       lineWidth: palette.buttonBorderWidth))
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Fechar")
                 .keyboardShortcut(.cancelAction)
             }
-            TextField("Pedido", text: $model.draft, prompt: Text("Digite aqui…").foregroundColor(.white.opacity(0.72)),
+            TextField("Pedido", text: $model.draft,
+                      prompt: Text("Digite aqui…").foregroundColor(palette.promptText),
                       axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(.system(size: 16))
@@ -103,20 +124,21 @@ private struct InvocationEditor: View {
                 .accessibilityLabel("Pedido")
                 .accessibilityHint("Enter envia. Escape fecha.")
                 .padding(12)
-                .background(.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 14))
-                .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.action.opacity(0.65)))
+                .background(palette.fieldBackground, in: RoundedRectangle(cornerRadius: 14))
+                .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(palette.fieldBorder,
+                                                                         lineWidth: palette.fieldBorderWidth))
         }
-        .foregroundStyle(.white)
-        .tint(Color.action)
+        .foregroundStyle(palette.primaryText)
+        .tint(palette.accentTint)
         .padding(14)
         .frame(maxWidth: editorWidth)
     }
 
-    private var levelMeter: some View {
+    private func levelMeter(palette: DobraPalette) -> some View {
         let level = reduced ? 0.55 : min(1, max(0, model.audioLevel))
         return HStack(spacing: 3) {
             ForEach(0..<7, id: \.self) { index in
-                Capsule().fill(Color.action)
+                Capsule().fill(palette.meterAccent)
                     .frame(width: 3, height: 4 + level * (20 - Double(abs(index - 3)) * 5))
             }
         }
@@ -127,23 +149,40 @@ private struct InvocationEditor: View {
 }
 
 private struct SubmittedPill: View {
+    @AppStorage(PillThemeSettings.themeKey) private var storedTheme = PillThemeSettings.defaultTheme.rawValue
+    @Environment(\.pillThemeOverride) private var themeOverride
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.accessibilityReduceTransparency) private var systemOpaque
+    @Environment(\.pillReduceTransparencyOverride) private var opaqueOverride
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.pillIncreasedContrastOverride) private var contrastOverride
     @State private var signals = PillSignals()
 
     @State private var start = CACurrentMediaTime()
     let cancel: () -> Void
 
+    private var palette: DobraPalette {
+        let theme = themeOverride ?? PillThemeSettings.resolve(storedRawValue: storedTheme)
+        return DobraPalette(theme: theme, colorScheme: colorScheme,
+                            opaque: opaqueOverride ?? systemOpaque,
+                            increasedContrast: contrastOverride ?? (contrast == .increased))
+    }
+
     var body: some View {
         let state = AgentState.thinking
         let motion = DobraMotion(start: start, fromWidth: editorWidth, toWidth: state.pillWidth,
                                  opening: false, closing: false, reduced: reduced)
+        let palette = palette
         DobraPill(state: state, detail: nil, controls: .stop, motion: motion, signals: signals)
             .overlay(alignment: .top) {
                 Button(action: cancel) {
-                    RoundedRectangle(cornerRadius: 3).fill(.white)
+                    RoundedRectangle(cornerRadius: 3).fill(palette.secondaryButtonForeground)
                         .frame(width: 12, height: 12)
                         .frame(width: 36, height: 36)
-                        .background(.white.opacity(0.13), in: Circle())
+                        .background(palette.secondaryButtonFill(hovered: false), in: Circle())
+                        .overlay(Circle().strokeBorder(palette.secondaryButtonBorder,
+                                                       lineWidth: palette.buttonBorderWidth))
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Parar")

@@ -2,22 +2,47 @@ import SwiftUI
 import VersaillesCore
 import VersaillesRuntime
 
+private enum SettingsTab: Hashable {
+    case providers, voice, shortcut, appearance, permissions
+
+    var pageIndex: Int {
+        switch self {
+        case .providers: 10
+        case .voice: 11
+        case .shortcut: 12
+        case .appearance: 13
+        case .permissions: 14
+        }
+    }
+}
+
 struct ShellView: View {
     let model: ShellModel
     let onboarding: Bool
     let scene: SetupPresentation
     let close: () -> Void
-    @State private var tab = OnboardingStep.providers
+    @State private var tab = SettingsTab.providers
     @State private var finishing = false
     @AccessibilityFocusState private var headingFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.accessibilityReduceTransparency) private var opaque
     @Namespace private var shared
 
-    private var step: OnboardingStep { onboarding ? model.state.currentStep : tab }
+    private var step: OnboardingStep {
+        if onboarding { return model.state.currentStep }
+        switch tab {
+        case .providers: return .providers
+        case .voice: return .voice
+        case .shortcut, .appearance: return .shortcutAndDemo
+        case .permissions: return .permissions
+        }
+    }
     private var demo: Bool { step == .shortcutAndDemo && scene.showingDemo && onboarding }
     private var shortcut: Bool { step == .shortcutAndDemo && !demo && onboarding }
-    private var pageIndex: Int { step == .completed ? 6 : demo ? 5 : step.order }
+    private var pageIndex: Int {
+        guard onboarding else { return tab.pageIndex }
+        return step == .completed ? 6 : demo ? 5 : step.order
+    }
     private var spring: Animation { reduced ? .easeOut(duration: 0.18) : .spring(response: 0.45, dampingFraction: 0.83) }
     private var active: Bool { scene.visible && scene.contentVisible && !scene.animating }
 
@@ -56,7 +81,7 @@ struct ShellView: View {
         .buttonStyle(SetupButtonStyle())
         .textFieldStyle(SetupFieldStyle())
         .toggleStyle(SetupSwitch())
-        .tint(Color.setupBlue)
+        .tint(Color.setupAccent)
         .environment(\.mareVisible, scene.visible)
         .onChange(of: step) { old, new in
             if onboarding && old == .shortcutAndDemo && new == .completed { finishing = true }
@@ -93,18 +118,18 @@ struct ShellView: View {
     private var header: some View {
         HStack(spacing: 12) {
             Button(action: close) {
-                Image(systemName: "xmark").font(.system(size: 12, weight: .medium))
+                AzougueIcon(systemName: "xmark").font(.system(size: 12, weight: .medium))
                     .frame(width: 28, height: 28).background(.primary.opacity(0.07), in: Circle())
             }
             .buttonStyle(.plain).accessibilityLabel("Fechar").keyboardShortcut("w", modifiers: .command)
             HStack(spacing: 7) {
-                DobraRibbon().accessibilityHidden(true)
+                AzougueMark().accessibilityHidden(true)
                 Text("Versailles").font(.system(size: 17, weight: .semibold)).tracking(-0.6)
             }
             Spacer()
             HStack(spacing: 6) {
                 ForEach(0..<7) { index in
-                    Capsule().fill(index <= pageIndex ? Color.setupBlue : .primary.opacity(0.14))
+                    Capsule().fill(index <= pageIndex ? Color.setupAccent : .primary.opacity(0.14))
                         .frame(width: index == pageIndex ? 29 : 7, height: 7)
                 }
             }
@@ -119,7 +144,7 @@ struct ShellView: View {
 
     private var settingsTabs: some View {
         SetupTabs(options: [(.providers, "Provedores"), (.voice, "Voz"),
-                            (.shortcutAndDemo, "Atalho"), (.permissions, "Permissões")],
+                            (.shortcut, "Atalho"), (.appearance, "Aparência"), (.permissions, "Permissões")],
                   selection: $tab).padding(20)
             .disabled(model.busy).onChange(of: tab) { model.notice = nil }
     }
@@ -194,20 +219,24 @@ struct ShellView: View {
 
     private var controls: some View {
         VStack(alignment: .leading, spacing: 10) {
-            switch step {
-            case .welcome:
-                CalendarDemo(playing: active, scene: scene).frame(maxWidth: .infinity)
-            case .permissions: PermissionRows(model: model, onboarding: onboarding)
-            case .voice: VoiceChoices(model: model, active: active && scene.key && onboarding, onboarding: onboarding)
-            case .providers: ProviderList(model: model, selection: scene.providers, onboarding: onboarding)
-            case .shortcutAndDemo:
-                if demo {
-                    CalculatorDemo(success: model.state.demoCompleted, playing: active)
-                } else {
-                    ShortcutEditor(model: model, scene: scene)
+            if !onboarding && tab == .appearance {
+                PillThemePicker()
+            } else {
+                switch step {
+                case .welcome:
+                    CalendarDemo(playing: active, scene: scene).frame(maxWidth: .infinity)
+                case .permissions: PermissionRows(model: model, onboarding: onboarding)
+                case .voice: VoiceChoices(model: model, active: active && scene.key && onboarding, onboarding: onboarding)
+                case .providers: ProviderList(model: model, selection: scene.providers, onboarding: onboarding)
+                case .shortcutAndDemo:
+                    if demo {
+                        CalculatorDemo(success: model.state.demoCompleted, playing: active)
+                    } else {
+                        ShortcutEditor(model: model, scene: scene)
+                    }
+                case .completed:
+                    CompletionDemo(playing: active).frame(maxWidth: .infinity)
                 }
-            case .completed:
-                CompletionDemo(playing: active).frame(maxWidth: .infinity)
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -224,7 +253,7 @@ struct ShellView: View {
                         if demo { scene.showingDemo = false; model.notice = nil }
                         else { model.perform { try await model.back() } }
                     } label: {
-                        Image(systemName: "arrow.left").font(.system(size: 17)).frame(width: 18, height: 46)
+                        AzougueIcon(systemName: "arrow.left").font(.system(size: 17)).frame(width: 18, height: 46)
                     }.accessibilityLabel("Voltar").help("Voltar").keyboardShortcut("[", modifiers: .command)
                 } else if onboarding && step == .welcome {
                     HStack(spacing: 5) {
@@ -259,22 +288,22 @@ struct ShellView: View {
         } label: {
             HStack(spacing: 13) {
                 Text(label)
-                Image(systemName: "arrow.right").accessibilityHidden(true)
+                AzougueIcon(systemName: "arrow.right").accessibilityHidden(true)
             }.font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
                 .padding(.horizontal, 24).frame(minWidth: 144, minHeight: 48)
-                .background(LinearGradient(colors: [Color(dobra: 0x3091ff), Color(dobra: 0x076cf3),
-                    Color(dobra: 0x0452cc)], startPoint: .topLeading, endPoint: .bottomTrailing).opacity(0.85), in: Capsule())
+                .background(LinearGradient(colors: [Color(dobra: 0x585756), Color(dobra: 0x292a2d),
+                    Color(dobra: 0x101114)], startPoint: .topLeading, endPoint: .bottomTrailing).opacity(0.85), in: Capsule())
                 .overlay(Capsule().strokeBorder(.white.opacity(0.3)))
                 .background {
                     if #available(macOS 26, *), !opaque {
                         GlassEffectContainer {
-                            Capsule().fill(Color(dobra: 0x0865df))
-                                .glassEffect(.regular.tint(Color(dobra: 0x0865df)).interactive(), in: .capsule)
+                            Capsule().fill(Color(dobra: 0x373431))
+                                .glassEffect(.regular.tint(Color(dobra: 0x373431)).interactive(), in: .capsule)
                                 .glassEffectID("primary", in: shared)
                                 .id(step)
                         }
                     } else {
-                        Capsule().fill(Color(dobra: 0x0865df))
+                        Capsule().fill(Color(dobra: 0x373431))
                     }
                 }
                 .contentShape(Capsule())
@@ -303,7 +332,11 @@ private struct WindowDragArea: NSViewRepresentable {
 }
 
 extension Color {
-    static let setupBlue = Color(nsColor: .systemBlue)
+    static let setupAccent = Color(nsColor: NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? NSColor(red: 0.95, green: 0.83, blue: 0.64, alpha: 1)
+            : NSColor(red: 0.39, green: 0.28, blue: 0.15, alpha: 1)
+    })
 }
 
 extension View {

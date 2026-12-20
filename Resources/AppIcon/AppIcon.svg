@@ -1,0 +1,145 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" role="img" aria-label="Versailles — Azougue">
+  <defs>
+    <clipPath id="tileClip"><path d="M 383.41 100.00 L 640.59 100.00 C 722.19 100.00 763.00 100.00 799.79 112.14 C 836.59 124.29 899.71 187.41 911.86 224.21 C 924.00 261.00 924.00 301.81 924.00 383.41 L 924.00 640.59 C 924.00 722.19 924.00 763.00 911.86 799.79 C 899.71 836.59 836.59 899.71 799.79 911.86 C 763.00 924.00 722.19 924.00 640.59 924.00 L 383.41 924.00 C 301.81 924.00 261.00 924.00 224.21 911.86 C 187.41 899.71 124.29 836.59 112.14 799.79 C 100.00 763.00 100.00 722.19 100.00 640.59 L 100.00 383.41 C 100.00 301.81 100.00 261.00 112.14 224.21 C 124.29 187.41 187.41 124.29 224.21 112.14 C 261.00 100.00 301.81 100.00 383.41 100.00 Z"/></clipPath>
+    <clipPath id="mercuryClip"><path d="M 272 472 C 340 400 436 404 498 432 C 536 448 564 422 574 374 C 586 316 632 272 692 278 C 752 284 792 338 782 400 C 772 460 720 496 660 494 C 612 492 580 514 586 570 C 594 650 548 732 468 768 C 374 810 262 766 226 672 C 196 594 216 528 272 472 Z"/></clipPath>
+
+    <filter id="dockShadow" filterUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="16" stdDeviation="20" flood-color="#000000" flood-opacity="0.42"/>
+      <feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="#000000" flood-opacity="0.28"/>
+    </filter>
+
+    <filter id="mercuryShadow" filterUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="28" stdDeviation="24" flood-color="#000000" flood-opacity="0.86"/>
+      <feDropShadow dx="0" dy="8" stdDeviation="8" flood-color="#000000" flood-opacity="0.65"/>
+    </filter>
+
+    <filter id="blur3" filterUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024"><feGaussianBlur stdDeviation="3"/></filter>
+    <filter id="blur8" filterUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024"><feGaussianBlur stdDeviation="8"/></filter>
+    <filter id="blur18" filterUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024"><feGaussianBlur stdDeviation="18"/></filter>
+    <filter id="blur30" filterUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024"><feGaussianBlur stdDeviation="30"/></filter>
+
+    <!-- Seamless Space-Black anodized aluminum tile -->
+    <linearGradient id="obsidianBg" x1="50%" y1="0%" x2="50%" y2="100%">
+      <stop offset="0%" stop-color="#2E313A"/>
+      <stop offset="28%" stop-color="#1A1D23"/>
+      <stop offset="76%" stop-color="#101217"/>
+      <stop offset="100%" stop-color="#090A0D"/>
+    </linearGradient>
+
+    <radialGradient id="topAnodized" cx="50%" cy="4%" r="64%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.14"/>
+      <stop offset="52%" stop-color="#FFFFFF" stop-opacity="0.03"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+
+    <radialGradient id="basaltDish" cx="48%" cy="52%" r="44%">
+      <stop offset="0%" stop-color="#2F333E" stop-opacity="0.46"/>
+      <stop offset="68%" stop-color="#15181F" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#0A0B0E" stop-opacity="0"/>
+    </radialGradient>
+
+    <linearGradient id="tileRim" x1="50%" y1="0%" x2="50%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.36"/>
+      <stop offset="22%" stop-color="#D8DCE6" stop-opacity="0.12"/>
+      <stop offset="75%" stop-color="#000000" stop-opacity="0.05"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.11"/>
+    </linearGradient>
+
+    <!-- Studio environment-mapped liquid chrome body (bright top sky -> dark velvet horizon -> warm champagne ground) -->
+    <linearGradient id="chromeBody" x1="22%" y1="8%" x2="78%" y2="94%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="22%" stop-color="#EEF1F6"/>
+      <stop offset="40%" stop-color="#A8B0BE"/>
+      <stop offset="55%" stop-color="#272C36"/>
+      <stop offset="69%" stop-color="#6E7585"/>
+      <stop offset="86%" stop-color="#DDD6CB"/>
+      <stop offset="100%" stop-color="#FAF3E7"/>
+    </linearGradient>
+
+    <!-- Smooth spherical horizon core inside big drop -->
+    <radialGradient id="mainCore" cx="46%" cy="62%" r="48%">
+      <stop offset="0%" stop-color="#15181F" stop-opacity="0.84"/>
+      <stop offset="46%" stop-color="#2C323E" stop-opacity="0.56"/>
+      <stop offset="78%" stop-color="#B8C0CE" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Smooth spherical horizon core inside satellite drop -->
+    <radialGradient id="satCore" cx="54%" cy="56%" r="58%">
+      <stop offset="0%" stop-color="#222732" stop-opacity="0.62"/>
+      <stop offset="52%" stop-color="#444C5C" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Warm champagne studio bounce along lower curve -->
+    <radialGradient id="champagneBounce" cx="58%" cy="84%" r="48%">
+      <stop offset="0%" stop-color="#FFF0D8" stop-opacity="0.92"/>
+      <stop offset="44%" stop-color="#DFD1BC" stop-opacity="0.48"/>
+      <stop offset="100%" stop-color="#D7C9B8" stop-opacity="0"/>
+    </radialGradient>
+
+    <linearGradient id="mercuryRim" x1="15%" y1="10%" x2="88%" y2="92%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.98"/>
+      <stop offset="36%" stop-color="#E2E6EE" stop-opacity="0.78"/>
+      <stop offset="64%" stop-color="#6B7384" stop-opacity="0.52"/>
+      <stop offset="100%" stop-color="#F9EEDF" stop-opacity="0.94"/>
+    </linearGradient>
+
+    <linearGradient id="softbox" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="1"/>
+      <stop offset="62%" stop-color="#F6F8FC" stop-opacity="0.78"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+
+  <g filter="url(#dockShadow)">
+    <path d="M 383.41 100.00 L 640.59 100.00 C 722.19 100.00 763.00 100.00 799.79 112.14 C 836.59 124.29 899.71 187.41 911.86 224.21 C 924.00 261.00 924.00 301.81 924.00 383.41 L 924.00 640.59 C 924.00 722.19 924.00 763.00 911.86 799.79 C 899.71 836.59 836.59 899.71 799.79 911.86 C 763.00 924.00 722.19 924.00 640.59 924.00 L 383.41 924.00 C 301.81 924.00 261.00 924.00 224.21 911.86 C 187.41 899.71 124.29 836.59 112.14 799.79 C 100.00 763.00 100.00 722.19 100.00 640.59 L 100.00 383.41 C 100.00 301.81 100.00 261.00 112.14 224.21 C 124.29 187.41 187.41 124.29 224.21 112.14 C 261.00 100.00 301.81 100.00 383.41 100.00 Z" fill="url(#obsidianBg)"/>
+  </g>
+
+  <g clip-path="url(#tileClip)">
+    <path d="M 383.41 100.00 L 640.59 100.00 C 722.19 100.00 763.00 100.00 799.79 112.14 C 836.59 124.29 899.71 187.41 911.86 224.21 C 924.00 261.00 924.00 301.81 924.00 383.41 L 924.00 640.59 C 924.00 722.19 924.00 763.00 911.86 799.79 C 899.71 836.59 836.59 899.71 799.79 911.86 C 763.00 924.00 722.19 924.00 640.59 924.00 L 383.41 924.00 C 301.81 924.00 261.00 924.00 224.21 911.86 C 187.41 899.71 124.29 836.59 112.14 799.79 C 100.00 763.00 100.00 722.19 100.00 640.59 L 100.00 383.41 C 100.00 301.81 100.00 261.00 112.14 224.21 C 124.29 187.41 187.41 124.29 224.21 112.14 C 261.00 100.00 301.81 100.00 383.41 100.00 Z" fill="url(#topAnodized)"/>
+    <circle cx="512" cy="512" r="360" fill="url(#basaltDish)"/>
+
+    <!-- Subtle warm-silver bounce reflected onto basalt floor -->
+    <ellipse cx="472" cy="712" rx="196" ry="64" fill="#EEE2CE" opacity="0.12" filter="url(#blur30)"/>
+
+    <!-- Liquid Quicksilver Metaball -->
+    <g filter="url(#mercuryShadow)">
+      <path d="M 272 472 C 340 400 436 404 498 432 C 536 448 564 422 574 374 C 586 316 632 272 692 278 C 752 284 792 338 782 400 C 772 460 720 496 660 494 C 612 492 580 514 586 570 C 594 650 548 732 468 768 C 374 810 262 766 226 672 C 196 594 216 528 272 472 Z" fill="url(#chromeBody)"/>
+    </g>
+
+    <g clip-path="url(#mercuryClip)">
+      <!-- Fluid spherical studio horizon reflections (no straight tube!) -->
+      <ellipse cx="430" cy="614" rx="176" ry="136" transform="rotate(-28 430 614)" fill="url(#mainCore)"/>
+      <ellipse cx="688" cy="396" rx="82" ry="64" transform="rotate(-22 688 396)" fill="url(#satCore)"/>
+
+      <!-- Subtle pinched saddle shadow following the concave neck curvature -->
+      <path d="M 526 488 Q 560 462 596 446" fill="none" stroke="#1E222B" stroke-width="34" stroke-linecap="round" opacity="0.46" filter="url(#blur18)"/>
+
+      <!-- Warm champagne bounce light wrapping lower belly & satellite rim -->
+      <ellipse cx="476" cy="726" rx="196" ry="122" fill="url(#champagneBounce)"/>
+      <path d="M 332 748 C 430 780 550 734 580 606" fill="none" stroke="#FFF6E8" stroke-width="28" stroke-linecap="round" opacity="0.72" filter="url(#blur18)"/>
+      <path d="M 662 478 C 730 478 776 434 772 364" fill="none" stroke="#FAF0DF" stroke-width="18" stroke-linecap="round" opacity="0.68" filter="url(#blur8)"/>
+
+      <!-- Bright continuous sky dome wrap across upper-left of main pool -->
+      <path d="M 244 612 C 232 496 322 414 446 426 C 482 430 486 458 456 472 C 378 504 316 552 292 618 C 280 648 248 644 244 612 Z"
+            fill="url(#softbox)" filter="url(#blur3)"/>
+
+      <!-- Silky liquid highlight ribbon bridging through the pinched tension neck -->
+      <path d="M 442 462 C 514 460 562 428 594 368" fill="none" stroke="#FFFFFF" stroke-width="16" stroke-linecap="round" opacity="0.92" filter="url(#blur8)"/>
+      <path d="M 466 458 C 522 454 560 426 588 378" fill="none" stroke="#FFFFFF" stroke-width="5.5" stroke-linecap="round" opacity="0.98" filter="url(#blur3)"/>
+
+      <!-- Satellite droplet bright sky dome reflection -->
+      <path d="M 598 376 C 598 312 652 280 712 294 C 730 298 726 320 704 326 C 660 336 632 362 622 392 C 616 408 598 398 598 376 Z"
+            fill="url(#softbox)" filter="url(#blur3)"/>
+
+      <!-- Inner luminous Fresnel rim along entire silhouette -->
+      <path d="M 272 472 C 340 400 436 404 498 432 C 536 448 564 422 574 374 C 586 316 632 272 692 278 C 752 284 792 338 782 400 C 772 460 720 496 660 494 C 612 492 580 514 586 570 C 594 650 548 732 468 768 C 374 810 262 766 226 672 C 196 594 216 528 272 472 Z" fill="none" stroke="url(#mercuryRim)" stroke-width="16" opacity="0.62" filter="url(#blur8)"/>
+    </g>
+
+    <!-- Ultra-crisp liquid chrome contour -->
+    <path d="M 272 472 C 340 400 436 404 498 432 C 536 448 564 422 574 374 C 586 316 632 272 692 278 C 752 284 792 338 782 400 C 772 460 720 496 660 494 C 612 492 580 514 586 570 C 594 650 548 732 468 768 C 374 810 262 766 226 672 C 196 594 216 528 272 472 Z" fill="none" stroke="url(#mercuryRim)" stroke-width="2.6" opacity="0.90"/>
+
+    <path d="M 384.19 102.50 L 639.81 102.50 C 720.92 102.50 761.47 102.50 798.05 114.57 C 834.62 126.64 897.36 189.38 909.43 225.95 C 921.50 262.53 921.50 303.08 921.50 384.19 L 921.50 639.81 C 921.50 720.92 921.50 761.47 909.43 798.05 C 897.36 834.62 834.62 897.36 798.05 909.43 C 761.47 921.50 720.92 921.50 639.81 921.50 L 384.19 921.50 C 303.08 921.50 262.53 921.50 225.95 909.43 C 189.38 897.36 126.64 834.62 114.57 798.05 C 102.50 761.47 102.50 720.92 102.50 639.81 L 102.50 384.19 C 102.50 303.08 102.50 262.53 114.57 225.95 C 126.64 189.38 189.38 126.64 225.95 114.57 C 262.53 102.50 303.08 102.50 384.19 102.50 Z" fill="none" stroke="url(#tileRim)" stroke-width="5"/>
+  </g>
+</svg>

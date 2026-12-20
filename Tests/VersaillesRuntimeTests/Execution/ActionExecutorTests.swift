@@ -31,9 +31,7 @@ private struct ExecutorHarness {
             applications: apps,
             accessibility: accessibilityOverride ?? accessibility,
             eventBus: bus,
-            configuration: configuration,
-            clock: RecordingClock(),
-            style: { ActionStyle(typingMode: .fastTyping, visibility: .foreground) }
+            configuration: configuration
         )
         self.snapshot = snapshot
     }
@@ -58,58 +56,6 @@ private struct ExecutorHarness {
             id = nil
         }
         return snapshot?.elements.first { $0.id == id }
-    }
-}
-
-/// Everything the primitives typed, in order.
-private func typedText(_ primitives: [InputPrimitive]) -> String {
-    primitives.compactMap { primitive -> String? in
-        if case let .typeText(text) = primitive { text } else { nil }
-    }.joined()
-}
-
-private final class EscapeInputDriver: InputDriver, @unchecked Sendable {
-    let executeLatch = LoopLatch()
-    private let lock = NSLock()
-    private var subscribed = false
-    private var subscriptionWaiter: CheckedContinuation<Void, Never>?
-    private let stream: AsyncStream<UserInputEvent>
-    private let continuation: AsyncStream<UserInputEvent>.Continuation
-
-    init() {
-        (stream, continuation) = AsyncStream.makeStream()
-    }
-
-    var userActivity: AsyncStream<UserInputEvent> {
-        let waiter: CheckedContinuation<Void, Never>?
-        lock.lock()
-        subscribed = true
-        waiter = subscriptionWaiter
-        subscriptionWaiter = nil
-        lock.unlock()
-        waiter?.resume()
-        return stream
-    }
-
-    func waitUntilSubscribed() async {
-        await withCheckedContinuation { continuation in
-            lock.lock()
-            if subscribed {
-                lock.unlock()
-                continuation.resume()
-            } else {
-                subscriptionWaiter = continuation
-                lock.unlock()
-            }
-        }
-    }
-
-    func simulateUserActivity(_ event: UserInputEvent) {
-        continuation.yield(event)
-    }
-
-    func execute(_ primitive: InputPrimitive) async throws {
-        await executeLatch.enterAndWait()
     }
 }
 
@@ -385,9 +331,9 @@ struct ActionExecutorTests {
         #expect(harness.accessibility.recordedActions() == [
             RecordedAccessibilityAction(kind: .focus, element: ElementID(rawValue: "e3")),
         ])
-        // Typed for real, a few characters at a time; what matters is what the field ends up with.
-        #expect(typedText(harness.input.recordedPrimitives()) == "Olá, Versailles")
-        #expect(harness.input.recordedPrimitives().allSatisfy { if case .typeText = $0 { true } else { false } })
+        #expect(harness.input.recordedPrimitives() == [
+            .typeText("Olá, Versailles"),
+        ])
     }
 
     @Test func typeTextFallsBackToClickWhenFocusFails() async {
@@ -401,9 +347,10 @@ struct ActionExecutorTests {
         let step = makeStep(.typeText(text: "abc", into: .element(ElementID(rawValue: "e3"))))
 
         #expect(await harness.run(step).outcome == .success)
-        let primitives = harness.input.recordedPrimitives()
-        #expect(primitives.first == .click(button: .left, at: Point(x: 150, y: 72), count: 1))
-        #expect(typedText(primitives) == "abc")
+        #expect(harness.input.recordedPrimitives() == [
+            .click(button: .left, at: Point(x: 150, y: 72), count: 1),
+            .typeText("abc"),
+        ])
     }
 
     @Test func scrollResolvesElementCenter() async {
@@ -515,41 +462,24 @@ struct ActionExecutorTests {
         ])
     }
 
-    @Test(.timeLimit(.minutes(1)))
-    func singleEscapeDoesNotInterruptButDoubleEscapeWithinOneSecondDoes() async throws {
-        let input = EscapeInputDriver()
-        defer { Task { await input.executeLatch.open() } }
-        let base = Date(timeIntervalSince1970: 10_000)
-        var detector = DoubleEscapeTracker(window: .seconds(1))
-        let singleEscapeInterrupts = detector.recordEscape(at: base)
-        let doubleEscapeInterrupts = detector.recordEscape(at: base.addingTimeInterval(0.4))
-        #expect(!singleEscapeInterrupts)
-        #expect(doubleEscapeInterrupts)
-
-        let harness = ExecutorHarness(inputOverride: input)
-        let events = await harness.bus.subscribe()
-        let step = makeStep(.press(try KeyCombo(key: "space")))
+    @Test func singleEscapeDoesNotInterruptButDoubleEscapeWithinOneSecondDoes() async {
+        let harness = ExecutorHarness()
+        let step = makeStep(.wait(milliseconds: 5_000))
 
         let task = Task {
             await harness.run(step)
         }
-        #expect(await input.executeLatch.waitUntilEntered())
-        await input.waitUntilSubscribed()
-        input.simulateUserActivity(.escapePressed(base))
-        input.simulateUserActivity(.escapePressed(base.addingTimeInterval(0.4)))
+        try? await Task.sleep(for: .milliseconds(30))
+        let base = Date(timeIntervalSince1970: 10_000)
+        harness.input.simulateUserActivity(.escapePressed(base))
+        try? await Task.sleep(for: .milliseconds(80))
+        #expect(!task.isCancelled)
 
-        var interrupted = false
-        for await event in events {
-            if event == .interrupted(.escapeKey) {
-                interrupted = true
-                break
-            }
-        }
-        #expect(interrupted)
-        await input.executeLatch.open()
+        harness.input.simulateUserActivity(.escapePressed(base.addingTimeInterval(0.4)))
         let result = await task.value
         #expect(result.outcome == .cancelled)
         #expect(result.interruptSource == .escapeKey)
+        #expect(result.duration < .seconds(2))
     }
 
     @Test func slowDoubleEscapeBeyondWindowDoesNotInterrupt() async {

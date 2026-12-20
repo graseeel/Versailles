@@ -6,6 +6,14 @@ import VersaillesPlatform
 /// A nonactivating Dobra HUD. Pass AudioInput.level to drive the listening meter.
 @MainActor
 public final class NotchOverlay: Overlay {
+    /// Minimum duration an action's text stays readable on screen before retracting.
+    static let actionMinimumReadableDuration: Duration = .milliseconds(2500)
+
+    private enum PendingAfterAction: Equatable {
+        case idle(String?)
+        case hide
+    }
+
     private let pill = OverlayPanel()
     private let buttons = OverlayPanel(interactive: true)
     private let target = OverlayPanel()
@@ -13,10 +21,16 @@ public final class NotchOverlay: Overlay {
     private let gate = ConfirmationGate()
     private let signals = PillSignals()
     private let reduceMotion: @MainActor () -> Bool
+    private let actionHoldDuration: Duration
     private let onStop: (@MainActor () -> Void)?
     private let onRetry: (@MainActor () -> Void)?
     private var audio: Task<Void, Never>?
     private var transition: Task<Void, Never>?
+    private var errorExpiry: Task<Void, Never>?
+    private var actionHoldTask: Task<Void, Never>?
+    private var actionHoldDeadline: ContinuousClock.Instant?
+    private var pendingAfterAction: PendingAfterAction?
+    private var finishingSession = false
     private var flight: Task<Void, Never>?
     private var motion: DobraMotion?
     private var lastAnchor: CGPoint?
@@ -34,8 +48,10 @@ public final class NotchOverlay: Overlay {
 
     init(audioLevels: AsyncStream<Float>? = nil,
          onStop: (@MainActor () -> Void)? = nil, onRetry: (@MainActor () -> Void)? = nil,
+         actionHoldDuration: Duration = NotchOverlay.actionMinimumReadableDuration,
          reduceMotion: @escaping @MainActor () -> Bool) {
         self.reduceMotion = reduceMotion
+        self.actionHoldDuration = actionHoldDuration
         self.onStop = onStop
         self.onRetry = onRetry
         if let audioLevels {
@@ -49,6 +65,8 @@ public final class NotchOverlay: Overlay {
     }
 
     deinit {
+        errorExpiry?.cancel()
+        actionHoldTask?.cancel()
         audio?.cancel()
         transition?.cancel()
         flight?.cancel()
@@ -84,6 +102,21 @@ public final class NotchOverlay: Overlay {
 
     /// Ignores .awaitingConfirmation. Only requestConfirmation(_:) can present a prompt.
     public func show(state: AgentState, detail: String?) async {
+        // SessionCoordinator.stop sends idle followed by hide immediately after a failure.
+        if state == .idle, errorExpiry != nil {
+            finishingSession = true
+            return
+        }
+        // Keep an action's text readable for at least `actionHoldDuration` before transitioning
+        // to idle or retracting.
+        if state == .idle, isHoldingAction, let deadline = actionHoldDeadline {
+            clearMarks()
+            if pendingAfterAction != .hide {
+                pendingAfterAction = .idle(detail.map(Redactor.redact))
+            }
+            scheduleActionRelease(until: deadline)
+            return
+        }
         let controls: PillControls
         switch state {
         case .listening, .thinking, .acting: controls = .stop
@@ -94,15 +127,33 @@ public final class NotchOverlay: Overlay {
         }
         let detail = detail.map(Redactor.redact)
         if state != .acting { clearMarks() }
-        if presentedToken == nil, motion?.closing == false, self.state == state, self.detail == detail { return }
+        if state != .error, presentedToken == nil, pendingAfterAction == nil,
+           motion?.closing == false, self.state == state, self.detail == detail { return }
         gate.cancel()
         presentedToken = nil
+        cancelActionHold()
         let alreadyListening = self.state == .listening && motion?.closing == false
         if state == .listening && !alreadyListening { signals.level = 0 }
         self.state = state
         self.detail = detail
         self.controls = controls
+        cancelErrorExpiry()
         render()
+        if state == .acting,
+           let detail, !detail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           let currentMotion = motion {
+            actionHoldDeadline = ContinuousClock.now
+                + .seconds(currentMotion.readableDelay)
+                + actionHoldDuration
+        }
+        if state == .error, let detail {
+            AccessibilityNotification.Announcement(detail).post()
+            errorExpiry = Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(6)) } catch { return }
+                guard !Task.isCancelled else { return }
+                self?.dismiss()
+            }
+        }
     }
 
     /// The point is the original mouseDown in Quartz global points. A missing point
@@ -124,6 +175,8 @@ public final class NotchOverlay: Overlay {
     }
 
     public func requestConfirmation(_ request: ConfirmationRequest) async -> Bool {
+        cancelActionHold()
+        cancelErrorExpiry()
         var presentation: UUID?
         let result = await gate.ask(request) { token in
             presentation = token
@@ -141,13 +194,73 @@ public final class NotchOverlay: Overlay {
         return result
     }
 
+    private func cancelErrorExpiry() {
+        errorExpiry?.cancel()
+        errorExpiry = nil
+        finishingSession = false
+    }
+
+    private var isHoldingAction: Bool {
+        guard state == .acting, motion?.closing == false, let deadline = actionHoldDeadline else {
+            return false
+        }
+        return ContinuousClock.now < deadline
+    }
+
+    private func cancelActionHold() {
+        actionHoldTask?.cancel()
+        actionHoldTask = nil
+        actionHoldDeadline = nil
+        pendingAfterAction = nil
+    }
+
+    private func scheduleActionRelease(until deadline: ContinuousClock.Instant) {
+        actionHoldTask?.cancel()
+        actionHoldTask = Task { [weak self] in
+            do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            self.finishActionHold()
+        }
+    }
+
+    private func finishActionHold() {
+        let pending = pendingAfterAction
+        actionHoldTask = nil
+        actionHoldDeadline = nil
+        pendingAfterAction = nil
+        switch pending {
+        case .hide:
+            dismiss()
+        case .idle(let idleDetail):
+            clearMarks()
+            state = .idle
+            detail = idleDetail
+            controls = .none
+            render()
+        case nil:
+            break
+        }
+    }
+
     public func hide() async {
+        if finishingSession {
+            finishingSession = false
+            return
+        }
+        if isHoldingAction, let deadline = actionHoldDeadline {
+            clearMarks()
+            pendingAfterAction = .hide
+            scheduleActionRelease(until: deadline)
+            return
+        }
         gate.cancel()
         presentedToken = nil
         dismiss()
     }
 
     private func dismiss() {
+        cancelActionHold()
+        cancelErrorExpiry()
         clearMarks()
         guard let motion, !motion.closing else { return }
         render(closing: true)
@@ -165,6 +278,7 @@ public final class NotchOverlay: Overlay {
         let now = CACurrentMediaTime()
         lastAnchor = layout.anchor
         var desired = detail == nil ? state.pillWidth : max(state.pillWidth, 350)
+        if state == .error { desired = 396 + controls.width }
         if case .confirmation(let summary) = controls {
             let font = NSFont.systemFont(ofSize: 15, weight: .semibold)
             let labelWidth = (summary as NSString).size(withAttributes: [.font: font]).width
@@ -208,8 +322,11 @@ public final class NotchOverlay: Overlay {
             guard let self else { return }
             if let token {
                 self.gate.answer(accepted, token: token)
-            } else if accepted {
-                self.onRetry?()
+            } else if self.state == .error {
+                self.dismiss()
+                if accepted { self.onRetry?() }
+            } else if self.pendingAfterAction != nil {
+                self.dismiss()
             } else if let stop = self.onStop {
                 stop()
             } else {

@@ -31,7 +31,7 @@ struct ProviderList: View {
             SetupTabs(options: sections.map { ($0.group, $0.title) }, selection: $selection.group)
             Spacer()
             Button { adding = true } label: {
-                Image(systemName: "plus").font(.system(size: 17)).frame(height: 36)
+                AzougueIcon(systemName: "plus").font(.system(size: 17)).frame(height: 36)
             }.accessibilityLabel("Adicionar provedor").help("Adicionar provedor").fixedSize().popover(isPresented: $adding) {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(model.newProviderChoices, id: \.self) { kind in
@@ -158,13 +158,13 @@ struct ProviderBadge: View {
     @ViewBuilder private func badge(_ status: ProviderConnectionStatus) -> some View {
         switch status.state {
         case .keySaved:
-            Label(label, systemImage: entry.type == .chatGPTSubscription ? "person.crop.circle" : "key.fill")
-                .foregroundStyle(Color(dobra: scheme == .dark ? 0x73baff : 0x075bbd))
+            Label(label, systemImage: entry.type == .chatGPTSubscription ? "person.crop.circle" : "key.fill").labelStyle(AzougueLabel())
+                .foregroundStyle(Color(dobra: scheme == .dark ? 0xffe0ad : 0x644524))
         case .verified:
-            Label(label, systemImage: "checkmark.circle.fill")
+            Label(label, systemImage: "checkmark.circle.fill").labelStyle(AzougueLabel())
                 .foregroundStyle(Color(dobra: scheme == .dark ? 0x63e4a4 : 0x087542))
         case .failed:
-            Label(label, systemImage: "exclamationmark.triangle.fill")
+            Label(label, systemImage: "exclamationmark.triangle.fill").labelStyle(AzougueLabel())
                 .foregroundStyle(Color(dobra: scheme == .dark ? 0xffb469 : 0xb24b00))
         }
     }
@@ -251,7 +251,7 @@ private struct ProviderEditor: View {
         let canConnect = entry.type != .chatGPTSubscription || model.chatGPT.isConnected
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Button(action: done) { Label("Lista", systemImage: "arrow.left") }
+                Button(action: done) { Label("Lista", systemImage: "arrow.left").labelStyle(AzougueLabel()) }
                 Text(entry.displayName ?? entry.type.defaultDisplayName).font(.headline)
                 Spacer()
                 Toggle("Ativo", isOn: $fields.entry.enabled)

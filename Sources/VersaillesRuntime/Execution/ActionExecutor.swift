@@ -242,6 +242,7 @@ public struct ActionExecutor: Sendable {
     public let accessibility: any AccessibilityReader
     public let eventBus: EventBus?
     public let configuration: ActionExecutorConfiguration
+    private let applicationResolver: (any FastPathApplicationResolving)?
     private let interruptSession: InterruptSession
 
     public init(
@@ -249,13 +250,15 @@ public struct ActionExecutor: Sendable {
         applications: any ApplicationController,
         accessibility: any AccessibilityReader,
         eventBus: EventBus? = nil,
-        configuration: ActionExecutorConfiguration = ActionExecutorConfiguration()
+        configuration: ActionExecutorConfiguration = ActionExecutorConfiguration(),
+        applicationResolver: (any FastPathApplicationResolving)? = nil
     ) {
         self.input = input
         self.applications = applications
         self.accessibility = accessibility
         self.eventBus = eventBus
         self.configuration = configuration
+        self.applicationResolver = applicationResolver
         self.interruptSession = InterruptSession(configuration: configuration)
     }
 
@@ -425,7 +428,16 @@ public struct ActionExecutor: Sendable {
             await tracker.markEffectApplied()
 
         case let .openApplication(name):
-            let opened = try await applications.open(application: name)
+            let identifier: String
+            if let applicationResolver {
+                guard let resolved = applicationResolver.resolveExactApplication(named: name) else {
+                    throw VersaillesError.invalidInput("Application identity is unresolved or ambiguous: \(name)")
+                }
+                identifier = resolved.bundleID
+            } else {
+                identifier = name
+            }
+            let opened = try await applications.open(application: identifier)
             await tracker.setOpenedApplication(opened)
             await tracker.markEffectApplied()
 

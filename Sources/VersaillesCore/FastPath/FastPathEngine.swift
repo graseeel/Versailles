@@ -5,13 +5,18 @@ import Foundation
 public struct FastPathEngine: Sendable {
     /// Tunables.
     public var config: FastPathConfig
+    private let appResolver: (any FastPathApplicationResolving)?
 
     private var grammar: CommandGrammar {
-        CommandGrammar(config: config)
+        CommandGrammar(config: config, appResolver: appResolver)
     }
 
-    public init(config: FastPathConfig = .default) {
+    public init(
+        config: FastPathConfig = .default,
+        appResolver: (any FastPathApplicationResolving)? = nil
+    ) {
         self.config = config
+        self.appResolver = appResolver
     }
 
     /// Evaluates one transcript against the local grammar.

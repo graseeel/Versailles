@@ -132,8 +132,13 @@ enum DecisionSupport {
         var payload: [String: Any] = ["type": typeName(for: question.kind), "instructions": question.instructions]
         switch question.kind {
         case .noul:
-            if let criteria = question.criteria, !criteria.isEmpty {
-                payload["criteria"] = criteria
+            // Wire fact (live, 422 `model_attributes_type` at questions.<key>.noul.criteria):
+            // the server wants an OBJECT in `criteria` for `noul`, never a string, and the
+            // contract only carries free text. A `noul` question needs no criteria field
+            // (minimal body verified live: 200), so the text is folded into `instructions`
+            // and `criteria` is omitted. Same encoder for Jev and Gemini Decision.
+            if let criteria = question.criteria?.trimmingCharacters(in: .whitespacesAndNewlines), !criteria.isEmpty {
+                payload["instructions"] = question.instructions + "\n\nCriteria: " + criteria
             }
         case .score:
             // Wire fact: flat list of level strings at the top of the question.

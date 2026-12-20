@@ -7,6 +7,19 @@ import VersaillesProviders
 public enum VoiceEvent: Hashable, Sendable {
     /// A volatile (partial) or final transcript update.
     case transcript(Transcript)
+    /// The user started to speak: speech-level audio lasted at least
+    /// ``VoiceEndpointingConfiguration/minimumSpeechDuration``, which most clicks
+    /// and bumps are too short for (fast typing and long thuds can still pass).
+    /// Published once per turn, before that turn's ``endpointReached``. Not to be
+    /// confused with ``speechStarted(_:)``, which is the *assistant's* own speech
+    /// (TTS).
+    ///
+    /// It is raised from the microphone signal, wherever it comes from. While the
+    /// assistant is speaking, echo that voice processing did not cancel (the
+    /// "Reduzir ruído" option off, or an echo it does not cover) can raise it too,
+    /// so a consumer that must react only to the person should ignore it while
+    /// the assistant is speaking and use ``bargeInDetected`` for that case.
+    case userSpeechStarted
     /// The user finished speaking; the final transcript (if any) was delivered.
     case endpointReached
     /// The user barged in while the assistant was speaking.
@@ -32,10 +45,13 @@ public enum VoiceEvent: Hashable, Sendable {
 /// input level. Endpointing combines the provider's own final transcripts
 /// with measured RMS silence: the detector in `VoiceEndpointing` fires after
 /// `configuration.silenceDuration` (700 ms by default) of sub-threshold
-/// audio following speech, at which point the pipeline calls
+/// audio following *qualified* speech (at least
+/// `configuration.minimumSpeechDuration` of speech-level audio, which raises
+/// ``VoiceEvent/userSpeechStarted`` once), at which point the pipeline calls
 /// `finishInput()` on the session and emits ``VoiceEvent/endpointReached``.
-/// A provider-final transcript alone does not endpoint while the user is
-/// still making sound.
+/// Audio that never qualifies, such as a soft word below that duration, never
+/// endpoints. A provider-final transcript alone does not endpoint while the
+/// user is still making sound.
 ///
 /// Note on latency: every millisecond of `silenceDuration` is added to the
 /// turn latency between the end of speech and the first action. The 600–800
@@ -53,6 +69,15 @@ public enum VoiceEvent: Hashable, Sendable {
 /// than level-comparative because the platform contract exposes no output
 /// level (see `docs/arquitetura/notas-2/lully.md`).
 ///
+/// ## Microphone processing
+///
+/// Every `start` reads the person's choice ("Reduzir ruído") from
+/// ``Dependencies/voiceInput``, which by default is the value saved in
+/// `UserDefaults` (see ``VoiceInputSettings``), and opens the microphone with
+/// the matching `voiceProcessing` flag. With it off, nothing cancels the echo of the
+/// assistant's own voice, so barge-in depends only on the level threshold and
+/// the echo-suppression window above; see `docs/arquitetura/notas-2/lalande.md`.
+///
 /// ## Lifecycle
 ///
 /// `start`, `stop` and `cancel` are idempotent and safe to call concurrently
@@ -66,17 +91,24 @@ public actor VoicePipeline {
         public var speechToText: any SpeechToTextProvider
         public var textToSpeech: (any TextToSpeechProvider)?
         public var audioOutput: (any AudioOutput)?
+        /// The person's microphone choice ("Reduzir ruído"). Called at every `start`, so a
+        /// change in Ajustes applies to the next listening session without rebuilding the
+        /// pipeline. The default reads what the person saved, see ``VoiceInputSettings/load(from:)``,
+        /// so the app needs no wiring: Ajustes only has to write the key. Tests pass a closure.
+        public var voiceInput: @Sendable () -> VoiceInputSettings
 
         public init(
             audioInput: any AudioInput,
             speechToText: any SpeechToTextProvider,
             textToSpeech: (any TextToSpeechProvider)? = nil,
-            audioOutput: (any AudioOutput)? = nil
+            audioOutput: (any AudioOutput)? = nil,
+            voiceInput: @escaping @Sendable () -> VoiceInputSettings = { VoiceInputSettings.load() }
         ) {
             self.audioInput = audioInput
             self.speechToText = speechToText
             self.textToSpeech = textToSpeech
             self.audioOutput = audioOutput
+            self.voiceInput = voiceInput
         }
     }
 
@@ -165,7 +197,7 @@ public actor VoicePipeline {
         let stream: AsyncThrowingStream<AudioChunk, Error>
         do {
             stream = try await dependencies.audioInput.start(
-                AudioInputConfiguration(format: format, voiceProcessing: true)
+                dependencies.voiceInput().inputConfiguration(format: format)
             )
         } catch {
             // Compensate on failure so the STT session never leaks (Dangeau B8).
@@ -495,14 +527,17 @@ public actor VoicePipeline {
                 let level = ChunkRMSLevel.level(of: chunk)
                 levelContinuation.yield(level)
                 _ = await noteLevel(level)
-                let ended = detector.ingest(chunk)
+                let activity = detector.ingest(chunk)
+                if case .userSpeechStarted? = activity {
+                    eventsContinuation.yield(.userSpeechStarted)
+                }
                 do {
                     try await session.append(chunk)
                 } catch {
                     await handleListeningFailure(error, session: session, generation: generation)
                     break
                 }
-                if ended {
+                if case .endpointReached? = activity {
                     do {
                         try await session.finishInput()
                     } catch {

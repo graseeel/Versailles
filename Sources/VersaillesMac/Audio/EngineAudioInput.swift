@@ -151,6 +151,12 @@ public final class EngineAudioInput: AudioInput, @unchecked Sendable {
         )
     }
 
+    /// The lowest ducking level, with the system's default of advanced ducking off.
+    static let leastDucking = AVAudioVoiceProcessingOtherAudioDuckingConfiguration(
+        enableAdvancedDucking: false,
+        duckingLevel: .min
+    )
+
     private let lock = NSLock()
     private var state = State()
     private let levelBroadcast = LevelBroadcast()
@@ -291,16 +297,32 @@ public final class EngineAudioInput: AudioInput, @unchecked Sendable {
 
         let engine = AVAudioEngine()
         let input = engine.inputNode
-        let hardwareFormat = input.outputFormat(forBus: 0)
 
         if config.voiceProcessing {
             do {
                 try input.setVoiceProcessingEnabled(true)
             } catch {
-                // AEC failure is not fatal, but it must be visible, not swallowed.
+                // Not swallowed: listening without the echo cancellation the person asked for could
+                // make the assistant interrupt itself, so it fails loudly instead. "Reduzir ruído"
+                // off is the way out for a device that cannot run voice processing; a quiet
+                // fallback to a plain engine is possible, but it would trade an error for an echo
+                // nobody can explain.
                 throw VersaillesError.providerUnavailable("Voice processing could not be enabled: \(error.localizedDescription)")
             }
+            // Voice processing ducks other (non-voice) audio by default: the person's music and,
+            // possibly, the assistant's own voice, which `EngineAudioOutput` plays from a separate
+            // engine. Ask for the lowest ducking level. Advanced ducking is left off (the system
+            // default): with it on, the header says other audio is ducked only while someone is
+            // speaking, which may lower it less. Which one is gentler on a real machine is part of
+            // the real-microphone test (docs/arquitetura/notas-2/lalande.md).
+            input.voiceProcessingOtherAudioDuckingConfiguration = Self.leastDucking
         }
+
+        // Read the format only now. Enabling voice processing reconfigures the I/O nodes, and
+        // the tap must be installed with the format the node actually delivers (AVAudioIONode.h:
+        // "The output format of the input node and the input format of the output node have to
+        // be the same and they can only be changed when the engine is in a stopped state").
+        let hardwareFormat = input.outputFormat(forBus: 0)
 
         guard hardwareFormat.sampleRate > 0, hardwareFormat.channelCount > 0 else {
             throw VersaillesError.providerUnavailable("No audio input device available")

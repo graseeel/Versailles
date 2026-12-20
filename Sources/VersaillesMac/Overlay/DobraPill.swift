@@ -22,13 +22,34 @@ enum PillControls {
     }
 }
 
+struct DobraSurface<S: Shape>: View {
+    let shape: S
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+    var body: some View {
+        ZStack {
+            if opaque {
+                shape.fill(Color(dobra: 0x060b1c))
+            } else if #available(macOS 26, *) {
+                Color.clear.glassEffect(.regular, in: shape)
+            } else {
+                shape.fill(.ultraThinMaterial)
+            }
+            LinearGradient(colors: [Color(dobra: 0x142449).opacity(0.9),
+                                    Color(dobra: 0x060b1c).opacity(0.96),
+                                    Color(dobra: 0x141335).opacity(0.91)],
+                           startPoint: .top, endPoint: .bottom)
+            RadialGradient(colors: [Color(dobra: 0x639eff).opacity(0.35), .clear],
+                           center: UnitPoint(x: 0.07, y: 0), startRadius: 0, endRadius: 115)
+        }
+    }
+}
+
 struct DobraPill: View {
     let state: AgentState
     let detail: String?
     let controls: PillControls
     let motion: DobraMotion
     let signals: PillSignals
-    @Environment(\.accessibilityReduceTransparency) private var opaque
 
     var body: some View {
         if needsTimeline {
@@ -53,7 +74,7 @@ struct DobraPill: View {
                     .opacity((1 - frame.opacity) * DobraMotion.ease(t / 0.09))
             }
             ZStack {
-                surface
+                DobraSurface(shape: Capsule())
                 face(time: now - motion.start)
                     .frame(width: motion.closing ? motion.fromWidth : motion.toWidth)
                     .opacity(frame.contentOpacity)
@@ -69,24 +90,6 @@ struct DobraPill: View {
             .padding(.top, 36)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-    }
-
-    @ViewBuilder private var surface: some View {
-        ZStack {
-            if opaque {
-                Capsule().fill(Color(dobra: 0x060b1c))
-            } else if #available(macOS 26, *) {
-                Color.clear.glassEffect(.regular, in: Capsule())
-            } else {
-                Capsule().fill(.ultraThinMaterial)
-            }
-            LinearGradient(colors: [Color(dobra: 0x142449).opacity(0.9),
-                                    Color(dobra: 0x060b1c).opacity(0.96),
-                                    Color(dobra: 0x141335).opacity(0.91)],
-                           startPoint: .top, endPoint: .bottom)
-            RadialGradient(colors: [Color(dobra: 0x639eff).opacity(0.35), .clear],
-                           center: UnitPoint(x: 0.07, y: 0), startRadius: 0, endRadius: 115)
-        }
     }
 
     private func face(time: Double) -> some View {

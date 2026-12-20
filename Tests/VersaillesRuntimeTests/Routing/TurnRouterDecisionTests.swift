@@ -39,7 +39,120 @@ private actor FaithfulDecisionProvider: DecisionProvider {
     func recordedRequests() -> [DecisionRequest] { recorded }
 }
 
-/// Stubborn decision fake that ignores Task cancellation (RT2).
+/// Controllable portable clock for `TurnRouterEngine.decisionClock`.
+/// Lets timeout tests wait until the race timer is armed, assert the exact
+/// budget requested, and fire it deterministically with zero wall-clock sleep.
+private final class ManualDecisionClock: @unchecked Sendable {
+    private struct Sleeper {
+        let id: UInt64
+        let deadline: Duration
+        let continuation: CheckedContinuation<Void, any Error>
+    }
+
+    private let lock = NSLock()
+    private var currentTime: Duration = .zero
+    private var nextID: UInt64 = 1
+    private var sleepers: [Sleeper] = []
+    private var cancelledBeforeInstall: Set<UInt64> = []
+    private var requestedBudgets: [Duration] = []
+    private var sleepArmedWaiters: [CheckedContinuation<Duration, Never>] = []
+
+    var routerClock: RouterClock {
+        RouterClock(
+            now: { self.now() },
+            sleep: { duration in try await self.sleep(for: duration) }
+        )
+    }
+
+    func now() -> Duration {
+        lock.lock()
+        defer { lock.unlock() }
+        return currentTime
+    }
+
+    func waitUntilSleeping() async -> Duration {
+        await withCheckedContinuation { continuation in
+            lock.lock()
+            if let first = requestedBudgets.first {
+                lock.unlock()
+                continuation.resume(returning: first)
+            } else {
+                sleepArmedWaiters.append(continuation)
+                lock.unlock()
+            }
+        }
+    }
+
+    func advance(by delta: Duration) {
+        let due: [CheckedContinuation<Void, any Error>]
+        lock.lock()
+        currentTime += delta
+        var remaining: [Sleeper] = []
+        var ready: [CheckedContinuation<Void, any Error>] = []
+        for sleeper in sleepers {
+            if sleeper.deadline <= currentTime {
+                ready.append(sleeper.continuation)
+            } else {
+                remaining.append(sleeper)
+            }
+        }
+        sleepers = remaining
+        due = ready
+        lock.unlock()
+        for continuation in due {
+            continuation.resume()
+        }
+    }
+
+    private func allocateID() -> UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        let id = nextID
+        nextID += 1
+        return id
+    }
+
+    private func sleep(for duration: Duration) async throws {
+        let id = allocateID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                let cancelNow: Bool
+                let waiters: [CheckedContinuation<Duration, Never>]
+                lock.lock()
+                requestedBudgets.append(duration)
+                waiters = sleepArmedWaiters
+                sleepArmedWaiters.removeAll()
+                if cancelledBeforeInstall.remove(id) != nil {
+                    cancelNow = true
+                } else {
+                    sleepers.append(Sleeper(id: id, deadline: currentTime + duration, continuation: continuation))
+                    cancelNow = false
+                }
+                lock.unlock()
+                for waiter in waiters {
+                    waiter.resume(returning: duration)
+                }
+                if cancelNow {
+                    continuation.resume(throwing: CancellationError())
+                }
+            }
+        } onCancel: {
+            let target: CheckedContinuation<Void, any Error>?
+            lock.lock()
+            if let index = sleepers.firstIndex(where: { $0.id == id }) {
+                target = sleepers.remove(at: index).continuation
+            } else {
+                cancelledBeforeInstall.insert(id)
+                target = nil
+            }
+            lock.unlock()
+            target?.resume(throwing: CancellationError())
+        }
+    }
+}
+
+/// Stubborn decision fake that ignores Task cancellation and stays blocked
+/// until the test explicitly releases it after asserting abandonment (RT2).
 private actor StubbornDecisionProvider: DecisionProvider {
     nonisolated let id = ProviderID(rawValue: "stubborn-decision")
     nonisolated let kind = ProviderKind.decision
@@ -47,31 +160,54 @@ private actor StubbornDecisionProvider: DecisionProvider {
     nonisolated let capabilities: Set<Capability> = [.decisionNoul, .decisionChoice]
     nonisolated let limits = DecisionLimits(maxQuestions: 16, contextTokens: 128_000)
 
-    private let totalDuration: Duration
+    private var entered = false
     private var finished = false
-
-    init(totalDuration: Duration) {
-        self.totalDuration = totalDuration
-    }
+    private var released = false
+    private var enteredWaiters: [CheckedContinuation<Void, Never>] = []
+    private var releaseWaiters: [CheckedContinuation<Void, Never>] = []
+    private var finishedWaiters: [CheckedContinuation<Void, Never>] = []
 
     func warmUp() async {}
 
-    /// Whether `decide` has run to completion. The timeout test reads this
-    /// the moment `route` returns: order of events (route returned while
-    /// the provider was still running) proves abandonment without any
-    /// absolute wall-clock bound.
+    func waitUntilEntered() async {
+        if entered { return }
+        await withCheckedContinuation { enteredWaiters.append($0) }
+    }
+
+    /// Whether `decide` has run to completion. Read immediately after `route`
+    /// returns while the provider is still gated: strictly causal proof that
+    /// the router abandoned it before completion, with zero wall-clock bound.
     func hasFinished() -> Bool { finished }
 
+    func release() {
+        released = true
+        let pending = releaseWaiters
+        releaseWaiters.removeAll()
+        for waiter in pending { waiter.resume() }
+    }
+
+    func waitUntilFinished() async {
+        if finished { return }
+        await withCheckedContinuation { finishedWaiters.append($0) }
+    }
+
     func decide(_ request: DecisionRequest) async throws -> DecisionResponse {
-        let deadline = ContinuousClock.now.advanced(by: totalDuration)
-        // Intentionally swallows cancellation, simulating a non-cooperative provider.
-        while ContinuousClock.now < deadline {
-            try? await Task.sleep(for: .milliseconds(50))
+        entered = true
+        let pendingEntered = enteredWaiters
+        enteredWaiters.removeAll()
+        for waiter in pendingEntered { waiter.resume() }
+
+        // Intentionally ignores Task cancellation until the test releases the gate.
+        if !released {
+            await withCheckedContinuation { releaseWaiters.append($0) }
         }
         finished = true
+        let pendingFinished = finishedWaiters
+        finishedWaiters.removeAll()
+        for waiter in pendingFinished { waiter.resume() }
         return DecisionResponse(
             answers: ["route": .choice(key: "agent_task", scores: ["agent_task": 1.0])],
-            usage: DecisionUsage(model: "stubborn", latency: totalDuration)
+            usage: DecisionUsage(model: "stubborn", latency: .zero)
         )
     }
 }
@@ -567,64 +703,66 @@ struct TurnRouterDecisionTests {
         #expect(kinds == ["action", "done"])
     }
 
-    @Test func decisionTimeoutAbandonsStubbornProviderThatIgnoresCancellation() async throws {
-        // RT2: 50 ms budget abandons the stubborn provider (which would run
-        // 2 s ignoring cancellation) and falls back.
-        //
-        // No absolute wall-clock bound: GitHub's Linux/macOS runners are
-        // slow and variable enough to blow past any tight millisecond
-        // ceiling (150/250 ms failed both CI jobs). The engine has no
-        // injectable clock/sleep for the race (`ContinuousClock` +
-        // `Task.sleep` are hard-wired in `withDecisionTimeout`), and adding
-        // a production injection point just for tests was not approved —
-        // so the proof is relative + event-ordered instead:
-        //   1. `decisionDuration` (the race itself, excluding the planner
-        //      prompt build) is a small fraction of the stubborn provider's
-        //      own 2 s runtime — 1/4 of it, i.e. 10x the 50 ms budget;
-        //   2. at the moment `route` returned, the provider had NOT
-        //      finished (`hasFinished() == false`): the router gave up on
-        //      it before it completed, whatever the runner's speed;
-        //   3. `decisionTimedOut` + `usedPlannerFallback` fired.
-        // A router that ignored `decisionTimeout` and awaited the provider
-        // would fail all three: ~2 s decision, provider finished, no
-        // timeout flag.
-        let stubbornDuration = Duration.seconds(2)
-        let stubborn = StubbornDecisionProvider(totalDuration: stubbornDuration)
+    @Test(.timeLimit(.minutes(1)))
+    func decisionTimeoutAbandonsStubbornProviderThatIgnoresCancellation() async throws {
+        // RT2: driven entirely by an injected clock and an explicit gate on the
+        // stubborn provider, with zero wall-clock sleeps or ratio bounds:
+        //   1. the provider actually entered `decide` and stays blocked ignoring
+        //      cancellation until the test releases it after `route` returns;
+        //   2. the timeout timer requested the exact configured budget (50 ms);
+        //   3. advancing the injected clock by 50 ms makes `route` return while
+        //      `hasFinished() == false`, with `decisionDuration == 50 ms`,
+        //      `decisionTimedOut == true`, and `usedPlannerFallback == true`.
+        let budget = Duration.milliseconds(50)
+        let manualClock = ManualDecisionClock()
+        let stubborn = StubbornDecisionProvider()
         let generator = FakeGeneratorProvider(events: [
             .textDelta("done\n"),
             .finished(GenerationUsage(model: "fake", total: .zero)),
         ])
-        let router = TurnRouterEngine(
-            configuration: TurnRouterConfiguration(decisionTimeout: .milliseconds(50)),
+        var router = TurnRouterEngine(
+            configuration: TurnRouterConfiguration(decisionTimeout: budget),
             decisionProvider: stubborn,
             generator: generator
         )
-        // Warm up one-time lazy costs (regex/normalizer caches, fixture
-        // parsing) on a throwaway engine so the measured call reflects the
-        // decision race itself, not first-call initialization in debug.
-        let warmUp = TurnRouterEngine(decisionProvider: FakeDecisionProvider(
-            answers: ["addressed": .noul(0.0)]
-        ))
-        _ = try? await warmUp.route(
-            transcript: RoutingFixtures.transcript("acha o botão de enviar"),
-            snapshot: snapshotWithButton(),
-            context: RouterSessionContext(sessionOpen: true)
-        )
-        let decision = try await router.route(
-            transcript: RoutingFixtures.transcript("acha o botão de enviar"),
-            snapshot: snapshotWithButton(),
-            context: RouterSessionContext(sessionOpen: true)
-        )
-        // Event order, checked immediately on return (~0 ms after route):
-        // the stubborn provider must still be running. Reading this later
-        // (after its 2 s) would be meaningless, so this comes first.
+        router.decisionClock = manualClock.routerClock
+
+        let snapshot = snapshotWithButton()
+        let routeTask = Task {
+            try await router.route(
+                transcript: RoutingFixtures.transcript("acha o botão de enviar"),
+                snapshot: snapshot,
+                context: RouterSessionContext(sessionOpen: true)
+            )
+        }
+
+        await stubborn.waitUntilEntered()
+        let requestedBudget = await manualClock.waitUntilSleeping()
+        #expect(requestedBudget == budget)
+        #expect(!(await stubborn.hasFinished()))
+
+        manualClock.advance(by: budget)
+
+        let decision: RouteDecision
+        do {
+            decision = try await routeTask.value
+        } catch {
+            await stubborn.release()
+            await stubborn.waitUntilFinished()
+            throw error
+        }
+
+        // Event order, read immediately on return while the gate is still closed.
         let providerFinishedAtReturn = await stubborn.hasFinished()
+        await stubborn.release()
+        await stubborn.waitUntilFinished()
+
         guard case let .planned(_, metrics) = decision else {
             Issue.record("esperado fallback planner, veio \(decision.turnRoute.rawValue)")
             return
         }
         #expect(!providerFinishedAtReturn, "route só retornou depois que o provedor teimoso terminou — o timeout não abandonou a corrida")
-        #expect(metrics.decisionDuration < stubbornDuration / 4, "race \(metrics.decisionDuration) não é fração pequena dos \(stubbornDuration) do provedor teimoso")
+        #expect(metrics.decisionDuration == budget)
         #expect(metrics.decisionTimedOut)
         #expect(metrics.usedPlannerFallback)
     }

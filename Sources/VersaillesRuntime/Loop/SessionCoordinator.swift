@@ -533,7 +533,7 @@ public actor SessionCoordinator {
             } else {
                 await dependencies.voice.stopSpeaking()
             }
-        case .speechStarted, .speechFinished:
+        case .speechStarted, .speechFinished, .userSpeechStarted:
             break
         }
     }

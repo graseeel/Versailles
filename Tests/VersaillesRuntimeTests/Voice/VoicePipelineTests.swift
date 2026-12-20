@@ -22,6 +22,12 @@ private func pcmChunk(amplitude: Int16, hostTimeNanos: UInt64, samples: Int = 16
 private func loudChunk(at nanos: UInt64) -> AudioChunk { pcmChunk(amplitude: 12_000, hostTimeNanos: nanos) }
 private func silentChunk(at nanos: UInt64) -> AudioChunk { pcmChunk(amplitude: 0, hostTimeNanos: nanos) }
 
+/// `durationNanos` of speech-level audio as 10 ms chunks starting at host time 0,
+/// long enough to count as speech under the default minimum speech time.
+private func speechRun(durationNanos: UInt64 = 300_000_000) -> [AudioChunk] {
+    stride(from: UInt64(0), to: durationNanos, by: 10_000_000).map { loudChunk(at: $0 + 10_000_000) }
+}
+
 private func makeTranscript(text: String, isFinal: Bool) -> Transcript {
     Transcript(
         id: UUID(), text: text, isFinal: isFinal, locale: "pt-BR",
@@ -158,6 +164,93 @@ private func collectEvents(
     }
 }
 
+/// Collects `VoiceEvent`s until `count` events match `target`, the stream ends,
+/// or `timeout` expires. Fails with `Issue.record` on timeout so no test hangs.
+private func collectEvents(
+    from stream: AsyncStream<VoiceEvent>,
+    untilCount count: Int,
+    of target: VoiceEvent,
+    timeout: Duration = .seconds(5),
+    description: String = "expected voice events",
+    sourceLocation: SourceLocation = #_sourceLocation
+) async -> [VoiceEvent] {
+    await withTaskGroup(of: (events: [VoiceEvent], timedOut: Bool).self) { group in
+        group.addTask {
+            var collected: [VoiceEvent] = []
+            var seen = 0
+            for await event in stream {
+                collected.append(event)
+                if event == target {
+                    seen += 1
+                    if seen >= count { break }
+                }
+            }
+            return (collected, false)
+        }
+        group.addTask {
+            do {
+                try await Task.sleep(for: timeout)
+                return ([], true)
+            } catch {
+                return ([], false)
+            }
+        }
+        let first = await group.next() ?? ([], true)
+        group.cancelAll()
+        if first.timedOut {
+            Issue.record("Timed out after \(timeout) waiting for \(description)", sourceLocation: sourceLocation)
+        }
+        return first.events
+    }
+}
+
+/// STT session wrapper that records the appended chunk count at each
+/// `finishInput()` call so noise-rejection tests can verify, by event order
+/// rather than a wall-clock sleep, that no endpoint fired during the noise.
+private actor RecordingFinishSession: SpeechToTextSession {
+    private var appended: [AudioChunk] = []
+    private var finishCounts: [Int] = []
+    nonisolated let transcripts: AsyncThrowingStream<Transcript, Error>
+    private let continuation: AsyncThrowingStream<Transcript, Error>.Continuation
+
+    init() {
+        var cont: AsyncThrowingStream<Transcript, Error>.Continuation?
+        self.transcripts = AsyncThrowingStream { cont = $0 }
+        self.continuation = cont!
+    }
+
+    func append(_ chunk: AudioChunk) async throws {
+        appended.append(chunk)
+    }
+
+    func finishInput() async throws {
+        finishCounts.append(appended.count)
+    }
+
+    func cancel() async {
+        continuation.finish()
+    }
+
+    func appendedChunkCount() -> Int { appended.count }
+    func chunkCountsAtFinish() -> [Int] { finishCounts }
+}
+
+private actor RecordingFinishSTT: SpeechToTextProvider {
+    nonisolated let id = ProviderID(rawValue: "recording-finish-stt")
+    nonisolated let kind = ProviderKind.speechToText
+    nonisolated let displayName = "Recording Finish STT"
+    nonisolated let capabilities: Set<Capability> = [.speechToText, .streamingSpeechToText]
+    private(set) var sessions: [RecordingFinishSession] = []
+
+    func supportedLocales() async -> [String] { ["pt-BR"] }
+
+    func makeSession(locale: String, format: AudioFormat) async throws -> any SpeechToTextSession {
+        let session = RecordingFinishSession()
+        sessions.append(session)
+        return session
+    }
+}
+
 private func pollingUntil(timeoutNanoseconds: UInt64 = 2_000_000_000, _ condition: () async -> Bool) async -> Bool {
     var waited: UInt64 = 0
     while waited < timeoutNanoseconds {
@@ -168,60 +261,160 @@ private func pollingUntil(timeoutNanoseconds: UInt64 = 2_000_000_000, _ conditio
     return await condition()
 }
 
-// MARK: - Detector unit tests
-
-@Suite("VoiceEndpointingDetector")
-struct VoiceEndpointingDetectorTests {
-    @Test func firesAfterSilenceDurationFollowingSpeech() {
-        var detector = VoiceEndpointingDetector(
-            configuration: VoiceEndpointingConfiguration(silenceDuration: .milliseconds(700))
-        )
-        #expect(detector.ingest(loudChunk(at: 0)) == false)
-        #expect(detector.ingest(silentChunk(at: 100_000_000)) == false)
-        #expect(detector.ingest(silentChunk(at: 400_000_000)) == false)
-        #expect(detector.ingest(silentChunk(at: 800_000_000)) == true)
-        // Fires exactly once.
-        #expect(detector.ingest(silentChunk(at: 900_000_000)) == false)
-        #expect(detector.isEnded)
-    }
-
-    @Test func doesNotFireWithoutSpeech() {
-        var detector = VoiceEndpointingDetector()
-        #expect(detector.ingest(silentChunk(at: 0)) == false)
-        #expect(detector.ingest(silentChunk(at: 2_000_000_000)) == false)
-        #expect(!detector.sawSpeech)
-    }
-
-    @Test func speechResetsSilenceWindow() {
-        var detector = VoiceEndpointingDetector(
-            configuration: VoiceEndpointingConfiguration(silenceDuration: .milliseconds(700))
-        )
-        _ = detector.ingest(loudChunk(at: 0))
-        _ = detector.ingest(silentChunk(at: 100_000_000))
-        _ = detector.ingest(loudChunk(at: 500_000_000))
-        #expect(detector.ingest(silentChunk(at: 600_000_000)) == false)
-        #expect(detector.ingest(silentChunk(at: 1_200_000_000)) == false)
-        #expect(detector.ingest(silentChunk(at: 1_400_000_000)) == true)
-    }
-
-    @Test func rmsLevelDistinguishesLoudAndSilentChunks() {
-        #expect(ChunkRMSLevel.level(of: loudChunk(at: 0)) > 0.1)
-        #expect(ChunkRMSLevel.level(of: silentChunk(at: 0)) == 0)
-    }
-}
+// Detector unit tests live in `VoiceEndpointingTests.swift`.
 
 // MARK: - Pipeline tests
 
 @Suite("VoicePipeline")
 struct VoicePipelineTests {
     @Test(.timeLimit(.minutes(1)))
+    func userSpeechStartIsPublishedOnceBeforeTheEndpointAndNeverAsAssistantSpeech() async throws {
+        let chunks = speechRun() + [silentChunk(at: 400_000_000), silentChunk(at: 1_200_000_000)]
+        let input = FakeAudioInput(chunks: chunks)
+        let stt = FakeSpeechToText(script: [makeTranscript(text: "abre o Safari", isFinal: true)])
+        let pipeline = VoicePipeline(dependencies: .init(audioInput: input, speechToText: stt))
+
+        let eventsTask = Task {
+            await collectEvents(
+                from: pipeline.events,
+                description: ".endpointReached",
+                until: { $0 == .endpointReached }
+            )
+        }
+        try await pipeline.start(locale: "pt-BR", format: testFormat)
+        let events = await eventsTask.value
+
+        #expect(events.filter { $0 == .userSpeechStarted }.count == 1)
+        let started = events.firstIndex(of: .userSpeechStarted)
+        let endpoint = events.firstIndex(of: .endpointReached)
+        #expect(started != nil && endpoint != nil && started! < endpoint!)
+        // `.speechStarted(String)` stays the assistant's own speech (TTS).
+        #expect(!events.contains { if case .speechStarted = $0 { true } else { false } })
+        await pipeline.stop()
+    }
+
+    /// A 40 ms click followed by 1.5 s of quiet.
+    private static func clickThenQuiet() -> [AudioChunk] {
+        (1...4).map { loudChunk(at: UInt64($0) * 10_000_000) }
+            + stride(from: UInt64(100_000_000), through: 1_500_000_000, by: 100_000_000).map { silentChunk(at: $0) }
+    }
+
+    /// Short drain timeout so an endpoint, if one fires, is published within the observation window.
+    private static let quickDrain = Duration.milliseconds(50)
+
+    @Test(.timeLimit(.minutes(1)))
+    func aNoiseBurstRaisesNeitherSpeechStartNorEndpoint() async throws {
+        // Append a real-speech sentinel turn after the click + quiet window so
+        // the test waits for a deterministic event (.endpointReached) instead
+        // of a fixed wall-clock window. Because `events` and `finishInput()`
+        // are strictly ordered, the sentinel's endpoint proves the click phase
+        // was fully ingested without raising .userSpeechStarted or .endpointReached.
+        let noiseChunks = Self.clickThenQuiet()
+        let sentinelTurn = speechRun().map {
+            AudioChunk(format: $0.format, data: $0.data, hostTimeNanos: $0.hostTimeNanos + 2_000_000_000)
+        }
+        let sentinelChunks = sentinelTurn + [
+            silentChunk(at: 2_400_000_000),
+            silentChunk(at: 3_200_000_000),
+        ]
+        let chunks = noiseChunks + sentinelChunks
+        let input = FakeAudioInput(chunks: chunks)
+        let stt = RecordingFinishSTT()
+        let pipeline = VoicePipeline(
+            dependencies: .init(audioInput: input, speechToText: stt),
+            configuration: VoiceEndpointingConfiguration(finalDrainTimeout: Self.quickDrain)
+        )
+
+        let eventsTask = Task {
+            await collectEvents(
+                from: pipeline.events,
+                description: "sentinel .endpointReached",
+                until: { $0 == .endpointReached }
+            )
+        }
+        try await pipeline.start(locale: "pt-BR", format: testFormat)
+        let events = await eventsTask.value
+
+        let sessions = await stt.sessions
+        #expect(sessions.count == 1)
+        #expect(await sessions.first?.appendedChunkCount() == chunks.count)
+        // Only the sentinel turn ended — never the click burst.
+        #expect(await sessions.first?.chunkCountsAtFinish() == [chunks.count])
+        #expect(events.filter { $0 == .userSpeechStarted }.count == 1)
+        #expect(events.filter { $0 == .endpointReached }.count == 1)
+        await pipeline.stop()
+    }
+
+    /// The same audio with the check disabled: proves the test above can see events at all.
+    @Test(.timeLimit(.minutes(1)))
+    func withTheMinimumDisabledTheSameClickStartsAndEndsATurn() async throws {
+        let chunks = Self.clickThenQuiet()
+        let input = FakeAudioInput(chunks: chunks)
+        let stt = FakeSpeechToText(script: [])
+        let pipeline = VoicePipeline(
+            dependencies: .init(audioInput: input, speechToText: stt),
+            configuration: VoiceEndpointingConfiguration(
+                finalDrainTimeout: Self.quickDrain,
+                minimumSpeechDuration: .zero
+            )
+        )
+
+        let eventsTask = Task {
+            await collectEvents(
+                from: pipeline.events,
+                description: ".endpointReached",
+                until: { $0 == .endpointReached }
+            )
+        }
+        try await pipeline.start(locale: "pt-BR", format: testFormat)
+        let events = await eventsTask.value
+        #expect(events.contains(.userSpeechStarted))
+        #expect(events.contains(.endpointReached))
+        await pipeline.stop()
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func eachTurnPublishesItsOwnUserSpeechStart() async throws {
+        let secondTurn = speechRun().map {
+            AudioChunk(format: $0.format, data: $0.data, hostTimeNanos: $0.hostTimeNanos + 2_000_000_000)
+        }
+        let chunks = speechRun()
+            + [silentChunk(at: 400_000_000), silentChunk(at: 1_200_000_000)]
+            + secondTurn
+            + [silentChunk(at: 2_400_000_000), silentChunk(at: 3_200_000_000)]
+        let input = FakeAudioInput(chunks: chunks)
+        let stt = FakeSpeechToText(script: [])
+        let pipeline = VoicePipeline(
+            dependencies: .init(audioInput: input, speechToText: stt),
+            configuration: VoiceEndpointingConfiguration(finalDrainTimeout: Self.quickDrain)
+        )
+
+        let eventsTask = Task {
+            await collectEvents(
+                from: pipeline.events,
+                untilCount: 2,
+                of: .endpointReached,
+                description: "two .endpointReached events"
+            )
+        }
+        try await pipeline.start(locale: "pt-BR", format: testFormat)
+        let events = await eventsTask.value
+        #expect(events.filter { $0 == .userSpeechStarted }.count == 2)
+        #expect(events.filter { $0 == .endpointReached }.count == 2)
+        // Each turn's speech start comes before that turn's endpoint.
+        #expect(events.filter { $0 == .userSpeechStarted || $0 == .endpointReached } == [
+            .userSpeechStarted, .endpointReached, .userSpeechStarted, .endpointReached,
+        ])
+        await pipeline.stop()
+    }
+
+    @Test(.timeLimit(.minutes(1)))
     func endpointingBySilenceFinishesInputAndEmitsEvent() async throws {
-        // Loud speech, then 800 ms of silence (host timestamps drive the detector).
-        let chunks = [
-            loudChunk(at: 0),
-            silentChunk(at: 100_000_000),
+        // 300 ms of speech, then 800 ms of silence (host timestamps drive the detector).
+        let chunks = speechRun() + [
             silentChunk(at: 400_000_000),
             silentChunk(at: 800_000_000),
+            silentChunk(at: 1_200_000_000),
         ]
         let input = FakeAudioInput(chunks: chunks)
         let stt = FakeSpeechToText(script: [makeTranscript(text: "olá", isFinal: true)])
@@ -247,10 +440,9 @@ struct VoicePipelineTests {
 
     @Test(.timeLimit(.minutes(1)))
     func transcriptsAreForwardedInOrderBeforeEndpoint() async throws {
-        let chunks = [
-            loudChunk(at: 0),
-            silentChunk(at: 100_000_000),
-            silentChunk(at: 900_000_000),
+        let chunks = speechRun() + [
+            silentChunk(at: 400_000_000),
+            silentChunk(at: 1_200_000_000),
         ]
         let input = FakeAudioInput(chunks: chunks)
         let partial = makeTranscript(text: "olá", isFinal: false)
@@ -588,10 +780,9 @@ struct VoicePipelineTests {
             }
         }
 
-        let input = FakeAudioInput(chunks: [
-            loudChunk(at: 0),
-            silentChunk(at: 100_000_000),
-            silentChunk(at: 900_000_000),
+        let input = FakeAudioInput(chunks: speechRun() + [
+            silentChunk(at: 400_000_000),
+            silentChunk(at: 1_200_000_000),
         ])
         let config = VoiceEndpointingConfiguration(finalDrainTimeout: .seconds(2))
         let pipeline = VoicePipeline(
@@ -934,9 +1125,9 @@ struct VoicePipelineTests {
         }
 
         try await pipeline.start(locale: "pt-BR", format: testFormat)
-        input.emit(loudChunk(at: 0))
-        input.emit(silentChunk(at: 100_000_000))
-        input.emit(silentChunk(at: 900_000_000))
+        for chunk in speechRun() { input.emit(chunk) }
+        input.emit(silentChunk(at: 400_000_000))
+        input.emit(silentChunk(at: 1_200_000_000))
 
         let emittedError = await errorTask.value
         let isListeningAfterError = await pipeline.isListeningNow
@@ -1288,10 +1479,9 @@ struct VoicePipelineTests {
         }
 
         let stt = StuckFinishSTT()
-        let input = FakeAudioInput(chunks: [
-            loudChunk(at: 0),
-            silentChunk(at: 100_000_000),
-            silentChunk(at: 900_000_000),
+        let input = FakeAudioInput(chunks: speechRun() + [
+            silentChunk(at: 400_000_000),
+            silentChunk(at: 1_200_000_000),
         ])
         let pipeline = VoicePipeline(dependencies: .init(audioInput: input, speechToText: stt))
 

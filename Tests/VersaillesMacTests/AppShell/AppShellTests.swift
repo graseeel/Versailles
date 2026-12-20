@@ -1,5 +1,6 @@
 import AppKit
 import Carbon.HIToolbox
+import CryptoKit
 import SwiftUI
 import Testing
 import VersaillesCore
@@ -19,6 +20,7 @@ private struct Fixture {
     let microphone = FakeAudioInput()
     let overlay: FakeOverlay
     let permissions: FakePermissionsProvider
+    let transport = MockHTTPTransport()
     let secrets = InMemorySecretStore()
     let shortcut = GlobalShortcut {}
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -27,7 +29,8 @@ private struct Fixture {
     let store: ConfigurationStore
     let progress: OnboardingStateStore
 
-    init(granted: Bool = true, successfulDemo: Bool = true, approve: Bool = false) throws {
+    init(granted: Bool = true, successfulDemo: Bool = true, approve: Bool = false,
+         parakeetManager: ParakeetModelManager = .init()) throws {
         overlay = FakeOverlay(defaultConfirmationResponse: approve)
         permissions = FakePermissionsProvider(statuses: granted
             ? Dictionary(uniqueKeysWithValues: OnboardingFlow.minimumRequiredPermissions.map { ($0, .granted) })
@@ -39,10 +42,10 @@ private struct Fixture {
             osVersion: OSVersion(major: 27, minor: 3, patch: 0)))
         let defaults = try #require(UserDefaults(suiteName: suite))
         model = ShellModel(permissions: permissions, hardware: hardware, secrets: secrets,
-            transport: MockHTTPTransport(), factories: PlatformProviderFactories(
+            transport: transport, factories: PlatformProviderFactories(
                 makeJev: { entry, _, _ in FakeDecisionProvider(id: entry.id) },
                 makeAppleSpeech: { entry in FakeSpeechToText(id: entry.id) }),
-            shortcut: shortcut, store: store, progress: progress, defaults: defaults,
+            shortcut: shortcut, store: store, progress: progress, defaults: defaults, parakeetManager: parakeetManager,
             runDemo: { command in successfulDemo && command == "abre a Calculadora" }, onMute: { _ in })
     }
 
@@ -61,12 +64,39 @@ private struct Fixture {
             observer: observer, gateEnrichment: enrichment)
     }
 
+    func connectChatGPT() async throws {
+        let session = ChatGPTSession(secretStore: secrets, transport: transport)
+        try await session.save(ChatGPTRegistration(hostID: "urn:uuid:test", clientID: "oaiapp_test", email: "ana@example.com"))
+        try await session.save(ChatGPTTokens(clientID: "oaiapp_test", access: Secret(UUID().uuidString),
+            refresh: Secret(UUID().uuidString), identity: Secret(UUID().uuidString),
+            scopes: ["chatgpt.tokens.use.direct"], expiresAt: Date() + 3600))
+    }
+
     func reachProviders() async throws {
         await model.load()
         try await model.next()
         try await model.next()
         try await model.choose(.appleSpeech)
         try await model.next()
+    }
+}
+
+/// Simulates a native load that cannot return immediately on task cancellation.
+private actor StalledWarmup {
+    private var continuation: CheckedContinuation<Void, Never>?
+    private(set) var cancelled = false
+    var waiting: Bool { continuation != nil }
+    func warmUp() async {
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation = $0 }
+        } onCancel: {
+            Task { await self.recordCancellation() }
+        }
+    }
+    private func recordCancellation() { cancelled = true }
+    func release() {
+        continuation?.resume()
+        continuation = nil
     }
 }
 
@@ -1066,6 +1096,456 @@ struct AppShellTests {
         #expect(!model.canContinue)
     }
 
+    @Test func mareFliesStraightThenFoldsBeforeDocking() {
+        let size = CGSize(width: 1440, height: 900)
+        let anchor = CGPoint(x: 720, y: 0)
+        #expect(MareFlight.crease(0.9) == 0)
+        #expect(MareFlight.bend(0.9) == 0)
+        #expect(MareFlight.crease(1.2) > 0 && MareFlight.crease(1.2) < 1)
+        #expect(abs(MareFlight.bend(2.1) - 1) < 0.04)
+        let end = MareFlight.track(3.04, size: size, source: anchor)
+        #expect(abs(end.x - anchor.x) < 0.01)
+        #expect(end.y < anchor.y)
+    }
+
+    @Test func parakeetCancelFromControlStopsTransfer() async throws {
+        actor Calls {
+            var cancels = 0, downloads = 0
+            func cancel() { cancels += 1 }
+            func download() { downloads += 1 }
+        }
+        let calls = Calls()
+        let service = ParakeetService(attribution: "CC BY 4.0", size: 630_000_000, current: { .missing },
+            changes: { AsyncStream { $0.finish() } },
+            download: { await calls.download(); try await Task.sleep(for: .seconds(30)) },
+            cancel: { await calls.cancel() }, remove: {},
+            warmUp: { Issue.record("Unexpected warmup") }, readyProvider: { nil })
+        let control = ParakeetControl(service: service)
+        await control.observe()
+        #expect(control.status == .missing)
+        await #expect(throws: VersaillesError.self) { try await control.prepare() }
+        control.download()
+        #expect(control.status == .downloading(nil))
+        for _ in 0..<50 where await calls.downloads == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(await calls.downloads == 1)
+        control.cancel()
+        for _ in 0..<40 where control.status != .missing { try await Task.sleep(for: .milliseconds(25)) }
+        #expect(control.status == .missing)
+        for _ in 0..<50 where await calls.cancels == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(await calls.cancels == 1)
+        control.download()
+        #expect(control.status == .downloading(nil))
+        control.cancel()
+        for _ in 0..<40 where control.status != .missing { try await Task.sleep(for: .milliseconds(25)) }
+        #expect(control.status == .missing)
+    }
+
+    @Test func lostShortcutReleaseExpiresWithoutActivation() async throws {
+        let feedback = GlobalShortcut.Feedback()
+        feedback.update(true, lifetime: .milliseconds(20))
+        #expect(feedback.pressed)
+        for _ in 0..<50 where feedback.pressed { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(!feedback.pressed)
+    }
+
+    @Test func providerDraftClearsTheKeyImmediatelyOnSaveAndLocalTest() async throws {
+        let fixture = try Fixture()
+        defer { fixture.clean() }
+        try await fixture.reachProviders()
+        let draft = ProviderDraft(.jev())
+        for operation in [ProviderDraft.Operation.test, .save] {
+            var closed = false
+            draft.key = UUID().uuidString
+            draft.submit(operation, model: fixture.model) { closed = true }
+            // Check before dismissal, even when the editor stays open.
+            #expect(draft.key.isEmpty)
+            for _ in 0..<100 where fixture.model.busy { try await Task.sleep(for: .milliseconds(10)) }
+            #expect(closed == (operation == .save))
+            #expect(draft.key.isEmpty)
+            #expect(fixture.transport.recordedRequests().isEmpty)
+        }
+    }
+
+    @Test func warmupReleasesUIOnCancelAndTimeoutEvenIfInferenceStalls() async throws {
+        for byUser in [true, false] {
+            let speech = StalledWarmup()
+            let service = ParakeetService(attribution: "", size: 1, current: { .ready },
+                changes: { AsyncStream { $0.finish() } }, download: {}, cancel: {}, remove: {},
+                warmUp: { await speech.warmUp() }, readyProvider: { nil })
+            let control = ParakeetControl(service: service)
+            await control.observe()
+            let timeout: Duration = byUser ? .seconds(5) : .milliseconds(250)
+            let work = Task {
+                let start = ContinuousClock.now
+                defer {
+                    // Under Aqua load the main actor can resume the observer after the timer fired.
+                    if !byUser { #expect(start.duration(to: .now) >= timeout) }
+                }
+                try await control.prepare(timeout: timeout)
+            }
+            for _ in 0..<100 where await !speech.waiting { try await Task.sleep(for: .milliseconds(5)) }
+            #expect(await speech.waiting)
+            if byUser {
+                #expect(control.preparing)
+                control.cancelPreparation()
+            }
+            for _ in 0..<100 where control.preparing { try await Task.sleep(for: .milliseconds(10)) }
+            #expect(!control.preparing)
+            for _ in 0..<50 where await !speech.cancelled { try await Task.sleep(for: .milliseconds(5)) }
+            #expect(await speech.cancelled)
+            await speech.release()
+            if byUser {
+                await #expect(throws: CancellationError.self) { try await work.value }
+            } else {
+                await #expect(throws: ParakeetControl.PreparationError.timedOut) { try await work.value }
+            }
+            #expect(control.status == .ready)
+        }
+    }
+
+    @Test func inspectingParakeetInAnEmptyDirectoryDoesNotInstallAnything() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let manager = ParakeetModelManager(modelDirectory: folder)
+        let service = ParakeetService.using(manager)
+        #expect(await service.current() == .missing)
+        #expect(await service.parakeetModelState() == .notDownloaded)
+        #expect(await service.readyProvider() == nil)
+        await #expect(throws: VersaillesError.self) { try await service.warmUp() }
+        #expect(service.size == manager.expectedDownloadSize)
+        #expect(service.attribution == ParakeetModelAttribution.displayText)
+        let stream = await service.changes()
+        var iterator = stream.makeAsyncIterator()
+        #expect(await iterator.next() == .missing)
+        #expect(!FileManager.default.fileExists(atPath: folder.path))
+    }
+
+    @Test func parakeetPreparesOnlyAVerifiedModelWithoutOpeningASpeechSession() async throws {
+        actor Warmups {
+            var count = 0
+            func record() { count += 1 }
+        }
+        let warmups = Warmups()
+        func make(_ state: ParakeetCard.Status) -> ParakeetControl {
+            let service = ParakeetService(
+                attribution: "test", size: 630_000_000, current: { state },
+                changes: { AsyncStream { $0.finish() } },
+                download: { Issue.record("Unexpected download") },
+                cancel: {}, remove: { Issue.record("Unexpected removal") },
+                warmUp: { await warmups.record() },
+                readyProvider: { Issue.record("Preparation requested a speech session"); return nil })
+            return ParakeetControl(service: service)
+        }
+        let missing = make(.missing)
+        await missing.observe()
+        await #expect(throws: VersaillesError.self) { try await missing.prepare() }
+        let ready = make(.ready)
+        await ready.observe()
+        #expect(await ready.service.parakeetModelState() == .ready)
+        #expect(await warmups.count == 0)
+        try await ready.prepare()
+        #expect(!ready.preparing)
+        #expect(await warmups.count == 1)
+    }
+
+    @Test func voiceProvidersReturnsParakeetOrMissingCapabilityEvenWithCloudAvailable() async throws {
+        // A tiny verified manifest exercises the real manager and provider without loading Core ML.
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let data = Data("fixture".utf8)
+        let file = ParakeetModelFile(path: "model.bin", size: Int64(data.count),
+                                     sha256: SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined())
+        try data.write(to: directory.appendingPathComponent(file.path))
+        let manager = ParakeetModelManager(modelDirectory: directory, files: [file])
+        let fixture = try Fixture(parakeetManager: manager)
+        defer { fixture.clean() }
+        try await fixture.reachProviders()
+        let model = fixture.model
+        let cloud = ConfiguredProvider.openAISpeechToText(priority: 500, enabled: true)
+        try await model.save(cloud, key: Secret(UUID().uuidString))
+        try await model.choose(.cloudBYOK)
+        let (available, _) = try await model.voiceProviders()
+        #expect(available.id == cloud.id)
+
+        // Restore a validated selection before the voice settings card has ever appeared.
+        try await model.flow.selectSpeechEngine(.parakeetLocal)
+        try await model.flow.persist()
+        await model.load()
+        try #require(model.state.selectedSpeechEngine == .parakeetLocal)
+        let (speech, _) = try await model.voiceProviders()
+        #expect(speech.id.rawValue == "parakeet-local")
+        let local = try #require(speech as? ParakeetSpeechToTextProvider)
+        let (again, _) = try await model.voiceProviders()
+        #expect(again as? ParakeetSpeechToTextProvider === local)
+
+        try await manager.remove()
+        #expect(model.state.selectedSpeechEngine == .parakeetLocal)
+        await #expect(throws: VersaillesError.missingCapability("speech")) {
+            _ = try await model.voiceProviders()
+        }
+        #expect(fixture.transport.recordedRequests().isEmpty)
+        #expect(fixture.microphone.recordedConfigurations().isEmpty)
+    }
+
+    @Test func setupClampsToSmallAndSecondaryDisplays() {
+        let panel = CGRect(x: 890, y: 810, width: 680, height: 590)
+        for visible in [CGRect(x: -1440, y: 25, width: 1440, height: 825),
+                        CGRect(x: 0, y: -512, width: 640, height: 480)] {
+            let fitted = ShellWindow.fittedFrame(panel, in: visible)
+            #expect(visible.contains(fitted))
+            #expect(fitted.width == min(864, visible.width))
+            #expect(fitted.height == min(554, visible.height))
+        }
+    }
+
+    @Test func providerResultsStayWithTheirOwnersAcrossReorderAndReload() async throws {
+        let fixture = try Fixture()
+        defer { fixture.clean() }
+        try await fixture.reachProviders()
+        let model = fixture.model
+        let jev = ConfiguredProvider.jev()
+        let text = ConfiguredProvider.openAI()
+        let jevURL = try #require(jev.baseURL?.appendingPathComponent("systemone"))
+        let modelsURL = try #require(text.baseURL?.appendingPathComponent("models"))
+        let rejected = #"{"detail":[{"msg":"Modelo de teste inválido","input":"private-input"}]}"#
+        fixture.transport.addResponse(.init(statusCode: 422, body: Data(rejected.utf8)), for: jevURL)
+        fixture.transport.addResponse(.init(statusCode: 200, body: Data(#"{"data":[]}"#.utf8)), for: modelsURL)
+        try await model.save(jev, key: Secret(UUID().uuidString))
+        try await model.save(text, key: Secret(UUID().uuidString))
+        #expect(model.connectionStatuses[jev.id]?.state == .keySaved)
+        #expect(model.connectionStatuses[text.id]?.state == .keySaved)
+        #expect(fixture.transport.recordedRequests().isEmpty)
+
+        await model.checkJevWithRealCall(jev)
+        let failure = try #require(model.connectionError(for: jev.id))
+        #expect(failure.contains("422") && failure.contains("Modelo de teste inválido"))
+        #expect(!failure.contains("private-input"))
+        #expect(failure == model.notice)
+        await model.checkProvider(text)
+        try await model.moveProvider(jev.id, to: 1)
+        #expect(model.connectionStatuses[jev.id]?.state == .failed)
+        #expect(model.connectionStatuses[text.id]?.state == .verified)
+        #expect(model.connectionError(for: jev.id) == failure)
+        #expect(model.connectionError(for: text.id) == nil)
+        try await model.flow.persist()
+        let stored = try Data(contentsOf: fixture.progress.fileURL)
+        #expect(stored.range(of: Data("Modelo de teste".utf8)) == nil)
+
+        await model.load()
+        #expect(model.ready && model.notice == nil)
+        #expect(model.connectionStatuses == (await model.flow.connectionStatuses(in: model.configuration)))
+        #expect(model.connectionStatuses[text.id]?.state == .verified)
+        #expect(model.connectionStatuses[jev.id]?.state == .failed)
+        #expect(model.connectionError(for: jev.id) == "O provedor recusou o pedido de teste.")
+        #expect(fixture.transport.recordedRequests().count == 2)
+
+        try await model.save(text.withModel("another-model"))
+        #expect(model.connectionStatuses[text.id]?.state == .keySaved)
+        #expect(model.connectionStatuses[jev.id]?.state == .failed)
+        try await model.save(jev, key: Secret(UUID().uuidString))
+        #expect(model.connectionStatuses[jev.id]?.state == .keySaved)
+        #expect(model.connectionError(for: jev.id) == nil)
+    }
+
+    @Test func localJevCheckCannotCertifyOrEraseTheLastExplicitCall() async throws {
+        let fixture = try Fixture()
+        defer { fixture.clean() }
+        try await fixture.reachProviders()
+        let model = fixture.model
+        let entry = ConfiguredProvider.jev()
+        let endpoint = try #require(entry.baseURL?.appendingPathComponent("systemone"))
+        await model.checkProvider(entry)
+        #expect(model.connectionError(for: entry.id) != nil)
+        try await model.save(entry, key: Secret(UUID().uuidString))
+        await model.checkProvider(entry)
+        #expect(model.connectionError(for: entry.id) == nil)
+        #expect(model.connectionStatuses[entry.id]?.state == .keySaved)
+        #expect(fixture.transport.recordedRequests().isEmpty)
+
+        fixture.transport.addResponse(.init(statusCode: 429, body: Data()), for: endpoint)
+        await model.checkJevWithRealCall(entry)
+        await model.checkProvider(entry)
+        #expect(model.connectionStatuses[entry.id]?.state == .failed)
+        #expect(model.connectionError(for: entry.id)?.contains("429") == true)
+        let body = #"{"model":"jev-1.16.0","answers":{"ping":{"type":"noul","noul":0.71}}}"#
+        fixture.transport.addResponse(.init(statusCode: 200, body: Data(body.utf8)), for: endpoint)
+        await model.checkJevWithRealCall(entry)
+        await model.checkProvider(entry)
+        #expect(model.connectionStatuses[entry.id]?.state == .verified)
+        #expect(model.connectionStatuses[entry.id]?.detailPtBR == "Funcionou numa chamada real.")
+        #expect(model.connectionError(for: entry.id) == nil)
+        #expect(fixture.transport.recordedRequests().count == 2)
+    }
+
+    @Test func chatGPTBadgeTracksSignOutAndRejectedSessions() async throws {
+        let fixture = try Fixture()
+        defer { fixture.clean() }
+        try await fixture.reachProviders()
+        let model = fixture.model
+        let entry = ConfiguredProvider.chatGPTSubscription()
+        try await model.save(entry)
+        let badge = ProviderBadge(model: model, entry: entry)
+        #expect(badge.label == "Entre com o ChatGPT")
+        let account = model.chatGPT
+        #expect(!account.takePlanNotice())
+        try await fixture.connectChatGPT()
+        await model.load()
+        #expect(model.chatGPT === account)
+        #expect(badge.label == "Conectado como ana@example.com")
+        #expect(account.takePlanNotice())
+        #expect(!account.takePlanNotice())
+        let endpoint = try #require(entry.baseURL?.appendingPathComponent("models"))
+        fixture.transport.addResponse(.init(statusCode: 200, body: Data(#"{"models":[]}"#.utf8)), for: endpoint)
+        await model.checkProvider(entry)
+        #expect(model.connectionStatuses[entry.id]?.state == .verified)
+        #expect(badge.label == "Conectado como ana@example.com")
+        fixture.transport.addResponse(.init(statusCode: 200, body: Data()), for: ChatGPTEndpoints().revoke)
+        account.signOut()
+        await account.settle()
+        for _ in 0..<100 where model.connectionStatuses[entry.id]?.state != .keySaved ||
+            !model.issues.contains(where: { $0.providerID == entry.id && $0.kind == .missingSecret }) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(badge.label == "Entre com o ChatGPT")
+        #expect(model.connectionStatuses[entry.id]?.state == .keySaved)
+        #expect(model.issues.contains { $0.providerID == entry.id && $0.kind == .missingSecret })
+        try await fixture.connectChatGPT()
+        await model.load()
+        #expect(!account.takePlanNotice())
+        fixture.transport.addResponse(.init(statusCode: 401, body: Data()), for: endpoint)
+        await model.checkProvider(entry)
+        #expect(badge.label == "Entre com o ChatGPT")
+        #expect(model.connectionError(for: entry.id) == "Entre de novo com o ChatGPT.")
+    }
+
+    @Test func chatGPTBadgeAsksToSignInAfterExternal401OrInvalidGrant() async throws {
+        let fixture = try Fixture()
+        defer { fixture.clean() }
+        try await fixture.reachProviders()
+        let model = fixture.model
+        let entry = ConfiguredProvider.chatGPTSubscription()
+        try await model.save(entry)
+        try await fixture.connectChatGPT()
+        await model.load()
+
+        let endpoint = try #require(entry.baseURL?.appendingPathComponent("models"))
+        fixture.transport.addResponse(.init(statusCode: 200, body: Data(#"{"models":[]}"#.utf8)), for: endpoint)
+        await model.checkProvider(entry)
+        let badge = ProviderBadge(model: model, entry: entry)
+        #expect(model.connectionStatuses[entry.id]?.state == .verified)
+        #expect(badge.label == "Conectado como ana@example.com")
+
+        // Simulate a 401 coming from a generator (not from checkProvider): tokens stay in Keychain
+        // marked rejected, so the last persisted status is still `.verified`.
+        let session = ChatGPTSession(secretStore: fixture.secrets, transport: fixture.transport)
+        let access = try await session.accessToken()
+        await session.reject(access)
+        await model.refreshConnectionStatuses()
+        #expect(model.connectionStatuses[entry.id]?.state == .verified)
+        #expect(!model.chatGPT.isConnected)
+        #expect(badge.label == "Entre com o ChatGPT")
+
+        // Simulate `invalid_grant` removing the session while status is still `.verified`.
+        try await fixture.connectChatGPT()
+        await model.refreshConnectionStatuses()
+        #expect(badge.label == "Conectado como ana@example.com")
+        try await fixture.secrets.removeSecret(for: ChatGPTSecretStoreAdapter.ref(for: .session))
+        await model.refreshConnectionStatuses()
+        #expect(!model.chatGPT.isConnected)
+        #expect(badge.label == "Entre com o ChatGPT")
+    }
+
+    @Test func chatGPTListsBeforeSavingAndPreservesTheAccountAndCatalogOrder() async throws {
+        let fixture = try Fixture()
+        defer { fixture.clean() }
+        try await fixture.reachProviders()
+        let model = fixture.model
+        let entry = ConfiguredProvider.chatGPTSubscription()
+        let endpoint = try #require(entry.baseURL?.appendingPathComponent("models"))
+        try await fixture.connectChatGPT()
+        let sessionRef = try #require(entry.secretRef)
+        let original = try #require(try await fixture.secrets.secret(for: sessionRef))
+        let catalog = #"{"models":[{"slug":"zeta","visibility":"list"},{"slug":"interno","visibility":"hide"},{"slug":"alpha","visibility":"list"}]}"#
+        fixture.transport.addResponse(.init(statusCode: 200, body: Data(catalog.utf8)), for: endpoint)
+        #expect(await model.availableModels(entry, key: nil) == ["zeta", "alpha"])
+        #expect(!model.configuration.providers.contains { $0.id == entry.id })
+        try await model.save(entry, key: Secret(UUID().uuidString))
+        let draft = ProviderDraft(entry)
+        draft.key = UUID().uuidString
+        draft.entry.model = "zeta"
+        draft.submit(.save, model: model) {}
+        for _ in 0..<100 where model.busy { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(model.configuration.providers.first { $0.id == entry.id }?.model == "zeta")
+        #expect(try await fixture.secrets.secret(for: sessionRef) == original)
+        #expect(await model.availableModels(draft.entry, key: nil) == ["zeta", "alpha"])
+        #expect(fixture.transport.recordedRequests().count == 2)
+    }
+
+    @Test func modelListingShowsErrorsByProviderAndRecoversWithoutSaving() async throws {
+        let fixture = try Fixture()
+        defer { fixture.clean() }
+        try await fixture.reachProviders()
+        let model = fixture.model
+        let entry = ConfiguredProvider.quebraGalho()
+        let endpoint = try #require(entry.baseURL?.appendingPathComponent("models"))
+        let listing = ModelListing()
+        let key = Secret(UUID().uuidString)
+        fixture.transport.addResponse(.init(statusCode: 401, body: Data()), for: endpoint)
+        func load(key: Secret?) async throws {
+            listing.load(model: model) { (entry, key) }
+            #expect(listing.loading)
+            listing.load(model: model) { Issue.record("Duplicate request"); return (entry, key) }
+            for _ in 0..<100 where listing.loading { try await Task.sleep(for: .milliseconds(10)) }
+            #expect(!listing.loading && !model.busy)
+        }
+        try await load(key: key)
+        #expect(listing.catalog == nil)
+        let draftError = try #require(listing.error)
+        #expect(draftError == model.notice)
+        #expect(!draftError.contains(key.reveal()))
+        #expect(model.modelListErrors.isEmpty)
+        #expect(await fixture.secrets.allRefs().isEmpty)
+        try await model.save(entry, key: key)
+        try await load(key: nil)
+        #expect(model.modelListErrors == [entry.id: draftError])
+        #expect(model.connectionStatuses[entry.id]?.state == .keySaved)
+        let data = Data(#"{"data":[{"id":"zeta"},{"id":"alpha"},{"id":"zeta"}]}"#.utf8)
+        fixture.transport.addResponse(.init(statusCode: 200, body: data), for: endpoint)
+        try await load(key: nil)
+        let catalog = try #require(listing.catalog)
+        #expect(catalog.names == ["alpha", "zeta"])
+        #expect(catalog.matching("  ALP ") == ["alpha"])
+        #expect(catalog.matching("missing").isEmpty)
+        #expect(listing.error == nil && model.notice == nil && model.modelListErrors.isEmpty)
+        #expect(fixture.transport.recordedRequests().count == 3)
+        #expect(try fixture.store.load().providers.first(where: { $0.id == entry.id })?.model == entry.model)
+    }
+
+    @Test func providerEditsAndJevProbeStayLocalUntilExplicitAction() async throws {
+        let fixture = try Fixture()
+        defer { fixture.clean() }
+        try await fixture.reachProviders()
+        let model = fixture.model
+        let entry = ConfiguredProvider.jev()
+        try await model.save(entry, key: Secret(UUID().uuidString))
+        await model.checkProvider(entry)
+        try await model.moveProvider(entry.id, to: 1)
+        #expect(try fixture.store.load().groupedForUI()[0].entries.last?.provider.id == entry.id)
+        #expect(fixture.transport.recordedRequests().isEmpty)
+        // The paid path is exercised only against the fixture's in-memory transport.
+        await model.checkJevWithRealCall(entry)
+        #expect(fixture.transport.recordedRequests().count == 1)
+        let custom = try model.newProvider(.openAI, title: "Example", address: "https://example.org/v1", name: "models")
+        let endpoint = try #require(URL(string: "https://example.org/v1/models"))
+        fixture.transport.addResponse(.init(statusCode: 200, body: Data(#"{"data":[{"id":"example-model"}]}"#.utf8)),
+                                      for: endpoint)
+        let models = await model.availableModels(custom, key: Secret(UUID().uuidString))
+        #expect(models == ["example-model"])
+        #expect(await fixture.secrets.allRefs() == [entry.secretRef].compactMap { $0 })
+        #expect(!model.configuration.providers.contains { $0.id == custom.id })
+    }
+
     @Test func presetPriorityKeyAndOfflineProbePersistWithoutSecrets() async throws {
         let fixture = try Fixture()
         defer { fixture.clean() }
@@ -1222,6 +1702,477 @@ struct AppShellPanelTests {
         _ = SendEventToEventTarget(release, GetApplicationEventTarget())
         try await Task.sleep(for: .milliseconds(35))
         #expect(activations == 1)
+    }
+
+    private func shortcutEvent(_ type: NSEvent.EventType, _ flags: NSEvent.ModifierFlags, _ code: UInt16) throws -> NSEvent {
+        let characters = type == .keyDown ? " " : ""
+        return try #require(NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags,
+            timestamp: 0, windowNumber: 0, context: nil, characters: characters,
+            charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code))
+    }
+
+    @Test func shortcutEditorHidesCancelledAttemptsButKeepsRegistrationFailures() async throws {
+        let recorder = ShortcutRecorder(commitDelay: .zero, suspend: {}, resume: {},
+                                        apply: { _ in throw GlobalShortcut.ShortcutError.unavailable }, announce: { _ in })
+        defer { recorder.cancel() }
+        let reserved = try shortcutEvent(.keyDown, .command, 0x31)
+        recorder.start(window: nil)
+        #expect(recorder.consume(reserved))
+        #expect(recorder.editorWarning == ShortcutRules.Refusal.reserved.message)
+        recorder.cancel()
+        #expect(recorder.editorWarning == nil)
+
+        recorder.start(window: nil)
+        let valid = try shortcutEvent(.keyDown, .option, 0x31)
+        #expect(recorder.consume(valid))
+        await recorder.settle()
+        #expect(recorder.editorWarning == "Esse atalho já está em uso por outro app")
+    }
+
+    @Test func shortcutKeycapsShowEachLivePressWithReducedMotion() throws {
+        let recorder = ShortcutRecorder(commitDelay: .seconds(10), suspend: {}, resume: {}, apply: { _ in },
+                                        announce: { _ in })
+        defer { recorder.cancel() }
+        func send(_ type: NSEvent.EventType, _ flags: NSEvent.ModifierFlags, _ code: UInt16) throws {
+            let event = try shortcutEvent(type, flags, code)
+            #expect(recorder.consume(event))
+        }
+        func checkPressed(_ expected: Int) throws {
+            for scheme in [ColorScheme.light, .dark] {
+                let row = ShortcutKeyRow(recorder: recorder, current: "Option+Space",
+                                         pressed: false, optionDown: false, reduced: true)
+                    .frame(width: 360).environment(\.colorScheme, scheme)
+                let renderer = ImageRenderer(content: row)
+                renderer.scale = 1
+                let image = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
+                // Cross the solid part of the key faces above the legends, skipping shadows and outlines.
+                var visibleKeys = 0
+                var width = 0
+                for x in 0..<image.pixelsWide {
+                    let color = try #require(image.colorAt(x: x, y: image.pixelsHigh / 2 - 20)?.usingColorSpace(.sRGB))
+                    if color.alphaComponent > 0.95 && color.blueComponent - color.redComponent > 0.45 {
+                        width += 1
+                    } else {
+                        if width > 24 { visibleKeys += 1 }
+                        width = 0
+                    }
+                }
+                #expect(visibleKeys == expected)
+            }
+        }
+        recorder.start(window: nil)
+        try checkPressed(0)
+        try send(.flagsChanged, .option, 0x3a)
+        try checkPressed(1)
+        try send(.flagsChanged, [.control, .option], 0x3b)
+        try checkPressed(2)
+        try send(.keyDown, [.control, .option], 0x31)
+        try checkPressed(3)
+        recorder.cancel()
+        try checkPressed(0)
+        recorder.start(window: nil)
+        let all: NSEvent.ModifierFlags = [.control, .option, .shift, .command]
+        try send(.flagsChanged, all, 0x37)
+        try checkPressed(4)
+        try send(.keyDown, all, 0x31)
+        try checkPressed(5)
+    }
+
+    @Test func chatGPTAddMenuAndBothEditorsUseTheAccountInsteadOfAKey() async throws {
+        let fixture = try Fixture()
+        defer { fixture.clean() }
+        try await fixture.reachProviders()
+        let model = fixture.model
+        let kind = try #require(model.newProviderChoices.first { $0.rawValue == "ChatGPT (seu plano)" })
+        let entry = try model.newProvider(kind, title: "", address: "", name: ConfiguredProvider.defaultChatGPTModel)
+        #expect(entry.type == .chatGPTSubscription && entry.functionGroup == .text)
+        let selection = ProviderSelection()
+        selection.group = .text
+        selection.custom = kind
+        let host = NSHostingView(rootView: VStack {
+            ProviderList(model: model, selection: selection, onboarding: true)
+        }.frame(width: 420, height: 510))
+        let window = NSWindow(contentRect: CGRect(x: 100, y: 100, width: 420, height: 510),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = host
+        window.makeKeyAndOrderFront(nil)
+        func fields(_ view: NSView) -> [NSTextField] {
+            if let field = view as? NSTextField, field.isEditable { return [field] }
+            return view.subviews.flatMap(fields)
+        }
+        for saved in [false, true] {
+            if saved {
+                try await model.save(entry)
+                selection.open(entry)
+            }
+            try await Task.sleep(for: .milliseconds(120))
+            host.layoutSubtreeIfNeeded()
+            #expect(model.newProviderChoices.contains(kind) == !saved)
+            let inputs = fields(host)
+            #expect(inputs.count == 1)
+            #expect(!inputs.contains { $0 is NSSecureTextField })
+            #expect(inputs.first?.stringValue == ConfiguredProvider.defaultChatGPTModel)
+        }
+        #expect(await fixture.secrets.allRefs().isEmpty)
+        #expect(fixture.transport.recordedRequests().isEmpty)
+    }
+
+    @Test func modelPopoverDrawsContrastingRowsAndSelectsTheLastSearchResult() async throws {
+        let fixture = try Fixture()
+        defer { fixture.clean() }
+        await fixture.model.load()
+        let entry = ConfiguredProvider.quebraGalho()
+        let endpoint = try #require(entry.baseURL?.appendingPathComponent("models"))
+        for count in [3, 500] {
+            let names = (0..<count).map { String(format: "orion/modelo-%03d", $0) }
+            let body = try JSONSerialization.data(withJSONObject: ["data": names.map { ["id": $0] }])
+            fixture.transport.addResponse(.init(statusCode: 200, body: body), for: endpoint)
+            for scheme in [ColorScheme.light, .dark] {
+                let listing = ModelListing()
+                @Bindable var draft = ProviderDraft(entry.withModel(names[1]))
+                let field = ProviderModelField(model: fixture.model, name: $draft.entry.model, canList: true, listing: listing) {
+                    (entry, Secret(UUID().uuidString))
+                }
+                let host = NSHostingView(rootView: field.frame(width: 375, height: 80)
+                    .buttonStyle(SetupButtonStyle()).environment(\.colorScheme, scheme))
+                let window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 375, height: 80),
+                                      styleMask: [.titled], backing: .buffered, defer: false)
+                window.isReleasedWhenClosed = false
+                defer { listing.cancel(); window.close() }
+                window.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
+                window.contentView = host
+                window.center()
+                window.makeKeyAndOrderFront(nil)
+                host.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(60))
+                let previous = NSApp.windows
+                // Present through the real field only after its initial (empty) render.
+                listing.load(model: fixture.model, draft: field.draft)
+                func popover() -> NSWindow? {
+                    NSApp.windows.first { $0.isVisible && !previous.contains($0) && $0.firstResponder is NSTextView }
+                }
+                for _ in 0..<100 where popover() == nil { try await Task.sleep(for: .milliseconds(25)) }
+                let pop = try #require(popover())
+                let root = try #require(pop.contentView)
+                let search = try #require(pop.firstResponder as? NSTextView)
+                try await Task.sleep(for: .milliseconds(250))
+                root.layoutSubtreeIfNeeded()
+                let scroll = try #require(modelScroll(in: root))
+                #expect(listing.catalog?.names == names)
+                #expect(scroll.documentView?.frame.height == CGFloat(32 * count))
+                try checkModelContrast(root: root, scroll: scroll, rows: min(7, count), dark: scheme == .dark)
+                let last = try #require(names.last)
+                if count == 3 {
+                    try sendKey(pop, code: 126, characters: "\u{f700}", modifiers: [.function, .numericPad])
+                } else {
+                    search.insertText("sem-correspondencia", replacementRange: search.selectedRange())
+                    for _ in 0..<60 where scroll.documentView?.frame.height != 0 {
+                        try await Task.sleep(for: .milliseconds(16))
+                    }
+                    #expect(scroll.documentView?.frame.height == 0)
+                    try sendKey(pop, code: 36, characters: "\r")
+                    #expect(draft.entry.model == names[1])
+                    #expect(listing.catalog != nil)
+                    // The clear button is immediately after the editor, before the result count.
+                    let editor = search.convert(search.visibleRect, to: nil)
+                    let point = NSPoint(x: editor.maxX + 18, y: editor.midY)
+                    for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                        let click = try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: pop.windowNumber,
+                            context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+                        pop.sendEvent(click)
+                    }
+                    for _ in 0..<60 where scroll.documentView?.frame.height != 32 * CGFloat(count) {
+                        try await Task.sleep(for: .milliseconds(16))
+                    }
+                    #expect(scroll.documentView?.frame.height == 32 * CGFloat(count))
+                    let refocused = try #require(pop.firstResponder as? NSTextView)
+                    #expect(refocused.string.isEmpty)
+                    refocused.insertText(last.uppercased(), replacementRange: refocused.selectedRange())
+                    for _ in 0..<60 where scroll.documentView?.frame.height != 32 {
+                        try await Task.sleep(for: .milliseconds(16))
+                    }
+                    #expect(scroll.documentView?.frame.height == 32)
+                }
+                try sendKey(pop, code: 36, characters: "\r")
+                try await Task.sleep(for: .milliseconds(200))
+                #expect(draft.entry.model == last)
+                #expect(listing.catalog == nil)
+            }
+        }
+        #expect(await fixture.secrets.allRefs().isEmpty)
+    }
+
+    private func modelScroll(in view: NSView) -> NSScrollView? {
+        if let scroll = view as? NSScrollView, !(scroll.documentView is NSTextView) { return scroll }
+        for child in view.subviews {
+            if let scroll = modelScroll(in: child) { return scroll }
+        }
+        return nil
+    }
+
+    private func checkModelContrast(root: NSView, scroll: NSScrollView, rows: Int, dark: Bool) throws {
+        let bitmap = try #require(root.bitmapImageRepForCachingDisplay(in: root.bounds))
+        let context = try #require(NSGraphicsContext(bitmapImageRep: bitmap)).cgContext
+        context.translateBy(x: 0, y: root.bounds.height)
+        context.scaleBy(x: 1, y: -1)
+        try #require(root.layer).render(in: context)
+        let frame = scroll.convert(scroll.bounds, to: root)
+        let scale = CGFloat(bitmap.pixelsWide) / root.bounds.width
+        func luminance(_ x: Int, _ y: Int) throws -> Double {
+            guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else {
+                throw VersaillesError.invalidInput("Missing pixel in model list")
+            }
+            func linear(_ c: CGFloat) -> Double { c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4) }
+            return 0.2126 * linear(color.redComponent) + 0.7152 * linear(color.greenComponent) + 0.0722 * linear(color.blueComponent)
+        }
+        for row in 0..<rows {
+            let y = Int((frame.minY + CGFloat(row * 32 + 16)) * scale)
+            let background = try luminance(Int((frame.minX + 215) * scale), y)
+            var readable = 0
+            // Sample only the identifier, excluding the checkmark, search field and scrollbar.
+            for x in Int((frame.minX + 10) * scale)..<Int((frame.minX + 135) * scale) {
+                for dy in -4...4 {
+                    let ink = try luminance(x, y + dy)
+                    let ratio = dark ? (ink + 0.05) / (background + 0.05) : (background + 0.05) / (ink + 0.05)
+                    if ratio >= 4.5 { readable += 1 }
+                }
+            }
+            #expect(readable > 35, "Missing or low-contrast model in row \(row), dark=\(dark)")
+        }
+    }
+
+    @Test func providerListShowsDistinctBadgeColorsAfterEachCheck() async throws {
+        let fixture = try Fixture()
+        defer { fixture.clean() }
+        try await fixture.reachProviders()
+        let model = fixture.model
+        let entry = ConfiguredProvider.jev()
+        let endpoint = try #require(entry.baseURL?.appendingPathComponent("systemone"))
+        try await model.save(entry, key: Secret(UUID().uuidString))
+
+        // Render the actual list without the footer at the narrowest two-column width.
+        func checkBadge(_ state: ProviderConnectionStatus.State) throws {
+            #expect(model.connectionStatuses[entry.id]?.state == state)
+            for scheme in [ColorScheme.light, .dark] {
+                let content = VStack(alignment: .leading, spacing: 10) {
+                    ProviderList(model: model, selection: ProviderSelection(), onboarding: true)
+                }.frame(width: 427).buttonStyle(SetupButtonStyle())
+                    .background(scheme == .dark ? Color.black : Color.white).environment(\.colorScheme, scheme)
+                let renderer = ImageRenderer(content: content)
+                renderer.scale = 1
+                let bitmap = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
+                #expect(bitmap.pixelsWide == 427)
+                var matched = 0
+                for y in stride(from: 0, to: bitmap.pixelsHigh, by: 2) {
+                    for x in stride(from: 0, to: bitmap.pixelsWide, by: 2) {
+                        guard let pixel = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                        let r = pixel.redComponent, g = pixel.greenComponent, b = pixel.blueComponent
+                        let matches = switch state {
+                        case .keySaved: b > g + 0.12 && g > r + 0.12
+                        case .verified: g > b + 0.12 && g > r + 0.12
+                        case .failed: r > g + 0.12 && g > b + 0.12
+                        }
+                        if matches { matched += 1 }
+                    }
+                }
+                #expect(matched > 15, "Missing \(state) badge in \(scheme)")
+            }
+        }
+        try checkBadge(.keySaved)
+        fixture.transport.addResponse(.init(statusCode: 401, body: Data()), for: endpoint)
+        await model.checkJevWithRealCall(entry)
+        try checkBadge(.failed)
+        let body = #"{"model":"jev-1.16.0","answers":{"ping":{"type":"noul","noul":0.71}}}"#
+        fixture.transport.addResponse(.init(statusCode: 200, body: Data(body.utf8)), for: endpoint)
+        await model.checkJevWithRealCall(entry)
+        try checkBadge(.verified)
+    }
+
+    @Test func footerStaysVisibleWithLongListSmallFrameAndLongNotice() async throws {
+        let fixture = try Fixture()
+        defer { fixture.clean() }
+        try await fixture.reachProviders()
+        let model = fixture.model
+        try await model.save(.jev(), key: Secret(UUID().uuidString)) // enables Continuar
+        for _ in 0..<30 {
+            let entry = try model.newProvider(.openAI, title: "Provedor longo", address: "https://example.org/v1", name: "m")
+            try await model.save(entry)
+        }
+        #expect(model.configuration.providers.count > 30)
+        model.notice = String(repeating: "Mensagem longa de teste. ", count: 60)
+        let scene = SetupPresentation()
+        scene.visible = true
+        scene.providers.group = .text
+        for size in [CGSize(width: 864, height: 554), CGSize(width: 640, height: 480)] {
+            for editing in [false, true] {
+                scene.providers.editing = editing ? model.configuration.providers.last?.id : nil
+                let view = ShellView(model: model, onboarding: true, scene: scene, close: {})
+                    .frame(width: size.width, height: size.height)
+                let renderer = ImageRenderer(content: view)
+                renderer.scale = 1
+                let image = try #require(renderer.cgImage)
+                let bitmap = NSBitmapImageRep(cgImage: image)
+                func blue(_ rows: Range<Int>) -> Int {
+                    var count = 0
+                    for y in rows { for x in stride(from: 0, to: bitmap.pixelsWide, by: 2) {
+                        guard let c = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                        if c.blueComponent > 0.75 && c.redComponent < 0.25 && c.greenComponent < 0.6 { count += 1 }
+                    } }
+                    return count
+                }
+                let h = bitmap.pixelsHigh
+                let bottom = blue((h - 110)..<h)
+                #expect(bottom > 1000, "primary capsule not drawn in the bottom band at \(size) editing=\(editing)")
+            }
+        }
+    }
+
+    private func sendKey(_ window: NSWindow, code: UInt16, characters: String, modifiers: NSEvent.ModifierFlags = []) throws {
+        let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, characters: characters,
+            charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code))
+        if !window.performKeyEquivalent(with: event) { window.sendEvent(event) }
+    }
+
+    @Test func escapeOnUnfocusedWindowClosesEditorThenPanel() async throws {
+        let fixture = try Fixture()
+        defer { fixture.clean() }
+        await fixture.model.load()
+        for onboarding in [true, false] {
+            let panel = ShellWindow(model: fixture.model, onboarding: onboarding)
+            defer { panel.window.close() }
+            panel.show()
+            let window = panel.window
+            let host = try #require(window.contentView as? NSHostingView<ShellView>)
+            _ = window.makeFirstResponder(nil)
+            if !onboarding {
+                #expect(host.rootView.scene.providers.isEditing)
+                try sendKey(window, code: 53, characters: "\u{1b}")
+                #expect(!host.rootView.scene.providers.isEditing)
+                #expect(window.isVisible)
+            }
+            try sendKey(window, code: 53, characters: "\u{1b}")
+            for _ in 0..<80 where window.isVisible { try await Task.sleep(for: .milliseconds(25)) }
+            #expect(!window.isVisible)
+        }
+    }
+
+    @Test func returnInsideKeyFieldNeverAdvancesACompleteStep() async throws {
+        let fixture = try Fixture()
+        defer { fixture.clean() }
+        try await fixture.reachProviders()
+        let model = fixture.model
+        try await model.save(.jev(), key: Secret(UUID().uuidString))
+        #expect(model.canContinue)
+        let panel = ShellWindow(model: model, onboarding: true)
+        defer { panel.window.close() }
+        panel.show()
+        let window = panel.window
+        let host = try #require(window.contentView as? NSHostingView<ShellView>)
+        let selection = host.rootView.scene.providers
+        let other = try #require(model.configuration.providers.first { $0.secretRef != nil && $0.type != .jev })
+        func secure(_ view: NSView) -> NSSecureTextField? {
+            (view as? NSSecureTextField) ?? view.subviews.lazy.compactMap(secure).first
+        }
+        for custom in [false, true] {
+            if custom {
+                selection.group = .text
+                selection.custom = .openAI
+            } else { selection.open(other) }
+            try await Task.sleep(for: .milliseconds(180))
+            host.layoutSubtreeIfNeeded()
+            let field = try #require(secure(host))
+            _ = window.makeFirstResponder(field)
+            let editor = try #require(field.currentEditor() as? NSTextView)
+            editor.insertText(UUID().uuidString, replacementRange: editor.selectedRange())
+            model.notice = nil
+            try sendKey(window, code: 36, characters: "\r")
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(model.state.currentStep == .providers)
+            #expect(fixture.transport.recordedRequests().isEmpty)
+            if custom {
+                #expect(selection.isEditing)
+                #expect(model.notice?.contains("modelo") == true)
+                #expect(!field.stringValue.isEmpty)
+            } else {
+                let ref = try #require(other.secretRef)
+                #expect(await fixture.secrets.allRefs().contains(ref))
+                #expect(!selection.isEditing)
+            }
+        }
+    }
+
+    @Test func foldingArrowKeepsEveryEdgeTransparentForEntireFlight() throws {
+        for frame in 0...192 {
+            try autoreleasepool {
+                let renderer = ImageRenderer(content: FoldingArrow(seconds: Double(frame) / 60))
+                renderer.scale = 1
+                let image = try #require(renderer.cgImage)
+                let bitmap = NSBitmapImageRep(cgImage: image)
+                let w = bitmap.pixelsWide, h = bitmap.pixelsHigh
+                func clear(_ x: Int, _ y: Int) -> Bool {
+                    bitmap.colorAt(x: x, y: y)?.alphaComponent == 0
+                }
+                let horizontal = (0..<w).allSatisfy { clear($0, 0) && clear($0, h - 1) }
+                let vertical = (0..<h).allSatisfy { clear(0, $0) && clear(w - 1, $0) }
+                #expect(horizontal && vertical, "Clipped frame \(frame) of 192")
+                #expect(!clear(w / 2, h / 2 + 22), "Empty pivot at frame \(frame)")
+            }
+        }
+    }
+
+    @Test func mareMissingLibraryPreservesGlassAndOpaqueFallbacks() throws {
+        #expect(MareOptics.load(nil) == nil)
+        let missing = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".metallib")
+        #expect(MareOptics.load(missing) == nil)
+        for opaque in [false, true] {
+            let surface = SetupGlass(scene: SetupPresentation(), library: nil, opaque: opaque)
+                .frame(width: 864, height: 554)
+            let host = NSHostingView(rootView: surface)
+            host.frame = CGRect(x: 0, y: 0, width: 864, height: 554)
+            host.layoutSubtreeIfNeeded()
+            #expect(host.fittingSize == CGSize(width: 864, height: 554))
+            let rendered = ImageRenderer(content: surface)
+            #expect(rendered.cgImage != nil)
+        }
+    }
+
+    @Test func setupSizeIsIndependentOfProviderExpansionAndJevNotices() async throws {
+        let fixture = try Fixture()
+        defer { fixture.clean() }
+        try await fixture.reachProviders()
+        let model = fixture.model
+        let shell = ShellWindow(model: model, onboarding: true)
+        defer { shell.window.close() }
+        shell.show()
+        let window = shell.window
+        let frame = window.frame
+        let screen = try #require(window.screen)
+        let host = try #require(window.contentView as? NSHostingView<ShellView>)
+        #expect(host.sizingOptions.isEmpty)
+        #expect(screen.visibleFrame.contains(frame))
+        #expect(!window.styleMask.contains(.resizable))
+        for entry in model.configuration.providers {
+            host.rootView.scene.providers.open(entry)
+            try await Task.sleep(for: .milliseconds(65))
+            host.layoutSubtreeIfNeeded()
+            #expect(host.rootView.scene.providers.editing == entry.id)
+            if entry.type == .jev {
+                try await model.save(entry, key: Secret(UUID().uuidString))
+                await model.checkProvider(entry)
+                #expect(model.notice != nil)
+                model.notice = String(repeating: "Mensagem de teste. ", count: 100)
+                try await Task.sleep(for: .milliseconds(90))
+                host.layoutSubtreeIfNeeded()
+                #expect(fixture.transport.recordedRequests().isEmpty)
+            }
+            #expect(window.frame == frame)
+            #expect(host.bounds.size == frame.size)
+            #expect(screen.visibleFrame.contains(window.frame))
+        }
     }
 
     @Test func setupRendersEveryStepAndRequiresSuccessfulDemo() async throws {

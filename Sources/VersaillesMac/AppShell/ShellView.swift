@@ -1,0 +1,314 @@
+import SwiftUI
+import VersaillesCore
+import VersaillesRuntime
+
+struct ShellView: View {
+    let model: ShellModel
+    let onboarding: Bool
+    let scene: SetupPresentation
+    let close: () -> Void
+    @State private var tab = OnboardingStep.providers
+    @State private var finishing = false
+    @AccessibilityFocusState private var headingFocused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+    @Namespace private var shared
+
+    private var step: OnboardingStep { onboarding ? model.state.currentStep : tab }
+    private var demo: Bool { step == .shortcutAndDemo && scene.showingDemo && onboarding }
+    private var shortcut: Bool { step == .shortcutAndDemo && !demo && onboarding }
+    private var pageIndex: Int { step == .completed ? 6 : demo ? 5 : step.order }
+    private var spring: Animation { reduced ? .easeOut(duration: 0.18) : .spring(response: 0.45, dampingFraction: 0.83) }
+    private var active: Bool { scene.visible && scene.contentVisible && !scene.animating }
+
+    var body: some View {
+        GeometryReader { proxy in
+            let geometry = scene.geometry
+            let size = geometry?.destination.size ?? proxy.size
+            let center = geometry?.center ?? CGPoint(x: size.width / 2, y: size.height / 2)
+            let source = geometry.map { CGPoint(x: $0.source.x, y: $0.source.y + 64) } ?? center
+            if let geometry, !scene.expanded {
+                SetupFlight(scene: scene, geometry: geometry)
+            }
+            if onboarding {
+                SetupGlass(scene: scene, opaque: opaque)
+                    .frame(width: scene.expanded ? size.width : 56, height: scene.expanded ? size.height : 56)
+                    .keyframeAnimator(initialValue: 0.0, trigger: pageIndex) { [reduced] view, stretch in
+                        view.scaleEffect(x: reduced ? 1 : 1 + stretch, y: reduced ? 1 : 1 - stretch)
+                    } keyframes: { _ in
+                        CubicKeyframe(0.014, duration: 0.085)
+                        SpringKeyframe(0, duration: 0.47, spring: .bouncy)
+                    }
+                    .position(scene.expanded ? center : source)
+                    .opacity(scene.glassVisible ? 1 : 0)
+            }
+            layout(wide: size.width >= 805)
+                .frame(width: size.width, height: size.height)
+                .onContinuousHover { phase in
+                    guard onboarding, !reduced, active else { return }
+                    if case .active(let point) = phase { scene.pointer = point }
+                }
+                .position(center)
+                .opacity(scene.contentVisible ? 1 : 0)
+                .allowsHitTesting(!scene.animating)
+                .accessibilityHidden(scene.animating)
+        }
+        .buttonStyle(SetupButtonStyle())
+        .textFieldStyle(SetupFieldStyle())
+        .toggleStyle(SetupSwitch())
+        .tint(Color.setupBlue)
+        .environment(\.mareVisible, scene.visible)
+        .onChange(of: step) { old, new in
+            if onboarding && old == .shortcutAndDemo && new == .completed { finishing = true }
+            if old == .shortcutAndDemo { scene.showingDemo = false }
+            if old == .providers { scene.providers = ProviderSelection() }
+            headingFocused = true
+        }
+        .task(id: finishing && active && !model.busy && model.notice == nil) {
+            guard finishing, active, !model.busy, model.notice == nil,
+                  !NSWorkspace.shared.isVoiceOverEnabled else { return }
+            do { try await Task.sleep(for: .milliseconds(2150)) } catch { return }
+            close()
+        }
+    }
+
+    private func layout(wide: Bool) -> some View {
+        VStack(spacing: 0) {
+            if onboarding { header } else { settingsTabs }
+            ScrollView {
+                page(wide: wide)
+                    .padding(.horizontal, onboarding && wide ? 48 : 24)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .id(pageIndex)
+            .transition(reduced ? .opacity : .modifier(active: MareTurn(angle: 14), identity: MareTurn(angle: 0)))
+            .disabled(model.busy && !model.parakeet.preparing)
+            footer
+        }
+        .animation(active ? spring : nil, value: pageIndex)
+        .onChange(of: pageIndex) { _, _ in headingFocused = true }
+    }
+
+    private var header: some View {
+        HStack(spacing: 12) {
+            Button(action: close) {
+                Image(systemName: "xmark").font(.system(size: 12, weight: .medium))
+                    .frame(width: 28, height: 28).background(.primary.opacity(0.07), in: Circle())
+            }
+            .buttonStyle(.plain).accessibilityLabel("Fechar").keyboardShortcut("w", modifiers: .command)
+            HStack(spacing: 7) {
+                DobraRibbon().accessibilityHidden(true)
+                Text("Versailles").font(.system(size: 17, weight: .semibold)).tracking(-0.6)
+            }
+            Spacer()
+            HStack(spacing: 6) {
+                ForEach(0..<7) { index in
+                    Capsule().fill(index <= pageIndex ? Color.setupBlue : .primary.opacity(0.14))
+                        .frame(width: index == pageIndex ? 29 : 7, height: 7)
+                }
+            }
+            .accessibilityElement()
+            .accessibilityLabel(step == .completed ? "Tudo pronto" : "Etapa \(pageIndex + 1) de 7")
+        }
+        .frame(height: 34)
+        .padding(.horizontal, 34).padding(.vertical, 20)
+        .contentShape(Rectangle())
+        .background(WindowDragArea())
+    }
+
+    private var settingsTabs: some View {
+        SetupTabs(options: [(.providers, "Provedores"), (.voice, "Voz"),
+                            (.shortcutAndDemo, "Atalho"), (.permissions, "Permissões")],
+                  selection: $tab).padding(20)
+            .disabled(model.busy).onChange(of: tab) { model.notice = nil }
+    }
+
+    private var storyWidth: CGFloat {
+        switch step {
+        case .permissions: 238
+        case .providers: 254
+        case .voice: 268
+        default: 316
+        }
+    }
+
+    @ViewBuilder private func page(wide: Bool) -> some View {
+        if !model.ready {
+            Button("Tentar de novo") { Task { await model.load() } }
+        } else if onboarding, let descriptor = model.descriptor {
+            let columns = wide ? AnyLayout(HStackLayout(alignment: .center, spacing: 28))
+                               : AnyLayout(VStackLayout(alignment: .leading, spacing: 20))
+            columns {
+                story(descriptor).frame(width: wide ? storyWidth : nil, alignment: .leading)
+                controls
+            }
+            .frame(minHeight: wide ? 368 : nil)
+        } else {
+            controls
+        }
+    }
+
+    private func story(_ descriptor: OnboardingStepDescriptor) -> some View {
+        let large = step == .welcome
+        let title = demo ? "Teste final" : shortcut ? "Atalho" : step == .voice ? "Sua voz." : descriptor.title
+        return VStack(alignment: .leading, spacing: 17) {
+            Text(title + (large || step == .completed ? "." : ""))
+                .font(.system(size: large ? 50 : storyWidth < 260 ? 37 : 44, weight: .bold))
+                .tracking(large ? -2 : -1.5).accessibilityAddTraits(.isHeader).accessibilityFocused($headingFocused)
+            if large {
+                storyBody("Fale ou digite um pedido. O Versailles vê sua tela e age por você.")
+                Text("Ações de risco sempre pedem confirmação. Você também pode interromper por voz ou mouse.").font(.callout).foregroundStyle(.secondary)
+            } else if demo {
+                storyBody("Abra a Calculadora pelo Versailles. O teste é local e dispensa microfone e rede.")
+                Button("Testar “\(OnboardingStrings.demoCommand(locale: model.state.locale))”") {
+                    model.perform { try await model.testDemo() }
+                }
+                .disabled(!model.shortcutRegistered || model.shortcutDraft != model.state.globalShortcut)
+            } else if step == .providers && model.state.locale == .ptBR {
+                storyBody("Use uma chave do Jev ou do Gemini Decision para decidir, ou siga no modo local. Texto e voz são opcionais.")
+            } else if shortcut {
+                storyBody("Experimente o atalho para chamar e parar o Versailles. Para trocá-lo, clique no gravador e pressione a nova combinação.")
+            } else {
+                storyBody(descriptor.body)
+            }
+            if step == .permissions {
+                PermissionDial(model: model)
+                Button("Verificar novamente") { Task { await model.refreshPermissions() } }
+            }
+            if step == .voice, let recommendation = model.recommendation {
+                Text(recommendation.hardwareSummary).font(.callout).foregroundStyle(.secondary)
+            }
+            if step == .providers {
+                Text("Provedores de decisão e geração podem receber seu comando, textos e imagens da tela.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+        }.fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func storyBody(_ text: String) -> some View {
+        Text(text).font(.system(size: step == .welcome ? 17 : 16))
+            .lineSpacing(4).tracking(-0.2).foregroundStyle(.primary.opacity(0.76))
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var controls: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            switch step {
+            case .welcome:
+                CalendarDemo(playing: active, scene: scene).frame(maxWidth: .infinity)
+            case .permissions: PermissionRows(model: model, onboarding: onboarding)
+            case .voice: VoiceChoices(model: model, active: active && scene.key && onboarding, onboarding: onboarding)
+            case .providers: ProviderList(model: model, selection: scene.providers, onboarding: onboarding)
+            case .shortcutAndDemo:
+                if demo {
+                    CalculatorDemo(success: model.state.demoCompleted, playing: active)
+                } else {
+                    ShortcutEditor(model: model, scene: scene)
+                }
+            case .completed:
+                CompletionDemo(playing: active).frame(maxWidth: .infinity)
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var footer: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            if let notice = model.notice {
+                Text(notice).font(.callout).lineLimit(4).help(notice)
+                    .id(notice).onAppear { AccessibilityNotification.Announcement(notice).post() }
+            }
+            HStack(spacing: 14) {
+                if onboarding && model.ready && step != .welcome && step != .completed {
+                    Button {
+                        if demo { scene.showingDemo = false; model.notice = nil }
+                        else { model.perform { try await model.back() } }
+                    } label: {
+                        Image(systemName: "arrow.left").font(.system(size: 17)).frame(width: 18, height: 46)
+                    }.accessibilityLabel("Voltar").help("Voltar").keyboardShortcut("[", modifiers: .command)
+                } else if onboarding && step == .welcome {
+                    HStack(spacing: 5) {
+                        ForEach(0..<2) { _ in
+                            Text("esc").padding(.horizontal, 6).padding(.vertical, 3)
+                                .background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 5))
+                        }
+                        Text(" para interromper")
+                    }.font(.callout).foregroundStyle(.secondary).help("Você também pode interromper por voz ou mouse.")
+                }
+                if model.busy && !model.parakeet.preparing { MareProgress() }
+                Spacer()
+                if onboarding && model.ready && step != .completed {
+                    if let skip = model.descriptor?.skipActionLabel {
+                        Button(skip) { model.perform { try await model.next(skip: true) } }
+                            .buttonStyle(SetupButtonStyle())
+                    }
+                    primary
+                } else {
+                    Button("Fechar", action: close).buttonStyle(SetupButtonStyle(prominent: true))
+                }
+            }.controlSize(.large).disabled(model.busy)
+        }
+        .padding(.horizontal, 42).padding(.top, 8).padding(.bottom, 28)
+    }
+
+    @ViewBuilder private var primary: some View {
+        let label = shortcut ? "Ir ao teste" : model.descriptor?.primaryActionLabel ?? "Continuar"
+        Button {
+            if shortcut { scene.showingDemo = true; model.notice = nil }
+            else { model.perform { try await model.next() } }
+        } label: {
+            HStack(spacing: 13) {
+                Text(label)
+                Image(systemName: "arrow.right").accessibilityHidden(true)
+            }.font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
+                .padding(.horizontal, 24).frame(minWidth: 144, minHeight: 48)
+                .background(LinearGradient(colors: [Color(dobra: 0x3091ff), Color(dobra: 0x076cf3),
+                    Color(dobra: 0x0452cc)], startPoint: .topLeading, endPoint: .bottomTrailing).opacity(0.85), in: Capsule())
+                .overlay(Capsule().strokeBorder(.white.opacity(0.3)))
+                .background {
+                    if #available(macOS 26, *), !opaque {
+                        GlassEffectContainer {
+                            Capsule().fill(Color(dobra: 0x0865df))
+                                .glassEffect(.regular.tint(Color(dobra: 0x0865df)).interactive(), in: .capsule)
+                                .glassEffectID("primary", in: shared)
+                                .id(step)
+                        }
+                    } else {
+                        Capsule().fill(Color(dobra: 0x0865df))
+                    }
+                }
+                .contentShape(Capsule())
+        }
+        .buttonStyle(MarePrimaryStyle())
+        .keyboardShortcut(scene.providers.isEditing || shortcut ? nil : .defaultAction)
+        .disabled(shortcut ? (!model.shortcutRegistered || model.shortcutDraft != model.state.globalShortcut) : !model.canContinue)
+    }
+}
+
+private struct MareTurn: ViewModifier {
+    var angle: Double
+    func body(content: Content) -> some View {
+        content.rotation3DEffect(.degrees(angle), axis: (0, 1, 0), perspective: 0.4)
+            .scaleEffect(1 - angle * 0.004).opacity(max(0, 1 - angle / 14))
+    }
+}
+
+private struct WindowDragArea: NSViewRepresentable {
+    final class Area: NSView {
+        override var mouseDownCanMoveWindow: Bool { true }
+        override func mouseDown(with event: NSEvent) { window?.performDrag(with: event) }
+    }
+    func makeNSView(context: Context) -> Area { Area() }
+    func updateNSView(_ nsView: Area, context: Context) {}
+}
+
+extension Color {
+    static let setupBlue = Color(nsColor: .systemBlue)
+}
+
+extension View {
+    func dobraSurface() -> some View {
+        padding(12).background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 14))
+            .overlay(RoundedRectangle(cornerRadius: 14).stroke(.primary.opacity(0.09)))
+    }
+}

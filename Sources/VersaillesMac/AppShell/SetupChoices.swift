@@ -1,0 +1,217 @@
+import SwiftUI
+import VersaillesCore
+import VersaillesPlatform
+import VersaillesRuntime
+
+struct PermissionRows: View {
+    let model: ShellModel
+    let onboarding: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ForEach(model.rows, id: \.permission) { item in
+                let granted = item.status == .granted
+                HStack(spacing: 10) {
+                    Image(systemName: granted ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 19)).foregroundStyle(granted ? Color.green : .secondary)
+                        .contentTransition(reduced ? .opacity : .symbolEffect(.replace))
+                        .accessibilityLabel(granted ? "Concedida" : "Pendente")
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item.title).font(.system(size: 14, weight: .semibold))
+                        Text((item.isRequired ? "" : "Opcional · ") + item.reason).font(.system(size: 12)).foregroundStyle(.secondary)
+                        if !granted && item.title != item.panelName {
+                            Text(item.panelName).font(.caption).foregroundStyle(Color.setupBlue)
+                        }
+                    }.fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    if granted {
+                        Text("Concedida").foregroundStyle(.secondary)
+                            .transition(reduced ? .opacity : .scale.combined(with: .opacity))
+                    } else {
+                        HStack {
+                            Button(item.openSettingsLabel) {
+                                Task { await model.flow.openSystemSettings(for: item.permission) }
+                            }.buttonStyle(.plain).foregroundStyle(Color.setupBlue).accessibilityLabel(item.openSettingsLabel + " · " + item.title)
+                            if item.status == .notDetermined || item.status == .unknown {
+                                Button("Solicitar") { model.perform { await model.request(item.permission) } }
+                                    .accessibilityLabel("Solicitar " + item.title)
+                            }
+                        }.fixedSize()
+                    }
+                }
+                .frame(minHeight: 57)
+                .padding(.vertical, 6)
+                .animation(reduced ? .easeOut(duration: 0.16) : .spring(response: 0.36, dampingFraction: 0.73),
+                           value: granted)
+                .onChange(of: granted) { _, enabled in
+                    if enabled { AccessibilityNotification.Announcement(item.title + " concedida").post() }
+                }
+                Divider()
+            }
+        }
+        if !onboarding { Button("Verificar novamente") { Task { await model.refreshPermissions() } } }
+    }
+}
+
+struct VoiceChoices: View {
+    let model: ShellModel
+    let active: Bool
+    let onboarding: Bool
+
+    var body: some View {
+        if let recommendation = model.recommendation {
+            if onboarding {
+                MicrophonePreview(active: active && !model.busy, granted: model.state.permissionStatuses[.microphone] == .granted)
+            }
+            if !onboarding { Text(recommendation.hardwareSummary).font(.callout).foregroundStyle(.secondary) }
+            ForEach(recommendation.options, id: \.option) { option in
+                let selected = model.state.selectedSpeechEngine == option.option && !model.state.skippedSteps.contains(.voice)
+                if option.option == .parakeetLocal {
+                    let control = model.parakeet
+                    ParakeetCard(status: control.status, attribution: control.service.attribution, size: control.service.size,
+                                 preparing: control.preparing, settings: !onboarding, selected: selected,
+                                 download: control.download, cancel: control.preparing ? control.cancelPreparation : control.cancel,
+                                 use: { model.perform { try await model.choose(.parakeetLocal) } }, remove: control.remove)
+                        .disabled(!option.isAvailableNow || control.pendingRemoval)
+                        .task { await control.observe() }
+                    if !option.isAvailableNow { Text("Requer um Mac com Apple Silicon e Neural Engine.").font(.caption) }
+                } else {
+                    Button {
+                        model.perform { try await model.choose(option.option) }
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                                .foregroundStyle(selected ? Color.setupBlue : .secondary)
+                                .font(.system(size: 18))
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(option.title).bold()
+                                Text(option.summary).foregroundStyle(.secondary)
+                                if let note = option.note { Text(note).font(.caption) }
+                            }.fixedSize(horizontal: false, vertical: true)
+                            Spacer()
+                            if let badge = option.badge { Text(badge).font(.caption.bold()).foregroundStyle(Color.setupBlue) }
+                        }.padding(.vertical, 4).contentShape(Rectangle())
+                    }.buttonStyle(.plain).disabled(!option.isAvailableNow || model.busy)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                }
+            }
+            if model.state.selectedSpeechEngine == .cloudBYOK {
+                Text("Seu áudio será enviado ao provedor. Adicione e ative OpenAI Speech-to-Text em Provedores.")
+            }
+        }
+        Toggle("Modo silencioso · desativar respostas faladas",
+               isOn: Binding(get: { model.silent }, set: model.mute))
+            .accessibilityLabel("Modo silencioso").disabled(model.busy)
+    }
+}
+
+private struct MicrophonePreview: View {
+    let active: Bool
+    let granted: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @State private var listening = false
+    @State private var samples = [Double](repeating: 0, count: 48)
+    @State private var failed = false
+
+    var body: some View {
+        HStack {
+            MareWave(level: samples.suffix(6).max() ?? 0, live: listening && active && !reduced)
+                .frame(height: 68)
+            .accessibilityElement().accessibilityLabel("Nível do microfone")
+            .accessibilityValue("\(Int((samples.last ?? 0) * 100))%")
+            Spacer()
+            if granted {
+                Button(listening ? "Parar teste" : "Testar microfone") { listening.toggle() }
+                    .disabled(!active)
+            } else {
+                Text("Microfone sem permissão").font(.callout).foregroundStyle(.secondary)
+            }
+        }
+        .onChange(of: active && granted) { _, allowed in if !allowed { listening = false } }
+        .task(id: active && granted && listening) {
+            guard active && granted && listening else {
+                samples = Array(repeating: 0, count: samples.count)
+                return
+            }
+            failed = false
+            let input = EngineAudioInput()
+            do {
+                let levels = input.level
+                let chunks = try await input.start(.init(voiceProcessing: false))
+                let meter = Task {
+                    for await level in levels {
+                        guard !Task.isCancelled else { break }
+                        samples.removeFirst()
+                        samples.append(min(1, sqrt(VoiceMeter.normalized(level) * 6)))
+                    }
+                }
+                defer { meter.cancel() }
+                // Follow the capture lifetime without retaining or sending audio.
+                for try await _ in chunks { try Task.checkCancellation() }
+                if !Task.isCancelled { listening = false }
+            } catch {
+                if !Task.isCancelled { failed = true; listening = false }
+            }
+            await input.stop()
+        }
+        if failed { Text("Não foi possível testar o microfone.").foregroundStyle(.secondary) }
+    }
+}
+
+struct PermissionDial: View {
+    let model: ShellModel
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    var body: some View {
+        let count = model.rows.filter { $0.status == .granted }.count
+        ZStack {
+            ForEach(Array(model.rows.enumerated()), id: \.element.permission) { index, item in
+                let granted = item.status == .granted
+                ZStack {
+                    Circle().trim(from: 0, to: 0.16).stroke(.primary.opacity(0.09), style: StrokeStyle(lineWidth: 8, lineCap: .round))
+                    Circle().trim(from: 0, to: granted ? 0.16 : 0).stroke(Color.setupBlue,
+                        style: StrokeStyle(lineWidth: 8, lineCap: .round)).opacity(granted ? 1 : 0)
+                }
+                .rotationEffect(.degrees(Double(index) * 72 - 90))
+                .animation(reduced ? nil : .spring(response: 0.45, dampingFraction: 0.78), value: granted)
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 3) {
+                Text(String(count)).font(.system(size: 31, weight: .semibold))
+                Text("/ 5").font(.headline).foregroundStyle(.secondary)
+            }
+        }
+        .frame(width: 110, height: 110).padding(6)
+        .accessibilityElement().accessibilityLabel("\(count) de 5 permissões concedidas")
+    }
+}
+
+private struct MareWave: View {
+    let level: Double
+    let live: Bool
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !live)) { time in
+            let t = live ? time.date.timeIntervalSinceReferenceDate : 0
+            Canvas { context, size in
+                let ink = GraphicsContext.Shading.linearGradient(Gradient(colors: [.reflection.opacity(0.35),
+                    .setupBlue, Color(dobra: 0x16b3ed), Color(dobra: 0x2748d6), .action]),
+                    startPoint: .zero, endPoint: CGPoint(x: size.width, y: 0))
+                for j in 0..<38 {
+                    let k = Double(j) / 38
+                    let line = Path { p in
+                        for x in 0...124 {
+                            let u = Double(x) / 124
+                            let envelope = pow(max(0, sin(u * .pi)), 1.6)
+                            let waves = 0.74 * sin(16 * u - 3 * t + k * 2.6) + 0.5 * cos(25 * u + 5 * t + k * 2)
+                            let height = (0.11 + 0.22 * level) * waves + (k - 0.5) * 0.33
+                            let point = CGPoint(x: size.width * u, y: size.height * (0.5 + envelope * height))
+                            if x == 0 { p.move(to: point) } else { p.addLine(to: point) }
+                        }
+                    }
+                    context.stroke(line, with: ink, lineWidth: 0.78)
+                }
+            }
+        }
+    }
+}

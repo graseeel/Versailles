@@ -9,9 +9,16 @@ import VersaillesRuntime
 @MainActor @Observable
 public final class ShellModel {
     let flow: OnboardingFlow
+    let parakeet: ParakeetControl
     private let permissions: any PermissionsProvider
     private let store: ConfigurationStore
     private let factory: ProviderFactory
+    let modelTransport: any HTTPTransport
+    let secrets: any SecretStore
+    @ObservationIgnored private(set) lazy var chatGPT = ChatGPTSignInModel(
+        secretStore: secrets, transport: modelTransport, defaults: defaults,
+        onChange: { [weak self] _ in Task { await self?.chatGPTAccountChanged() } }
+    )
     private let defaults: UserDefaults
     private let shortcut: GlobalShortcut
     private let runDemo: @MainActor (String) async -> Bool
@@ -21,12 +28,17 @@ public final class ShellModel {
     private(set) var descriptor: OnboardingStepDescriptor?
     private(set) var configuration = ProvidersConfiguration()
     private(set) var issues: [ProviderBuildIssue] = []
+    private(set) var connectionStatuses: [ProviderID: ProviderConnectionStatus] = [:]
+    // Only the runtime's closed codes survive a reload. The detailed report stays in memory.
+    private var connectionErrors: [ProviderID: String] = [:]
+    private(set) var modelListErrors: [ProviderID: String] = [:]
     public private(set) var state = OnboardingState()
     public private(set) var silent: Bool
     public private(set) var ready = false
     public private(set) var busy = false
     public var notice: String?
     var shortcutDraft = "Option+Space"
+    var shortcutPressed: Bool { shortcut.feedback.pressed }
     var shortcutRegistered: Bool { shortcut.value == state.globalShortcut }
     var canContinue: Bool {
         switch state.currentStep {
@@ -49,9 +61,13 @@ public final class ShellModel {
                 secrets: any SecretStore, transport: any HTTPTransport,
                 factories: PlatformProviderFactories, shortcut: GlobalShortcut,
                 store: ConfigurationStore = .init(), progress: OnboardingStateStore? = .init(),
-                defaults: UserDefaults = .standard, runDemo: @escaping @MainActor (String) async -> Bool,
+                defaults: UserDefaults = .standard, parakeetManager: ParakeetModelManager = .init(),
+                runDemo: @escaping @MainActor (String) async -> Bool,
                 onMute: @escaping @MainActor (Bool) -> Void) {
+        parakeet = ParakeetControl(service: .using(parakeetManager))
         self.permissions = permissions
+        self.secrets = secrets
+        modelTransport = transport
         self.shortcut = shortcut
         self.store = store
         self.defaults = defaults
@@ -60,7 +76,8 @@ public final class ShellModel {
         silent = defaults.bool(forKey: "Versailles.silent")
         factory = ProviderFactory(secretStore: secrets, transport: transport, platformFactories: factories)
         flow = OnboardingFlow(permissions: permissions, hardware: hardware, secretStore: secrets,
-            configurationStore: store, transport: transport, platformFactories: factories, stateStore: progress)
+            configurationStore: store, transport: transport, platformFactories: factories, stateStore: progress,
+            parakeetModelProvider: parakeet.service)
     }
 
     public func load() async {
@@ -70,6 +87,12 @@ public final class ShellModel {
         do {
             configuration = try store.loadIfPresent() ?? .defaults
             _ = try await flow.restoreIfPresent()
+            if configuration.providers.contains(where: { $0.type == .chatGPTSubscription }) {
+                await chatGPT.load()
+            }
+            connectionErrors.removeAll()
+            modelListErrors.removeAll()
+            await refreshConnectionStatuses()
             recommendation = await flow.evaluateSpeechRecommendation()
             await refreshPermissions()
             shortcutDraft = state.globalShortcut
@@ -150,6 +173,19 @@ public final class ShellModel {
     }
 
     func choose(_ option: SpeechEngineOption) async throws {
+        if option == .parakeetLocal {
+            do { try await parakeet.prepare() }
+            catch is CancellationError {
+                notice = "Preparação cancelada. O modelo continua neste Mac."
+                return
+            } catch ParakeetControl.PreparationError.timedOut {
+                notice = "A preparação passou de um minuto. Tente de novo ou escolha outra voz."
+                return
+            } catch {
+                notice = "Não foi possível preparar o Parakeet Ultra. Confira o modelo e tente novamente."
+                return
+            }
+        }
         try await flow.selectSpeechEngine(option)
         await update()
     }
@@ -159,6 +195,10 @@ public final class ShellModel {
         defaults.set(enabled, forKey: "Versailles.silent")
         onMute(enabled)
     }
+
+    /// The shortcut recorder holds the hot key while it listens, so ⌥Espaço does not start a session.
+    func suspendShortcut() { shortcut.suspend() }
+    func resumeShortcut() throws { try shortcut.resume() }
 
     func applyShortcut() async throws {
         let prior = shortcut.value
@@ -187,13 +227,85 @@ public final class ShellModel {
         notice = "A Calculadora foi aberta pelo Versailles."
     }
 
+    private func chatGPTAccountChanged() async {
+        let id = ChatGPTSubscriptionGenerator.Configuration.defaultID
+        await flow.invalidateConnectionStatus(for: id)
+        connectionErrors[id] = nil
+        modelListErrors[id] = nil
+        await refreshConnectionStatuses()
+        await inspectProviders()
+        do { try await flow.persist() }
+        catch { notice = "Não foi possível atualizar o estado da conexão do ChatGPT." }
+    }
+
+    func availableModels(_ entry: ConfiguredProvider, key: Secret?) async -> [String] {
+        guard ready, !busy, !Task.isCancelled else { return [] }
+        busy = true
+        defer { busy = false }
+        notice = nil
+        modelListErrors[entry.id] = nil
+        let result = await fetchModelList(entry, key: key)
+        guard !Task.isCancelled else { return [] }
+        switch result {
+        case .loaded(let models) where !models.isEmpty:
+            if entry.type == .chatGPTSubscription { return models.map(\.id) }
+            return Array(Set(models.map(\.id))).sorted()
+        case .unavailable(let report):
+            notice = report.messagePtBR
+        default:
+            notice = "Lista indisponível. Digite o modelo."
+        }
+        if configuration.providers.contains(where: { $0.id == entry.id }) {
+            modelListErrors[entry.id] = notice
+        }
+        return []
+    }
+
+    func connectionError(for id: ProviderID) -> String? {
+        if let message = connectionErrors[id] { return message }
+        guard let status = connectionStatuses[id], status.state == .failed else { return nil }
+        guard let entry = configuration.providers.first(where: { $0.id == id }) else { return status.detailPtBR }
+        return status.detailPtBR(for: entry)
+    }
+
+    func refreshConnectionStatuses(afterSaving savedID: ProviderID? = nil) async {
+        if configuration.providers.contains(where: { $0.type == .chatGPTSubscription }) {
+            await chatGPT.load()
+        }
+        let updated = await flow.connectionStatuses(in: configuration)
+        connectionErrors = connectionErrors.filter { id, _ in
+            guard let status = updated[id], status == connectionStatuses[id] else { return false }
+            // A local probe can fail before any connection record exists.
+            return id != savedID || status.state == .failed
+        }
+        connectionStatuses = updated
+    }
+
+    func presentConnectionReport(_ report: ProviderConnectionReport?) async {
+        await refreshConnectionStatuses()
+        notice = report?.messagePtBR ?? "Provedor indisponível."
+        guard let report, report.failure != .cancelled, report.failure != .noFreeEndpoint else { return }
+        modelListErrors[report.providerID] = nil
+        connectionErrors[report.providerID] = report.isSuccess ? nil : report.messagePtBR
+    }
+
     private func inspectProviders() async {
         issues = await factory.build(configuration: configuration).issues
         _ = await flow.refreshDecisionKeyStatus(configuration: configuration)
         await update()
     }
 
+    func moveProvider(_ id: ProviderID, to index: Int) async throws {
+        let proposed = orderedProviders(moving: id, to: index)
+        try await flow.saveProvidersConfiguration(proposed)
+        configuration = proposed
+        await refreshConnectionStatuses()
+        await inspectProviders()
+    }
+
     func save(_ entry: ConfiguredProvider, key: Secret? = nil) async throws {
+        // A subscription's reference holds the whole session, never an API key.
+        let key = entry.type == .chatGPTSubscription ? nil : key
         var proposed = configuration
         if let index = proposed.providers.firstIndex(where: { $0.id == entry.id && $0.effectiveKind == entry.effectiveKind }) {
             proposed.providers[index] = entry
@@ -206,17 +318,29 @@ public final class ShellModel {
         try await flow.saveProvidersConfiguration(proposed)
         configuration = proposed
         if let key, let ref = entry.secretRef {
-            try await flow.saveAPIKey(key.reveal(), for: ref)
+            do { try await flow.saveAPIKey(key.reveal(), for: ref) }
+            catch {
+                // The configuration may already have invalidated an earlier test.
+                await refreshConnectionStatuses(afterSaving: entry.id)
+                throw error
+            }
         }
+        await refreshConnectionStatuses(afterSaving: entry.id)
+        modelListErrors[entry.id] = nil
         await inspectProviders()
         notice = "Ajustes do provedor salvos."
     }
 
     func test(_ entry: ConfiguredProvider) async {
         let result = await flow.testConnection(configuration: .init(providers: [entry]))
+        await refreshConnectionStatuses()
         switch result {
-        case .passed: notice = "Provedor pronto na verificação local. A API não foi consultada."
-        default: notice = "Provedor indisponível. Confira a chave e se ele está ativo."
+        case .passed:
+            notice = "Provedor pronto na verificação local. A API não foi consultada."
+            if connectionStatuses[entry.id]?.state != .failed { connectionErrors[entry.id] = nil }
+        default:
+            notice = "Provedor indisponível. Confira a chave e se ele está ativo."
+            connectionErrors[entry.id] = notice
         }
     }
 
@@ -230,15 +354,22 @@ public final class ShellModel {
 
     /// Never fall back to cloud transcription when the user chose local speech.
     public func voiceProviders() async throws -> (any SpeechToTextProvider, (any TextToSpeechProvider)?) {
-        guard let selected = state.selectedSpeechEngine, !state.skippedSteps.contains(.voice),
-              selected != .parakeetLocal else { throw VersaillesError.missingCapability("speech") }
+        guard let selected = state.selectedSpeechEngine, !state.skippedSteps.contains(.voice) else {
+            throw VersaillesError.missingCapability("speech")
+        }
         let entries = configuration.providers.filter {
             if $0.effectiveKind == .speechToText {
-                return $0.type == (selected == .appleSpeech ? .apple : .openAISpeech)
+                return selected != .parakeetLocal && $0.type == (selected == .appleSpeech ? .apple : .openAISpeech)
             }
             return $0.effectiveKind == .textToSpeech
         }
         let registry = await factory.build(configuration: .init(providers: entries)).registry
+        if selected == .parakeetLocal {
+            guard let provider = await parakeet.service.readyProvider() else {
+                throw VersaillesError.missingCapability("speech")
+            }
+            await registry.register(provider, priority: 100)
+        }
         guard let speech = await registry.speechToTextProvider() else {
             throw VersaillesError.missingCapability("speech")
         }

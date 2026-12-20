@@ -1,0 +1,342 @@
+import Foundation
+
+/// Configured invocation modality for the global shortcut.
+///
+/// Issue #9 uses ``unified``; ``voiceOnly`` and ``textOnly`` support issue #10.
+public enum InvocationMode: String, CaseIterable, Hashable, Codable, Sendable {
+    /// Listen on the microphone and accept typed text simultaneously. Typing always wins.
+    case unified
+    /// Voice-only invocation; typing inputs are ignored.
+    case voiceOnly
+    /// Text-only invocation; the microphone is never requested.
+    case textOnly
+}
+
+/// Input modality that triggered a submission.
+public enum InvocationInputKind: String, Hashable, Codable, Sendable {
+    case voice
+    case text
+}
+
+/// Reason why an invocation session reached its terminal closed state.
+public enum InvocationCloseReason: String, Hashable, Codable, Sendable {
+    /// The user pressed Escape.
+    case escaped
+    /// No input arrived before the idle timeout elapsed.
+    case timedOut
+    /// The global shortcut was pressed again to interrupt the invocation.
+    case interrupted
+    /// Submission completed normally.
+    case submitted
+}
+
+/// High-level state of one global-shortcut invocation.
+public enum InvocationState: Hashable, Sendable {
+    /// Created, not yet opened.
+    case idle
+    /// Open and accepting voice and/or text input.
+    case ready
+    /// Confirmed user speech is in progress.
+    case voice
+    /// Typing has taken over, or the session opened directly in text mode.
+    case text
+    /// A voice or text command has been handed off for execution.
+    case submitting(InvocationInputKind)
+    /// Terminal state; no further events change state or emit effects.
+    case closed(InvocationCloseReason)
+}
+
+/// Inputs fed into ``InvocationSession``.
+///
+/// Intentionally decoupled from `Runtime/Voice`: callers translate `VoiceEvent`
+/// (from endpointing) into ``userSpeechStarted`` and ``endpointReached`` without
+/// importing voice internals here.
+public enum InvocationEvent: Hashable, Sendable {
+    /// Confirmed onset of user speech (no payload; timing comes from the injected clock).
+    case userSpeechStarted
+    /// End of a confirmed user utterance from endpointing.
+    case endpointReached
+    /// A non-Escape, non-Enter key was pressed while the panel has focus.
+    case keyPressed
+    /// The text field value changed (covers typing, paste, IME composition, and VoiceOver insertion).
+    case textChanged(String)
+    /// The user pressed Enter / Return to submit typed text.
+    case submitPressed
+    /// The user pressed Escape.
+    case escapePressed
+    /// The idle timeout timer fired. Validated against the injected clock to ignore stale timers.
+    case timeoutElapsed
+    /// The global shortcut was pressed again while this invocation is active.
+    case shortcutPressed
+    /// The downstream submission finished normally.
+    case submissionFinished
+}
+
+/// Explicit side effects emitted by ``InvocationSession`` for the app shell to execute.
+public enum InvocationEffect: Hashable, Sendable {
+    case openMicrophone
+    case closeMicrophone
+    case discardAudio
+    case submitText(String)
+    case submitVoice
+    case cancelSubmission
+    case announce(String)
+    case closePanel
+}
+
+/// Monotonic time source injected into ``InvocationSession`` for deterministic tests.
+public protocol InvocationClock: Sendable {
+    /// Current monotonic instant.
+    var now: ContinuousClock.Instant { get }
+}
+
+/// Production clock backed by ``ContinuousClock``.
+public struct ContinuousInvocationClock: InvocationClock {
+    private let clock = ContinuousClock()
+
+    public init() {}
+
+    public var now: ContinuousClock.Instant {
+        clock.now
+    }
+}
+
+/// Configuration for one ``InvocationSession``.
+public struct InvocationConfiguration: Hashable, Sendable {
+    /// Default idle timeout from issue #9 (10 seconds without speech or typing).
+    public static let defaultIdleTimeout: Duration = .seconds(10)
+
+    /// Screen-reader announcement strings for opening states.
+    public enum Announcements {
+        public static let unifiedReady = "Pronto. Fale ou digite."
+        public static let voiceOnlyReady = "Pronto. Fale."
+        public static let textOnlyReady = "Pronto. Digite."
+    }
+
+    public var mode: InvocationMode
+    public var voiceSkippedInOnboarding: Bool
+    public var idleTimeout: Duration
+
+    public init(
+        mode: InvocationMode = .unified,
+        voiceSkippedInOnboarding: Bool = false,
+        idleTimeout: Duration = Self.defaultIdleTimeout
+    ) {
+        self.mode = mode
+        self.voiceSkippedInOnboarding = voiceSkippedInOnboarding
+        self.idleTimeout = idleTimeout > .zero ? idleTimeout : .zero
+    }
+}
+
+/// Pure, synchronous state machine for one global-shortcut invocation (issue #9 / #10).
+///
+/// Key invariants:
+/// - **Typing always wins:** in ``InvocationMode/unified``, any key press or text change
+///   before submission transitions to ``InvocationState/text``, discards captured audio,
+///   and closes the microphone. Late speech events are ignored.
+/// - **Voice skipped or text-only:** the microphone is never requested and the session
+///   opens directly in ``InvocationState/text``.
+/// - **Voice-only:** typing inputs are ignored; speech drives submission.
+/// - **Stale-timer safe:** ``InvocationEvent/timeoutElapsed`` and ``checkTimeout()``
+///   compare ``InvocationClock/now`` against ``timeoutDeadline``.
+/// - **Terminal close:** once in ``InvocationState/closed(_:)``, all events are no-ops.
+public struct InvocationSession: Sendable {
+    public let configuration: InvocationConfiguration
+    public private(set) var state: InvocationState = .idle
+    public private(set) var isMicrophoneOpen: Bool = false
+    public private(set) var draftText: String = ""
+    public private(set) var timeoutDeadline: ContinuousClock.Instant?
+
+    private let clock: any InvocationClock
+
+    public init(
+        configuration: InvocationConfiguration = InvocationConfiguration(),
+        clock: any InvocationClock = ContinuousInvocationClock()
+    ) {
+        self.configuration = configuration
+        self.clock = clock
+    }
+
+    /// Remaining time until the idle timeout expires, or `nil` when no idle timer is armed.
+    public var remainingTimeout: Duration? {
+        guard let deadline = timeoutDeadline else { return nil }
+        let remaining = clock.now.duration(to: deadline)
+        return remaining > .zero ? remaining : .zero
+    }
+
+    private var acceptsText: Bool {
+        if configuration.mode == .voiceOnly {
+            return configuration.voiceSkippedInOnboarding
+        }
+        return true
+    }
+
+    private var opensWithVoice: Bool {
+        configuration.mode != .textOnly && !configuration.voiceSkippedInOnboarding
+    }
+
+    /// Opens the invocation and returns initial side effects. Idempotent after the first call.
+    public mutating func start() -> [InvocationEffect] {
+        guard state == .idle else { return [] }
+        armIdleTimeout()
+
+        if !opensWithVoice {
+            state = .text
+            isMicrophoneOpen = false
+            return [.announce(InvocationConfiguration.Announcements.textOnlyReady)]
+        }
+
+        state = .ready
+        isMicrophoneOpen = true
+        let announcement = configuration.mode == .voiceOnly
+            ? InvocationConfiguration.Announcements.voiceOnlyReady
+            : InvocationConfiguration.Announcements.unifiedReady
+        return [.openMicrophone, .announce(announcement)]
+    }
+
+    /// Checks whether the idle timeout has expired according to the injected clock.
+    public mutating func checkTimeout() -> [InvocationEffect] {
+        handle(.timeoutElapsed)
+    }
+
+    /// Processes one event and returns the explicit side effects to execute.
+    public mutating func handle(_ event: InvocationEvent) -> [InvocationEffect] {
+        guard state != .idle else { return [] }
+        if case .closed = state { return [] }
+
+        switch event {
+        case .userSpeechStarted:
+            return handleUserSpeechStarted()
+        case .endpointReached:
+            return handleEndpointReached()
+        case .keyPressed:
+            return handleKeyPressed()
+        case let .textChanged(newText):
+            return handleTextChanged(newText)
+        case .submitPressed:
+            return handleSubmitPressed()
+        case .escapePressed:
+            return close(reason: .escaped)
+        case .shortcutPressed:
+            return close(reason: .interrupted)
+        case .timeoutElapsed:
+            return handleTimeoutElapsed()
+        case .submissionFinished:
+            return handleSubmissionFinished()
+        }
+    }
+
+    // MARK: - Transitions
+
+    private mutating func handleUserSpeechStarted() -> [InvocationEffect] {
+        guard state == .ready, isMicrophoneOpen else { return [] }
+        state = .voice
+        timeoutDeadline = nil
+        return []
+    }
+
+    private mutating func handleEndpointReached() -> [InvocationEffect] {
+        guard state == .voice else { return [] }
+        state = .submitting(.voice)
+        timeoutDeadline = nil
+        var effects: [InvocationEffect] = []
+        if isMicrophoneOpen {
+            isMicrophoneOpen = false
+            effects.append(.closeMicrophone)
+        }
+        effects.append(.submitVoice)
+        return effects
+    }
+
+    private mutating func handleKeyPressed() -> [InvocationEffect] {
+        guard acceptsText else { return [] }
+        switch state {
+        case .ready, .voice:
+            return switchToText()
+        case .text:
+            armIdleTimeout()
+            return []
+        case .idle, .submitting, .closed:
+            return []
+        }
+    }
+
+    private mutating func handleTextChanged(_ newText: String) -> [InvocationEffect] {
+        guard acceptsText else { return [] }
+        guard newText != draftText else { return [] }
+        switch state {
+        case .ready, .voice:
+            draftText = newText
+            return switchToText()
+        case .text:
+            draftText = newText
+            armIdleTimeout()
+            return []
+        case .idle, .submitting, .closed:
+            return []
+        }
+    }
+
+    private mutating func handleSubmitPressed() -> [InvocationEffect] {
+        guard acceptsText, state == .text else { return [] }
+        let trimmed = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        state = .submitting(.text)
+        timeoutDeadline = nil
+        return [.submitText(trimmed)]
+    }
+
+    private mutating func handleTimeoutElapsed() -> [InvocationEffect] {
+        guard state == .ready || state == .text else { return [] }
+        guard let deadline = timeoutDeadline, clock.now >= deadline else { return [] }
+        return close(reason: .timedOut)
+    }
+
+    private mutating func handleSubmissionFinished() -> [InvocationEffect] {
+        guard case .submitting = state else { return [] }
+        state = .closed(.submitted)
+        timeoutDeadline = nil
+        return [.closePanel]
+    }
+
+    private mutating func switchToText() -> [InvocationEffect] {
+        state = .text
+        armIdleTimeout()
+        guard isMicrophoneOpen else { return [] }
+        isMicrophoneOpen = false
+        return [.discardAudio, .closeMicrophone]
+    }
+
+    private mutating func close(reason: InvocationCloseReason) -> [InvocationEffect] {
+        let previousState = state
+        state = .closed(reason)
+        timeoutDeadline = nil
+
+        var effects: [InvocationEffect] = []
+        switch previousState {
+        case .ready, .voice, .text:
+            if isMicrophoneOpen {
+                isMicrophoneOpen = false
+                effects.append(.discardAudio)
+                effects.append(.closeMicrophone)
+            }
+        case let .submitting(kind):
+            effects.append(.cancelSubmission)
+            if kind == .voice {
+                effects.append(.discardAudio)
+            }
+            if isMicrophoneOpen {
+                isMicrophoneOpen = false
+                effects.append(.closeMicrophone)
+            }
+        case .idle, .closed:
+            return []
+        }
+        effects.append(.closePanel)
+        return effects
+    }
+
+    private mutating func armIdleTimeout() {
+        timeoutDeadline = clock.now.advanced(by: configuration.idleTimeout)
+    }
+}

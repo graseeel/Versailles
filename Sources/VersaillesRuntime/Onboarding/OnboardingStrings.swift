@@ -58,9 +58,9 @@ public enum OnboardingStrings: Sendable {
         case (.permissions, .en):
             return "Enable permissions in System Settings. Versailles never approves anything on its own and rechecks when you return to the app."
         case (.voice, .ptBR):
-            return "Escolha como transformar sua fala em texto. Você pode pular agora e usar só texto."
+            return "Escolha como transformar sua fala em texto. Nenhuma opção vem marcada: veja a recomendação para o seu Mac ou pule e use só texto."
         case (.voice, .en):
-            return "Choose how to turn your speech into text. You can skip this now and use text only."
+            return "Choose how to turn your speech into text. Nothing is preselected: check the recommendation for your Mac, or skip and use text only."
         case (.providers, .ptBR):
             return "Adicione uma chave para a decisão (Jev ou Gemini Decision) ou ative o modo local (FastPath). Texto e voz são opcionais: você pode usar um provedor compatível com OpenAI, como o QuebraGalho, com a sua chave."
         case (.providers, .en):
@@ -194,9 +194,128 @@ public enum OnboardingStrings: Sendable {
 
     public static func recommendedBadge(locale: OnboardingLocale) -> String {
         switch locale {
-        case .ptBR: return "recomendado"
-        case .en: return "recommended"
+        case .ptBR: return "recomendado para o seu Mac"
+        case .en: return "recommended for your Mac"
         }
+    }
+
+    public static func unavailableBadge(locale: OnboardingLocale) -> String {
+        switch locale {
+        case .ptBR: return "indisponível"
+        case .en: return "unavailable"
+        }
+    }
+
+    public static func speechNoDefaultNotice(locale: OnboardingLocale) -> String {
+        switch locale {
+        case .ptBR:
+            return "Nenhuma voz vem selecionada. A recomendação considera o chip, a memória e a versão do macOS deste Mac."
+        case .en:
+            return "No voice is preselected. The recommendation checks your Mac's chip, memory, and macOS version."
+        }
+    }
+
+    public static func appleSpeechUnavailableNote(locale: OnboardingLocale) -> String {
+        switch locale {
+        case .ptBR: return "Exige macOS 26 ou mais novo."
+        case .en: return "Requires macOS 26 or newer."
+        }
+    }
+
+    public static func speechRecommendationReason(
+        recommended: SpeechEngineOption,
+        chip: String,
+        osVersion: OSVersion,
+        supportsAppleSpeech: Bool,
+        isAppleSiliconWithANE: Bool,
+        supportsParakeet: Bool,
+        roundedGB: Int,
+        formattedInstalledSize: String?,
+        locale: OnboardingLocale
+    ) -> String {
+        switch recommended {
+        case .parakeetLocal:
+            if let formattedInstalledSize {
+                if supportsAppleSpeech {
+                    return locale == .ptBR
+                        ? "Seu \(chip) com \(roundedGB) GB roda o Parakeet local com folga, e o modelo já está neste Mac (\(formattedInstalledSize))."
+                        : "Your \(chip) with \(roundedGB) GB runs Parakeet locally with headroom, and the model is already on this Mac (\(formattedInstalledSize))."
+                }
+                return locale == .ptBR
+                    ? "O Apple Speech exige macOS 26+. Seu \(chip) (\(roundedGB) GB) roda o Parakeet local, que já está neste Mac (\(formattedInstalledSize))."
+                    : "Apple Speech requires macOS 26+. Your \(chip) (\(roundedGB) GB) runs Parakeet locally, already on this Mac (\(formattedInstalledSize))."
+            }
+            if supportsAppleSpeech {
+                return locale == .ptBR
+                    ? "Seu \(chip) com \(roundedGB) GB roda o Parakeet local com folga no Neural Engine, sem chave de API (download único)."
+                    : "Your \(chip) with \(roundedGB) GB runs Parakeet locally with headroom on the Neural Engine, with no API key (one-time download)."
+            }
+            return locale == .ptBR
+                ? "O Apple Speech exige macOS 26+. Seu \(chip) (\(roundedGB) GB) roda o Parakeet local no Neural Engine, sem chave de API."
+                : "Apple Speech requires macOS 26+. Your \(chip) (\(roundedGB) GB) runs Parakeet locally on the Neural Engine, with no API key."
+        case .appleSpeech:
+            if supportsParakeet {
+                return locale == .ptBR
+                    ? "Seu Mac tem macOS \(osVersion.major).\(osVersion.minor) e \(roundedGB) GB de memória: o Apple Speech já vem no sistema, sem download e sem pesar na memória."
+                    : "Your Mac runs macOS \(osVersion.major).\(osVersion.minor) with \(roundedGB) GB of memory: Apple Speech is built in with no download and lighter memory use."
+            }
+            if !isAppleSiliconWithANE {
+                return locale == .ptBR
+                    ? "Seu macOS \(osVersion.major).\(osVersion.minor) já traz o Apple Speech sem chave e sem download. O Parakeet exige Apple Silicon com Neural Engine."
+                    : "macOS \(osVersion.major).\(osVersion.minor) includes Apple Speech with no key or download. Parakeet requires Apple Silicon with Neural Engine."
+            }
+            return locale == .ptBR
+                ? "Seu macOS \(osVersion.major).\(osVersion.minor) já traz o Apple Speech sem chave e sem download. O Parakeet exige pelo menos 8 GB de memória."
+                : "macOS \(osVersion.major).\(osVersion.minor) includes Apple Speech with no key or download. Parakeet requires at least 8 GB of memory."
+        case .cloudBYOK:
+            if !isAppleSiliconWithANE {
+                return locale == .ptBR
+                    ? "O Apple Speech exige macOS 26+ e o Parakeet exige Apple Silicon com Neural Engine. Por enquanto, recomendamos nuvem com sua própria chave."
+                    : "Apple Speech requires macOS 26+ and Parakeet requires Apple Silicon with Neural Engine. For now, cloud with your own key is recommended."
+            }
+            return locale == .ptBR
+                ? "O Apple Speech exige macOS 26+ e o Parakeet exige pelo menos 8 GB de memória. Por enquanto, recomendamos nuvem com sua própria chave."
+                : "Apple Speech requires macOS 26+ and Parakeet requires at least 8 GB of memory. For now, cloud with your own key is recommended."
+        }
+    }
+
+    public static func parakeetHardwareNote(
+        isAppleSiliconWithANE: Bool,
+        hasSufficientMemory: Bool,
+        hasComfortableMemory: Bool,
+        chip: String,
+        roundedGB: Int,
+        formattedInstalledSize: String?,
+        locale: OnboardingLocale
+    ) -> String {
+        guard isAppleSiliconWithANE else {
+            return locale == .ptBR
+                ? "Exige Apple Silicon com Neural Engine e pelo menos 8 GB de memória."
+                : "Requires Apple Silicon with Neural Engine and at least 8 GB of memory."
+        }
+        guard hasSufficientMemory else {
+            return locale == .ptBR
+                ? "Exige pelo menos 8 GB de memória (este Mac tem \(roundedGB) GB)."
+                : "Requires at least 8 GB of memory (this Mac has \(roundedGB) GB)."
+        }
+        let sizeSuffix: String
+        if let formattedInstalledSize {
+            sizeSuffix = locale == .ptBR
+                ? " Já está neste Mac (\(formattedInstalledSize))."
+                : " Already on this Mac (\(formattedInstalledSize))."
+        } else {
+            sizeSuffix = locale == .ptBR
+                ? " Requer download único do modelo."
+                : " Requires a one-time model download."
+        }
+        if hasComfortableMemory {
+            return (locale == .ptBR
+                ? "Ótimo para este \(chip) (\(roundedGB) GB)."
+                : "Great fit for this \(chip) (\(roundedGB) GB).") + sizeSuffix
+        }
+        return (locale == .ptBR
+            ? "Funciona com \(roundedGB) GB, mas o modelo usa até cerca de 1,3 GB de memória."
+            : "Works on \(roundedGB) GB, though the model uses up to about 1.3 GB of memory.") + sizeSuffix
     }
 
     public static func speechOptionTitle(_ option: SpeechEngineOption, locale: OnboardingLocale) -> String {
@@ -221,9 +340,9 @@ public enum OnboardingStrings: Sendable {
         case (.parakeetLocal, .en):
             return "Local transcription on the Neural Engine, no key and no cloud. The model is downloaded once and stays on this Mac."
         case (.cloudBYOK, .ptBR):
-            return "Usa sua própria chave de API compatível com OpenAI."
+            return "Usa sua própria chave de API em um serviço compatível com OpenAI."
         case (.cloudBYOK, .en):
-            return "Uses your own OpenAI-compatible API key."
+            return "Uses your own API key with an OpenAI-compatible service."
         }
     }
 }

@@ -209,23 +209,27 @@ struct OnboardingTests {
     @Test func recommendsSpeechEngineByHardwareAndOSVersion() async {
         let m4Sixteen = makeHardware(chip: "Apple M4", arch: "arm64", memoryGB: 16, hasNeuralEngine: true, major: 27, minor: 3)
         let rec27 = SpeechRecommendation.recommend(for: m4Sixteen, locale: .ptBR)
-        #expect(rec27.recommended == .appleSpeech)
+        #expect(rec27.recommended == .parakeetLocal)
         let parakeet27 = rec27.options.first { $0.option == .parakeetLocal }
         #expect(parakeet27?.isAvailableNow == true)
-        #expect(parakeet27?.badge == nil)
+        #expect(parakeet27?.isRecommended == true)
+        #expect(parakeet27?.badge == "recomendado para o seu Mac")
         #expect(parakeet27?.note?.contains("16 GB") == true)
+        #expect(rec27.options.first { $0.option == .appleSpeech }?.isAvailableNow == true)
 
         let m2Eight = makeHardware(chip: "Apple M2", arch: "arm64", memoryGB: 8, hasNeuralEngine: true, major: 26, minor: 0)
         let rec26 = SpeechRecommendation.recommend(for: m2Eight, locale: .en)
         #expect(rec26.recommended == .appleSpeech)
+        #expect(rec26.options.first { $0.option == .appleSpeech }?.badge == "recommended for your Mac")
         #expect(rec26.options.first { $0.option == .parakeetLocal }?.isAvailableNow == true)
         #expect(rec26.options.first { $0.option == .parakeetLocal }?.badge == nil)
-        #expect(rec26.options.first { $0.option == .parakeetLocal }?.note?.contains("compact") == true)
+        #expect(rec26.options.first { $0.option == .parakeetLocal }?.note?.contains("1.3 GB") == true)
 
         let macOS15Intel = makeHardware(chip: "Intel i7", arch: "x86_64", memoryGB: 16, hasNeuralEngine: false, major: 15, minor: 4)
         let rec15 = SpeechRecommendation.recommend(for: macOS15Intel, locale: .ptBR)
         #expect(rec15.recommended == .cloudBYOK)
         #expect(rec15.options.first { $0.option == .appleSpeech }?.isAvailableNow == false)
+        #expect(rec15.options.first { $0.option == .parakeetLocal }?.isAvailableNow == false)
 
         // Flow rejects selecting Parakeet while its model is not downloaded (no port wired -> notDownloaded).
         if let dir = try? makeTempDir() {

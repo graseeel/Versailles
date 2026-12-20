@@ -144,6 +144,21 @@ public final class FakeAccessibilityReader: AccessibilityReader, @unchecked Send
         }
     }
 
+    /// Verifies the approved element against the scripted tree. The id is kept, because scripted ids are stable.
+    public func pin(_ approved: ScreenElement) async throws -> ScreenElement {
+        try state.withValue { value in
+            guard let snapshot = selectSnapshot(from: value.snapshots, queryApp: nil, frontmost: value.frontmost),
+                  var live = snapshot.elements.first(where: { $0.id == approved.id }) else {
+                throw ApprovedElementError.vanished(approved.id)
+            }
+            if let attribute = ElementIdentity.mismatch(approved: approved, live: live) {
+                throw ApprovedElementError.changed(approved.id, attribute: attribute)
+            }
+            live.isFocused = snapshot.focusedElement.map { $0 == live.id } ?? live.isFocused
+            return live
+        }
+    }
+
     public func perform(_ actionName: String, on element: ElementID) async throws {
         try record(.init(kind: .perform, element: element, value: actionName), element: element)
     }

@@ -284,7 +284,7 @@ private actor DummyObserver: Observer {
 private actor RecordingStepExecutor: StepExecutor {
     var executed: [Action] = []
 
-    func executeStep(_ step: ActionStep) async -> ActionExecutionResult {
+    func executeStep(_ step: ActionStep, approvedTarget: ScreenElement?) async -> ActionExecutionResult {
         executed.append(step.action)
         return ActionExecutionResult(step: step, outcome: .success, duration: .milliseconds(5),
                                      effectApplied: true)

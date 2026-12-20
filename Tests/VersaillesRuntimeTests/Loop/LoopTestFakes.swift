@@ -283,7 +283,7 @@ actor FakeStepExecutor: StepExecutor {
         self.customHandler = customHandler
     }
 
-    func executeStep(_ step: ActionStep) async -> ActionExecutionResult {
+    func executeStep(_ step: ActionStep, approvedTarget: ScreenElement?) async -> ActionExecutionResult {
         executedSteps.append(step)
         currentConcurrentExecutions += 1
         if currentConcurrentExecutions > maxConcurrentExecutions {

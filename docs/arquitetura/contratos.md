@@ -276,11 +276,17 @@ Configuração e registro:
   - `snapshot(_ query: AccessibilityQuery) async throws -> AccessibilitySnapshot`;
   - `element(at: Point) async throws -> ScreenElement?`;
   - `element(at: Point, in app: AppRef) async throws -> ScreenElement?` (aditivo, 19/12/2026): hit test endereçado só a `app`. Quem conhece o app alvo deve preferir esta forma. A implementação padrão filtra o resultado de `element(at:)` pelo dono;
+  - `pin(_ approved: ScreenElement) async throws -> ScreenElement` (aprovado em 20/12/2026): prende um elemento já aprovado ao seu handle vivo, sem reler a árvore;
   - `perform(_ actionName: String, on: ElementID) async throws`;
   - `setValue(_ value: String, on: ElementID) async throws`;
   - `focus(_ element: ElementID) async throws`;
   - `changes(for app: AppRef?) -> AsyncStream<AccessibilityChange>`.
   - `AccessibilityQuery`: `app: AppRef?` (nil = frente), `maxElements`, `maxDepth`, `interactiveOnly: Bool`, `includeOffscreen: Bool`, `roles: Set<ElementRole>?`.
+  - **Agir só sobre o elemento aprovado.** Um `ElementID` é só a ordem de leitura de um snapshot e pode nomear outro controle na leitura seguinte. Por isso:
+    - `pin` relê só aquele elemento e o compara com o aprovado (`ElementIdentity`: papel, subpapel, título, rótulo, aplicativo e posição aproximada). Se ele sumiu ou mudou, lança `ApprovedElementError.vanished` ou `.changed`, e nada é enviado à tela;
+    - o elemento devolvido traz os atributos atuais e um id que vale para aquele handle em `perform`, `setValue` e `focus`, mesmo que um snapshot posterior reaproveite o id aprovado;
+    - a implementação padrão do protocolo recusa com `VersaillesError.unsupported`;
+    - no `VersaillesRuntime`, `StepExecutor.executeStep(_ step: ActionStep, approvedTarget: ScreenElement?) async -> ActionExecutionResult` recebe o mesmo elemento que o gate avaliou: o referenciado ou, para entrada de teclado, o focado. Um passo que referencia um elemento sem trazê-lo é recusado. Com `targetChanged == true` no resultado, o coordenador observa e decide de novo, no máximo uma vez.
   - **O próprio processo (issue #5).** Nenhuma implementação envia pedido AX ao processo do Versailles. Um pedido ao próprio pid é atendido dentro do processo, na thread de quem chama, e levou o AppKit e o SwiftUI para fora da main no travamento do “Teste final”. Para o próprio processo, o contrato é:
     - `frontmostApplication()` devolve `nil`, e `frontmostResolution()` devolve `.ownProcess`. Assim, `nil` continua compatível, mas quem precisa distinguir “sou eu” de “desconhecido” usa `frontmostResolution()`. É o caso do `ScreenObserver`, que alimenta o `focusedApp` do gate;
     - `snapshot` com o próprio app, explícito ou resolvido pela frente, devolve um snapshot **vazio** do próprio app (`elements == []`, `focusedElement == nil`), sem exigir permissão, e descarta os handles anteriores;

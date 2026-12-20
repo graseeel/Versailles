@@ -149,3 +149,46 @@ func accessibilityReaderValidatesActionsAndMissingElementsBeforePerformingEffect
         Issue.record("Unexpected error for setValue on missing element: \(error)")
     }
 }
+
+@Test func pinningAnElementTheReaderNeverRecordedFailsClosed() async {
+    let reader = AXAccessibilityReader(
+        nowNanoseconds: { DispatchTime.now().uptimeNanoseconds },
+        environment: AccessibilityProcessEnvironment(
+            isProcessTrusted: { true },
+            frontmostApplication: { nil },
+            isOwnProcessActive: { false },
+            windows: { [] }
+        )
+    )
+    let id = ElementID(rawValue: "e1")
+    await #expect(throws: ApprovedElementError.vanished(id)) {
+        _ = try await reader.pin(ScreenElement(id: id, role: .button, rawRole: "AXButton"))
+    }
+}
+
+@Test(
+    .tags(.requiresTCC),
+    .enabled(if: AXIsProcessTrusted(), "Accessibility control permission is required")
+)
+func pinReturnsALivePrivateHandleAndRefusesAnotherIdentity() async throws {
+    let reader = AXAccessibilityReader()
+    let app = try #require(try await reader.frontmostApplication())
+    let snapshot = try await reader.snapshot(AccessibilityQuery(
+        app: app,
+        maxElements: 20,
+        maxDepth: 32,
+        interactiveOnly: false,
+        includeOffscreen: false
+    ))
+    let root = try #require(snapshot.elements.first)
+
+    let pinned = try await reader.pin(root)
+    #expect(pinned.id != root.id)
+    #expect(ElementIdentity.mismatch(approved: root, live: pinned) == nil)
+
+    var other = root
+    other.title = "another control"
+    await #expect(throws: ApprovedElementError.changed(root.id, attribute: "title")) {
+        _ = try await reader.pin(other)
+    }
+}

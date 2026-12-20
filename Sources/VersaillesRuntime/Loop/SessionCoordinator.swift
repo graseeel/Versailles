@@ -162,7 +162,9 @@ public actor SessionCoordinator {
         case stopTurnCleanly
         case stopTurnInterrupted
         case stopTurnLimitReached
-        case failure(reason: String, userMessage: String)
+        /// `targetChanged`: nothing was done because the approved element is no longer there, so the
+        /// request can be decided again from the new observation.
+        case failure(reason: String, userMessage: String, targetChanged: Bool = false)
 
         var isStopTurnLimitReached: Bool {
             if case .stopTurnLimitReached = self { return true }
@@ -413,7 +415,7 @@ public actor SessionCoordinator {
             await transition(to: .idle, detail: nil, expectedGeneration: generation)
         } catch {
             guard canContinueGeneration(generation) else { return }
-            await publishFailure(error, detail: "Failed to start listening", expectedGeneration: generation)
+            await publishFailure(error, detail: "Não consegui iniciar a escuta.", expectedGeneration: generation)
         }
     }
 
@@ -510,7 +512,7 @@ public actor SessionCoordinator {
             return
         }
 
-        guard isInterruptibleState, let source = interruptDetector.consume(event) else { return }
+        guard state == .acting, let source = interruptDetector.consume(event) else { return }
         await interrupt(source: source)
     }
 
@@ -521,7 +523,7 @@ public actor SessionCoordinator {
     public func handleVoiceFailure(_ error: VersaillesError) async {
         let generation = activeTurnGeneration
         guard !expiredTurnGenerations.contains(generation) else { return }
-        await publishFailure(error, detail: "Voice listening failed", expectedGeneration: generation)
+        await publishFailure(error, detail: "A escuta foi interrompida.", expectedGeneration: generation)
     }
 
     /// Handles a `VoiceEvent` produced by `VoiceIO`.
@@ -947,68 +949,25 @@ public actor SessionCoordinator {
             currentObservation = initialObservation
             await emitTiming(stage: .snapshotUpdated, detail: "initial")
 
-            let history = await dependencies.journal.entries()
-            let remainingTime = Self.remainingDuration(until: turnDeadline)
-            let routingContext = RoutingContext(
-                snapshot: initialObservation.snapshot,
-                screenImage: initialObservation.image,
-                history: history,
-                iteration: 0,
-                remainingSteps: configuration.maxStepsPerTurn,
-                remainingTime: remainingTime,
-                isConfirmationPending: false,
-                sessionOpen: state == .listening || state == .thinking || state == .acting || state == .awaitingConfirmation,
-                snapshotGeneration: initialObservation.generation,
-                // Geometry and metadata travel with the image/snapshot from the same observation.
-                screenImageFrameInPoints: initialObservation.imageFrameInPoints,
-                observationMetadata: initialObservation.metadata
-            )
-
-            let route = try await dependencies.router.route(
+            // A single-use second decision: when the first action of a batch was refused because its target
+            // changed, nothing has been done yet, so the request is routed again from the new screen.
+            let redecisionReason = try await routeAndExecute(
                 transcript: transcript,
-                context: routingContext,
-                preparedRoute: preparedRoute
+                turnID: turnID,
+                observation: initialObservation,
+                preparedRoute: preparedRoute,
+                turnDeadline: turnDeadline,
+                executedSteps: &executedSteps,
+                generation: generation
             )
-            try Task.checkCancellation()
-
-            switch route {
-            case .ignore:
-                await emitTiming(stage: .routeDecided, detail: "ignore")
-                // L-R7-2: recheck generation/expiry after the await before any effect.
-                guard canContinueGeneration(generation) else { return }
-                launchDetachedTeardownIfActive(generation: generation)
-                await emitTiming(stage: .turnFinished, turnID: turnID, detail: "ignored")
-                await transition(to: .idle, detail: nil, expectedGeneration: generation)
-
-            case let .local(steps, spokenReply):
-                await emitTiming(stage: .routeDecided, detail: "local")
-                await executeBatchRoute(
-                    steps: steps,
-                    spokenReply: spokenReply,
-                    turnDeadline: turnDeadline,
-                    executedSteps: &executedSteps,
-                    generation: generation
-                )
-
-            case let .decision(steps, spokenReply):
-                await emitTiming(stage: .routeDecided, detail: "decision")
-                await executeBatchRoute(
-                    steps: steps,
-                    spokenReply: spokenReply,
-                    turnDeadline: turnDeadline,
-                    executedSteps: &executedSteps,
-                    generation: generation,
-                    // Decision batch: the model chose the target from screen content, so the
-                    // gate must see screen text/image in the prompt exactly like planner steps.
-                    screenTextInPrompt: observationCarriesScreenText(initialObservation)
-                )
-
-            case let .planner(stream):
-                await emitTiming(stage: .routeDecided, detail: "planner")
-                await executePlannerLoop(
+            if let redecisionReason, let newObservation = currentObservation {
+                await transition(to: .thinking, detail: nil, expectedGeneration: generation)
+                _ = try await routeAndExecute(
                     transcript: transcript,
-                    initialStream: stream,
-                    initialScreenTextInPrompt: observationCarriesScreenText(initialObservation),
+                    turnID: turnID,
+                    observation: newObservation,
+                    preparedRoute: nil,
+                    redecisionReason: redecisionReason,
                     turnDeadline: turnDeadline,
                     executedSteps: &executedSteps,
                     generation: generation
@@ -1023,21 +982,112 @@ public actor SessionCoordinator {
         } catch {
             guard !Task.isCancelled, activeTurnGeneration == generation else { return }
             launchDetachedTeardownIfActive(generation: generation)
-            await publishFailure(error, detail: "Turn failed", expectedGeneration: generation)
+            await publishFailure(error, detail: "Não consegui concluir o pedido.", expectedGeneration: generation)
             await emitTiming(stage: .turnFinished, turnID: turnID, detail: "error")
         }
     }
 
+    /// Routes the request from `observation` and runs the chosen route.
+    ///
+    /// Returns a reason when the caller should route once more: the first action of the batch was refused
+    /// because its approved target changed. Later actions never ask for it, because routing the whole
+    /// request again would repeat the ones already done.
+    private func routeAndExecute(
+        transcript: Transcript,
+        turnID: UUID,
+        observation: ObservationUpdate,
+        preparedRoute: PreparedRoute?,
+        redecisionReason: String? = nil,
+        turnDeadline: ContinuousClock.Instant,
+        executedSteps: inout Int,
+        generation: UInt64
+    ) async throws -> String? {
+        try Task.checkCancellation()
+        let history = await dependencies.journal.entries()
+        let remainingTime = Self.remainingDuration(until: turnDeadline)
+        let routingContext = RoutingContext(
+            snapshot: observation.snapshot,
+            screenImage: observation.image,
+            history: history,
+            iteration: 0,
+            remainingSteps: max(0, configuration.maxStepsPerTurn - executedSteps),
+            remainingTime: remainingTime,
+            isConfirmationPending: false,
+            sessionOpen: state == .listening || state == .thinking || state == .acting || state == .awaitingConfirmation,
+            snapshotGeneration: observation.generation,
+            replanReason: redecisionReason,
+            // Geometry and metadata travel with the image/snapshot from the same observation.
+            screenImageFrameInPoints: observation.imageFrameInPoints,
+            observationMetadata: observation.metadata
+        )
+
+        let route = try await dependencies.router.route(
+            transcript: transcript,
+            context: routingContext,
+            preparedRoute: preparedRoute
+        )
+        try Task.checkCancellation()
+
+        switch route {
+        case .ignore:
+            await emitTiming(stage: .routeDecided, detail: "ignore")
+            // L-R7-2: recheck generation/expiry after the await before any effect.
+            guard canContinueGeneration(generation) else { return nil }
+            launchDetachedTeardownIfActive(generation: generation)
+            await emitTiming(stage: .turnFinished, turnID: turnID, detail: "ignored")
+            await transition(to: .idle, detail: nil, expectedGeneration: generation)
+
+        case let .local(steps, spokenReply):
+            await emitTiming(stage: .routeDecided, detail: "local")
+            return await executeBatchRoute(
+                steps: steps,
+                spokenReply: spokenReply,
+                turnDeadline: turnDeadline,
+                executedSteps: &executedSteps,
+                mayRedecide: redecisionReason == nil,
+                generation: generation
+            )
+
+        case let .decision(steps, spokenReply):
+            await emitTiming(stage: .routeDecided, detail: "decision")
+            return await executeBatchRoute(
+                steps: steps,
+                spokenReply: spokenReply,
+                turnDeadline: turnDeadline,
+                executedSteps: &executedSteps,
+                mayRedecide: redecisionReason == nil,
+                generation: generation,
+                // Decision batch: the model chose the target from screen content, so the
+                // gate must see screen text/image in the prompt exactly like planner steps.
+                screenTextInPrompt: observationCarriesScreenText(observation)
+            )
+
+        case let .planner(stream):
+            await emitTiming(stage: .routeDecided, detail: "planner")
+            await executePlannerLoop(
+                transcript: transcript,
+                initialStream: stream,
+                initialScreenTextInPrompt: observationCarriesScreenText(observation),
+                turnDeadline: turnDeadline,
+                executedSteps: &executedSteps,
+                generation: generation
+            )
+        }
+        return nil
+    }
+
+    /// Returns a reason when the request should be decided again (see `routeAndExecute`).
     private func executeBatchRoute(
         steps: [ActionStep],
         spokenReply: String?,
         turnDeadline: ContinuousClock.Instant,
         executedSteps: inout Int,
+        mayRedecide: Bool,
         generation: UInt64,
         screenTextInPrompt: Bool = false
-    ) async {
-        for step in steps {
-            guard !Task.isCancelled, activeTurnGeneration == generation else { return }
+    ) async -> String? {
+        for (index, step) in steps.enumerated() {
+            guard !Task.isCancelled, activeTurnGeneration == generation else { return nil }
             let result = await runSingleStep(
                 step,
                 turnDeadline: turnDeadline,
@@ -1052,30 +1102,33 @@ public actor SessionCoordinator {
                 launchDetachedTeardownIfActive(generation: generation)
                 await emitTiming(stage: .turnFinished, detail: result.isStopTurnLimitReached ? "limit" : "stopped")
                 await transition(to: .idle, detail: nil, expectedGeneration: generation)
-                return
+                return nil
             case .stopTurnInterrupted:
                 launchDetachedTeardownIfActive(generation: generation)
-                return
-            case let .failure(_, userMessage):
+                return nil
+            case let .failure(reason, _, true) where mayRedecide && index == 0:
+                return reason
+            case let .failure(_, userMessage, _):
                 launchDetachedTeardownIfActive(generation: generation)
-                await speakReply(userMessage, generation: generation)
-                guard canContinueGeneration(generation) else { return }
+                await presentFailure(userMessage, generation: generation)
+                guard canContinueGeneration(generation) else { return nil }
                 await emitTiming(stage: .turnFinished, detail: "failed")
                 await transition(to: .idle, detail: nil, expectedGeneration: generation)
-                return
+                return nil
             }
         }
 
-        guard !Task.isCancelled, activeTurnGeneration == generation else { return }
+        guard !Task.isCancelled, activeTurnGeneration == generation else { return nil }
         if let spokenReply, !spokenReply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             await speakReply(spokenReply, generation: generation)
         }
         // L-R7-2 (PROBE 2): `speakReply` above is a suspension point — a watchdog-expired
         // or superseded turn must not launch teardown nor drop the next turn's state.
-        guard canContinueGeneration(generation) else { return }
+        guard canContinueGeneration(generation) else { return nil }
         launchDetachedTeardownIfActive(generation: generation)
         await emitTiming(stage: .turnFinished, detail: "done")
         await transition(to: .idle, detail: nil, expectedGeneration: generation)
+        return nil
     }
 
     private func executePlannerLoop(
@@ -1165,10 +1218,10 @@ public actor SessionCoordinator {
                         case .stopTurnInterrupted:
                             launchDetachedTeardownIfActive(generation: generation)
                             return
-                        case let .failure(reason, userMessage):
+                        case let .failure(reason, userMessage, _):
                             guard !failureReplanUsed else {
                                 launchDetachedTeardownIfActive(generation: generation)
-                                await speakReply(userMessage, generation: generation)
+                                await presentFailure(userMessage, generation: generation)
                                 guard canContinueGeneration(generation) else { return }
                                 await emitTiming(stage: .turnFinished, detail: "failed")
                                 await transition(to: .idle, detail: nil, expectedGeneration: generation)
@@ -1195,7 +1248,7 @@ public actor SessionCoordinator {
             } catch {
                 guard !Task.isCancelled, activeTurnGeneration == generation else { return }
                 launchDetachedTeardownIfActive(generation: generation)
-                await publishFailure(error, detail: "Planner stream failed", expectedGeneration: generation)
+                await publishFailure(error, detail: "Não consegui preparar as ações.", expectedGeneration: generation)
                 await emitTiming(stage: .turnFinished, detail: "error")
                 return
             }
@@ -1240,7 +1293,7 @@ public actor SessionCoordinator {
                         )
                     } catch {
                         guard canContinueGeneration(generation) else { return }
-                        await publishFailure(error, detail: "Failed to reopen listening", expectedGeneration: generation)
+                        await publishFailure(error, detail: "Não consegui retomar a escuta.", expectedGeneration: generation)
                     }
                 } else {
                     launchDetachedTeardownIfActive(generation: generation)
@@ -1269,7 +1322,7 @@ public actor SessionCoordinator {
 
             guard continueCalls < maxContinueCalls else {
                 launchDetachedTeardownIfActive(generation: generation)
-                await speakReply(
+                await presentFailure(
                     pendingFailureReplanReason != nil
                         ? "Não consegui recuperar o plano depois dessa falha."
                         : "Não fiz nada dessa vez.",
@@ -1314,7 +1367,7 @@ public actor SessionCoordinator {
                 ) else {
                     if replanReason != nil {
                         launchDetachedTeardownIfActive(generation: generation)
-                        await speakReply("Não consegui recuperar o plano depois dessa falha.", generation: generation)
+                        await presentFailure("Não consegui recuperar o plano depois dessa falha.", generation: generation)
                         guard canContinueGeneration(generation) else { return }
                         await emitTiming(stage: .turnFinished, detail: "failed")
                         await transition(to: .idle, detail: nil, expectedGeneration: generation)
@@ -1333,10 +1386,10 @@ public actor SessionCoordinator {
                 guard !Task.isCancelled, activeTurnGeneration == generation else { return }
                 launchDetachedTeardownIfActive(generation: generation)
                 if replanReason != nil {
-                    await speakReply("Não consegui recuperar o plano depois dessa falha.", generation: generation)
+                    await presentFailure("Não consegui recuperar o plano depois dessa falha.", generation: generation)
                 }
                 guard canContinueGeneration(generation) else { return }
-                await publishFailure(error, detail: "Planner continuation failed", expectedGeneration: generation)
+                await publishFailure(error, detail: "Não consegui continuar o pedido.", expectedGeneration: generation)
                 await emitTiming(stage: .turnFinished, detail: "error")
                 return
             }
@@ -1362,7 +1415,7 @@ public actor SessionCoordinator {
     // and are treated as unknown evidence by the gate (fail-closed), never as clean.
 
     private func handleTurnLimitReached(message: String, generation: UInt64) async {
-        await speakReply(message, generation: generation)
+        await presentFailure(message, generation: generation)
         // L-R7-2: `speakReply` is a suspension point; never teardown/transition for a
         // superseded or watchdog-expired generation.
         guard canContinueGeneration(generation) else { return }
@@ -1385,12 +1438,12 @@ public actor SessionCoordinator {
         }
 
         if ContinuousClock().now >= turnDeadline {
-            await speakReply("Atingi o limite de tempo deste turno.", generation: generation)
+            await presentFailure("Atingi o limite de tempo deste turno.", generation: generation)
             return .stopTurnLimitReached
         }
 
         if executedSteps >= configuration.maxStepsPerTurn {
-            await speakReply("Atingi o limite de passos deste turno.", generation: generation)
+            await presentFailure("Atingi o limite de passos deste turno.", generation: generation)
             return .stopTurnLimitReached
         }
 
@@ -1505,7 +1558,7 @@ public actor SessionCoordinator {
                     effectApplied: false
                 )
                 await dependencies.eventBus.publish(.stepFinished(step, skipped))
-                await speakReply("A confirmação expirou, cancelei a ação.", generation: generation)
+                await presentFailure("A confirmação expirou, cancelei a ação.", generation: generation)
                 return .stopTurnCleanly
             case .cancelled:
                 return .stopTurnInterrupted
@@ -1553,7 +1606,8 @@ public actor SessionCoordinator {
             isExecutingStep = false
             return .stopTurnInterrupted
         }
-        let executionResult = await dependencies.executor.executeStep(step)
+        // Hand over the very element the gate evaluated; the executor acts on it or refuses.
+        let executionResult = await dependencies.executor.executeStep(step, approvedTarget: resolvedElement)
         isExecutingStep = false
         await emitTiming(stage: .actionFinished, detail: Self.outcomeDetail(for: executionResult.outcome))
 
@@ -1597,7 +1651,14 @@ public actor SessionCoordinator {
         }
 
         if case let .failed(reason) = executionResult.outcome {
-            return .failure(reason: reason, userMessage: "Não consegui concluir essa ação.")
+            guard executionResult.targetChanged else {
+                return .failure(reason: reason, userMessage: "Não consegui concluir essa ação.")
+            }
+            return .failure(
+                reason: reason,
+                userMessage: "A tela mudou antes da ação, então não fiz nada.",
+                targetChanged: true
+            )
         }
 
         return .continueTurn
@@ -1940,6 +2001,12 @@ public actor SessionCoordinator {
         }
     }
 
+    private func presentFailure(_ message: String, generation: UInt64) async {
+        guard canContinueGeneration(generation) else { return }
+        await dependencies.overlay.show(state: .error, detail: message)
+        await speakReply(message, generation: generation)
+    }
+
     private func speakReply(_ text: String, generation: UInt64) async {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, activeTurnGeneration == generation else { return }
@@ -2087,7 +2154,20 @@ public actor SessionCoordinator {
             wrapped = .providerUnavailable(String(describing: error))
         }
         await dependencies.eventBus.publish(.failure(wrapped))
-        await transition(to: .error, detail: detail, expectedGeneration: expectedGeneration)
+        // Associated values can contain provider responses or system diagnostics.
+        let message = switch wrapped {
+        case .network: "Confira sua conexão com a internet."
+        case .timeout: "A resposta demorou demais."
+        case .http(401, _), .http(403, _): "Confira seu acesso ao serviço."
+        case .http(429, _): "Aguarde um pouco e tente de novo."
+        case .http: "O serviço não respondeu como esperado."
+        case .permissionDenied(.microphone): "Permita o acesso ao microfone."
+        case .permissionDenied(.screenRecording): "Permita a gravação da tela."
+        case .permissionDenied: "Confira as permissões do Versailles."
+        case .elementNotFound: "Não encontrei esse item na tela."
+        default: detail
+        }
+        await transition(to: .error, detail: message, expectedGeneration: expectedGeneration)
     }
 
     private func emitTiming(stage: LoopTimingStage, turnID: UUID? = nil, detail: String? = nil) async {

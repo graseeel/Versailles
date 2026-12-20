@@ -352,7 +352,9 @@ public protocol StepGate: Sendable {
 
 /// Execution port fulfilled directly by `ActionExecutor`.
 public protocol StepExecutor: Sendable {
-    func executeStep(_ step: ActionStep) async -> ActionExecutionResult
+    /// Executes one step. `approvedTarget` is the element the gate evaluated for it (the referenced one, or
+    /// the focused one for keyboard input); an implementation must act on that element or refuse the step.
+    func executeStep(_ step: ActionStep, approvedTarget: ScreenElement?) async -> ActionExecutionResult
     func resetInterruptState() async
     func stopMonitoring()
 }

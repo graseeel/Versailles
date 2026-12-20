@@ -60,6 +60,10 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         var handles: [ElementID: AXUIElement] = [:]
         var latestSnapshot: AccessibilitySnapshot?
         var nextHitIndex: UInt64 = 0
+        /// Handles bound by `pin`, oldest first. Kept apart from `handles` so a later snapshot cannot
+        /// make a pinned id name another control.
+        var pinned: [(id: ElementID, handle: AXUIElement)] = []
+        var nextPinIndex: UInt64 = 0
         var measurements: [SnapshotMeasurement] = []
         var changeCenter: AccessibilityChangeCenter?
     }
@@ -393,27 +397,57 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         }
         let attributes = AXAttributeReader(messagingTimeout: axMessagingTimeout)
         let draft = attributes.draft(element: hit, id: id, parent: nil, depth: 0)
-        let element = ScreenElement(
-            id: draft.id,
-            role: AccessibilityRoleMapper.role(rawRole: draft.rawRole),
-            rawRole: draft.rawRole,
-            subrole: draft.subrole,
-            title: draft.title,
-            label: draft.label,
-            value: draft.value,
-            placeholder: draft.placeholder,
-            help: draft.help,
-            frame: draft.frame,
-            isEnabled: draft.isEnabled,
-            isFocused: draft.isFocused,
-            isSelected: draft.isSelected,
-            actions: draft.actions,
-            parent: nil,
-            depth: 0,
-            app: app
-        )
+        let element = ScreenElement(draft: draft, app: app)
         state.withValue { $0.handles[id] = hit }
         return element
+    }
+
+    /// Pinned handles kept at once; the executor acts on one at a time.
+    private static let maximumPinnedHandles = 8
+
+    /// Binds an approved element to the handle recorded with it and re-reads that element only.
+    ///
+    /// Two checks: the latest snapshot must still record the approved element under its id (a newer
+    /// snapshot may have recycled the id), and the live attributes must match what was recorded.
+    public func pin(_ approved: ScreenElement) async throws -> ScreenElement {
+        guard environment.isProcessTrusted() else {
+            throw VersaillesError.permissionDenied(.accessibility)
+        }
+        let entry = state.read { value -> (recorded: ScreenElement, handle: AXUIElement)? in
+            guard let recorded = value.latestSnapshot?.elements.first(where: { $0.id == approved.id }),
+                  let handle = value.handles[approved.id] else { return nil }
+            return (recorded, handle)
+        }
+        guard let entry else { throw ApprovedElementError.vanished(approved.id) }
+        // The approved copy went through the observer, which redacts values.
+        if let attribute = ElementIdentity.mismatch(
+            approved: approved,
+            live: entry.recorded,
+            comparesTextValue: false
+        ) {
+            throw ApprovedElementError.changed(approved.id, attribute: attribute)
+        }
+        try requireExternal(entry.handle, operation: "re-read approved element", element: approved.id)
+
+        let attributes = AXAttributeReader(
+            messagingTimeout: axMessagingTimeout,
+            timeBudget: makeSnapshotBudget(startedNanoseconds: nowNanoseconds())
+        )
+        let read = attributes.draftRead(element: entry.handle, id: approved.id, parent: nil, depth: entry.recorded.depth)
+        guard !read.incomplete else { throw VersaillesError.timeout }
+        var live = ScreenElement(draft: read.draft, app: entry.recorded.app)
+        if let attribute = ElementIdentity.mismatch(approved: entry.recorded, live: live) {
+            throw ApprovedElementError.changed(approved.id, attribute: attribute)
+        }
+
+        live.id = state.withValue { value -> ElementID in
+            value.nextPinIndex += 1
+            let id = ElementID(rawValue: "pin-\(value.nextPinIndex)")
+            value.pinned.append((id, entry.handle))
+            if value.pinned.count > Self.maximumPinnedHandles { value.pinned.removeFirst() }
+            return id
+        }
+        return live
     }
 
     public func perform(_ actionName: String, on element: ElementID) async throws {
@@ -561,8 +595,8 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         }
     }
 
-    /// The empty snapshot reported for the own process. Old handles are dropped so no element id from
-    /// a previous snapshot can be acted on while Versailles is the target.
+    /// The empty snapshot reported for the own process. Old handles, pinned ones included, are dropped so no
+    /// element id from a previous snapshot can be acted on while Versailles is the target.
     private func ownProcessSnapshot(for app: AppRef) -> AccessibilitySnapshot {
         let empty = AccessibilitySnapshot(
             app: app,
@@ -574,6 +608,7 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         )
         state.withValue { value in
             value.handles.removeAll()
+            value.pinned.removeAll()
             value.latestSnapshot = empty
         }
         return empty
@@ -710,7 +745,9 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
     }
 
     private func handle(for element: ElementID) throws -> AXUIElement {
-        guard let handle = state.read({ $0.handles[element] }) else {
+        guard let handle = state.read({ value in
+            value.pinned.first { $0.id == element }?.handle ?? value.handles[element]
+        }) else {
             throw VersaillesError.elementNotFound(element)
         }
         return handle
@@ -781,6 +818,31 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         default:
             return .invalidInput("AX \(operation) failed with error \(error.rawValue)")
         }
+    }
+}
+
+extension ScreenElement {
+    /// A parentless element built from one live read.
+    init(draft: AccessibilityDraftElement, app: AppRef?) {
+        self.init(
+            id: draft.id,
+            role: AccessibilityRoleMapper.role(rawRole: draft.rawRole),
+            rawRole: draft.rawRole,
+            subrole: draft.subrole,
+            title: draft.title,
+            label: draft.label,
+            value: draft.value,
+            placeholder: draft.placeholder,
+            help: draft.help,
+            frame: draft.frame,
+            isEnabled: draft.isEnabled,
+            isFocused: draft.isFocused,
+            isSelected: draft.isSelected,
+            actions: draft.actions,
+            parent: nil,
+            depth: draft.depth,
+            app: app
+        )
     }
 }
 

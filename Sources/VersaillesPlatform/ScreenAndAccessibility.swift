@@ -149,6 +149,12 @@ public protocol AccessibilityReader: Sendable {
     /// Returns the deepest element of `app` at a global screen point. The request is addressed to `app`
     /// alone, so callers that know the target application should prefer this to `element(at:)`.
     func element(at point: Point, in app: AppRef) async throws -> ScreenElement?
+    /// Binds an element approved from an earlier snapshot to its live handle, without reading the tree again.
+    ///
+    /// Re-reads that one element and throws `ApprovedElementError` unless it is still the approved one
+    /// (`ElementIdentity`). The result carries the live attributes and an id that names this very handle in
+    /// `perform`, `setValue` and `focus`, even if a later snapshot reuses the approved id for another control.
+    func pin(_ approved: ScreenElement) async throws -> ScreenElement
     /// Performs a named accessibility action on an element.
     func perform(_ actionName: String, on element: ElementID) async throws
     /// Sets the value of an element.
@@ -165,6 +171,11 @@ extension AccessibilityReader {
     public func frontmostResolution() async throws -> FrontmostResolution {
         guard let app = try await frontmostApplication() else { return .unknown }
         return .external(app)
+    }
+
+    /// Default for readers that keep no element handles: fails closed, so nothing is acted on by id alone.
+    public func pin(_ approved: ScreenElement) async throws -> ScreenElement {
+        throw VersaillesError.unsupported("This accessibility reader cannot act on approved elements")
     }
 
     /// Default for readers without a per-application hit test: the global hit, unless it is known to

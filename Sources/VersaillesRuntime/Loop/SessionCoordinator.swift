@@ -413,7 +413,7 @@ public actor SessionCoordinator {
             await transition(to: .idle, detail: nil, expectedGeneration: generation)
         } catch {
             guard canContinueGeneration(generation) else { return }
-            await publishFailure(error, detail: "Failed to start listening", expectedGeneration: generation)
+            await publishFailure(error, detail: "Não consegui iniciar a escuta.", expectedGeneration: generation)
         }
     }
 
@@ -521,7 +521,7 @@ public actor SessionCoordinator {
     public func handleVoiceFailure(_ error: VersaillesError) async {
         let generation = activeTurnGeneration
         guard !expiredTurnGenerations.contains(generation) else { return }
-        await publishFailure(error, detail: "Voice listening failed", expectedGeneration: generation)
+        await publishFailure(error, detail: "A escuta foi interrompida.", expectedGeneration: generation)
     }
 
     /// Handles a `VoiceEvent` produced by `VoiceIO`.
@@ -1023,7 +1023,7 @@ public actor SessionCoordinator {
         } catch {
             guard !Task.isCancelled, activeTurnGeneration == generation else { return }
             launchDetachedTeardownIfActive(generation: generation)
-            await publishFailure(error, detail: "Turn failed", expectedGeneration: generation)
+            await publishFailure(error, detail: "Não consegui concluir o pedido.", expectedGeneration: generation)
             await emitTiming(stage: .turnFinished, turnID: turnID, detail: "error")
         }
     }
@@ -1058,7 +1058,7 @@ public actor SessionCoordinator {
                 return
             case let .failure(_, userMessage):
                 launchDetachedTeardownIfActive(generation: generation)
-                await speakReply(userMessage, generation: generation)
+                await presentFailure(userMessage, generation: generation)
                 guard canContinueGeneration(generation) else { return }
                 await emitTiming(stage: .turnFinished, detail: "failed")
                 await transition(to: .idle, detail: nil, expectedGeneration: generation)
@@ -1168,7 +1168,7 @@ public actor SessionCoordinator {
                         case let .failure(reason, userMessage):
                             guard !failureReplanUsed else {
                                 launchDetachedTeardownIfActive(generation: generation)
-                                await speakReply(userMessage, generation: generation)
+                                await presentFailure(userMessage, generation: generation)
                                 guard canContinueGeneration(generation) else { return }
                                 await emitTiming(stage: .turnFinished, detail: "failed")
                                 await transition(to: .idle, detail: nil, expectedGeneration: generation)
@@ -1195,7 +1195,7 @@ public actor SessionCoordinator {
             } catch {
                 guard !Task.isCancelled, activeTurnGeneration == generation else { return }
                 launchDetachedTeardownIfActive(generation: generation)
-                await publishFailure(error, detail: "Planner stream failed", expectedGeneration: generation)
+                await publishFailure(error, detail: "Não consegui preparar as ações.", expectedGeneration: generation)
                 await emitTiming(stage: .turnFinished, detail: "error")
                 return
             }
@@ -1240,7 +1240,7 @@ public actor SessionCoordinator {
                         )
                     } catch {
                         guard canContinueGeneration(generation) else { return }
-                        await publishFailure(error, detail: "Failed to reopen listening", expectedGeneration: generation)
+                        await publishFailure(error, detail: "Não consegui retomar a escuta.", expectedGeneration: generation)
                     }
                 } else {
                     launchDetachedTeardownIfActive(generation: generation)
@@ -1269,7 +1269,7 @@ public actor SessionCoordinator {
 
             guard continueCalls < maxContinueCalls else {
                 launchDetachedTeardownIfActive(generation: generation)
-                await speakReply(
+                await presentFailure(
                     pendingFailureReplanReason != nil
                         ? "Não consegui recuperar o plano depois dessa falha."
                         : "Não fiz nada dessa vez.",
@@ -1314,7 +1314,7 @@ public actor SessionCoordinator {
                 ) else {
                     if replanReason != nil {
                         launchDetachedTeardownIfActive(generation: generation)
-                        await speakReply("Não consegui recuperar o plano depois dessa falha.", generation: generation)
+                        await presentFailure("Não consegui recuperar o plano depois dessa falha.", generation: generation)
                         guard canContinueGeneration(generation) else { return }
                         await emitTiming(stage: .turnFinished, detail: "failed")
                         await transition(to: .idle, detail: nil, expectedGeneration: generation)
@@ -1333,10 +1333,10 @@ public actor SessionCoordinator {
                 guard !Task.isCancelled, activeTurnGeneration == generation else { return }
                 launchDetachedTeardownIfActive(generation: generation)
                 if replanReason != nil {
-                    await speakReply("Não consegui recuperar o plano depois dessa falha.", generation: generation)
+                    await presentFailure("Não consegui recuperar o plano depois dessa falha.", generation: generation)
                 }
                 guard canContinueGeneration(generation) else { return }
-                await publishFailure(error, detail: "Planner continuation failed", expectedGeneration: generation)
+                await publishFailure(error, detail: "Não consegui continuar o pedido.", expectedGeneration: generation)
                 await emitTiming(stage: .turnFinished, detail: "error")
                 return
             }
@@ -1362,7 +1362,7 @@ public actor SessionCoordinator {
     // and are treated as unknown evidence by the gate (fail-closed), never as clean.
 
     private func handleTurnLimitReached(message: String, generation: UInt64) async {
-        await speakReply(message, generation: generation)
+        await presentFailure(message, generation: generation)
         // L-R7-2: `speakReply` is a suspension point; never teardown/transition for a
         // superseded or watchdog-expired generation.
         guard canContinueGeneration(generation) else { return }
@@ -1385,12 +1385,12 @@ public actor SessionCoordinator {
         }
 
         if ContinuousClock().now >= turnDeadline {
-            await speakReply("Atingi o limite de tempo deste turno.", generation: generation)
+            await presentFailure("Atingi o limite de tempo deste turno.", generation: generation)
             return .stopTurnLimitReached
         }
 
         if executedSteps >= configuration.maxStepsPerTurn {
-            await speakReply("Atingi o limite de passos deste turno.", generation: generation)
+            await presentFailure("Atingi o limite de passos deste turno.", generation: generation)
             return .stopTurnLimitReached
         }
 
@@ -1505,7 +1505,7 @@ public actor SessionCoordinator {
                     effectApplied: false
                 )
                 await dependencies.eventBus.publish(.stepFinished(step, skipped))
-                await speakReply("A confirmação expirou, cancelei a ação.", generation: generation)
+                await presentFailure("A confirmação expirou, cancelei a ação.", generation: generation)
                 return .stopTurnCleanly
             case .cancelled:
                 return .stopTurnInterrupted
@@ -1940,6 +1940,12 @@ public actor SessionCoordinator {
         }
     }
 
+    private func presentFailure(_ message: String, generation: UInt64) async {
+        guard canContinueGeneration(generation) else { return }
+        await dependencies.overlay.show(state: .error, detail: message)
+        await speakReply(message, generation: generation)
+    }
+
     private func speakReply(_ text: String, generation: UInt64) async {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, activeTurnGeneration == generation else { return }
@@ -2087,7 +2093,20 @@ public actor SessionCoordinator {
             wrapped = .providerUnavailable(String(describing: error))
         }
         await dependencies.eventBus.publish(.failure(wrapped))
-        await transition(to: .error, detail: detail, expectedGeneration: expectedGeneration)
+        // Associated values can contain provider responses or system diagnostics.
+        let message = switch wrapped {
+        case .network: "Confira sua conexão com a internet."
+        case .timeout: "A resposta demorou demais."
+        case .http(401, _), .http(403, _): "Confira seu acesso ao serviço."
+        case .http(429, _): "Aguarde um pouco e tente de novo."
+        case .http: "O serviço não respondeu como esperado."
+        case .permissionDenied(.microphone): "Permita o acesso ao microfone."
+        case .permissionDenied(.screenRecording): "Permita a gravação da tela."
+        case .permissionDenied: "Confira as permissões do Versailles."
+        case .elementNotFound: "Não encontrei esse item na tela."
+        default: detail
+        }
+        await transition(to: .error, detail: message, expectedGeneration: expectedGeneration)
     }
 
     private func emitTiming(stage: LoopTimingStage, turnID: UUID? = nil, detail: String? = nil) async {

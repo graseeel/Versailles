@@ -27,6 +27,7 @@ private actor AbandonedRouteRouter: TurnRouter {
 private func makeR7Coordinator(
     router: any TurnRouter,
     observer: any Observer = FakeObserver(),
+    overlay: LoopFakeOverlay = LoopFakeOverlay(),
     voice: FakeVoiceIO = FakeVoiceIO()
 ) -> (coordinator: SessionCoordinator, journal: ActionJournal, eventBus: EventBus, voice: FakeVoiceIO) {
     let journal = ActionJournal()
@@ -38,7 +39,7 @@ private func makeR7Coordinator(
             executor: FakeStepExecutor(),
             observer: observer,
             voice: voice,
-            overlay: LoopFakeOverlay(),
+            overlay: overlay,
             journal: journal,
             eventBus: bus
         ),
@@ -99,7 +100,8 @@ struct SessionCoordinatorR7Tests {
     @Test("Voice failure during listening publishes .failure and leaves .listening")
     func voiceFailureDuringListeningPublishesError() async {
         let router = FakeTurnRouter { _, _ in .ignore }
-        let harness = makeR7Coordinator(router: router)
+        let overlay = LoopFakeOverlay()
+        let harness = makeR7Coordinator(router: router, overlay: overlay)
         let collector = await EventCollector(bus: harness.eventBus)
 
         await harness.coordinator.start()
@@ -116,6 +118,10 @@ struct SessionCoordinatorR7Tests {
             events.contains { if case .failure = $0 { return true }; return false }
         }
         #expect(sawFailure)
+        let displayed = await waitUntil(timeout: .seconds(2)) {
+            await overlay.states.contains { $0.0 == .error && $0.1 == "Confira sua conexão com a internet." }
+        }
+        #expect(displayed)
         await collector.stop()
         await harness.coordinator.stop()
     }

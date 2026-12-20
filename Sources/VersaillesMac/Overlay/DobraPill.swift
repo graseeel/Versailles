@@ -16,7 +16,7 @@ enum PillControls {
         switch self {
         case .none: 0
         case .stop, .dismiss: 36
-        case .retry: 124
+        case .retry: 170
         case .confirmation: 200
         }
     }
@@ -101,6 +101,13 @@ struct DobraPill: View {
             if case .confirmation = controls {
                 // The summary scrolls with the interactive controls on a separate, inset panel.
                 Spacer(minLength: 0)
+            } else if state == .error, let detail {
+                Text(verbatim: detail)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.85)
+                Spacer(minLength: 0)
             } else {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(state.dobraTitle).font(.system(size: 15, weight: .semibold))
@@ -181,6 +188,12 @@ struct DobraButtons: View {
                 }.accessibilityLabel("Fechar")
             case .retry:
                 Button("Tentar de novo") { respond(true) }
+                    .buttonStyle(PillButton(width: 124))
+                Button { respond(false) } label: {
+                    Image(systemName: "xmark").frame(width: 36)
+                }
+                .buttonStyle(PillButton(width: 36))
+                .accessibilityLabel("Fechar")
             case .confirmation(let summary):
                 ScrollView {
                     Text(verbatim: summary)

@@ -198,3 +198,30 @@ struct DobraPanelTests {
         try await waitFor { panels.isEmpty }
     }
 }
+
+extension DobraPanelTests {
+    @Test func errorSurvivesSessionCleanupAndExpires() async throws {
+        let overlay = NotchOverlay(reduceMotion: { true })
+        await overlay.show(state: .error, detail: "Confira sua conexão.")
+        await overlay.show(state: .idle, detail: nil)
+        await overlay.hide()
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(pill?.detail == "Confira sua conexão.")
+        #expect(pill?.motion.reduced == true)
+        try await Task.sleep(for: .seconds(5))
+        try await waitFor { pill == nil }
+    }
+}
+
+extension DobraPanelTests {
+    @Test func closingErrorDoesNotStopOrRetry() async throws {
+        let overlay = NotchOverlay(onStop: { Issue.record("Unexpected stop") },
+                                   onRetry: { Issue.record("Unexpected retry") },
+                                   reduceMotion: { true })
+        await overlay.show(state: .error, detail: "Confira sua conexão.")
+        try await waitFor { interactive != nil }
+        let host = try #require(interactive?.contentView as? NSHostingView<DobraButtons>)
+        host.rootView.respond(false)
+        try await waitFor { panels.isEmpty }
+    }
+}

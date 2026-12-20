@@ -164,36 +164,91 @@ private func collectEvents(
     }
 }
 
-/// Collects events from the thread that publishes them.
-private final class EventBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var items: [VoiceEvent] = []
-
-    func append(_ event: VoiceEvent) {
-        lock.lock()
-        items.append(event)
-        lock.unlock()
-    }
-
-    var all: [VoiceEvent] {
-        lock.lock()
-        defer { lock.unlock() }
-        return items
+/// Collects `VoiceEvent`s until `count` events match `target`, the stream ends,
+/// or `timeout` expires. Fails with `Issue.record` on timeout so no test hangs.
+private func collectEvents(
+    from stream: AsyncStream<VoiceEvent>,
+    untilCount count: Int,
+    of target: VoiceEvent,
+    timeout: Duration = .seconds(5),
+    description: String = "expected voice events",
+    sourceLocation: SourceLocation = #_sourceLocation
+) async -> [VoiceEvent] {
+    await withTaskGroup(of: (events: [VoiceEvent], timedOut: Bool).self) { group in
+        group.addTask {
+            var collected: [VoiceEvent] = []
+            var seen = 0
+            for await event in stream {
+                collected.append(event)
+                if event == target {
+                    seen += 1
+                    if seen >= count { break }
+                }
+            }
+            return (collected, false)
+        }
+        group.addTask {
+            do {
+                try await Task.sleep(for: timeout)
+                return ([], true)
+            } catch {
+                return ([], false)
+            }
+        }
+        let first = await group.next() ?? ([], true)
+        group.cancelAll()
+        if first.timedOut {
+            Issue.record("Timed out after \(timeout) waiting for \(description)", sourceLocation: sourceLocation)
+        }
+        return first.events
     }
 }
 
-/// Everything `stream` publishes during `duration`. Unlike `collectEvents` this
-/// is for asserting that something does NOT happen, so running out the clock is
-/// the expected outcome, not an issue.
-private func eventsWithin(_ stream: AsyncStream<VoiceEvent>, _ duration: Duration) async -> [VoiceEvent] {
-    let box = EventBox()
-    let collector = Task {
-        for await event in stream { box.append(event) }
+/// STT session wrapper that records the appended chunk count at each
+/// `finishInput()` call so noise-rejection tests can verify, by event order
+/// rather than a wall-clock sleep, that no endpoint fired during the noise.
+private actor RecordingFinishSession: SpeechToTextSession {
+    private var appended: [AudioChunk] = []
+    private var finishCounts: [Int] = []
+    nonisolated let transcripts: AsyncThrowingStream<Transcript, Error>
+    private let continuation: AsyncThrowingStream<Transcript, Error>.Continuation
+
+    init() {
+        var cont: AsyncThrowingStream<Transcript, Error>.Continuation?
+        self.transcripts = AsyncThrowingStream { cont = $0 }
+        self.continuation = cont!
     }
-    try? await Task.sleep(for: duration)
-    collector.cancel()
-    await collector.value
-    return box.all
+
+    func append(_ chunk: AudioChunk) async throws {
+        appended.append(chunk)
+    }
+
+    func finishInput() async throws {
+        finishCounts.append(appended.count)
+    }
+
+    func cancel() async {
+        continuation.finish()
+    }
+
+    func appendedChunkCount() -> Int { appended.count }
+    func chunkCountsAtFinish() -> [Int] { finishCounts }
+}
+
+private actor RecordingFinishSTT: SpeechToTextProvider {
+    nonisolated let id = ProviderID(rawValue: "recording-finish-stt")
+    nonisolated let kind = ProviderKind.speechToText
+    nonisolated let displayName = "Recording Finish STT"
+    nonisolated let capabilities: Set<Capability> = [.speechToText, .streamingSpeechToText]
+    private(set) var sessions: [RecordingFinishSession] = []
+
+    func supportedLocales() async -> [String] { ["pt-BR"] }
+
+    func makeSession(locale: String, format: AudioFormat) async throws -> any SpeechToTextSession {
+        let session = RecordingFinishSession()
+        sessions.append(session)
+        return session
+    }
 }
 
 private func pollingUntil(timeoutNanoseconds: UInt64 = 2_000_000_000, _ condition: () async -> Bool) async -> Bool {
@@ -249,20 +304,44 @@ struct VoicePipelineTests {
 
     @Test(.timeLimit(.minutes(1)))
     func aNoiseBurstRaisesNeitherSpeechStartNorEndpoint() async throws {
-        let chunks = Self.clickThenQuiet()
+        // Append a real-speech sentinel turn after the click + quiet window so
+        // the test waits for a deterministic event (.endpointReached) instead
+        // of a fixed wall-clock window. Because `events` and `finishInput()`
+        // are strictly ordered, the sentinel's endpoint proves the click phase
+        // was fully ingested without raising .userSpeechStarted or .endpointReached.
+        let noiseChunks = Self.clickThenQuiet()
+        let sentinelTurn = speechRun().map {
+            AudioChunk(format: $0.format, data: $0.data, hostTimeNanos: $0.hostTimeNanos + 2_000_000_000)
+        }
+        let sentinelChunks = sentinelTurn + [
+            silentChunk(at: 2_400_000_000),
+            silentChunk(at: 3_200_000_000),
+        ]
+        let chunks = noiseChunks + sentinelChunks
         let input = FakeAudioInput(chunks: chunks)
-        let stt = FakeSpeechToText(script: [])
+        let stt = RecordingFinishSTT()
         let pipeline = VoicePipeline(
             dependencies: .init(audioInput: input, speechToText: stt),
             configuration: VoiceEndpointingConfiguration(finalDrainTimeout: Self.quickDrain)
         )
 
+        let eventsTask = Task {
+            await collectEvents(
+                from: pipeline.events,
+                description: "sentinel .endpointReached",
+                until: { $0 == .endpointReached }
+            )
+        }
         try await pipeline.start(locale: "pt-BR", format: testFormat)
-        let events = await eventsWithin(pipeline.events, .milliseconds(400))
-        let sessions = await stt.createdSessions()
-        #expect(sessions.first?.appendedChunks().count == chunks.count)
-        #expect(!events.contains(.userSpeechStarted))
-        #expect(!events.contains(.endpointReached))
+        let events = await eventsTask.value
+
+        let sessions = await stt.sessions
+        #expect(sessions.count == 1)
+        #expect(await sessions.first?.appendedChunkCount() == chunks.count)
+        // Only the sentinel turn ended — never the click burst.
+        #expect(await sessions.first?.chunkCountsAtFinish() == [chunks.count])
+        #expect(events.filter { $0 == .userSpeechStarted }.count == 1)
+        #expect(events.filter { $0 == .endpointReached }.count == 1)
         await pipeline.stop()
     }
 
@@ -280,8 +359,15 @@ struct VoicePipelineTests {
             )
         )
 
+        let eventsTask = Task {
+            await collectEvents(
+                from: pipeline.events,
+                description: ".endpointReached",
+                until: { $0 == .endpointReached }
+            )
+        }
         try await pipeline.start(locale: "pt-BR", format: testFormat)
-        let events = await eventsWithin(pipeline.events, .milliseconds(400))
+        let events = await eventsTask.value
         #expect(events.contains(.userSpeechStarted))
         #expect(events.contains(.endpointReached))
         await pipeline.stop()
@@ -303,8 +389,16 @@ struct VoicePipelineTests {
             configuration: VoiceEndpointingConfiguration(finalDrainTimeout: Self.quickDrain)
         )
 
+        let eventsTask = Task {
+            await collectEvents(
+                from: pipeline.events,
+                untilCount: 2,
+                of: .endpointReached,
+                description: "two .endpointReached events"
+            )
+        }
         try await pipeline.start(locale: "pt-BR", format: testFormat)
-        let events = await eventsWithin(pipeline.events, .milliseconds(600))
+        let events = await eventsTask.value
         #expect(events.filter { $0 == .userSpeechStarted }.count == 2)
         #expect(events.filter { $0 == .endpointReached }.count == 2)
         // Each turn's speech start comes before that turn's endpoint.

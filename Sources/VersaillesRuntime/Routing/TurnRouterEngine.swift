@@ -61,6 +61,8 @@ public struct TurnRouterEngine: ColbertTurnRouter, Sendable {
     public var plannerPromptBuilder: PlannerPromptBuilder
     public var planParser: StreamingPlanParser
     public var decisionBatchBuilder: DecisionBatchBuilder
+    /// Internal clock seam for deterministic timeout tests (no public API change).
+    var decisionClock: RouterClock = .continuous
 
     public init(
         configuration: TurnRouterConfiguration = .default,
@@ -368,7 +370,7 @@ public struct TurnRouterEngine: ColbertTurnRouter, Sendable {
             needsAddressedCheck: true,
             needsTargetBox: decisionImage != nil && decisionProviderSupportsBox
         )
-        let decisionStarted = clock.now
+        let decisionStarted = decisionClock.now()
         let response: DecisionResponse
         do {
             response = try await withDecisionTimeout(provider: provider, request: request)
@@ -383,21 +385,21 @@ public struct TurnRouterEngine: ColbertTurnRouter, Sendable {
             }
             if error is RoutingTimeout {
                 metrics.decisionTimedOut = true
-                metrics.decisionDuration = decisionStarted.duration(to: clock.now)
+                metrics.decisionDuration = decisionClock.now() - decisionStarted
                 return try await plannerOrUnable(
                     transcript: transcript, snapshot: snapshot, screenImage: screenImage, context: context,
                     metrics: &metrics, started: started, clock: clock,
                     reason: "decision provider exceeded \(configuration.decisionTimeout)"
                 )
             }
-            metrics.decisionDuration = decisionStarted.duration(to: clock.now)
+            metrics.decisionDuration = decisionClock.now() - decisionStarted
             return try await plannerOrUnable(
                 transcript: transcript, snapshot: snapshot, screenImage: screenImage, context: context,
                 metrics: &metrics, started: started, clock: clock,
                 reason: "decision provider failed"
             )
         }
-        metrics.decisionDuration = decisionStarted.duration(to: clock.now)
+        metrics.decisionDuration = decisionClock.now() - decisionStarted
 
         let outcome = decisionBatchBuilder.steps(
             from: response,
@@ -445,7 +447,7 @@ public struct TurnRouterEngine: ColbertTurnRouter, Sendable {
                 }
                 let timerTask = Task {
                     do {
-                        try await Task.sleep(for: budget)
+                        try await decisionClock.sleep(budget)
                         gate.finish(.failure(RoutingTimeout()))
                     } catch {
                         // Timer cancelled because provider or caller finished first.
@@ -712,6 +714,21 @@ public struct TurnRouterEngine: ColbertTurnRouter, Sendable {
         if fast.addressed { return 0.75 }
         return 0.25
     }
+}
+
+/// Minimal portable clock seam for deterministic decision-timeout tests.
+struct RouterClock: Sendable {
+    var now: @Sendable () -> Duration
+    var sleep: @Sendable (Duration) async throws -> Void
+
+    static let continuous: RouterClock = {
+        let clock = ContinuousClock()
+        let origin = clock.now
+        return RouterClock(
+            now: { origin.duration(to: clock.now) },
+            sleep: { try await clock.sleep(for: $0) }
+        )
+    }()
 }
 
 /// Raised when the decision budget expires before the provider answers.

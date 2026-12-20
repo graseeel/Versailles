@@ -13,10 +13,22 @@ final class AppComposition {
         case calculator(String)
     }
 
+    /// Observation points for the one-shot agent test mode. They never approve a confirmation.
+    struct AgentTestHooks {
+        /// Replaces the configured decision and planner providers (scripted provider), when set.
+        var registry: ProviderRegistry?
+        var event: @MainActor (AgentEvent) async -> Void
+        var timing: @MainActor (LoopTimingEvent) async -> Void
+    }
+
     private let microphone = EngineAudioInput()
     private let permissions = MacPermissionsProvider()
     private let stateChanged: @MainActor (AgentState) -> Void
     private let activated: @MainActor () -> Void
+    private let secretStore: any SecretStore
+    private let httpTransport: any HTTPTransport
+    private let usesTestKeys: Bool
+    private(set) var lastProviderConfigSource: AgentTestProviderConfigSource?
     private(set) var running = false
     private var stopping = false
     private var session: SessionCoordinator?
@@ -39,8 +51,8 @@ final class AppComposition {
 
     private func makeModel() -> ShellModel {
         ShellModel(
-            permissions: permissions, hardware: MacHardwareProfileProvider(), secrets: KeychainSecretStore(),
-            transport: URLSessionTransport(), factories: Self.factories, shortcut: shortcut,
+            permissions: permissions, hardware: MacHardwareProfileProvider(), secrets: secretStore,
+            transport: httpTransport, factories: Self.factories, shortcut: shortcut,
             runDemo: { [weak self] command in await self?.run(.calculator(command)) ?? false },
             onMute: { [weak self] muted in
                 if let current = self?.session { Task { await current.setSilentMode(muted) } }
@@ -50,10 +62,20 @@ final class AppComposition {
     private(set) lazy var setup = ShellWindow(model: model, onboarding: true)
     private(set) lazy var settings = ShellWindow(model: model, onboarding: false)
 
-    init(stateChanged: @escaping @MainActor (AgentState) -> Void, activated: @escaping @MainActor () -> Void) {
+    init(stateChanged: @escaping @MainActor (AgentState) -> Void,
+         activated: @escaping @MainActor () -> Void,
+         secrets: any SecretStore = KeychainSecretStore(),
+         transport: any HTTPTransport = URLSessionTransport(),
+         usesTestKeys: Bool = false) {
         self.stateChanged = stateChanged
         self.activated = activated
+        self.secretStore = secrets
+        self.httpTransport = transport
+        self.usesTestKeys = usesTestKeys
     }
+
+    /// The session journal's sanitized entries, oldest first.
+    func journalEntries() async -> [JournalEntry] { await assembly.journal.entries() }
 
     func stop() {
         guard running, !stopping else { return }
@@ -62,7 +84,7 @@ final class AppComposition {
     }
 
     @discardableResult
-    func run(_ trigger: Trigger) async -> Bool {
+    func run(_ trigger: Trigger, agentTest: AgentTestHooks? = nil) async -> Bool {
         guard !running else { return false }
         running = true
         defer {
@@ -80,13 +102,32 @@ final class AppComposition {
         }
         let events = EventBus()
         let stream = await events.subscribe()
+        let observed = agentTest == nil ? nil : await events.subscribe()
         let current: SessionCoordinator
         do {
             let services: RoutingServices
             if case .calculator = trigger {
+                lastProviderConfigSource = nil
                 services = RoutingServices(registry: ProviderRegistry())
+            } else if let registry = agentTest?.registry {
+                lastProviderConfigSource = nil
+                services = RoutingServices(registry: registry)
             } else {
-                services = await model.routingServices()
+                let onboardingCompleted = model.state.currentStep == .completed
+                let selection = await AgentTestProviderConfigSelector.select(
+                    hasTestKeys: usesTestKeys,
+                    onboardingCompleted: onboardingCompleted,
+                    secretStore: secretStore)
+                lastProviderConfigSource = selection.source
+                if selection.source == .testConfig, let testConfig = selection.configuration {
+                    let factory = ProviderFactory(
+                        secretStore: secretStore,
+                        transport: httpTransport,
+                        platformFactories: Self.factories)
+                    services = RoutingServices(registry: await factory.build(configuration: testConfig).registry)
+                } else {
+                    services = await model.routingServices()
+                }
             }
             let router = await services.makeRouter()
             let speech: any SpeechToTextProvider
@@ -99,13 +140,21 @@ final class AppComposition {
             }
             guard !stopping else { return false }
             current = try assembly.makeSession(router: router, speech: speech,
-                synthesis: synthesis ?? AppleTextToSpeechProvider(), silent: model.silent, events: events,
+                synthesis: synthesis ?? AppleTextToSpeechProvider(), silent: agentTest != nil || model.silent,
+                events: events,
                 reopenListeningOnAsk: listening)
         } catch {
             model.notice = "Confira a voz selecionada, a chave do provedor e o Monitoramento de Entrada."
             return false
         }
         session = current
+        var observers: [Task<Void, Never>] = []
+        if let agentTest, let observed {
+            let timing = await current.subscribeTiming()
+            observers.append(Task { for await event in observed { await agentTest.event(event) } })
+            observers.append(Task { for await event in timing { await agentTest.timing(event) } })
+        }
+        defer { observers.forEach { $0.cancel() } }
         await current.start()
         let watch = Task { () -> AgentState? in
             for await event in stream {
@@ -140,6 +189,10 @@ final class AppComposition {
         watch.cancel()
         _ = await watch.value
         await current.stop()
+        if !observers.isEmpty {
+            // Let the observers drain what the session already published before they are cancelled.
+            try? await Task.sleep(for: .milliseconds(200))
+        }
         return success && !stopping
     }
 

@@ -1,4 +1,5 @@
 import AppKit
+import VersaillesRuntime
 
 // SwiftPM launches a bare executable. Embed the launch metadata directly in Mach-O.
 // The loader reads these bytes on every supported macOS; Swift never accesses the array.
@@ -32,8 +33,20 @@ private let launchMetadata: InlineArray<284, UInt8> = [
 ]
 #endif
 
+// An Objective-C exception that AppKit catches is otherwise logged and the app keeps running in an
+// inconsistent state (for example with a UI lock still held), which looks like a silent freeze. Crash
+// instead, so the failure produces a report with the throwing stack. Registered before NSApplication
+// is created because AppKit reads the default while it sets up exception handling.
+UserDefaults.standard.register(defaults: ["NSApplicationCrashOnExceptions": true])
+
+// One-shot agent test mode: only with VERSAILLES_AGENT_TEST=1 and both --agent-test-* arguments.
+// Redirect the logs before anything prints, so the report's log.txt is complete.
+let agentTest = AgentTestOptions.parse(arguments: CommandLine.arguments,
+                                       environment: ProcessInfo.processInfo.environment)
+if case let .enabled(options) = agentTest, !AgentTestRunner.prepare(options) { exit(73) }
+
 let application = NSApplication.shared
 application.setActivationPolicy(.accessory)
-let delegate = MenuController()
+let delegate = MenuController(agentTest: agentTest)
 application.delegate = delegate
 application.run()

@@ -1,6 +1,10 @@
 import AppKit
+import Darwin
 import VersaillesCore
 import VersaillesMac
+import VersaillesPlatform
+import VersaillesProviders
+import VersaillesRuntime
 
 @MainActor
 final class MenuController: NSObject, NSApplicationDelegate {
@@ -9,12 +13,22 @@ final class MenuController: NSObject, NSApplicationDelegate {
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private let activate = NSMenuItem(title: "Ativar demonstração", action: #selector(toggle), keyEquivalent: "")
     private let listen = NSMenuItem(title: "Ativar escuta", action: #selector(toggleListening), keyEquivalent: "")
-    private lazy var app = AppComposition(stateChanged: { [weak self] state in
+    private var appOverride: AppComposition?
+    private lazy var defaultApp = AppComposition(stateChanged: { [weak self] state in
         self?.updateIcon(state)
     }, activated: { [weak self] in self?.toggleListening() })
+    private var app: AppComposition { appOverride ?? defaultApp }
     private var overlay: NotchOverlay { app.overlay }
     private var demo: Task<Void, Never>?
-    private var automatic: Bool { once || CommandLine.arguments.contains("--demo-fastpath") }
+    private let agentTest: AgentTestOptions.Parsed
+    private var agentTestRunner: AgentTestRunner?
+    private var testing: Bool { agentTest != .disabled }
+    private var automatic: Bool { testing || once || CommandLine.arguments.contains("--demo-fastpath") }
+
+    init(agentTest: AgentTestOptions.Parsed = .disabled) {
+        self.agentTest = agentTest
+        super.init()
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let menu = NSMenu()
@@ -40,7 +54,40 @@ final class MenuController: NSObject, NSApplicationDelegate {
             if demo != nil { start() } else { toggleListening() }
         }
         updateIcon(.idle)
-        if once {
+        if case let .enabled(options) = agentTest {
+            // Same path as "Digitar comando…" (`run(.text)`), minus the dialog and the onboarding gate.
+            var paidTransport: PaidCallLimitedTransport?
+            if options.loadKeys {
+                do {
+                    let keyEnv = try AgentTestKeys.loadEnvironment(
+                        from: AgentTestKeys.defaultFileURL,
+                        expectedOwnerID: UInt64(getuid()))
+                    let overlay = EnvironmentSecretStore(environment: keyEnv)
+                    let secrets = LayeredSecretStore(overlay: overlay, base: KeychainSecretStore())
+                    let limited = PaidCallLimitedTransport(
+                        base: URLSessionTransport(),
+                        limit: PaidCallLimitedTransport.defaultLimit,
+                        onLimitExceeded: { [weak self] in
+                            Task { @MainActor in self?.app.stop() }
+                        })
+                    paidTransport = limited
+                    appOverride = AppComposition(
+                        stateChanged: { [weak self] state in self?.updateIcon(state) },
+                        activated: { [weak self] in self?.toggleListening() },
+                        secrets: secrets,
+                        transport: limited,
+                        usesTestKeys: true)
+                } catch {
+                    AgentTestRunner.reportError("keys file: \(error)", options: options)
+                    return
+                }
+            }
+            let runner = AgentTestRunner(options: options, app: app, paidCallTransport: paidTransport)
+            agentTestRunner = runner
+            Task { await runner.run() }
+        } else if case let .invalid(message) = agentTest {
+            if !AgentTestRunner.reportInvalid(message, arguments: CommandLine.arguments) { NSApp.terminate(nil) }
+        } else if once {
             let agent = Bundle.main.object(forInfoDictionaryKey: "LSUIElement") as? Bool
             print("Dobra accessory=\(NSApp.activationPolicy() == .accessory) LSUIElement=\(agent == true)")
             start()
@@ -53,7 +100,10 @@ final class MenuController: NSObject, NSApplicationDelegate {
         } else {
             Task {
                 await app.model.load()
-                if !configured { app.setup.show() }
+                let replay = ProcessInfo.processInfo.environment["VERSAILLES_REPLAY_ONBOARDING"] == "1"
+                if !configured || replay {
+                    app.setup.show(animate: replay || (app.model.ready && app.model.state.currentStep == .welcome))
+                }
                 else if app.model.notice != nil { app.settings.show() }
             }
         }

@@ -17,6 +17,8 @@ public final class NotchOverlay: Overlay {
     private let onRetry: (@MainActor () -> Void)?
     private var audio: Task<Void, Never>?
     private var transition: Task<Void, Never>?
+    private var errorExpiry: Task<Void, Never>?
+    private var finishingSession = false
     private var flight: Task<Void, Never>?
     private var motion: DobraMotion?
     private var lastAnchor: CGPoint?
@@ -49,6 +51,7 @@ public final class NotchOverlay: Overlay {
     }
 
     deinit {
+        errorExpiry?.cancel()
         audio?.cancel()
         transition?.cancel()
         flight?.cancel()
@@ -84,6 +87,11 @@ public final class NotchOverlay: Overlay {
 
     /// Ignores .awaitingConfirmation. Only requestConfirmation(_:) can present a prompt.
     public func show(state: AgentState, detail: String?) async {
+        // SessionCoordinator.stop sends idle followed by hide immediately after a failure.
+        if state == .idle, errorExpiry != nil {
+            finishingSession = true
+            return
+        }
         let controls: PillControls
         switch state {
         case .listening, .thinking, .acting: controls = .stop
@@ -94,7 +102,7 @@ public final class NotchOverlay: Overlay {
         }
         let detail = detail.map(Redactor.redact)
         if state != .acting { clearMarks() }
-        if presentedToken == nil, motion?.closing == false, self.state == state, self.detail == detail { return }
+        if state != .error, presentedToken == nil, motion?.closing == false, self.state == state, self.detail == detail { return }
         gate.cancel()
         presentedToken = nil
         let alreadyListening = self.state == .listening && motion?.closing == false
@@ -102,7 +110,16 @@ public final class NotchOverlay: Overlay {
         self.state = state
         self.detail = detail
         self.controls = controls
+        cancelErrorExpiry()
         render()
+        if state == .error, let detail {
+            AccessibilityNotification.Announcement(detail).post()
+            errorExpiry = Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(6)) } catch { return }
+                guard !Task.isCancelled else { return }
+                self?.dismiss()
+            }
+        }
     }
 
     /// The point is the original mouseDown in Quartz global points. A missing point
@@ -124,6 +141,7 @@ public final class NotchOverlay: Overlay {
     }
 
     public func requestConfirmation(_ request: ConfirmationRequest) async -> Bool {
+        cancelErrorExpiry()
         var presentation: UUID?
         let result = await gate.ask(request) { token in
             presentation = token
@@ -141,13 +159,24 @@ public final class NotchOverlay: Overlay {
         return result
     }
 
+    private func cancelErrorExpiry() {
+        errorExpiry?.cancel()
+        errorExpiry = nil
+        finishingSession = false
+    }
+
     public func hide() async {
+        if finishingSession {
+            finishingSession = false
+            return
+        }
         gate.cancel()
         presentedToken = nil
         dismiss()
     }
 
     private func dismiss() {
+        cancelErrorExpiry()
         clearMarks()
         guard let motion, !motion.closing else { return }
         render(closing: true)
@@ -165,6 +194,7 @@ public final class NotchOverlay: Overlay {
         let now = CACurrentMediaTime()
         lastAnchor = layout.anchor
         var desired = detail == nil ? state.pillWidth : max(state.pillWidth, 350)
+        if state == .error { desired = 396 + controls.width }
         if case .confirmation(let summary) = controls {
             let font = NSFont.systemFont(ofSize: 15, weight: .semibold)
             let labelWidth = (summary as NSString).size(withAttributes: [.font: font]).width
@@ -208,8 +238,9 @@ public final class NotchOverlay: Overlay {
             guard let self else { return }
             if let token {
                 self.gate.answer(accepted, token: token)
-            } else if accepted {
-                self.onRetry?()
+            } else if self.state == .error {
+                self.dismiss()
+                if accepted { self.onRetry?() }
             } else if let stop = self.onStop {
                 stop()
             } else {

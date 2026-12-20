@@ -64,6 +64,5 @@ No modo `fake` (`decisionMs = 120`, `generatorMs = 80`, `executorMs = 5`, `reps 
 ```sh
 swift build --package-path bench/LoopLatency --scratch-path ~/.versailles-build/colbert-bench --jobs 2
 LAT_REPS=2 ~/.versailles-build/colbert-bench/debug/loop-latency fake
-set -a && . ~/.config/versailles/keys.env && set +a
-VERSAILLES_LIVE=1 LAT_REPS=1 ~/.versailles-build/colbert-bench/debug/loop-latency live
+VERSAILLES_LIVE=1 LAT_REPS=1 scripts/with-keys.sh ~/.versailles-build/colbert-bench/debug/loop-latency live
 ```

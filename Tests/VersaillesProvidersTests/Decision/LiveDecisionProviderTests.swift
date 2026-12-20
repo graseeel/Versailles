@@ -4,8 +4,8 @@ import Testing
 import VersaillesCore
 
 /// Optional live smoke tests, enabled only with `VERSAILLES_LIVE=1`.
-/// Keys are read from the environment (the caller sources
-/// `~/.config/versailles/keys.env`); they are never printed.
+/// Keys are read from the environment (the caller uses `scripts/with-keys.sh`
+/// with `~/.config/versailles/keys.env`); they are never printed.
 ///
 /// These exercise the full batch shapes the Saint-Simon review found broken
 /// live: `score` with a levels list on both providers, and `box` with
@@ -14,7 +14,7 @@ import VersaillesCore
 struct LiveDecisionProviderTests {
     @Test func jevLiveBatchWithScore() async throws {
         let env = ProcessInfo.processInfo.environment
-        guard let key = env["TYPESAFE_API_KEY"], !key.isEmpty else { return }
+        guard let key = env["VERSAILLES_TYPESAFE_API_KEY"], !key.isEmpty else { return }
         let model = env["VERSAILLES_LIVE_JEV_MODEL"] ?? "jev-1.16.0"
         let provider = JevDecisionProvider(
             configuration: .init(model: model, apiKey: Secret(key))
@@ -48,7 +48,7 @@ struct LiveDecisionProviderTests {
 
     @Test func jevLiveBoxWithSpeechAndImage() async throws {
         let env = ProcessInfo.processInfo.environment
-        guard let key = env["TYPESAFE_API_KEY"], !key.isEmpty else { return }
+        guard let key = env["VERSAILLES_TYPESAFE_API_KEY"], !key.isEmpty else { return }
         let model = env["VERSAILLES_LIVE_JEV_MODEL"] ?? "jev-1.16.0"
         let provider = JevDecisionProvider(
             configuration: .init(model: model, apiKey: Secret(key))
@@ -75,7 +75,7 @@ struct LiveDecisionProviderTests {
 
     @Test func geminiLiveBatchWithScore() async throws {
         let env = ProcessInfo.processInfo.environment
-        guard let key = env["GEMINI_API_KEY"], !key.isEmpty else { return }
+        guard let key = env["VERSAILLES_GEMINI_API_KEY"], !key.isEmpty else { return }
         let model = env["VERSAILLES_LIVE_GEMINI_DECISION_MODEL"] ?? "gemini-decision-2"
         let provider = GeminiDecisionProvider(
             configuration: .init(model: model, apiKey: Secret(key))
@@ -100,7 +100,7 @@ struct LiveDecisionProviderTests {
 
     @Test func geminiLiveBoxIsRejectedPreflight() async throws {
         let env = ProcessInfo.processInfo.environment
-        guard let key = env["GEMINI_API_KEY"], !key.isEmpty else { return }
+        guard let key = env["VERSAILLES_GEMINI_API_KEY"], !key.isEmpty else { return }
         let provider = GeminiDecisionProvider(
             configuration: .init(model: env["VERSAILLES_LIVE_GEMINI_DECISION_MODEL"] ?? "gemini-decision-2", apiKey: Secret(key))
         )

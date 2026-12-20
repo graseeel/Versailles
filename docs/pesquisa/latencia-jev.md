@@ -7,9 +7,8 @@ Contexto: o Jev 1.16 é o provedor de decisão padrão por enquanto e a meta é 
 ## Como reproduzir
 
 ```bash
-source ~/.config/versailles/keys.env   # TYPESAFE_API_KEY (nunca commitar)
-swift run --package-path bench/DecisionBench decision-bench latency
-# reduzido (smoke): LAT_REPS=3 LAT_AX_REPS=2 LAT_SPEC=2 LAT_IDLE=0 swift run ...
+scripts/with-keys.sh swift run --package-path bench/DecisionBench decision-bench latency
+# reduzido (smoke): LAT_REPS=3 LAT_AX_REPS=2 LAT_SPEC=2 LAT_IDLE=0 scripts/with-keys.sh swift run ...
 ```
 
 - Resultados brutos: `bench/DecisionBench/results/latency-jev.jsonl` (320 linhas) + `latency-summary.jsonl`.

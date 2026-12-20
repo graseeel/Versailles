@@ -8,7 +8,7 @@ import VersaillesCore
 struct LiveGeneratorTests {
     @Test func openRouterLiveStreamSmokeTest() async throws {
         let env = ProcessInfo.processInfo.environment
-        guard let key = env["OPENROUTER_API_KEY"], !key.isEmpty else {
+        guard let key = env["VERSAILLES_OPENROUTER_API_KEY"], !key.isEmpty else {
             return
         }
         let model = env["VERSAILLES_LIVE_OPENROUTER_MODEL"] ?? "openai/gpt-6-luna"
@@ -28,7 +28,7 @@ struct LiveGeneratorTests {
 
     @Test func geminiLiveStreamSmokeTest() async throws {
         let env = ProcessInfo.processInfo.environment
-        guard let key = env["GEMINI_API_KEY"], !key.isEmpty else {
+        guard let key = env["VERSAILLES_GEMINI_API_KEY"], !key.isEmpty else {
             return
         }
         // Default verified against `GET /v1beta/models` on 19/12/2026: `gemini-2.5-flash`

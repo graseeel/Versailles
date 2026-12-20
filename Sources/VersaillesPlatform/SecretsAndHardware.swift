@@ -37,9 +37,10 @@ public struct EnvironmentSecretStore: SecretStore, Hashable, Sendable {
     /// value is absent or empty in the environment.
     public static func environmentVariable(for ref: SecretRef) -> String? {
         switch ref.name {
-        case "provider.jev.apiKey": return "TYPESAFE_API_KEY"
-        case "provider.gemini.apiKey": return "GEMINI_API_KEY"
-        case "provider.openrouter.apiKey": return "OPENROUTER_API_KEY"
+        case "provider.jev.apiKey": return "VERSAILLES_TYPESAFE_API_KEY"
+        case "provider.gemini.apiKey": return "VERSAILLES_GEMINI_API_KEY"
+        case "provider.openrouter.apiKey": return "VERSAILLES_OPENROUTER_API_KEY"
+        case "provider.quebragalho.apiKey", "provider.quebragalho-anthropic.apiKey": return "VERSAILLES_QUEBRAGALHO_API_KEY"
         case "provider.openai.apiKey": return "OPENAI_API_KEY"
         case "provider.anthropic.apiKey": return "ANTHROPIC_API_KEY"
         default: return nil

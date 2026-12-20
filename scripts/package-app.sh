@@ -95,6 +95,9 @@ mkdir -p "$APP_DEST/Contents/MacOS"
 cp "$BIN" "$APP_DEST/Contents/MacOS/Versailles"
 chmod 755 "$APP_DEST/Contents/MacOS/Versailles"
 
+mkdir -p "$APP_DEST/Contents/Resources"
+cp "$ROOT/Resources/AppIcon/AppIcon.icns" "$APP_DEST/Contents/Resources/AppIcon.icns"
+
 # Optional optical layer. SwiftPM builds use the native glass/material alone.
 MARE_SOURCE="$ROOT/Sources/VersaillesMac/AppShell/Shaders/Mare.metal"
 if xcrun metal --version >/dev/null 2>&1 && xcrun metallib --version >/dev/null 2>&1; then
@@ -124,6 +127,8 @@ cat > "$APP_DEST/Contents/Info.plist" <<'PLIST'
     <string>Versailles</string>
     <key>CFBundleExecutable</key>
     <string>Versailles</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon.icns</string>
     <key>CFBundleIdentifier</key>
     <string>dev.versailles.app</string>
     <key>CFBundleInfoDictionaryVersion</key>

@@ -10,28 +10,20 @@ enum MenuIcon {
             context.setStrokeColor(NSColor.black.cgColor)
             context.setLineCap(.round)
             context.setLineJoin(.round)
-            context.move(to: CGPoint(x: 1, y: 6))
-            context.addQuadCurve(to: CGPoint(x: 3, y: 4), control: CGPoint(x: 0.3, y: 3))
-            context.addLine(to: CGPoint(x: 10, y: 7))
-            context.addQuadCurve(to: CGPoint(x: 10, y: 9), control: CGPoint(x: 11.8, y: 7.9))
-            context.addLine(to: CGPoint(x: 8.4, y: 10))
-            context.addLine(to: CGPoint(x: 12, y: 17))
+            // Leave the upper right corner free for activity indicators.
+            context.fillEllipse(in: CGRect(x: 1, y: 9, width: 14, height: 14))
             if state == .idle {
-                context.addLine(to: CGPoint(x: 18, y: 5))
-                context.addQuadCurve(to: CGPoint(x: 21.6, y: 3.6), control: CGPoint(x: 19.2, y: 2.4))
-                context.addQuadCurve(to: CGPoint(x: 22.6, y: 7.3), control: CGPoint(x: 24, y: 4.7))
-            } else {
-                context.addLine(to: CGPoint(x: 13.6, y: 13.7))
-                context.addQuadCurve(to: CGPoint(x: 17, y: 12.7), control: CGPoint(x: 14.8, y: 11.6))
-                context.addQuadCurve(to: CGPoint(x: 18, y: 16), control: CGPoint(x: 19.1, y: 13.8))
+                context.fillEllipse(in: CGRect(x: 14, y: 1, width: 9, height: 9))
+                context.move(to: CGPoint(x: 8, y: 9))
+                context.addCurve(to: CGPoint(x: 14, y: 5),
+                                 control1: CGPoint(x: 12, y: 9.5),
+                                 control2: CGPoint(x: 13, y: 9))
+                context.addLine(to: CGPoint(x: 19, y: 10))
+                context.addCurve(to: CGPoint(x: 15, y: 16),
+                                 control1: CGPoint(x: 15, y: 10),
+                                 control2: CGPoint(x: 14, y: 12))
+                context.fillPath()
             }
-            context.addLine(to: CGPoint(x: 16, y: 20))
-            context.addQuadCurve(to: CGPoint(x: 8.8, y: 20), control: CGPoint(x: 12.3, y: 25.6))
-            context.addLine(to: CGPoint(x: 5.3, y: 12.7))
-            context.addQuadCurve(to: CGPoint(x: 2.9, y: 12), control: CGPoint(x: 3.2, y: 14.2))
-            context.closePath()
-            context.fillPath()
-
             context.setLineWidth(2.3)
             func line(_ x: CGFloat, _ y: CGFloat, _ dx: CGFloat, _ dy: CGFloat) {
                 context.move(to: CGPoint(x: x, y: y))

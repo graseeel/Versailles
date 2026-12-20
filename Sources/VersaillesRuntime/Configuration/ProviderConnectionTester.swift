@@ -20,6 +20,11 @@ public enum ProviderConnectionFailure: String, Hashable, Codable, Sendable {
     case noFreeEndpoint
     case decoding
     case cancelled
+    /// The provider understood the request and refused it (HTTP 400/422 and other
+    /// non-transient 4xx). Retrying the same request cannot help.
+    case requestRejected
+    /// HTTP 429: transient, the provider asked the client to slow down.
+    case rateLimited
 }
 
 /// Outcome of one real connection check against a configured provider.
@@ -111,13 +116,16 @@ public struct ProviderConnectionTester: Sendable {
 
     private let secretStore: any SecretStore
     private let transport: any HTTPTransport
+    private let chatGPTGate: ChatGPTSessionGate
     private let timeout: Duration
 
     public init(
         secretStore: any SecretStore,
         transport: any HTTPTransport,
-        timeout: Duration = ProviderConnectionTester.defaultTimeout
+        timeout: Duration = ProviderConnectionTester.defaultTimeout,
+        chatGPTGate: ChatGPTSessionGate = .shared
     ) {
+        self.chatGPTGate = chatGPTGate
         self.secretStore = secretStore
         self.transport = transport
         self.timeout = timeout
@@ -165,7 +173,7 @@ public struct ProviderConnectionTester: Sendable {
             return report
         case let .success(secret):
             let request = makeModelsRequest(endpoint: endpoint, entry: entry, secret: secret)
-            switch await perform(request, providerID: entry.id) {
+            switch await perform(request, providerID: entry.id, secret: secret) {
             case .success:
                 return Self.report(
                     providerID: entry.id, isSuccess: true,
@@ -173,7 +181,7 @@ public struct ProviderConnectionTester: Sendable {
                     checkedEndpoint: endpoint.path
                 )
             case let .failure(report):
-                return report
+                return await explainingChatGPT(report, for: entry, token: secret)
             }
         }
     }
@@ -210,38 +218,71 @@ public struct ProviderConnectionTester: Sendable {
             refused.mayCostMoney = true
             return refused
         case let .success(secret):
-            var headers = ["Content-Type": "application/json"]
-            if let secret, !secret.reveal().isEmpty {
-                headers["Authorization"] = "Bearer \(secret.reveal())"
-            }
-            let payload: [String: Any] = [
-                "model": entry.model,
-                "state": "ping",
-                "questions": [
-                    "ping": [
-                        "type": "noul",
-                        "instructions": "Responda se o estado é um ping de teste de conexão.",
-                        "criteria": "O estado é exatamente a palavra ping.",
-                    ] as [String: Any],
-                ],
-            ]
-            let body = (try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])) ?? Data("{}".utf8)
-            let request = HTTPRequest(
-                url: endpoint, method: "POST", headers: headers, body: body, timeout: timeout
+            // Build the request with the production `JevDecisionProvider` (through a recording
+            // transport) so the test body can never drift from what real decisions send.
+            let recorder = RecordingTransport(wrapping: transport)
+            let provider = JevDecisionProvider(
+                configuration: JevDecisionProvider.Configuration(
+                    id: entry.id,
+                    baseURL: baseURL,
+                    model: entry.model,
+                    apiKey: secret,
+                    timeout: timeout
+                ),
+                transport: recorder
             )
-            switch await perform(request, providerID: entry.id) {
-            case .success(response: let response):
+            let decision = DecisionRequest(
+                evidence: [NamedEvidence(key: "state", value: .text("ping"))],
+                questions: [
+                    "ping": DecisionQuestion(
+                        instructions: "Is the state a connection test ping?",
+                        kind: .noul
+                    ),
+                ]
+            )
+            let deadline = self.timeout
+            let outcome: Result<DecisionResponse, any Error>
+            do {
+                let response = try await withThrowingTaskGroup(of: DecisionResponse.self) { group in
+                    group.addTask { try await provider.decide(decision) }
+                    group.addTask {
+                        try await Task.sleep(for: deadline)
+                        throw VersaillesError.timeout
+                    }
+                    guard let first = try await group.next() else { throw VersaillesError.timeout }
+                    group.cancelAll()
+                    return first
+                }
+                outcome = .success(response)
+            } catch {
+                outcome = .failure(error)
+            }
+
+            let attempted = recorder.attempts > 0
+            switch outcome {
+            case .success:
                 return Self.report(
                     providerID: entry.id, isSuccess: true,
                     message: "Conexão funcionando (foi feita uma chamada real mínima ao Jev).",
-                    httpStatus: response.statusCode,
+                    httpStatus: recorder.lastResponse?.statusCode,
                     checkedEndpoint: endpoint.path,
                     mayCostMoney: true, performedPaidCall: true
                 )
-            case let .failure(report):
-                var failed = report
+            case let .failure(error):
+                var failed: ProviderConnectionReport
+                if let response = recorder.lastResponse, !(200..<300).contains(response.statusCode) {
+                    if case let .failure(report) = mapStatus(
+                        response, checkedEndpoint: endpoint.path, providerID: entry.id, secret: secret
+                    ) {
+                        failed = report
+                    } else {
+                        failed = mapError(error, providerID: entry.id, checkedEndpoint: endpoint.path)
+                    }
+                } else {
+                    failed = mapError(error, providerID: entry.id, checkedEndpoint: endpoint.path)
+                }
                 failed.mayCostMoney = true
-                failed.performedPaidCall = true
+                failed.performedPaidCall = attempted
                 return failed
             }
         }
@@ -279,27 +320,145 @@ public struct ProviderConnectionTester: Sendable {
             ))
         }
 
-        switch await resolveSecret(for: entry) {
+        var resolution = await resolveSecret(for: entry)
+        if case let .failure(report) = resolution, report.failure == .missingSecret,
+           Self.hasPublicModelCatalog(entry) {
+            // OpenRouter's catalog is public: listing works without a key.
+            resolution = .success(nil)
+        }
+        switch resolution {
         case let .failure(report):
             return .unavailable(report)
         case let .success(secret):
-            let request = makeModelsRequest(endpoint: endpoint, entry: entry, secret: secret)
-            switch await perform(request, providerID: entry.id) {
-            case .success(response: let response):
-                let models = Self.parseModels(from: response.body)
-                if let models, !models.isEmpty {
-                    return .loaded(models)
-                }
-                return .unavailable(Self.report(
-                    providerID: entry.id, failure: .decoding,
-                    message: "O servidor respondeu, mas a lista de modelos veio em formato inesperado. Digite o nome do modelo.",
-                    httpStatus: response.statusCode,
-                    checkedEndpoint: endpoint.path
-                ))
+            return await collectModels(for: entry, endpoint: endpoint, secret: secret)
+        }
+    }
+
+    /// Hard stop for pagination loops, so a misbehaving server can never spin forever.
+    static let maxModelPages = 25
+
+    /// Hosts whose `GET /models` needs no key.
+    private static func hasPublicModelCatalog(_ entry: ConfiguredProvider) -> Bool {
+        entry.type == .openAICompatible && entry.baseURL?.host?.lowercased() == "openrouter.ai"
+    }
+
+    /// Fetches every page of the catalog (Anthropic and Gemini paginate), then
+    /// de-duplicates and sorts by id. Never returns an empty `.loaded`.
+    private func collectModels(
+        for entry: ConfiguredProvider, endpoint: URL, secret: Secret?
+    ) async -> ModelListResult {
+        var collected: [ProviderModelInfo] = []
+        var cursor: String?
+        var seenCursors = Set<String>()
+        var currentEndpoint = endpoint
+        var lastStatus: Int?
+        var triedOllamaFallback = false
+
+        for _ in 0..<Self.maxModelPages {
+            guard let pageURL = Self.pageURL(for: entry, base: currentEndpoint, cursor: cursor) else {
+                break
+            }
+            let request = makeModelsRequest(endpoint: pageURL, entry: entry, secret: secret)
+            switch await perform(request, providerID: entry.id, secret: secret) {
             case let .failure(report):
-                return .unavailable(report)
+                if cursor != nil, !collected.isEmpty {
+                    // A later page failed: keep what was already loaded rather than lose it.
+                    return .loaded(Self.normalized(collected, keepingOrder: entry.type == .chatGPTSubscription))
+                }
+                if report.httpStatus == 404, !triedOllamaFallback, collected.isEmpty,
+                   let native = Self.ollamaNativeEndpoint(for: entry) {
+                    triedOllamaFallback = true
+                    currentEndpoint = native
+                    continue
+                }
+                return .unavailable(await explainingChatGPT(report, for: entry, token: secret))
+            case .success(response: let response):
+                lastStatus = response.statusCode
+                guard let page = Self.parseModelPage(from: response.body, type: entry.type) else {
+                    if !collected.isEmpty { return .loaded(Self.normalized(collected, keepingOrder: entry.type == .chatGPTSubscription)) }
+                    return .unavailable(Self.report(
+                        providerID: entry.id, failure: .decoding,
+                        message: Self.unexpectedBodyMessage(for: response.body),
+                        httpStatus: response.statusCode,
+                        checkedEndpoint: endpoint.path
+                    ))
+                }
+                collected.append(contentsOf: page.models)
+                guard let next = page.nextCursor, !next.isEmpty, seenCursors.insert(next).inserted else {
+                    return finish(collected, entry: entry, endpoint: endpoint, status: lastStatus)
+                }
+                cursor = next
             }
         }
+        return finish(collected, entry: entry, endpoint: endpoint, status: lastStatus)
+    }
+
+    private func finish(
+        _ models: [ProviderModelInfo], entry: ConfiguredProvider, endpoint: URL, status: Int?
+    ) -> ModelListResult {
+        let result = Self.normalized(models, keepingOrder: entry.type == .chatGPTSubscription)
+        if result.isEmpty {
+            return .unavailable(Self.report(
+                providerID: entry.id, failure: .decoding,
+                message: "O provedor respondeu, mas não listou nenhum modelo para esta chave. Digite o nome do modelo.",
+                httpStatus: status,
+                checkedEndpoint: endpoint.path
+            ))
+        }
+        return .loaded(result)
+    }
+
+    /// Drops repeated ids, keeping the first, and sorts by id (case-insensitive, then exact).
+    /// The ChatGPT catalog keeps the server's order, as OpenAI asks.
+    static func normalized(
+        _ models: [ProviderModelInfo], keepingOrder: Bool = false
+    ) -> [ProviderModelInfo] {
+        var seen = Set<String>()
+        let unique = models.filter { seen.insert($0.id).inserted }
+        if keepingOrder { return unique }
+        return unique.sorted {
+            let left = $0.id.lowercased(), right = $1.id.lowercased()
+            return left == right ? $0.id < $1.id : left < right
+        }
+    }
+
+    /// Adds page-size and cursor query items for the providers that paginate.
+    /// Anthropic: `limit` (max 1000) + `after_id`. Gemini: `pageSize` (max 1000) + `pageToken`.
+    private static func pageURL(for entry: ConfiguredProvider, base: URL, cursor: String?) -> URL? {
+        var items: [URLQueryItem] = []
+        switch entry.type {
+        case .anthropic:
+            items.append(URLQueryItem(name: "limit", value: "1000"))
+            if let cursor { items.append(URLQueryItem(name: "after_id", value: cursor)) }
+        case .gemini:
+            items.append(URLQueryItem(name: "pageSize", value: "1000"))
+            if let cursor { items.append(URLQueryItem(name: "pageToken", value: cursor)) }
+        default:
+            return base
+        }
+        guard var components = URLComponents(url: base, resolvingAgainstBaseURL: false) else { return nil }
+        components.queryItems = items
+        return components.url
+    }
+
+    /// Ollama also serves its native listing at `/api/tags`, used when `/v1/models` is missing
+    /// (very old builds).
+    private static func ollamaNativeEndpoint(for entry: ConfiguredProvider) -> URL? {
+        guard entry.id.rawValue == "ollama", let base = entry.baseURL,
+              var components = URLComponents(url: base, resolvingAgainstBaseURL: false) else { return nil }
+        components.path = "/api/tags"
+        components.queryItems = nil
+        return components.url
+    }
+
+    private static func unexpectedBodyMessage(for body: Data) -> String {
+        guard let object = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] else {
+            return "O endereço respondeu, mas não parece ser uma API de modelos (veio uma página ou texto). Confira o endereço do provedor ou digite o nome do modelo."
+        }
+        if object["error"] != nil {
+            return "O provedor respondeu com um erro no lugar da lista de modelos. Digite o nome do modelo."
+        }
+        return "O servidor respondeu, mas a lista de modelos veio em formato inesperado. Digite o nome do modelo."
     }
 
     // MARK: - Endpoint construction
@@ -307,7 +466,7 @@ public struct ProviderConnectionTester: Sendable {
     func modelsEndpoint(for entry: ConfiguredProvider) -> URL? {
         guard let baseURL = entry.baseURL else { return nil }
         switch entry.type {
-        case .openAICompatible:
+        case .openAICompatible, .chatGPTSubscription:
             return Self.appendingPath(["models"], to: baseURL)
         case .openAISpeech:
             // Speech presets use a bare host base (`https://api.openai.com`),
@@ -383,6 +542,7 @@ public struct ProviderConnectionTester: Sendable {
     }
 
     private func resolveSecret(for entry: ConfiguredProvider) async -> SecretResolution {
+        if entry.type == .chatGPTSubscription { return await resolveChatGPTToken(for: entry) }
         guard let ref = entry.secretRef else {
             if requiresSecretWithoutRef(entry) {
                 return .failure(Self.report(
@@ -415,6 +575,41 @@ public struct ProviderConnectionTester: Sendable {
         }
     }
 
+    /// For the ChatGPT plan, words a refusal in terms of the account and, on a 401, records that
+    /// the person has to sign in again. Other providers pass through.
+    private func explainingChatGPT(
+        _ report: ProviderConnectionReport, for entry: ConfiguredProvider, token: Secret?
+    ) async -> ProviderConnectionReport {
+        guard entry.type == .chatGPTSubscription else { return report }
+        if report.httpStatus == 401, let token {
+            await ChatGPTSession(secretStore: secretStore, transport: transport, gate: chatGPTGate).reject(token)
+        }
+        return ChatGPTSubscriptionSupport.explaining(report)
+    }
+
+    private func resolveChatGPTToken(for entry: ConfiguredProvider) async -> SecretResolution {
+        let session = ChatGPTSession(secretStore: secretStore, transport: transport, gate: chatGPTGate)
+        do {
+            guard try await session.tokens() != nil else {
+                return .failure(Self.report(
+                    providerID: entry.id, failure: .missingSecret,
+                    message: ChatGPTSubscriptionSupport.signInMessagePtBR
+                ))
+            }
+            return .success(try await session.accessToken())
+        } catch {
+            guard !Task.isCancelled, let error = error as? ChatGPTSubscriptionError else {
+                return .failure(Self.report(
+                    providerID: entry.id, failure: .cancelled, message: "O teste foi cancelado."
+                ))
+            }
+            return .failure(Self.report(
+                providerID: entry.id, failure: ChatGPTSubscriptionSupport.failure(for: error),
+                message: error.messagePtBR
+            ))
+        }
+    }
+
     /// Rejects entries the persistence validator would refuse, before any
     /// secret is resolved or request is built. The message is a fixed pt-BR
     /// string: the offending address is never echoed back.
@@ -436,7 +631,7 @@ public struct ProviderConnectionTester: Sendable {
 
     private func requiresSecretWithoutRef(_ entry: ConfiguredProvider) -> Bool {
         switch entry.type {
-        case .jev, .geminiDecision, .gemini, .anthropic:
+        case .jev, .geminiDecision, .gemini, .anthropic, .chatGPTSubscription:
             return true
         case .openAICompatible, .openAISpeech:
             return !entry.isLoopbackBaseURL
@@ -452,7 +647,7 @@ public struct ProviderConnectionTester: Sendable {
         case failure(ProviderConnectionReport)
     }
 
-    private func perform(_ request: HTTPRequest, providerID: ProviderID) async -> PerformOutcome {
+    private func perform(_ request: HTTPRequest, providerID: ProviderID, secret: Secret? = nil) async -> PerformOutcome {
         let transport = self.transport
         let deadline = self.timeout
         do {
@@ -470,13 +665,15 @@ public struct ProviderConnectionTester: Sendable {
                 group.cancelAll()
                 return first
             }
-            return mapStatus(response, checkedEndpoint: request.url.path, providerID: providerID)
+            return mapStatus(response, checkedEndpoint: request.url.path, providerID: providerID, secret: secret)
         } catch {
             return .failure(mapError(error, providerID: providerID, checkedEndpoint: request.url.path))
         }
     }
 
-    private func mapStatus(_ response: HTTPResponse, checkedEndpoint: String, providerID: ProviderID) -> PerformOutcome {
+    private func mapStatus(
+        _ response: HTTPResponse, checkedEndpoint: String, providerID: ProviderID, secret: Secret? = nil
+    ) -> PerformOutcome {
         let status = response.statusCode
         if (200..<300).contains(status) {
             return .success(response: response)
@@ -493,9 +690,20 @@ public struct ProviderConnectionTester: Sendable {
         case 404, 405:
             failure = .endpointNotFound
             message = "O servidor não encontrou este endereço (\(status)). Confira o endereço do provedor."
+        case 429:
+            failure = .rateLimited
+            message = "O provedor pediu para esperar (429). Tente de novo em instantes."
+        case 408, 500...599:
+            failure = .serverError
+            message = "O servidor do provedor falhou (\(status)). Tente de novo em instantes."
+        case 400...499:
+            // Not transient: the provider refused this exact request, so retrying cannot help.
+            failure = .requestRejected
+            let reason = Self.serverReason(from: response.body, secret: secret)
+            message = "O provedor recusou o pedido de teste (\(status))" + (reason.map { ": \($0)" } ?? ".")
         default:
             failure = .serverError
-            message = "O servidor respondeu com um erro (\(status)). Tente de novo em instantes."
+            message = "O servidor respondeu de um jeito inesperado (\(status)). Tente de novo em instantes."
         }
         return .failure(Self.report(
             providerID: providerID, failure: failure,
@@ -522,13 +730,19 @@ public struct ProviderConnectionTester: Sendable {
                 if case let .failure(report) = mapped { return report }
                 return Self.report(
                     providerID: providerID, failure: .serverError,
-                    message: "O servidor respondeu com um erro (\(status)). Tente de novo em instantes.",
+                    message: "O servidor do provedor falhou (\(status)). Tente de novo em instantes.",
                     httpStatus: status, checkedEndpoint: checkedEndpoint
                 )
             case .cancelled:
                 return Self.report(
                     providerID: providerID, failure: .cancelled,
                     message: "O teste foi cancelado.", checkedEndpoint: checkedEndpoint
+                )
+            case .decoding:
+                return Self.report(
+                    providerID: providerID, failure: .decoding,
+                    message: "O provedor respondeu, mas num formato que o Versailles não entende. Confira o modelo e o endereço.",
+                    checkedEndpoint: checkedEndpoint
                 )
             default:
                 break
@@ -585,11 +799,102 @@ public struct ProviderConnectionTester: Sendable {
         )
     }
 
+    // MARK: - Server reason (short, key-free)
+
+    /// Maximum length of the server-provided reason shown to the user.
+    static let reasonLimit = 140
+
+    /// Extracts a short human-readable refusal reason from an error body. Understands FastAPI
+    /// (`detail: [{loc, msg}]`), OpenAI-style (`error.message`) and flat (`message`/`detail`)
+    /// shapes. Never echoes the offending `input`. Scrubs the key and anything key-shaped,
+    /// collapses whitespace and cuts at `reasonLimit` characters. Returns `nil` for empty or
+    /// HTML bodies.
+    static func serverReason(from body: Data, secret: Secret?) -> String? {
+        guard !body.isEmpty else { return nil }
+        var raw: String?
+        if let object = try? JSONSerialization.jsonObject(with: body) {
+            raw = reasonText(from: object)
+        } else if let text = String(data: body, encoding: .utf8) {
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.hasPrefix("<") { raw = trimmed }
+        }
+        guard let raw else { return nil }
+        return sanitizedReason(raw, secret: secret)
+    }
+
+    private static func reasonText(from object: Any) -> String? {
+        if let text = object as? String { return text }
+        if let list = object as? [Any] {
+            return list.compactMap { reasonText(from: $0) }.first
+        }
+        guard let dictionary = object as? [String: Any] else { return nil }
+        if let message = dictionary["msg"] as? String {
+            let location = (dictionary["loc"] as? [Any] ?? [])
+                .map { String(describing: $0) }
+                .filter { $0 != "body" }
+                .joined(separator: ".")
+            return location.isEmpty ? message : "\(location): \(message)"
+        }
+        for key in ["detail", "error", "message", "error_description"] {
+            if let value = dictionary[key], let text = reasonText(from: value) { return text }
+        }
+        return nil
+    }
+
+    private static func sanitizedReason(_ raw: String, secret: Secret?) -> String? {
+        var text = raw
+        if let revealed = secret?.reveal(), !revealed.isEmpty {
+            text = text.replacingOccurrences(of: revealed, with: "<redacted>")
+            let base64 = Data(revealed.utf8).base64EncodedString()
+            if !base64.isEmpty { text = text.replacingOccurrences(of: base64, with: "<redacted>") }
+        }
+        text = Redactor.redact(text)
+        let words = text.split(whereSeparator: \.isWhitespace).map { word -> String in
+            let piece = String(word)
+            return SecretHeuristics.containsSuspectedSecret(piece) ? "<redacted>" : piece
+        }
+        let collapsed = words.joined(separator: " ")
+        guard !collapsed.isEmpty else { return nil }
+        guard collapsed.count > reasonLimit else { return collapsed }
+        return String(collapsed.prefix(reasonLimit - 1)) + "…"
+    }
+
     // MARK: - /models parsing
 
-    /// Parses OpenAI-style (`data`), Anthropic-style (`data`) and Gemini-style
-    /// (`models`) list payloads, including per-model spec-sheet fields when present.
-    static func parseModels(from body: Data) -> [ProviderModelInfo]? {
+    /// One decoded page of a model listing plus the cursor for the next one, if any.
+    struct ModelPage {
+        var models: [ProviderModelInfo]
+        var nextCursor: String?
+    }
+
+    /// Decodes a page and its pagination cursor for the provider `type`.
+    /// Anthropic: `has_more` + `last_id`. Gemini: `nextPageToken`. Others never paginate.
+    /// Gemini results keep only models that can `generateContent` (text/chat generation).
+    static func parseModelPage(from body: Data, type: ConfiguredProviderType) -> ModelPage? {
+        if type == .chatGPTSubscription {
+            return ChatGPTSubscriptionSupport.parseModels(from: body).map { ModelPage(models: $0) }
+        }
+        let geminiTextOnly = type == .gemini
+        guard let models = parseModels(from: body, geminiTextOnly: geminiTextOnly),
+              let object = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] else {
+            return nil
+        }
+        var cursor: String?
+        switch type {
+        case .anthropic:
+            if (object["has_more"] as? Bool) == true { cursor = object["last_id"] as? String }
+        case .gemini:
+            cursor = object["nextPageToken"] as? String
+        default:
+            break
+        }
+        return ModelPage(models: models, nextCursor: cursor)
+    }
+
+    /// Parses OpenAI-style (`data`), Anthropic-style (`data`), Gemini-style (`models`)
+    /// and Ollama-style (`models[].name`) list payloads, including per-model
+    /// spec-sheet fields when present.
+    static func parseModels(from body: Data, geminiTextOnly: Bool = false) -> [ProviderModelInfo]? {
         guard let object = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] else {
             return nil
         }
@@ -603,21 +908,33 @@ public struct ProviderConnectionTester: Sendable {
         } else {
             return nil
         }
+        // Real Gemini lists carry live/duplex/Genie models with no `supportedGenerationMethods`
+        // at all, so the filter is strict whenever the page declares methods anywhere. A
+        // Gemini-shaped proxy that never declares them is left unfiltered.
+        let pageDeclaresMethods = entries.contains { $0["supportedGenerationMethods"] is [String] }
+        let filterToTextGenerators = geminiTextOnly && pageDeclaresMethods
         return entries.compactMap { entry in
             guard let rawID = (entry["id"] as? String) ?? (entry["name"] as? String),
                   !rawID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 return nil
             }
+            if filterToTextGenerators,
+               !((entry["supportedGenerationMethods"] as? [String]) ?? []).contains("generateContent") {
+                return nil
+            }
             let hints = capabilityHints(from: entry)
+            let id = normalizedModelID(rawID)
+            let rawName = (entry["display_name"] as? String)
+                ?? (entry["displayName"] as? String)
+                ?? ((entry["name"] as? String).flatMap { $0.hasPrefix("models/") ? nil : $0 })
+            let kind = (entry["type"] as? String).flatMap { $0 == "model" ? nil : $0 }
             return ProviderModelInfo(
-                id: normalizedModelID(rawID),
-                displayName: (entry["display_name"] as? String)
-                    ?? (entry["displayName"] as? String)
-                    ?? ((entry["name"] as? String).flatMap { $0.hasPrefix("models/") ? nil : $0 }),
-                supportsImageInput: boolHint(in: entry, keys: ["vision", "supports_vision", "supports_image", "image_input", "visao", "imagem"]) || hints.contains("vision"),
-                supportsTools: boolHint(in: entry, keys: ["tools", "supports_tools", "tool_calling", "tool_use", "ferramentas"]) || hints.contains("tools") || hints.contains("tool_calling"),
-                contextWindowTokens: intHint(in: entry, keys: ["context_window", "context_length", "context_tokens", "max_context", "contexto", "context"]),
-                kind: entry["type"] as? String,
+                id: id,
+                displayName: rawName.flatMap { $0 == id ? nil : $0 },
+                supportsImageInput: boolHint(in: entry, keys: ["vision", "supports_vision", "supports_image", "image_input", "visao", "imagem"]) || hints.contains("vision") || hints.contains("image") || hints.contains("image_input"),
+                supportsTools: boolHint(in: entry, keys: ["tools", "supports_tools", "tool_calling", "tool_use", "ferramentas"]) || hints.contains("tools") || hints.contains("tool_calling") || hints.contains("tool_use"),
+                contextWindowTokens: intHint(in: entry, keys: ["context_window", "context_length", "context_tokens", "max_context", "max_input_tokens", "inputtokenlimit", "contexto", "context"]),
+                kind: kind,
                 capabilityHints: hints
             )
         }
@@ -674,7 +991,7 @@ public struct ProviderConnectionTester: Sendable {
     private static func capabilityHints(from entry: [String: Any]) -> [String] {
         var hints: [String] = []
         let folded = foldedEntry(entry)
-        for key in ["capabilities", "supported_generation_methods", "supported_endpoints", "modalities"] {
+        for key in ["capabilities", "supported_generation_methods", "supportedgenerationmethods", "supported_endpoints", "modalities", "input_modalities", "supported_parameters"] {
             if let list = folded[key] as? [String] {
                 hints.append(contentsOf: list.map { fold($0).lowercased() })
             }
@@ -683,9 +1000,44 @@ public struct ProviderConnectionTester: Sendable {
             for (key, value) in nested {
                 if (value as? Bool) == true || (value as? NSNumber)?.boolValue == true {
                     hints.append(fold(key).lowercased())
+                } else if let detail = value as? [String: Any], (detail["supported"] as? Bool) == true {
+                    // Anthropic: {"image_input": {"supported": true}}
+                    hints.append(fold(key).lowercased())
                 }
             }
         }
+        if let architecture = folded["architecture"] as? [String: Any],
+           let inputs = architecture["input_modalities"] as? [String] {
+            // OpenRouter: architecture.input_modalities
+            hints.append(contentsOf: inputs.map { fold($0).lowercased() })
+        }
         return Array(Set(hints)).sorted()
+    }
+}
+
+/// Forwards to a wrapped transport and remembers the last response, so a decision-provider
+/// failure (which discards the body) can still be classified from the real HTTP status.
+private final class RecordingTransport: HTTPTransport, @unchecked Sendable {
+    private let inner: any HTTPTransport
+    private let lock = NSLock()
+    private var response: HTTPResponse?
+    private var sent = 0
+
+    init(wrapping inner: any HTTPTransport) {
+        self.inner = inner
+    }
+
+    var lastResponse: HTTPResponse? { lock.withLock { response } }
+    var attempts: Int { lock.withLock { sent } }
+
+    func send(_ request: HTTPRequest) async throws -> HTTPResponse {
+        lock.withLock { sent += 1 }
+        let result = try await inner.send(request)
+        lock.withLock { response = result }
+        return result
+    }
+
+    func stream(_ request: HTTPRequest) -> AsyncThrowingStream<Data, Error> {
+        inner.stream(request)
     }
 }

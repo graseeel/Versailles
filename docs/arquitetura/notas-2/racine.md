@@ -615,3 +615,179 @@ rodada completa, `VersaillesMacTests` caiu com crash (`Index out of range` em
 `settingsReopenWithoutRetainingDraftsAndRestore`, área do Le Brun) — nenhum
 arquivo dessa área foi tocado aqui e todas as suítes portáteis passaram.
 Nenhuma chamada real (nem paga ao Jev) foi feita: só fakes e loopback.
+
+## Teste real do Jev devolvia 422 (JEV-422)
+
+### Causa
+
+O teste "Testar com chamada real" mandava, na pergunta `noul`, `"criteria": "<texto>"` (uma string).
+O Jev exige que `criteria` de `noul` seja um **objeto**. Resposta real (corpo sem a chave):
+
+```json
+{"detail":[{"type":"model_attributes_type","loc":["body","questions","ping","noul","criteria"],
+ "msg":"Input should be a valid dictionary or object to extract fields from","input":"…"}]}
+```
+
+Não era `state` curto nem o modelo `jev-1.16.0`: o mesmo `state: "ping"` e o mesmo modelo dão 200.
+
+### Corpo mínimo que dá 200 (confirmado ao vivo)
+
+```json
+{"model":"jev-1.16.0","state":"ping",
+ "questions":{"ping":{"type":"noul","instructions":"Is the state a connection test ping?"}}}
+```
+
+Resposta: `{"answers":{"ping":{"type":"noul","noul":0.71}},"usage":{"input_tokens":275,…}}`, ~0,22 s.
+
+### Correção
+
+- `testJevWithRealCall` agora usa o próprio `JevDecisionProvider.decide` (por um transporte que
+  grava a resposta). O corpo do teste é o mesmo do uso real e valida também a resposta (`answers`).
+  Uma resposta 200 ilegível vira `.decoding`.
+- **Achado fora do meu escopo (Providers):** `DecisionSupport.encodeQuestion` manda
+  `criteria` de `noul` como string quando a pergunta tem critério. Isso dá o mesmo 422 no uso real.
+  Os benchmarks nunca mandaram `criteria` em `noul`. Quem cuida de `Sources/VersaillesProviders` deve
+  converter para objeto (ou omitir) antes de alguma pergunta `noul` usar `criteria`.
+
+### Mensagens de erro
+
+| Status | `failure` | Mensagem |
+|---|---|---|
+| 400, 422 e demais 4xx não transitórios | `.requestRejected` | "O provedor recusou o pedido de teste (422): <motivo>" |
+| 429 | `.rateLimited` | "O provedor pediu para esperar (429). Tente de novo em instantes." |
+| 408, 5xx | `.serverError` | "O servidor do provedor falhou (503). Tente de novo em instantes." |
+| timeout | `.timeout` | "… Tente de novo em instantes." |
+
+O motivo vem do corpo (`detail[].loc` + `msg`, `error.message`, `message`), nunca do `input`;
+corta em 140 caracteres, troca a chave e qualquer coisa parecida com chave por `<redacted>`, e some
+se o corpo for vazio ou HTML. Códigos persistidos novos: `request_rejected`, `rate_limited`.
+
+### Estado por provedor (substitui o "Configurado" do selo)
+
+O selo de `ProviderList.swift` só indicava que a chave estava salva. Agora há três estados, guardados
+por provedor (`OnboardingState.providerConnectionRecords`, só id + código fechado):
+
+```swift
+public struct ProviderConnectionStatus: Hashable, Sendable {
+    public enum State { case keySaved, verified, failed }
+    public var providerID: ProviderID
+    public var state: State
+    public var code: String?          // código fechado do último teste (nil em .keySaved)
+    public var labelPtBR: String      // "Chave salva" | "Testado e funcionando" | "Falhou no último teste"
+    public var detailPtBR: String?    // uma linha, para tooltip/subtítulo
+}
+
+// OnboardingFlow (actor) — todos síncronos dentro do actor, logo `await` na UI:
+func connectionStatus(for: ProviderID) -> ProviderConnectionStatus
+func connectionStatuses(in: ProvidersConfiguration? = nil) -> [ProviderID: ProviderConnectionStatus]
+func invalidateConnectionStatus(for: ProviderID)   // opcional: chave ou ajuste mudou fora do flow
+```
+
+Para o Le Brun, no lugar do `Label("Configurado", …)` de `ProviderList.swift:153` (depois dos
+casos "Desativado" e `issues`):
+
+```swift
+let status = model.connectionStatuses[entry.id] ?? ProviderConnectionStatus(providerID: entry.id, state: .keySaved)
+switch status.state {
+case .verified: Label(status.labelPtBR, systemImage: "checkmark.circle.fill")
+case .failed:   Label(status.labelPtBR, systemImage: "exclamationmark.triangle.fill")
+case .keySaved: Label(status.labelPtBR, systemImage: "key.fill")
+}
+// .help(status.detailPtBR ?? "")
+```
+
+`ShellModel` precisa ter `connectionStatuses` (preencher com `await flow.connectionStatuses(in: configuration)`
+ao carregar e depois de `checkProvider` / `checkJevWithRealCall`).
+
+Regras do Runtime:
+- Gravado por provedor ao fim de `testProviderConnection` / `testProviderWithRealCall`. Não grava
+  quando o teste foi cancelado nem no "Jev não tem teste grátis" (`noFreeEndpoint`), porque isso não
+  diz nada sobre o provedor.
+- Esquecido ao salvar uma chave nova (`saveAPIKey`) e ao salvar uma configuração que remove o provedor
+  ou muda tipo, modelo, endereço ou `secretRef` dele.
+- Arquivos antigos sem o campo continuam carregando (vazio = todos em "chave salva"). Valores livres
+  e chaves desconhecidas são recusados na leitura.
+
+### Verificação
+
+`swift test --filter VersaillesRuntimeTests -Xswiftc -warnings-as-errors`: 426 testes verdes, incluindo
+`JevRealCallTests` (corpo igual ao do provider de produção, 400, 422 com corpo JSON de erro, 429, 503,
+timeout, corpo 200 ilegível, motivo cortado e sem chave, estado por provedor e persistência).
+`scripts/check-portable.sh` verde. Chamadas reais ao Jev: 3 (422 reproduzido, 200 com o corpo mínimo,
+200 pelo tester corrigido).
+
+## Seguimento: `criteria` de `noul` no encoder compartilhado
+
+`DecisionSupport.encodeQuestion` mandava `criteria` de `noul` como string, o que o Jev recusa com 422.
+Não era só o teste: a pergunta "addressed" de `DecisionBatchBuilder.swift:95` (a única `noul` real que passa
+`criteria`) teria o mesmo erro na rota principal.
+
+- Correção: em `noul` o texto do critério vai para o fim de `instructions` ("<instruções>\n\nCriteria: <critério>")
+  e o campo `criteria` não é enviado (o corpo mínimo `{type, instructions}` é o que deu 200). Critério vazio ou só
+  espaços equivale a ausente. `score`, `choice` e `box` não mudaram.
+- Gemini Decision usa o mesmo encoder e recebe o mesmo formato. Os docs (`provedores.md` §3.1) só dizem que as
+  perguntas têm as mesmas chaves; não há fato medido sobre `criteria` de `noul` no Gemini, e o corpo mínimo é o
+  único formato aceito sem objeto, então não há regressão para ele.
+- Teste: `Tests/VersaillesProvidersTests/Decision/NoulWireTests.swift` (sem critério, com critério, em branco,
+  `score`/`choice` intactos, Jev e Gemini enviam a mesma pergunta).
+- Confirmação real (1 chamada): a pergunta "addressed" com critério, via `JevDecisionProvider`, deu 200 (`noul` 0,86).
+
+## "Listar modelos" validado em todos os provedores
+
+Pedido do Le Brun depois que o QuebraGalho abriu o popover vazio. A parte de `ProviderConnectionTester.listModels`
+foi conferida contra a documentação oficial de cada provedor (Anthropic: `platform.claude.com/docs/en/api/models/list`;
+Gemini: `ai.google.dev/api/models`; QuebraGalho: `quebragalho.dev/docs/api/modelos`) e contra chamadas reais.
+
+### O que estava errado e foi corrigido
+
+- **Gemini e Anthropic paginam e o código lia só a primeira página.** Gemini devolvia 50 modelos e um `nextPageToken`.
+  Agora: Gemini usa `pageSize=1000` e segue `pageToken`; Anthropic usa `limit=1000` e segue `after_id=<last_id>` enquanto
+  `has_more` for verdadeiro. Teto de 25 páginas, e um cursor repetido encerra o laço. Se uma página posterior falhar, a lista
+  já carregada é mantida.
+- **Gemini:** tira o prefixo `models/` e fica só com quem declara `generateContent`. Na lista real, `gemini-live-*` e
+  `genie-4` não trazem `supportedGenerationMethods`, então o filtro é estrito quando a página declara métodos em algum
+  modelo; um proxy que nunca declara fica sem filtro.
+- **Anthropic:** `capabilities` vem como `{"image_input":{"supported":true}}` (o código só entendia booleanos);
+  `max_input_tokens` vira o contexto; `type: "model"` deixa de aparecer como `kind`.
+- **OpenRouter:** visão vem de `architecture.input_modalities` e ferramentas de `supported_parameters`. A lista é pública,
+  então listar funciona sem chave (antes parava em "Falta adicionar a chave").
+- **Ollama:** se `/v1/models` der 404 (build antigo), cai em `/api/tags` (`models[].name`).
+- **Resultado nunca mudo:** lista ordenada por id (sem diferenciar maiúsculas), sem ids repetidos; lista vazia,
+  página HTML e corpo `{"error":...}` viram `.unavailable` com mensagens próprias em pt-BR (`failure: .decoding`).
+  `displayName` igual ao id deixa de ser preenchido.
+
+### Situação por provedor
+
+| Provedor | Endpoint | Autenticação | Situação |
+|---|---|---|---|
+| OpenAI | `GET https://api.openai.com/v1/models` | `Authorization: Bearer` | ok (sem paginação; só documentação e testes) |
+| OpenAI Speech (STT/TTS) | `GET https://api.openai.com/v1/models` | Bearer | ok (só documentação e testes) |
+| Anthropic | `GET https://api.anthropic.com/v1/models?limit=1000[&after_id=]` | `x-api-key` + `anthropic-version` | corrigido (paginação, capabilities) |
+| QuebraGalho OpenAI | `GET https://api.quebragalho.dev/v1/models` | Bearer | ok (a doc não cita paginação; só doc e testes) |
+| QuebraGalho Anthropic | `GET https://api.quebragalho.dev/v1/models` | `x-api-key` + `anthropic-version` (a doc aceita também Bearer) | ok; tolera resposta sem `has_more` |
+| OpenRouter | `GET https://openrouter.ai/api/v1/models` | nenhuma | corrigido (sem chave, modalidades) e confirmado em chamada real |
+| Gemini | `GET https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000[&pageToken=]` | `x-goog-api-key` | corrigido (paginação, prefixo, filtro) e confirmado em chamada real |
+| Gemini Decision | sem lista (digitar o modelo) | n/a | ok |
+| Ollama | `GET http://localhost:11434/v1/models`, plano B `/api/tags` | nenhuma | corrigido (plano B) |
+| LM Studio | `GET http://localhost:1234/v1/models` | nenhuma | ok |
+| Jev | sem lista gratuita | n/a | ok |
+| Apple Speech | lista local de um item | n/a | ok |
+
+### Chamadas reais (sem imprimir chave)
+
+- OpenRouter `/api/v1/models` sem chave: 200, 479 modelos, ~960 KB; pelo tester: 479 carregados (350 com visão, 422 com ferramentas).
+- Gemini `models.list` com a `VERSAILLES_GEMINI_API_KEY` de `keys.env` (registro histórico da medição de 19/12/2026, quando o nome ainda era `GEMINI_API_KEY`): 75 modelos no total, 54 com `generateContent`; pelo tester: 54,
+  sem `models/` e sem embedding/live.
+- QuebraGalho `/v1/models` sem chave: 401 `{"error":{"message":"missing api key","type":"authentication_error","code":"invalid_api_key"}}`.
+  A rota não é pública, então o app não tenta sem chave (`missingSecret`). A forma exata do corpo autenticado não está na
+  doc; o parser aceita `data[]` com `id` e os campos da ficha, e o Gabriel confirma no app.
+
+### Sobre o popover vazio do QuebraGalho
+
+Do lado do Runtime, a lista de um corpo `data[]` válido volta como `.loaded` com itens (testado com corpo de ficha
+técnica, ids de mídia com `type: image` e campos `null`). Se o popover continuar vazio, o defeito está na tela (Le Brun).
+Nenhuma mudança de API é necessária: `ModelListResult` e `ProviderModelInfo` ficaram iguais.
+
+Testes: `ModelListingTests.swift` (23 testes: Anthropic e Gemini paginados, corpo de 500 modelos por socket real,
+Ollama com e sem plano B, LM Studio, QuebraGalho nos dois formatos, falhas HTTP, vazio, HTML). O teste antigo
+`listModelsParsesOpenAIStyleWithSpecSheet` passou a esperar a ordem por id.

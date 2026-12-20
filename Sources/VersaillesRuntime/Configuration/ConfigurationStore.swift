@@ -981,6 +981,10 @@ public enum ConfigurationValidator: Sendable {
             }
         }
 
+        if let issue = ChatGPTSubscriptionSupport.validate(entry, path: path) {
+            return issue
+        }
+
         for (optionKey, optionValue) in entry.options.sorted(by: { $0.key < $1.key }) {
             guard allowedOptionKeys.contains(optionKey) else {
                 return "\(path).options contains an unknown option key"

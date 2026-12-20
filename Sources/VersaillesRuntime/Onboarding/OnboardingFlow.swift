@@ -123,6 +123,8 @@ public struct OnboardingState: Hashable, Codable, Sendable {
     public var globalShortcut: String
     public var demoCompleted: Bool
     public var lastConnectionTest: ConnectionTestResult
+    /// Last real test outcome per provider (closed codes only), unique by provider id.
+    public var providerConnectionRecords: [ProviderConnectionRecord]
 
     public init(
         version: Int = Self.currentVersion,
@@ -138,7 +140,8 @@ public struct OnboardingState: Hashable, Codable, Sendable {
         configuredDecisionKeyPresent: Bool = false,
         globalShortcut: String = "Option+Space",
         demoCompleted: Bool = false,
-        lastConnectionTest: ConnectionTestResult = .idle
+        lastConnectionTest: ConnectionTestResult = .idle,
+        providerConnectionRecords: [ProviderConnectionRecord] = []
     ) {
         self.version = version
         self.locale = locale
@@ -154,6 +157,7 @@ public struct OnboardingState: Hashable, Codable, Sendable {
         self.globalShortcut = globalShortcut
         self.demoCompleted = demoCompleted
         self.lastConnectionTest = lastConnectionTest
+        self.providerConnectionRecords = providerConnectionRecords
     }
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
@@ -171,6 +175,7 @@ public struct OnboardingState: Hashable, Codable, Sendable {
         case globalShortcut
         case demoCompleted
         case lastConnectionTest
+        case providerConnectionRecords
     }
 
     public init(from decoder: any Decoder) throws {
@@ -206,6 +211,7 @@ public struct OnboardingState: Hashable, Codable, Sendable {
         self.globalShortcut = try container.decodeIfPresent(String.self, forKey: .globalShortcut) ?? "Option+Space"
         self.demoCompleted = try container.decodeIfPresent(Bool.self, forKey: .demoCompleted) ?? false
         self.lastConnectionTest = try container.decodeIfPresent(ConnectionTestResult.self, forKey: .lastConnectionTest) ?? .idle
+        self.providerConnectionRecords = try container.decodeIfPresent([ProviderConnectionRecord].self, forKey: .providerConnectionRecords) ?? []
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -230,6 +236,10 @@ public struct OnboardingState: Hashable, Codable, Sendable {
         try container.encode(globalShortcut, forKey: .globalShortcut)
         try container.encode(demoCompleted, forKey: .demoCompleted)
         try container.encode(lastConnectionTest, forKey: .lastConnectionTest)
+        try container.encode(
+            providerConnectionRecords.sorted { $0.providerID.rawValue < $1.providerID.rawValue },
+            forKey: .providerConnectionRecords
+        )
     }
 }
 
@@ -263,15 +273,19 @@ public enum OnboardingStateValidator: Sendable {
         "globalShortcut",
         "demoCompleted",
         "lastConnectionTest",
+        "providerConnectionRecords",
     ]
     static let connectionTestCases: Set<String> = ["idle", "passed", "failed"]
     static let passedAllowedKeys: Set<String> = ["providerID", "detail"]
     static let failedAllowedKeys: Set<String> = ["providerID", "message"]
+    static let recordOutcomes: Set<String> = ["passed", "failed"]
+    static let maxProviderConnectionRecords = 64
     static let permissionAllowedKeys: Set<String> = Set(Permission.allCases.map(\.rawValue))
     static let allSchemaKeys: Set<String> = rootAllowedKeys
         .union(connectionTestCases)
         .union(passedAllowedKeys)
         .union(failedAllowedKeys)
+        .union(ProviderConnectionRecord.allowedKeys)
         .union(permissionAllowedKeys)
 
     /// Closed set of status codes allowed to be persisted inside `lastConnectionTest`.
@@ -298,14 +312,8 @@ public enum OnboardingStateValidator: Sendable {
         "no_free_endpoint",
         "local_only",
         "paid_call_ok",
-    ]
-
-    private static let allowedModifiers: Set<String> = [
-        "command", "cmd",
-        "option", "opt", "alt",
-        "control", "ctrl",
-        "shift",
-        "function", "fn",
+        "request_rejected",
+        "rate_limited",
     ]
 
     private static let allowedNamedKeys: Set<String> = [
@@ -316,24 +324,34 @@ public enum OnboardingStateValidator: Sendable {
         "f11", "f12", "f13", "f14", "f15", "f16", "f17", "f18", "f19", "f20",
     ]
 
+    /// Canonical name of each modifier alias, so `Cmd+Command+V` counts as a repeat.
+    private static let canonicalModifier: [String: String] = [
+        "command": "command", "cmd": "command",
+        "option": "option", "opt": "option", "alt": "option",
+        "control": "control", "ctrl": "control",
+        "shift": "shift",
+        "function": "function", "fn": "function",
+    ]
+
     /// True when `shortcut` matches the closed modifier+key syntax (e.g. `Option+Space`, `Command+Shift+K`).
+    ///
+    /// The check is structural: every part must come from a closed list, so free text and secrets fail
+    /// by construction. No entropy heuristic runs here. It read long chains such as `Ctrl+Opt+Shift+Cmd+V`
+    /// as secrets and refused 71 valid shortcuts.
     public static func isValidGlobalShortcut(_ shortcut: String) -> Bool {
         guard !shortcut.isEmpty, shortcut.count <= 64 else { return false }
         guard shortcut.trimmingCharacters(in: .whitespacesAndNewlines) == shortcut else { return false }
-        guard !SecretHeuristics.containsSuspectedSecret(shortcut) else { return false }
 
         let parts = shortcut.split(separator: "+", omittingEmptySubsequences: false).map(String.init)
         guard !parts.isEmpty, parts.allSatisfy({ !$0.isEmpty && !$0.contains(where: \.isWhitespace) }) else {
             return false
         }
 
-        // All parts except the last must be distinct known modifiers.
+        // All parts except the last must be known modifiers, none repeated under any alias.
         var seenModifiers: Set<String> = []
         for modifier in parts.dropLast() {
-            let lower = modifier.lowercased()
-            guard allowedModifiers.contains(lower), seenModifiers.insert(lower).inserted else {
-                return false
-            }
+            guard let canonical = canonicalModifier[modifier.lowercased()],
+                  seenModifiers.insert(canonical).inserted else { return false }
         }
 
         // Final part must be a known named key or a single ASCII letter/digit.
@@ -402,6 +420,23 @@ public enum OnboardingStateValidator: Sendable {
                 }
             }
 
+            if key == "providerConnectionRecords" {
+                guard case let .array(items) = value else {
+                    throw VersaillesError.decoding("Expected JSON array at $.providerConnectionRecords")
+                }
+                guard items.count <= maxProviderConnectionRecords else {
+                    throw VersaillesError.invalidInput("Too many entries at $.providerConnectionRecords")
+                }
+                for item in items {
+                    guard case let .object(fields) = item else {
+                        throw VersaillesError.decoding("Expected JSON object at $.providerConnectionRecords[]")
+                    }
+                    for (fieldKey, _) in fields where !ProviderConnectionRecord.allowedKeys.contains(fieldKey) {
+                        throw VersaillesError.invalidInput("Unknown JSON key at $.providerConnectionRecords[]")
+                    }
+                }
+            }
+
             if key == "version", case let .number(numberText) = value, let versionInt = Int(numberText),
                versionInt != OnboardingState.currentVersion {
                 throw VersaillesError.unsupported(
@@ -441,6 +476,22 @@ public enum OnboardingStateValidator: Sendable {
             }
             guard allowedConnectionTestCodes.contains(message) else {
                 throw VersaillesError.invalidInput("lastConnectionTest.failed.message must be a closed status code")
+            }
+        }
+
+        guard state.providerConnectionRecords.count <= maxProviderConnectionRecords else {
+            throw VersaillesError.invalidInput("providerConnectionRecords has too many entries")
+        }
+        var seenRecordIDs = Set<String>()
+        for record in state.providerConnectionRecords {
+            guard ConfigurationValidator.isValidIdentifier(record.providerID.rawValue) else {
+                throw VersaillesError.invalidInput("providerConnectionRecords.providerID violates closed identifier format")
+            }
+            guard seenRecordIDs.insert(record.providerID.rawValue).inserted else {
+                throw VersaillesError.invalidInput("providerConnectionRecords has duplicate provider ids")
+            }
+            guard allowedConnectionTestCodes.contains(record.code) else {
+                throw VersaillesError.invalidInput("providerConnectionRecords.code must be a closed status code")
             }
         }
     }
@@ -713,6 +764,10 @@ public actor OnboardingFlow {
             $0.enabled && $0.effectiveKind == .decision && $0.secretRef == ref
         }
 
+        // A new key invalidates any earlier test of the providers that use it.
+        let owners = Set(config.providers.filter { $0.secretRef == ref }.map(\.id))
+        state.providerConnectionRecords.removeAll { owners.contains($0.providerID) }
+
         if isRealEnabledDecisionRef {
             state.configuredDecisionKeyPresent = true
             state.fastPathOnlyUserChoice = false
@@ -767,7 +822,67 @@ public actor OnboardingFlow {
 
     /// Validates and persists the BYOK providers configuration via `ConfigurationStore`.
     public func saveProvidersConfiguration(_ configuration: ProvidersConfiguration) throws {
+        let previous = try? configurationStore.loadIfPresent()
         try configurationStore.save(configuration)
+        // A test result is only meaningful for the settings it ran against: drop the record of
+        // any provider that was removed or whose type, model or address changed.
+        let current = Dictionary(configuration.providers.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let before = Dictionary((previous?.providers ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        state.providerConnectionRecords.removeAll { record in
+            guard let now = current[record.providerID] else { return true }
+            guard let was = before[record.providerID] else { return false }
+            return now.type != was.type || now.model != was.model
+                || now.baseURL != was.baseURL || now.secretRef != was.secretRef
+        }
+    }
+
+    // MARK: - Per-provider connection status
+
+    /// Status for one provider: `.keySaved` until a real test ran, then `.verified` or `.failed`.
+    /// This is what the provider list badge should show instead of a bare "Configurado".
+    public func connectionStatus(for providerID: ProviderID) -> ProviderConnectionStatus {
+        guard let record = state.providerConnectionRecords.first(where: { $0.providerID == providerID }) else {
+            return ProviderConnectionStatus(providerID: providerID, state: .keySaved)
+        }
+        return ProviderConnectionStatus(
+            providerID: providerID,
+            state: record.outcome == .passed ? .verified : .failed,
+            code: record.code
+        )
+    }
+
+    /// Status of every provider in `configuration` (or the stored one), keyed by provider id.
+    public func connectionStatuses(in configuration: ProvidersConfiguration? = nil) -> [ProviderID: ProviderConnectionStatus] {
+        let resolved: ProvidersConfiguration
+        if let configuration {
+            resolved = configuration
+        } else {
+            resolved = (try? configurationStore.loadIfPresent()) ?? .defaults
+        }
+        var result: [ProviderID: ProviderConnectionStatus] = [:]
+        for entry in resolved.providers {
+            result[entry.id] = connectionStatus(for: entry.id)
+        }
+        return result
+    }
+
+    /// Forgets the last test result of a provider (the key or settings changed outside the flow).
+    public func invalidateConnectionStatus(for providerID: ProviderID) {
+        state.providerConnectionRecords.removeAll { $0.providerID == providerID }
+    }
+
+    private func recordConnectionResult(_ report: ProviderConnectionReport, entry: ConfiguredProvider) {
+        // Neither a cancelled test nor "Jev has no free test" says anything about the provider.
+        if report.failure == .noFreeEndpoint || report.failure == .cancelled { return }
+        let persisted = Self.persistedRealStatus(for: report, entry: entry)
+        let record: ProviderConnectionRecord
+        switch persisted {
+        case let .passed(id, code): record = ProviderConnectionRecord(providerID: id, outcome: .passed, code: code)
+        case let .failed(id, code): record = ProviderConnectionRecord(providerID: id, outcome: .failed, code: code)
+        case .idle: return
+        }
+        state.providerConnectionRecords.removeAll { $0.providerID == record.providerID }
+        state.providerConnectionRecords.append(record)
     }
 
     /// Builds a `ProviderRegistry` via `ProviderFactory` and runs the injected connection tester.
@@ -857,6 +972,8 @@ public actor OnboardingFlow {
         if generation == connectionTestGeneration {
             state.lastConnectionTest = Self.persistedRealStatus(for: report, entry: entry)
         }
+        // Per provider, so an overlapping test of another provider never overwrites this one.
+        recordConnectionResult(report, entry: entry)
         return report
     }
 
@@ -884,6 +1001,8 @@ public actor OnboardingFlow {
         case .unreachable: code = "unreachable"
         case .timeout: code = "timeout"
         case .noFreeEndpoint: code = "no_free_endpoint"
+        case .requestRejected: code = "request_rejected"
+        case .rateLimited: code = "rate_limited"
         case .decoding, .cancelled, nil: code = "custom_failed"
         }
         return .failed(providerID: report.providerID, message: code)
@@ -1002,7 +1121,8 @@ public actor OnboardingFlow {
             configuredDecisionKeyPresent: false,
             globalShortcut: loaded.globalShortcut,
             demoCompleted: loaded.demoCompleted,
-            lastConnectionTest: loaded.lastConnectionTest
+            lastConnectionTest: loaded.lastConnectionTest,
+            providerConnectionRecords: loaded.providerConnectionRecords
         )
 
         // 1. Revalidate permissions against PermissionsProvider (never request).

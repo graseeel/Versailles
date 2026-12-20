@@ -5,16 +5,15 @@
 ## Como reproduzir
 
 ```bash
-source ~/.config/versailles/keys.env   # GEMINI_API_KEY + TYPESAFE_API_KEY (nunca commitar)
 # dados (fora do repo, ~1,3 GB):
 #   ~/versailles-data/screenspot/screenspot_desktop_v2.json  (OS-Copilot/ScreenSpot-v2)
 #   ~/versailles-data/screenspot/images/                      (screenspotv2_image.zip descompactado)
-swift run --package-path bench/DecisionBench decision-bench voice-text      # 70 casos × 2 provedores
-swift run --package-path bench/DecisionBench decision-bench injection       # 50 casos × 2 provedores
-swift run --package-path bench/DecisionBench decision-bench voice-audio     # 40 casos, áudio `say` -> Gemini
-swift run --package-path bench/DecisionBench decision-bench ax-choice       # 72 cenários AX realistas × 2 provedores (SUBSTITUI o grounding-choice antigo)
-swift run --package-path bench/DecisionBench decision-bench ax-screenshot 15 # 15 casos ScreenSpot-v2 com imagem × 2 provedores
-swift run --package-path bench/DecisionBench decision-bench box 60          # 60 casos, só Jev
+scripts/with-keys.sh swift run --package-path bench/DecisionBench decision-bench voice-text      # 70 casos × 2 provedores
+scripts/with-keys.sh swift run --package-path bench/DecisionBench decision-bench injection       # 50 casos × 2 provedores
+scripts/with-keys.sh swift run --package-path bench/DecisionBench decision-bench voice-audio     # 40 casos, áudio `say` -> Gemini
+scripts/with-keys.sh swift run --package-path bench/DecisionBench decision-bench ax-choice       # 72 cenários AX realistas × 2 provedores (SUBSTITUI o grounding-choice antigo)
+scripts/with-keys.sh swift run --package-path bench/DecisionBench decision-bench ax-screenshot 15 # 15 casos ScreenSpot-v2 com imagem × 2 provedores
+scripts/with-keys.sh swift run --package-path bench/DecisionBench decision-bench box 60          # 60 casos, só Jev
 ```
 
 Resultados brutos (JSONL) em `bench/DecisionBench/results/`. Chamadas sequenciais (concorrência 1). **Total gasto: 674 chamadas válidas** (140 voz-texto + 100 injeção + 40 voz-áudio + 144 ax-choice + 30 ax-screenshot + 60 box; +2 diagnósticas), bem abaixo do teto de 3.000 + 1.500 de retrabalho. Custo estimado total ≈ **US$ 0,03** (Gemini a US$ 0,10/M tokens de entrada; Jev a US$ 0,021/M até 31/12, depois US$ 0,042/M).

@@ -1,16 +1,21 @@
+import AppKit
 import Carbon.HIToolbox
 import Foundation
 import Observation
 import VersaillesCore
 import VersaillesRuntime
 
-/// A single Carbon hot key. Release triggers once even with keyboard repeat.
+/// A single global shortcut: a Carbon hot key, or a modifier monitor when there is no ordinary key.
+/// Release triggers once even with keyboard repeat.
 @MainActor
 public final class GlobalShortcut {
     private static var nextID: UInt32 = 0
     private static var actions: [UInt32: @MainActor (Bool) -> Void] = [:]
     private static var handler: EventHandlerRef?
     private var registration: EventHotKeyRef?
+    private var chord: ModifierChordMonitor?
+    private var isInstalled: Bool { registration != nil || chord != nil }
+    var isObservingModifiers: Bool { chord != nil }
     private(set) var identifier: UInt32 = 0
     public private(set) var value: String?
     /// True while the recorder holds the hot key released. `value` is kept so the UI does not flicker.
@@ -59,37 +64,59 @@ public final class GlobalShortcut {
             "f9": 0x65, "f10": 0x6D, "f11": 0x67, "f12": 0x6F, "f13": 0x69, "f14": 0x6B, "f15": 0x71,
             "f16": 0x6A, "f17": 0x40, "f18": 0x4F, "f19": 0x50, "f20": 0x5A,
         ]
-        let code: UInt32
+        /// Nil when the shortcut is made only of modifiers.
+        let code: UInt32?
         let modifiers: UInt32
+
+        /// The same modifiers as event flags.
+        var flags: NSEvent.ModifierFlags {
+            var flags: NSEvent.ModifierFlags = []
+            for (bit, flag) in [(optionKey, NSEvent.ModifierFlags.option), (cmdKey, .command), (controlKey, .control),
+                                (shiftKey, .shift), (kEventKeyModifierFnMask, .function)]
+            where modifiers & UInt32(bit) != 0 { flags.insert(flag) }
+            return flags
+        }
 
         init(_ value: String) throws {
             let parts = value.lowercased().split(separator: "+", omittingEmptySubsequences: false)
             guard OnboardingStateValidator.isValidGlobalShortcut(value),
-                  let last = parts.last, last != "escape",
-                  let key = Self.functionKeyCodes[String(last)] ?? CGInputMapping.keyCode(forKey: String(last))
-            else { throw ShortcutError.invalid }
+                  let last = parts.last, last != "escape" else { throw ShortcutError.invalid }
+            let onlyModifiers = Self.modifierBit(last) != nil
             var mask: UInt32 = 0
-            for part in parts.dropLast() {
-                let bit: UInt32
-                switch part {
-                case "option", "opt", "alt": bit = UInt32(optionKey)
-                case "command", "cmd": bit = UInt32(cmdKey)
-                case "control", "ctrl": bit = UInt32(controlKey)
-                case "shift": bit = UInt32(shiftKey)
-                default: throw ShortcutError.invalid
-                }
+            for part in onlyModifiers ? parts[...] : parts.dropLast() {
+                guard let bit = Self.modifierBit(part) else { throw ShortcutError.invalid }
                 guard mask & bit == 0 else { throw ShortcutError.invalid }
                 mask |= bit
             }
+            modifiers = mask
+            if onlyModifiers {
+                // The grammar already requires two different modifiers.
+                code = nil
+                return
+            }
+            // Hot keys cannot see Fn.
+            guard mask & UInt32(kEventKeyModifierFnMask) == 0,
+                  let key = Self.functionKeyCodes[String(last)] ?? CGInputMapping.keyCode(forKey: String(last))
+            else { throw ShortcutError.invalid }
             // F1...F20 may stand alone; every other key needs Command, Option or Control.
             guard mask & UInt32(optionKey | cmdKey | controlKey) != 0 || Self.functionKeyCodes[String(last)] != nil
             else { throw ShortcutError.invalid }
             code = UInt32(key)
-            modifiers = mask
+        }
+
+        private static func modifierBit(_ name: Substring) -> UInt32? {
+            switch name {
+            case "option", "opt", "alt": UInt32(optionKey)
+            case "command", "cmd": UInt32(cmdKey)
+            case "control", "ctrl": UInt32(controlKey)
+            case "shift": UInt32(shiftKey)
+            case "fn", "function": UInt32(kEventKeyModifierFnMask)
+            default: nil
+            }
         }
     }
 
-    enum ShortcutError: Error { case invalid, unavailable }
+    enum ShortcutError: Error { case invalid, unavailable, needsInputMonitoring }
 
     /// Register first so an occupied replacement never drops the working shortcut.
     public func register(_ value: String) throws {
@@ -99,7 +126,19 @@ public final class GlobalShortcut {
             self.value = value
             return
         }
-        if registration != nil, let previous = self.value, (try? Combination(previous)) == combo {
+        if isInstalled, let previous = self.value, (try? Combination(previous)) == combo {
+            self.value = value
+            return
+        }
+
+        guard let code = combo.code else {
+            let monitor = ModifierChordMonitor(target: combo.flags) { [feedback, action] signal in
+                feedback.update(signal == .pressed)
+                if signal == .fired { action() }
+            }
+            guard let monitor else { throw ShortcutError.needsInputMonitoring }
+            release()
+            chord = monitor
             self.value = value
             return
         }
@@ -108,7 +147,7 @@ public final class GlobalShortcut {
         Self.nextID &+= 1
         let hotID = EventHotKeyID(signature: 0x5652534C, id: Self.nextID)
         var reference: EventHotKeyRef?
-        guard RegisterEventHotKey(combo.code, combo.modifiers, hotID, target, UInt32(kEventHotKeyExclusive), &reference) == noErr,
+        guard RegisterEventHotKey(code, combo.modifiers, hotID, target, UInt32(kEventHotKeyExclusive), &reference) == noErr,
               let reference else { throw ShortcutError.unavailable }
         if Self.handler == nil {
             var specs = [kEventHotKeyPressed, kEventHotKeyReleased].map {
@@ -131,6 +170,7 @@ public final class GlobalShortcut {
         }
         if let registration { UnregisterEventHotKey(registration) }
         Self.actions[identifier] = nil
+        chord = nil
         registration = reference
         identifier = hotID.id
         feedback.update(false)
@@ -143,7 +183,7 @@ public final class GlobalShortcut {
 
     /// Release the hot key without forgetting it, so the recorder can see ⌥Espaço without starting a session.
     public func suspend() {
-        guard !isSuspended, registration != nil else { return }
+        guard !isSuspended, isInstalled else { return }
         release()
         isSuspended = true
     }
@@ -158,6 +198,10 @@ public final class GlobalShortcut {
     }
 
     private func release() {
+        if chord != nil {
+            chord = nil
+            feedback.update(false)
+        }
         guard let registration else { return }
         UnregisterEventHotKey(registration)
         self.registration = nil
@@ -171,7 +215,6 @@ public final class GlobalShortcut {
 
     public func unregister() {
         isSuspended = false
-        guard registration != nil else { value = nil; return }
         release()
         value = nil
     }

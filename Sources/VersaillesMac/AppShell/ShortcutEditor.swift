@@ -65,18 +65,26 @@ struct ShortcutEditor: View {
             }
             .accessibilityLabel(live ? ShortcutStrings.recordingLabel : ShortcutStrings.idleLabel(current: current))
             .accessibilityValue(live ? ShortcutRules.spoken(ShortcutRules.spelling(
-                recorder.heldModifiers, recorder.pressedKey ?? "")) : "")
+                recorder.heldModifiers, recorder.pressedKey)) : "")
             .accessibilityHint(live ? ShortcutStrings.recordingHint : ShortcutStrings.idleHint)
             .onDisappear { recorder.cancel() }
             if let warning = recorder.editorWarning {
                 SetupWarning(message: warning)
             }
+            if !live, let notice = recorder.notice {
+                SetupWarning(message: notice)
+            }
             Text(recorder.phase == .recording
                  ? "Pressione Esc ou clique de novo para manter o atalho anterior."
-                 : "Combine Option, Command ou Control com uma tecla, ou use F1 a F20 sozinhas. A mudança é imediata.")
+                 : "Combine Option, Command ou Control com uma tecla, ou segure duas modificadoras e solte, como Fn + Control. F1 a F20 servem sozinhas. A mudança é imediata.")
                 .font(.callout).foregroundStyle(.primary.opacity(0.8))
                 .fixedSize(horizontal: false, vertical: true)
         }.dobraSurface()
+            .onChange(of: current, initial: true) { _, value in recorder.refreshNotice(for: value) }
+            // The person may come back from System Settings having changed what Fn does.
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                recorder.refreshNotice(for: current)
+            }
     }
 
     private var buttonTitle: String {
@@ -159,6 +167,7 @@ private func keyLegend(_ value: String) -> String {
     case "command", "cmd": "⌘"
     case "control", "ctrl": "⌃"
     case "shift": "⇧"
+    case "fn", "function": "Fn"
     case "space", "espaço": "Espaço"
     case "up": "↑"
     case "down": "↓"
@@ -216,7 +225,8 @@ extension ShortcutRecorder {
     // A rejected chord belongs to the active attempt. Registration and save errors outlive it.
     var editorWarning: String? {
         guard let warning, !isRecording else { return warning }
-        let transient: [ShortcutRules.Refusal] = [.reserved, .needsModifier, .unsupportedKey]
+        let transient: [ShortcutRules.Refusal] = [.reserved, .needsModifier, .fnNeedsModifiers, .unsupportedKey,
+                                                     .takenElsewhere]
         return transient.contains { $0.message == warning } ? nil : warning
     }
 }

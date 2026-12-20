@@ -8,21 +8,28 @@ import VersaillesRuntime
 /// Rules for a recorded shortcut. Pure, so tests can drive them without a window.
 @MainActor
 enum ShortcutRules {
-    /// The modifiers a shortcut can carry. Caps Lock, Fn and the numeric-pad flag are ignored on purpose:
-    /// arrow keys and F keys set Fn/numericPad on their own.
-    static let relevant: NSEvent.ModifierFlags = [.control, .option, .shift, .command]
+    /// The modifiers a shortcut can carry. Caps Lock and the numeric-pad flag are ignored on purpose.
+    static let relevant = ModifierChord.relevant
     private static let trigger: NSEvent.ModifierFlags = [.control, .option, .command]
 
+    /// Keys that set the Fn flag on their own, or that need Fn on a laptop: arrows, Home, End, Page Up,
+    /// Page Down, Forward Delete and Help. F keys do the same.
+    private static let impliesFn: Set<UInt16> = [0x7B, 0x7C, 0x7D, 0x7E, 0x73, 0x77, 0x74, 0x79, 0x75, 0x72]
+
     enum Refusal: Equatable {
-        case needsModifier, reserved, unsupportedKey, invalid, inUse, saveFailed, previousLost
+        case needsModifier, fnNeedsModifiers, reserved, unsupportedKey, invalid, inUse, takenElsewhere,
+             needsInputMonitoring, saveFailed, previousLost
 
         var message: String {
             switch self {
-            case .needsModifier: "Use Command, Option ou Control com uma tecla. Só F1 a F20 servem sozinhas."
+            case .needsModifier: "Use Command, Option ou Control com uma tecla, ou duas modificadoras juntas, como Fn + Control. Só F1 a F20 servem sozinhas."
+            case .fnNeedsModifiers: "O Fn só funciona junto de outras modificadoras, como Fn + Control."
             case .reserved: "Esse atalho é reservado pelo macOS. Escolha outro."
             case .unsupportedKey: "Essa tecla não funciona em atalhos. Tente outra."
             case .invalid: "Esse atalho não é válido. Tente outro."
             case .inUse: "Esse atalho já está em uso por outro app"
+            case .takenElsewhere: "O macOS ou outro app já usa essa combinação. Escolha outra."
+            case .needsInputMonitoring: "Esse atalho precisa do Monitoramento de Entrada. Libere no passo Permissões."
             case .saveFailed: "Não foi possível salvar o atalho. Tente de novo."
             case .previousLost: "Outro app tomou o atalho anterior. Grave um novo."
             }
@@ -69,11 +76,20 @@ enum ShortcutRules {
         "3": [[.command, .shift]], "4": [[.command, .shift]], "5": [[.command, .shift]],
     ]
 
-    static func evaluate(keyCode: UInt16, flags: NSEvent.ModifierFlags) -> Verdict {
+    /// The modifiers held with a key, without an Fn flag that came from the key itself.
+    static func modifiers(_ flags: NSEvent.ModifierFlags, with keyCode: UInt16) -> NSEvent.ModifierFlags {
         let mods = flags.intersection(relevant)
+        guard impliesFn.contains(keyCode) || keys[keyCode].map(isFunctionKey) == true else { return mods }
+        return mods.subtracting(.function)
+    }
+
+    static func evaluate(keyCode: UInt16, flags: NSEvent.ModifierFlags) -> Verdict {
+        let mods = modifiers(flags, with: keyCode)
         if keyCode == escapeCode { return .cancelled }
         if deleteCodes.contains(keyCode), mods.isEmpty { return .cancelled }
         guard let token = keys[keyCode] else { return .refused(.unsupportedKey) }
+        // macOS keeps Fn + key for itself and the hot key API cannot see Fn. Dropping it would record another shortcut.
+        if mods.contains(.function) { return .refused(.fnNeedsModifiers) }
         if !isFunctionKey(token) {
             guard !mods.isDisjoint(with: trigger) else { return .refused(.needsModifier) }
             if reserved[token]?.contains(mods) == true { return .refused(.reserved) }
@@ -81,18 +97,27 @@ enum ShortcutRules {
         return .accepted(spelling(mods, token))
     }
 
-    /// `Control+Option+Shift+Command+Key`, the order the system draws ⌃⌥⇧⌘.
-    static func spelling(_ mods: NSEvent.ModifierFlags, _ token: String) -> String {
+    /// Modifiers on their own need at least two, so a single key never opens Versailles by accident.
+    static func evaluate(modifiers flags: NSEvent.ModifierFlags) -> Verdict {
+        let mods = flags.intersection(relevant)
+        guard symbols(mods).count >= 2 else { return .refused(.needsModifier) }
+        return .accepted(spelling(mods))
+    }
+
+    /// `Fn+Control+Option+Shift+Command+Key`, the order the system draws ⌃⌥⇧⌘.
+    static func spelling(_ mods: NSEvent.ModifierFlags, _ token: String? = nil) -> String {
         var parts: [String] = []
+        if mods.contains(.function) { parts.append("Fn") }
         if mods.contains(.control) { parts.append("Control") }
         if mods.contains(.option) { parts.append("Option") }
         if mods.contains(.shift) { parts.append("Shift") }
         if mods.contains(.command) { parts.append("Command") }
-        return (parts + [token]).joined(separator: "+")
+        return (parts + (token.map { [$0] } ?? [])).joined(separator: "+")
     }
 
     static func symbols(_ mods: NSEvent.ModifierFlags) -> [String] {
         var out: [String] = []
+        if mods.contains(.function) { out.append("Fn") }
         if mods.contains(.control) { out.append("⌃") }
         if mods.contains(.option) { out.append("⌥") }
         if mods.contains(.shift) { out.append("⇧") }
@@ -108,6 +133,7 @@ enum ShortcutRules {
             case "command", "cmd": "Command"
             case "control", "ctrl": "Control"
             case "shift": "Shift"
+            case "fn", "function": "Fn"
             case "space": "Espaço"
             case "up": "Seta para cima"
             case "down": "Seta para baixo"
@@ -132,18 +158,21 @@ enum ShortcutStrings {
 
 /// Records a shortcut from the keys the person presses.
 ///
-/// Capture uses a local event monitor, which only sees events sent to this app, so it needs neither
-/// Accessibility nor Input Monitoring. While recording, the global hot key is released so pressing
+/// Capture uses a local event monitor, which only sees events sent to this app and needs no permission. A tap
+/// that uses Input Monitoring, when granted, only tells it that some key was pressed. While recording, the global hot key is released so pressing
 /// ⌥Espaço does not start a listening session. It returns on every way out: accept, cancel, window close.
 @MainActor @Observable
 final class ShortcutRecorder {
     enum Phase: Equatable { case idle, recording, captured(String), applying(String) }
 
     private(set) var phase = Phase.idle
+    /// The modifiers on screen. While a chord is being let go it stays whole, because it may be the shortcut.
     private(set) var heldModifiers: NSEvent.ModifierFlags = []
-    /// The final key, once pressed. Modifiers alone never complete a shortcut.
+    /// The final key, once pressed. Nil for a shortcut made only of modifiers.
     private(set) var pressedKey: String?
     private(set) var warning: String?
+    /// What macOS already does with Fn, when the current shortcut uses it.
+    private(set) var notice: String?
 
     var isRecording: Bool { phase != .idle }
     /// Shown by the large keys while a recording is on screen.
@@ -153,6 +182,15 @@ final class ShortcutRecorder {
     @ObservationIgnored private let resume: @MainActor () throws -> Void
     @ObservationIgnored private let apply: @MainActor (String) async throws -> Void
     @ObservationIgnored private let announce: @MainActor (String) -> Void
+    @ObservationIgnored private let fnUsage: @MainActor () -> FnKeyUsage
+    /// The modifiers physically down, as opposed to the ones on screen.
+    @ObservationIgnored private var down: NSEvent.ModifierFlags = []
+    /// These modifiers went with a refused key, or were down before recording. Letting them go records nothing.
+    @ObservationIgnored private var spent = false
+    /// A key went down with the current modifiers, whether or not it reached this app.
+    @ObservationIgnored private var sawKey = false
+    @ObservationIgnored private let watchKeys: @MainActor (@escaping @MainActor () -> Void) -> AnyObject?
+    @ObservationIgnored private var keyWatch: AnyObject?
     @ObservationIgnored private let commitDelay: Duration
     @ObservationIgnored private var monitor: Any?
     @ObservationIgnored private var observers: [any NSObjectProtocol] = []
@@ -161,17 +199,27 @@ final class ShortcutRecorder {
     init(commitDelay: Duration = .milliseconds(340),
          suspend: @escaping @MainActor () -> Void, resume: @escaping @MainActor () throws -> Void,
          apply: @escaping @MainActor (String) async throws -> Void,
-         announce: @escaping @MainActor (String) -> Void = ShortcutRecorder.speak) {
+         announce: @escaping @MainActor (String) -> Void = ShortcutRecorder.speak,
+         fnUsage: @escaping @MainActor () -> FnKeyUsage = FnKeyUsage.current,
+         watchKeys: @escaping @MainActor (@escaping @MainActor () -> Void) -> AnyObject? = ShortcutRecorder.watchAllKeys) {
         self.commitDelay = commitDelay
         self.suspend = suspend
         self.resume = resume
         self.apply = apply
         self.announce = announce
+        self.fnUsage = fnUsage
+        self.watchKeys = watchKeys
     }
 
     isolated deinit {
         teardown()
         if isRecording { try? resume() }
+    }
+
+    /// Shortcuts that macOS or another app consumes (⌘⇧4) never reach the local monitor. Without this their modifiers
+    /// would look like a chord. Recording still works when the tap is refused.
+    static func watchAllKeys(_ onKey: @escaping @MainActor () -> Void) -> AnyObject? {
+        InputTap(types: [.keyDown]) { type, _ in if type == .keyDown { onKey() } }
     }
 
     static func speak(_ text: String) {
@@ -181,9 +229,23 @@ final class ShortcutRecorder {
         ])
     }
 
-    func start(window: NSWindow? = NSApp?.keyWindow) {
+    /// Call with the shortcut in use, so the notice follows both the shortcut and the system setting.
+    func refreshNotice(for value: String) {
+        let usesFn = (try? GlobalShortcut.Combination(value))?.flags.contains(.function) == true
+        let fresh = usesFn ? fnUsage().notice : nil
+        if notice != fresh { notice = fresh }
+    }
+
+    func start(window: NSWindow? = NSApp?.keyWindow, held: NSEvent.ModifierFlags = NSEvent.modifierFlags) {
         guard phase == .idle else { return }
         phase = .recording
+        down = held.intersection(ShortcutRules.relevant)
+        spent = !down.isEmpty
+        sawKey = false
+        keyWatch = watchKeys { [weak self] in
+            guard let self, !down.isEmpty else { return }
+            sawKey = true
+        }
         heldModifiers = []
         pressedKey = nil
         warning = nil
@@ -226,37 +288,72 @@ final class ShortcutRecorder {
         guard phase == .recording else { return phase != .idle }
         switch event.type {
         case .flagsChanged:
-            heldModifiers = event.modifierFlags.intersection(ShortcutRules.relevant)
-            pressedKey = nil
-            if !heldModifiers.isEmpty { warning = nil }
+            modifiersChanged(to: event.modifierFlags.intersection(ShortcutRules.relevant))
         case .keyDown:
             // The key that opened the recorder (Space on the focused button) may still be repeating.
             guard !event.isARepeat else { return true }
-            let flags = event.modifierFlags.intersection(ShortcutRules.relevant)
+            let flags = ShortcutRules.modifiers(event.modifierFlags, with: event.keyCode)
             switch ShortcutRules.evaluate(keyCode: event.keyCode, flags: flags) {
             case .cancelled:
                 cancel()
             case let .refused(reason):
                 heldModifiers = flags
                 pressedKey = nil
-                warning = reason.message
-                announce(reason.message)
+                spent = !down.isEmpty
+                refuse(reason)
             case let .accepted(value):
                 heldModifiers = flags
                 pressedKey = ShortcutRules.keys[event.keyCode]
-                warning = nil
-                phase = .captured(value)
-                pending = Task { [weak self, commitDelay] in
-                    // Let the pressed keys be seen before the recorder closes.
-                    try? await Task.sleep(for: commitDelay)
-                    guard !Task.isCancelled else { return }
-                    await self?.commit(value)
-                }
+                capture(value)
             }
         default:
             return false
         }
         return true
+    }
+
+    /// Modifiers alone are recorded when the last one is released, so a key can still join them until then.
+    private func modifiersChanged(to flags: NSEvent.ModifierFlags) {
+        let added = !flags.isSubset(of: down)
+        down = flags
+        pressedKey = nil
+        if added { warning = nil }
+        guard flags.isEmpty, !spent, !heldModifiers.isEmpty else {
+            if added || spent { heldModifiers = flags }
+            if flags.isEmpty { (spent, sawKey) = (false, false) }
+            return
+        }
+        guard !sawKey else {
+            sawKey = false
+            heldModifiers = []
+            refuse(.takenElsewhere)
+            return
+        }
+        switch ShortcutRules.evaluate(modifiers: heldModifiers) {
+        case let .accepted(value):
+            capture(value)
+        case let .refused(reason):
+            heldModifiers = []
+            refuse(reason)
+        case .cancelled:
+            heldModifiers = []
+        }
+    }
+
+    private func refuse(_ reason: ShortcutRules.Refusal) {
+        warning = reason.message
+        announce(reason.message)
+    }
+
+    private func capture(_ value: String) {
+        warning = nil
+        phase = .captured(value)
+        pending = Task { [weak self, commitDelay] in
+            // Let the pressed keys be seen before the recorder closes.
+            try? await Task.sleep(for: commitDelay)
+            guard !Task.isCancelled else { return }
+            await self?.commit(value)
+        }
     }
 
     /// Resolves when a captured shortcut has been applied or refused. Tests use it instead of sleeping.
@@ -269,8 +366,12 @@ final class ShortcutRecorder {
         do {
             try await apply(value)
             warning = nil
+            refreshNotice(for: value)
+            if let notice { announce(notice) }
         } catch GlobalShortcut.ShortcutError.unavailable {
             warning = lost ? ShortcutRules.Refusal.previousLost.message : ShortcutRules.Refusal.inUse.message
+        } catch GlobalShortcut.ShortcutError.needsInputMonitoring {
+            warning = ShortcutRules.Refusal.needsInputMonitoring.message
         } catch GlobalShortcut.ShortcutError.invalid {
             warning = ShortcutRules.Refusal.invalid.message
         } catch {
@@ -296,6 +397,7 @@ final class ShortcutRecorder {
     private func teardown() {
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
+        keyWatch = nil
         for token in observers { NotificationCenter.default.removeObserver(token) }
         observers.removeAll()
     }

@@ -333,7 +333,8 @@ public enum OnboardingStateValidator: Sendable {
         "function": "function", "fn": "function",
     ]
 
-    /// True when `shortcut` matches the closed modifier+key syntax (e.g. `Option+Space`, `Command+Shift+K`).
+    /// True when `shortcut` matches the closed modifier+key syntax (e.g. `Option+Space`, `Command+Shift+K`),
+    /// or is made of two or more different modifiers (e.g. `Fn+Control`).
     ///
     /// The check is structural: every part must come from a closed list, so free text and secrets fail
     /// by construction. No entropy heuristic runs here. It read long chains such as `Ctrl+Opt+Shift+Cmd+V`
@@ -354,8 +355,11 @@ public enum OnboardingStateValidator: Sendable {
                   seenModifiers.insert(canonical).inserted else { return false }
         }
 
-        // Final part must be a known named key or a single ASCII letter/digit.
+        // Final part must be one more modifier, a known named key or a single ASCII letter/digit.
         let keyLower = parts[parts.count - 1].lowercased()
+        if let canonical = canonicalModifier[keyLower] {
+            return !seenModifiers.isEmpty && !seenModifiers.contains(canonical)
+        }
         if allowedNamedKeys.contains(keyLower) {
             return true
         }
@@ -365,9 +369,20 @@ public enum OnboardingStateValidator: Sendable {
         return false
     }
 
+    /// The entropy heuristic reads long chords such as `Control+Option+Shift` as credentials. A value that matches
+    /// the closed shortcut grammar cannot hold one, so only that value skips the scan.
+    private static func withoutValidShortcut(_ root: StrictJSONValue) -> StrictJSONValue {
+        guard case let .object(entries) = root else { return root }
+        return .object(entries.map { entry in
+            guard entry.key == "globalShortcut", case let .string(value) = entry.value,
+                  isValidGlobalShortcut(value) else { return entry }
+            return (key: entry.key, value: .null)
+        })
+    }
+
     static func validateStrictJSON(_ root: StrictJSONValue) throws {
         try SecretHeuristics.scan(
-            root,
+            withoutValidShortcut(root),
             path: "$",
             allowedSchemaKeys: allSchemaKeys,
             exemptFromForbiddenNameCheck: []

@@ -95,8 +95,18 @@ final class AccessibilityObserverContext: @unchecked Sendable {
     }
 }
 
+/// An AX observer for one application process, as the change center drives it. The live one is
+/// `AccessibilityObservedApplication`; tests substitute recorders.
+protocol AccessibilityApplicationObserving: AnyObject, Sendable {
+    var isInstalled: Bool { get }
+    /// Installs the observer. Runs on the observer run-loop thread.
+    func install()
+    /// Invalidates the observer. Runs on the observer run-loop thread.
+    func invalidate()
+}
+
 /// One installed AX observer for one application process.
-final class AccessibilityObservedApplication: @unchecked Sendable {
+final class AccessibilityObservedApplication: AccessibilityApplicationObserving, @unchecked Sendable {
     private static let notifications = [
         "AXApplicationActivated",
         "AXApplicationDeactivated",
@@ -138,8 +148,15 @@ final class AccessibilityObservedApplication: @unchecked Sendable {
     var isInstalled: Bool { observer != nil }
 
     /// Installs the observer. This method must run on the observer run-loop thread.
+    ///
+    /// Observing the own process would make AppKit answer AX requests on this run-loop thread, off
+    /// the main thread, so the own pid is refused before `AXObserverCreate`.
     func install() {
         guard observer == nil, let center else { return }
+        guard pid != OwnProcessAccessibility.processID else {
+            OwnProcessAccessibility.reportRefusal("Accessibility observer requested for Versailles' own process")
+            return
+        }
         var createdObserver: AXObserver?
         guard AXObserverCreate(pid, accessibilityObserverCallback, &createdObserver) == .success,
               let createdObserver else {
@@ -204,7 +221,7 @@ final class AccessibilityChangeCenter: @unchecked Sendable {
 
     private struct State {
         var subscribers: [UUID: Subscriber] = [:]
-        var observers: [pid_t: AccessibilityObservedApplication] = [:]
+        var observers: [pid_t: any AccessibilityApplicationObserving] = [:]
         var allApplicationsSubscriberCount = 0
         var refreshTask: Task<Void, Never>?
         var stopped = false
@@ -216,7 +233,7 @@ final class AccessibilityChangeCenter: @unchecked Sendable {
     }
 
     private struct StopResult {
-        var observers: [AccessibilityObservedApplication]
+        var observers: [any AccessibilityApplicationObserving]
         var continuations: [AsyncStream<AccessibilityChange>.Continuation]
         var refreshTask: Task<Void, Never>?
         var shouldStop: Bool
@@ -225,9 +242,31 @@ final class AccessibilityChangeCenter: @unchecked Sendable {
     private let state = MacLockedState(State())
     private let runLoop = AccessibilityObserverRunLoop()
     private let logSink: any LogSink
+    private let excludedProcessID: pid_t
+    private let runningApplications: @Sendable () async -> [AppRef]
+    private let makeObserver: @Sendable (AppRef, AccessibilityChangeCenter) -> any AccessibilityApplicationObserving
 
-    init(logSink: any LogSink = StderrLogSink()) {
+    /// - Parameters:
+    ///   - excludedProcessID: a process that is never observed; Versailles' own pid.
+    ///   - runningApplications: the applications an all-applications stream observes.
+    ///   - makeObserver: builds the observer for one application; the live one installs an `AXObserver`.
+    init(
+        logSink: any LogSink = StderrLogSink(),
+        excludedProcessID: pid_t = OwnProcessAccessibility.processID,
+        runningApplications: @escaping @Sendable () async -> [AppRef] = AccessibilityChangeCenter.liveRunningApplications,
+        makeObserver: @escaping @Sendable (AppRef, AccessibilityChangeCenter) -> any AccessibilityApplicationObserving = {
+            AccessibilityObservedApplication(pid: $0.pid, app: $0, center: $1)
+        }
+    ) {
         self.logSink = logSink
+        self.excludedProcessID = excludedProcessID
+        self.runningApplications = runningApplications
+        self.makeObserver = makeObserver
+    }
+
+    /// The applications that may receive an AX observer: never the excluded (own) process.
+    static func observableApplications(_ applications: [AppRef], excluding excludedProcessID: pid_t) -> [AppRef] {
+        applications.filter { $0.pid != excludedProcessID }
     }
 
     func stop() {
@@ -288,7 +327,8 @@ final class AccessibilityChangeCenter: @unchecked Sendable {
         }
     }
 
-    private func addSubscriber(
+    /// Registers a subscriber and installs its observers. Internal so tests can await the subscription.
+    func addSubscriber(
         id: UUID,
         app: AppRef?,
         continuation: AsyncStream<AccessibilityChange>.Continuation
@@ -309,13 +349,13 @@ final class AccessibilityChangeCenter: @unchecked Sendable {
         if let app {
             applications = [app]
         } else {
-            applications = await Self.runningApplications()
+            applications = await runningApplications()
         }
         guard !Task.isCancelled else {
             removeSubscriber(id)
             return
         }
-        installObservers(for: applications)
+        installObservers(for: Self.observableApplications(applications, excluding: excludedProcessID))
         if app == nil {
             startApplicationRefreshIfNeeded()
         }
@@ -341,7 +381,7 @@ final class AccessibilityChangeCenter: @unchecked Sendable {
         }
         result.refreshTaskToCancel?.cancel()
         guard result.removedAllSubscribers else { return }
-        let observers = state.withValue { value -> [AccessibilityObservedApplication] in
+        let observers = state.withValue { value -> [any AccessibilityApplicationObserving] in
             let all = Array(value.observers.values)
             value.observers.removeAll()
             return all
@@ -362,7 +402,10 @@ final class AccessibilityChangeCenter: @unchecked Sendable {
         let task = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
-                let applications = await Self.runningApplications()
+                let applications = Self.observableApplications(
+                    await self.runningApplications(),
+                    excluding: self.excludedProcessID
+                )
                 guard !Task.isCancelled else { return }
                 self.removeObserversForProcesses(notIn: Set(applications.map(\.pid)))
                 self.installObservers(for: applications)
@@ -388,7 +431,7 @@ final class AccessibilityChangeCenter: @unchecked Sendable {
     }
 
     private func removeObserversForProcesses(notIn activePIDs: Set<pid_t>) {
-        let staleObservers = state.withValue { value -> [AccessibilityObservedApplication] in
+        let staleObservers = state.withValue { value -> [any AccessibilityApplicationObserving] in
             let stalePIDs = value.observers.keys.filter { !activePIDs.contains($0) }
             return stalePIDs.compactMap { value.observers.removeValue(forKey: $0) }
         }
@@ -406,7 +449,7 @@ final class AccessibilityChangeCenter: @unchecked Sendable {
                 let pid = app.pid
                 let alreadyInstalled = self.state.read { $0.observers[pid] != nil }
                 guard !alreadyInstalled else { continue }
-                let observer = AccessibilityObservedApplication(pid: pid, app: app, center: self)
+                let observer = self.makeObserver(app, self)
                 observer.install()
                 if observer.isInstalled {
                     let keepInstalled = self.state.withValue { value -> Bool in
@@ -428,18 +471,20 @@ final class AccessibilityChangeCenter: @unchecked Sendable {
         }
     }
 
-    private static func runningApplications() async -> [AppRef] {
+    /// Waits until every block already queued on the observer run loop has run. Tests only.
+    func testingDrainObserverRunLoop() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            runLoop.perform { continuation.resume() }
+        }
+    }
+
+    @Sendable static func liveRunningApplications() async -> [AppRef] {
         await MainActor.run {
             NSWorkspace.shared.runningApplications.compactMap { application in
                 guard application.activationPolicy == .regular || application.activationPolicy == .accessory else {
                     return nil
                 }
-                let pid = application.processIdentifier
-                return AppRef(
-                    bundleID: application.bundleIdentifier,
-                    name: application.localizedName ?? application.bundleIdentifier ?? "pid \(pid)",
-                    pid: pid
-                )
+                return AppRef(runningApplication: application)
             }
         }
     }
@@ -463,7 +508,10 @@ final class AccessibilityChangeCenter: @unchecked Sendable {
         }
     }
 
-    private static func role(of element: AXUIElement) -> String? {
+    static func role(of element: AXUIElement) -> String? {
+        guard OwnProcessAccessibility.permitsRequest(to: element, operation: "read AXRole of a destroyed element") else {
+            return nil
+        }
         _ = AXUIElementSetMessagingTimeout(element, 0.05)
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, "AXRole" as CFString, &value) == .success else {

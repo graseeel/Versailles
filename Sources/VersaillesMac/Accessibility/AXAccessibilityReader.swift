@@ -85,6 +85,8 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
     private let maximumScanNodes: Int
     private let logSink: any LogSink
     private let nowNanoseconds: @Sendable () -> UInt64
+    private let environment: AccessibilityProcessEnvironment
+    private let ownProcessID = OwnProcessAccessibility.processID
 
     var testingSnapshotTimeBudgetMilliseconds: Double {
         Double(snapshotTimeBudgetNanos) / 1_000_000
@@ -96,6 +98,10 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
 
     var testingUsesDefaultStderrLogSink: Bool {
         logSink is StderrLogSink
+    }
+
+    var testingHasChangeCenter: Bool {
+        state.read { $0.changeCenter != nil }
     }
 
     /// Creates a reader.
@@ -129,7 +135,8 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         axMessagingTimeoutSeconds: Float = 0.08,
         maximumScanNodes: Int = 2_000,
         logSink: any LogSink = StderrLogSink(),
-        nowNanoseconds: @escaping @Sendable () -> UInt64
+        nowNanoseconds: @escaping @Sendable () -> UInt64,
+        environment: AccessibilityProcessEnvironment = .live
     ) {
         let budgetMilliseconds = AccessibilitySnapshotLimits.clampedTimeBudgetMilliseconds(snapshotTimeBudgetMilliseconds)
         self.snapshotTimeBudgetNanos = UInt64(budgetMilliseconds * 1_000_000)
@@ -137,6 +144,7 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         self.maximumScanNodes = AccessibilitySnapshotLimits.clampedMaximumScanNodes(maximumScanNodes)
         self.logSink = logSink
         self.nowNanoseconds = nowNanoseconds
+        self.environment = environment
     }
 
     deinit {
@@ -144,9 +152,29 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         center?.stop()
     }
 
+    /// Returns the application in front, or nil when Versailles itself is in front.
+    ///
+    /// The own process is never returned: the observer would otherwise point AX at it. While a Versailles
+    /// window is active, `snapshot` with `app == nil` reports an empty snapshot of the own application so
+    /// the safety gate still sees that its own UI holds the focus.
     public func frontmostApplication() async throws -> AppRef? {
-        if let app = await Self.frontmostApplicationInfo() {
-            return app
+        guard case let .external(app) = await resolveFrontmost() else { return nil }
+        return app
+    }
+
+    /// Returns the frontmost application, reporting Versailles itself as `.ownProcess` rather than nil.
+    public func frontmostResolution() async throws -> FrontmostResolution {
+        await resolveFrontmost()
+    }
+
+    /// Resolves the frontmost application from process identity first. The AX fallback runs only when
+    /// `NSWorkspace` has no answer and the own process is not active, and it rejects the own pid.
+    func resolveFrontmost() async -> FrontmostResolution {
+        if let frontmost = await environment.frontmostApplication() {
+            return frontmost.pid == ownProcessID ? .ownProcess(frontmost) : .external(frontmost)
+        }
+        if await environment.isOwnProcessActive() {
+            return .ownProcess(await applicationReference(forPID: ownProcessID))
         }
 
         let systemWide = AXUIElementCreateSystemWide()
@@ -159,17 +187,28 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         ) == .success,
               let focusedApplicationValue,
               CFGetTypeID(focusedApplicationValue) == AXUIElementGetTypeID() else {
-            return nil
+            return .unknown
         }
         let focusedApplication = focusedApplicationValue as! AXUIElement
-        applyMessagingTimeout(to: focusedApplication)
         var pid = pid_t(0)
-        guard AXUIElementGetPid(focusedApplication, &pid) == .success else { return nil }
-        return await applicationReference(forPID: pid)
+        guard AXUIElementGetPid(focusedApplication, &pid) == .success else { return .unknown }
+        guard pid != ownProcessID else { return .ownProcess(await applicationReference(forPID: pid)) }
+        return .external(await applicationReference(forPID: pid))
     }
 
+    /// Captures the AX tree of `query.app`, or of the frontmost application when it is nil.
+    ///
+    /// When the target is Versailles' own process, the result is an empty snapshot of the own
+    /// application, built without any AX request; previous element handles are discarded. This is the
+    /// "elided own UI" shape the observer and router already handle (`ScreenObserver` removes own
+    /// elements, `InvokedRouter.externalSnapshot` drops an own-app snapshot), and it keeps the own app as
+    /// `snapshot.app` so the gate's self-approval rule still applies.
     public func snapshot(_ query: AccessibilityQuery) async throws -> AccessibilitySnapshot {
-        guard AXIsProcessTrusted() else {
+        if let requested = query.app, requested.pid == ownProcessID {
+            try validate(query)
+            return ownProcessSnapshot(for: requested)
+        }
+        guard environment.isProcessTrusted() else {
             throw VersaillesError.permissionDenied(.accessibility)
         }
         try validate(query)
@@ -177,6 +216,9 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         return try await withSnapshotBudget(resolve: {
             try await resolveApplication(query.app)
         }) { app, budget, snapshotStartedNanos in
+            guard app.pid != ownProcessID else {
+                return ownProcessSnapshot(for: app)
+            }
             let applicationElement = AXUIElementCreateApplication(app.pid)
             applyMessagingTimeout(to: applicationElement)
             let attributes = AXAttributeReader(messagingTimeout: axMessagingTimeout, timeBudget: budget)
@@ -262,19 +304,54 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         }
     }
 
+    /// Hit test without a known target application.
+    ///
+    /// A system-wide hit test is routed by the window server, and over a Versailles window it is
+    /// answered inside this process. So it runs only when no own window contains the point (fail-closed,
+    /// `OwnProcessAccessibility.ownWindow(at:in:)`); otherwise the own surface is reported without AX.
+    /// One race remains (A2): an own window that appears at the point after the window list was read and
+    /// before the hit test. Callers that know the target application use `element(at:in:)`, which has no
+    /// such race.
     public func element(at point: Point) async throws -> ScreenElement? {
+        try validateHitTestPoint(point)
+        if let ownWindow = OwnProcessAccessibility.ownWindow(
+            at: point,
+            in: await environment.windows(),
+            ownPID: ownProcessID
+        ) {
+            return await ownSurfaceElement(frame: ownWindow.frame)
+        }
+        guard environment.isProcessTrusted() else {
+            throw VersaillesError.permissionDenied(.accessibility)
+        }
+        return try await hitTest(AXUIElementCreateSystemWide(), at: point)
+    }
+
+    /// Hit test addressed to `app` alone. The receiving process is decided before the request, so it can
+    /// never be answered inside Versailles; for the own application the own surface is reported without AX.
+    public func element(at point: Point, in app: AppRef) async throws -> ScreenElement? {
+        try validateHitTestPoint(point)
+        guard app.pid != ownProcessID else {
+            let ownWindow = OwnProcessAccessibility.ownWindow(at: point, in: await environment.windows(), ownPID: ownProcessID)
+            return await ownSurfaceElement(frame: ownWindow?.frame)
+        }
+        guard environment.isProcessTrusted() else {
+            throw VersaillesError.permissionDenied(.accessibility)
+        }
+        return try await hitTest(AXUIElementCreateApplication(app.pid), at: point)
+    }
+
+    private func validateHitTestPoint(_ point: Point) throws {
         guard point.x.isFinite, point.y.isFinite else {
             throw VersaillesError.invalidInput("Hit-test coordinates must be finite")
         }
-        guard AXIsProcessTrusted() else {
-            throw VersaillesError.permissionDenied(.accessibility)
-        }
+    }
 
-        let systemWide = AXUIElementCreateSystemWide()
-        applyMessagingTimeout(to: systemWide)
+    private func hitTest(_ root: AXUIElement, at point: Point) async throws -> ScreenElement? {
+        applyMessagingTimeout(to: root)
         var hit: AXUIElement?
         let error = AXUIElementCopyElementAtPosition(
-            systemWide,
+            root,
             Float(point.x),
             Float(point.y),
             &hit
@@ -286,6 +363,16 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
             throw axError(error, operation: "hit test", element: nil)
         }
         guard let hit else { return nil }
+        if OwnProcessAccessibility.isOwnProcess(hit, ownPID: ownProcessID) {
+            // Only the documented race of `element(at:)` gets here: an own window appeared at the point
+            // after the window list was read. The hit test already ran; never read the element.
+            logSink.log(
+                .warning,
+                category: "Accessibility",
+                "Accessibility hit test reached Versailles' own process; reporting the own surface"
+            )
+            return await ownSurfaceElement(frame: nil)
+        }
         applyMessagingTimeout(to: hit)
 
         if let existing = existingElement(matching: hit) {
@@ -330,13 +417,14 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
     }
 
     public func perform(_ actionName: String, on element: ElementID) async throws {
-        guard AXIsProcessTrusted() else {
+        guard environment.isProcessTrusted() else {
             throw VersaillesError.permissionDenied(.accessibility)
         }
         guard !actionName.isEmpty else {
             throw VersaillesError.invalidInput("Accessibility action name must not be empty")
         }
         let handle = try handle(for: element)
+        try requireExternal(handle, operation: "perform action", element: element)
         applyMessagingTimeout(to: handle)
 
         var names: CFArray?
@@ -356,10 +444,11 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
     }
 
     public func setValue(_ value: String, on element: ElementID) async throws {
-        guard AXIsProcessTrusted() else {
+        guard environment.isProcessTrusted() else {
             throw VersaillesError.permissionDenied(.accessibility)
         }
         let handle = try handle(for: element)
+        try requireExternal(handle, operation: "set AXValue", element: element)
         try validateAttributeSettable(handle, "AXValue", element: element)
         let error = AXUIElementSetAttributeValue(handle, "AXValue" as CFString, value as CFString)
         guard error == .success else {
@@ -368,10 +457,11 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
     }
 
     public func focus(_ element: ElementID) async throws {
-        guard AXIsProcessTrusted() else {
+        guard environment.isProcessTrusted() else {
             throw VersaillesError.permissionDenied(.accessibility)
         }
         let handle = try handle(for: element)
+        try requireExternal(handle, operation: "set AXFocused", element: element)
         try validateAttributeSettable(handle, "AXFocused", element: element)
         let error = AXUIElementSetAttributeValue(handle, "AXFocused" as CFString, kCFBooleanTrue)
         guard error == .success else {
@@ -379,8 +469,15 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         }
     }
 
+    /// Streams AX notifications. The own process is never observed: a request for it finishes at once,
+    /// and the all-applications stream skips it.
     public func changes(for app: AppRef?) -> AsyncStream<AccessibilityChange> {
-        guard AXIsProcessTrusted() else {
+        if let app, app.pid == ownProcessID {
+            return AsyncStream { continuation in
+                continuation.finish()
+            }
+        }
+        guard environment.isProcessTrusted() else {
             logSink.log(
                 .warning,
                 category: "Accessibility",
@@ -456,10 +553,54 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
 
     private func resolveApplication(_ requested: AppRef?) async throws -> AppRef {
         if let requested { return requested }
-        guard let frontmost = try await frontmostApplication() else {
+        switch await resolveFrontmost() {
+        case let .external(app), let .ownProcess(app):
+            return app
+        case .unknown:
             throw VersaillesError.invalidInput("No frontmost application is available for an accessibility snapshot")
         }
-        return frontmost
+    }
+
+    /// The empty snapshot reported for the own process. Old handles are dropped so no element id from
+    /// a previous snapshot can be acted on while Versailles is the target.
+    private func ownProcessSnapshot(for app: AppRef) -> AccessibilitySnapshot {
+        let empty = AccessibilitySnapshot(
+            app: app,
+            windowTitle: nil,
+            elements: [],
+            capturedAt: Date(),
+            truncated: false,
+            focusedElement: nil
+        )
+        state.withValue { value in
+            value.handles.removeAll()
+            value.latestSnapshot = empty
+        }
+        return empty
+    }
+
+    /// A hit-test result for a Versailles window. It carries no AX handle, so actions on it fail with
+    /// `elementNotFound`; its owner lets the gate apply the self-approval rule.
+    private func ownSurfaceElement(frame: Rect?) async -> ScreenElement {
+        let app = await applicationReference(forPID: ownProcessID)
+        let id = state.withValue { value -> ElementID in
+            value.nextHitIndex += 1
+            return ElementID(rawValue: "hit-\(value.nextHitIndex)")
+        }
+        return ScreenElement(
+            id: id,
+            role: AccessibilityRoleMapper.role(rawRole: "AXWindow"),
+            rawRole: "AXWindow",
+            frame: frame,
+            isEnabled: false,
+            app: app
+        )
+    }
+
+    private func requireExternal(_ handle: AXUIElement, operation: String, element: ElementID) throws {
+        guard OwnProcessAccessibility.permitsRequest(to: handle, operation: operation) else {
+            throw VersaillesError.unsupported("Accessibility \(operation) on Versailles' own UI is not allowed")
+        }
     }
 
     private func selectRootWindow(
@@ -603,7 +744,7 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
     private func changeCenter() -> AccessibilityChangeCenter {
         state.withValue { value in
             if let center = value.changeCenter { return center }
-            let center = AccessibilityChangeCenter(logSink: logSink)
+            let center = AccessibilityChangeCenter(logSink: logSink, excludedProcessID: ownProcessID)
             value.changeCenter = center
             return center
         }
@@ -613,28 +754,12 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         _ = AXUIElementSetMessagingTimeout(element, axMessagingTimeout)
     }
 
-    private static func frontmostApplicationInfo() async -> AppRef? {
-        await MainActor.run {
-            guard let application = NSWorkspace.shared.frontmostApplication else { return nil }
-            let pid = application.processIdentifier
-            return AppRef(
-                bundleID: application.bundleIdentifier,
-                name: application.localizedName ?? application.bundleIdentifier ?? "pid \(pid)",
-                pid: pid
-            )
-        }
-    }
-
     private func applicationReference(forPID pid: pid_t) async -> AppRef {
         await MainActor.run {
             guard let application = NSRunningApplication(processIdentifier: pid) else {
                 return AppRef(bundleID: nil, name: "pid \(pid)", pid: pid)
             }
-            return AppRef(
-                bundleID: application.bundleIdentifier,
-                name: application.localizedName ?? application.bundleIdentifier ?? "pid \(pid)",
-                pid: pid
-            )
+            return AppRef(runningApplication: application)
         }
     }
 
@@ -724,6 +849,9 @@ struct AXAttributeReader {
     }
 
     func copyAttributeResult(_ element: AXUIElement, _ attribute: String) -> AXAttributeCopyResult {
+        guard OwnProcessAccessibility.permitsRequest(to: element, operation: "read \(attribute)") else {
+            return AXAttributeCopyResult(value: nil, error: .cannotComplete, skippedForBudget: false)
+        }
         guard applyBudgetedTimeout(to: element) else {
             return AXAttributeCopyResult(value: nil, error: nil, skippedForBudget: true)
         }
@@ -805,7 +933,8 @@ struct AXAttributeReader {
     }
 
     func actionNames(_ element: AXUIElement) -> [String] {
-        guard applyBudgetedTimeout(to: element) else { return [] }
+        guard OwnProcessAccessibility.permitsRequest(to: element, operation: "read action names"),
+              applyBudgetedTimeout(to: element) else { return [] }
         var names: CFArray?
         guard AXUIElementCopyActionNames(element, &names) == .success else { return [] }
         return names as? [String] ?? []
@@ -841,7 +970,8 @@ struct AXAttributeReader {
 
     /// Copies the scalar attributes needed for one element in a single AX round trip.
     func copyDraftAttributeValues(_ element: AXUIElement) -> [String: CFTypeRef]? {
-        guard applyBudgetedTimeout(to: element) else { return nil }
+        guard OwnProcessAccessibility.permitsRequest(to: element, operation: "read element attributes"),
+              applyBudgetedTimeout(to: element) else { return nil }
         var rawValues: CFArray?
         guard AXUIElementCopyMultipleAttributeValues(
             element,

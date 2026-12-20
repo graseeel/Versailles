@@ -483,3 +483,358 @@ Comandos com `--scratch-path ~/.versailles-build/lenotre --jobs 2 -Xswiftc -warn
 
 - `Tests/VersaillesRuntimeTests/Observation/ScreenObserverTests.swift`
 - `docs/arquitetura/notas-2/lenotre.md`
+
+## Travamento no “Teste final” do onboarding (19/12/2026)
+
+**Sintoma:** ao clicar em **Testar "abre a Calculadora"**, o app congelou com o spinner parado, os botões apagados e o HUD “ativo” preso no notch. O processo ficou vivo, com CPU perto de 0%.
+
+### Causa confirmada
+
+O Versailles mandou um pedido de Acessibilidade (AX) **ao próprio processo**, a partir de uma thread de fundo. Um pedido AX ao próprio pid não passa por IPC: o HIServices o atende dentro do processo, **na thread que chamou**. Assim, o código de acessibilidade do AppKit e do SwiftUI (`NSHostingView`) rodou fora da main, lançou `NSInternalInconsistencyException: NSWindow geometry should only be modified on the main thread!` e o HIServices engoliu a exceção. A exceção atravessou uma transação do grafo do SwiftUI sem liberar o lock, que ficou órfão. A transação seguinte na main (`AccessibilityFocusState` adiado) esperou por ele para sempre.
+
+Caminho exato, com as linhas da pasta sincronizada:
+
+1. `ShellView.swift:165` (botão do “Teste final”) → `ShellModel.testDemo()` (`ShellModel.swift:210-212`) → `runDemo`.
+2. `AppComposition.swift:44` → `AppComposition.run(.calculator)` → `SessionAssembly.runCalculator` (`AppComposition.swift:136`).
+3. `SessionAssembly.swift:216` → `TurnCompletion.run` → `SessionCoordinator.runTurn` (`TurnCompletion.swift:15`, `SessionCoordinator.swift:422`).
+4. `SessionCoordinator.swift:935` → `currentObservationForLoop()` → `ScreenObserver.currentDetailedObservation()` (`SessionCoordinator.swift:761`).
+5. `ScreenObserver.swift:632` → `AXAccessibilityReader.snapshot(query)` com `app == nil`. A chamada é `async` e não isolada, então roda no pool cooperativo, fora da main.
+6. No leitor antigo, `resolveApplication(nil)` chamava `frontmostApplication()`, e o `NSWorkspace` respondia com **o próprio Versailles**, porque a janela do onboarding era a ativa. Em seguida vinham `AXUIElementCreateApplication(pid próprio)` e a leitura de `AXFocusedWindow` e da árvore.
+7. Logo depois, a mesma thread fez a captura de tela de reserva (`ScreenObserver.swift:642`, `screenSource.capture`). Por isso o log mostra ScreenCaptureKit na thread `17831d0` logo após a exceção.
+
+O log bate com esse caminho, nesta ordem:
+- `21:54:56.272` `NSAccessibility Request Received` na thread de fundo `17831d0`;
+- `21:54:56.321` o `FAULT` do HIServices na mesma thread;
+- `21:54:56.323-338` `fetchShareableContent` e `captureScreenshot`.
+
+No sample, a `17831d0` é a `Thread_24654288` (0x17831d0 = 24654288), já ociosa no pool de trabalho: ela seguiu em frente depois da exceção engolida. A thread `com.apple.libtrace.state.block-list` também espera a main, mas é só a coleta de estado do `os_log` presa atrás da main, não a causa.
+
+### O que a hipótese do orquestrador acertou e o que eu derrubei
+
+| Item | Veredito |
+|---|---|
+| Main parada para sempre no `_MovableLockLock` do SwiftUI, sem dono visível | **Confirmado.** O lock ficou órfão: quem o tomou foi a thread de fundo, cuja pilha foi desfeita pela exceção. |
+| Thread `HIE … SOME_OTHER_THREAD_SWALLOWED_AT_LEAST_ONE_EXCEPTION` | **Confirmado.** Ela apareceu igualzinha nas minhas reproduções (ver abaixo). |
+| Pedido AX ao próprio processo, atendido na thread que chamou | **Confirmado** por experimento. Funciona **até sem a permissão de Acessibilidade** (`AXIsProcessTrusted() == false` e `AXFocusedWindow` com erro 0). |
+| `frontmostApplication()` resolvendo para o próprio Versailles e `snapshot` com `AXUIElementCreateApplication(pid próprio)` | **Confirmado: foi o gatilho deste travamento.** |
+| Hit test `element(at:)` caindo sobre uma janela nossa | **Risco real, mas não foi o gatilho.** Hoje nenhum código de produção chama `element(at:)` (só o fake roteirizado). No teste “antes”, o hit test sobre a janela própria entrou no AppKit fora da main 5 vezes. Corrigido. |
+| `AccessibilityChangeCenter` observando o próprio pid (`AXObserverCreate` e `AXUIElementCreateApplication`, linha ~149) | **Risco real, mas não foi o gatilho.** O turno de texto não chama `beginActiveObservation`, e o sample do Gabriel não tem a thread `Versailles AX Observer RunLoop`. No turno de voz, porém, `changes(for: nil)` instalaria um observador no próprio processo, que é `.accessory` e entra em `runningApplications`. Corrigido. |
+| `SurfaceClassifier` (`pids = [pid próprio]`) | **Derrubado.** Ele é portátil, compara `AppRef` e não faz nenhuma chamada AX. |
+
+### Reprodução
+
+As evidências ficam fora do repositório, em `~/versailles-data/lenotre/`.
+
+1. **Binário isolado** (`repro/repro-hosting-view.swift`, rodado no VersaillesTestHost): uma janela com `NSHostingController`, `@AccessibilityFocusState` mudando a cada 20 ms e uma `Task.detached` varrendo a árvore AX do próprio pid. Resultado:
+   - `trusted=false`, `AXFocusedWindow error=0`;
+   - `FAULT: NSInternalInconsistencyException` do `com.apple.hiservices:HIExceptions` numa thread que não é a main;
+   - dezenas de `*** Assertion failure in NSMenu.m:1661`, todas engolidas.
+
+   Nesta corrida o processo não congelou em 6 s: o travamento depende de a exceção cair com o lock do grafo tomado.
+2. **`finishLaunching`** (`repro/probe-finish-launching.swift`): sem `NSApplication.finishLaunching()`, o processo responde AX com `-25208` (`notImplemented`); com ele, responde na thread de fundo. Por isso os testes Aqua chamam `finishLaunching()` uma vez. O app real passa por ele em `NSApplication.run()`.
+3. **Mesmo teste de regressão, antes e depois.** Rodei o teste `readerNeverEntersOwnWindowsOffTheMainThread` em `~/work/versailles-lenotre-before`, com o leitor original, e na cópia corrigida:
+
+   | | Leitor original | Leitor corrigido |
+   |---|---|---|
+   | Chamadas de acessibilidade na janela própria fora da main, depois do `snapshot` | **6** | 0 |
+   | Idem, depois do hit test | **11** (5 a mais) | 0 |
+   | `snapshot(app: próprio)` | Devolveu a árvore da janela de teste | Vazio |
+   | `changes(for: próprio)` | Nunca termina | Termina na hora |
+   | `FAULT NSInternalInconsistencyException` no log, rodando só esse teste | **1** | **0** |
+
+   Antes de eu limitar o tempo da espera do stream, a primeira versão do teste prendeu o processo de teste. O sample desse processo (`before-fix-sample.txt`) tem a mesma thread `HIE … SOME_OTHER_THREAD_SWALLOWED_AT_LEAST_ONE_EXCEPTION` do sample do Gabriel. A espera longa ali era o stream infinito, não o mutex.
+
+### Correção
+
+Regra: **o Versailles nunca manda pedido AX ao próprio processo.** Quem decide se algo é do Versailles é a identidade do processo (`NSWorkspace`, `NSRunningApplication`) e a geometria do servidor de janelas, nunca a AX.
+
+- **`OwnProcessAccessibility.swift` (novo)** concentra a regra:
+  - o pid próprio;
+  - `ownWindow(at:windowsFrontToBack:)`, uma política pura sobre a lista do `CGWindowListCopyWindowInfo` em ordem de frente para trás. A primeira janela externa visível que contém o ponto encerra a busca; janelas próprias contam mesmo transparentes ou que deixam o clique passar, o que só deixa o gate mais conservador. Se a lista não vier, usa as janelas visíveis do `NSApp`, na MainActor;
+  - `permitsRequest(to:)`: `AXUIElementGetPid` é uma leitura local, sem IPC. Recusa o pid próprio e, em DEBUG, dispara `assertionFailure`;
+  - `AccessibilityProcessEnvironment`, uma costura interna (`.live` por padrão) com a confiança, o app da frente, o “processo próprio ativo” e as janelas. Os testes com fakes a usam.
+- **`AXAccessibilityReader`:**
+  - `frontmostApplication()` devolve `nil` quando o Versailles está na frente. Nunca devolve o próprio pid. O fallback por `AXFocusedApplication` só roda se o `NSWorkspace` não responder e o processo próprio não estiver ativo, e também recusa o próprio pid;
+  - `snapshot`: se o alvo, explícito ou resolvido pela frente, for o próprio pid, devolve um **snapshot vazio do próprio app**, sem AX e sem exigir permissão, e descarta os handles antigos. Esse é exatamente o formato que o observador e o roteador já tratam: o `ScreenObserver` remove a UI própria, e `InvokedRouter.externalSnapshot` devolve `nil` para snapshot do próprio app. O fast path da Calculadora não precisa de snapshot;
+  - `element(at:)`: confere a geometria **antes** de qualquer AX. Sobre janela própria, devolve um `ScreenElement` sintético (`AXWindow`, `app` = Versailles, `isEnabled = false`, sem handle; ações nele dão `elementNotFound`). Se mesmo assim o hit test AX cair no próprio pid, o elemento não é lido: dispara uma asserção em DEBUG e devolve a superfície própria;
+  - `perform`, `setValue` e `focus` recusam um handle do próprio pid com `VersaillesError.unsupported`;
+  - todas as leituras do `AXAttributeReader` (`copyAttributeResult`, `actionNames`, `copyDraftAttributeValues`) passam por `permitsRequest`;
+  - a checagem de confiança passa a usar o ambiente injetado. No ambiente `.live` é o mesmo `AXIsProcessTrusted()`.
+- **`AccessibilityChangeCenter`:**
+  - `changes(for: próprio)` termina na hora;
+  - a varredura de todos os apps filtra o pid próprio, na inscrição e no refresh de 3 s;
+  - `AccessibilityObservedApplication.install()` recusa o pid próprio antes de `AXObserverCreate`, com asserção em DEBUG;
+  - `role(of:)` passa pela guarda.
+
+**Por que `nil` e não “o último app da frente”.** O brief sugeria acompanhar o último app externo pelo `NSWorkspace.didActivateApplicationNotification`. Não fiz isso, de propósito:
+- com uma janela do Versailles como janela-chave, teclas e cliques sintéticos vão para o Versailles;
+- se a observação dissesse que a frente é o Mail, o gate perderia o fato “o foco está na UI própria”. O `SafetyStepGate` deriva `isOwnConfirmationUI` de `elementOwner`, `focusedApp` e `snapshot.app`, e é isso que ativa o bloqueio `.selfApproval` (`SafetyStepGate.swift:256-267`, `AbsoluteBlockDetector.swift:13`);
+- com o snapshot vazio do próprio app, `snapshot.app` continua sendo o Versailles e o bloqueio segue valendo para `click`, `type`, `press` e as demais ações materiais. Já `open "Calculadora"` não é ação material e passa;
+- o `focusedApp` do metadado cai no `snapshot.app` (`ObservationMetadata.swift:326`), que é o Versailles, sem fabricar um app externo.
+
+O brief permitia devolver `nil`. Com um app externo na frente, nada muda.
+
+**Contrato.** `docs/arquitetura/contratos.md` não define o caso do próprio processo. A escolha é aditiva e não muda as assinaturas:
+- `frontmostApplication()` devolve `nil`;
+- `snapshot` devolve vazio;
+- `element(at:)` devolve uma superfície sintética;
+- `changes` termina.
+
+Sugiro registrar no contrato, com o aval do orquestrador: “`AccessibilityReader` nunca envia AX ao próprio processo; para ele, snapshot vazio e hit test sintético”.
+
+### `NSApplicationCrashOnExceptions` (`Sources/VersaillesApp/main.swift`)
+
+`UserDefaults.standard.register(defaults: ["NSApplicationCrashOnExceptions": true])` fica antes de `NSApplication.shared`.
+
+- **Motivo:** quando o AppKit captura uma exceção Objective-C (no despacho de eventos, timers e fontes do run loop da main), o padrão é registrar no log e seguir. O app continua num estado inconsistente, por exemplo com um lock de UI tomado, e isso parece um congelamento mudo.
+- **Efeito:** com o default ligado, essa exceção vira crash, com relatório e a pilha de quem lançou. Fica um diagnóstico em vez de um HUD preso.
+- **Limite honesto:** neste incidente, quem engoliu a exceção foi o `@catch` do **HIServices**, no caminho AX, e não o AppKit. A flag não teria convertido *esta* exceção em crash. O que resolve este caso é a correção acima. A flag cobre a classe vizinha de falhas, as exceções que chegam ao AppKit.
+- **Fonte:** não achei documentação oficial legível da Apple sobre essa chave. As páginas de referência são renderizadas no cliente e o JSON de `NSApplication` não a menciona. É um default do AppKit de uso corrente, mas não consegui citar a página oficial que o define. Fica a ressalva, e vale confirmar no próximo crash real que o relatório sai com a pilha de quem lançou.
+
+### Testes
+
+O arquivo novo é `Tests/VersaillesMacTests/Accessibility/OwnProcessAccessibilityTests.swift`. Em DEBUG, qualquer AX ao próprio pid dispara asserção, então um vazamento derrubaria o processo de teste.
+
+Com fakes, em segundo plano, sem TCC:
+1. `frontmostApplicationNeverReturnsTheOwnProcess`: o próprio app na frente, ou a frente desconhecida com o processo ativo, dá `nil`; um app externo é devolvido.
+2. `snapshotOfTheOwnProcessIsEmptyAndNeedsNoAccessibilityRequest`: sem confiança, um snapshot explícito do próprio app sai vazio, o que prova que nenhuma AX rodou. Com o próprio app na frente, `app == nil` dá vazio e nenhuma amostra de travessia.
+3. `snapshotWithoutPermissionStillReportsPermissionDeniedForOtherApplications`: o comportamento antigo se mantém para outros apps.
+4. `hitTestOverAnOwnWindowReportsTheOwnSurfaceWithoutAccessibility`: sem confiança, a superfície própria vem da geometria; `perform` nela dá `elementNotFound`.
+5. `ownWindowHitPolicyFollowsWindowServerOrder`: frente e trás, janela externa transparente, janela própria que deixa o clique passar, ponto fora.
+6. `changeStreamNeverObservesTheOwnProcess`: o stream termina e `observableApplications` filtra o próprio pid.
+7. `onboardingDemoTurnSendsNoAccessibilityRequestToTheOwnProcess`: o fluxo da demo com `SessionAssembly`, o `AXAccessibilityReader` real e o Versailles na frente. A Calculadora abre, a observação sai vazia e do próprio app, e nenhuma travessia AX acontece.
+
+Em Aqua (`OwnProcessAccessibilityAquaTests`, VersaillesTestHost ou shell Aqua):
+8. `inProcessAccessibilityRequestRunsAppKitOnTheCallingThread`: caracteriza o risco. Uma AX crua ao próprio pid, com janela AppKit simples, chama a view sonda fora da main, mesmo sem permissão.
+9. `readerNeverEntersOwnWindowsOffTheMainThread`: a regressão. Janela SwiftUI parecida com a do onboarding, com `@AccessibilityFocusState`. Exige zero chamadas fora da main, `snapshot` vazio, hit test do próprio app, stream encerrado e transação SwiftUI na main concluída antes e depois. Falha no leitor original e passa no corrigido (tabela acima).
+
+Os testes Aqua colocam o processo em `.accessory` e chamam `finishLaunching()` uma vez, porque sem isso o AppKit não serve AX. A política anterior é restaurada ao final de cada teste.
+
+**Execuções** (cópia `~/work/versailles-lenotre`, ressincronizada com a pasta compartilhada antes da rodada final; `--scratch-path ~/.versailles-build/lenotre --jobs 2`):
+- `swift build --build-tests -Xswiftc -warnings-as-errors` ✅;
+- `sh scripts/check-portable.sh` ✅;
+- `swift test` completo no shell Aqua com AX concedida: **995 passaram, 16 pulados** (chaves ao vivo, modelo Parakeet, fixture de áudio do Lully), 0 falhas. As cinco rodadas somaram 454, 129, 22, 284 (o bundle `VersaillesMacTests`) e 106 testes;
+- VersaillesTestHost (`swiftpm-testing-helper`, bundle `VersaillesMacTests` completo): **284 passaram, 13 pulados**, 0 falhas. Pularam 4 por permissão de Acessibilidade, 3 por Gravação de Tela, 4 do Parakeet e 2 da fixture.
+
+**Observações das rodadas:**
+- Uma rodada intermediária falhou em `ShortcutRecorderTests`. Eu tinha pego uma versão intermediária dos arquivos do Le Brun e do Rigaud, que estavam sendo editados. Depois de ressincronizar, passou.
+- `accessibilityReaderHitTestsTopLeftGlobalPoints` falhou uma vez na suíte completa e passou 6/6 isolado, com e sem a correção. Esse teste usa AX real sobre o app da frente, que é a interface viva do Elyra, e é instável por ambiente. O elemento atingido não era do próprio processo; se fosse, a guarda teria abortado o processo em DEBUG.
+
+**Para rodar pelo TestHost com o layout do SwiftPM atual:**
+- os produtos ficam em `out/Products/Debug`;
+- é preciso copiar `XCTest`, `Testing` e `_Testing_*` de `…/MacOSX.platform/Developer/Library/Frameworks` para `out/Products/Debug/PackageFrameworks` do scratch;
+- é preciso copiar o `swiftpm-testing-helper` para o scratch, que está na allowlist.
+
+### Bloqueio de permissão (AB-02)
+
+O brief dizia que o VersaillesTestHost tinha a Acessibilidade concedida, mas hoje `versailles-testhost status` mostra `AXIsProcessTrusted(): false` e `CGPreflightScreenCaptureAccess: false`. Não mexi em TCC.
+
+- **O que muda para os meus testes:** nada. A reprodução e a regressão não precisam da permissão, porque a AX ao próprio processo funciona sem ela, e isso é justamente parte do achado.
+- **O que fica de fora no TestHost:** os 4 testes antigos do leitor que exigem a permissão foram pulados lá. Eles passaram no meu shell Aqua, que tem a permissão.
+- **Para o Gabriel:** se quiser essa cobertura no TestHost, reconceda Acessibilidade e Gravação de Tela ao `VersaillesTestHost.app` em Ajustes do Sistema › Privacidade e Segurança. Provavelmente o app foi reassinado e perdeu as concessões.
+
+### Auditoria: AppKit e SwiftUI fora da main
+
+| Onde | Situação | Dono provável |
+|---|---|---|
+| `AXAccessibilityReader.swift` e `AccessibilityChangeCenter.swift` (AX ao próprio pid) | **Corrigido nesta entrega** | Le Nôtre |
+| `ShellWindow.swift:66, 91, 108, 147, 194` (`center`, `makeKeyAndOrderFront`, `setFrame`) | OK: a classe é `@MainActor` (`:37`), e a `Task` de transição herda o isolamento | Le Brun |
+| `NotchOverlay.swift:253` (`setFrameOrigin` dentro de `Task`) | OK: a classe é `@MainActor` (`:7`) e a `Task` herda | Le Brun |
+| `OverlayPanel.swift:29, 31, 35` (`setFrame`, `orderFrontRegardless`, `orderOut`) | OK: é subclasse de `NSPanel`, implicitamente `@MainActor` no Swift 6 | Le Brun |
+| Modelos `@Observable`: `ShellModel.swift:9`, `ProviderList.swift:6` e `:256`, `NewProvider.swift:82`, `ParakeetControl.swift:10`, `OnboardingMotion.swift:22`, `GlobalShortcut.swift:18`, `ShortcutRecorder.swift:138`, `DobraPill.swift:4` | OK: todos `@MainActor`. Não há `ObservableObject` nem `@Published` em produção | Le Brun e Rigaud |
+| `SessionGateEnrichment.swift:23` (`NSPasteboard.general`) | OK: `@MainActor` | Le Brun |
+| `WorkspaceApplicationController.swift:68` (`@unchecked Sendable`) com `NSWorkspace.openApplication`, `open` e `runningApplications` fora da main (`:91`, `:109`, `:136`, `:155`, `:208`) | Risco baixo: não toca as nossas janelas nem o grafo do SwiftUI. Mesmo assim, o resto do código lê `NSWorkspace` na MainActor (`MainActor.run`). Sugestão: ler `runningApplications` na MainActor por consistência | dono de `Apps/` (Le Vau ou Le Brun) |
+| `MacPermissionsProvider.swift:22` (`NSWorkspace.shared.open(url)` no `urlOpener` de `openSystemSettings`, `:87`, não isolado) | Risco baixo, mesma observação | dono de `System/` |
+| Demais `@unchecked Sendable` em `Sources/VersaillesMac` (áudio, fala, captura, entrada, `MacLockedState`) | Nenhum acessa `NSView`, `NSWindow` nem modelo de UI; usam locks próprios | — |
+| AX fora de `Accessibility/` | Só `AXIsProcessTrusted(WithOptions)` em `MacPermissionsProvider`, sem consulta a elemento | — |
+
+**Arquivos do Le Brun e do Rigaud:** nenhuma mudança foi necessária em `ShellView`, `ShellModel`, `ShortcutEditor`, `GlobalShortcut`, `NewProvider`, `ProviderList` ou `ProviderBridge`.
+
+**Composição:** `AppComposition` continua criando `AXAccessibilityReader()` com o ambiente `.live`, sem mudança.
+
+### Fontes consultadas
+
+- Swift, *The Swift Programming Language*, capítulo Concurrency (https://docs.swift.org/swift-book/documentation/the-swift-programming-language/concurrency/):
+  - “When you run code on the main actor, Swift executes that code on the main thread.”;
+  - “In an app, the main actor protects all of the data that's used to show the UI.”
+
+  Daí a conclusão: uma função `async` não isolada, como os métodos do leitor, não roda na main, e a AX feita ali leva o AppKit para fora da main.
+- Swift 6 Migration Guide, *Incremental Adoption*, “Dynamic isolation” (https://www.swift.org/migration/documentation/swift-6-concurrency-migration-guide/incrementaladoption): o Swift 6 detecta violações de isolamento em tempo de execução e derruba o processo. Por isso a view sonda dos testes tem overrides `nonisolated`. Um override `@MainActor` chamado pelo AppKit fora da main abortaria por isolamento, e não registraria a chamada.
+- Apple, *Threading Programming Guide*, “Thread Safety Summary” (https://developer.apple.com/library/archive/documentation/Cocoa/Conceptual/Multithreading/ThreadSafetySummary/ThreadSafetySummary.html):
+  - `NSView` e descendentes são só da main: criar, redimensionar e mover views fora da main é proibido;
+  - `NSWindow` é *thread-unsafe*;
+  - “The main thread of the application is responsible for handling events.”
+- Apple, referência de `AXUIElementCreateApplication` e `AXUIElementCopyAttributeValue` (https://developer.apple.com/documentation/applicationservices/axuielement_h): não diz nada sobre thread nem sobre atendimento no próprio processo. O comportamento “atendido na thread que chamou, sem permissão” foi **estabelecido por experimento** (reprodução 1 e teste 8), não por documentação.
+
+### Arquivos entregues
+
+- `Sources/VersaillesMac/Accessibility/OwnProcessAccessibility.swift` (novo)
+- `Sources/VersaillesMac/Accessibility/AXAccessibilityReader.swift`
+- `Sources/VersaillesMac/Accessibility/AccessibilityChangeCenter.swift`
+- `Sources/VersaillesApp/main.swift`
+- `Tests/VersaillesMacTests/Accessibility/OwnProcessAccessibilityTests.swift` (novo)
+- `docs/arquitetura/notas-2/lenotre.md`
+
+## Revisão e correções (Vauban)
+
+**Data:** 19/12/2026 · **Briefing:** `~/versailles-briefs/vauban-a1.md` · **Revisão de origem:** `~/versailles-briefs/revisao-travamento.md` (Saint-Simon, achados A1 a A8).
+
+Trabalhei numa cópia (`~/work/versailles-vauban`, scratch `~/.versailles-build/vauban`, `--jobs 2`) e entreguei arquivo por arquivo. Os logs ficam em `~/versailles-data/vauban/`.
+
+### A1 (alta): o hit test do systemWide entrava no próprio processo
+
+**Causa.** A política antiga (`ownWindow(at:windowsFrontToBack:)`) parava na primeira janela externa com alpha > 0. O Dock mantém uma janela de tela inteira na camada 20, com alpha 1, na frente de toda janela de nível normal. A política devolvia `nil`, e o `AXUIElementCopyElementAtPosition` do systemWide atravessava essa janela, que deixa o clique passar, e caía na nossa.
+
+**TDD.** Os testes vieram primeiro e ficaram vermelhos no código antigo (`~/versailles-data/vauban/aqua-red.log`):
+- `ownWindowPolicyIgnoresClickThroughWindowsInFront` (fakes) recebeu `nil`;
+- `readerNeverEntersOwnWindowsOffTheMainThread` (Aqua) não viu a própria janela;
+- o leitor parou em `AXAccessibilityReader.swift:334: Fatal error: Accessibility hit test reached Versailles' own process`.
+
+Depois da correção, os três ficaram verdes.
+
+**Correção** (decisão de arquitetura do brief):
+- **Com app alvo conhecido:** novo `element(at:in:)`. O hit test vai para `AXUIElementCreateApplication(pidExterno)` e nunca para o systemWide. Como o processo destinatário é decidido antes do pedido, ele não pode ser atendido dentro do Versailles.
+  - Este caminho não consulta a geometria. Assim, o realce `target` e o ponteiro do `NotchOverlay`, painéis nossos que deixam o clique passar e ficam justamente sobre o alvo, não bloqueiam o hit test do app certo.
+  - Com o próprio app como alvo, devolve a superfície própria sintética, sem AX.
+- **Sem app alvo** (`element(at:)`): política *fail-closed*. Se **qualquer** janela própria visível contém o ponto, a resposta é a superfície própria, sem AX. Não importam a ordem z, o alpha nem a camada.
+  - `OwnProcessAccessibility.ownWindow(at:in:)` é agora só `windows.first { dono == próprio && contém o ponto }`.
+  - O hit test do systemWide só roda quando nenhuma janela nossa contém o ponto.
+  - Não usei `kCGWindowLayer`: qualquer app pode ter janelas que deixam o clique passar.
+- **Custo assumido:** com uma janela externa por cima da nossa, `element(at:)` responde “superfície própria”. É o lado seguro, porque só deixa o gate mais conservador. Quem quiser o elemento externo nesse caso deve passar o app alvo.
+- **Protocolo:** `element(at:in:)` entrou no `AccessibilityReader` como requisito com implementação padrão. A padrão filtra o resultado de `element(at:)` pelo dono. Os fakes seguem compilando sem mudança, e o `ScriptedAccessibilityReader` repassa para a base.
+
+### A2 (média): a corrida entre a lista de janelas e o hit test
+
+- **Com app alvo:** a corrida acabou, porque o pid é decidido antes do pedido.
+- **Sem app alvo, resta uma janela de corrida, documentada no código:** uma janela nossa que apareça no ponto **depois** da leitura da lista e **antes** do hit test.
+  - **Mitigação que tentei e retirei:** somar as janelas do AppKit à lista do servidor estreitaria essa janela de corrida. O `/code-review` apontou, com razão, que isso faz todo hit test esperar a main thread (`MainActor.run`), justamente a condição que travou no #5. O AppKit voltou a ser só a reserva de quando a lista do servidor de janelas não vem, como antes.
+  - Se mesmo assim o hit test cair no próprio pid, o elemento não é lido. O leitor registra um aviso no `LogSink` e devolve a superfície própria.
+  - Troquei a asserção de DEBUG por log **só neste ponto**, porque é uma corrida conhecida e não um erro de programação. Numa suíte com janelas abrindo em paralelo, a asserção derrubaria o processo de teste de forma intermitente.
+  - O pedido, porém, já terá rodado. Por isso a regra para código novo é: **todo caller que conhece o alvo usa `element(at:in:)`**. Hoje nenhum caller de produção usa nenhuma das duas formas.
+
+### A3: teste Aqua estável e caso do Dock na suíte
+
+- `ProbeWindow.moveToFreeArea()` procura, na lista real do servidor de janelas, um retângulo da tela principal sem nenhuma janela de outro processo. Ficam de fora as janelas do tamanho da tela inteira, como a camada do Dock, que são justamente o caso a cobrir.
+  - Assim, o alerta do `UserNotificationCenter` no centro da tela do imac (AB-02, não toquei nele) não cobre mais a sonda.
+  - A sonda ficou em (1720, 213).
+- `readerNeverEntersOwnWindowsOffTheMainThread` agora afirma `ownWindow(at:in:) != nil` com a lista real.
+- **Novo teste:** `hitTestBehindTheDockClickThroughWindowNeverReachesTheOwnProcess`, vindo do experimento do Saint-Simon e agora parte da suíte.
+  - Usa uma janela AppKit simples numa área livre e a lista real do servidor de janelas.
+  - Exige que a geometria reconheça a janela, que o hit test devolva a superfície própria (`AXWindow`, pid próprio) e zero chamadas de acessibilidade fora da main.
+  - O teste imprime as janelas externas na frente da sonda. Nas três rodadas, apareceu a do Dock: `pid 1210 Rect(0, 0, 2240, 1260) alpha 1.0`. Ou seja, o caso foi exercitado de verdade.
+
+### A4: cada guarda isolada (`OwnProcessGuardTests.swift`, só fakes, sem Aqua)
+
+Costuras novas, todas internas:
+- `AccessibilityChangeCenter` recebe `runningApplications` e `makeObserver`, este último por um protocolo `AccessibilityApplicationObserving`. O padrão é o `AccessibilityObservedApplication` real.
+- `addSubscriber` ficou interno, para o teste aguardar a inscrição, e há `testingDrainObserverRunLoop()`.
+- `AXAccessibilityReader.testingHasChangeCenter`.
+- `OwnProcessAccessibility.reportRefusal`: as guardas (`permitsRequest` e `install()`) chamam esse ponto único.
+  - Fora de teste, ele continua sendo `assertionFailure`.
+  - O teste liga um observador por `@TaskLocal` (`refusalObserver`), no escopo síncrono de `withValue`, e verifica a recusa sem derrubar o processo.
+  - Em qualquer outra thread, como a do run loop do observador, o valor é o padrão (`nil`) e a asserção continua valendo. Fonte: SE-0311, abaixo.
+
+Mutações, uma por vez na cópia, com produção restaurada byte a byte depois de cada uma. Filtro `Accessibility|ScreenObserver|AppShell|OwnProcess|FrontmostResolution`; logs em `~/versailles-data/vauban/mut/`.
+
+| # | Mutação | Resultado |
+|---|---|---|
+| M5 | Remover a guarda de `changes(for: próprio)` no leitor | **Morta**, só por `readerFinishesTheOwnProcessChangeStreamWithoutAChangeCenter` |
+| M6 | Remover o filtro na inscrição do centro | **Morta**, só por `changeCenterSubscriptionNeverInstallsAnObserverForTheOwnProcess` |
+| M7 | Remover o filtro no refresh de 3 s | **Morta**, só por `changeCenterRefreshNeverInstallsAnObserverForTheOwnProcess` |
+| M8 | Remover a guarda de `install()` | **Morta**, só por `observerInstallRefusesTheOwnProcess` |
+| M9 | `permitsRequest` sempre `true` | **Morta** por `permitsRequestRefusesOnlyTheOwnProcess` e `attributeReadsRefuseTheOwnProcessAtEveryCallSite` |
+| M11 | M5 + M6 | **Morta**: a asserção de `install()` derruba o processo de teste (`changeStreamNeverObservesTheOwnProcess` chega ao observador real) |
+| M12 | M5 + M6 + M8 | **Morta** por M5, M6 e M8 (3 testes) |
+| M13 | Remover a guarda de `copyAttributeResult` (ponto de chamada) | **Morta** por `attributeReadsRefuseTheOwnProcessAtEveryCallSite` |
+| M14 | Remover a guarda de `role(of:)` (ponto de chamada) | **Morta** pelo mesmo teste |
+| M15 | Voltar a política de geometria à ordem z (A1) | **Morta** por 3 testes, entre eles `ownWindowPolicyIgnoresClickThroughWindowsInFront` |
+| M16 | `element(at:in:)` sem a guarda do próprio app | **Morta** por `hitTestInAnApplicationNeverAsksTheOwnProcess` |
+| M17 | Metadado tratando `.ownProcess` como desconhecido (A6) | **Morta** por 3 testes de `FrontmostResolutionTests` |
+| M18 | Observador voltando a `frontmostApplication()` (A6) | **Morta** por 2 testes, incluindo o bloqueio `.selfApproval` |
+| M19 | Observador sem refazer a consulta depois de um snapshot externo | **Morta** por `staleOwnProcessAnswerIsRecheckedAfterAnExternalSnapshot` |
+
+As cinco mutações que sobreviviam na revisão (M5 a M9), mais M11 e M12, agora morrem nos testes com fakes, cada uma pelo seu teste. M10 (`NSApplicationCrashOnExceptions`) ficou fora do escopo deste brief.
+
+### A6 + A7: `nil` deixou de ter dois sentidos
+
+- **Tipo novo no `VersaillesPlatform`:** `FrontmostResolution`, com `.external(AppRef)`, `.ownProcess(AppRef)` e `.unknown`, e o requisito `frontmostResolution()` no `AccessibilityReader`. A implementação padrão mapeia `nil` para `.unknown`, então os fakes não mudam.
+- **`AXAccessibilityReader`:** devolve `.ownProcess` quando o Versailles está na frente. `frontmostApplication()` continua `nil` nesse caso, por compatibilidade. O enum interno `OwnProcessAccessibility.FrontmostResolution` foi substituído pelo da plataforma.
+- **`ScreenObserver`:** a consulta limitada usa `frontmostResolution()`. Erro e timeout viram `.unknown`.
+  - Achado do `/code-review`: a consulta começa **antes** do snapshot, então um `.ownProcess` pode ser mais velho que um snapshot externo. Exemplo: o `MenuController` devolve o foco ao app anterior e logo invoca o turno. Nesse caso o gate bloquearia por engano.
+  - Correção: quando a resposta é `.ownProcess` e o snapshot é de outro app, o observador refaz a consulta **depois** do snapshot. Se a nova resposta vier, ela vale; se der `.unknown`, mantém `.ownProcess`, o lado seguro.
+  - Teste: `staleOwnProcessAnswerIsRecheckedAfterAnExternalSnapshot`.
+- **`ObservationMetadataExtractor.make(snapshot:frontmost:…)`:** com `.ownProcess`, o `focusedApp` é o próprio app, **mesmo que o snapshot seja de um app externo**, que é exatamente a corrida do A6. Só `.unknown` cai no `snapshot.app`. A forma antiga `make(snapshot:focusedApp:…)` continua, traduzindo `AppRef?` para `.external`/`.unknown`.
+- **`isOwnConfirmationUI` e `.selfApproval`:** não quebraram. `ownProcessResolutionKeepsTheSelfApprovalBlock` digita com o metadado do observador, snapshot do Mail e `.ownProcess`, e o gate bloqueia.
+- **Contrato (A7):** `docs/arquitetura/contratos.md` registra os dois métodos aditivos e o contrato do próprio processo: `nil`/`.ownProcess`, snapshot vazio, superfície sintética *fail-closed*, `element(at:in:)`, ações com `unsupported` e stream encerrado.
+
+### A8 (nit)
+
+Sem mudança. O fallback por `AXFocusedApplication` só lê o pid, e esse pid é recusado.
+
+### Nota do Le Brun: anúncio repetido no gravador de atalho
+
+**Confirmado e corrigido.** Depois de uma recusa transitória (por exemplo, “precisa de modificador”), o `cancel()` voltava a `idle`. O `editorWarning` passava a ocultar o aviso, mas `cancel()` ainda chamava `announce(warning)`, e o VoiceOver repetia a recusa.
+
+**Correção** (`ShortcutRecorder.cancel()`): zera `warning` antes de `finishCapture()`. Durante a gravação, os únicos avisos são recusas da tentativa. Um aviso que sobrevive à tentativa, como o de atalho anterior perdido, ainda é anunciado uma vez.
+
+**Testes:**
+- `cancelAfterARefusalDoesNotRepeatTheHiddenWarning`: vermelho antes da correção, com o anúncio repetido; verde depois;
+- `cancelAfterARefusalStillAnnouncesALostShortcut`.
+
+### A5 (fora do escopo): como eu faria
+
+Hoje `pointHitIsOwnVersaillesUI` vem só do índice AX do app da frente (`SessionCoordinator.swift:1628`), então um painel nosso interativo sobre um app externo não aparece. Eu faria assim:
+- criaria uma porta pequena no `VersaillesPlatform`, `OwnSurfaceProbe.containsOwnSurface(at: Point) async -> Bool`;
+- no macOS, a implementação seria `OwnProcessAccessibility.ownWindow(at:in:)` sobre o mesmo ambiente `.live`, isto é, servidor de janelas mais AppKit, *fail-closed* e sem AX;
+- no `makeGateContext`, faria um OR desse resultado com `pointHits.contains(where: \.isOwnVersaillesUI)` para ações por ponto;
+- nos testes portáteis, usaria um fake.
+
+O custo é o mesmo do A1: um clique sob o realce `target`, que deixa o clique passar, seria tratado como UI própria. Por isso a sonda deveria olhar só janelas que aceitam clique (`ignoresMouseEvents == false`), uma informação do AppKit que não depende da ordem z.
+
+### Revisão (`/code-review`, nível high, sobre o diff dos meus arquivos)
+
+| Achado | Gravidade | Destino |
+|---|---|---|
+| Um `.ownProcess` mais velho que o snapshot externo bloquearia passos legítimos | Importante | **Corrigido**: nova consulta depois do snapshot (seção A6) |
+| A soma com as janelas do AppKit fazia todo hit test esperar a main | Importante | **Corrigido**: soma retirada (seção A2) |
+| `element(at:in:)` não vê uma janela nossa sobre o ponto | Nit | **Mantido de propósito**, porque é a decisão do brief: com alvo conhecido, o pedido vai só ao pid. Ficou documentado no contrato, e a cobertura do gate é o A5 |
+
+### Validação (cópia `~/work/versailles-vauban`, imac)
+
+- `swift build --build-tests -Xswiftc -warnings-as-errors` ✅, sem nenhum aviso.
+- `swift test` completo: ✅ 0 falhas.
+  - As rodadas somaram 468, 162, 22, 310 e 106 testes.
+  - Os testes Aqua e os que exigem permissão foram pulados, porque este shell é `Background`.
+- Filtro `Accessibility|ScreenObserver|AppShell`: **3 de 3 rodadas verdes**.
+- `sh scripts/check-portable.sh` ✅.
+- **VersaillesTestHost**, com os filtros `OwnProcess` e `AppShellShortcut` (`OwnProcessAccessibilityTests`, `OwnProcessGuardTests` e as duas suítes do gravador): **47 de 47, 3 de 3 rodadas verdes**, depois das correções da revisão.
+- **Bundle `VersaillesMacTests` inteiro no TestHost:** `DobraPanelTests.repeatedShowAndHideReusesAndReleasesPanels` é instável.
+  - Na minha cópia falhou 2 de 3 vezes; isolado, passou 3 de 3.
+  - **Não é regressão minha:** a base sem as minhas mudanças (`~/work/versailles-vauban-base`) falhou nele 2 de 4 vezes (`~/versailles-data/vauban/base-aqua-*.log`). O dono é o Le Brun.
+  - Na mesma base, `readerNeverEntersOwnWindowsOffTheMainThread` falhou 4 de 4 vezes por causa do alerta no centro da tela. É o A3, agora resolvido.
+
+### Fontes consultadas
+
+- Swift Evolution SE-0311, *Task Local Values* (https://github.com/swiftlang/swift-evolution/blob/main/proposals/0311-task-locals.md). Decidiu o gancho `refusalObserver`:
+  - “A task local is readable by any function invoked from a context that has set the value, regardless of how nested it is.” Isso inclui funções síncronas;
+  - fora de um contexto de task, a leitura “simply immediately returns the default value”.
+
+  Por isso o teste vê a recusa dentro do `withValue` síncrono, e a thread do run loop do observador continua com a asserção.
+- A página da Apple sobre `TaskLocal` (https://developer.apple.com/documentation/swift/tasklocal) não veio legível, porque é renderizada no cliente.
+
+### Arquivos entregues
+
+- `Sources/VersaillesPlatform/ScreenAndAccessibility.swift` (`FrontmostResolution`, `frontmostResolution()`, `element(at:in:)` e os padrões)
+- `Sources/VersaillesMac/Accessibility/OwnProcessAccessibility.swift`
+- `Sources/VersaillesMac/Accessibility/AXAccessibilityReader.swift`
+- `Sources/VersaillesMac/Accessibility/AccessibilityChangeCenter.swift`
+- `Sources/VersaillesRuntime/Observation/ScreenObserver.swift`
+- `Sources/VersaillesRuntime/Observation/ObservationMetadata.swift`
+- `Sources/VersaillesTestSupport/Fakes/Execution/ScriptedExecutionFakes.swift` (só repasse)
+- `Sources/VersaillesMac/AppShell/ShortcutRecorder.swift`
+- `Tests/VersaillesMacTests/Accessibility/OwnProcessAccessibilityTests.swift`
+- `Tests/VersaillesMacTests/Accessibility/OwnProcessGuardTests.swift` (novo)
+- `Tests/VersaillesRuntimeTests/Observation/FrontmostResolutionTests.swift` (novo)
+- `Tests/VersaillesMacTests/AppShell/ShortcutRecorderTests.swift`
+- `docs/arquitetura/contratos.md`
+- `docs/arquitetura/notas-2/lenotre.md`

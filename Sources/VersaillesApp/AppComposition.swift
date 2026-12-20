@@ -1,4 +1,5 @@
 import AppKit
+import Observation
 import VersaillesCore
 import VersaillesMac
 import VersaillesPlatform
@@ -33,6 +34,13 @@ final class AppComposition {
     private var stopping = false
     private var session: SessionCoordinator?
     private var interruption: Task<Void, Never>?
+    private var invocation: InvocationPanelController?
+    private var invocationPreparing = false
+    private let installedApplications = InstalledAppsCatalog()
+    private lazy var applicationsMonitor = InstalledApplicationsMonitor(
+        catalog: installedApplications, source: SpotlightInstalledApplicationSource())
+    private(set) lazy var invocationModel = InvocationPanelModel()
+    private(set) lazy var invocationWindow = InvocationPanelWindow(model: invocationModel)
     private(set) lazy var shortcut = GlobalShortcut(action: activated)
     private(set) lazy var overlay = NotchOverlay(audioLevels: microphone.level,
         onStop: { [weak self] in self?.stopRequested() }, onRetry: { [weak self] in self?.retryRequested() })
@@ -43,6 +51,7 @@ final class AppComposition {
         screen: ScreenCaptureKitSource(), accessibility: AXAccessibilityReader(),
         input: CGEventInputDriver(), applications: WorkspaceApplicationController(),
         microphone: microphone, speakers: EngineAudioOutput(), overlay: overlay,
+        installedApplications: installedApplications,
         acceptsInput: { [weak overlay] event, point in
             overlay?.shouldInterrupt(for: event, mouseDown: point) ?? true
         })
@@ -77,7 +86,215 @@ final class AppComposition {
     /// The session journal's sanitized entries, oldest first.
     func journalEntries() async -> [JournalEntry] { await assembly.journal.entries() }
 
+    var invoking: Bool { invocation?.isActive == true || invocationPreparing }
+
+    func toggleInvocation(textOnly: Bool = false) {
+        if invocation?.isActive == true {
+            invocation?.shortcutPressed()
+            return
+        }
+        guard !invocationPreparing, !running else { return }
+        let voiceSkipped = textOnly || model.state.selectedSpeechEngine == nil || model.state.skippedSteps.contains(.voice)
+        invocationPreparing = true
+        var currentToStop: SessionCoordinator?
+        Task { [self] in
+            defer {
+                invocationPreparing = false
+                if let currentToStop {
+                    Task { await currentToStop.stop() }
+                }
+            }
+            guard await model.hasAccess(voice: !voiceSkipped) else {
+                model.notice = "Confira as permissões para usar este recurso."
+                return
+            }
+            do {
+                let events = EventBus()
+                let router = await makeRouter()
+                let speech: any SpeechToTextProvider
+                let synthesis: (any TextToSpeechProvider)?
+                if voiceSkipped {
+                    speech = AppleSpeechProvider()
+                    synthesis = nil
+                } else {
+                    (speech, synthesis) = try await model.voiceProviders()
+                }
+                let current = try assembly.makeSession(
+                    router: router, speech: speech,
+                    synthesis: synthesis ?? AppleTextToSpeechProvider(), silent: model.silent,
+                    events: events)
+                currentToStop = current
+                guard let pipeline = await current.invocationVoicePipeline else {
+                    await current.stop()
+                    return
+                }
+                let controller = InvocationPanelController(
+                    model: invocationModel,
+                    voice: await InvocationVoiceAdapter(pipeline: pipeline),
+                    coordinator: InvocationCoordinatorAdapter(session: current),
+                    present: { [weak self] in
+                        self?.invocationWindow.show(
+                            onKey: { self?.invocation?.keyPressed() },
+                            onCancel: { self?.invocation?.cancel() })
+                    },
+                    dismiss: { [weak self] in
+                        self?.invocationWindow.hide()
+                        Task { await self?.finishInvocation(current) }
+                    },
+                    announce: { NSAccessibility.post(element: NSApp as Any,
+                        notification: .announcementRequested,
+                        userInfo: [.announcement: $0, .priority: NSAccessibilityPriorityLevel.high.rawValue]) },
+                    onFailure: { [weak self] in self?.model.notice = $0 })
+                invocation = controller
+                session = current
+                currentToStop = nil
+                let stream = await events.subscribe()
+                let watcher = Task { [weak self] in
+                    for await event in stream {
+                        if case let .stateChanged(state) = event {
+                            self?.stateChanged(state)
+                            if state == .idle || state == .error { break }
+                        }
+                    }
+                    await self?.finishInvocation(current)
+                }
+                await controller.prepareVoice()
+                controller.open(voiceSkippedInOnboarding: voiceSkipped)
+                await watcher.value
+            } catch {
+                model.notice = "Confira a voz selecionada, a chave do provedor e o Monitoramento de Entrada."
+            }
+        }
+    }
+
+    private func makeRouter() async -> any TurnRouter {
+        if usesTestKeys || ProcessInfo.processInfo.environment["VERSAILLES_AGENT_TEST"] == "1" {
+            let selection = await AgentTestProviderConfigSelector.select(
+                hasTestKeys: usesTestKeys, onboardingCompleted: model.state.currentStep == .completed,
+                secretStore: secretStore)
+            lastProviderConfigSource = selection.source
+            if selection.source == .testConfig, let configuration = selection.configuration {
+                let factory = ProviderFactory(secretStore: secretStore, transport: httpTransport,
+                                              platformFactories: Self.factories)
+                let registry = await factory.build(configuration: configuration).registry
+                return await RoutingServices(registry: registry, applications: installedApplications).makeRouter()
+            }
+        }
+        return await model.routingServices(applications: installedApplications).makeRouter()
+    }
+
+    func startInstalledApplications() async {
+        await applicationsMonitor.start()
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(2))
+        while installedApplications.snapshot().isEmpty && clock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+    }
+
+    func runInvocationForAgentTest(_ command: String, hooks: AgentTestHooks) async -> Bool {
+        guard !running, !invoking else { return false }
+        running = true
+        invocationPreparing = true
+        defer {
+            running = false
+            invocationPreparing = false
+            session = nil
+            invocation = nil
+            invocationWindow.hide()
+            stateChanged(.idle)
+        }
+        guard await model.hasAccess(voice: false) else { return false }
+        await startInstalledApplications()
+        do {
+            let events = EventBus()
+            let observed = await events.subscribe()
+            let stateStream = await events.subscribe()
+            let registry: ProviderRegistry
+            if let scripted = hooks.registry {
+                registry = scripted
+                lastProviderConfigSource = nil
+            } else {
+                let selection = await AgentTestProviderConfigSelector.select(
+                    hasTestKeys: usesTestKeys, onboardingCompleted: model.state.currentStep == .completed,
+                    secretStore: secretStore)
+                lastProviderConfigSource = selection.source
+                if selection.source == .testConfig, let configuration = selection.configuration {
+                    let factory = ProviderFactory(secretStore: secretStore, transport: httpTransport,
+                                                  platformFactories: Self.factories)
+                    registry = await factory.build(configuration: configuration).registry
+                } else {
+                    registry = (await model.routingServices()).registry
+                }
+            }
+            let current = try assembly.makeSession(
+                router: await RoutingServices(registry: registry, applications: installedApplications).makeRouter(),
+                speech: AppleSpeechProvider(), synthesis: AppleTextToSpeechProvider(), silent: true,
+                events: events)
+            session = current
+            let observers = Task {
+                for await event in observed { await hooks.event(event) }
+            }
+            let timing = await current.subscribeTiming()
+            let timings = Task {
+                for await event in timing { await hooks.timing(event) }
+            }
+            defer {
+                observers.cancel()
+                timings.cancel()
+            }
+            guard let pipeline = await current.invocationVoicePipeline else {
+                await current.stop()
+                return false
+            }
+            let controller = InvocationPanelController(
+                model: invocationModel,
+                voice: await InvocationVoiceAdapter(pipeline: pipeline),
+                coordinator: InvocationCoordinatorAdapter(session: current),
+                present: { [weak self] in
+                    self?.invocationWindow.show(
+                        onKey: { self?.invocation?.keyPressed() },
+                        onCancel: { self?.invocation?.cancel() })
+                },
+                dismiss: { [weak self] in self?.invocationWindow.hide() },
+                announce: { _ in })
+            invocation = controller
+            await controller.prepareVoice()
+            controller.open(voiceSkippedInOnboarding: true)
+            let completion = await TurnCompletion(session: current)
+            invocationModel.draft = command
+            controller.keyPressed()
+            invocationModel.submit()
+            for await event in stateStream {
+                if case let .stateChanged(state) = event {
+                    stateChanged(state)
+                    if state == .idle || state == .error { break }
+                }
+            }
+            let idle = await current.state == .idle
+            let completed = await completion.succeeded()
+            let succeeded = idle && completed
+            await controller.shutdown()
+            await current.stop()
+            return succeeded
+        } catch {
+            model.notice = "Não foi possível concluir o comando digitado."
+            return false
+        }
+    }
+
+    private func finishInvocation(_ current: SessionCoordinator) async {
+        guard session === current else { return }
+        await current.stop()
+        guard session === current else { return }
+        session = nil
+        invocation = nil
+        invocationWindow.hide()
+        stateChanged(.idle)
+    }
+
     func stop() {
+        invocation?.cancel()
         guard running, !stopping else { return }
         stopping = true
         if let session { interruption = Task { await session.interrupt(source: .ui) } }
@@ -108,10 +325,10 @@ final class AppComposition {
             let services: RoutingServices
             if case .calculator = trigger {
                 lastProviderConfigSource = nil
-                services = RoutingServices(registry: ProviderRegistry())
+                services = RoutingServices(registry: ProviderRegistry(), applications: installedApplications)
             } else if let registry = agentTest?.registry {
                 lastProviderConfigSource = nil
-                services = RoutingServices(registry: registry)
+                services = RoutingServices(registry: registry, applications: installedApplications)
             } else {
                 let onboardingCompleted = model.state.currentStep == .completed
                 let selection = await AgentTestProviderConfigSelector.select(
@@ -124,9 +341,10 @@ final class AppComposition {
                         secretStore: secretStore,
                         transport: httpTransport,
                         platformFactories: Self.factories)
-                    services = RoutingServices(registry: await factory.build(configuration: testConfig).registry)
+                    services = RoutingServices(registry: await factory.build(configuration: testConfig).registry,
+                                               applications: installedApplications)
                 } else {
-                    services = await model.routingServices()
+                    services = await model.routingServices(applications: installedApplications)
                 }
             }
             let router = await services.makeRouter()

@@ -221,6 +221,7 @@ public struct StepGateContext: Sendable {
     public var sensitiveFlows: Set<SensitiveFlow>
     public var expectedConfirmationTerms: [String]
     public var stepProvenance: StepProvenance?
+    public var resolvedApplicationBundleID: String?
     /// Legacy surface hints (default `false`). The coordinator never sets them; the official
     /// `SafetyStepGate` ORs them conservatively with its own raw-fact derivation. Kept so the
     /// official gate compiles against this port until Runtime/Safety drops the legacy path.
@@ -259,7 +260,8 @@ public struct StepGateContext: Sendable {
         effectiveInput: EffectiveInputState? = nil,
         sensitiveFlows: Set<SensitiveFlow> = [],
         expectedConfirmationTerms: [String] = [],
-        stepProvenance: StepProvenance? = nil
+        stepProvenance: StepProvenance? = nil,
+        resolvedApplicationBundleID: String? = nil
     ) {
         self.snapshot = snapshot
         self.focusedApp = focusedApp
@@ -283,6 +285,7 @@ public struct StepGateContext: Sendable {
         self.sensitiveFlows = sensitiveFlows
         self.expectedConfirmationTerms = expectedConfirmationTerms
         self.stepProvenance = stepProvenance
+        self.resolvedApplicationBundleID = resolvedApplicationBundleID
         self.isSecureTextField = isSecureTextField
         self.isSystemSecurityDialog = isSystemSecurityDialog
         self.isOwnConfirmationUI = isOwnConfirmationUI

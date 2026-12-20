@@ -36,6 +36,7 @@ public struct SafetyStepGateInput: Sendable {
     /// field or on the agent's own UI must never be dropped by this adapter.
     public var pointHitIsSecure: Bool
     public var pointHitIsOwnVersaillesUI: Bool
+    public var resolvedApplicationBundleID: String?
 
     public init(
         snapshot: AccessibilitySnapshot? = nil,
@@ -54,7 +55,8 @@ public struct SafetyStepGateInput: Sendable {
         sensitiveFlows: Set<SensitiveFlow> = [],
         expectedConfirmationTerms: [String] = [],
         pointHitIsSecure: Bool = false,
-        pointHitIsOwnVersaillesUI: Bool = false
+        pointHitIsOwnVersaillesUI: Bool = false,
+        resolvedApplicationBundleID: String? = nil
     ) {
         self.snapshot = snapshot
         self.observationMetadata = observationMetadata
@@ -73,6 +75,7 @@ public struct SafetyStepGateInput: Sendable {
         self.expectedConfirmationTerms = expectedConfirmationTerms
         self.pointHitIsSecure = pointHitIsSecure
         self.pointHitIsOwnVersaillesUI = pointHitIsOwnVersaillesUI
+        self.resolvedApplicationBundleID = resolvedApplicationBundleID
     }
 }
 
@@ -155,7 +158,8 @@ public struct SafetyStepGate: StepGate {
             sensitiveFlows: context.sensitiveFlows,
             expectedConfirmationTerms: context.expectedConfirmationTerms,
             pointHitIsSecure: context.pointHitIsSecure,
-            pointHitIsOwnVersaillesUI: context.pointHitIsOwnVersaillesUI
+            pointHitIsOwnVersaillesUI: context.pointHitIsOwnVersaillesUI,
+            resolvedApplicationBundleID: context.resolvedApplicationBundleID
         )
         return await evaluate(step: step, input: input)
     }
@@ -295,7 +299,8 @@ public struct SafetyStepGate: StepGate {
             now: input.now
         )
 
-        let evaluation = safetyGate.evaluate(step: step, context: safetyContext, taint: taint)
+        let evaluation = safetyGate.evaluate(step: step, context: safetyContext, taint: taint,
+            bundleIdentifier: input.resolvedApplicationBundleID)
         switch evaluation.verdict {
         case .allow:
             return .allow

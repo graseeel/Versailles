@@ -344,12 +344,13 @@ public final class ShellModel {
         }
     }
 
-    public func routingServices() async -> RoutingServices {
+    public func routingServices(applications: (any FastPathApplicationResolving)? = nil) async -> RoutingServices {
         guard state.currentStep == .completed, !state.fastPathOnlyMode, state.configuredDecisionKeyPresent else {
-            return RoutingServices(registry: ProviderRegistry())
+            return RoutingServices(registry: ProviderRegistry(), applications: applications)
         }
         let entries = configuration.providers.filter { $0.effectiveKind == .decision || $0.effectiveKind == .generator }
-        return RoutingServices(registry: await factory.build(configuration: .init(providers: entries)).registry)
+        return RoutingServices(registry: await factory.build(configuration: .init(providers: entries)).registry,
+                               applications: applications)
     }
 
     /// Never fall back to cloud transcription when the user chose local speech.

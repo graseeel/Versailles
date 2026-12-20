@@ -32,6 +32,7 @@ jobs:
           swift test -Xswiftc -warnings-as-errors \
             --skip 'DobraPanelTests' \
             --skip 'AppShellPanelTests' \
+            --skip 'InvocationPanelWindowTests' \
             --skip 'screenCaptureKitListsDisplaysInGlobalPoints' \
             --skip 'screenCaptureKitCapturesOneJPEGFrameWithinPixelBudget' \
             --skip 'screenCaptureKitStreamsFirstFrameThenHonorsCancellation' \

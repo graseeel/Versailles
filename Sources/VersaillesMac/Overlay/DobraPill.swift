@@ -1,5 +1,6 @@
 import SwiftUI
 import VersaillesCore
+import VersaillesRuntime
 
 @Observable @MainActor
 final class PillSignals {
@@ -24,22 +25,101 @@ enum PillControls {
 
 struct DobraSurface<S: Shape>: View {
     let shape: S
-    @Environment(\.accessibilityReduceTransparency) private var opaque
+    let theme: PillTheme
+    @Environment(\.accessibilityReduceTransparency) private var systemOpaque
+    @Environment(\.pillReduceTransparencyOverride) private var opaqueOverride
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var opaque: Bool { opaqueOverride ?? systemOpaque }
+
     var body: some View {
         ZStack {
-            if opaque {
-                shape.fill(Color(dobra: 0x060b1c))
-            } else if #available(macOS 26, *) {
+            switch theme {
+            case .dark:
+                darkSurface
+            case .light:
+                lightSurface
+            case .liquidGlass:
+                liquidGlassSurface
+            }
+        }
+    }
+
+    @ViewBuilder private var darkSurface: some View {
+        if opaque {
+            shape.fill(Color(dobra: 0x060b1c))
+            shape.fill(LinearGradient(
+                colors: [Color(dobra: 0x142449), Color(dobra: 0x060b1c), Color(dobra: 0x141335)],
+                startPoint: .top, endPoint: .bottom
+            ))
+            shape.fill(RadialGradient(
+                colors: [Color(dobra: 0x639eff).opacity(0.28), .clear],
+                center: UnitPoint(x: 0.07, y: 0), startRadius: 0, endRadius: 115
+            ))
+        } else {
+            if #available(macOS 26, *) {
                 Color.clear.glassEffect(.regular, in: shape)
             } else {
                 shape.fill(.ultraThinMaterial)
             }
-            LinearGradient(colors: [Color(dobra: 0x142449).opacity(0.9),
-                                    Color(dobra: 0x060b1c).opacity(0.96),
-                                    Color(dobra: 0x141335).opacity(0.91)],
-                           startPoint: .top, endPoint: .bottom)
-            RadialGradient(colors: [Color(dobra: 0x639eff).opacity(0.35), .clear],
-                           center: UnitPoint(x: 0.07, y: 0), startRadius: 0, endRadius: 115)
+            shape.fill(LinearGradient(
+                colors: [Color(dobra: 0x142449).opacity(0.9),
+                         Color(dobra: 0x060b1c).opacity(0.96),
+                         Color(dobra: 0x141335).opacity(0.91)],
+                startPoint: .top, endPoint: .bottom
+            ))
+            shape.fill(RadialGradient(
+                colors: [Color(dobra: 0x639eff).opacity(0.35), .clear],
+                center: UnitPoint(x: 0.07, y: 0), startRadius: 0, endRadius: 115
+            ))
+        }
+    }
+
+    @ViewBuilder private var lightSurface: some View {
+        if opaque {
+            shape.fill(Color(dobra: 0xedf1f7))
+            shape.fill(LinearGradient(
+                colors: [Color(dobra: 0xf4f7fb), Color(dobra: 0xebeff6), Color(dobra: 0xe3e9f3)],
+                startPoint: .top, endPoint: .bottom
+            ))
+            shape.fill(RadialGradient(
+                colors: [.white.opacity(0.38), .clear],
+                center: UnitPoint(x: 0.07, y: 0), startRadius: 0, endRadius: 115
+            ))
+        } else {
+            if #available(macOS 26, *) {
+                shape.fill(.thinMaterial)
+            } else {
+                shape.fill(.regularMaterial)
+            }
+            shape.fill(LinearGradient(
+                colors: [Color(dobra: 0xf4f7fb).opacity(0.84),
+                         Color(dobra: 0xebeff6).opacity(0.88),
+                         Color(dobra: 0xe3e9f3).opacity(0.85)],
+                startPoint: .top, endPoint: .bottom
+            ))
+            shape.fill(RadialGradient(
+                colors: [.white.opacity(0.4), .clear],
+                center: UnitPoint(x: 0.07, y: 0), startRadius: 0, endRadius: 115
+            ))
+        }
+    }
+
+    @ViewBuilder private var liquidGlassSurface: some View {
+        if opaque {
+            shape.fill(colorScheme == .dark ? Color(dobra: 0x1b202b) : Color(dobra: 0xf0f2f7))
+        } else {
+            if #available(macOS 26, *) {
+                Color.clear.glassEffect(.regular, in: shape)
+            } else {
+                shape.fill(.regularMaterial)
+            }
+            shape.fill(
+                LinearGradient(
+                    colors: [.white.opacity(0.13), .clear, .black.opacity(0.045)],
+                    startPoint: .topLeading, endPoint: .bottomTrailing
+                )
+            )
         }
     }
 }
@@ -50,6 +130,24 @@ struct DobraPill: View {
     let controls: PillControls
     let motion: DobraMotion
     let signals: PillSignals
+
+    @AppStorage(PillThemeSettings.themeKey) private var storedTheme = PillThemeSettings.defaultTheme.rawValue
+    @Environment(\.pillThemeOverride) private var themeOverride
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var systemOpaque
+    @Environment(\.pillReduceTransparencyOverride) private var opaqueOverride
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.pillIncreasedContrastOverride) private var contrastOverride
+
+    private var theme: PillTheme {
+        themeOverride ?? PillThemeSettings.resolve(storedRawValue: storedTheme)
+    }
+
+    private var palette: DobraPalette {
+        DobraPalette(theme: theme, colorScheme: colorScheme,
+                     opaque: opaqueOverride ?? systemOpaque,
+                     increasedContrast: contrastOverride ?? (contrast == .increased))
+    }
 
     var body: some View {
         if needsTimeline {
@@ -68,34 +166,33 @@ struct DobraPill: View {
 
     private func pill(at now: TimeInterval) -> some View {
         let frame = motion.frame(at: now)
+        let palette = palette
         return ZStack(alignment: .top) {
             if let t = frame.dropTime {
-                GlassDrop(time: t)
+                GlassDrop(time: t, theme: theme)
                     .opacity((1 - frame.opacity) * DobraMotion.ease(t / 0.09))
             }
             ZStack {
-                DobraSurface(shape: Capsule())
-                face(time: now - motion.start)
+                DobraSurface(shape: Capsule(), theme: theme)
+                face(time: now - motion.start, palette: palette)
                     .frame(width: motion.closing ? motion.fromWidth : motion.toWidth)
                     .opacity(frame.contentOpacity)
             }
             .frame(width: frame.width, height: 56)
             .clipShape(Capsule())
-            .overlay(Capsule().strokeBorder(
-                LinearGradient(colors: [.white.opacity(0.6), .clear, Color.action.opacity(0.6)],
-                               startPoint: .top, endPoint: .bottom), lineWidth: 1))
-            .shadow(color: Color(dobra: 0x03153d).opacity(0.31), radius: 16, y: 12)
-            .shadow(color: Color(dobra: 0x04194a).opacity(0.21), radius: 4, y: 4)
+            .overlay(Capsule().strokeBorder(palette.borderGradient, lineWidth: palette.borderWidth))
+            .shadow(color: palette.primaryShadowColor, radius: 16, y: 12)
+            .shadow(color: palette.secondaryShadowColor, radius: 4, y: 4)
             .opacity(frame.opacity)
             .padding(.top, 36)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 
-    private func face(time: Double) -> some View {
+    private func face(time: Double, palette: DobraPalette) -> some View {
         HStack(spacing: 0) {
-            mark(time: time)
-                .shadow(color: Color(dobra: 0x398aff).opacity(0.6), radius: 6)
+            mark(time: time, palette: palette)
+                .shadow(color: palette.markShadowColor, radius: palette.markShadowRadius)
                 .accessibilityHidden(true)
                 .padding(.trailing, 12)
             if case .confirmation = controls {
@@ -104,7 +201,7 @@ struct DobraPill: View {
             } else if state == .error, let detail {
                 Text(verbatim: detail)
                     .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(palette.primaryText)
                     .lineLimit(2)
                     .minimumScaleFactor(0.85)
                 Spacer(minLength: 0)
@@ -112,10 +209,10 @@ struct DobraPill: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(state.dobraTitle).font(.system(size: 15, weight: .semibold))
                     if let detail {
-                        Text(verbatim: detail).font(.system(size: 13)).foregroundStyle(Color.action)
+                        Text(verbatim: detail).font(.system(size: 13)).foregroundStyle(palette.detailText)
                     }
                 }
-                .foregroundStyle(.white)
+                .foregroundStyle(palette.primaryText)
                 .lineLimit(1)
                 Spacer(minLength: 0)
             }
@@ -124,7 +221,7 @@ struct DobraPill: View {
         .padding(.trailing, controls.width + 10)
     }
 
-    @ViewBuilder private func mark(time: Double) -> some View {
+    @ViewBuilder private func mark(time: Double, palette: DobraPalette) -> some View {
         switch state {
         case .idle:
             DobraRibbon()
@@ -134,8 +231,7 @@ struct DobraPill: View {
                 DobraRibbon().scaleEffect(x: 1 - 0.09 * pulse, y: 1 + 0.14 * pulse, anchor: .bottom)
                 HStack(spacing: 3) {
                     ForEach(0..<7, id: \.self) { i in
-                        Capsule().fill(LinearGradient(colors: [.white, .reflection, Color(dobra: 0x7096ff)],
-                                                      startPoint: .top, endPoint: .bottom))
+                        Capsule().fill(palette.meterGradient)
                             .frame(width: 3, height: VoiceMeter.height(bar: i, level: signals.level,
                                                                       time: time, reduced: motion.reduced))
                     }
@@ -144,9 +240,7 @@ struct DobraPill: View {
             }
         case .thinking:
             Circle()
-                .stroke(AngularGradient(colors: [.action, Color(dobra: 0x228bff), .clear,
-                        Color(dobra: 0xb7b6ff), Color(dobra: 0x6760ff), .clear, .action], center: .center),
-                        lineWidth: 5)
+                .stroke(palette.spinnerGradient, lineWidth: 5)
                 .frame(width: 23, height: 23)
                 .rotationEffect(.degrees(motion.reduced ? 30 : time * 360 / 1.45 + 30))
                 .frame(width: 32, height: 32)
@@ -154,11 +248,11 @@ struct DobraPill: View {
             DobraRibbon(showTip: motion.reduced || !signals.pointing)
                 .animation(.easeInOut(duration: 0.135), value: signals.pointing)
         case .awaitingConfirmation:
-            symbol("checkmark.shield", color: .action)
+            symbol("checkmark.shield", color: palette.confirmationIcon)
         case .interrupted:
-            symbol("pause.fill", color: Color(dobra: 0xb9cbff))
+            symbol("pause.fill", color: palette.interruptedIcon)
         case .error:
-            symbol("exclamationmark.circle", color: Color(dobra: 0xff9caf))
+            symbol("exclamationmark.circle", color: palette.errorIcon)
         }
     }
 
@@ -172,8 +266,23 @@ struct DobraButtons: View {
     let controls: PillControls
     let respond: (Bool) -> Void
     @State private var visible = false
+    @AppStorage(PillThemeSettings.themeKey) private var storedTheme = PillThemeSettings.defaultTheme.rawValue
+    @Environment(\.pillThemeOverride) private var themeOverride
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var systemOpaque
+    @Environment(\.pillReduceTransparencyOverride) private var opaqueOverride
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.pillIncreasedContrastOverride) private var contrastOverride
+
+    private var palette: DobraPalette {
+        let theme = themeOverride ?? PillThemeSettings.resolve(storedRawValue: storedTheme)
+        return DobraPalette(theme: theme, colorScheme: colorScheme,
+                            opaque: opaqueOverride ?? systemOpaque,
+                            increasedContrast: contrastOverride ?? (contrast == .increased))
+    }
 
     var body: some View {
+        let palette = palette
         HStack(spacing: 10) {
             switch controls {
             case .none:
@@ -188,11 +297,11 @@ struct DobraButtons: View {
                 }.accessibilityLabel("Fechar")
             case .retry:
                 Button("Tentar de novo") { respond(true) }
-                    .buttonStyle(PillButton(width: 124))
+                    .buttonStyle(PillButton(width: 124, palette: palette))
                 Button { respond(false) } label: {
                     Image(systemName: "xmark").frame(width: 36)
                 }
-                .buttonStyle(PillButton(width: 36))
+                .buttonStyle(PillButton(width: 36, palette: palette))
                 .accessibilityLabel("Fechar")
             case .confirmation(let summary):
                 ScrollView {
@@ -203,15 +312,15 @@ struct DobraButtons: View {
                 }
                 .scrollBounceBehavior(.basedOnSize)
                 Text("Cancelar")
-                    .modifier(PillLabel(width: 90))
+                    .modifier(PillLabel(width: 90, palette: palette))
                     .overlay { ConfirmationClick { respond(false) } }
                 Text("Confirmar")
-                    .modifier(PillLabel(width: 100, primary: true))
+                    .modifier(PillLabel(width: 100, primary: true, palette: palette))
                     .overlay { ConfirmationClick { respond(true) } }
             }
         }
-        .foregroundStyle(.white)
-        .buttonStyle(PillButton(width: controls.width))
+        .foregroundStyle(palette.primaryText)
+        .buttonStyle(PillButton(width: controls.width, palette: palette))
         .opacity(visible ? 1 : 0)
         .onAppear { withAnimation(.easeOut(duration: 0.16)) { visible = true } }
     }
@@ -219,10 +328,11 @@ struct DobraButtons: View {
 
 private struct PillButton: ButtonStyle {
     let width: CGFloat
+    let palette: DobraPalette
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .modifier(PillLabel(width: width))
+            .modifier(PillLabel(width: width, palette: palette))
             .opacity(configuration.isPressed ? 0.7 : 1)
     }
 }
@@ -230,15 +340,18 @@ private struct PillButton: ButtonStyle {
 private struct PillLabel: ViewModifier {
     let width: CGFloat
     var primary = false
+    let palette: DobraPalette
     @State private var hover = false
 
     func body(content: Content) -> some View {
+        let fill = primary ? palette.primaryButtonFill(hovered: hover) : palette.secondaryButtonFill(hovered: hover)
+        let border = primary ? palette.primaryButtonBorder : palette.secondaryButtonBorder
         content
             .font(.system(size: 14, weight: .medium))
-            .foregroundStyle(primary ? Color(dobra: 0x061432) : .white)
+            .foregroundStyle(primary ? palette.primaryButtonForeground : palette.secondaryButtonForeground)
             .frame(width: width, height: 36)
-            .background(primary ? (hover ? .white : Color.action) : .white.opacity(hover ? 0.27 : 0.13),
-                        in: Capsule())
+            .background(fill, in: Capsule())
+            .overlay(Capsule().strokeBorder(border, lineWidth: palette.buttonBorderWidth))
             .contentShape(Capsule())
             .onHover { hover = $0 }
     }

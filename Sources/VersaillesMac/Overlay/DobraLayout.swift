@@ -4,7 +4,7 @@ import VersaillesCore
 extension AgentState {
     package var dobraTitle: String {
         switch self {
-        case .idle: "Em espera"
+        case .idle: "Pronto"
         case .listening: "Ouvindo"
         case .thinking: "Pensando"
         case .acting: "Agindo"

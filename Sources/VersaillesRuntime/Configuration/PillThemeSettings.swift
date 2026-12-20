@@ -1,0 +1,70 @@
+import Foundation
+
+/// Visual appearance of the Dobra HUD pill and the shortcut invocation panel.
+public enum PillTheme: String, CaseIterable, Codable, Hashable, Sendable {
+    /// Transparent Liquid Glass surface matching the onboarding window.
+    case liquidGlass
+    /// Deep navy surface — the original default appearance.
+    case dark
+    /// Soft translucent light surface.
+    case light
+
+    /// Short Portuguese label shown in Ajustes.
+    public var titlePtBR: String {
+        switch self {
+        case .liquidGlass: "Liquid Glass"
+        case .dark: "Escuro"
+        case .light: "Claro"
+        }
+    }
+
+    /// Brief Portuguese description shown in Ajustes.
+    public var summaryPtBR: String {
+        switch self {
+        case .liquidGlass: "Transparente, igual ao vidro da tela inicial (padrão)."
+        case .dark: "Azul-escuro clássico."
+        case .light: "Claro suave, com transparência discreta."
+        }
+    }
+}
+
+/// Persistent preference for the Dobra pill theme, stored in `UserDefaults` under ``themeKey``.
+///
+/// Settings writes the selected theme directly to `UserDefaults` (or binds it with
+/// `@AppStorage(PillThemeSettings.themeKey)`), and the overlay views observe the same key so
+/// theme changes take effect immediately without restarting the app.
+public struct PillThemeSettings: Hashable, Sendable {
+    /// `UserDefaults` key for the Dobra pill theme. The stored value is a ``PillTheme`` raw string.
+    public static let themeKey = "Versailles.pillTheme"
+
+    /// Default theme when nothing valid has been saved yet.
+    public static let defaultTheme: PillTheme = .liquidGlass
+
+    /// Active theme choice.
+    public var theme: PillTheme
+
+    public init(theme: PillTheme = PillThemeSettings.defaultTheme) {
+        self.theme = theme
+    }
+
+    /// Resolves a stored raw string into a valid theme, falling back to ``defaultTheme``.
+    public static func resolve(storedRawValue: String?) -> PillTheme {
+        guard let storedRawValue, let parsed = PillTheme(rawValue: storedRawValue) else {
+            return defaultTheme
+        }
+        return parsed
+    }
+
+    /// Reads the saved theme from `defaults`, returning ``defaultTheme`` if missing or invalid.
+    public static func load(from defaults: UserDefaults = .standard) -> PillThemeSettings {
+        guard let stored = defaults.object(forKey: themeKey) as? String else {
+            return PillThemeSettings()
+        }
+        return PillThemeSettings(theme: resolve(storedRawValue: stored))
+    }
+
+    /// Persists the selected theme to `defaults`.
+    public func save(to defaults: UserDefaults = .standard) {
+        defaults.set(theme.rawValue, forKey: Self.themeKey)
+    }
+}

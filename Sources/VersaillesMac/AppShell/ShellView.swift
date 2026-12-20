@@ -2,22 +2,47 @@ import SwiftUI
 import VersaillesCore
 import VersaillesRuntime
 
+private enum SettingsTab: Hashable {
+    case providers, voice, shortcut, appearance, permissions
+
+    var pageIndex: Int {
+        switch self {
+        case .providers: 10
+        case .voice: 11
+        case .shortcut: 12
+        case .appearance: 13
+        case .permissions: 14
+        }
+    }
+}
+
 struct ShellView: View {
     let model: ShellModel
     let onboarding: Bool
     let scene: SetupPresentation
     let close: () -> Void
-    @State private var tab = OnboardingStep.providers
+    @State private var tab = SettingsTab.providers
     @State private var finishing = false
     @AccessibilityFocusState private var headingFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.accessibilityReduceTransparency) private var opaque
     @Namespace private var shared
 
-    private var step: OnboardingStep { onboarding ? model.state.currentStep : tab }
+    private var step: OnboardingStep {
+        if onboarding { return model.state.currentStep }
+        switch tab {
+        case .providers: return .providers
+        case .voice: return .voice
+        case .shortcut, .appearance: return .shortcutAndDemo
+        case .permissions: return .permissions
+        }
+    }
     private var demo: Bool { step == .shortcutAndDemo && scene.showingDemo && onboarding }
     private var shortcut: Bool { step == .shortcutAndDemo && !demo && onboarding }
-    private var pageIndex: Int { step == .completed ? 6 : demo ? 5 : step.order }
+    private var pageIndex: Int {
+        guard onboarding else { return tab.pageIndex }
+        return step == .completed ? 6 : demo ? 5 : step.order
+    }
     private var spring: Animation { reduced ? .easeOut(duration: 0.18) : .spring(response: 0.45, dampingFraction: 0.83) }
     private var active: Bool { scene.visible && scene.contentVisible && !scene.animating }
 
@@ -119,7 +144,7 @@ struct ShellView: View {
 
     private var settingsTabs: some View {
         SetupTabs(options: [(.providers, "Provedores"), (.voice, "Voz"),
-                            (.shortcutAndDemo, "Atalho"), (.permissions, "Permissões")],
+                            (.shortcut, "Atalho"), (.appearance, "Aparência"), (.permissions, "Permissões")],
                   selection: $tab).padding(20)
             .disabled(model.busy).onChange(of: tab) { model.notice = nil }
     }
@@ -194,20 +219,24 @@ struct ShellView: View {
 
     private var controls: some View {
         VStack(alignment: .leading, spacing: 10) {
-            switch step {
-            case .welcome:
-                CalendarDemo(playing: active, scene: scene).frame(maxWidth: .infinity)
-            case .permissions: PermissionRows(model: model, onboarding: onboarding)
-            case .voice: VoiceChoices(model: model, active: active && scene.key && onboarding, onboarding: onboarding)
-            case .providers: ProviderList(model: model, selection: scene.providers, onboarding: onboarding)
-            case .shortcutAndDemo:
-                if demo {
-                    CalculatorDemo(success: model.state.demoCompleted, playing: active)
-                } else {
-                    ShortcutEditor(model: model, scene: scene)
+            if !onboarding && tab == .appearance {
+                PillThemePicker()
+            } else {
+                switch step {
+                case .welcome:
+                    CalendarDemo(playing: active, scene: scene).frame(maxWidth: .infinity)
+                case .permissions: PermissionRows(model: model, onboarding: onboarding)
+                case .voice: VoiceChoices(model: model, active: active && scene.key && onboarding, onboarding: onboarding)
+                case .providers: ProviderList(model: model, selection: scene.providers, onboarding: onboarding)
+                case .shortcutAndDemo:
+                    if demo {
+                        CalculatorDemo(success: model.state.demoCompleted, playing: active)
+                    } else {
+                        ShortcutEditor(model: model, scene: scene)
+                    }
+                case .completed:
+                    CompletionDemo(playing: active).frame(maxWidth: .infinity)
                 }
-            case .completed:
-                CompletionDemo(playing: active).frame(maxWidth: .infinity)
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
     }

@@ -1,4 +1,5 @@
 import SwiftUI
+import VersaillesRuntime
 
 extension Color {
     init(dobra rgb: Int) {
@@ -28,6 +29,12 @@ struct DobraPointer: View {
 /// Smooth union of the menu edge and the drop. A pinched neck can produce two disjoint lobes.
 struct GlassDrop: View {
     let time: Double
+    var theme: PillTheme = .dark
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var systemOpaque
+    @Environment(\.pillReduceTransparencyOverride) private var opaqueOverride
+
+    private var opaque: Bool { opaqueOverride ?? systemOpaque }
 
     var body: some View {
         Canvas { context, size in
@@ -39,22 +46,43 @@ struct GlassDrop: View {
             let path = Self.outline(center: CGPoint(x: size.width / 2, y: y), radius: radius, neck: neck)
             let top = CGPoint(x: 0, y: max(0, y - radius))
             let base = CGPoint(x: 0, y: max(1, y + radius))
-            context.fill(path, with: .linearGradient(Gradient(stops: [
-                .init(color: Color(dobra: 0x06070c), location: 0),
-                .init(color: Color(dobra: 0x343740).opacity(0.9), location: 0.4),
-                .init(color: Color(dobra: 0x93969f).opacity(0.68), location: 0.72),
-                .init(color: Color(dobra: 0xffe2b4).opacity(0.88), location: 0.91),
-                .init(color: .white, location: 1)
-            ]), startPoint: top, endPoint: base))
-            context.opacity = release
-            context.fill(path, with: .linearGradient(Gradient(colors: [Color(dobra: 0x37393e),
-                Color(dobra: 0x09090b), Color(dobra: 0x252528)]), startPoint: top, endPoint: base))
-            context.opacity = 1
-            context.stroke(path, with: .linearGradient(Gradient(colors: [.clear, .action,
-                Color(dobra: 0xb2b6c0), .white]), startPoint: .zero, endPoint: base), lineWidth: 1.35)
-            context.opacity = 0.54 * (1 - release)
-            context.fill(path, with: .radialGradient(Gradient(colors: [.white, .clear]),
-                         center: CGPoint(x: size.width / 2 - 15, y: y - 5), startRadius: 0, endRadius: 17))
+            let darkAppearance = theme == .dark || (theme == .liquidGlass && colorScheme == .dark)
+            if darkAppearance {
+                let glassAlpha = theme == .liquidGlass && !opaque ? 0.65 : 1.0
+                context.opacity = glassAlpha
+                context.fill(path, with: .linearGradient(Gradient(stops: [
+                    .init(color: Color(dobra: 0x06070c), location: 0),
+                    .init(color: Color(dobra: 0x343740).opacity(0.9), location: 0.4),
+                    .init(color: Color(dobra: 0x93969f).opacity(0.68), location: 0.72),
+                    .init(color: Color(dobra: 0xffe2b4).opacity(0.88), location: 0.91),
+                    .init(color: .white, location: 1)
+                ]), startPoint: top, endPoint: base))
+                context.opacity = release * glassAlpha
+                context.fill(path, with: .linearGradient(Gradient(colors: [Color(dobra: 0x37393e),
+                    Color(dobra: 0x09090b), Color(dobra: 0x252528)]), startPoint: top, endPoint: base))
+                context.opacity = 1
+                context.stroke(path, with: .linearGradient(Gradient(colors: [.clear, .action,
+                    Color(dobra: 0xb2b6c0), .white]), startPoint: .zero, endPoint: base), lineWidth: 1.35)
+                context.opacity = 0.54 * (1 - release)
+                context.fill(path, with: .radialGradient(Gradient(colors: [.white, .clear]),
+                             center: CGPoint(x: size.width / 2 - 15, y: y - 5), startRadius: 0, endRadius: 17))
+            } else {
+                let alpha = theme == .liquidGlass && !opaque ? 0.68 : 0.94
+                context.opacity = opaque ? 1.0 : alpha
+                context.fill(path, with: .linearGradient(Gradient(stops: [
+                    .init(color: Color(dobra: 0xf7f9fc), location: 0),
+                    .init(color: Color(dobra: 0xebf0f7), location: 0.55),
+                    .init(color: Color(dobra: 0xdbe6f6), location: 0.88),
+                    .init(color: .white, location: 1)
+                ]), startPoint: top, endPoint: base))
+                context.opacity = 1
+                context.stroke(path, with: .linearGradient(Gradient(colors: [
+                    .white.opacity(0.92), Color(dobra: 0x162a4d).opacity(0.28), .white.opacity(0.8)
+                ]), startPoint: .zero, endPoint: base), lineWidth: 1.35)
+                context.opacity = 0.6 * (1 - release)
+                context.fill(path, with: .radialGradient(Gradient(colors: [.white, .clear]),
+                             center: CGPoint(x: size.width / 2 - 15, y: y - 5), startRadius: 0, endRadius: 17))
+            }
         }
         .frame(width: 180, height: 116)
     }

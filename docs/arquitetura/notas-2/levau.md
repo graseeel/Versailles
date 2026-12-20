@@ -437,3 +437,152 @@ Trocar o `completionHandler(nil)` da recusa por `completionHandler(request)` (�
 ## Pedidos de contrato
 
 Nenhum. Nenhuma dependência do Gabriel.
+
+---
+
+# "Entrar com ChatGPT": plano do usuário como provedor de Texto (2026-12-20)
+
+**Âmbito:** `Sources/VersaillesProviders/ChatGPT/`, `Sources/VersaillesProviders/Generators/{ChatGPTSubscriptionGenerator,GeneratorSupport}.swift`, `Sources/VersaillesRuntime/Configuration/`, `Sources/VersaillesMac/AppShell/ChatGPTSignIn.swift`, os testes correspondentes e esta seção.
+
+## Costuras de teste (combinadas antes do código)
+
+O brief pede `/tdd` e proíbe parar para confirmar; as costuras abaixo saem da lista de testes do brief e valem como combinadas.
+
+| Costura (interface pública) | O que pega | O que não pega |
+|---|---|---|
+| `ChatGPTSubscriptionGenerator.generate` sobre `HTTPTransport` (roteirizado e `LocalHTTPServer` real) | corpo fora dos limites da prévia, SSE, erros antes e durante o stream, mensagens pt-BR | se a OpenAI mudar o formato |
+| `ChatGPTSession` (`accessToken`, `signOut`, `save`) sobre transporte e cofre falsos | renovação antecipada e única, rotação do refresh token, erro terminal × temporário, corrida sair × renovar | dois processos renovando ao mesmo tempo |
+| `ChatGPTSignIn` (URL de autorização, callback, troca do código) e a verificação do ID token | parâmetros, `state`, `client_id` trocado, claims | a tela de consentimento |
+| `ProviderFactory`, `ConfigurationStore`, `ProviderConnectionTester` com o tipo novo | JSON sem token, endereço trocado, lista de modelos, estado da conexão | a tela |
+| `ChatGPTSignInFlow.signIn` com um "navegador" falso que chama o callback por socket real | PKCE, `state` recusado, cancelamento, prazo, porta fechada em todos os caminhos | o navegador de verdade |
+
+Valores esperados vêm de fora do código: vetor da RFC 7636 (apêndice B), JWS da RFC 7515 (A.2) e a tabela de parâmetros da documentação da OpenAI.
+
+## O que existe agora
+
+| Camada | Arquivo | Papel |
+|---|---|---|
+| Providers | `Generators/ChatGPTSubscriptionGenerator.swift` | gerador sobre `POST https://api.openai.com/v1/responses` |
+| Providers | `ChatGPT/ChatGPTSession.swift` | token válido, renovação, saída e revogação |
+| Providers | `ChatGPT/ChatGPTTokenClient.swift` | chamadas form-encoded aos endpoints de token e revogação |
+| Providers | `ChatGPT/ChatGPTSignIn.swift` | URL de autorização, validação do callback, troca do código |
+| Providers | `ChatGPT/ChatGPTIDToken.swift` | verificação do ID token (assinatura injetada pela plataforma) |
+| Providers | `ChatGPT/ChatGPTSubscriptionError.swift` | erros com `messagePtBR` |
+| Runtime | `Configuration/ChatGPTSubscriptionSupport.swift` | preset, ponte com o `SecretStore`, regras do tipo `.chatGPTSubscription` |
+| Mac | `AppShell/ChatGPTSignIn.swift` | PKCE, RS256, servidor de callback, fluxo, modelo e botão SwiftUI |
+
+**Não havia adaptador Responses no repositório** (o `OpenAICompatibleGenerator` só fala Chat Completions). O gerador é novo e reaproveita `GeneratorSupport.runStream` e o `SSEParser`. A única mudança em código comum foi o `buildRequest` do `runStream`, que passou a ser `async` para o token ser pedido a cada geração.
+
+## Onde ligar (Le Brun)
+
+Não toquei em `NewProvider`, `ProviderList`, `ProviderBridge`, `ShellView` nem `ShellModel`. São cinco pontos:
+
+1. **`ShellModel`**: guardar uma instância só de `ChatGPTSignInModel`, e não em `@State` da tela: assim o login continua se a pessoa trocar de aba. O `init` recebe `secrets` mas não o guarda; é preciso guardar. Como o `onChange` usa `self`, a propriedade tem de ser `lazy`:
+   ```swift
+   @ObservationIgnored private(set) lazy var chatGPT = ChatGPTSignInModel(
+       secretStore: secrets, transport: modelTransport,
+       onChange: { [weak self] _ in Task { await self?.chatGPTAccountChanged() } })
+   ```
+   `chatGPTAccountChanged()` é novo: `await flow.invalidateConnectionStatus(for: "chatgpt")`, depois `refreshConnectionStatuses()` e `inspectProviders()`. Sem isso o selo fica velho depois de entrar ou sair. Trecho não compilado, porque o arquivo não é meu.
+2. **`NewProvider`** (lista do "+"): um caso novo "ChatGPT (seu plano)", escondido se `configuration.providers` já tiver o tipo `.chatGPTSubscription` (há uma conta só; o segundo `add` lança erro). Em **`ProviderBridge.newProvider`**: `return try copy.addChatGPTSubscription(model: name)`.
+3. **`NewProviderEditor` e `ProviderEditor`**: quando `entry.type == .chatGPTSubscription`, mostrar `ChatGPTSignInControl(model: model.chatGPT)` **no lugar** do `SecureField` e do aviso sobre a chave. Salvar sempre com `key: nil`: gravar texto nesse `secretRef` destruiria a sessão.
+4. **`ProviderBridge.fetchModelList`**: para este tipo, usar o Keychain de verdade (`ProviderConnectionTester(secretStore: secrets, transport: modelTransport).listModels(for: entry)`) mesmo antes de salvar. O `DraftSecret` não serve aqui, porque a sessão não é um rascunho. A lista já vem na ordem da OpenAI; não reordenar.
+5. **`ProviderBadge`**: trocar `status.labelPtBR` por `status.labelPtBR(for: entry, account: email)` e `status.detailPtBR` por `status.detailPtBR(for: entry)`. O e-mail sai de `model.chatGPT.phase`. Para os outros provedores o texto não muda. Com `issue.kind == .missingSecret`, escrever "Entre com o ChatGPT" em vez de "Falta a chave".
+
+As diretrizes da OpenAI pedem ainda um aviso único no primeiro login ("Você está usando seu plano do ChatGPT") e o logo no botão. O componente traz o texto permanente e o link "Gerenciar uso"; o aviso e o logo ficam para a tela.
+
+## Decisões
+
+- **O que a documentação diz de diferente do brief.** A OpenAI cita hoje só **Plus e Pro** como planos elegíveis; Go e Business não aparecem. O app não filtra por plano: quem decide é a OpenAI, e a recusa vira mensagem clara. A tela não lista planos: diz "Disponível para planos elegíveis do ChatGPT", com link para a página da OpenAI. Os escopos incluem também `openid profile email`, sem os quais não há ID token nem e-mail. O nome do plano não vem na API, então o estado mostra o e-mail.
+- **Não enviados:** `temperature` e `maxOutputTokens` (a prévia recusa) e `stopSequences` (não existe na Responses API). O planejador hoje não usa paradas; se usar, este gerador vai ignorá-las.
+- **Uma renovação por vez, no processo inteiro.** O refresh token gira a cada uso, e o gerador, o teste de conexão e a tela criam sessões separadas. Por isso existe `ChatGPTSessionGate.shared`. **É uma exceção à regra de não ter singleton nos alvos portáteis**: guarda só a fila, nenhum token, é injetável, e quem entra relê o cofre. **Aprovado pelo orquestrador em 2026-12-19.** O motivo da exceção: o refresh token gira, e dois refreshes paralelos derrubariam a sessão. Todos os que usam a sessão (gerador via `ProviderFactory`, `ProviderConnectionTester`, `ChatGPTSignInModel`) recebem o gate por parâmetro, com padrão `.shared`; os testes injetam o seu. Salvar, sair e renovar passam pela mesma fila, então sair durante uma renovação não ressuscita a sessão.
+- **Renovação não é cancelável no meio**, para não perder o refresh token novo entre a resposta e a gravação.
+- **Dois itens no Keychain.** `provider.chatgpt.session` (tokens, apagado ao sair) e `provider.chatgpt.registration` (id desta instalação, `client_id` emitido, `sub` e e-mail, mantido ao sair). A documentação pede para reaproveitar o registro no próximo login. "Usar outra conta" registra de novo.
+- **401 traz o botão de volta.** O gerador e o teste de conexão avisam a sessão, que marca aqueles tokens como recusados. A tela passa a mostrar "Entrar com ChatGPT" sem a pessoa precisar sair antes.
+- **Sair apaga primeiro e revoga depois**, para que fechar o app com a rede travada não deixe tokens no Keychain.
+- **O token só vai para a OpenAI.** O validador recusa este tipo com outro endereço e recusa qualquer outro provedor que aponte para esses dois itens.
+- **`state` errado é recusado com 400 e a espera continua.** Encerrar a tentativa deixaria qualquer página local derrubar o login.
+- **ID token verificado de verdade**: RS256 contra as chaves publicadas, emissor, audiência, datas e `nonce`. O CryptoKit não tem RSA, por isso o `SecKeyVerifySignature`.
+
+## Documentação consultada
+
+- OpenAI: as cinco páginas do brief, mais `profiles-and-sessions`, `errors-and-recovery`, `token-reference`, `ui-ux-guidelines`, `website` (verificação do ID token) e `auth.openai.com/.well-known/openid-configuration` (endpoints e revogação).
+- Apple: [`NWListener.port`](https://developer.apple.com/documentation/network/nwlistener/port) (a porta só existe no estado `ready`, por isso o `start()` espera), [`requiredLocalEndpoint`](https://developer.apple.com/documentation/network/nwparameters/requiredlocalendpoint), [`SHA256`](https://developer.apple.com/documentation/cryptokit/sha256), [`SecKeyVerifySignature`](https://developer.apple.com/documentation/security/seckeyverifysignature(_:_:_:_:_:)).
+- RFC 7636 (PKCE), RFC 7515 (vetor RS256), RFC 6749 §5.1 (escopo omitido).
+
+## Revisão e validação
+
+A revisão em dois eixos (padrões e brief) achou estes defeitos, todos corrigidos com teste:
+
+- a mensagem em português se perdia no `SessionCoordinator`, que publica `String(describing:)`;
+- depois de um 401 a tela continuava "Conectado";
+- uma troca de conta que falhasse apagava o registro da conta anterior;
+- "Sair" só apagava os tokens depois de tentar revogar;
+- cancelar durante a abertura da porta fazia o `close()` voltar antes de ela ser liberada.
+
+Também foram corrigidos a dica errada para HTTP 400, o `ChatGPTRegistration` sem `Codable` e os segredos passados como `String`.
+
+**Aceito, sem mudança:** nos últimos 5 minutos do token, se o servidor de login travar, um pedido pode esperar o limite de 30 s antes de usar o token ainda válido. Cortar a renovação no meio arriscaria perder o refresh token novo.
+
+Seis mutações foram feitas antes da revisão (porta aberta, `state` sempre aceito, renovação sem fila, assinatura ignorada, `store: true`, endereço livre), e todas derrubaram testes. O `classifyingFlatElementsScalesLinearlyNotQuadratically`, do `ScreenObserver`, falhou uma vez por tempo na suíte completa e passou em três repetições isoladas; não toca neste código.
+
+## O que falta o Gabriel testar
+
+**Nenhuma chamada real foi feita:** não há conta ChatGPT nesta máquina. Os testes usam respostas montadas a partir da documentação. Depois que o componente estiver ligado na tela:
+
+1. Entrar com uma conta Plus ou Pro. O navegador abre, a página final diz "Tudo certo", o app mostra o e-mail.
+2. Testar a conexão e fazer um pedido por voz. Se o modelo `gpt-6.2-sol` for recusado, escolher outro na lista.
+3. Deixar o app aberto mais de uma hora e pedir de novo, para exercitar a renovação.
+4. Sair, conferir que o botão volta, e entrar de novo.
+5. Recusar a permissão no navegador e cancelar no meio, para ver as mensagens.
+6. Se possível, entrar com uma conta sem plano elegível e conferir a mensagem.
+
+---
+
+# Correções da revisão (Lemercier)
+
+**Data:** 19/12/2026 · **Âmbito:** correções das ressalvas de `revisao-chatgpt.md` (issue #7), sem chamadas reais à OpenAI e sem tocar em arquivos proibidos.
+
+## O que foi corrigido
+
+| Item | Onde | Mudança |
+|---|---|---|
+| **A1 (média)** | `ProviderConnectionStatus.swift`, `ProviderList.swift`, `ShellModel.swift` | `labelPtBR(for:account:)` passou a receber `ChatGPTAccountState` e devolve `"Entre com o ChatGPT"` sempre que `.signedOut` (inclusive com estado persistido `.keySaved` ou `.verified`). `ShellModel.refreshConnectionStatuses` agora recarrega `await chatGPT.load()` quando há provedor `.chatGPTSubscription`, e passou a interno para teste. Novo teste `chatGPTBadgeAsksToSignInAfterExternal401OrInvalidGrant` cobre `session.reject` externo e remoção de sessão (`invalid_grant`) mantendo o último estado `.verified`. |
+| **A2 (média)** | As 5 suítes de teste do ChatGPT | Adicionado `.timeLimit(.minutes(1))` em `@Suite(...)` de `ChatGPTSessionTests`, `ChatGPTSignInTests`, `ChatGPTSubscriptionGeneratorTests`, `ChatGPTSubscriptionConfigurationTests` e `ChatGPTSignInFlowTests`. Em `signInExpiresAtTheFiveMinuteDeadlineUsingInjectedClock`, `defer { attempt.cancel() }` e `withTaskCancellationHandler` garantem propagação de cancelamento para a tarefa não estruturada caso o limite dispare. |
+| **M3a** | `ChatGPTSubscriptionGeneratorTests.swift` | Novo teste `chatGPTSourcesNeverLogOrLeakTokens`: varre os 8 arquivos-fonte de ChatGPT (com comentários removidos por lexer próprio) e falha se houver qualquer chamada a `print`, `debugPrint`, `dump`, `NSLog`, `Logger`, `os_log`, `StderrLogSink`, `standardOutput`, `standardError`, qualquer `.reveal()` em `throw`/erros ou qualquer referência a segredo em `description`/`debugDescription`/`errorDescription`. Escolha pela varredura estática: é determinística, funciona em macOS/Linux e evita corridas de `dup2(STDOUT_FILENO, ...)` sob execução paralela do Swift Testing. |
+| **M7** | `Sources/VersaillesMac/AppShell/ChatGPTSignIn.swift`, `Tests/VersaillesMacTests/AppShell/ChatGPTSignInTests.swift` | Exposto `requiredLocalEndpoint` interno em `LoopbackCallbackListener`. Novo teste `listenerOnlyAcceptsLoopbackConnections` confere a restrição `.hostPort(host: .ipv4(.loopback), port: .any)` e tenta conexões TCP reais em todos os IPs IPv4 não-loopback ativos (via `getifaddrs`), exigindo recusa em todos. |
+| **M13** | `Sources/VersaillesMac/AppShell/ChatGPTSignIn.swift`, `Tests/VersaillesMacTests/AppShell/ChatGPTSignInTests.swift` | `ChatGPTSignInFlow` agora recebe `clock: any Clock<Duration> = ContinuousClock()` e usa `clock.sleep(for: timeout)` (com `defaultTimeout = .seconds(300)`). Novo teste `signInExpiresAtTheFiveMinuteDeadlineUsingInjectedClock` injeta um `ManualClock`, exige o prazo exato de 300 s, confirma que ainda escuta aos 299 s e prova expiração (`ChatGPTSignInError.timedOut`) e fechamento da porta aos 300 s. |
+| **M20** | `Tests/VersaillesMacTests/AppShell/ChatGPTSignInTests.swift` | Novo teste `rsaKeysBelow2048BitsAreRejectedEvenWithAValidSignature` gera um par RSA real de 1024 bits, confirma que `SecKeyVerifySignature` aceita a assinatura diretamente e exige que `RS256.isValid` a recuse. Também confirma que uma chave real de 2048 bits com byte `0x00` à esquerda (257 bytes brutos, 256 significativos) é aceita. |
+| **A4 (baixa)** | `ChatGPTSubscriptionError.swift` | `eligibilityURL` atualizado para `https://help.openai.com/articles/20001542`, com teste `eligibilityURLPointsToOpenAIPlanEligibilityPage`. |
+| **A5 (baixa)** | `ChatGPTSession.swift`, `ChatGPTSignIn.swift` | Adicionado `pendingClientID: String?` a `ChatGPTRegistration` (decodificação retrocompatível com JSON legado sem a chave). Na troca de conta (`newAccount: true`), o `client_id` emitido é salvo em `pendingClientID` **antes** da troca do código, preservando `clientID`/`subject`/`email`/`needsConsent` da conta ativa; a tentativa seguinte reutiliza `pendingClientID` sem hints da conta antiga, e o sucesso promove e limpa o campo. Testes atualizados/adicionados: `failedSwitchToAnotherAccountKeepsTheSavedOneAndPersistsPendingClientID` e `legacyRegistrationJSONWithoutPendingClientIDDecodes`. |
+| **A6 (baixa) + A10 (nit)** | `ChatGPTSubscriptionError.swift`, `ChatGPTSubscriptionGenerator.swift` | `requestRejected(status: Int, reason: String? = nil)` passa a exibir o motivo do servidor no padrão de `ProviderConnectionTester` (extrai `message`/`detail`/`error_description`/`error` de JSON, ignora HTML, remove o token literal, sua forma base64 e padrões do `Redactor`, colapsa espaços e trunca em 140 caracteres com `…`). Há mensagens claras de fallback para `subscription_sharing_route_not_supported`/`chatpass_v2_` e `subscription_sharing_unsupported_capability`. O gerador também passa o token enviado a `GeneratorSupport.normalizeError(..., apiKey: token)` (A10). |
+
+## Mutações reexecutadas
+
+Reexecutadas na cópia isolada (`~/work/versailles-lemercier`, logs em `~/.versailles-build/lemercier-mut/`), cada uma restaurada em `finally:`:
+
+| Mutação | Resultado | Teste(s) que matou / mataram |
+|---|---|---|
+| **M3a** `print("ChatGPT token \(token.reveal())")` | **morta** | `chatGPTSourcesNeverLogOrLeakTokens` |
+| **M7** `requiredLocalEndpoint` removido | **morta** | `listenerOnlyAcceptsLoopbackConnections` |
+| **M13** prazo trocado para 3600 s | **morta** (65,8 s) | `signInExpiresAtTheFiveMinuteDeadlineUsingInjectedClock` e `onlyAForgedStateNeverExchangesACode` |
+| **M20** piso RSA reduzido para 1 byte | **morta** | `rsaKeysBelow2048BitsAreRejectedEvenWithAValidSignature` |
+
+Na primeira rodada da M13 o teste com relógio injetado travou porque `attempt` era uma `Task` não estruturada que não recebia o cancelamento do `.timeLimit(.minutes(1))`; após adicionar `defer { attempt.cancel() }`, `withTaskCancellationHandler` e `try #require` no prazo de 300 s (e controle de `cancelled` antes de `register` no `ManualClock`), os dois testes mataram a mutação de forma limpa.
+
+## Validação
+
+- Build estrito: `swift build --build-tests --scratch-path ~/.versailles-build/lemercier --jobs 2 -Xswiftc -warnings-as-errors` — **verde** (`Build complete!`).
+- Suíte inteira: `swift test --skip-build --scratch-path ~/.versailles-build/lemercier` — **EXIT=0** (555 Runtime + 166 Providers + 22 Platform + 321 Mac + 106 Core = **1.170 testes passando**).
+- Filtro `ChatGPT|AppShell` pelo `versailles-testhost` em Aqua (via `~/.versailles-build/lemercier/run-tests.sh` + `swiftpm-testing-helper`):
+  - `VersaillesRuntimeTests`: **9/9** (1 suíte)
+  - `VersaillesProvidersTests`: **37/37** (3 suítes)
+  - `VersaillesMacTests`: **118/118** (6 suítes, incluindo `AppShellPanelTests` e `AppShell global shortcut suspension`, 0 pulados)
+- Portabilidade: `bash scripts/check-portable.sh` — **verde**.
+- `/code-review` manual nos dois eixos (padrões do repositório e aderência ao briefing/revisão): aprovado; nenhum caminho proibido tocado (`Sources/VersaillesApp/*`, `Accessibility/*`, `Audio/*`, `Runtime/Voice/*`, `Apps/*`, `Invocation/*`, `AgentTest/*`, `NewProvider.swift`, `ProviderBridge.swift`).
+
+## Documentação oficial consultada
+
+- Swift Concurrency / SE-0374 (`any Clock<Duration>` e `sleep(for:)`): [Clock](https://docs.swift.org/latest/documentation/) e proposta [SE-0374](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0374-clock-sleep-for.md).
+- Swift Testing (`TimeLimitTrait` em `@Suite`): [TimeLimitTrait](https://docs.swift.org/latest/documentation/) (`swift-testing` `.timeLimit(.minutes(1))`).
+- Apple Network.framework: [`requiredLocalEndpoint`](https://developer.apple.com/documentation/network/nwparameters/requiredlocalendpoint).

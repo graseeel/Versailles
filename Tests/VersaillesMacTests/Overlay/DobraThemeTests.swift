@@ -144,6 +144,26 @@ struct DobraThemeTests {
         #expect(high.buttonBorderWidth > standard.buttonBorderWidth)
         #expect(high.fieldBorderWidth > standard.fieldBorderWidth)
     }
+
+    @Test func readableDelayMatchesWhenTextReachesFullOpacity() {
+        let opening = DobraMotion(start: 0, fromWidth: 56, toWidth: 350, opening: true, closing: false, reduced: false)
+        let morphing = DobraMotion(start: 0, fromWidth: 230, toWidth: 350, opening: false, closing: false, reduced: false)
+        let reduced = DobraMotion(start: 0, fromWidth: 56, toWidth: 350, opening: true, closing: false, reduced: true)
+        let closing = DobraMotion(start: 0, fromWidth: 350, toWidth: 56, opening: false, closing: true, reduced: false)
+
+        #expect(opening.readableDelay == 0.62)
+        #expect(opening.frame(at: opening.readableDelay).contentOpacity == 1)
+        #expect(opening.frame(at: opening.readableDelay).opacity == 1)
+
+        #expect(morphing.readableDelay == 0.16)
+        #expect(morphing.frame(at: morphing.readableDelay).contentOpacity == 1)
+
+        #expect(reduced.readableDelay == 0.16)
+        #expect(reduced.frame(at: reduced.readableDelay).opacity == 1)
+        #expect(reduced.frame(at: reduced.readableDelay).dropTime == nil)
+
+        #expect(closing.readableDelay == 0)
+    }
 }
 
 extension DobraPanelTests {
@@ -162,6 +182,89 @@ extension DobraPanelTests {
             turns += 1
         }
         try #require(ready(), sourceLocation: sourceLocation)
+    }
+
+    @Test func actionTextStaysVisibleBeforeRetractingWithMotion() async throws {
+        let overlay = NotchOverlay(actionHoldDuration: .milliseconds(700), reduceMotion: { false })
+        let began = ContinuousClock.now
+        await overlay.show(state: .acting, detail: "Abrindo Calculadora…")
+        // Simulate fast action completion right after starting.
+        await overlay.show(state: .idle, detail: nil)
+        await overlay.hide()
+
+        // After 500ms, the action text must still be visible (not retracted yet).
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(currentPill?.state == .acting)
+        #expect(currentPill?.detail == "Abrindo Calculadora…")
+        #expect(currentPill?.motion.closing == false)
+
+        // Wait until it enters closing (with the drop retraction animation) and disappears.
+        try await waitUntil { currentPill?.motion.closing == true }
+        let elapsedUntilClose = ContinuousClock.now - began
+        // Opening readable delay (0.62s) + hold (0.70s) = 1.32s minimum before retraction starts.
+        #expect(elapsedUntilClose >= .milliseconds(1200))
+        try await waitUntil { visibleOverlayPanels.isEmpty }
+    }
+
+    @Test func secondActionReplacesTextWithoutRetractingAndExtendsHold() async throws {
+        let overlay = NotchOverlay(actionHoldDuration: .milliseconds(600), reduceMotion: { true })
+        await overlay.show(state: .acting, detail: "Abrindo Calculadora…")
+        await overlay.show(state: .idle, detail: nil)
+        await overlay.hide()
+
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(currentPill?.detail == "Abrindo Calculadora…")
+        #expect(currentPill?.motion.closing == false)
+
+        // A second action arrives before retraction: it must swap text in place without closing.
+        let secondStarted = ContinuousClock.now
+        await overlay.show(state: .acting, detail: "Clicando em 7…")
+        await overlay.show(state: .idle, detail: nil)
+        await overlay.hide()
+
+        #expect(currentPill?.state == .acting)
+        #expect(currentPill?.detail == "Clicando em 7…")
+        #expect(currentPill?.motion.closing == false)
+
+        try await Task.sleep(for: .milliseconds(450))
+        #expect(currentPill?.detail == "Clicando em 7…")
+        #expect(currentPill?.motion.closing == false)
+
+        try await waitUntil { visibleOverlayPanels.isEmpty }
+        #expect(ContinuousClock.now - secondStarted >= .milliseconds(700))
+    }
+
+    @Test func reducedMotionHoldsSameDurationWithoutDropAnimation() async throws {
+        let overlay = NotchOverlay(actionHoldDuration: .milliseconds(600), reduceMotion: { true })
+        let began = ContinuousClock.now
+        await overlay.show(state: .acting, detail: "Abrindo Safari…")
+        await overlay.show(state: .idle, detail: nil)
+        await overlay.hide()
+
+        #expect(currentPill?.motion.reduced == true)
+        #expect(currentPill?.motion.frame(at: currentPill?.motion.start ?? 0).dropTime == nil)
+
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(currentPill?.detail == "Abrindo Safari…")
+        #expect(currentPill?.motion.closing == false)
+
+        try await waitUntil { visibleOverlayPanels.isEmpty }
+        #expect(ContinuousClock.now - began >= .milliseconds(700))
+    }
+
+    @Test func urgentStateInterruptsActionHoldImmediately() async throws {
+        let overlay = NotchOverlay(actionHoldDuration: .seconds(5), reduceMotion: { true })
+        await overlay.show(state: .acting, detail: "Abrindo Mail…")
+        await overlay.show(state: .idle, detail: nil)
+        await overlay.hide()
+
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(currentPill?.state == .acting)
+
+        await overlay.show(state: .interrupted, detail: "Interrompido")
+        #expect(currentPill?.state == .interrupted)
+        await overlay.hide()
+        try await waitUntil { visibleOverlayPanels.isEmpty }
     }
 
     @Test func themeChangeInUserDefaultsUpdatesLivePillWithoutRestart() async throws {

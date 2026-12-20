@@ -7,13 +7,29 @@ import VersaillesTestSupport
 
 // MARK: - Correction-test doubles
 
+/// Parks inside `highlight` until the turn is cancelled, and tells the test when it got there.
+///
+/// Neither side of the interleaving depends on wall-clock time: the test awaits the entry event
+/// (no deadline: a starved CI runner just takes longer), and the highlight stays open until the
+/// interrupt cancels it, so no stall between entry and interrupt can let it return on its own
+/// and reach the executor. The 300 s sleep is only a ceiling, well above the test's 1-minute time limit, so a regression
+/// that stops cancelling the highlight fails as a hang rather than racing the limit.
 private actor SlowHighlightOverlay: Overlay {
     private(set) var highlightCount = 0
+    private var entryWaiters: [CheckedContinuation<Void, Never>] = []
+
+    func waitUntilHighlightStarted() async {
+        if highlightCount >= 1 { return }
+        await withCheckedContinuation { entryWaiters.append($0) }
+    }
 
     func show(state: AgentState, detail: String?) async {}
     func highlight(_ rect: Rect, style: HighlightStyle) async {
         highlightCount += 1
-        try? await Task.sleep(for: .milliseconds(150))
+        let waiters = entryWaiters
+        entryWaiters.removeAll()
+        for waiter in waiters { waiter.resume() }
+        try? await Task.sleep(for: .seconds(300))
     }
     func showPointerIntent(at point: Point) async {}
     func requestConfirmation(_ request: ConfirmationRequest) async -> Bool { false }
@@ -131,7 +147,7 @@ private func correctionMetadata(
 struct SessionCoordinatorCorrectionTests {
     // MARK: F2/L1 — cancellation after the gate and before the executor
 
-    @Test("Interrupt during highlight window never reaches the executor")
+    @Test("Interrupt during highlight window never reaches the executor", .timeLimit(.minutes(1)))
     func interruptDuringHighlightNeverCallsExecutor() async {
         let step = LoopTestFixtures.step(.click(target: .element(ElementID(rawValue: "e1")), button: .left, count: 1))
         let router = FakeTurnRouter { _, _ in .local(steps: [step]) }
@@ -141,8 +157,7 @@ struct SessionCoordinatorCorrectionTests {
         let coordinator = harness.coordinator
 
         let turn = Task { await coordinator.runTurn(transcript: LoopTestFixtures.transcript("clica")) }
-        let highlightStarted = await waitUntil { await overlay.highlightCount >= 1 }
-        #expect(highlightStarted)
+        await overlay.waitUntilHighlightStarted()
         await coordinator.interrupt(source: .ui)
         await turn.value
 

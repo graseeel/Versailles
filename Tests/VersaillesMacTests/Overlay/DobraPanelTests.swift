@@ -39,12 +39,17 @@ struct DobraPanelTests {
         panels.first { !$0.ignoresMouseEvents }
     }
 
-    private func waitFor(_ ready: () -> Bool) async throws {
-        let timeout = ContinuousClock.now + .seconds(3)
-        while !ready(), ContinuousClock.now < timeout {
+    /// Polls `ready` between real suspensions of the main actor, so the overlay's own
+    /// main-actor tasks get a turn before every check. The bound counts turns, not wall time:
+    /// while another test in the process holds the main thread, the overlay cannot progress
+    /// either, and a wall-clock deadline would expire without the condition ever getting a turn.
+    private func waitFor(_ ready: () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async throws {
+        var turns = 0
+        while !ready(), turns < 150 {
             try await Task.sleep(for: .milliseconds(20))
+            turns += 1
         }
-        try #require(ready())
+        try #require(ready(), sourceLocation: sourceLocation)
     }
 
     private func checkPanels(_ count: Int, interactive: Int) {

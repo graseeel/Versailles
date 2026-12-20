@@ -1,4 +1,9 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 import Testing
 @testable import VersaillesRuntime
 import VersaillesCore
@@ -500,6 +505,43 @@ private func waitUntil(
     }
 }
 
+/// Times CPU-bound workloads for the scaling tests without the two noise sources that made
+/// wall-clock ratios flaky on loaded machines:
+/// - preemption: each run is timed with the measuring thread's own CPU clock, and the workloads
+///   are interleaved round by round, each keeping its fastest round (noise only ever adds time);
+/// - core type: on Apple silicon an efficiency core needs about twice the CPU time of a
+///   performance core, and one workload landing only on efficiency cores looked like a 3x step.
+///   The rounds run on a dedicated user-interactive thread, which macOS keeps on performance
+///   cores, so every workload is timed on the same kind of core. Linux ignores the QoS.
+/// The workloads must be synchronous: an `await` would move the work off the measured thread.
+private func fastestThreadCPUTimes(
+    rounds: Int = 7,
+    _ workloads: [@Sendable () -> Void]
+) async -> [Duration] {
+    await withCheckedContinuation { continuation in
+        let thread = Thread {
+            func threadCPUTime() -> Duration {
+                var spec = timespec()
+                // A failed call would leave zeros and make every scaling check pass vacuously.
+                precondition(clock_gettime(CLOCK_THREAD_CPUTIME_ID, &spec) == 0, "thread CPU clock unavailable") // portable-allow-trap: test helper, must not measure with a dead clock
+                return .seconds(Int64(spec.tv_sec)) + .nanoseconds(Int64(spec.tv_nsec))
+            }
+            for workload in workloads { workload() } // warm-up
+            var fastest = Array(repeating: Duration.seconds(Int64.max), count: workloads.count)
+            for _ in 0..<rounds {
+                for (index, workload) in workloads.enumerated() {
+                    let start = threadCPUTime()
+                    workload()
+                    fastest[index] = min(fastest[index], threadCPUTime() - start)
+                }
+            }
+            continuation.resume(returning: fastest)
+        }
+        thread.qualityOfService = .userInteractive
+        thread.start()
+    }
+}
+
 @Suite("ScreenObserver")
 struct ScreenObserverTests {
     @Test func prefetchDoesNotBlockAndCurrentReusesTheInflightThenCachedSnapshot() async throws {
@@ -511,10 +553,17 @@ struct ScreenObserverTests {
         }
         let reader = ControlledAccessibilityReader(snapshots: [snapshot], snapshotHook: hook)
         let screen = ControlledScreenSource()
+        // The cached snapshot is reusable for `snapshotReuseWindow` (500 ms) of observer-clock
+        // time. On the real clock a loaded CI runner can stall this test for longer than that
+        // between the first and the second `currentDetailedObservation`, and the second call
+        // then legitimately re-snapshots (generation 2). A manual clock that never advances
+        // keeps the snapshot inside the window no matter how long the runner stalls.
+        let clock = ManualObservationClock()
         let observer = ScreenObserver(
             accessibilityReader: reader,
             screenSource: screen,
-            configuration: makeConfiguration()
+            configuration: makeConfiguration(),
+            observationClock: clock
         )
 
         await observer.beginActiveObservation()
@@ -1585,10 +1634,13 @@ struct ScreenObserverTests {
         screen.setOneShotFrame(frameOne)
         var includeConfig = makeConfiguration()
         includeConfig.includeImageInUpdates = true
+        // A manual clock that never advances keeps the cached snapshot inside the 500 ms reuse
+        // window however long a loaded runner stalls between the two calls (see the prefetch test).
         let observer = ScreenObserver(
             accessibilityReader: ControlledAccessibilityReader(snapshots: [snapshot]),
             screenSource: screen,
-            configuration: includeConfig
+            configuration: includeConfig,
+            observationClock: ManualObservationClock()
         )
         let first = try await observer.currentDetailedObservation()
         #expect(first.update.image != nil)
@@ -1803,7 +1855,7 @@ struct ScreenObserverTests {
         }
     }
 
-    @Test func classifyingFlatElementsScalesLinearlyNotQuadratically() {
+    @Test func classifyingFlatElementsScalesLinearlyNotQuadratically() async {
         func makeFlatSnapshot(count: Int) -> AccessibilitySnapshot {
             let app = makeApp("LargeApp", pid: 610)
             var elements: [ScreenElement] = []
@@ -1829,29 +1881,18 @@ struct ScreenObserverTests {
             return makeSnapshot(app: app, elements: elements)
         }
 
-        let clock = ContinuousClock()
-
-        // Scaling check over doubling scales with the median of 5 timed runs each
-        // (after one warm-up). A linear pass roughly doubles per step; a quadratic
-        // pass roughly quadruples. The 1 ms floor only stabilizes a tiny measured
-        // denominator on very fast machines -- every ceiling below is a multiple
-        // of a measured median, never an independent absolute bound, so a
-        // quadratic mutant cannot hide under a fixed floor.
+        // Scaling check over doubling scales. A linear pass roughly doubles per step; a
+        // quadratic pass roughly quadruples. Wall-clock time made this flaky under a loaded
+        // parallel suite; `fastestThreadCPUTimes` explains the measurement that replaces it.
+        // The 1 ms floor only stabilizes a tiny measured denominator on very fast machines --
+        // every ceiling below is a multiple of a measured time, never an independent absolute
+        // bound, so a quadratic mutant cannot hide under a fixed floor.
         let denominatorFloor = Duration.milliseconds(1)
-        func medianDuration(of snapshot: AccessibilitySnapshot) -> Duration {
-            _ = ObservationValuePolicy.classify(snapshot)
-            var durations: [Duration] = []
-            for _ in 0..<5 {
-                let start = clock.now
-                _ = ObservationValuePolicy.classify(snapshot)
-                durations.append(start.duration(to: clock.now))
-            }
-            durations.sort()
-            return durations[2]
-        }
-
         let scales = [2_000, 4_000, 8_000]
-        let durations = scales.map { medianDuration(of: makeFlatSnapshot(count: $0)) }
+        let snapshots = scales.map { makeFlatSnapshot(count: $0) }
+        let durations = await fastestThreadCPUTimes(snapshots.map { snapshot in
+            { @Sendable in _ = ObservationValuePolicy.classify(snapshot) }
+        })
         let largestResult = ObservationValuePolicy.classify(makeFlatSnapshot(count: scales[scales.count - 1]))
 
         #expect(largestResult.hiddenElementIDs.contains(ElementID(rawValue: "tf-0")))
@@ -1861,13 +1902,13 @@ struct ScreenObserverTests {
             let base = max(durations[step], denominatorFloor)
             #expect(
                 durations[step + 1] < base * 3,
-                "classification scaling regressed between \(scales[step]) and \(scales[step + 1]) elements: \(durations[step]) -> \(durations[step + 1]) (linear step must stay below 3x, quadratic would be ~4x; all medians: \(durations))"
+                "classification scaling regressed between \(scales[step]) and \(scales[step + 1]) elements: \(durations[step]) -> \(durations[step + 1]) (linear step must stay below 3x, quadratic would be ~4x; fastest CPU times: \(durations))"
             )
         }
         let overallBase = max(durations[0], denominatorFloor)
         #expect(
             durations[durations.count - 1] < overallBase * 8,
-            "classification scaling regressed between \(scales[0]) and \(scales[scales.count - 1]) elements: \(durations[0]) -> \(durations[durations.count - 1]) (linear 4x input must stay below 8x, quadratic would be ~16x; all medians: \(durations))"
+            "classification scaling regressed between \(scales[0]) and \(scales[scales.count - 1]) elements: \(durations[0]) -> \(durations[durations.count - 1]) (linear 4x input must stay below 8x, quadratic would be ~16x; fastest CPU times: \(durations))"
         )
     }
 
@@ -2280,72 +2321,60 @@ struct ScreenObserverTests {
             return makeSnapshot(app: app, elements: elements)
         }
 
-        // Scaling check over doubling scales with the median of 5 timed rounds of
-        // 200 probes each (after one warm-up round). A linear scan roughly doubles
-        // per step; a quadratic scan roughly quadruples. The 1 ms floor only
-        // stabilizes a tiny measured denominator on very fast machines -- every
-        // ceiling below is a multiple of a measured median, never an independent
-        // absolute bound, so a quadratic mutant cannot hide under a fixed floor.
+        // Scaling check over doubling scales. A linear scan roughly doubles per step; a
+        // quadratic scan roughly quadruples. Wall-clock medians of `await observer.hitTest`
+        // calls were flaky under a loaded parallel suite: every probe was an actor hop, so a
+        // stalled executor or a core change inflated one scale and looked like a 3x step.
+        // The scan itself is `RawHitTestIndex.hitTest` (the observer's `hitTest` only forwards to
+        // the latest index), so this times the index directly, synchronously, with
+        // `fastestThreadCPUTimes` (thread CPU time, interleaved scales, fastest round).
+        // The 1 ms floor only stabilizes a tiny measured denominator on very fast machines --
+        // every ceiling below is a multiple of a measured time, never an independent absolute
+        // bound, so a quadratic mutant cannot hide under a fixed floor.
         let scales = [1_000, 2_000, 4_000]
-        var observers: [ScreenObserver] = []
-        for count in scales {
-            let observer = ScreenObserver(
-                accessibilityReader: ControlledAccessibilityReader(snapshots: [makeGridSnapshot(count: count)]),
-                screenSource: ControlledScreenSource(),
-                configuration: makeConfiguration()
+        let ownBundleIdentifiers: Set<String> = []
+        let indexes = scales.map { count -> RawHitTestIndex in
+            let snapshot = makeGridSnapshot(count: count)
+            return RawHitTestIndex(
+                snapshot: snapshot,
+                generation: 1,
+                valueClassification: ObservationValuePolicy.classify(snapshot),
+                ownProcessID: -1,
+                ownBundleIdentifiers: ownBundleIdentifiers
             )
-            _ = try await observer.currentDetailedObservation()
-            observers.append(observer)
         }
 
-        let clock = ContinuousClock()
-        let denominatorFloor = Duration.milliseconds(1)
-        func probeRound(on observer: ScreenObserver) async -> Int {
+        @Sendable func probeRound(on index: RawHitTestIndex) -> Int {
             var hits = 0
             for probe in 0..<200 {
                 let x = Double((probe % 100) * 20 + 5)
                 let y = Double((probe / 100) * 20 + 5)
-                if await observer.hitTest(Point(x: x, y: y)) != nil {
+                if index.hitTest(Point(x: x, y: y)) != nil {
                     hits += 1
                 }
             }
             return hits
         }
-        func medianProbeDuration(on observer: ScreenObserver) async -> (hits: Int, duration: Duration) {
-            _ = await probeRound(on: observer)
-            var durations: [Duration] = []
-            var lastHits = 0
-            for _ in 0..<5 {
-                let start = clock.now
-                lastHits = await probeRound(on: observer)
-                durations.append(start.duration(to: clock.now))
-            }
-            durations.sort()
-            return (lastHits, durations[2])
+        for index in indexes {
+            #expect(probeRound(on: index) == 200)
         }
+        #expect(indexes[indexes.count - 1].hitTest(Point(x: 9999, y: 9999)) == nil)
 
-        var durations: [Duration] = []
-        for observer in observers {
-            let measured = await medianProbeDuration(on: observer)
-            #expect(measured.hits == 200)
-            durations.append(measured.duration)
-        }
-
-        #expect(await observers[observers.count - 1].hitTest(Point(x: 9999, y: 9999)) == nil)
+        let denominatorFloor = Duration.milliseconds(1)
+        let durations = await fastestThreadCPUTimes(indexes.map { index in
+            { @Sendable in _ = probeRound(on: index) }
+        })
         for step in 0..<(durations.count - 1) {
             let base = max(durations[step], denominatorFloor)
             #expect(
                 durations[step + 1] < base * 3,
-                "hitTest scaling regressed between \(scales[step]) and \(scales[step + 1]) elements: \(durations[step]) -> \(durations[step + 1]) (linear step must stay below 3x, quadratic would be ~4x; all medians: \(durations))"
+                "hitTest scaling regressed between \(scales[step]) and \(scales[step + 1]) elements: \(durations[step]) -> \(durations[step + 1]) (linear step must stay below 3x, quadratic would be ~4x; fastest CPU times: \(durations))"
             )
         }
         let overallBase = max(durations[0], denominatorFloor)
         #expect(
             durations[durations.count - 1] < overallBase * 8,
-            "hitTest scaling regressed between \(scales[0]) and \(scales[scales.count - 1]) elements: \(durations[0]) -> \(durations[durations.count - 1]) (linear 4x input must stay below 8x, quadratic would be ~16x; all medians: \(durations))"
+            "hitTest scaling regressed between \(scales[0]) and \(scales[scales.count - 1]) elements: \(durations[0]) -> \(durations[durations.count - 1]) (linear 4x input must stay below 8x, quadratic would be ~16x; fastest CPU times: \(durations))"
         )
-        for observer in observers {
-            await observer.stop()
-        }
     }
 }

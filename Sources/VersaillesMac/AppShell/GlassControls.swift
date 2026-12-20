@@ -27,10 +27,10 @@ struct SetupButtonStyle: ButtonStyle {
 struct ControlGlass: View {
     @Environment(\.accessibilityReduceTransparency) private var opaque
     var selected = false
-    private let blue = Color(dobra: 0x0865df)
+    private let graphite = Color(dobra: 0x373431)
 
     var body: some View {
-        Capsule().fill(selected ? blue : .primary.opacity(0.055))
+        Capsule().fill(selected ? graphite : .primary.opacity(0.055))
             .background {
                 if opaque {
                     Capsule().fill(Color(nsColor: .controlBackgroundColor))
@@ -83,7 +83,7 @@ struct SetupFieldStyle: TextFieldStyle {
                 } else {
                     shape.fill(.thinMaterial)
                 }
-                shape.strokeBorder(focused ? Color.setupBlue : .primary.opacity(0.14), lineWidth: focused ? 2 : 1)
+                shape.strokeBorder(focused ? Color.setupAccent : .primary.opacity(0.14), lineWidth: focused ? 2 : 1)
             }
     }
 }
@@ -127,7 +127,7 @@ struct MareProgress: View {
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduced || !visible)) { time in
             Circle().trim(from: 0, to: 0.74)
-                .stroke(Color.setupBlue.gradient, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                .stroke(Color.setupAccent.gradient, style: StrokeStyle(lineWidth: 3, lineCap: .round))
                 .rotationEffect(.degrees(reduced ? 0 : time.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1) * 360))
         }
         .frame(width: 18, height: 18).accessibilityLabel("Em andamento")
@@ -141,7 +141,7 @@ struct MarePrimaryStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .shadow(color: Color.setupBlue.opacity(enabled ? 0.2 : 0), radius: hovered ? 9 : 5, y: 4)
+            .shadow(color: Color.setupAccent.opacity(enabled ? 0.2 : 0), radius: hovered ? 9 : 5, y: 4)
             .brightness(hovered && enabled ? 0.055 : 0)
             .opacity(enabled ? 1 : 0.48)
             .scaleEffect(!reduced && configuration.isPressed ? 0.96 : 1)
@@ -158,7 +158,7 @@ struct SetupWarning: View {
     var body: some View {
         let amber = Color(dobra: scheme == .dark ? 0xffbd7a : 0x963d00)
         HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Image(systemName: "exclamationmark.triangle.fill")
+            AzougueIcon(systemName: "exclamationmark.triangle.fill")
                 .foregroundStyle(amber).accessibilityHidden(true)
             if compact {
                 Text(verbatim: message).lineLimit(1).help(message)
@@ -172,5 +172,28 @@ struct SetupWarning: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(compact ? 0 : 8)
         .background(amber.opacity(compact ? 0 : 0.09), in: RoundedRectangle(cornerRadius: 9))
+    }
+}
+
+struct AzougueIcon: View {
+    let systemName: String
+
+    var body: some View {
+        Image(systemName: systemName)
+            .symbolRenderingMode(.hierarchical)
+            .foregroundStyle(LinearGradient(colors: [.white, .action], startPoint: .top, endPoint: .bottom))
+            .padding(3)
+            .background(Color(dobra: 0x191a1d), in: Circle())
+            .overlay(Circle().strokeBorder(Color.mercury, lineWidth: 0.8))
+    }
+}
+
+struct AzougueLabel: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 6) {
+            configuration.icon.foregroundStyle(Color.reflection).padding(4)
+                .background(Color(dobra: 0x191a1d), in: Circle())
+            configuration.title
+        }
     }
 }

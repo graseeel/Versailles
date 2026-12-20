@@ -151,7 +151,7 @@ struct ProviderModelField: View {
                     Button {
                         listing.load(model: model, draft: draft)
                     } label: {
-                        Label("Listar modelos", systemImage: "list.bullet")
+                        Label("Listar modelos", systemImage: "list.bullet").labelStyle(AzougueLabel())
                             .opacity(listing.loading ? 0 : 1)
                     }
                     .buttonStyle(SetupButtonStyle()).fixedSize()

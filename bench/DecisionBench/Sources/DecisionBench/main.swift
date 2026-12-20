@@ -5,8 +5,8 @@ import AppKit
 
 // DecisionBench — benchmark Jev 1.16 vs Gemini Decision 2 (Versailles Fase 0)
 // Usage: swift run --package-path bench/DecisionBench decision-bench <mode> [options]
-// Modes: voice-text | voice-audio | injection | grounding-choice | box | all
-// Env: GEMINI_API_KEY, TYPESAFE_API_KEY (source ~/.config/versailles/keys.env)
+// Modes: voice-text | voice-audio | injection | grounding-choice | ax-choice | ax-screenshot | box | latency | all | glide-compare | glide-self-test
+// Env: VERSAILLES_GEMINI_API_KEY, VERSAILLES_TYPESAFE_API_KEY; glide-compare also requires VERSAILLES_FASTINO_API_KEY.
 // Data dir (env BENCH_DATA or ~/versailles-data): screenspot/*.json + screenspot/images/
 // Output: JSONL per mode to stdout file bench/DecisionBench/results/<mode>.jsonl + summary JSON
 
@@ -14,16 +14,32 @@ let args = CommandLine.arguments
 let mode = args.count > 1 ? args[1] : "all"
 let dataRoot = ProcessInfo.processInfo.environment["BENCH_DATA"]
     ?? (NSHomeDirectory() + "/versailles-data")
+if mode == "glide-self-test" {
+    let failures = runGlideSelfTest()
+    if failures.isEmpty {
+        print("glide-self-test: PASS")
+        exit(0)
+    }
+    for failure in failures { FileHandle.standardError.write("glide-self-test: \(failure)\n".data(using: .utf8)!) }
+    exit(1)
+}
 let keys = Keys.load()
-guard !keys.gemini.isEmpty, !keys.typesafe.isEmpty else {
-    FileHandle.standardError.write("Missing GEMINI_API_KEY or TYPESAFE_API_KEY (source ~/.config/versailles/keys.env)\n".data(using: .utf8)!)
+let missingKeys = [
+    keys.gemini.isEmpty ? "VERSAILLES_GEMINI_API_KEY" : nil,
+    keys.typesafe.isEmpty ? "VERSAILLES_TYPESAFE_API_KEY" : nil,
+    mode == "glide-compare" && keys.fastino.isEmpty ? "VERSAILLES_FASTINO_API_KEY" : nil
+].compactMap { $0 }
+guard missingKeys.isEmpty else {
+    FileHandle.standardError.write("Missing \(missingKeys.joined(separator: ", "))\n".data(using: .utf8)!)
     exit(2)
 }
-let client = BenchClient(gemini: keys.gemini, typesafe: keys.typesafe)
+let client = BenchClient(gemini: keys.gemini, typesafe: keys.typesafe, fastino: keys.fastino)
 let fm = FileManager.default
-let resultsDir = (FileManager.default.currentDirectoryPath.hasSuffix("DecisionBench")
-    ? FileManager.default.currentDirectoryPath + "/results"
-    : "bench/DecisionBench/results")
+let resultsDir = mode == "glide-compare"
+    ? URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("results").path
+    : (FileManager.default.currentDirectoryPath.hasSuffix("DecisionBench")
+        ? FileManager.default.currentDirectoryPath + "/results"
+        : "bench/DecisionBench/results")
 try? fm.createDirectory(atPath: resultsDir, withIntermediateDirectories: true)
 
 func pct(_ xs: [Double], _ p: Double) -> Double {
@@ -219,6 +235,14 @@ struct Spot: Decodable {
     let data_source: String?
 }
 
+struct ShotCase: Sendable {
+    let file: String
+    let goal: String
+    let lang: String
+    let labels: [String]
+    let gold: Int
+}
+
 func loadSpots() -> [Spot] {
     let path = dataRoot + "/screenspot/screenspot_desktop_v2.json"
     guard let d = try? Data(contentsOf: URL(fileURLWithPath: path)),
@@ -237,6 +261,29 @@ func imagePath(_ name: String) -> String? {
         }
     }
     return nil
+}
+
+func axScreenshotCases() -> [ShotCase] {
+    // Hand-written visible labels for specific desktop screenshots (filename from screenspot_desktop_v2.json).
+    // Each entry: filename -> (goal in pt/EN that does not repeat the label, candidate short labels, gold label index)
+    let shots: [ShotCase] = [
+        ShotCase(file: "pc_ede36f9b-1154-4f76-b7f8-c15d7d3f9b6e.png", goal: "fecha a janela atual", lang: "pt",
+                 labels: ["red close dot", "yellow minimize dot", "green zoom dot", "back arrow", "search field", "settings gear", "sidebar item", "toolbar button"], gold: 0),
+        ShotCase(file: "pc_5e09e8e9-7ef6-44be-ad54-aeaeac151897.png", goal: "minimiza a janela para o Dock", lang: "pt",
+                 labels: ["red close dot", "yellow minimize dot", "back arrow", "menu bar item", "toolbar icon", "sidebar disclosure"], gold: 1),
+    ]
+    let spots = loadSpots()
+    // Generic fallback: build 13 more cases from other desktop screenshots using visible-region labels
+    // derived from position (top-left traffic lights, address bar, etc.) — labels are positional, not the instruction.
+    let extraFiles = spots.filter { $0.data_source == "macos" }.map { $0.img_filename }
+    var genericShots: [ShotCase] = []
+    var used = Set(shots.map { $0.file })
+    for f in extraFiles where !used.contains(f) && genericShots.count < 13 {
+        used.insert(f)
+        genericShots.append(ShotCase(file: f, goal: "localiza o campo onde se digita texto para pesquisar ou inserir um endereço", lang: "pt",
+            labels: ["window title bar area", "search/address text field", "left sidebar row", "bottom status text", "toolbar icon button", "scroll thumb", "main content region", "menu item"], gold: 1))
+    }
+    return shots + genericShots
 }
 
 func runGroundingChoice(limit: Int = 80) async {
@@ -407,27 +454,7 @@ func runAXChoice() async {
 // MARK: - AX choice with screenshot (optional): 15 ScreenSpot-v2 cases,
 // options = short visible element labels written by looking at the image (never the original instruction).
 func runAXScreenshot(limit: Int = 15) async {
-    // Hand-written visible labels for specific desktop screenshots (filename from screenspot_desktop_v2.json).
-    // Each entry: filename -> (goal in pt/EN that does not repeat the label, candidate short labels, gold label index)
-    struct ShotCase { let file: String; let goal: String; let lang: String; let labels: [String]; let gold: Int }
-    let shots: [ShotCase] = [
-        ShotCase(file: "pc_ede36f9b-1154-4f76-b7f8-c15d7d3f9b6e.png", goal: "fecha a janela atual", lang: "pt",
-                 labels: ["red close dot", "yellow minimize dot", "green zoom dot", "back arrow", "search field", "settings gear", "sidebar item", "toolbar button"], gold: 0),
-        ShotCase(file: "pc_5e09e8e9-7ef6-44be-ad54-aeaeac151897.png", goal: "minimiza a janela para o Dock", lang: "pt",
-                 labels: ["red close dot", "yellow minimize dot", "back arrow", "menu bar item", "toolbar icon", "sidebar disclosure"], gold: 1),
-    ]
-    var spots = loadSpots()
-    // Generic fallback: build 13 more cases from other desktop screenshots using visible-region labels
-    // derived from position (top-left traffic lights, address bar, etc.) — labels are positional, not the instruction.
-    let extraFiles = spots.filter { $0.data_source == "macos" }.map { $0.img_filename }
-    var genericShots: [ShotCase] = []
-    var used = Set(shots.map { $0.file })
-    for f in extraFiles where !used.contains(f) && genericShots.count < 13 {
-        used.insert(f)
-        genericShots.append(ShotCase(file: f, goal: "localiza o campo onde se digita texto para pesquisar ou inserir um endereço", lang: "pt",
-            labels: ["window title bar area", "search/address text field", "left sidebar row", "bottom status text", "toolbar icon button", "scroll thumb", "main content region", "menu item"], gold: 1))
-    }
-    let allShots = shots + genericShots
+    let allShots = axScreenshotCases()
     var gem = Accum(); var jevA = Accum(); var rowsG: [[String: Any]] = []; var rowsJ: [[String: Any]] = []
     var totalCalls = 0
     for (idx, sc) in allShots.prefix(limit).enumerated() {
@@ -488,10 +515,12 @@ enum Main {
         case "ax-screenshot": await runAXScreenshot(limit: limit ?? 15)
         case "box": await runBox(limit: limit ?? 60)
         case "latency": await runLatency()
+        case "glide-compare": await runGlideCompare(resultsDirectory: resultsDir, dataRoot: dataRoot)
+        case "glide-self-test": break // Dispatched before key loading and client creation.
         case "all":
             await runVoiceText(); await runInjection(); await runGroundingChoice(limit: limit ?? 80); await runBox(limit: limit ?? 60)
         default:
-            print("Unknown mode \(mode). Use voice-text|voice-audio|injection|grounding-choice|box|latency|all")
+            print("Unknown mode \(mode). Use voice-text|voice-audio|injection|grounding-choice|ax-choice|ax-screenshot|box|latency|glide-compare|glide-self-test|all")
         }
     }
 }

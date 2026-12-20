@@ -69,6 +69,13 @@ struct DobraMotion {
     let reduced: Bool
     var duration: TimeInterval { reduced ? 0.16 : closing ? 0.657 : opening ? 0.85 : 0.38 }
 
+    /// Seconds from `start` until the pill's text reaches full readability.
+    var readableDelay: TimeInterval {
+        if closing { return 0 }
+        if reduced { return 0.16 }
+        return opening ? 0.62 : 0.16
+    }
+
     // Resume from the visible drop when a new state or a dismissal interrupts the pull.
     static func transition(from previous: Self?, at now: Double, width: CGFloat,
                            closing: Bool, reduced: Bool) -> Self {

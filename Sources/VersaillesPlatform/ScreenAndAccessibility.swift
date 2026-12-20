@@ -109,14 +109,46 @@ public struct AccessibilityChange: Hashable, Codable, Sendable {
     }
 }
 
+/// The application in front, with Versailles itself kept apart from "unknown".
+///
+/// `AccessibilityReader.frontmostApplication()` answers nil both when nothing could be determined and
+/// when Versailles is in front (it never sends accessibility requests to its own process). Consumers that
+/// must tell the two apart, such as the observer feeding the safety gate, read this value instead.
+public enum FrontmostResolution: Hashable, Sendable {
+    /// Another application is in front.
+    case external(AppRef)
+    /// Versailles itself is in front; it is never observed through accessibility.
+    case ownProcess(AppRef)
+    /// No application could be determined.
+    case unknown
+
+    /// The application in front, own process included; nil only when unknown.
+    public var application: AppRef? {
+        switch self {
+        case let .external(app), let .ownProcess(app): app
+        case .unknown: nil
+        }
+    }
+}
+
 /// Reads accessibility trees and performs accessibility actions while owning platform element handles.
+///
+/// Own process: an implementation never sends an accessibility request to Versailles' own process.
+/// For it, `frontmostApplication()` is nil, `frontmostResolution()` is `.ownProcess`, `snapshot` is an
+/// empty snapshot of the own application, a hit test over an own window is a synthetic own surface without
+/// a handle, and `changes(for:)` finishes at once (`docs/arquitetura/contratos.md`).
 public protocol AccessibilityReader: Sendable {
-    /// Returns the frontmost application, when one exists.
+    /// Returns the frontmost application, when one exists; nil when unknown or when Versailles is in front.
     func frontmostApplication() async throws -> AppRef?
+    /// Returns the frontmost application, telling Versailles itself apart from an unknown answer.
+    func frontmostResolution() async throws -> FrontmostResolution
     /// Captures an accessibility snapshot matching a query.
     func snapshot(_ query: AccessibilityQuery) async throws -> AccessibilitySnapshot
     /// Returns the deepest known element at a global screen point.
     func element(at point: Point) async throws -> ScreenElement?
+    /// Returns the deepest element of `app` at a global screen point. The request is addressed to `app`
+    /// alone, so callers that know the target application should prefer this to `element(at:)`.
+    func element(at point: Point, in app: AppRef) async throws -> ScreenElement?
     /// Performs a named accessibility action on an element.
     func perform(_ actionName: String, on element: ElementID) async throws
     /// Sets the value of an element.
@@ -125,4 +157,21 @@ public protocol AccessibilityReader: Sendable {
     func focus(_ element: ElementID) async throws
     /// Streams accessibility changes, optionally scoped to one application.
     func changes(for app: AppRef?) -> AsyncStream<AccessibilityChange>
+}
+
+extension AccessibilityReader {
+    /// Default for readers that cannot recognize their own process: nil from `frontmostApplication()`
+    /// is unknown.
+    public func frontmostResolution() async throws -> FrontmostResolution {
+        guard let app = try await frontmostApplication() else { return .unknown }
+        return .external(app)
+    }
+
+    /// Default for readers without a per-application hit test: the global hit, unless it is known to
+    /// belong to another application.
+    public func element(at point: Point, in app: AppRef) async throws -> ScreenElement? {
+        guard let hit = try await element(at: point) else { return nil }
+        if let owner = hit.app, owner.pid != app.pid { return nil }
+        return hit
+    }
 }

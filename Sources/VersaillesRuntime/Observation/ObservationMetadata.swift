@@ -284,9 +284,32 @@ extension ScreenObserverError: LocalizedError {
 
 /// Pure metadata extraction helpers shared by the observer and its tests.
 enum ObservationMetadataExtractor {
+    /// `focusedApp` nil means unknown; Versailles in front must use `make(snapshot:frontmost:...)`.
     static func make(
         snapshot: AccessibilitySnapshot,
         focusedApp: AppRef?,
+        image: ImagePayload?,
+        ownProcessID: Int32?,
+        ownBundleIdentifiers: Set<String>,
+        valueClassification: ObservationValueClassification? = nil
+    ) -> ObservationMetadata {
+        make(
+            snapshot: snapshot,
+            frontmost: focusedApp.map(FrontmostResolution.external) ?? .unknown,
+            image: image,
+            ownProcessID: ownProcessID,
+            ownBundleIdentifiers: ownBundleIdentifiers,
+            valueClassification: valueClassification
+        )
+    }
+
+    /// The focused application is the one in front, Versailles included: when the reader reports
+    /// `.ownProcess`, the own app is the focused app even if the snapshot is of an external app, so the
+    /// gate's own-UI rule (`isOwnConfirmationUI`, `.selfApproval`) holds. The observer passes an answer
+    /// at least as new as the snapshot in that case. Only an unknown answer falls back to the snapshot.
+    static func make(
+        snapshot: AccessibilitySnapshot,
+        frontmost: FrontmostResolution,
         image: ImagePayload?,
         ownProcessID: Int32?,
         ownBundleIdentifiers: Set<String>,
@@ -323,7 +346,7 @@ enum ObservationMetadataExtractor {
             )
         }
         return ObservationMetadata(
-            focusedApp: focusedApp ?? snapshot.app,
+            focusedApp: frontmost.application ?? snapshot.app,
             focusedElement: focusedElement,
             elementOwners: elementOwners,
             secureElementIDs: secureElementIDs,

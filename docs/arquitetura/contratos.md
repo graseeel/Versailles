@@ -272,13 +272,23 @@ Configuração e registro:
   - `CaptureConfiguration`: `display: DisplayID?`, `maxDimension: Int`, `format: .jpeg(quality) | .png`, `idleFPS`, `activeFPS`, `changeThreshold`, `excludeOwnWindows: Bool`, `showsCursor: Bool`.
 - `AccessibilityReader` (ler e agir via AX, com um único dono na plataforma porque compartilha o cache de handles):
   - `frontmostApplication() async throws -> AppRef?`;
+  - `frontmostResolution() async throws -> FrontmostResolution` (aditivo, 19/12/2026), com `.external(AppRef)`, `.ownProcess(AppRef)` e `.unknown`. Há uma implementação padrão no protocolo, que traduz `nil` de `frontmostApplication()` como `.unknown`;
   - `snapshot(_ query: AccessibilityQuery) async throws -> AccessibilitySnapshot`;
   - `element(at: Point) async throws -> ScreenElement?`;
+  - `element(at: Point, in app: AppRef) async throws -> ScreenElement?` (aditivo, 19/12/2026): hit test endereçado só a `app`. Quem conhece o app alvo deve preferir esta forma. A implementação padrão filtra o resultado de `element(at:)` pelo dono;
   - `perform(_ actionName: String, on: ElementID) async throws`;
   - `setValue(_ value: String, on: ElementID) async throws`;
   - `focus(_ element: ElementID) async throws`;
   - `changes(for app: AppRef?) -> AsyncStream<AccessibilityChange>`.
   - `AccessibilityQuery`: `app: AppRef?` (nil = frente), `maxElements`, `maxDepth`, `interactiveOnly: Bool`, `includeOffscreen: Bool`, `roles: Set<ElementRole>?`.
+  - **O próprio processo (issue #5).** Nenhuma implementação envia pedido AX ao processo do Versailles. Um pedido ao próprio pid é atendido dentro do processo, na thread de quem chama, e levou o AppKit e o SwiftUI para fora da main no travamento do “Teste final”. Para o próprio processo, o contrato é:
+    - `frontmostApplication()` devolve `nil`, e `frontmostResolution()` devolve `.ownProcess`. Assim, `nil` continua compatível, mas quem precisa distinguir “sou eu” de “desconhecido” usa `frontmostResolution()`. É o caso do `ScreenObserver`, que alimenta o `focusedApp` do gate;
+    - `snapshot` com o próprio app, explícito ou resolvido pela frente, devolve um snapshot **vazio** do próprio app (`elements == []`, `focusedElement == nil`), sem exigir permissão, e descarta os handles anteriores;
+    - `element(at:)`, sem alvo, é *fail-closed*: se **qualquer** janela própria visível contém o ponto, devolve uma superfície própria sintética, sem AX. A ordem z e a camada não importam. Essa superfície tem `rawRole == "AXWindow"`, `app` igual ao próprio app, `isEnabled == false` e nenhum handle, então ações nela dão `elementNotFound`. O hit test global só roda quando nenhuma janela própria contém o ponto;
+    - `element(at:in:)` com o próprio app devolve a mesma superfície sintética, sem AX. Com um app externo, o pedido vai só para aquele pid;
+    - `element(at:in:)` responde qual é o elemento **daquele app** no ponto, e não o que um clique ali atingiria. Uma janela nossa por cima do ponto não aparece nessa resposta. Quem valida um clique por coordenada precisa, além disso, do fato “há UI própria no ponto”, que é o A5 da nota do Le Nôtre;
+    - `perform`, `setValue` e `focus` num handle do próprio processo dão `VersaillesError.unsupported`;
+    - `changes(for: próprio)` termina na hora, e o stream de todos os apps nunca observa o próprio pid.
 - `InputDriver`:
   - `execute(_ primitive: InputPrimitive) async throws`, onde `InputPrimitive` é um de: `moveMouse(to)`, `mouseDown(button, at)`, `mouseUp(button, at)`, `click(button, at, count)`, `scroll(at, dx, dy)`, `press(KeyCombo)`, `typeText(String)`.
   - `var userActivity: AsyncStream<UserInputEvent> { get }`, só com o input real da pessoa; os eventos injetados pelo agente são marcados e filtrados. `UserInputEvent`: `escapePressed(Date)`, `mouseMoved`, `mouseClicked`, `keyPressed`.
@@ -307,7 +317,7 @@ Configuração e registro:
   - `secret(for ref: SecretRef) async throws -> Secret?`;
   - `setSecret(_ secret: Secret, for ref: SecretRef) async throws`;
   - `removeSecret(for ref: SecretRef) async throws`.
-  - Implementação portável incluída: `EnvironmentSecretStore`, com o mapa de `SecretRef` para variável de ambiente (`provider.jev.apiKey` → `TYPESAFE_API_KEY`, `provider.gemini.apiKey` → `GEMINI_API_KEY`, `provider.openrouter.apiKey` → `OPENROUTER_API_KEY`, `provider.openai.apiKey` → `OPENAI_API_KEY`, `provider.anthropic.apiKey` → `ANTHROPIC_API_KEY`). Escrever nele lança `unsupported`.
+  - Implementação portável incluída: `EnvironmentSecretStore`, com o mapa de `SecretRef` para variável de ambiente (`provider.jev.apiKey` → `VERSAILLES_TYPESAFE_API_KEY`, `provider.gemini.apiKey` → `VERSAILLES_GEMINI_API_KEY`, `provider.openrouter.apiKey` → `VERSAILLES_OPENROUTER_API_KEY`, `provider.quebragalho.apiKey` e `provider.quebragalho-anthropic.apiKey` → `VERSAILLES_QUEBRAGALHO_API_KEY`, `provider.openai.apiKey` → `OPENAI_API_KEY`, `provider.anthropic.apiKey` → `ANTHROPIC_API_KEY`). Os quatro nomes antigos de TypeSafe, Gemini, OpenRouter e QuebraGalho sem prefixo não são lidos. Escrever nele lança `unsupported`.
 - `HardwareProfileProvider`:
   - `current() async -> HardwareInfo`.
   - `HardwareInfo`: `chip: String`, `architecture: String`, `physicalMemoryBytes: UInt64`, `performanceCores: Int?`, `efficiencyCores: Int?`, `hasNeuralEngine: Bool`, `osName: String`, `osVersion: OperatingSystemVersion` ou equivalente portátil.

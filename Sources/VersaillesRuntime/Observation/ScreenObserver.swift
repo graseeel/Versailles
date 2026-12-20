@@ -196,9 +196,10 @@ private final class CaptureActivityController: @unchecked Sendable {
 }
 
 /// Bounded frontmost-application lookup. A platform reader that never answers cannot hold the whole
-/// observation open; the timeout path simply leaves the snapshot's factual root application as fallback.
+/// observation open; the timeout path (and a reader error) answer `.unknown`, which leaves the
+/// snapshot's factual root application as fallback. Versailles in front stays `.ownProcess`.
 private final class FrontmostApplicationLookup: @unchecked Sendable {
-    private let waiter: ObserverValueWaiter<AppRef?>
+    private let waiter: ObserverValueWaiter<FrontmostResolution>
     private let sourceTask: Task<Void, Never>
     private let timeoutTask: Task<Void, Never>
 
@@ -207,10 +208,10 @@ private final class FrontmostApplicationLookup: @unchecked Sendable {
         timeout: Duration,
         clock: any ObservationClock
     ) {
-        let waiter = ObserverValueWaiter<AppRef?>()
+        let waiter = ObserverValueWaiter<FrontmostResolution>()
         self.waiter = waiter
         self.sourceTask = Task {
-            let value = try? await accessibilityReader.frontmostApplication()
+            let value = (try? await accessibilityReader.frontmostResolution()) ?? .unknown
             waiter.complete(value)
         }
         self.timeoutTask = Task {
@@ -218,18 +219,18 @@ private final class FrontmostApplicationLookup: @unchecked Sendable {
                 if timeout > .zero {
                     try await clock.sleep(for: timeout)
                 }
-                waiter.complete(nil)
+                waiter.complete(.unknown)
             } catch {
                 // A completed lookup cancels the timeout before it can publish the fallback.
             }
         }
     }
 
-    func value() async -> AppRef? {
+    func value() async -> FrontmostResolution {
         let value = await withTaskCancellationHandler {
             await waiter.wait()
         } onCancel: {
-            waiter.complete(nil)
+            waiter.complete(.unknown)
         }
         sourceTask.cancel()
         timeoutTask.cancel()
@@ -630,7 +631,18 @@ public actor ScreenObserver: DetailedObserver {
             clock: clock
         )
         let rawSnapshot = try await accessibilityReader.snapshot(configuration.snapshotQuery)
-        let focusedApp = await frontmostLookup.value()
+        var frontmost = await frontmostLookup.value()
+        if case let .ownProcess(own) = frontmost, rawSnapshot.app.pid != own.pid {
+            // The lookup started before the snapshot, so an own-process answer may predate an external
+            // snapshot (Versailles just handed the focus back). Ask again now that the snapshot is done;
+            // only an answer newer than the snapshot may override it, and no answer keeps the safe side.
+            let recheck = await FrontmostApplicationLookup(
+                accessibilityReader: accessibilityReader,
+                timeout: configuration.frontmostLookupTimeout,
+                clock: clock
+            ).value()
+            if recheck != .unknown { frontmost = recheck }
+        }
         try Task.checkCancellation()
         guard operationEpoch == invalidationEpoch else { throw CancellationError() }
 
@@ -662,7 +674,7 @@ public actor ScreenObserver: DetailedObserver {
         let plannerSnapshot = plannerFacingSnapshot(from: rawSnapshot, valueClassification: valueClassification)
         var metadata = ObservationMetadataExtractor.make(
             snapshot: rawSnapshot,
-            focusedApp: focusedApp,
+            frontmost: frontmost,
             image: image,
             ownProcessID: configuration.ownProcessID,
             ownBundleIdentifiers: ownBundleIdentifiers,

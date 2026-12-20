@@ -46,8 +46,16 @@ public final class ScriptedAccessibilityReader: AccessibilityReader, @unchecked 
         try await base.snapshot(query)
     }
 
+    public func frontmostResolution() async throws -> FrontmostResolution {
+        try await base.frontmostResolution()
+    }
+
     public func element(at point: Point) async throws -> ScreenElement? {
         try await base.element(at: point)
+    }
+
+    public func element(at point: Point, in app: AppRef) async throws -> ScreenElement? {
+        try await base.element(at: point, in: app)
     }
 
     public func perform(_ actionName: String, on element: ElementID) async throws {

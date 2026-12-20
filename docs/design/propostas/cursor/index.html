@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="pt-BR">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Versailles · Estudo de cursor</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f8f7f3;color:#202227;font:15px -apple-system,BlinkMacSystemFont,system-ui,sans-serif}
+main{width:min(1180px,92%);margin:auto;padding:28px 0}
+header,footer,section,nav,button,.bar,.tools{display:flex;align-items:center}
+header,footer,section{justify-content:space-between}
+header{border-bottom:1px solid #dad9d3;padding-bottom:20px;font-size:19px;letter-spacing:-.6px}
+small,footer{font:11px ui-monospace,monospace;letter-spacing:.12em;text-transform:uppercase}
+h1{font:normal clamp(42px,5vw,78px)/1 Georgia,serif;letter-spacing:-.055em;margin:0}
+section{margin:36px 0 26px;flex-wrap:wrap;gap:20px}
+nav,.tools{gap:10px}
+button{background:transparent;color:inherit;border:1px solid #d7d6d0;border-radius:30px;font:500 14px system-ui;padding:10px 16px;cursor:pointer;gap:10px}
+button:hover{border-color:#525565}
+button[aria-pressed=true]{background:#23252c;color:white;border-color:#23252c}
+nav button{flex:1;text-align:left;border-radius:18px;padding:22px 16px;gap:18px;font-size:14px;line-height:1.4}
+nav svg{width:64px;flex:none}
+strong{font-size:21px;display:block;letter-spacing:-.6px;margin-bottom:4px}
+nav span{display:block;opacity:.8}
+article{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:18px}
+.screen{container-type:inline-size;border-radius:20px;overflow:hidden;background:linear-gradient(145deg,#d6f6ff,#79acff 55%,#4767e6);color:#202331;--paper:#fff;--line:#dedee4;--input:#f5f5f7}
+.dark{background:linear-gradient(145deg,#25204e,#132950 55%,#070f2b);color:white;--paper:#292931;--line:#43434e;--input:#202027}
+.scene{position:relative;height:65cqw;font-size:2.6cqw;background:radial-gradient(ellipse 105% 100% at 15% 115%,transparent 65%,#ffffff38 65.4%,transparent 88%),radial-gradient(ellipse 85% 130% at 108% 120%,#422be878 65%,#bbaaff77 65.4%,transparent 88%)}
+.bar{height:5.5cqw;background:#ffffff30;padding:0 3cqw;gap:3cqw;font-size:2.2cqw}
+.dark .bar{background:#0003}
+time{margin-left:auto}
+.window{position:absolute;inset:14cqw 12cqw 10cqw;background:var(--paper);border-radius:2.6cqw;box-shadow:0 3cqw 7cqw #030e3350,0 0 0 .15cqw #0002}
+.title{text-align:center;border-bottom:.17cqw solid var(--line);line-height:8cqw;font-weight:600}
+.title:before{content:"";position:absolute;left:3cqw;top:3cqw;width:2cqw;height:2cqw;border-radius:50%;background:#ff6159;box-shadow:3.3cqw 0 #ffbd44,6.6cqw 0 #28ca42}
+h2{margin:4cqw 5cqw 2cqw;font-size:3.8cqw;letter-spacing:-.14cqw}
+.field{margin:auto;width:66cqw;height:8cqw;background:var(--input);border-radius:1.5cqw;padding:0 2cqw;display:flex;align-items:center;gap:1.5cqw}
+.field:before{content:"";width:3cqw;height:3cqw;border:.3cqw solid #9698a2;border-radius:100%}
+.active{outline:.45cqw solid #4998ff}
+.active:after{content:"";height:3cqw;width:.3cqw;background:#368afa;margin-left:-1.4cqw}
+.add{position:absolute;right:5cqw;bottom:3cqw;background:#1169ed;color:white;padding:1cqw 2cqw;border-radius:1.2cqw;font-weight:500}
+.pointer,.ring{position:absolute;pointer-events:none;transform-origin:0 0}
+.pointer{width:6cqw;filter:drop-shadow(0 .35cqw .45cqw #0005)}
+.ring{width:10cqw;height:10cqw;border-radius:100%;border:.45cqw solid white;box-shadow:0 0 1cqw #336aff}
+footer{margin-top:18px}
+.track{width:40%;height:2px;background:#ddd}
+.track div{height:100%;background:#235aff;transform-origin:left}
+@media(max-width:850px){nav{flex-direction:column}nav button{width:100%;padding:10px 15px}nav svg{width:40px}strong{font-size:17px;margin:0}article{grid-template-columns:1fr}button{padding:9px}.tools{gap:5px}footer{letter-spacing:0}.track{width:20%}}
+</style>
+<main>
+<header><b>♦ Versailles</b><small>Audran / Cursor</small></header>
+<section><h1>O gesto da seta</h1><div class="tools">
+<button id="replay">↻ Repetir</button><button id="slow" aria-pressed="false">0,25×</button><button id="reduce" aria-pressed="false">Reduzir movimento</button>
+</div></section>
+<nav aria-label="Direções de cursor"></nav>
+<article></article>
+<footer><span id="phase"></span><div class="track"><div></div></div><span>Claro / Escuro</span></footer>
+</main>
+<script>
+const $=s=>document.querySelector(s)
+const shape="M3 3 Q3 1 5 2 L31 23 Q33 25 30 25 L20 25 L26 38 Q27 40 25 41 L21 43 Q19 44 18 42 L12 29 L5 36 Q3 38 3 35 Z"
+const designs=[
+ ["Anil","Uma seta azul com uma gota de luz na cauda.",
+ '<path d="'+shape+'" fill="#254aff" stroke="white" stroke-width="2"/><path d="M18 33Q18 41 22 40Q27 39 18 33" fill="#68faff"/>'],
+ ["Fio","O contorno de menta deixa o alvo à vista.",
+ '<path d="'+shape+'" fill="#10283555" stroke="#082c31" stroke-width="6"/><path d="'+shape+'" fill="none" stroke="#62ffcf" stroke-width="3"/>'],
+ ["Pétala","Uma dobra coral se abre na base da seta.",
+ '<path d="M3 3Q3 1 5 2L32 22Q35 25 31 26L20 27Q32 40 23 43Q17 45 13 29L6 36Q3 39 3 35Z" fill="#ff5265" stroke="#491635" stroke-width="2"/><path d="M5 5L20 26Q29 38 23 41Q18 43 14 27Z" fill="#ffbf74"/>']
+]
+const icon=i=>'<svg aria-hidden="true" viewBox="0 0 36 46" stroke-linejoin="round">'+designs[i][2]+'</svg>'
+const screens=["","dark"].map(theme=>{
+ const el=document.createElement("div")
+ el.className="screen "+theme
+ el.innerHTML=`<div class="scene"><div class="bar"><b>Lembretes</b> Arquivo　 Editar　 Visualizar <time>Ter　 9:41</time></div>
+ <div class="window"><div class="title">Lembretes</div><h2>Hoje</h2><div class="field"></div><div class="add">＋ Novo</div></div>
+ <div class="ring"></div><div class="pointer"></div></div>`
+ $("article").append(el)
+ return ["pointer","ring","field","add"].map(c=>el.querySelector("."+c))
+})
+let t=0,last=performance.now(),slow=false,reduced=matchMedia("(prefers-reduced-motion: reduce)").matches
+const press=(el,v)=>el.setAttribute("aria-pressed",String(v))
+const choices=designs.map(([name,desc],i)=>{
+ const b=document.createElement("button")
+ b.innerHTML=icon(i)+"<div><strong>"+name+"</strong><span>"+desc+"</span></div>"
+ b.onclick=()=>{
+ choices.forEach(el=>press(el,el===b))
+ screens.forEach(([p])=>p.innerHTML=icon(i))
+ t=0
+ }
+ $("nav").append(b)
+ return b
+})
+choices[0].click()
+$("#replay").onclick=()=>t=0
+$("#slow").onclick=e=>press(e.currentTarget,slow=!slow)
+press($("#reduce"),reduced)
+$("#reduce").onclick=e=>{press(e.currentTarget,reduced=!reduced);t=0}
+const clamp=x=>Math.max(0,Math.min(1,x))
+function move(start){
+ const u=clamp((t-start)/210)
+ return reduced?Math.floor(u):u*u*(3-2*u)
+}
+function frame(now){
+ t=(t+Math.min(80,now-last)*(slow?.25:1))%4600
+ last=now
+ const a=move(900),b=move(1580),hit=clamp((t-1220)/390)
+ const x=27+48*a-50*b,y=20+29*a-13*b-(reduced?0:12*(a*(1-a)+b*(1-b)))
+ const active=t>=1220&&t<3050
+ const message="Revisar a apresentação"
+ const value=t<1220?"Novo lembrete":message.slice(0,reduced?(t>=2000?message.length:0):Math.floor(clamp((t-1950)/810)*message.length))
+ for(const [p,r,f,btn] of screens){
+ p.style.left=x-.5+"cqw";p.style.top=y-.5+"cqw"
+ p.style.opacity=reduced?Number(t<3050):Math.min(clamp(t/160),clamp((3210-t)/230))
+ p.style.transform="scale("+(reduced?1:1-.18*Math.sin(Math.PI*Math.min(1,hit*2)))+")"
+ r.style.left=x-5+"cqw";r.style.top=y-5+"cqw"
+ r.style.opacity=reduced||!hit?0:1-hit
+ r.style.transform="scale("+(.2+hit)+")";r.style.transformOrigin="center"
+ btn.style.background=t>=1220&&t<1460?"#093e9b":""
+ f.classList.toggle("active",active)
+ f.style.color=t<1220?"#898994":""
+ if(f.textContent!==value)f.textContent=value
+ }
+ $("#phase").textContent=t<900?"Em repouso":t<1220?"Até o botão":t<1580?"Clique":t<1950?"No campo":t<3050?"Digitando":"Controle devolvido"
+ $(".track div").style.transform="scaleX("+(reduced?0:t/4600)+")"
+ requestAnimationFrame(frame)
+}
+requestAnimationFrame(frame)
+</script>
+</html>

@@ -2,6 +2,68 @@
 
 **Data:** 19/12/2026 · **Peça:** coordenador do ciclo em tempo real (`Sources/VersaillesRuntime/Loop/`)
 
+## Rodada verify — modo de teste por agente e a skill `/verify` (19/12/2026)
+
+Brief `bontemps-verify.md`. Objetivo: todo agente prova a mudança no app real, na bancada imac2, antes de entregar.
+
+### Como usar
+
+1. `zsh scripts/package-app.sh` (sem `--install`).
+2. `sh scripts/verify-app.sh imac2 "abre a Calculadora" [--provider <roteiro.json>] [--app <.app>] [--launcher auto|testhost|open] [--timeout <s>]`.
+3. Conferir `before.png` e `after.png` em `~/versailles-data/verify/<data-hora>-<slug>/` e anexar o caminho na entrega. Saída: 0 `succeeded`, 3 `awaitingConfirmation`, 1 outro resultado, 2 uso, 4 bancada ocupada.
+
+A skill para os agentes está em `~/versailles-briefs/skills/verify/SKILL.md` (fora do repositório; a instalação é com o orquestrador).
+
+### Desenho
+
+- **Modo de teste no app (execução única, sem porta nem socket).** Só liga com `VERSAILLES_AGENT_TEST=1` **e** os dois argumentos `--agent-test-command` e `--agent-test-report`; sem os três, o app não muda (`AgentTestOptions.parse`). Com a variável e os dois argumentos mas um valor inválido (comando vazio, caminho relativo, flag repetida, teto fora de 1–600 s), o app grava um `result.json` de erro e sai. O `main.swift` redireciona stdout e stderr para a pasta do relatório antes de qualquer log. O `MenuController` pula onboarding e demos e entrega a execução ao `AgentTestRunner`, que chama `AppComposition.run(.text(comando))` — o mesmo caminho do "Digitar comando…", sem o diálogo e sem a trava de onboarding concluído. Ao fim, escreve o relatório e chama `NSApp.terminate`.
+- **Relatório:** `before.png` e `after.png` da tela inteira com o `ScreenCaptureKitSource` do app (PNG, janelas próprias incluídas, para a confirmação aparecer); `log.txt` (stdout+stderr redigidos); `result.json` (`AgentTestReport`, versão 1: comando, provedor, resultado, erro, estados com ms, etapas do `LoopTimingBus`, ações do diário, confirmação, interrupções, capturas). As ações vêm das linhas saneadas do `ActionJournal`, nunca de `stepFinished` (que traz o texto digitado). Fala e transcrições não entram. Todo texto passa por `Redactor.redact` + `PrivacyRedactor` padrão (chaves, tokens, cartões, campos seguros). O `result.json` é gravado por último e marca relatório completo.
+- **Provedor roteirizado** (`VERSAILLES_AGENT_TEST_PROVIDER`): `ScriptedDecisionProvider` e `ScriptedPlannerProvider` em `Sources/VersaillesRuntime/AgentTest/`. Os fakes do `VersaillesTestSupport` não entram no alvo do app (mudaria o `Package.swift` e levaria fakes ao produto), então criei dois provedores pequenos, instanciados só nesse modo. Eles respondem só às perguntas feitas, sem imagem, com custo zero. O roteiro é validado ao carregar: chaves desconhecidas, versão, uma única espécie por resposta, `noul` em 0–1 e linhas de plano canônicas. Esgotado o roteiro: decisão `agent_task`/endereçado e plano `done`. Sem a variável, vale a configuração real (`model.load()`); no imac2, sem chaves, só o FastPath age.
+- **Portões de segurança intactos.** O roteiro passa pelo roteador e pelo `SafetyStepGate` reais (teste `AgentTestScriptRoutingTests`: `press cmd+w` → `.confirm`). Em `.confirmationRequested`, o runner espera 600 ms para o painel aparecer, captura `after.png` e chama `app.stop()` (interrupção `.ui`, que cancela a confirmação). O resultado fica `awaitingConfirmation` com `approved: false`. O modo de teste força silêncio (sem TTS) e não abre microfone, então não há confirmação por voz.
+- **Teto de tempo:** `VERSAILLES_AGENT_TEST_TIMEOUT` (padrão 60 s, máximo 600). Estourado o teto, captura, `stop()`, até 10 s de espera e relatório `timedOut`. A corrida roda em tarefas não estruturadas alimentando um stream, e a perdedora é abandonada: `Task.value` ignora cancelamento, então um task group esperaria o turno travado.
+- **Sem pedido de permissão vindo do app:** antes de cada captura, só `CGPreflightScreenCaptureAccess()`. Sem a permissão, o relatório registra o erro e segue. No modo roteirizado, o app não chama `model.load()`, então não lê o Keychain.
+- **Concorrência:** o planejador roteirizado precisa de `generate` síncrono e guarda o cursor com `NSLock`. O `Mutex` do módulo Synchronization seria o recurso atual, mas exige macOS 15 (`@available(macOS 15.0, …)` no `Synchronization.swiftinterface` do SDK 27.2; SE-0433, https://github.com/swiftlang/swift-evolution/blob/main/proposals/0433-mutex.md), e o pacote mira macOS 14.
+
+### Script `verify-app.sh`
+
+- **Lock:** `mkdir ~/.versailles-build/verify/lock` no host (atômico), com o dono gravado. Uma segunda verificação sai com código 4 e uma mensagem clara. Um lock com mais de 20 min é considerado abandonado e assumido com aviso. A saída do script sempre remove o lock e a pasta da execução no host.
+- **Cópia só quando muda:** compara um sha256 de todos os arquivos do bundle (recursos e assinatura incluídos) com o `app.sha256` do host. A cópia usa `ditto -c -k` + `scp` + `ditto -x`, depois `codesign --verify --deep --strict` no host. O app vai para `~/.versailles-build/verify/Versailles.app`, porque o TestHost só executa o que está na lista dele (o repositório e `~/.versailles-build/`). O `~/Applications/Versailles.app` instalado não é tocado.
+- **Lançamento:**
+  - `testhost` (padrão quando o `status` responde em Aqua): o TestHost não repassa ambiente, então o script grava um `launch.sh` com os `export` e um `exec` do app. O `exec` mantém o app filho direto do TestHost, que assim responde pelas permissões (Acessibilidade e Gravação de Tela dele).
+  - `open`: `open -n -W --env … --args …` pelo LaunchServices na sessão gráfica. Aí o app responde pelas próprias permissões. O bundle assinado no macmini tem outro certificado que o do imac2, logo outra requisição designada, e as concessões do `Versailles.app` instalado não valem. **Ainda não testado na bancada** (ver Limites).
+- **Volta:** `scp -r` do relatório para `~/versailles-data/verify/<AAAAmmdd-HHMMSS>-<slug>/` e resumo de 5 linhas (comando, resultado, ações, estados, pasta).
+
+### Prova real (19/12/2026)
+
+- Pacote montado no macmini (`zsh scripts/package-app.sh`).
+- **Caso 1** (`verify-app.sh imac2 "abre a Calculadora" --launcher testhost`): `succeeded`, provedor configurado (FastPath), 1,6 s, `open "com.apple.calculator" → success`, estados `thinking → acting → idle`. O `after.png` mostra a Calculadora aberta. Relatório no macmini: `~/versailles-data/verify/20261219-225852-abre-a-calculadora/`.
+- **Pedido de permissão no imac2 (parei, AB-02):** durante o caso 1, o macOS 27 abriu "“VersaillesTestHost” deseja ignorar o seletor de janelas privadas do sistema para acessar diretamente a tela e o áudio" [Permitir / Abrir Ajustes do Sistema]. Aparece no `after.png`, não no `before.png`. Parece a reconfirmação periódica da Gravação de Tela do ScreenCaptureKit, atribuída ao TestHost. Não cliquei. Avisei o orquestrador, que levou a decisão ao Gabriel.
+- **Caso 2** (depois que o Gabriel aprovou a janela; `verify-app.sh imac2 "Versailles, organiza a Calculadora" --provider ~/versailles-data/bontemps/verify/roteiro-confirmacao.json`, roteiro `open "com.apple.calculator"`, `press cmd+w`, `done`): saída 3, `awaitingConfirmation`, `approved: false`, interrupção `ui`, nenhuma ação executada. O `after.png` mostra a cápsula de confirmação e nenhuma janela de permissão, e a Calculadora não abriu. Relatório no macmini: `~/versailles-data/verify/20261219-230648-versailles-organiza-a-calculadora/`. Achado: no app real, o portão já pediu confirmação no `open` ("Confirmar ação de risco baixo: abrir o app com.apple.calculator em Finder"), e não só no `cmd+w` como no teste de unidade. É o portão completo do ciclo, com o contexto real da sessão (Finder em foco, passo do planejador). Isso merece um olhar do Vauban, porque pedir confirmação para abrir um app pode ser zelo demais. No `result.json`, o risco sai como número (`RiskLevel` codifica como inteiro: 1 = baixo).
+- **Teste local sem permissão** (macmini): relatório `error` com "screen recording is not granted", sem nenhuma janela de permissão.
+
+### Limites
+
+- O lançador `open` ainda não foi exercitado na bancada. Por desenho, ele exige concessões próprias do bundle copiado, que o imac2 não tem. Use `testhost`, que o `auto` já escolhe.
+- A reconfirmação periódica de captura do macOS 27 pode aparecer em qualquer verificação. A captura do app só faz preflight, mas o pedido vem do sistema. Se aparecer, pare e avise.
+- Um app que trava sem gravar o relatório deixa `.log.raw` sem redação no host. O script descarta esse arquivo na volta e remove a pasta da execução no host.
+- O redator padrão não mascara e-mail, telefone nem nome (só o modo estrito do `PrivacyRedactor`). Os comandos de teste não devem levar dados pessoais.
+- O modo de teste ignora a trava de onboarding concluído do "Digitar comando…", mas não a de permissões (`hasAccess`).
+- Um `invoke` real com voz continua fora do escopo: o comando é sempre digitado.
+
+### Revisão (`/code-review` medium nos meus arquivos)
+
+Quatro achados, todos corrigidos:
+1. O teto não interrompia um turno travado: o `withTaskGroup` esperava `turn.value`. Agora é a corrida não estruturada descrita acima.
+2. Um lançamento inválido com `--agent-test-report` relativo deixava o app aberto. Agora `reportInvalid` devolve se agendou a saída; se não agendou, o controller encerra o app.
+3. No `open`, o teto do script só matava o ssh local. Agora há `pkill -f` remoto pelo caminho do relatório, antes de soltar o lock, também no `cleanup`.
+4. O hash da cópia ignorava recursos. Agora cobre o bundle inteiro.
+
+Conferido localmente: um relatório relativo e um teto inválido fazem o app sair na hora, o segundo com `result.json` de erro.
+
+### Gate
+
+Build estrito (`--build-tests -Xswiftc -warnings-as-errors`) ok. Suíte inteira verde: cerca de 1.088 testes e 0 falhas, com os de TCC pulados fora de Aqua. `check-portable.sh` ok. TDD: 38 testes novos em `Tests/VersaillesRuntimeTests/AgentTest/` (parser, roteiro, relatório e roteamento até o portão).
+
 ## Rodada 7 — fechamento de CI (L-R6-1/2/3 + erro de voz)
 
 Brief `bontemps-loop-r7.md` + conferência `revisao-f2-loop-rr2.md` (§152+) + item extra do orquestrador (erro de voz em `.listening`, Dangeau R6, médio — meu).
@@ -581,4 +643,59 @@ falha explícita com a mensagem acima (2 issues); restaurada byte a byte
 
 - `Tests/VersaillesCoreTests/Journal/ActionJournalTests.swift` (fragmentos curtos após remover UUID/data)
 - `Tests/VersaillesRuntimeTests/Loop/SessionCoordinatorR6Tests.swift` (prazo explícito no `await turn.value`, A1)
+- `docs/arquitetura/notas-2/bontemps.md` (esta nota)
+
+## Revisão e chaves (Girardon)
+
+**Data:** 20/12/2026 · **Brief:** `~/versailles-briefs/girardon-modoteste.md` · **Revisão base:** `~/versailles-briefs/revisao-modo-teste.md` (Rameau).
+
+### Parte 1 — correções da revisão (R1–R4) e isolamento de caminho do `verify-app.sh`
+
+- **R1 (alta) — lógica de decisão testável e mutação morta:** extraídos `AgentTestExitCode`, `AgentTestEventAction`, `AgentTestDecisionPolicy`, `AgentTestClock`, `AgentTestHost` e `actor AgentTestDriver` para `Sources/VersaillesRuntime/AgentTest/AgentTestDriver.swift` (portátil, apenas `Foundation`, `VersaillesCore` e `VersaillesProviders`). `AgentTestHost` não expõe aprovação de confirmação — só `stop()`. O `AgentTestRunner` em `Sources/VersaillesApp/` ficou apenas como adaptador `@MainActor` para `AppComposition`, `ScreenCaptureKitSource`, `CGPreflightScreenCaptureAccess` e `NSApp.terminate(nil)`. Novos testes em `AgentTestDriverTests.swift`: política pura, ordem `capture:after.png` → `stop` com fake host, e sessão real (`SessionCoordinator` + `SafetyStepGate` real + `RecordingStepExecutor` provando que o passo nunca executa quando há confirmação). **Mutação real** na cópia (omitir `await host.stop()` em `AgentTestDriver.observe`) morreu com exit 1: `driverCapturesAfterAndStopsOnConfirmation` (2 issues) e `realSessionNeverExecutesStepWhenConfirmationIsRequested` (1 issue); arquivo restaurado.
+- **R2 (alta) — tempo limite ponta a ponta:** `captureBounded`, `stop` e `journalEntriesBounded` no `AgentTestDriver` agora rodam na mesma corrida não estruturada (`first(of:within:)`) com prazos configuráveis em `AgentTestHostConfig`. Teste `timeoutFinishesPromptlyWhenTurnCaptureAndJournalNeverRespond` (`.timeLimit(.minutes(1))`) com fakes de turno, captura, `stop` e diário que nunca respondem: conclui em ~0,5 s, grava `timedOut` e devolve código de saída `1`.
+- **R3 (média) — testes de `scripts/verify-app.sh`:** escolhida suíte em **shell** (`scripts/tests/verify-app-test.sh`) porque não exige compilação, roda em poucos segundos e exercita diretamente o `sh` POSIX usado pelos agentes, com stubs em `PATH` (`ssh`, `scp`, `codesign`, `open`, `pkill`). Cobre: argumentos com aspas simples/duplas e `;` intactos (sem execução injetada), `codesign --verify --deep --strict` antes de `open`, liberação de lock e pasta da execução em erro/sucesso/`SIGINT` (código 130 via processo com `SIGINT` padrão em Python, evitando a regra POSIX de `&` ignorar `SIGINT`), `pkill -f` no fim/erro/`SIGINT`, códigos de saída `0`, `1`, `2`, `3` e `4`, encaminhamento de `--keys` e **44/44** asserções verdes.
+- **Complemento (isolamento contra o Elyra Sync):** `scripts/verify-app.sh` deixou de usar caminho relativo `.versailles-build/verify` e passou a resolver `HOME_R` absoluto primeiro (`$HOME_R/.versailles-build/verify/`), validando `/*` tanto para `HOME` quanto para `HOME_R` e citando todos os caminhos com `q()`. Teste 7 força o `ssh` stub a operar dentro de um diretório de repositório falso e confirma zero arquivos criados lá.
+- **Bug real corrigido no `verify-app.sh`:** na prova com app em cache (`ZIP` não definido), `[ -n "${ZIP:-}" ] && rm -f "$ZIP"` no fim do `cleanup()` retornava `1` e derrubava o código de saída de `succeeded` (`0` → `1`). Trocado por `if [ -n "${ZIP:-}" ]; then rm -f "$ZIP"; fi`; coberto pelo Teste 9 (reproduziu falha `1` antes da correção, verde depois).
+- **Configuração mínima de teste (`testConfig` × `userConfig`):** quando `--agent-test-keys` está ativo **e** o onboarding não está concluído (`currentStep != .completed`), `AgentTestProviderConfigSelector` (`AgentTestKeys.swift`) monta uma `ProvidersConfiguration` fixa só em memória — Jev (`jev-1.16.0`) com `VERSAILLES_TYPESAFE_API_KEY`; na falta dela, Gemini Decision com `VERSAILLES_GEMINI_API_KEY`; sem gerador extra — e `AppComposition` constrói o registry via `ProviderFactory` sem tocar em `AppShell/*`, disco ou Keychain. Com onboarding concluído (ou sem `--agent-test-keys`), vale `userConfig` (configuração real da máquina). `result.json` registra `providerConfigSource` (`"testConfig"` ou `"userConfig"`), exibido no resumo do `verify-app.sh`.
+- **R4 (baixa) — caminho do relatório:** adicionados `AgentTestOptions.validateReportPath(_:)` (sintático: absoluto, sem NUL, sem raiz `/`, sem componentes `..`) e `AgentTestOptions.validateReportDestination(_:fileManager:)` (recusa symlink vivo ou quebrado e não-diretório via `attributesOfItem(atPath:)` após remover `/` finais, e compara destino canonicalizado ao pai canonicalizado preservando sufixo inexistente — permitindo `/tmp` e `/var` no macOS). Aplicado em `AgentTestOptions.parse`, `AgentTestRunner.prepare` e `AgentTestRunner.reportInvalid`; `.log.raw` aberto com `O_NOFOLLOW`.
+
+### Parte 2 — chaves só no modo de teste
+
+- **`--agent-test-keys`** (`AgentTestOptions.keysFlag`): só vale com `VERSAILLES_AGENT_TEST=1`, `--agent-test-command` e `--agent-test-report`; sozinho devolve `.disabled`; repetido devolve `.invalid`.
+- **Leitura segura em `Sources/VersaillesRuntime/AgentTest/AgentTestKeys.swift`:** `AgentTestKeys.loadEnvironment(from:expectedOwnerID:)` exige arquivo regular (recusa symlink), permissão `0600` e dono igual ao usuário atual (`UInt64(getuid())` no app), aceita linhas com e sem `export` (aspas simples/duplas, ignora comentários/vazios) e mantém apenas nomes `VERSAILLES_*`. Em erro, o `AgentTestRunner.reportError` grava `result.json` com `outcome: "error"` e mensagem clara, sem vazar valores e sem tocar no Keychain.
+- **Camada só em memória:** `LayeredSecretStore` coloca `EnvironmentSecretStore(environment:)` (já atualizado pelo Coysevox com `VERSAILLES_*`) por cima de `KeychainSecretStore()`, recusando `setSecret` e `removeSecret` (`VersaillesError.unsupported`).
+- **Teto de 3 chamadas pagas:** `PaidCallLimitedTransport` envolve `URLSessionTransport` no `AppComposition` quando `--agent-test-keys` está ativo, contando `send` e `stream`. Na 4ª tentativa, recusa localmente com `PaidCallLimitError` sem chamar o transporte real, dispara `app.stop()` uma única vez e fecha o relatório com `outcome: "paidCallLimit"`, `paidCalls: 3` e código de saída `1`. `AgentTestReport` ganhou `paidCalls: Int` (decodificação retrocompatível com default `0`).
+- **`scripts/verify-app.sh --keys`:** repassa `--agent-test-keys` nos lançadores `testhost` e `open` e exibe `chamadas pagas` no resumo. Sem `--keys`, nada muda.
+- **Concorrência / Swift 6.4:** sem novos usos de `Mutex` (pacote mira macOS 14; `NSLock` mantido em `PaidCallLimitedTransport` porque `HTTPTransport.stream` é síncrono). Os erros de captura em `Task` foram resolvidos capturando `onEvent`/`onTiming` antes do `Task`, alinhado ao diagnóstico oficial `#SendableClosureCaptures` / `#ImplicitStrongCapture` (https://docs.swift.org/compiler/documentation/diagnostics/sendable-closure-captures).
+
+### Gate (cópia `~/work/versailles-girardon`, após entrega do Coysevox)
+
+- `swift test --scratch-path ~/.versailles-build/girardon --jobs 2 -Xswiftc -warnings-as-errors`: **1.204 testes passando, 0 falhas** (`VersaillesCoreTests` 585, `VersaillesProvidersTests` 166, `VersaillesPlatformTests` 23, `VersaillesRuntimeTests` 324 incluindo 64 testes em `AgentTest`, `VersaillesMacTests` 106; testes TCC/Aqua/live pulados por desenho).
+- `sh scripts/check-portable.sh`: verde.
+- `sh -n scripts/verify-app.sh`: verde.
+- `sh scripts/tests/verify-app-test.sh`: **44 passaram, 0 falharam**.
+- Revisão manual dos dois eixos nos arquivos próprios: nenhum segredo logado/gravado, `O_NOFOLLOW` no `.log.raw`, caminhos absolutos no host, camada de segredos somente leitura, mutação R1 morta, bug de `cleanup()` em app em cache corrigido com regressão.
+
+### Prova real no imac2 (20/12/2026)
+
+1. `zsh scripts/package-app.sh` (sem `--install`): build release e assinatura `Versailles Local TestHost Signing` ok.
+2. Sem chave (`verify-app.sh imac2 "abre a Calculadora"`): saída **0**, `succeeded`, 1,3 s, `paidCalls: 0`, `open "com.apple.calculator" → success`, sem janela de permissão. Relatório: `~/versailles-data/verify/20261220-001051-abre-a-calculadora/`.
+3. Com `--keys` (`verify-app.sh imac2 "abre o Safari" --keys`): `keys.env` validado sem erro (não lido/impresso), `paidCalls: 0` (atendido pelo FastPath, 0 chamadas pagas), Safari aberto sem janela de permissão. Na primeira tentativa revelou o bug de `cleanup()` com app em cache (saída 1 em `~/versailles-data/verify/20261220-001130-abre-o-safari/`); após a correção e Teste 9, a repetição saiu **0** em `~/versailles-data/verify/20261220-001254-abre-o-safari/`.
+4. Com `--keys` exercitando o modelo de decisão real (`verify-app.sh imac2 "Versailles, acha o botão inexistente" --keys`): `providerConfigSource: "testConfig"`, **`paidCalls: 1`** (chamada HTTPS real entre 118 ms e 539 ms = 421 ms, sem erro HTTP), `outcome: "failed"` (`turnFinished: ignored`, nenhuma ação executada), sem janela de permissão no `after.png`, **0 padrões de chave** (`API_KEY`, `Bearer `, `sk-`, `AIza`, `VERSAILLES_*_KEY`, `jev_`, `ts_`, `key=`) em `log.txt` e `result.json`, e `~/Library/Application Support/Versailles/` no `imac2` continuou vazio (só `testhost.sock`). Relatório: `~/versailles-data/verify/20261220-001947-versailles-acha-o-bot-ao-inexistente/`. (Tentativa anterior com `"Versailles, o que tem na minha tela agora?"` foi ignorada pelo FastPath em 1 ms com `paidCalls: 0` em `~/versailles-data/verify/20261220-001832-versailles-o-que-tem-na-minha-tela-agora/`.)
+
+### Arquivos desta rodada
+
+- `Sources/VersaillesRuntime/AgentTest/AgentTestDriver.swift` (novo)
+- `Sources/VersaillesRuntime/AgentTest/AgentTestKeys.swift` (novo)
+- `Sources/VersaillesRuntime/AgentTest/AgentTestOptions.swift`
+- `Sources/VersaillesRuntime/AgentTest/AgentTestReport.swift`
+- `Sources/VersaillesApp/AgentTestRunner.swift`
+- `Sources/VersaillesApp/AppComposition.swift`
+- `Sources/VersaillesApp/MenuController.swift`
+- `scripts/verify-app.sh`
+- `scripts/tests/verify-app-test.sh` (novo)
+- `Tests/VersaillesRuntimeTests/AgentTest/AgentTestDriverTests.swift` (novo)
+- `Tests/VersaillesRuntimeTests/AgentTest/AgentTestKeysTests.swift` (novo)
+- `Tests/VersaillesRuntimeTests/AgentTest/AgentTestOptionsTests.swift`
+- `Tests/VersaillesRuntimeTests/AgentTest/AgentTestReportTests.swift`
 - `docs/arquitetura/notas-2/bontemps.md` (esta nota)

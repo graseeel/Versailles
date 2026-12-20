@@ -8,6 +8,7 @@ jobs:
   macos:
     name: macOS build and tests
     runs-on: xcode-27
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - name: Select Xcode 27.3
@@ -52,6 +53,7 @@ jobs:
   linux-portable:
     name: Linux portable build and tests
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     container: swift:6.4
     steps:
       - uses: actions/checkout@v4

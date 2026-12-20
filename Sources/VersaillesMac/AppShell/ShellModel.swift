@@ -77,7 +77,8 @@ public final class ShellModel {
         factory = ProviderFactory(secretStore: secrets, transport: transport, platformFactories: factories)
         flow = OnboardingFlow(permissions: permissions, hardware: hardware, secretStore: secrets,
             configurationStore: store, transport: transport, platformFactories: factories, stateStore: progress,
-            parakeetModelProvider: parakeet.service)
+            parakeetModelProvider: parakeet.service,
+            parakeetModelDirectory: parakeetManager.modelDirectory)
     }
 
     public func load() async {
@@ -172,6 +173,10 @@ public final class ShellModel {
         await update()
     }
 
+    public func refreshSpeechRecommendation() async {
+        recommendation = await flow.evaluateSpeechRecommendation()
+    }
+
     func choose(_ option: SpeechEngineOption) async throws {
         if option == .parakeetLocal {
             do { try await parakeet.prepare() }
@@ -187,6 +192,7 @@ public final class ShellModel {
             }
         }
         try await flow.selectSpeechEngine(option)
+        await refreshSpeechRecommendation()
         await update()
     }
 

@@ -608,6 +608,7 @@ public actor OnboardingFlow {
     private let connectionTester: OnboardingConnectionTester
     private let stateStore: OnboardingStateStore?
     private let parakeetModelProvider: (any ParakeetModelAvailabilityProvider)?
+    private let parakeetModelDirectory: URL
 
     public init(
         state: OnboardingState = OnboardingState(),
@@ -619,7 +620,8 @@ public actor OnboardingFlow {
         platformFactories: PlatformProviderFactories = PlatformProviderFactories(),
         connectionTester: @escaping OnboardingConnectionTester = OnboardingFlow.defaultConnectionTester,
         stateStore: OnboardingStateStore? = nil,
-        parakeetModelProvider: (any ParakeetModelAvailabilityProvider)? = nil
+        parakeetModelProvider: (any ParakeetModelAvailabilityProvider)? = nil,
+        parakeetModelDirectory: URL = SpeechRecommendation.defaultParakeetModelDirectory()
     ) {
         self.state = state
         self.permissions = permissions
@@ -631,6 +633,7 @@ public actor OnboardingFlow {
         self.connectionTester = connectionTester
         self.stateStore = stateStore
         self.parakeetModelProvider = parakeetModelProvider
+        self.parakeetModelDirectory = parakeetModelDirectory
     }
 
     /// True only when the injected port reports the local Parakeet model as downloaded and ready.
@@ -700,10 +703,19 @@ public actor OnboardingFlow {
         await permissions.openSystemSettings(for: permission)
     }
 
-    /// Evaluates Soto-style STT recommendations using `HardwareProfileProvider`.
+    /// Evaluates Soto-style STT recommendations using `HardwareProfileProvider` and the
+    /// measured on-disk size of `parakeetModelDirectory` (without blocking the actor).
     public func evaluateSpeechRecommendation() async -> SpeechRecommendation {
         let info = await hardware.current()
-        return SpeechRecommendation.recommend(for: info, locale: state.locale)
+        let modelDirectory = parakeetModelDirectory
+        let installedBytes = await Task.detached(priority: .utility) {
+            SpeechRecommendation.measureDirectoryBytes(at: modelDirectory)
+        }.value
+        return SpeechRecommendation.recommend(
+            for: info,
+            locale: state.locale,
+            installedParakeetBytes: installedBytes
+        )
     }
 
     /// Selects a speech-to-text engine only after confirming real availability on this hardware/OS

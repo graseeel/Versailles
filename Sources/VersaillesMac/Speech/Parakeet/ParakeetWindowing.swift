@@ -1,0 +1,173 @@
+import Foundation
+
+/// A token placed on the global (whole-utterance) encoder frame axis.
+struct ParakeetGlobalToken: Equatable, Sendable {
+    let id: Int
+    let frame: Int
+    let probability: Float
+}
+
+/// Window geometry and overlap merge for utterances longer than one model input.
+///
+/// Geometry and merge strategy are adapted from FluidAudio's `ChunkProcessor` and `TdtDecoderV3`
+/// (Apache-2.0, revision `80b553cb`, see NOTICE): frame-aligned windows with a 2 s (25 frame)
+/// overlap, contiguous-run matching with a longest-common-subsequence fallback, and a midpoint
+/// cut when the overlap cannot be matched. Unlike the reference's stateless chunks, the decoder
+/// state is carried from one window to the next.
+enum ParakeetWindowing {
+    static let sampleRate = 16_000
+    static let samplesPerFrame = 1_280
+    static let frameSeconds = Double(samplesPerFrame) / Double(sampleRate)
+    /// Fixed model input length (15 s).
+    static let modelSamples = 240_000
+    static let overlapFrames = 25
+    /// Audio per window: model input minus one mel hop of headroom, frame-aligned (186 frames).
+    static let windowSamples = ((modelSamples - samplesPerFrame - 160) / samplesPerFrame) * samplesPerFrame
+    static let overlapSamples = overlapFrames * samplesPerFrame
+    static let strideSamples = windowSamples - overlapSamples
+
+    /// Sample ranges of every window; the last one ends at `totalSamples`.
+    static func windows(totalSamples: Int) -> [Range<Int>] {
+        var result: [Range<Int>] = []
+        var start = 0
+        while start < totalSamples {
+            let end = min(start + windowSamples, totalSamples)
+            result.append(start..<end)
+            if end == totalSamples { break }
+            start += strideSamples
+        }
+        return result
+    }
+
+    /// Encoder frames covering `sampleCount` samples.
+    static func frameCount(samples sampleCount: Int) -> Int {
+        (sampleCount + samplesPerFrame - 1) / samplesPerFrame
+    }
+
+    /// Runs every window through `runWindow(range, isLast, startFrame)` and merges the overlap.
+    /// The window decoder carries its own state; this function owns only the resume/merge policy.
+    static func decodeUtterance(
+        totalSamples: Int,
+        runWindow: (_ range: Range<Int>, _ isLast: Bool, _ startFrame: Int) async throws -> ParakeetWindowDecoding
+    ) async throws -> [ParakeetGlobalToken] {
+        var timeJump: Int?
+        var perWindow: [[ParakeetGlobalToken]] = []
+        for range in windows(totalSamples: totalSamples) {
+            try Task.checkCancellation()
+            let output = try await runWindow(range, range.upperBound == totalSamples, startFrame(previousTimeJump: timeJump))
+            let offset = range.lowerBound / samplesPerFrame
+            perWindow.append(output.tokens.map { .init(id: $0.id, frame: $0.frame + offset, probability: $0.probability) })
+            timeJump = output.timeJump
+        }
+        return mergeAll(perWindow)
+    }
+
+    /// First frame to decode in a window, from the previous window's `timeJump` (nil for the first).
+    /// Mirrors `TdtDecoderV3` (FluidAudio 80b553cb): the previous window decoded up to its last
+    /// frame plus `timeJump` (the overshoot of its final step, negative after an early exit), and
+    /// the next window starts `overlapFrames` earlier on the same global axis, so the first frame
+    /// not decoded yet is `overlapFrames + timeJump` in local terms. The result is continuous in
+    /// `timeJump`: no frame the previous window already decoded is fed to the predictor again.
+    static func startFrame(previousTimeJump: Int?) -> Int {
+        guard let previousTimeJump else { return 0 }
+        return max(0, overlapFrames + previousTimeJump)
+    }
+
+    /// Merges the tokens of two consecutive windows, both on the global frame axis.
+    static func merge(_ left: [ParakeetGlobalToken], _ right: [ParakeetGlobalToken]) -> [ParakeetGlobalToken] {
+        guard let leftLast = left.last else { return right }
+        guard let rightFirst = right.first else { return left }
+        let leftEnd = time(leftLast) + frameSeconds
+        let rightStart = time(rightFirst)
+        if leftEnd <= rightStart { return left + right }
+        let overlap = Double(overlapFrames) * frameSeconds
+        let tolerance = overlap / 2
+
+        let overlapLeft = left.indices.filter { time(left[$0]) + frameSeconds > rightStart - overlap }
+        let overlapRight = right.indices.filter { time(right[$0]) < leftEnd + overlap }
+        guard overlapLeft.count >= 2, overlapRight.count >= 2 else {
+            return midpointMerge(left, right, leftEnd: leftEnd, rightStart: rightStart)
+        }
+        func matches(_ i: Int, _ j: Int) -> Bool {
+            left[overlapLeft[i]].id == right[overlapRight[j]].id
+                && abs(time(left[overlapLeft[i]]) - time(right[overlapRight[j]])) < tolerance
+        }
+
+        var pairs = bestContiguousPairs(left: overlapLeft.count, right: overlapRight.count, matches: matches)
+        if pairs.count < max(overlapLeft.count / 2, 1) {
+            pairs = commonSubsequencePairs(left: overlapLeft.count, right: overlapRight.count, matches: matches)
+        }
+        guard !pairs.isEmpty else { return midpointMerge(left, right, leftEnd: leftEnd, rightStart: rightStart) }
+
+        let leftIndices = pairs.map { overlapLeft[$0.0] }
+        let rightIndices = pairs.map { overlapRight[$0.1] }
+        var result = Array(left[..<leftIndices[0]])
+        for k in pairs.indices {
+            result.append(left[leftIndices[k]])
+            guard k + 1 < pairs.count else { continue }
+            let gapLeft = leftIndices[k + 1] > leftIndices[k] + 1 ? Array(left[(leftIndices[k] + 1)..<leftIndices[k + 1]]) : []
+            let gapRight = rightIndices[k + 1] > rightIndices[k] + 1 ? Array(right[(rightIndices[k] + 1)..<rightIndices[k + 1]]) : []
+            result.append(contentsOf: gapRight.count > gapLeft.count ? gapRight : gapLeft)
+        }
+        if let lastRight = rightIndices.last, lastRight + 1 < right.count {
+            result.append(contentsOf: right[(lastRight + 1)...])
+        }
+        return result
+    }
+
+    /// Folds every window into one token sequence ordered by frame (stable for equal frames).
+    static func mergeAll(_ windows: [[ParakeetGlobalToken]]) -> [ParakeetGlobalToken] {
+        guard var merged = windows.first else { return [] }
+        for window in windows.dropFirst() { merged = merge(merged, window) }
+        return merged.enumerated()
+            .sorted { ($0.element.frame, $0.offset) < ($1.element.frame, $1.offset) }
+            .map(\.element)
+    }
+
+    private static func time(_ token: ParakeetGlobalToken) -> Double { Double(token.frame) * frameSeconds }
+
+    private static func midpointMerge(
+        _ left: [ParakeetGlobalToken], _ right: [ParakeetGlobalToken], leftEnd: Double, rightStart: Double
+    ) -> [ParakeetGlobalToken] {
+        let cutoff = (leftEnd + rightStart) / 2
+        return left.filter { time($0) <= cutoff } + right.filter { time($0) >= cutoff }
+    }
+
+    private static func bestContiguousPairs(left: Int, right: Int, matches: (Int, Int) -> Bool) -> [(Int, Int)] {
+        var best: [(Int, Int)] = []
+        for i in 0..<left {
+            for j in 0..<right where matches(i, j) {
+                var run: [(Int, Int)] = []
+                var k = i
+                var l = j
+                while k < left, l < right, matches(k, l) {
+                    run.append((k, l))
+                    k += 1
+                    l += 1
+                }
+                if run.count > best.count { best = run }
+            }
+        }
+        return best
+    }
+
+    private static func commonSubsequencePairs(left: Int, right: Int, matches: (Int, Int) -> Bool) -> [(Int, Int)] {
+        var table = Array(repeating: Array(repeating: 0, count: right + 1), count: left + 1)
+        for i in 1...left {
+            for j in 1...right {
+                table[i][j] = matches(i - 1, j - 1) ? table[i - 1][j - 1] + 1 : max(table[i - 1][j], table[i][j - 1])
+            }
+        }
+        var pairs: [(Int, Int)] = []
+        var i = left
+        var j = right
+        while i > 0, j > 0 {
+            if matches(i - 1, j - 1) {
+                pairs.append((i - 1, j - 1))
+                i -= 1
+                j -= 1
+            } else if table[i - 1][j] > table[i][j - 1] { i -= 1 } else { j -= 1 }
+        }
+        return pairs.reversed()
+    }
+}

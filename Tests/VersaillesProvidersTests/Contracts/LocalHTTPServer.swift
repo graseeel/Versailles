@@ -15,6 +15,13 @@ final class LocalHTTPServer: @unchecked Sendable {
         var headers: [String: String]
     }
 
+    /// A scripted response for one exact path (query excluded).
+    struct CannedResponse: Sendable {
+        var status: Int
+        var contentType: String
+        var body: String
+    }
+
     private struct SocketError: Error, CustomStringConvertible {
         var description: String
     }
@@ -32,6 +39,7 @@ final class LocalHTTPServer: @unchecked Sendable {
     private var stopping = false
     private var requestLog: [RecordedRequest] = []
     private var redirectLocationValue: String?
+    private var cannedResponses: [String: CannedResponse] = [:]
     private var writeFailureCount = 0
     private var acceptThread: Thread?
     let port: UInt16
@@ -107,6 +115,11 @@ final class LocalHTTPServer: @unchecked Sendable {
     var redirectLocation: String? {
         get { locked { redirectLocationValue } }
         set { locked { redirectLocationValue = newValue } }
+    }
+
+    /// Scripts the response for `path`; it wins over the built-in endpoints.
+    func setResponse(_ response: CannedResponse, for path: String) {
+        locked { cannedResponses[path] = response }
     }
 
     private func record(path: String, headers: [String: String]) {
@@ -190,7 +203,13 @@ final class LocalHTTPServer: @unchecked Sendable {
         let path = parts.count >= 2 ? String(parts[1]) : "/"
         record(path: path, headers: Self.parseHeaders(request))
 
-        if path.hasPrefix("/redirect-same") {
+        let plainPath = path.split(separator: "?", maxSplits: 1).first.map(String.init) ?? path
+        if let canned = locked({ cannedResponses[plainPath] }) {
+            sendFixedResponse(
+                status: canned.status, reason: "Scripted", body: canned.body,
+                contentType: canned.contentType, to: client
+            )
+        } else if path.hasPrefix("/redirect-same") {
             sendRedirect(location: "/ok", to: client)
         } else if path.hasPrefix("/redirect-elsewhere") {
             sendRedirect(location: redirectLocation ?? "/ok", to: client)
@@ -214,8 +233,11 @@ final class LocalHTTPServer: @unchecked Sendable {
             let received = recv(client, &buffer, buffer.count, 0)
             guard received > 0 else { return nil }
             data.append(contentsOf: buffer[..<received])
-            if String(data: data, encoding: .utf8)?.contains("\r\n\r\n") == true {
-                break
+            // Drain the body too: closing with unread bytes resets the connection.
+            if let end = data.range(of: Data("\r\n\r\n".utf8)) {
+                let head = String(data: data[..<end.lowerBound], encoding: .utf8) ?? ""
+                let length = Int(Self.parseHeaders(head)["content-length"] ?? "") ?? 0
+                if data.count - end.upperBound >= length { break }
             }
         }
         return String(data: data, encoding: .utf8)
@@ -242,9 +264,9 @@ final class LocalHTTPServer: @unchecked Sendable {
         )
     }
 
-    private func sendFixedResponse(status: Int, reason: String, body: String, headers: [String: String] = [:], to client: Int32) {
+    private func sendFixedResponse(status: Int, reason: String, body: String, contentType: String = "text/plain", headers: [String: String] = [:], to client: Int32) {
         let extraHeaders = headers.map { "\($0.key): \($0.value)\r\n" }.joined()
-        let response = "HTTP/1.1 \(status) \(reason)\r\nContent-Type: text/plain\r\n\(extraHeaders)Content-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
+        let response = "HTTP/1.1 \(status) \(reason)\r\nContent-Type: \(contentType)\r\n\(extraHeaders)Content-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
         _ = sendAll(Data(response.utf8), to: client)
     }
 

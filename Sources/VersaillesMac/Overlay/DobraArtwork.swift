@@ -38,6 +38,28 @@ struct DobraPointer: View {
 struct DobraRibbon: View {
     var showTip = true
 
+    static func tip(reach: CGFloat = 0) -> Path {
+        Path { p in
+            p.move(to: CGPoint(x: 27, y: 89))
+            p.addCurve(to: CGPoint(x: 70, y: 51), control1: CGPoint(x: 19, y: 57), control2: CGPoint(x: 40, y: 39))
+            p.addLine(to: CGPoint(x: 200, y: 111))
+            p.addQuadCurve(to: CGPoint(x: 203, y: 149), control: CGPoint(x: 237, y: 128))
+            p.addLine(to: CGPoint(x: 179, y: 163))
+            p.addQuadCurve(to: CGPoint(x: 176, y: 193), control: CGPoint(x: 166, y: 171))
+            p.addLine(to: CGPoint(x: 229 + 69 * reach, y: 290 + 135 * reach))
+            p.addQuadCurve(to: CGPoint(x: 265 + 18 * reach, y: 324 + 144 * reach),
+                           control: CGPoint(x: 247 + 64 * reach, y: 326 + 125 * reach))
+            p.addCurve(to: CGPoint(x: 140 + 51 * reach, y: 325 + 97 * reach),
+                       control1: CGPoint(x: 243 + 10 * reach, y: 376 + 118 * reach),
+                       control2: CGPoint(x: 168 + 46 * reach, y: 376 + 113 * reach))
+            p.addLine(to: CGPoint(x: 109, y: 263))
+            p.addQuadCurve(to: CGPoint(x: 90, y: 259), control: CGPoint(x: 102, y: 249))
+            p.addQuadCurve(to: CGPoint(x: 66, y: 247), control: CGPoint(x: 73, y: 274))
+            p.closeSubpath()
+        }
+    }
+
+
     var body: some View {
         let tail = Path { p in
             p.move(to: CGPoint(x: 144, y: 305))
@@ -47,21 +69,7 @@ struct DobraRibbon: View {
             p.addLine(to: CGPoint(x: 265, y: 324))
             p.addCurve(to: CGPoint(x: 144, y: 305), control1: CGPoint(x: 238, y: 378), control2: CGPoint(x: 164, y: 373))
         }
-        let tip = Path { p in
-            p.move(to: CGPoint(x: 27, y: 89))
-            p.addCurve(to: CGPoint(x: 70, y: 51), control1: CGPoint(x: 19, y: 57), control2: CGPoint(x: 40, y: 39))
-            p.addLine(to: CGPoint(x: 200, y: 111))
-            p.addQuadCurve(to: CGPoint(x: 203, y: 149), control: CGPoint(x: 237, y: 128))
-            p.addLine(to: CGPoint(x: 179, y: 163))
-            p.addQuadCurve(to: CGPoint(x: 176, y: 193), control: CGPoint(x: 166, y: 171))
-            p.addLine(to: CGPoint(x: 229, y: 290))
-            p.addQuadCurve(to: CGPoint(x: 265, y: 324), control: CGPoint(x: 247, y: 326))
-            p.addCurve(to: CGPoint(x: 140, y: 325), control1: CGPoint(x: 243, y: 376), control2: CGPoint(x: 168, y: 376))
-            p.addLine(to: CGPoint(x: 109, y: 263))
-            p.addQuadCurve(to: CGPoint(x: 90, y: 259), control: CGPoint(x: 102, y: 249))
-            p.addQuadCurve(to: CGPoint(x: 66, y: 247), control: CGPoint(x: 73, y: 274))
-            p.closeSubpath()
-        }
+        let tip = Self.tip()
         let rim = LinearGradient(colors: [.white, .reflection, Color(dobra: 0x669cff), .white],
                                  startPoint: .topLeading, endPoint: .bottomTrailing)
         ZStack {

@@ -95,6 +95,24 @@ mkdir -p "$APP_DEST/Contents/MacOS"
 cp "$BIN" "$APP_DEST/Contents/MacOS/Versailles"
 chmod 755 "$APP_DEST/Contents/MacOS/Versailles"
 
+# Optional optical layer. SwiftPM builds use the native glass/material alone.
+MARE_SOURCE="$ROOT/Sources/VersaillesMac/AppShell/Shaders/Mare.metal"
+if xcrun metal --version >/dev/null 2>&1 && xcrun metallib --version >/dev/null 2>&1; then
+    echo "[package-app] Compiling Mare.metallib..."
+    mkdir -p "$APP_DEST/Contents/Resources"
+    MARE_AIR="$SCRATCH_PATH/Mare.air"
+    MARE_LIBRARY="$APP_DEST/Contents/Resources/Mare.metallib"
+    if ! xcrun metal -isysroot "$(xcrun --sdk macosx --show-sdk-path)" -mmacosx-version-min=14.0 -c "$MARE_SOURCE" -o "$MARE_AIR" ||
+       ! xcrun metallib "$MARE_AIR" -o "$MARE_LIBRARY"; then
+        rm -f "$MARE_LIBRARY"
+        echo "[package-app] WARNING: failed to build Mare.metallib. Using native glass without extra refraction." >&2
+    fi
+    rm -f "$MARE_AIR"
+else
+    echo "[package-app] WARNING: Metal tools unavailable. Using native glass without extra refraction. Install with: xcodebuild -downloadComponent MetalToolchain" >&2
+fi
+# End optical layer
+
 cat > "$APP_DEST/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

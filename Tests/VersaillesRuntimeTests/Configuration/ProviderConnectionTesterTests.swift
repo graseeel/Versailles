@@ -349,7 +349,7 @@ struct ProviderConnectionTesterTests {
     }
 
     @Test func jevRealCallIsOneMinimalSystemonePost() async throws {
-        let transport = StubTransport { _ in HTTPResponse(statusCode: 200, body: Data("{}".utf8)) }
+        let transport = StubTransport { _ in HTTPResponse(statusCode: 200, body: Data("{\"model\":\"jev-1.16.0\",\"answers\":{\"ping\":{\"type\":\"noul\",\"noul\":0.71}}}".utf8)) }
         let secrets = InMemorySecretStore()
         try await secrets.setSecret(Secret("jev-secret-key-123456"), for: SecretRef(name: "provider.jev.apiKey"))
         let tester = ProviderConnectionTester(secretStore: secrets, transport: transport, timeout: .seconds(5))
@@ -408,13 +408,14 @@ struct ProviderConnectionTesterTests {
             return
         }
         #expect(models.count == 3)
-        #expect(models[0].id == "muse-ember-1.1")
+        // Sorted by id: kimi-k3.1-pro, muse-ember-1.1, qg-image-1.
+        #expect(models.map(\.id) == ["kimi-k3.1-pro", "muse-ember-1.1", "qg-image-1"])
+        #expect(models[1].supportsImageInput == true)
+        #expect(models[1].supportsTools == true)
+        #expect(models[1].contextWindowTokens == 1048576)
+        #expect(models[2].kind == "image")
         #expect(models[0].supportsImageInput == true)
         #expect(models[0].supportsTools == true)
-        #expect(models[0].contextWindowTokens == 1048576)
-        #expect(models[1].kind == "image")
-        #expect(models[2].supportsImageInput == true)
-        #expect(models[2].supportsTools == true)
     }
 
     @Test func listModelsParsesGeminiAndAnthropicStyles() async throws {
@@ -569,7 +570,7 @@ struct ProviderConnectionTesterTests {
     }
 
     @Test func flowJevDefaultIsFreeAndRealCallIsExplicit() async throws {
-        let transport = StubTransport { _ in HTTPResponse(statusCode: 200, body: Data("{}".utf8)) }
+        let transport = StubTransport { _ in HTTPResponse(statusCode: 200, body: Data("{\"model\":\"jev-1.16.0\",\"answers\":{\"ping\":{\"type\":\"noul\",\"noul\":0.71}}}".utf8)) }
         let secrets = InMemorySecretStore()
         try await secrets.setSecret(Secret("jev-secret-key-123456"), for: SecretRef(name: "provider.jev.apiKey"))
         let dir = FileManager.default.temporaryDirectory

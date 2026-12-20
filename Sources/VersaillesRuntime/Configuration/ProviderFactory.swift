@@ -81,15 +81,18 @@ public struct ProviderBuildResult: Sendable {
 public struct ProviderFactory: Sendable {
     private let secretStore: any SecretStore
     private let transport: any HTTPTransport
+    private let chatGPTGate: ChatGPTSessionGate
     private let platformFactories: PlatformProviderFactories
 
     public init(
         secretStore: any SecretStore,
         transport: any HTTPTransport,
-        platformFactories: PlatformProviderFactories = PlatformProviderFactories()
+        platformFactories: PlatformProviderFactories = PlatformProviderFactories(),
+        chatGPTGate: ChatGPTSessionGate = .shared
     ) {
         self.secretStore = secretStore
         self.transport = transport
+        self.chatGPTGate = chatGPTGate
         self.platformFactories = platformFactories
     }
 
@@ -234,7 +237,7 @@ public struct ProviderFactory: Sendable {
                 return true
             }
             return !entry.isLoopbackBaseURL
-        case .jev, .geminiDecision, .gemini, .anthropic:
+        case .jev, .geminiDecision, .gemini, .anthropic, .chatGPTSubscription:
             return true
         }
     }
@@ -340,6 +343,22 @@ public struct ProviderFactory: Sendable {
                 capabilities: entry.capabilities
             )
             return AnthropicGenerator(configuration: config, transport: transport)
+
+        case .chatGPTSubscription:
+            // `secret` only proves that a session exists. The session hands out the access token on
+            // each request, renewed when needed. The endpoint is fixed, never taken from the file.
+            let config = ChatGPTSubscriptionGenerator.Configuration(
+                id: entry.id,
+                displayName: displayName,
+                model: entry.model,
+                timeout: timeout,
+                capabilities: entry.capabilities
+            )
+            return ChatGPTSubscriptionGenerator(
+                configuration: config,
+                tokens: ChatGPTSession(secretStore: secretStore, transport: transport, gate: chatGPTGate),
+                transport: transport
+            )
 
         case .openAISpeech:
             let providerConfig = entry.toProviderConfig()

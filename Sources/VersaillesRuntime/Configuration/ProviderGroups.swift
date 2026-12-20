@@ -285,6 +285,18 @@ public extension ProvidersConfiguration {
         return try add(entry)
     }
 
+    /// Adds the person's own ChatGPT plan (Texto group) as the last reserve. There is one ChatGPT
+    /// account per app, so a second entry is refused.
+    @discardableResult
+    mutating func addChatGPTSubscription(
+        model: String = ConfiguredProvider.defaultChatGPTModel
+    ) throws -> ConfiguredProvider {
+        try add(.chatGPTSubscription(
+            model: model,
+            priority: Self.nextReservePriority(in: .text, configuration: self)
+        ))
+    }
+
     /// Lowest priority of a group minus ten (the new entry becomes the last reserve),
     /// or a sane default when the group is empty.
     static func nextReservePriority(in group: ProviderFunctionGroup, configuration: ProvidersConfiguration) -> Int {

@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Versailles · Dobra</title>
+<link rel="stylesheet" href="studio.css">
+</head>
+<body>
+<canvas id="scape" aria-hidden="true"></canvas>
+<canvas id="lens" aria-hidden="true"></canvas>
+<div id="fallback" hidden></div>
+<div id="notch" aria-hidden="true"></div>
+<div id="impact"></div>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+<defs>
+<linearGradient id="rim" x2=".8" y2="1">
+ <stop stop-color="white"/><stop offset=".26" stop-color="#baffff"/><stop offset=".5" stop-color="#479cff"/><stop offset=".78" stop-color="#bde5ff"/><stop offset="1" stop-color="white"/>
+</linearGradient>
+<linearGradient id="front" x2=".16" y2="1">
+ <stop stop-color="#fff"/><stop offset=".14" stop-color="#bdfaff"/><stop offset=".38" stop-color="#37ceff"/><stop offset=".61" stop-color="#0585ff"/><stop offset=".86" stop-color="#0a41fb"/><stop offset="1" stop-color="#b9e9ff"/>
+</linearGradient>
+<linearGradient id="back" gradientUnits="userSpaceOnUse" x1="335" y1="25" x2="192" y2="349">
+ <stop stop-color="#fcffff"/><stop offset=".09" stop-color="#6deaff"/><stop offset=".31" stop-color="#0585ff"/><stop offset=".52" stop-color="#1335ec"/><stop offset=".76" stop-color="#08168e"/><stop offset="1" stop-color="#779dff"/>
+</linearGradient>
+<linearGradient id="flash" gradientUnits="userSpaceOnUse" x1="-80" x2="80" y1="0" y2="-30">
+ <stop stop-color="white" stop-opacity="0"/><stop offset=".38" stop-color="white" stop-opacity=".1"/><stop offset=".47" stop-color="white" stop-opacity=".9"/><stop offset=".58" stop-color="#abffff" stop-opacity=".26"/><stop offset="1" stop-color="white" stop-opacity="0"/>
+</linearGradient>
+<radialGradient id="toplight" cx="25%" cy=".08" r=".6"><stop stop-color="white"/><stop offset="1" stop-color="white" stop-opacity="0"/></radialGradient>
+<path id="nose" d="M27 89C19 57 40 39 70 51L200 111Q237 128 203 149L179 163Q166 171 176 193L229 290Q247 326 265 324C243 376 168 376 140 325L109 263Q102 249 90 259Q73 274 66 247Z"/>
+<g id="head">
+ <use href="#nose" fill="url(#front)" stroke="url(#rim)" stroke-width="10"/>
+ <use href="#nose" fill="url(#toplight)"/>
+ <path d="M38 90Q32 40 86 68L199 120Q218 129 191 147M42 109L74 235Q76 253 91 244Q105 233 119 259L151 318" stroke="white" stroke-width="4" fill="none" stroke-linecap="round" opacity=".84"/>
+ <path d="M207 132Q146 164 172 192L236 311Q129 191 151 166Z" fill="#d6ffff" opacity=".46"/>
+ <path d="M33 84Q76 130 188 153Q159 170 166 191Q92 128 46 147Z" fill="#ecffff" opacity=".24"/>
+</g>
+<symbol id="dobra" viewBox="0 0 400 400">
+ <path d="M203 291 Q235 222 316 93" stroke="url(#back)" stroke-width="116" stroke-linecap="round" fill="none"/>
+ <path d="M218 231 Q298 32 339 62" stroke="white" stroke-width="8" fill="none"/>
+ <use href="#head"/>
+</symbol>
+<symbol id="pointer" viewBox="0 0 40 44">
+ <path d="M2 6Q1 1 6 2L34 21Q38 25 32 26L21 27L13 39Q9 43 8 37Z" stroke="white" fill="url(#front)" stroke-width="2.2"/>
+</symbol>
+</defs>
+</svg>
+<svg id="traces" aria-hidden="true"><defs><linearGradient id="wake"><stop stop-color="#93ffff" stop-opacity="0"/><stop offset=".7" stop-color="#a2e6ff"/><stop offset="1" stop-color="white"/></linearGradient></defs><g fill="none" stroke="url(#wake)" stroke-linecap="round"></g></svg>
+<div id="plane" aria-hidden="true"><svg viewBox="0 0 400 400" style="overflow:visible">
+<g id="tail" fill="none" stroke-linecap="round">
+ <path class="strand" stroke="#041784" stroke-width="122" transform="translate(1 7)"/>
+ <path class="strand" stroke="url(#rim)" stroke-width="121"/>
+ <path class="strand" stroke="url(#back)" stroke-width="108"/>
+ <path class="strand" stroke="url(#flash)" stroke-width="108"/>
+ <path id="streak" stroke="white" stroke-width="6"/>
+</g>
+<g id="thickness" fill="#153ba9" stroke="#99d3ff" stroke-width="6"><use href="#nose"/></g>
+<use href="#head"/><use href="#nose" fill="url(#flash)"/>
+</svg></div>
+<main inert>
+<header>
+ <button id="close" class="circle" aria-label="Fechar" title="Fechar"><svg viewBox="0 0 20 20"><path d="M5 5l10 10M5 15L15 5"/></svg></button>
+ <div id="brand"><svg><use href="#dobra"/></svg>Versailles</div>
+ <div id="progress" role="img"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+</header>
+<section id="page" aria-label="Conteúdo da etapa"></section>
+<footer>
+ <button id="prev" class="circle" aria-label="Voltar" title="Voltar"><svg viewBox="0 0 20 20"><path d="M17 10H3m6-6-6 6 6 6"/></svg></button>
+ <span id="hint"></span><span class="stretch"></span>
+ <button id="later" class="quiet"></button>
+ <button id="go"><span></span><svg viewBox="0 0 20 20"><path d="M3 10h14m-6-6 6 6-6 6"/></svg></button>
+</footer>
+</main>
+<aside aria-label="Controles do protótipo">
+<button id="again" title="Repetir abertura"><svg viewBox="0 0 24 24"><path d="M4 4v6h6M4 10a8.5 8.5 0 1 1 1 7"/></svg>Repetir abertura</button>
+<b></b>
+<button id="theme" aria-label="Modo escuro" title="Modo escuro"><svg viewBox="0 0 24 24"><path d="M21 14A9.2 9.2 0 0 1 10 3a9.1 9.1 0 1 0 11 11Z"/></svg></button>
+<button id="still" aria-label="Reduzir movimento" title="Reduzir movimento"><svg viewBox="0 0 24 24"><path d="M2 7h5M1 12h4m-3 5h5"/><circle cx="14" cy="12" r="7"/><path d="M13 10v4m3-4v4"/></svg></button>
+<button id="opaque" aria-label="Reduzir transparência" title="Reduzir transparência"><svg viewBox="0 0 24 24"><circle cx="9" cy="12" r="7"/><circle cx="15" cy="12" r="7"/><path d="m10 8 3 8m-5-4 3 6"/></svg></button>
+<button id="audio" title="Som" aria-label="Som"><svg viewBox="0 0 24 24"><path d="M3 9h4l5-5v16l-5-5H3Z"/><path class="muted" d="m16 10 5 5m0-5-5 5"/><path class="loud" d="M16 8q4 4 0 8m3-11q7 7 0 14"/></svg></button>
+</aside>
+<div id="message" role="status"></div>
+<script src="glass.js"></script>
+<script src="studio.js"></script>
+</body></html>

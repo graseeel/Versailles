@@ -296,10 +296,10 @@ enum GeneratorSupport {
         providerName: String,
         apiKey: Secret? = nil,
         requiredTerminator: String? = nil,
-        buildRequest: @escaping @Sendable () throws -> HTTPRequest,
+        buildRequest: @escaping @Sendable () async throws -> HTTPRequest,
         transport: any HTTPTransport,
         initialModel: String,
-        httpErrorMapper: (@Sendable (any Error) -> (any Error)?)? = nil,
+        httpErrorMapper: (@Sendable (any Error) async -> (any Error)?)? = nil,
         processEvent: @escaping @Sendable (SSEEvent, inout StreamState) throws -> StreamStep<Event>,
         finalize: @escaping @Sendable (inout StreamState) -> [Event]
     ) -> AsyncThrowingStream<Event, Error> {
@@ -321,7 +321,7 @@ enum GeneratorSupport {
                         throw VersaillesError.cancelled
                     }
 
-                    let httpRequest = try buildRequest()
+                    let httpRequest = try await buildRequest()
                     if Task.isCancelled {
                         throw VersaillesError.cancelled
                     }
@@ -393,7 +393,7 @@ enum GeneratorSupport {
 
                     continuation.finish()
                 } catch {
-                    let mappedError: (any Error)? = Task.isCancelled ? nil : httpErrorMapper?(error)
+                    let mappedError: (any Error)? = Task.isCancelled ? nil : await httpErrorMapper?(error)
                     continuation.finish(
                         throwing: mappedError
                             ?? normalizeError(error, cancelled: Task.isCancelled, apiKey: apiKey)

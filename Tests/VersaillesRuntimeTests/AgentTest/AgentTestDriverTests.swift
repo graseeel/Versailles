@@ -26,6 +26,34 @@ private struct FixedAgentTestClock: AgentTestClock {
     }
 }
 
+/// Virtual clock for timeout tests: every timer fires at once and the requested durations are
+/// recorded, so a test proves how long the driver is *willing* to wait without waiting in wall time
+/// (a wall-clock bound on a loaded runner measures the runner, not the driver). Only valid when
+/// every dependency the driver races against a timer is hung, because the timer wins immediately.
+private final class InstantTimeoutAgentTestClock: AgentTestClock, @unchecked Sendable {
+    private let lock = NSLock()
+    private var requested: [Duration] = []
+
+    var now: Date { Date(timeIntervalSince1970: 1_800_000_000) }
+
+    var requestedDurations: [Duration] {
+        lock.lock()
+        defer { lock.unlock() }
+        return requested
+    }
+
+    func sleep(for duration: Duration) async throws {
+        if duration == .zero { return }
+        record(duration)
+    }
+
+    private func record(_ duration: Duration) {
+        lock.lock()
+        requested.append(duration)
+        lock.unlock()
+    }
+}
+
 private actor FakeAgentTestHost: AgentTestHost {
     var logs: [String] = []
     var loadConfiguredCalls = 0
@@ -366,21 +394,24 @@ struct AgentTestDriverTests {
         let host = FakeAgentTestHost()
         await host.setHang(capture: ["before.png", "after.png"], turn: true, journal: true, stop: true)
 
+        let clock = InstantTimeoutAgentTestClock()
         let driver = AgentTestDriver(
             options: options(timeout: .milliseconds(80)),
             host: host,
-            clock: SystemAgentTestClock(),
+            clock: clock,
             config: .init(confirmationDisplayDelay: .zero,
                           postTimeoutStopGrace: .milliseconds(80),
                           captureTimeout: .milliseconds(80),
                           journalTimeout: .milliseconds(80)))
 
-        let clock = ContinuousClock()
-        let start = clock.now
         let result = await driver.run()
-        let elapsed = clock.now - start
 
-        #expect(elapsed < .seconds(2))
+        // "Promptly" means every wait the driver armed is bounded by the configured budget (none
+        // falls back to the 90 s-class defaults) and it armed some. The run returning at all with
+        // every dependency hung proves no wait is unbounded (the time limit above guards a hang).
+        let waits = clock.requestedDurations
+        #expect(!waits.isEmpty)
+        #expect(waits.allSatisfy { $0 <= .milliseconds(80) }, "armed waits: \(waits)")
         #expect(result.report.outcome == .timedOut)
         #expect(result.exitCode == 1)
         #expect(await host.stopCalls == 1)

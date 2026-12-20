@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import VersaillesCore
 
 /// Portable decision provider for Jev (`POST /v1/systemone`).
@@ -79,6 +82,8 @@ public struct JevDecisionProvider: DecisionProvider, Sendable {
             response = try await transport.send(httpRequest)
         } catch let error as VersaillesError {
             throw error
+        } catch let error as URLError where error.code == .timedOut {
+            throw VersaillesError.timeout
         } catch {
             throw DecisionSupport.networkError(error.localizedDescription, apiKey: configuration.apiKey)
         }

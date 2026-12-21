@@ -73,16 +73,33 @@ public struct FoundationClaudeCodeLauncher: ClaudeCodeLauncher, ClaudeCodeComman
         let output = Pipe()
         process.standardOutput = output
         let collected = OutputCollector()
+#if os(Linux)
+        let outputEnded = AsyncStream<Void>.makeStream()
+        let reader = PipeReader(output) { data in
+            if data.isEmpty { outputEnded.continuation.finish() } else { collected.append(data) }
+        }
+#else
         output.fileHandleForReading.readabilityHandler = { handle in
-            let data = handle.availableData
-            if data.isEmpty { handle.readabilityHandler = nil } else { collected.append(data) }
+            if !collected.appendAvailable(from: handle) { handle.readabilityHandler = nil }
+        }
+#endif
+        // Ends the watch at once instead of when the child does: a child may ignore the request to stop.
+        func stopReading() {
+#if os(Linux)
+            reader.abandon()
+#else
+            output.fileHandleForReading.readabilityHandler = nil
+#endif
         }
         let exited = AsyncStream<Int32>.makeStream()
         process.terminationHandler = { finished in
             exited.continuation.yield(finished.terminationStatus)
             exited.continuation.finish()
         }
-        do { try process.run() } catch { return nil }
+        do { try start(process) } catch {
+            stopReading()
+            return nil
+        }
         let status = await withTaskGroup(of: Int32?.self) { group in
             group.addTask { await exited.stream.first { _ in true } }
             group.addTask {
@@ -94,12 +111,18 @@ public struct FoundationClaudeCodeLauncher: ClaudeCodeLauncher, ClaudeCodeComman
             return first
         }
         guard let status else {
-            if process.isRunning { process.terminate() }
+            stopReading()
+            stop(process)
             return nil
         }
         // The pipe can still hold the last bytes after exit.
+#if os(Linux)
+        reader.drain()
+        for await _ in outputEnded.stream {}
+#else
         output.fileHandleForReading.readabilityHandler = nil
-        if let rest = try? output.fileHandleForReading.readToEnd() { collected.append(rest) }
+        collected.appendRest(of: output.fileHandleForReading)
+#endif
         return (status, collected.data)
     }
 
@@ -111,12 +134,122 @@ public struct FoundationClaudeCodeLauncher: ClaudeCodeLauncher, ClaudeCodeComman
     static func ignoreBrokenPipe() { _ = brokenPipeIgnored }
 }
 
+#if os(Linux)
+private let startLock = NSLock()
+#endif
+
+/// Starts `process` so that it can be stopped later.
+private func start(_ process: Process) throws {
+#if os(Linux)
+    // Swift tasks run on libdispatch threads, which block nearly every signal, and a child inherits the mask of the
+    // thread that starts it: SIGTERM would stay pending forever, and `claude` would not hear of its own children
+    // ending (SIGCHLD). macOS starts children with a clean mask.
+    //
+    // One at a time: corelibs-foundation lists the descriptors a child must close before starting it, so a child
+    // started meanwhile could keep the socket that tells the end of the other one, and hide it.
+    startLock.lock()
+    defer { startLock.unlock() }
+    var none = sigset_t()
+    var previous = sigset_t()
+    sigemptyset(&none)
+    pthread_sigmask(SIG_SETMASK, &none, &previous)
+    defer { pthread_sigmask(SIG_SETMASK, &previous, nil) }
+#endif
+    try process.run()
+}
+
+/// Asks `process` to stop and, if it is still there a second later, ends it without asking.
+private func stop(_ process: Process) {
+    guard process.isRunning else { return }
+    process.terminate()
+    Task.detached {
+        try? await Task.sleep(for: .seconds(1))
+        if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+    }
+}
+
 private final class OutputCollector: @unchecked Sendable {
     private let lock = NSLock()
     private var buffer = Data()
+#if os(Linux)
     func append(_ data: Data) { lock.withLock { buffer.append(data) } }
+#else
+    private var complete = false
+
+    // Turning a handler off does not wait for one already running. Reading and storing under the same lock keeps the
+    // bytes that one took from going missing, or landing after the rest.
+
+    /// Stores what the pipe has now; false when there is nothing more to come.
+    func appendAvailable(from handle: FileHandle) -> Bool {
+        lock.withLock {
+            guard !complete else { return false }
+            let data = handle.availableData
+            buffer.append(data)
+            return !data.isEmpty
+        }
+    }
+
+    func appendRest(of handle: FileHandle) {
+        lock.withLock {
+            complete = true
+            if let rest = try? handle.readToEnd() { buffer.append(rest) }
+        }
+    }
+#endif
     var data: Data { lock.withLock { buffer } }
 }
+
+#if os(Linux)
+/// Reads a pipe on a thread of its own, in place of `FileHandle.readabilityHandler`.
+///
+/// Linux only. There the handler is a libdispatch source over epoll, and the end of a pipe (`EPOLLHUP`, which every
+/// child exit causes) can crash the whole process: `_dispatch_event_merge_fd` hands the source to its queue and keeps
+/// using its `dispatch_muxnote_s`, while the queue's thread unregisters the source and frees that same muxnote
+/// (`event_epoll.c`, still so in Swift 6.4.4). Without a source on the pipe there is nothing to race with.
+private final class PipeReader: @unchecked Sendable {
+    private enum Phase { case following, draining, abandoned }
+    private static let pollMilliseconds: Int32 = 100
+
+    private let lock = NSLock()
+    private var phase = Phase.following
+
+    /// `receive` gets each chunk and, once, an empty `Data` at the end; always on the reading thread.
+    init(_ pipe: Pipe, receive: @escaping @Sendable (Data) -> Void) {
+        Thread.detachNewThread { [self] in
+            follow(pipe.fileHandleForReading.fileDescriptor, receive)
+            // Closed here, and not when the last owner of the pipe goes: this thread is the only one that reads it.
+            try? pipe.fileHandleForReading.close()
+            receive(Data())
+        }
+    }
+
+    /// The child exited: take what the pipe still holds and end, even if another process has the writing end.
+    func drain() { lock.withLock { if phase == .following { phase = .draining } } }
+
+    /// Nobody wants the output any more: end without reading the rest.
+    func abandon() { lock.withLock { phase = .abandoned } }
+
+    private func follow(_ descriptor: Int32, _ receive: (Data) -> Void) {
+        let size = 65_536
+        var buffer = [UInt8](repeating: 0, count: size)
+        while true {
+            // Read before polling: bytes written before the child exited are then always seen.
+            let phase = lock.withLock { self.phase }
+            if phase == .abandoned { return }
+            var entry = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
+            let ready = poll(&entry, 1, phase == .draining ? 0 : Self.pollMilliseconds)
+            if ready == 0 {
+                if phase == .draining { return }
+                continue
+            }
+            let count = ready < 0 ? -1 : read(descriptor, &buffer, size)
+            if count < 0, errno == EINTR { continue }
+            guard count > 0 else { return }
+            receive(Data(buffer[..<count]))
+        }
+    }
+}
+#endif
 
 /// A `claude` process started with Foundation's `Process`, its standard error discarded.
 final class FoundationClaudeCodeProcess: ClaudeCodeProcessHandle, @unchecked Sendable {
@@ -129,6 +262,9 @@ final class FoundationClaudeCodeProcess: ClaudeCodeProcessHandle, @unchecked Sen
     private var pending = Data()
     private var terminated = false
     private var finished = false
+#if os(Linux)
+    private var reader: PipeReader?
+#endif
 
     init(_ launch: ClaudeCodeLaunch) throws {
         process.executableURL = launch.executable
@@ -142,15 +278,17 @@ final class FoundationClaudeCodeProcess: ClaudeCodeProcessHandle, @unchecked Sen
         let (stream, continuation) = AsyncStream<String>.makeStream(bufferingPolicy: .unbounded)
         lines = stream
         self.continuation = continuation
+#if os(Linux)
+        let reader = PipeReader(output) { [weak self] data in self?.receive(data) }
+        self.reader = reader
+        // Another child can inherit the writing end, so the end of the output may never come: exit is enough.
+        process.terminationHandler = { _ in reader.drain() }
+#else
         output.fileHandleForReading.readabilityHandler = { [weak self] handle in
             self?.readAvailable(from: handle)
         }
-#if os(Linux)
-        // corelibs-foundation does not deliver the final empty read reliably. Drain the pipe at exit so
-        // consumers see every remaining line followed by EOF instead of waiting forever.
-        process.terminationHandler = { [weak self] _ in self?.readRemainingOutput() }
 #endif
-        try process.run()
+        try start(process)
     }
 
     var processIdentifier: Int32 { process.processIdentifier }
@@ -173,11 +311,28 @@ final class FoundationClaudeCodeProcess: ClaudeCodeProcessHandle, @unchecked Sen
         }
         guard first else { return }
         try? input.fileHandleForWriting.close()
-        if process.isRunning { process.terminate() }
+        stop(process)
     }
 
-    deinit { terminate() }
+    deinit {
+        terminate()
+#if os(Linux)
+        reader?.abandon()
+#endif
+    }
 
+#if os(Linux)
+    private func receive(_ data: Data) {
+        lock.withLock {
+            guard !finished else { return }
+            if data.isEmpty {
+                finishReading(output.fileHandleForReading)
+            } else {
+                emitLines(from: data)
+            }
+        }
+    }
+#else
     private func readAvailable(from handle: FileHandle) {
         lock.withLock {
             guard !finished else { return }
@@ -189,16 +344,7 @@ final class FoundationClaudeCodeProcess: ClaudeCodeProcessHandle, @unchecked Sen
             }
         }
     }
-
-    private func readRemainingOutput() {
-        lock.withLock {
-            guard !finished else { return }
-            let handle = output.fileHandleForReading
-            handle.readabilityHandler = nil
-            emitLines(from: (try? handle.readToEnd()) ?? Data())
-            finishReading(handle)
-        }
-    }
+#endif
 
     /// The lock is already held by the caller.
     private func emitLines(from data: Data) {

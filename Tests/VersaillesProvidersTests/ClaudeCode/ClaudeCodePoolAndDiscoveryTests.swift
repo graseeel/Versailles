@@ -209,7 +209,10 @@ struct ClaudeCodeTestExecutableTests {
     read -r next
     """#
 
-    private func makeExecutable(dieEarly: Bool = false) throws -> (URL, URL) {
+    /// The script is written by a child, never by this process: a file this process has open for writing leaks for a
+    /// moment into any child another test starts just then, and Linux refuses to run a file open for writing
+    /// ("text file busy").
+    private func makeExecutable(dieEarly: Bool = false) async throws -> (URL, URL) {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("claude-code-fake-\(UUID().uuidString)", isDirectory: true)
         let bin = root.appendingPathComponent("bin", isDirectory: true)
@@ -218,8 +221,12 @@ struct ClaudeCodeTestExecutableTests {
         try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
         let body = dieEarly ? Self.script.replacingOccurrences(of: "case \"$1\" in", with: "case \"--die\" in") : Self.script
         let executable = bin.appendingPathComponent("claude")
-        try body.write(to: executable, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+        let written = await FoundationClaudeCodeLauncher().run(
+            executable: URL(fileURLWithPath: "/bin/sh"),
+            arguments: ["-c", #"printf '%s\n' "$2" > "$1" && chmod 755 "$1""#, "sh", executable.path, body],
+            environment: ["PATH": "/usr/bin:/bin"], timeout: .seconds(60)
+        )
+        try #require(written?.status == 0)
         return (executable, work)
     }
 
@@ -238,7 +245,7 @@ struct ClaudeCodeTestExecutableTests {
 
     @Test("a real process gets the clean environment and the empty folder, and its text streams")
     func realProcess() async throws {
-        let (executable, work) = try makeExecutable()
+        let (executable, work) = try await makeExecutable()
         defer { try? FileManager.default.removeItem(at: executable.deletingLastPathComponent().deletingLastPathComponent()) }
         var text = ""
         var finished = false
@@ -254,7 +261,7 @@ struct ClaudeCodeTestExecutableTests {
 
     @Test("a real process that exits before the result fails with processEnded, and the app survives")
     func realProcessDies() async throws {
-        let (executable, work) = try makeExecutable(dieEarly: true)
+        let (executable, work) = try await makeExecutable(dieEarly: true)
         defer { try? FileManager.default.removeItem(at: executable.deletingLastPathComponent().deletingLastPathComponent()) }
         await #expect(throws: ClaudeCodeError.processEnded) {
             for try await _ in generator(executable, work: work).generate(ClaudeCodeGeneratorTests.request) {}

@@ -236,7 +236,9 @@ struct AppShellTests {
     }
 
     @Test(arguments: [true, false], [true, false])
-    func plannerRequiresConfirmationBeforeInjectingKeys(approve: Bool, knownFocus: Bool) async throws {
+    func plannerRequiresConfirmationBeforeClosingWhatThePersonDidNotAskToClose(
+        approve: Bool, knownFocus: Bool
+    ) async throws {
         let fixture = try Fixture(approve: approve)
         defer { fixture.clean() }
         var tree = snapshot
@@ -283,6 +285,35 @@ struct AppShellTests {
                 return
             }
         }
+    }
+
+    /// Voice test of 21/12/2026, 15h25: Space, which plays the video, asked. A key of no kind of action goes
+    /// straight to the focused control, even with nobody there to approve it.
+    @Test func plannerPressesAPlainKeyWithoutConfirmation() async throws {
+        let fixture = try Fixture(approve: false)
+        defer { fixture.clean() }
+        var tree = snapshot
+        let player = ElementID(rawValue: "e1")
+        tree.elements = [ScreenElement(id: player, role: .group, rawRole: "AXGroup",
+            frame: Rect(x: 30, y: 40, width: 600, height: 400), isFocused: true, app: tree.app)]
+        tree.focusedElement = player
+        let assembly = fixture.assembly(tree: tree)
+        let generator = FakeGeneratorProvider(rules: [{ request in
+            let alreadyExecuted = request.messages.last?.content.contains {
+                if case .text(let text) = $0 { return text.contains("- press space") }
+                return false
+            }
+            return [.textDelta(alreadyExecuted == true ? "done\n" : "press space\ndone\n")]
+        }])
+        let services = RoutingServices(registry: ProviderRegistry())
+        await services.registry.register(generator, priority: 1)
+        let session = try assembly.makeSession(router: await services.makeRouter(),
+            speech: FakeSpeechToText(), synthesis: nil, silent: true, events: EventBus())
+        await session.start()
+        #expect(await TurnCompletion.run(transcript(), using: session))
+        await session.stop()
+        #expect(fixture.overlay.recordedConfirmationRequests().isEmpty)
+        #expect(fixture.input.recordedPrimitives() == [.press(try KeyCombo(key: "space"))])
     }
 
     @Test func plannerDoneWithoutAnActionDoesNotReportSuccess() async throws {

@@ -274,9 +274,11 @@ struct ConfirmationCategoryTests {
                          request: "escreve uma lista de compras").verdict == .allow)
     }
 
-    @Test func iconOnlyButtonsOnTheWebAskAfterScreenText() throws {
+    @Test func iconOnlyButtonsOnTheWebDoNotAskAfterScreenText() throws {
         let icon = element("eIcon", app: safari)
-        #expect(evaluate(try step("click @eIcon"), web(icon), asks: defaults, request: "resume a página").verdict == .confirm)
+        // An icon with no words is only a click (voice test of 21/12/2026, 15h25: a video on YouTube asked). In a
+        // conversation it may be Send, so it asks (`EverydayActionsWithoutConfirmationTests`).
+        #expect(evaluate(try step("click @eIcon"), web(icon), asks: defaults, request: "resume a página").verdict == .allow)
         let next = element("eNext", title: "Próximo", app: safari)
         #expect(evaluate(try step("click @eNext"), web(next), asks: defaults, request: "resume a página").verdict == .allow)
         let link = element("eLink", role: .link, rawRole: "AXLink", app: safari)

@@ -121,6 +121,14 @@ public struct SafetyGate: Sendable {
                 verdict = .allow
                 preferenceChanged = true
             }
+            // A click or a key that belongs to no kind of action (play, pause, an icon) does not ask, even after
+            // the screen was read (voice test of 21/12/2026, 15h25).
+            if verdict == .confirm,
+               EverydayActionPolicy.runsWithoutQuestion(step, risk: risk, reasons: reasons, context: context,
+                                                        strongContamination: strongContamination) {
+                verdict = .allow
+                preferenceChanged = true
+            }
         }
         let forcePhysicalNoVoice = SafetyTextAnalysis.isDragWithSecureFocus(step.action, target: context.target)
             || (context.target.app == nil

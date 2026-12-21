@@ -165,7 +165,8 @@ struct PlannerRetestLoopTests {
         #expect(await harness.executor.executedSteps.map(\.action) == [.press(try KeyCombo(key: "n", modifiers: [.command]))])
         #expect(model.freshConnectionPerCall == [false, true])
         #expect(log.lines.contains { $0.contains("first text late attempt=1; new try attempt=2") })
-        #expect(calls.lines.count == 2)
+        // A call is reported after its answer ended, which can be after the turn is already idle.
+        #expect(await waitUntil { calls.lines.count == 2 })
         #expect(calls.lines.first?.contains("round=0") == true && calls.lines.first?.contains("outcome=timeout-firstText") == true)
         #expect(calls.lines.last?.contains("outcome=finished") == true)
         // Never the person's words in the log.
@@ -213,19 +214,26 @@ struct PlannerRetestLoopTests {
 
     private static func router(_ model: FreshConnectionProbeModel, calls: RetestLogLines) -> FakeTurnRouter {
         var engine = TurnRouterEngine(fastPath: FastPathEngine(), generator: model)
-        engine.textModelWait = TextModelWaitLimits(firstText: limit, betweenText: limit)
         engine.onPlannerCall = { calls.append($0.logLine) }
-        let planner = engine
+        let base = engine
+        let short = limit
+        // A call that hangs ends at the short limit; one that answers is never late, however loaded the machine is.
+        let planner: @Sendable () -> TurnRouterEngine = {
+            var next = base
+            let wait: Duration = model.nextCallHangs ? short : .seconds(60)
+            next.textModelWait = TextModelWaitLimits(firstText: wait, betweenText: wait, firstTextBeforeNewTry: wait)
+            return next
+        }
         return FakeTurnRouter(
             // The planner route as `route` builds it, through the same prompt and parser as every later round.
             routeHandler: { transcript, context in
-                guard let stream = try await planner.continuePlanner(transcript: transcript, context: context) else {
+                guard let stream = try await planner().continuePlanner(transcript: transcript, context: context) else {
                     return .ignore
                 }
                 return .planner(stream: stream)
             },
             continueHandler: { transcript, context in
-                try await planner.continuePlanner(transcript: transcript, context: context)
+                try await planner().continuePlanner(transcript: transcript, context: context)
             }
         )
     }
@@ -495,6 +503,12 @@ final class FreshConnectionProbeModel: GeneratorProvider, @unchecked Sendable {
     }
 
     var requestCount: Int { lock.withLock { fresh.count } }
+    var nextCallHangs: Bool {
+        lock.withLock {
+            if case .hang = calls.first { return true }
+            return false
+        }
+    }
     var freshConnectionPerCall: [Bool] { lock.withLock { fresh } }
 
     func generate(_ request: GenerationRequest) -> AsyncThrowingStream<GenerationEvent, Error> {

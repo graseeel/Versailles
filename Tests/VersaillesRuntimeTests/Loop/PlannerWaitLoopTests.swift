@@ -13,7 +13,10 @@ import VersaillesTestSupport
 struct PlannerWaitLoopTests {
     private static let limit: Duration = .milliseconds(300)
 
-    private static func engine(_ model: ScriptedTextModel, clock: TextModelWaitClock = .continuous) -> TurnRouterEngine {
+    /// `limit` is short only for the test that hangs, on its own clock. The others get an answer, which on the real
+    /// clock must never be late, however loaded the machine is.
+    private static func engine(_ model: ScriptedTextModel, clock: TextModelWaitClock = .continuous,
+                               limit: Duration = .seconds(60)) -> TurnRouterEngine {
         var engine = TurnRouterEngine(
             fastPath: FastPathEngine(appResolver: InstalledAppsCatalog(initialApps: [
                 InstalledApp(displayName: "Ardia", bundleID: "dev.test.ardia", path: "/Applications/Ardia.app"),
@@ -21,7 +24,7 @@ struct PlannerWaitLoopTests {
             ])),
             generator: model
         )
-        engine.textModelWait = TextModelWaitLimits(firstText: limit, betweenText: limit)
+        engine.textModelWait = TextModelWaitLimits(firstText: limit, betweenText: limit, firstTextBeforeNewTry: limit)
         engine.textModelWaitClock = clock
         return engine
     }
@@ -60,7 +63,7 @@ struct PlannerWaitLoopTests {
         // opening is in the history it is asked with, and is not done again). Silent again: the plain sentence.
         let clock = ManualWaitClock()
         let model = ScriptedTextModel(rounds: [[.hang]], sleep: { try await clock.sleep(for: $0) })
-        let harness = LoopTestHarness(router: Self.router(Self.engine(model, clock: clock.waitClock)))
+        let harness = LoopTestHarness(router: Self.router(Self.engine(model, clock: clock.waitClock, limit: Self.limit)))
 
         await clock.run(isQuiet: { true }) {
             await harness.coordinator.runTurn(transcript: Self.typed(Self.ardiaRequest))

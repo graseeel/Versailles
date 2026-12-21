@@ -16,7 +16,14 @@ struct ClaudeCodeProcessPoolTests {
 
     /// Lets the pool's idle task reach its sleep.
     private func settle(_ sleeper: ManualSleeper, pending: Int = 1) async {
-        for _ in 0..<1000 where sleeper.pendingCount < pending { await Task.yield() }
+        await yield { sleeper.pendingCount >= pending }
+    }
+
+    /// Yields until `condition` holds. A deadline, not a count of turns: on a loaded machine a thousand yields
+    /// can pass before the pool's task has run once.
+    private func yield(until condition: () -> Bool) async {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(30))
+        while !condition(), ContinuousClock.now < deadline { await Task.yield() }
     }
 
     @Test("prepare opens one process; the request takes it warm; a fresh one waits for the next request")
@@ -70,7 +77,7 @@ struct ClaudeCodeProcessPoolTests {
         #expect(sleeper.requested.last == .seconds(60))
         #expect(launcher.running.count == 1)
         sleeper.elapse()
-        for _ in 0..<1000 where !launcher.running.isEmpty { await Task.yield() }
+        await yield { launcher.running.isEmpty }
         #expect(launcher.running.isEmpty)
         #expect(await pool.spareProcessIdentifier == nil)
     }
@@ -91,7 +98,7 @@ struct ClaudeCodeProcessPoolTests {
         await settle(sleeper)
         #expect(launcher.running.count == 1, "the fresh process waits")
         sleeper.elapse()
-        for _ in 0..<1000 where !launcher.running.isEmpty { await Task.yield() }
+        await yield { launcher.running.isEmpty }
         #expect(launcher.running.isEmpty, "the countdown after the last use closes it")
     }
 
@@ -287,12 +294,12 @@ struct ClaudeCodeTestExecutableTests {
         let runner = FoundationClaudeCodeLauncher()
         let ok = await runner.run(
             executable: URL(fileURLWithPath: "/bin/sh"), arguments: ["-c", "printf '{\"loggedIn\":true}'"],
-            environment: ["PATH": "/usr/bin:/bin"], timeout: .seconds(10)
+            environment: ["PATH": "/usr/bin:/bin"], timeout: .seconds(60)
         )
         #expect(ok?.status == 0)
         #expect(ok.flatMap { ClaudeCodeDiscovery.parseLoggedIn($0.output) } == true)
         let slow = await runner.run(
-            executable: URL(fileURLWithPath: "/bin/sh"), arguments: ["-c", "sleep 5"],
+            executable: URL(fileURLWithPath: "/bin/sh"), arguments: ["-c", "exec sleep 600"],
             environment: ["PATH": "/usr/bin:/bin"], timeout: .milliseconds(100)
         )
         #expect(slow == nil)

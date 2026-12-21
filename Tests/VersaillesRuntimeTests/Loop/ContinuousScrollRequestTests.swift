@@ -97,7 +97,7 @@ struct ContinuousScrollRequestTests {
                 transcript: LoopTestFixtures.transcript("continua rolando pra baixo até eu falar pare")
             )
         }
-        let scrolled = await ContinuousTestTime.pump(harness.time, realTimeout: .seconds(5)) {
+        let scrolled = await ContinuousTestTime.pump(harness.time, realTimeout: .seconds(5).ceilingOnCI) {
             await Self.scrolls(executor).count >= 3
         }
         #expect(scrolled)

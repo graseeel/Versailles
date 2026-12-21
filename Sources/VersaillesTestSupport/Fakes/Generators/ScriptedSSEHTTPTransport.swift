@@ -28,7 +28,7 @@ public final class ScriptedSSEHTTPTransport: HTTPTransport, @unchecked Sendable 
         var startedStreams = 0
         var cancelledStreams = 0
         var terminatedStreams = 0
-        var cancellationWaiters: [CheckedContinuation<Void, Never>] = []
+        var cancellationWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     }
 
     private let state: LockedState<State>
@@ -95,19 +95,26 @@ public final class ScriptedSSEHTTPTransport: HTTPTransport, @unchecked Sendable 
         state.withValue { $0.terminatedStreams }
     }
 
-    /// Waits until at least `count` stream cancellations have been observed.
+    /// Waits until at least `count` stream cancellations have been observed. Also returns when the waiting task is
+    /// cancelled, so a test's time limit ends the wait for a cancellation that never comes; the caller's check on
+    /// `cancelledStreamCount()` is what fails then.
     public func waitForCancellation(count: Int = 1) async {
-        await withCheckedContinuation { continuation in
-            let shouldResumeImmediately = state.withValue { value -> Bool in
-                if value.cancelledStreams >= count {
-                    return true
+        let id = UUID()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let shouldResumeImmediately = state.withValue { value -> Bool in
+                    if value.cancelledStreams >= count || Task.isCancelled {
+                        return true
+                    }
+                    value.cancellationWaiters[id] = continuation
+                    return false
                 }
-                value.cancellationWaiters.append(continuation)
-                return false
+                if shouldResumeImmediately {
+                    continuation.resume()
+                }
             }
-            if shouldResumeImmediately {
-                continuation.resume()
-            }
+        } onCancel: {
+            state.withValue { $0.cancellationWaiters.removeValue(forKey: id) }?.resume()
         }
     }
 
@@ -166,7 +173,7 @@ public final class ScriptedSSEHTTPTransport: HTTPTransport, @unchecked Sendable 
                     value.terminatedStreams += 1
                     if case .cancelled = termination {
                         value.cancelledStreams += 1
-                        let pending = value.cancellationWaiters
+                        let pending = Array(value.cancellationWaiters.values)
                         value.cancellationWaiters.removeAll()
                         return pending
                     }

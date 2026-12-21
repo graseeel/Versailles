@@ -231,7 +231,7 @@ struct GeminiGeneratorTests {
         #expect(preview == "missing route")
     }
 
-    @Test func cancelsImmediately() async {
+    @Test(.timeLimit(.minutes(1))) func cancelsImmediately() async {
         let transport = ScriptedSSEHTTPTransport(steps: [
             .text("data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"wait\"}]}}]}\n\n"),
             .waitUntilCancelled,

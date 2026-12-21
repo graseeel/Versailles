@@ -65,7 +65,8 @@ import VersaillesRuntime
         let circumstances = lidClosed
         let controller = InvocationPanelController(
             model: model, voice: NeverStartingVoice(), coordinator: CauseCoordinatorFake(),
-            failureHold: .seconds(30), present: {}, dismiss: {}, announce: { _ in },
+            idleTimeout: UnexercisedClocks.idleTimeout, failureHold: .seconds(30),
+            watchdogSleep: UnexercisedClocks.watchdogSleep, present: {}, dismiss: {}, announce: { _ in },
             microphoneCircumstances: { reads.increment(); return circumstances })
         controller.open(hold: true)
         await waitUntil { model.phase == .failed }
@@ -80,7 +81,8 @@ import VersaillesRuntime
         let model = InvocationPanelModel()
         let controller = InvocationPanelController(
             model: model, voice: NeverStartingVoice(), coordinator: CauseCoordinatorFake(),
-            failureHold: .seconds(30), present: {}, dismiss: {}, announce: { _ in },
+            idleTimeout: UnexercisedClocks.idleTimeout, failureHold: .seconds(30),
+            watchdogSleep: UnexercisedClocks.watchdogSleep, present: {}, dismiss: {}, announce: { _ in },
             microphoneCircumstances: { MicrophoneCircumstances(lidClosed: true, defaultInputIsBuiltIn: false) })
         controller.open(hold: true)
         await waitUntil { model.phase == .failed }
@@ -94,6 +96,7 @@ import VersaillesRuntime
         let circumstances = lidClosed
         let controller = InvocationPanelController(
             model: model, voice: StartingVoice(), coordinator: CauseCoordinatorFake(),
+            idleTimeout: UnexercisedClocks.idleTimeout, watchdogSleep: UnexercisedClocks.watchdogSleep,
             present: {}, dismiss: {}, announce: { _ in },
             microphoneCircumstances: { reads.increment(); return circumstances })
         controller.open(hold: true)
@@ -129,15 +132,11 @@ import VersaillesRuntime
     }
 
     private func waitUntil(_ condition: () -> Bool) async {
-        for _ in 0..<2_500 where !condition() {
-            try? await Task.sleep(for: .milliseconds(2))
-        }
+        await pollWhile { !condition() }
     }
 
     private func waitUntilAsync(_ condition: () async -> Bool) async {
-        for _ in 0..<2_500 where !(await condition()) {
-            try? await Task.sleep(for: .milliseconds(2))
-        }
+        await pollWhile { !(await condition()) }
     }
 }
 
@@ -176,7 +175,7 @@ private actor OpeningVoice: InvocationVoiceControlling {
     func startListening(locale: String, format: AudioFormat) async throws {
         opening = true
         defer { stoppedOpening = true }
-        try await Task.sleep(for: .seconds(30))
+        try await Task.sleep(for: .seconds(86_400))
     }
     func stopListening() async {}
 }

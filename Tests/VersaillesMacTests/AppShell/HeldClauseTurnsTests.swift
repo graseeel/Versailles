@@ -59,7 +59,9 @@ struct HeldClauseTurnsTests {
         let voice = Voice(), coordinator = Coordinator(holdFirst: holdFirst), screen = Screen()
         let controller = InvocationPanelController(
             model: model, voice: voice, coordinator: coordinator,
-            audioLimit: .seconds(60),
+            // The test clocks: no timer of the panel may end the hold while a loaded machine runs the turns.
+            idleTimeout: UnexercisedClocks.idleTimeout,
+            audioLimit: .seconds(60), watchdogSleep: UnexercisedClocks.watchdogSleep,
             present: {}, dismiss: {}, announce: { _ in },
             releaseFocus: { screen.focusReleases += 1 },
             frontmostApplication: { "com.apple.Safari" })
@@ -75,9 +77,7 @@ struct HeldClauseTurnsTests {
     }
 
     private func waitFor(_ condition: @MainActor () async -> Bool) async {
-        for _ in 0..<600 where await !condition() {
-            try? await Task.sleep(for: .milliseconds(5))
-        }
+        await pollWhile { await !condition() }
     }
 
     @Test func aClauseForTheModelRunsWhileHeldAndTheScrollAfterItToo() async {

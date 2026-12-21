@@ -227,7 +227,7 @@ struct AnthropicGeneratorTests {
         #expect(preview.contains("overloaded_error"))
     }
 
-    @Test func cancelsImmediately() async {
+    @Test(.timeLimit(.minutes(1))) func cancelsImmediately() async {
         let transport = ScriptedSSEHTTPTransport(steps: [
             .text("event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"a\"}}\n\n"),
             .waitUntilCancelled,

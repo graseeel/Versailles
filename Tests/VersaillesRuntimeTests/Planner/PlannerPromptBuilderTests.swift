@@ -769,8 +769,8 @@ struct PlannerPromptBuilderTests {
     // cheap mutant measured only ~10x against the 8x bound.
     // (Mutation-checked: making serialization re-escape every preceding
     // element for each element -- O(n^2) work with unchanged output -- puts
-    // the measured ratio above 8x and fails this test; see levau.md.)
-    @Test func promptAssemblyForLargeSnapshotStaysFast() {
+    // the measured ratio above 8x and fails this test.)
+    @Test func promptAssemblyForLargeSnapshotStaysFast() async {
         let roles: [ElementRole] = [.button, .textField, .staticText, .checkbox, .link, .group, .menuItem, .tab, .image, .other]
         func makeSnapshot(elementCount: Int) -> AccessibilitySnapshot {
             let elements = (0..<elementCount).map { index -> ScreenElement in
@@ -811,39 +811,27 @@ struct PlannerPromptBuilderTests {
             _ = builder.makeRequest(transcript: transcript, snapshot: warmupSnapshot, actionHistory: history)
         }
 
-        // Median of 5 samples per size, measured interleaved sample-by-sample
-        // so both sizes see similar load; the median discards one-off spikes.
+        // CPU time of one thread, sizes interleaved, fastest round of each (`fastestThreadCPUTimes`): a loaded
+        // machine adds wall time, which says nothing about how the cost grows.
         let smallSnapshot = makeSnapshot(elementCount: 500)
         let largeSnapshot = makeSnapshot(elementCount: 2_000)
-        var smallSamples: [Duration] = []
-        var largeSamples: [Duration] = []
-        var largeRequest: GenerationRequest?
-        for _ in 0..<5 {
-            var start = ContinuousClock.now
-            _ = builder.makeRequest(transcript: transcript, snapshot: smallSnapshot, actionHistory: history)
-            smallSamples.append(start.duration(to: ContinuousClock.now))
+        let request = transcript
+        let actions = history
+        let fastest = await fastestThreadCPUTimes([smallSnapshot, largeSnapshot].map { snapshot in
+            { _ = builder.makeRequest(transcript: request, snapshot: snapshot, actionHistory: actions) }
+        })
+        let smallFastest = fastest[0]
+        let largeFastest = fastest[1]
 
-            start = ContinuousClock.now
-            largeRequest = builder.makeRequest(transcript: transcript, snapshot: largeSnapshot, actionHistory: history)
-            largeSamples.append(start.duration(to: ContinuousClock.now))
-        }
-        smallSamples.sort()
-        largeSamples.sort()
-        let smallMedian = smallSamples[smallSamples.count / 2]
-        let largeMedian = largeSamples[largeSamples.count / 2]
-
-        guard let largeRequest else {
-            Issue.record("Expected prompt requests at both snapshot sizes")
-            return
-        }
+        let largeRequest = builder.makeRequest(transcript: transcript, snapshot: largeSnapshot, actionHistory: history)
         let user = textParts(largeRequest.messages[1])
         #expect(user.contains("@e43"))
-        let smallNanoseconds = nanoseconds(smallMedian)
-        let largeNanoseconds = nanoseconds(largeMedian)
+        let smallNanoseconds = nanoseconds(smallFastest)
+        let largeNanoseconds = nanoseconds(largeFastest)
         #expect(smallNanoseconds > 0)
         #expect(
             largeNanoseconds < smallNanoseconds * 8,
-            "assembling a prompt for 4x the elements took \(largeNanoseconds / smallNanoseconds)x as long (median \(smallMedian) for 500 elements, \(largeMedian) for 2,000); linear predicts ~4x, quadratic predicts ~16x"
+            "assembling a prompt for 4x the elements took \(largeNanoseconds / smallNanoseconds)x as long (fastest \(smallFastest) for 500 elements, \(largeFastest) for 2,000); linear predicts ~4x, quadratic predicts ~16x"
         )
     }
 }

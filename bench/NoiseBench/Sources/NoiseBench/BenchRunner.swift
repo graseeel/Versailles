@@ -42,7 +42,7 @@ enum BenchRunner {
     static let snrValues = [30.0, 20, 10, 5, 0]
     static let chunkValues = [20, 100, 400]
 
-    static func run() -> [Measurement] {
+    static func run(configuration: VoiceEndpointingConfiguration = .default) -> [Measurement] {
         var measurements: [Measurement] = []
         for noise in NoiseKind.allCases {
             for snr in snrValues {
@@ -62,14 +62,16 @@ enum BenchRunner {
                                 noise: noise,
                                 snr: snr,
                                 repetition: repetition,
-                                chunkMS: chunkMS
+                                chunkMS: chunkMS,
+                                configuration: configuration
                             ))
                             measurements.append(measureNoiseOnly(
                                 generated: generated,
                                 noise: noise,
                                 snr: snr,
                                 repetition: repetition,
-                                chunkMS: chunkMS
+                                chunkMS: chunkMS,
+                                configuration: configuration
                             ))
                         }
                     }
@@ -119,9 +121,10 @@ enum BenchRunner {
         noise: NoiseKind,
         snr: Double,
         repetition: Int,
-        chunkMS: Int
+        chunkMS: Int,
+        configuration: VoiceEndpointingConfiguration
     ) -> Measurement {
-        let outcome = feed(SyntheticAudio.chunks(of: generated.speechMix, chunkMS: chunkMS))
+        let outcome = feed(SyntheticAudio.chunks(of: generated.speechMix, chunkMS: chunkMS), configuration: configuration)
         let cutSpeech = outcome.endpointNanos.map { $0 < utterance.endNanos } ?? false
         return Measurement(
             noise: noise,
@@ -147,9 +150,10 @@ enum BenchRunner {
         noise: NoiseKind,
         snr: Double,
         repetition: Int,
-        chunkMS: Int
+        chunkMS: Int,
+        configuration: VoiceEndpointingConfiguration
     ) -> Measurement {
-        let outcome = feed(SyntheticAudio.chunks(of: generated.noiseOnly, chunkMS: chunkMS))
+        let outcome = feed(SyntheticAudio.chunks(of: generated.noiseOnly, chunkMS: chunkMS), configuration: configuration)
         return Measurement(
             noise: noise,
             requestedSNRDB: snr,
@@ -169,12 +173,12 @@ enum BenchRunner {
 
     private static let utterancePlaceholder = UtteranceKind.short
 
-    private static func feed(_ chunks: [AudioChunk]) -> (
+    private static func feed(_ chunks: [AudioChunk], configuration: VoiceEndpointingConfiguration) -> (
         started: Bool,
         startNanos: UInt64?,
         endpointNanos: UInt64?
     ) {
-        var detector = VoiceEndpointingDetector()
+        var detector = VoiceEndpointingDetector(configuration: configuration)
         var started = false
         var startNanos: UInt64?
         var endpointNanos: UInt64?

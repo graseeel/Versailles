@@ -21,6 +21,24 @@ swift run --package-path bench/NoiseBench \
 
 `--help` mostra o uso resumido. O pacote aponta para `../..` em `Package.swift`, como `bench/LoopLatency`; ao copiar só `NoiseBench` para outro lugar, é preciso manter essa relação com a raiz do Versailles.
 
+Para medir as issues #28 e #30 com palavra curta/baixa, ruídos curtos e latência por tamanho de bloco:
+
+```sh
+swift run --package-path bench/NoiseBench \
+  --scratch-path .build/noise-bench \
+  noise-bench voice-issues > voice-issues.csv
+```
+
+O CSV de `voice-issues` inclui `adaptive_enabled=0` e `adaptive_enabled=1`, para comparação A/B do piso adaptativo. As execuções têm ruído branco de fundo a −50 dBFS e o campo `realized_dbfs` informa o RMS realizado no intervalo do tom. Na matriz principal, `--fixed-noise-floor` desliga a adaptação somente na execução; sem a opção, o comportamento padrão continua igual:
+
+```sh
+swift run --package-path bench/NoiseBench \
+  --scratch-path .build/noise-bench \
+  noise-bench --fixed-noise-floor --csv depois-fixo.csv
+```
+
+Essas medições usam envelopes sintéticos e não substituem o teste com microfone real. Em durações de 20–40 ms, o envelope e o alinhamento com as janelas de 20 ms fazem o nível efetivamente julgado variar; por isso `realized_dbfs` deve ser lido junto com o nível nominal.
+
 ## O que é medido
 
 - PCM16 mono, 16 kHz; blocos de **20, 100 e 400 ms**.

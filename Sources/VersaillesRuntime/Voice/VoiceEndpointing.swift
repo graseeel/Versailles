@@ -11,6 +11,10 @@ public struct VoiceEndpointingConfiguration: Hashable, Sendable {
     /// Minimum RMS level at or below which audio counts as silence. The detector raises the
     /// effective level from noise measured at the start of listening and slowly while quiet.
     public var noiseFloorThreshold: Float
+    /// Whether measured background noise may raise the floor above ``noiseFloorThreshold``.
+    /// Enabled by default, preserving the existing estimator. `false` restores the fixed floor
+    /// for A/B measurement; no new cap or estimator is introduced.
+    public var adaptiveNoiseFloorEnabled: Bool
     /// How long the input must stay silent before endpointing fires.
     public var silenceDuration: Duration
     /// RMS level above which speech is detected for barge-in.
@@ -62,6 +66,7 @@ public struct VoiceEndpointingConfiguration: Hashable, Sendable {
 
     public init(
         noiseFloorThreshold: Float = 0.02,
+        adaptiveNoiseFloorEnabled: Bool = true,
         silenceDuration: Duration = .milliseconds(700),
         speechThreshold: Float = 0.08,
         echoSuppressionWindow: Duration = .milliseconds(300),
@@ -72,6 +77,7 @@ public struct VoiceEndpointingConfiguration: Hashable, Sendable {
         bargeInEchoMargin: Float = 2.0
     ) {
         self.noiseFloorThreshold = noiseFloorThreshold
+        self.adaptiveNoiseFloorEnabled = adaptiveNoiseFloorEnabled
         self.silenceDuration = silenceDuration
         self.speechThreshold = speechThreshold
         self.echoSuppressionWindow = echoSuppressionWindow
@@ -93,6 +99,8 @@ public struct VoiceEndpointingConfiguration: Hashable, Sendable {
     public static let bargeInMinimumSpeechMillisecondsKey = "Versailles.voice.bargeInMinimumSpeechMilliseconds"
     /// `UserDefaults` key overriding ``bargeInEchoMargin`` (0, or 1...8).
     public static let bargeInEchoMarginKey = "Versailles.voice.bargeInEchoMargin"
+    /// `UserDefaults` key overriding ``adaptiveNoiseFloorEnabled`` (Boolean, default true).
+    public static let adaptiveNoiseFloorKey = "Versailles.voice.adaptiveNoiseFloor"
 
     /// The defaults, with any override saved under the keys above. A missing key, a value of
     /// another type or one out of range keeps the default, so a typo cannot make listening
@@ -109,6 +117,9 @@ public struct VoiceEndpointingConfiguration: Hashable, Sendable {
         }
         if let margin = number(defaults, bargeInEchoMarginKey), margin == 0 || (1...8).contains(margin) {
             configuration.bargeInEchoMargin = Float(margin)
+        }
+        if let enabled = number(defaults, adaptiveNoiseFloorKey), enabled == 0 || enabled == 1 {
+            configuration.adaptiveNoiseFloorEnabled = enabled == 1
         }
         return configuration
     }
@@ -457,7 +468,8 @@ public struct VoiceEndpointingDetector: Sendable {
     }
 
     private var effectiveNoiseFloor: Float {
-        max(configuration.noiseFloorThreshold, (measuredNoiseFloor ?? 0) * 2 + 0.002)
+        guard configuration.adaptiveNoiseFloorEnabled else { return configuration.noiseFloorThreshold }
+        return max(configuration.noiseFloorThreshold, (measuredNoiseFloor ?? 0) * 2 + 0.002)
     }
 
     private func elapsedNanos(since start: UInt64?, at now: UInt64) -> UInt64 {

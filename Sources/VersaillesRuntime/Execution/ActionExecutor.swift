@@ -124,6 +124,8 @@ private enum TargetResolutionError: Error {
     /// The application never answered whether the field still has the focus (busy with earlier keys, or
     /// hung), so no key was sent after that check.
     case focusUnanswered(ElementID)
+    /// The text was written, and right after it the field did not hold it (N3).
+    case textNotKept(ElementID)
 }
 
 private extension ApprovedElementError {
@@ -481,6 +483,7 @@ public struct ActionExecutor: Sendable {
                     approvedApplication: approvedApplication,
                     openURLWith: openURLWith,
                     replacingAllowed: step.userAskedToReplaceText,
+                    readsBackText: step.rationale != ActionStep.directWriteRationale,
                     style: style,
                     tracker: tracker,
                     pointer: pointer
@@ -499,6 +502,9 @@ public struct ActionExecutor: Sendable {
             } catch TargetResolutionError.focusUnanswered(let id) {
                 // Read under the live handle's private id; name the approved field instead.
                 throw TargetResolutionError.focusUnanswered(approvedTarget?.id ?? id)
+            } catch TargetResolutionError.textNotKept(let id) {
+                // Read under the live handle's private id; name the approved field instead.
+                throw TargetResolutionError.textNotKept(approvedTarget?.id ?? id)
             } catch let error as TargetResolutionError {
                 if case .appLeftFront = error { await tracker.markTargetChanged() }
                 throw error
@@ -610,6 +616,7 @@ public struct ActionExecutor: Sendable {
         approvedApplication: AppRef?,
         openURLWith: AppRef?,
         replacingAllowed: Bool,
+        readsBackText: Bool = true,
         style: ActionStyle,
         tracker: StepMetadataTracker,
         pointer: StepPointer
@@ -657,6 +664,9 @@ public struct ActionExecutor: Sendable {
             let field = try await focusTarget(target ?? .focused, context: context)
             try Task.checkCancellation()
             try await write(text, into: field, context: context)
+            if readsBackText {
+                try await confirmWritten(text, into: field, before: field.value, typed: true)
+            }
 
         case let .press(combo) where combo.targetsFrontApplication:
             guard let app = approvedApplication ?? approvedTarget?.app else {
@@ -753,6 +763,9 @@ public struct ActionExecutor: Sendable {
             await tracker.use(.accessibility)
             try await accessibility.setValue(written, on: element.id)
             await tracker.markEffectApplied()
+            if readsBackText {
+                try await confirmWritten(written, into: element, before: element.value, typed: false)
+            }
 
         case let .wait(milliseconds):
             try await cooperativeWait(milliseconds: milliseconds)
@@ -978,6 +991,13 @@ public struct ActionExecutor: Sendable {
             mouseReason = element.actions.contains(preferred) ? .buttonOrCount : .noAccessibilityAction
         }
 
+        // A list row or cell with no press (Notes): selecting it is what the click is for, and accessibility
+        // does that without the pointer, where the click point may miss (M14, reteste 05:26).
+        if button == .left, count == 1, element.role == .row || element.role == .cell,
+           try await selectRow(element, approvedID: approvedID, context: context) {
+            return Self.selectionAttribute
+        }
+
         // The real mouse stands in only for the approved element itself, at a point inside it; the hit test
         // right before the click (`mouse` → `pin(_:at:)`) then checks that the point still reaches it, in its
         // own window, with nothing of another application over it.
@@ -994,6 +1014,37 @@ public struct ActionExecutor: Sendable {
         )
         logClick(.mouse(mouseReason), element: approvedID)
         return nil
+    }
+
+    /// What a row selected through accessibility reports as the action used.
+    static let selectionAttribute = "AXSelected"
+
+    /// Selects a row through accessibility, and says whether it is selected now, read again from the row.
+    /// False sends the caller on to the real click: selecting twice is harmless, so any failure here that is
+    /// not about the element itself (gone, changed, cancelled) leaves that to the check.
+    private func selectRow(_ element: ScreenElement, approvedID: ElementID, context: StepContext) async throws -> Bool {
+        try await bringTargetToFront(context.approvedTarget)
+        if let frame = element.frame { startPointer(at: frame.center, pulse: true, context: context) }
+        try Task.checkCancellation()
+        do {
+            await context.tracker.use(.accessibility)
+            try await accessibility.select(element.id)
+        } catch let error as ApprovedElementError {
+            throw error
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch VersaillesError.cancelled {
+            throw VersaillesError.cancelled
+        } catch VersaillesError.elementNotFound {
+            throw VersaillesError.elementNotFound(element.id)
+        } catch {
+            // Refused or failed: the selection read below decides.
+        }
+        try Task.checkCancellation()
+        guard let live = try? await accessibility.pin(element), live.isSelected else { return false }
+        await context.tracker.markEffectApplied()
+        logClick(.axSelect, element: approvedID)
+        return true
     }
 
     private func performDrag(from: Point, to: Point, context: StepContext) async throws {
@@ -1182,6 +1233,58 @@ public struct ActionExecutor: Sendable {
         }
     }
 
+    // MARK: Reading the text back (N3)
+
+    /// The pause before the field is read again, and before the second reading when keys may still be on their way.
+    /// Both together stay within 150 ms; the reader's own reading is short too.
+    static let writtenTextPause = Duration.milliseconds(60)
+
+    /// Why a step that wrote text failed when the text was not in the field right after (N3).
+    static let textNotKeptReason = "The text did not stay in the field: it was empty or unchanged right after writing"
+
+    /// Whether `reason` is the failure of `confirmWritten`.
+    static func isTextNotKept(_ reason: String) -> Bool {
+        reason.hasPrefix(textNotKeptReason)
+    }
+
+    /// Reads the field once more right after writing into it (N3): the step fails when the text is not
+    /// there. From a retest: a field that loses the focus and clears itself got "Pronto" with nothing in it.
+    ///
+    /// Only text fields are read, never a secure one or one that shows its value masked (`WrittenTextCheck`). A
+    /// reader that cannot read the field again, or a reading that fails, changes nothing: the step stays as it was.
+    /// After `type`, keys may still be on their way when the field is still focused and unchanged, so it is read
+    /// one more time, after the same short pause; a field that lost the focus is final at once.
+    private func confirmWritten(_ text: String, into field: ScreenElement, before: String?, typed: Bool) async throws {
+        guard accessibility.readsWrittenFields,
+              WrittenTextCheck.shouldRead(text: text, field: field, typed: typed) else { return }
+        for attempt in 1...(typed ? 2 : 1) {
+            try await clock.sleep(for: Self.writtenTextPause)
+            try Task.checkCancellation()
+            let reading: WrittenFieldReading
+            do {
+                reading = try await accessibility.readWrittenField(field)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                logSink?.log(.info, category: "ActionExecutor", "written text not read back element=\(field.id.rawValue)")
+                return
+            }
+            guard case let .read(value, isFocused) = reading else { return }
+            let lost: Bool
+            if let value {
+                lost = WrittenTextCheck.isLost(written: text, before: before, now: value)
+            } else {
+                // Nothing to compare: after `type`, a field without the focus is where the keys did not stay.
+                lost = typed && !isFocused
+            }
+            guard lost else { return }
+            if typed, isFocused, attempt == 1 { continue }
+            logSink?.log(.info, category: "ActionExecutor",
+                         "written text not kept element=\(field.id.rawValue) focused=\(isFocused) typed=\(typed)")
+            throw TargetResolutionError.textNotKept(field.id)
+        }
+    }
+
     /// Sends `groups` in order, `interval` apart. Before each one, the last checks are that `field` still has
     /// the focus and its application is still in front; if not, the step stops where it is, and what was sent
     /// is not sent again.
@@ -1356,6 +1459,8 @@ public struct ActionExecutor: Sendable {
                 return controlCharacterReason
             case let .focusUnanswered(id):
                 return "The application did not answer whether \(id.rawValue) still has the focus, so nothing more was typed"
+            case let .textNotKept(id):
+                return "\(textNotKeptReason): \(id.rawValue)"
             }
         }
         if let versaillesError = error as? VersaillesError {
@@ -1422,6 +1527,8 @@ enum ClickRoute: Equatable, Sendable {
     }
 
     case ax
+    /// A list row selected through accessibility instead of clicked (M14).
+    case axSelect
     case mouse(MouseReason)
     /// The press failed and no real click was sent in its place.
     case none(FailureReason)
@@ -1429,6 +1536,7 @@ enum ClickRoute: Equatable, Sendable {
     var logLine: String {
         switch self {
         case .ax: "path=ax reason=ax-press"
+        case .axSelect: "path=ax reason=ax-select"
         case let .mouse(reason): "path=mouse reason=\(reason.rawValue)"
         case let .none(reason): "path=none reason=\(reason.rawValue)"
         }

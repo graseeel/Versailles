@@ -9,13 +9,16 @@ import VersaillesTestSupport
 
 // Round 7b (21/12/2026, field test M5): in text mode the model's question reached the pill as an error, held about
 // 6 s, and the session's stop hid it. A typed request that ends asking now opens the typing field again under the
-// question, with no idle timeout, until the person answers (a new request to the same session) or closes it.
+// question, with no idle timeout, until the person answers (the same session goes on with the request) or closes it.
 
 private let question = "Qual nota você quer apagar?"
 
-/// The first request asks back; every later one is done.
+/// The first request asks back; every later one is done. The answer to a question is not routed as a request of
+/// its own: the session goes on with the request that was asked (M17), through `continuePlanner`.
 private actor AskingRouter: TurnRouter {
     private(set) var routed: [String] = []
+    private(set) var continuedRequests: [String] = []
+    private(set) var continuedNotes: [String?] = []
     private let first: PlannerControl
 
     init(first: PlannerControl = .ask(question)) { self.first = first }
@@ -27,6 +30,16 @@ private actor AskingRouter: TurnRouter {
             continuation.yield(.control(control))
             continuation.finish()
         })
+    }
+
+    func continuePlanner(transcript: Transcript, context: RoutingContext) async throws
+        -> AsyncThrowingStream<PlannedStep, Error>? {
+        continuedRequests.append(transcript.text)
+        continuedNotes.append(context.plannerNote)
+        return AsyncThrowingStream { continuation in
+            continuation.yield(.control(.done))
+            continuation.finish()
+        }
     }
 }
 
@@ -105,7 +118,7 @@ struct InvocationQuestionTests {
         await f.session.stop()
     }
 
-    @Test func theAnswerGoesToTheSameSessionAndThenThePanelCloses() async {
+    @Test func theAnswerGoesOnWithTheRequestInTheSameSessionAndThenThePanelCloses() async {
         let f = await fixture()
         f.controller.open(voiceSkippedInOnboarding: true)
         f.model.draft = "apaga a nota"
@@ -116,7 +129,12 @@ struct InvocationQuestionTests {
         f.model.submit()
         await waitUntil { f.model.phase == .hidden }
 
-        #expect(await f.router.routed == ["apaga a nota", "a Teste Versailles"])
+        // Routed once; the answer goes on with "apaga a nota", the question and the answer in the planner's note.
+        #expect(await f.router.routed == ["apaga a nota"])
+        #expect(await f.router.continuedRequests == ["apaga a nota"])
+        let note = await f.router.continuedNotes.first ?? nil
+        #expect(note?.contains(question) == true)
+        #expect(note?.contains("a Teste Versailles") == true)
         #expect(f.model.question == nil)
         #expect(f.controller.pendingQuestionForTesting == nil)
         #expect(f.calls.dismissed == 1)

@@ -135,6 +135,33 @@ public struct FastPathEngine: Sendable {
                                     reason: .compositeCommand, remainder: titled.remainder,
                                     directWriteTitle: titled.directWriteTitle, actionItemKinds: [titled.kind])
         }
+        // "no TextEdit, cria um documento novo e escreve …" (M8): the app named as a place comes forward, the new
+        // item is made at once, and only the rest goes on, so the text never lands in the document already open.
+        if let split = CompoundRequest.newItemThenRest(
+            words: TextNormalizer.words(bodyNormalized),
+            original: originalRemainderAfterWake(original: original, stripped: stripped, bodyNormalized: bodyNormalized),
+            parse: { prefix, originalPrefix in
+                grammar.parse(normalized: prefix, originalRemainder: originalPrefix, snapshot: snapshot, lastActionLine: lastActionLine)
+            }
+        ) {
+            guard let remainder = split.remainder else {
+                return FastPathDecision(addressed: true, stop: false, route: .local, actions: split.actions,
+                                        reason: .compositeCommand, actionItemKinds: split.itemKinds)
+            }
+            return FastPathDecision(addressed: true, stop: false, route: .planner, actions: split.actions,
+                                    reason: .compositeCommand, remainder: remainder,
+                                    directWriteTitle: split.directWriteTitle, actionItemKinds: split.itemKinds)
+        }
+        // "escreve num documento novo um poema" (N1): the new item is made at once in the app in front, and only
+        // the writing goes on ("escreve um poema"), so nothing is typed into the item already open.
+        if let split = CompoundRequest.writeIntoNewItem(
+            words: TextNormalizer.words(bodyNormalized),
+            original: originalRemainderAfterWake(original: original, stripped: stripped, bodyNormalized: bodyNormalized)
+        ) {
+            return FastPathDecision(addressed: true, stop: false, route: .planner, actions: split.actions,
+                                    reason: .compositeCommand, remainder: split.remainder,
+                                    actionItemKinds: split.itemKinds)
+        }
         // Explicit @-mentioned application on a simple open/go command resolves directly
         // by bundle ID without relying on fuzzy app-name recognition.
         if let mentionedOpen = directMentionedOpenAction(

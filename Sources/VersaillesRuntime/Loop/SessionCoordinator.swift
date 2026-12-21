@@ -322,6 +322,36 @@ public actor SessionCoordinator {
     /// The last journal entry when the current turn began; nil when the journal was empty. What the planner is
     /// shown as done is only what came after it (`currentTurnHistory`).
     private var turnJournalBaseline: UUID?
+    /// M8: the kind of new item the turn's request asks for, when it asks for one (`NewItemRequest.requestedKind`).
+    private var turnRequestedNewItem: NewItemKind?
+    /// M8: a step of this turn sent Cmd+N (the request's own or the planner's) and it went through.
+    private var turnPressedNewItemShortcut = false
+    /// M8: the open item a step of this turn was kept from writing into; it never counts as the new one.
+    private var turnRefusedOpenItem: ScreenElement?
+    /// M16: what the request asked to fill in that is never typed ("Não preencho senha nem cartão."), until said.
+    private var turnWithheldDataNotice: String?
+    /// N2: the kinds of withheld data the turn's request asks to fill in; the model's question is kept from asking
+    /// for them.
+    private var turnWithheldKinds: [WithheldRequestData.Kind] = []
+    /// M17: the request and the exchanges a turn continues, when it answers the model's question.
+    private var turnConversation: OpenQuestion?
+    /// M17: the model's question a turn ended with, waiting for the person's answer (the next request).
+    private var openQuestion: OpenQuestion?
+
+    /// M17: a turn that ended with the model's question. The next request is the answer to it: that turn goes on
+    /// with the request that was asked, the question and the answer, instead of starting from the answer alone.
+    struct OpenQuestion: Sendable {
+        /// The request the question was about, in the person's words.
+        var request: String
+        /// Earlier questions of the same request and their answers, oldest first.
+        var exchanges: [PlannerRoundPolicy.Exchange]
+        /// The question still waiting for an answer.
+        var question: String
+        var expiresAt: ContinuousClock.Instant
+    }
+
+    /// M17: how long a question waits for its answer; a request after that is a new one.
+    static let openQuestionLifetime: Duration = .seconds(180)
 
     public init(
         dependencies: Dependencies,
@@ -727,6 +757,7 @@ public actor SessionCoordinator {
         // 1. Unambiguous stop commands ("para", "pare", "interrompe", "stop", "halt", "abort")
         // always interrupt immediately, even while confirmation is pending.
         if Self.isImmediateStopCommand(normalized: normalized) {
+            openQuestion = nil
             await dependencies.eventBus.publish(.transcript(transcript))
             if isInterruptibleState || activeTurnTask != nil {
                 await interrupt(source: .voice)
@@ -777,6 +808,7 @@ public actor SessionCoordinator {
 
         // 3. Remaining stop phrases (e.g. "cancela", "pode parar") interrupt when no confirmation is pending.
         if StopPhrases.isStop(normalized: normalized, config: .default) {
+            openQuestion = nil
             await dependencies.eventBus.publish(.transcript(transcript))
             if isInterruptibleState || activeTurnTask != nil {
                 await interrupt(source: .voice)
@@ -784,9 +816,13 @@ public actor SessionCoordinator {
             return
         }
 
+        // M17: a request right after the model's question is its answer; the turn goes on with what was asked.
+        let continuedQuestion = openQuestion.flatMap { timeSource.now() < $0.expiresAt ? $0 : nil }
+        openQuestion = nil
+
         // Only a new turn replaces the person's request: a "sim"/"não" to a confirmation, or a stop, is not a
         // request, and the turn's next steps keep being judged with the original words (rodada 4).
-        currentRequestText = transcript.text
+        currentRequestText = continuedQuestion.map { $0.request + "\n" + transcript.text } ?? transcript.text
         // A new request starts a new reading: the previous turn's page score does not carry over here (the
         // gate's taint tracker keeps the session-wide record).
         turnScreenInstructionScore = 0
@@ -822,7 +858,7 @@ public actor SessionCoordinator {
 
         // Reuse only on exact final identity (RT3b-aligned): a partial that is merely a
         // prefix of a longer final must re-route, so newly spoken words are never dropped.
-        let preparedRoute = pendingSpeculation.flatMap { pending in
+        let preparedRoute = continuedQuestion != nil ? nil : pendingSpeculation.flatMap { pending in
             Self.preparedRoute(pending, appliesToFinalTranscript: transcript.text) ? pending.route : nil
         }
         let publishesBargeInInterruption = previousTurnTask != nil
@@ -835,7 +871,8 @@ public actor SessionCoordinator {
                 previousTurnTask: previousTurnTask,
                 publishesBargeInInterruption: publishesBargeInInterruption,
                 preparedRoute: preparedRoute,
-                createdItemApplication: createdItemApplication
+                createdItemApplication: createdItemApplication,
+                continuedQuestion: continuedQuestion
             )
         }
         activeTurnTask = turnTask
@@ -954,7 +991,8 @@ public actor SessionCoordinator {
         previousTurnTask: Task<Void, Never>?,
         publishesBargeInInterruption: Bool,
         preparedRoute: PreparedRoute?,
-        createdItemApplication: AppRef? = nil
+        createdItemApplication: AppRef? = nil,
+        continuedQuestion: OpenQuestion? = nil
     ) async {
         defer {
             if activeTurnGeneration == generation {
@@ -1002,7 +1040,8 @@ public actor SessionCoordinator {
                 turnID: turnID,
                 generation: generation,
                 preparedRoute: preparedRoute,
-                createdItemApplication: createdItemApplication
+                createdItemApplication: createdItemApplication,
+                continuedQuestion: continuedQuestion
             )
             raceContinuation.yield(false)
         }
@@ -1091,13 +1130,28 @@ public actor SessionCoordinator {
         turnID: UUID,
         generation: UInt64,
         preparedRoute: PreparedRoute?,
-        createdItemApplication: AppRef? = nil
+        createdItemApplication: AppRef? = nil,
+        continuedQuestion: OpenQuestion? = nil
     ) async {
         let turnDeadline = timeSource.now().advanced(by: configuration.turnTimeLimit)
         var executedSteps = 0
         turnOpenedApplication = nil
         turnSubject = nil
         turnCreatedItemApplication = createdItemApplication
+        // M17: the request this turn serves is the one the question was about, answered now.
+        let requestText = continuedQuestion?.request ?? transcript.text
+        turnConversation = continuedQuestion.map { asked in
+            var conversation = asked
+            conversation.exchanges.append(PlannerRoundPolicy.Exchange(question: asked.question, answer: transcript.text))
+            conversation.question = ""
+            return conversation
+        }
+        let answeredText = continuedQuestion == nil ? transcript.text : requestText + "\n" + transcript.text
+        turnRequestedNewItem = NewItemKind.requested(in: answeredText)
+        turnPressedNewItemShortcut = false
+        turnRefusedOpenItem = nil
+        turnWithheldKinds = WithheldRequestData.kinds(in: answeredText)
+        turnWithheldDataNotice = SpokenMessages.withheldData(turnWithheldKinds)
         turnJournalBaseline = await dependencies.journal.entries().last?.id
         typedIntoHiddenFields.reset()
 
@@ -1133,6 +1187,19 @@ public actor SessionCoordinator {
                     await transition(to: .idle, detail: nil, expectedGeneration: generation)
                     return
                 }
+            }
+
+            // M17: the answer to the model's question goes on with the request that was asked, never as a request
+            // of its own ("a de cima" means nothing without "apaga a nota …" and the question).
+            if let conversation = turnConversation {
+                var asked = transcript
+                asked.text = requestText
+                diagnose("planner continues after a question exchanges=\(conversation.exchanges.count)")
+                await handOffToPlanner(
+                    transcript: asked, turnDeadline: turnDeadline, executedSteps: &executedSteps,
+                    generation: generation, note: PlannerRoundPolicy.answeredQuestionNote(conversation.exchanges)
+                )
+                return
             }
 
             // A single-use second decision: when the first action of a batch was refused because its target
@@ -1300,6 +1367,19 @@ public actor SessionCoordinator {
                 )
                 return nil
             }
+            if openItemWriteRefusal(for: step) != nil {
+                // M8: a batch has no new round to make the item first; nothing is written into the one open.
+                diagnose("step refused action=\(LoopDiagnostics.verb(of: step.action)) origin=\(step.origin.rawValue) reason=newItemNotCreated; batch stopped")
+                let outcome: ActionOutcome = .failed(reason: Self.newItemNotCreatedReason)
+                await dependencies.journal.record(step: step, outcome: outcome, duration: .zero, effectApplied: false)
+                await dependencies.eventBus.publish(.stepFinished(step, outcome))
+                launchDetachedTeardownIfActive(generation: generation)
+                await presentFailure(SpokenMessages.newItemNotCreated(), generation: generation)
+                guard canContinueGeneration(generation) else { return nil }
+                await emitTiming(stage: .turnFinished, detail: "failed")
+                await transition(to: .idle, detail: nil, expectedGeneration: generation)
+                return nil
+            }
             let result = await runSingleStep(
                 step,
                 turnDeadline: turnDeadline,
@@ -1388,6 +1468,10 @@ public actor SessionCoordinator {
         var roundReplanReason: String?
         var roundPlannerNote: String?
         var roundKeptSteps: [PlannedStep]?
+        // M8: a step was kept from writing into the item already open; the one new round for it is spent.
+        var newItemRepairUsed = false
+        // M13: what the person was told a failed step meant, while no step after it has worked.
+        var unrecoveredFailure: String?
 
         while let stream = currentStream, !Task.isCancelled, activeTurnGeneration == generation {
             if timeSource.now() >= turnDeadline {
@@ -1504,8 +1588,18 @@ public actor SessionCoordinator {
                     case let .control(.ask(question)):
                         sawTerminal = true
                         shouldAskAndListen = true
-                        askedQuestion = question
-                        await speakReply(question, generation: generation)
+                        // N2: never ask for what is never filled in; what is left of the question, or the notice.
+                        let asked = withheldDataFiltered(question)
+                        let shown = asked.map(withheldDataPrefixed) ?? withheldDataAlone()
+                        askedQuestion = shown
+                        // M17: the next request is the answer to this question.
+                        openQuestion = OpenQuestion(
+                            request: turnConversation?.request ?? transcript.text,
+                            exchanges: turnConversation?.exchanges ?? [],
+                            question: asked ?? shown,
+                            expiresAt: timeSource.now().advanced(by: Self.openQuestionLifetime)
+                        )
+                        await speakReply(shown, generation: generation)
                         break
 
                     case let .control(.cannot(reason)):
@@ -1532,6 +1626,32 @@ public actor SessionCoordinator {
                             }
                             step = carried
                         }
+                        if let openItem = openItemWriteRefusal(for: step) {
+                            // M8: the request asks for a new item and this step would write into the one already
+                            // open, with text in it. It never runs; one new round is told to create the item first.
+                            let verb = LoopDiagnostics.verb(of: step.action)
+                            turnRefusedOpenItem = openItem
+                            let outcome: ActionOutcome = .failed(reason: Self.newItemNotCreatedReason)
+                            await dependencies.journal.record(step: step, outcome: outcome, duration: .zero, effectApplied: false)
+                            await dependencies.eventBus.publish(.stepFinished(step, outcome))
+                            guard activeTurnGeneration == generation else { return }
+                            guard !newItemRepairUsed, let kind = turnRequestedNewItem else {
+                                diagnose("step refused action=\(verb) reason=newItemNotCreated again; turn stopped")
+                                launchDetachedTeardownIfActive(generation: generation)
+                                await presentFailure(SpokenMessages.newItemNotCreated(), generation: generation)
+                                guard canContinueGeneration(generation) else { return }
+                                await emitTiming(stage: .turnFinished, detail: "failed")
+                                await transition(to: .idle, detail: nil, expectedGeneration: generation)
+                                return
+                            }
+                            newItemRepairUsed = true
+                            diagnose("step refused action=\(verb) reason=newItemNotCreated kind=\(kind.rawValue); one new round")
+                            pendingPlannerNote = PlannerRoundPolicy.joinedNotes(
+                                pendingPlannerNote, PlannerRoundPolicy.newItemFirstNote(kind: kind, refusedVerb: verb)
+                            )
+                            shouldReplan = true
+                            break
+                        }
                         if await shouldHandOffCommandNToPlanner(before: step, generation: generation) {
                             guard activeTurnGeneration == generation else { return }
                             continue
@@ -1550,6 +1670,8 @@ public actor SessionCoordinator {
                         switch flow {
                         case .continueTurn:
                             untoldRefusal = nil
+                            // A wait does nothing on the screen: it does not make up for a step that failed (M13).
+                            if case .wait = step.action {} else { unrecoveredFailure = nil }
                             if step.origin != .fastPath, PlannerRoundPolicy.writesLongText(step.action) {
                                 wroteLongText = true
                             }
@@ -1593,6 +1715,7 @@ public actor SessionCoordinator {
                             failureReplanUsed = true
                             if refused { untoldRefusal = userMessage }
                             lastFailureMessage = userMessage
+                            unrecoveredFailure = userMessage
                             pendingFailureReplanReason = reason
                             shouldReplan = true
                         }
@@ -1792,10 +1915,27 @@ public actor SessionCoordinator {
                 if let untoldRefusal {
                     await presentFailure(untoldRefusal, generation: generation)
                     guard canContinueGeneration(generation) else { return }
+                } else if let unrecoveredFailure {
+                    // M13: `done` after a failed step and nothing that worked since (`[wait, done]`): never "Pronto".
+                    diagnose("planner done after a failed step; told the person")
+                    await presentFailure(
+                        withheldDataPrefixed(SpokenMessages.requestNotFinished(reason: unrecoveredFailure)),
+                        generation: generation
+                    )
+                    guard canContinueGeneration(generation) else { return }
+                    let finished = "failed"
+                    await emitTiming(stage: .turnFinished, detail: finished)
+                    await transition(to: .idle, detail: nil, expectedGeneration: generation)
+                    return
                 } else if executedSteps == 0 {
                     // `done` before a single step was tried: the request is not served, and the pill never
                     // closes in silence over that (the field log, 20/12/2026).
                     await presentFailure(SpokenMessages.plannerDoneWithoutActing(), generation: generation)
+                    guard canContinueGeneration(generation) else { return }
+                }
+                if untoldRefusal == nil, executedSteps > 0, let withheld = takeWithheldDataNotice() {
+                    // M16: the steps done left out what is never typed; the person reads it instead of "Pronto".
+                    await presentNotice(withheld, generation: generation, state: .error)
                     guard canContinueGeneration(generation) else { return }
                 }
                 let finished = untoldRefusal != nil ? "failed" : executedSteps == 0 ? "nothing-done" : "done"
@@ -2229,6 +2369,7 @@ public actor SessionCoordinator {
         executedSteps += 1
         noteTurnLocalProgress(step: step, result: executionResult, frontApplication: gateContext.focusedApp)
         if executionResult.outcome == .success {
+            if Self.isNewItemShortcut(step.action) { turnPressedNewItemShortcut = true }
             typedIntoHiddenFields.record(step.action, into: resolvedElement, metadata: resolvedMetadata)
             if DeletingKeyGuard.choosesItem(step.action), let approvedTarget { turnSubject = approvedTarget }
         }
@@ -2281,6 +2422,9 @@ public actor SessionCoordinator {
                 if case let .openApplication(name) = step.action,
                    let specific = ApplicationOpenFailure.userMessage(appName: name, reason: reason) {
                     message = specific
+                } else if ActionExecutor.isTextNotKept(reason) {
+                    // N3: written, and gone right after; said simply, never "Pronto".
+                    message = SpokenMessages.textNotKept()
                 }
                 return .failure(reason: reason, userMessage: message)
             }
@@ -2605,12 +2749,16 @@ public actor SessionCoordinator {
     // MARK: - Confirmation Flow
 
     private func runConfirmation(
-        request: ConfirmationRequest,
+        request asked: ConfirmationRequest,
         evaluation: SafetyEvaluation?,
         voiceAllowed: Bool,
         expectedTerms: [String],
         generation: UInt64
     ) async -> ConfirmationOutcome {
+        // M16: whoever confirms reads first what will be left empty ("Não preencho senha nem cartão.").
+        var shown = asked
+        shown.summary = withheldDataPrefixed(asked.summary)
+        let request = shown
         let (voiceStream, voiceContinuation) = AsyncStream.makeStream(
             of: ConfirmationOutcome.self,
             bufferingPolicy: .bufferingNewest(1)
@@ -2798,6 +2946,72 @@ public actor SessionCoordinator {
         return turnOpenedApplication
     }
 
+    /// The journal's reason for a step kept from writing into the item already open (M8).
+    static let newItemNotCreatedReason = "Not written: the request asks for a new item and this one was already open"
+
+    /// M8: the item already open, with text in it, that `step` would write into while the request asks for a new
+    /// item and no new item was made this turn (or this one was refused before). Nil when the step may run.
+    ///
+    /// Only multiline fields count (a document body, a note): a search or address field is not the item. An empty
+    /// field is never refused, so a new item made by any means (Cmd+N, a menu, a button) takes the text.
+    ///
+    /// The FastPath's own steps are held to it too (N1 c): "escreve num documento novo um poema" once went
+    /// out as a literal `type` into the document in front. Pieces of a direct write are not: they only ever go into
+    /// the item the request just made.
+    private func openItemWriteRefusal(for step: ActionStep) -> ScreenElement? {
+        guard turnRequestedNewItem != nil, step.rationale != ActionStep.directWriteRationale else { return nil }
+        let observation = currentObservation
+        let target: ScreenElement?
+        switch step.action {
+        case let .typeText(text, into):
+            guard !text.isEmpty else { return nil }
+            if case let .element(id) = into {
+                target = observation?.snapshot.elements.first { $0.id == id }
+            } else {
+                target = implicitFocusedElement(for: step.action, observation: observation)
+            }
+        case let .setValue(id, _):
+            target = observation?.snapshot.elements.first { $0.id == id }
+        default:
+            return nil
+        }
+        guard let target, target.role == .textArea || target.rawRole.lowercased() == "axtextarea" else { return nil }
+        let value = target.value ?? ""
+        guard !value.isEmpty, value != ObservationValuePolicy.hiddenValueMarker(for: "") else { return nil }
+        if let refused = turnRefusedOpenItem,
+           ElementIdentity.mismatch(approved: refused, live: target, approvedValueIsRedacted: true) == nil {
+            return target
+        }
+        let madeNewItem = turnCreatedItemApplication != nil || turnPressedNewItemShortcut
+        return madeNewItem ? nil : target
+    }
+
+    /// M16: `text` with the withheld-data sentence before it, the first time only.
+    private func withheldDataPrefixed(_ text: String) -> String {
+        guard let notice = takeWithheldDataNotice() else { return text }
+        return notice + " " + text
+    }
+
+    /// N2: the model's question without its asks for the withheld data the request named (from a retest:
+    /// "Qual nome, senha e número do cartão devo preencher?"); nil when nothing else is left to ask. Unchanged when
+    /// the request named none.
+    private func withheldDataFiltered(_ question: String) -> String? {
+        guard !turnWithheldKinds.isEmpty, WithheldRequestData.namesWithheldData(question) else { return question }
+        let filtered = WithheldRequestData.questionWithoutWithheldData(question)
+        diagnose("planner question filtered reason=withheldData kept=\(filtered == nil ? "none" : "rest")")
+        return filtered
+    }
+
+    /// N2: the notice alone, when the question asked only for withheld data. Said again if it was said already.
+    private func withheldDataAlone() -> String {
+        takeWithheldDataNotice() ?? SpokenMessages.withheldData(turnWithheldKinds) ?? ""
+    }
+
+    private func takeWithheldDataNotice() -> String? {
+        defer { turnWithheldDataNotice = nil }
+        return turnWithheldDataNotice
+    }
+
     /// The fact that the app in front has no item of the kind the request names (its new-item menu offers a
     /// different kind, `newItem menu mismatch`), for the planner's `<runtime>` note. It makes the planner tell the
     /// person, or point to the right kind of app, instead of making another kind of item and giving it the
@@ -2876,7 +3090,8 @@ public actor SessionCoordinator {
         transcript: Transcript,
         turnDeadline: ContinuousClock.Instant,
         executedSteps: inout Int,
-        generation: UInt64
+        generation: UInt64,
+        note: String? = nil
     ) async {
         let observation = currentObservation
         let history = await currentTurnHistory()
@@ -2894,7 +3109,7 @@ public actor SessionCoordinator {
             observationMetadata: observation?.metadata
         )
         // The M2 fact travels in the loop's own `<runtime>` note, once.
-        context.plannerNote = turnMissingItemNotice
+        context.plannerNote = PlannerRoundPolicy.joinedNotes(turnMissingItemNotice, note)
         turnMissingItemNotice = nil
         let screenTextInPrompt = observation.map(observationCarriesScreenText) ?? false
         guard let stream = try? await dependencies.router.continuePlanner(transcript: transcript, context: context) else {

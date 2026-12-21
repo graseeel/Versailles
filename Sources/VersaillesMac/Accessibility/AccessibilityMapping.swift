@@ -55,6 +55,40 @@ enum AccessibilityRoleMapper {
     }
 }
 
+/// Pure choice of how to select a row without the mouse (M14).
+enum AccessibilitySelection {
+    enum Plan: Equatable {
+        /// Set `AXSelected` on the element at this index of the chain.
+        case selected(Int)
+        /// Set `AXSelectedRows` of the list at `list` to the row at `row`.
+        case selectedRows(list: Int, row: Int)
+    }
+
+    static let listRoles: Set<String> = ["AXTable", "AXOutline", "AXList"]
+    static let rowRoles: Set<String> = ["AXRow", "AXCell"]
+
+    /// - Parameters:
+    ///   - roles: the raw roles from the element (index 0) up through its ancestors, ending at the list when
+    ///     one was met.
+    ///   - isSettable: whether the element at an index lets the attribute be set.
+    /// - Returns: the first row or cell, from the element up, whose `AXSelected` can be set; else the list's
+    ///   `AXSelectedRows`, set to the outermost row below it; nil when the element is in no row, or nothing can
+    ///   be set.
+    static func plan(roles: [String?], isSettable: (Int, String) -> Bool) -> Plan? {
+        let listIndex = roles.firstIndex { listRoles.contains($0 ?? "") }
+        let rows = roles.indices.filter { index in
+            (listIndex.map { index < $0 } ?? true) && rowRoles.contains(roles[index] ?? "")
+        }
+        guard !rows.isEmpty else { return nil }
+        if let settable = rows.first(where: { isSettable($0, "AXSelected") }) { return .selected(settable) }
+        if let listIndex, let row = rows.last(where: { roles[$0] == "AXRow" }),
+           isSettable(listIndex, "AXSelectedRows") {
+            return .selectedRows(list: listIndex, row: row)
+        }
+        return nil
+    }
+}
+
 /// Pure containment check over the accessibility tree.
 enum AccessibilityAncestry {
     /// Parents followed before giving up, so a malformed tree with a cycle still ends.
@@ -168,6 +202,7 @@ enum AccessibilityTreePruner {
         }
 
         let includedIDs = Set(selected.map(\.id))
+        let namesOfRows = Self.rowNames(in: drafts, app: app)
         let elements = selected.map { draft -> ScreenElement in
             ScreenElement(
                 id: draft.id,
@@ -175,7 +210,7 @@ enum AccessibilityTreePruner {
                 rawRole: draft.rawRole,
                 subrole: draft.subrole,
                 title: draft.title,
-                label: draft.label,
+                label: namesOfRows[draft.id] ?? draft.label,
                 value: draft.value,
                 placeholder: draft.placeholder,
                 help: draft.help,
@@ -195,6 +230,19 @@ enum AccessibilityTreePruner {
             truncated: truncated,
             focusedElement: focused.flatMap { includedIDs.contains($0.id) ? $0.id : nil }
         )
+    }
+
+    /// Names for the rows and cells that have none of their own (`ListRowName`), read from every draft of the
+    /// traversal: the texts inside a row count even when the query leaves them out (an interactive-only query
+    /// keeps the row and drops its texts), which is how the row still reaches the planner by its name (M12).
+    static func rowNames(in drafts: [AccessibilityDraftElement], app: AppRef?) -> [ElementID: String] {
+        let rowRoles: Set<String> = ["AXRow", "AXCell"]
+        guard drafts.contains(where: { rowRoles.contains($0.rawRole) }) else { return [:] }
+        return ListRowName.names(in: drafts.map { draft in
+            var element = ScreenElement(draft: draft, app: app)
+            element.parent = draft.parent
+            return element
+        })
     }
 
     static func includes(_ draft: AccessibilityDraftElement, in query: AccessibilityQuery) -> Bool {

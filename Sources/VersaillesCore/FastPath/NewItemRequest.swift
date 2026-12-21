@@ -28,6 +28,11 @@ public enum NewItemKind: String, Sendable, Hashable, Codable, CaseIterable {
         return found.contains(requested)
     }
 
+    /// The kind of new item a whole request asks for anywhere in it, or nil (`NewItemRequest.requestedKind`).
+    public static func requested(in request: String) -> NewItemKind? {
+        NewItemRequest.requestedKind(in: request)
+    }
+
     private static func containsMasculineGuia(_ words: [String]) -> Bool {
         let masculine: Set<String> = ["um", "novo", "outro"]
         for index in words.indices where words[index] == "guia" {
@@ -231,6 +236,38 @@ struct NewItemRequest: Equatable, Sendable {
         request.title = (clause.startIndex + index + introducer.words.count)..<(clause.startIndex + words.count)
         request.titleInEnglish = introducer.english
         return request
+    }
+
+    /// The kind of new item a whole request asks for anywhere in it ("no TextEdit, cria um documento novo e
+    /// escreve …", "escreve num documento novo …", "write it in a new note"), or nil. Tabs are left out: they hold
+    /// no text of their own.
+    ///
+    /// Broader than `match`, which reads one clause that only asks for the item: here the item may sit inside a
+    /// longer clause, next to "novo"/"nova"/"new"/"em branco"/"blank" or after a creating verb ("cria um
+    /// documento"). "outro"/"another" alone does not count: "escreve no outro documento" names one that exists.
+    /// The loop uses it to keep the plan from writing into an item that was already open (M8).
+    static func requestedKind(in text: String) -> NewItemKind? {
+        let words = TextNormalizer.words(TextNormalizer.normalize(text))
+        let freshWords: Set<String> = ["nova", "novo", "novos", "novas", "new"]
+        let blankSingles: Set<String> = ["vazia", "vazio", "blank", "empty"]
+        var index = 0
+        while index < words.count {
+            guard let entry = items.first(where: { Self.words(words, at: index, are: $0.words) }),
+                  entry.kind != .tab else {
+                index += 1
+                continue
+            }
+            let after = index + entry.words.count
+            let next = after < words.count ? words[after] : nil
+            let previous = index > 0 ? words[index - 1] : nil
+            let beforeArticle = index > 1 && previous.map(articles.contains) == true ? words[index - 2] : previous
+            if let next, freshWords.contains(next) || blankSingles.contains(next) { return entry.kind }
+            if Self.words(words, at: after, are: ["em", "branco"]) { return entry.kind }
+            if let previous, freshWords.contains(previous) || blankSingles.contains(previous) { return entry.kind }
+            if let beforeArticle, creatingVerbs.contains(beforeArticle) { return entry.kind }
+            index = after
+        }
+        return nil
     }
 
     private static func isOnlyPoliteTails(_ words: [String]) -> Bool {

@@ -179,8 +179,18 @@ public protocol AccessibilityReader: Sendable {
     func setValue(_ value: String, on element: ElementID) async throws
     /// Moves accessibility focus to an element.
     func focus(_ element: ElementID) async throws
+    /// Selects a list row or cell the way a click on it would, without the mouse: its own `AXSelected`, or the
+    /// selected rows of the list that holds it, whichever the application lets be set. Throws
+    /// `VersaillesError.unsupported` when neither can be set, before anything was changed.
+    func select(_ element: ElementID) async throws
     /// Streams accessibility changes, optionally scoped to one application.
     func changes(for app: AppRef?) -> AsyncStream<AccessibilityChange>
+    /// Reads once more the value and the focus of a field just written into (`element`, as `pin` returned it),
+    /// without checking its identity again. `WrittenFieldReading.notRead` for secure or masked fields, and from
+    /// readers that cannot (the default).
+    func readWrittenField(_ element: ScreenElement) async throws -> WrittenFieldReading
+    /// Whether `readWrittenField` can read at all; without it, nothing waits to read a field after writing.
+    var readsWrittenFields: Bool { get }
 }
 
 extension AccessibilityReader {
@@ -189,6 +199,19 @@ extension AccessibilityReader {
     public func frontmostResolution() async throws -> FrontmostResolution {
         guard let app = try await frontmostApplication() else { return .unknown }
         return .external(app)
+    }
+
+    /// Default for readers that cannot read one element again: nothing is checked after writing.
+    public func readWrittenField(_ element: ScreenElement) async throws -> WrittenFieldReading {
+        .notRead
+    }
+
+    /// Default for readers that cannot read one element again.
+    public var readsWrittenFields: Bool { false }
+
+    /// Default for readers that cannot select: the caller clicks instead.
+    public func select(_ element: ElementID) async throws {
+        throw VersaillesError.unsupported("This accessibility reader cannot select elements")
     }
 
     /// Default for readers that keep no element handles: fails closed, so nothing is acted on by id alone.

@@ -90,7 +90,11 @@ public struct PlannerPromptBuilder: Sendable {
         // The loop's own words about the previous answer (`RoutingContext.plannerNote`): built from the parser's
         // reasons and the kept steps' verbs, never from screen or request text. Absent on ordinary rounds, so
         // their prompt is byte for byte what it was.
-        if let note = note?.trimmingCharacters(in: .whitespacesAndNewlines), !note.isEmpty {
+        // N2: a request that names withheld data (a password, a card) also carries the fixed sentence that
+        // the model may neither ask for it nor use it, on every round, the first one included.
+        let withheld = PlannerRoundPolicy.withheldDataNote(WithheldRequestData.kinds(in: transcript.text))
+        if let note = PlannerRoundPolicy.joinedNotes(withheld, note)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !note.isEmpty {
             userContent.append(.text("<runtime>\n\(note)\n</runtime>"))
         }
         if let screenImage {

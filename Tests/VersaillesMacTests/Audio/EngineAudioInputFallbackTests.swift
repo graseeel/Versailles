@@ -204,9 +204,7 @@ private let withVoiceProcessing = AudioInputConfiguration(
     }
 
     private func waitUntil(_ condition: () -> Bool) async throws {
-        for _ in 0..<2_500 where !condition() {
-            try await Task.sleep(for: .milliseconds(2))
-        }
+        await pollWhile { !condition() }
         #expect(condition())
     }
 

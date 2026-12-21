@@ -155,7 +155,7 @@ struct ParakeetInferenceTests {
 
     @Test(.timeLimit(.minutes(1))) func concurrentCallsShareOneLoad() async throws {
         let loads = Counter()
-        let inference = ParakeetCoreMLInference(idleTimeout: .seconds(5)) {
+        let inference = ParakeetCoreMLInference(idleTimeout: UnexercisedClocks.idleTimeout) {
             loads.increment()
             try await Task.sleep(for: .milliseconds(200))
             return FakeRuntime()
@@ -168,7 +168,7 @@ struct ParakeetInferenceTests {
 
     @Test(.timeLimit(.minutes(1))) func cancellingWarmUpDuringLoadReturnsPromptlyAndLoadsNothing() async throws {
         let load = CancellableLoad()
-        let inference = ParakeetCoreMLInference(idleTimeout: .seconds(5)) {
+        let inference = ParakeetCoreMLInference(idleTimeout: UnexercisedClocks.idleTimeout) {
             try await load.wait()
             return FakeRuntime()
         }
@@ -245,7 +245,7 @@ private final class StubbornLoad: @unchecked Sendable {
 struct ParakeetStubbornLoadTests {
     @Test(.timeLimit(.minutes(1))) func cancelledCallerReturnsAtOnceAndNextCallDoesNotDoubleLoad() async throws {
         let stub = StubbornLoad()
-        let inference = ParakeetCoreMLInference(idleTimeout: .seconds(5)) {
+        let inference = ParakeetCoreMLInference(idleTimeout: UnexercisedClocks.idleTimeout) {
             let runtime = await stub.load()
             try Task.checkCancellation()  // what ParakeetModelLoading.loadAll does after each load
             return runtime
@@ -445,7 +445,7 @@ struct ParakeetPrepareOnShortcutTests {
 
     @Test(.timeLimit(.minutes(1))) func preparingLoadsOnceAndLaterPreparesAreFree() async throws {
         let loads = Loads()
-        let inference = ParakeetCoreMLInference(idleTimeout: .seconds(5)) { loads.bump(); return FakeRuntime() }
+        let inference = ParakeetCoreMLInference(idleTimeout: UnexercisedClocks.idleTimeout) { loads.bump(); return FakeRuntime() }
         try await inference.prepareForListening()
         #expect(await inference.isLoaded)
         try await inference.prepareForListening()

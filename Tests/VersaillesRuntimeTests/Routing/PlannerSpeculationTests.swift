@@ -71,6 +71,16 @@ struct PlannerSpeculationTests {
     private let transcript = RoutingFixtures.transcript("Versailles, organiza os próximos compromissos")
     private let partial = RoutingFixtures.transcript("Versailles, organiza os próximos compromissos", final: false)
 
+    /// A drafting engine whose model is never late: the real 8 s first-text limit would end a draft on a loaded
+    /// machine, which fails the tests that read it and satisfies the ones that wait for a cancellation.
+    private func drafting(_ generator: any GeneratorProvider,
+                          fastPath: FastPathEngine = FastPathEngine()) -> TurnRouterEngine {
+        var engine = TurnRouterEngine(fastPath: fastPath, generator: generator, plannerSpeculationEnabled: true)
+        engine.textModelWait = TextModelWaitLimits(firstText: .seconds(60), betweenText: .seconds(60),
+                                                   firstTextBeforeNewTry: .seconds(60))
+        return engine
+    }
+
     private func context(snapshot: AccessibilitySnapshot) -> RoutingContext {
         RoutingContext(snapshot: snapshot, snapshotGeneration: 7)
     }
@@ -84,7 +94,7 @@ struct PlannerSpeculationTests {
             .textDelta("press cmd+n\n"),
             .finished(GenerationUsage(model: "fake", total: .zero)),
         ], latency: .milliseconds(15))
-        let router = TurnRouterEngine(generator: generator, plannerSpeculationEnabled: true)
+        let router = drafting(generator)
         let snapshot = RoutingFixtures.snapshot(named: "mail-compose-pt")!
         let prepared = try #require(await router.speculate(transcript: partial, context: context(snapshot: snapshot)))
         #expect(await waitForRequests(generator, count: 1))
@@ -109,7 +119,7 @@ struct PlannerSpeculationTests {
             .textDelta("done\n"),
             .finished(GenerationUsage(model: "fake", total: .zero)),
         ], latency: .milliseconds(100))
-        let router = TurnRouterEngine(generator: generator, plannerSpeculationEnabled: true)
+        let router = drafting(generator)
         let snapshot = RoutingFixtures.snapshot(named: "mail-compose-pt")!
         let prepared = try #require(await router.speculate(transcript: partial, context: context(snapshot: snapshot)))
         #expect(await waitForRequests(generator, count: 1))
@@ -129,7 +139,7 @@ struct PlannerSpeculationTests {
             .textDelta("done\n"),
             .finished(GenerationUsage(model: "fake", total: .zero)),
         ])
-        let router = TurnRouterEngine(generator: generator, plannerSpeculationEnabled: true)
+        let router = drafting(generator)
         let original = RoutingFixtures.snapshot(named: "mail-compose-pt")!
         let changed = RoutingFixtures.snapshot(named: "mail-compose-en")!
         let prepared = try #require(await router.speculate(transcript: partial, context: context(snapshot: original)))
@@ -159,7 +169,7 @@ struct PlannerSpeculationTests {
             .finished(GenerationUsage(model: "fake", total: .zero)),
         ])
         let clock = ManualSpeculationClock()
-        var router = TurnRouterEngine(generator: generator, plannerSpeculationEnabled: true)
+        var router = drafting(generator)
         router.speculationClock = clock.speculationClock
         let snapshot = RoutingFixtures.snapshot(named: "mail-compose-pt")!
         _ = try #require(await router.speculate(transcript: partial, context: context(snapshot: snapshot)))
@@ -177,7 +187,7 @@ struct PlannerSpeculationTests {
 
     @Test func discardedDraftCancelsTheModelCall() async throws {
         let generator = TerminationRecordingGenerator()
-        let router = TurnRouterEngine(generator: generator, plannerSpeculationEnabled: true)
+        let router = drafting(generator)
         let snapshot = RoutingFixtures.snapshot(named: "mail-compose-pt")!
         let prepared = try #require(await router.speculate(transcript: partial, context: context(snapshot: snapshot)))
         #expect(await generator.waitForStarts(1))
@@ -189,7 +199,7 @@ struct PlannerSpeculationTests {
 
     @Test func changedPartialCancelsThePreviousDraft() async throws {
         let generator = TerminationRecordingGenerator()
-        let router = TurnRouterEngine(generator: generator, plannerSpeculationEnabled: true)
+        let router = drafting(generator)
         let snapshot = RoutingFixtures.snapshot(named: "mail-compose-pt")!
         _ = await router.speculate(transcript: partial, context: context(snapshot: snapshot))
         #expect(await generator.waitForStarts(1))
@@ -201,7 +211,7 @@ struct PlannerSpeculationTests {
 
     @Test func repeatedStablePartialKeepsTheDraft() async throws {
         let generator = TerminationRecordingGenerator()
-        let router = TurnRouterEngine(generator: generator, plannerSpeculationEnabled: true)
+        let router = drafting(generator)
         let snapshot = RoutingFixtures.snapshot(named: "mail-compose-pt")!
         _ = await router.speculate(transcript: partial, context: context(snapshot: snapshot))
         #expect(await generator.waitForStarts(1))
@@ -216,7 +226,7 @@ struct PlannerSpeculationTests {
         let generator = TerminationRecordingGenerator()
         let apps = [InstalledApp(displayName: "Ardia", bundleID: "dev.test.ardia", path: "/Applications/Ardia.app")]
         let fastPath = FastPathEngine(appResolver: InstalledAppsCatalog(initialApps: apps))
-        let router = TurnRouterEngine(fastPath: fastPath, generator: generator, plannerSpeculationEnabled: true)
+        let router = drafting(generator, fastPath: fastPath)
         let snapshot = RoutingFixtures.snapshot(named: "mail-compose-pt")!
         let compound = RoutingFixtures.transcript("Abre o Ardia e pesquisa no YouTube lo-fi e clica no primeiro vídeo", final: false)
         // The partial is a planner route whose first step (opening the app) is local: nothing to draft.
@@ -229,13 +239,19 @@ struct PlannerSpeculationTests {
 
     @Test func draftsPerUtteranceAreCapped() async throws {
         let generator = TerminationRecordingGenerator()
-        let router = TurnRouterEngine(generator: generator, plannerSpeculationEnabled: true)
+        let router = drafting(generator)
         let snapshot = RoutingFixtures.snapshot(named: "mail-compose-pt")!
         let words = ["agenda", "reunião", "semana", "projeto", "cliente", "relatório", "equipe"]
         for count in 1...words.count {
             let text = "Versailles, organiza os próximos compromissos " + words.prefix(count).joined(separator: " ")
             _ = await router.speculate(transcript: RoutingFixtures.transcript(text, final: false), context: context(snapshot: snapshot))
-            try await Task.sleep(for: SpeculativePlannerCoordinator.debounce + .milliseconds(40))
+            // Up to the cap, wait for the draft itself: a fixed pause lets the next partial cancel a debounce
+            // that a loaded machine had not run yet. Past the cap there is nothing to wait for.
+            if count <= SpeculativePlannerCoordinator.maximumDraftsPerUtterance {
+                #expect(await generator.waitForStarts(count))
+            } else {
+                try await Task.sleep(for: SpeculativePlannerCoordinator.debounce + .milliseconds(40))
+            }
         }
         #expect(generator.starts == SpeculativePlannerCoordinator.maximumDraftsPerUtterance)
     }
@@ -245,7 +261,7 @@ struct PlannerSpeculationTests {
             .textDelta("done\n"),
             .finished(GenerationUsage(model: "fake", total: .zero)),
         ])
-        let router = TurnRouterEngine(generator: generator, plannerSpeculationEnabled: true)
+        let router = drafting(generator)
         let snapshot = RoutingFixtures.snapshot(named: "mail-compose-pt")!
         let prepared = try #require(await router.speculate(transcript: partial, context: context(snapshot: snapshot)))
         #expect(await waitForRequests(generator, count: 1))

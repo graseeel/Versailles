@@ -371,7 +371,10 @@ struct MultiStepLocalWritingTests {
                 return system.hasPrefix("Escreva só o texto") ? writing : [.textDelta("done\n")]
             },
         ])
-        let engine = TurnRouterEngine(fastPath: FastPathEngine(appResolver: NotesCatalog()), generator: generator)
+        var engine = TurnRouterEngine(fastPath: FastPathEngine(appResolver: NotesCatalog()), generator: generator)
+        // The fake model answers: the real 8 s first-text limit must not end that answer on a loaded machine.
+        engine.textModelWait = TextModelWaitLimits(firstText: .seconds(60), betweenText: .seconds(60),
+                                                   firstTextBeforeNewTry: .seconds(60))
         return (EngineRouter(engine: engine), generator)
     }
 

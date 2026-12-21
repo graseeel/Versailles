@@ -45,8 +45,9 @@ struct InvocationVoiceReleaseTests {
     private func controller(voice: any InvocationVoiceControlling, model: InvocationPanelModel,
                             releases: Releases) -> InvocationPanelController {
         InvocationPanelController(
-            model: model, voice: voice, coordinator: QuietCoordinator(), failureHold: .seconds(30),
-            present: {}, dismiss: {}, announce: { _ in }, voiceNotNeeded: { releases.record($0) })
+            model: model, voice: voice, coordinator: QuietCoordinator(),
+            idleTimeout: UnexercisedClocks.idleTimeout, failureHold: .seconds(30),
+            watchdogSleep: UnexercisedClocks.watchdogSleep, present: {}, dismiss: {}, announce: { _ in }, voiceNotNeeded: { releases.record($0) })
     }
 
     @Test func aTapThatTypesGivesTheVoiceBack() async {
@@ -100,8 +101,6 @@ struct InvocationVoiceReleaseTests {
     }
 
     private func waitUntil(_ condition: () -> Bool) async {
-        for _ in 0..<2_500 where !condition() {
-            try? await Task.sleep(for: .milliseconds(2))
-        }
+        await pollWhile { !condition() }
     }
 }

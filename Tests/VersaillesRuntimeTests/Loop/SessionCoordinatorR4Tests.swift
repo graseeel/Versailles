@@ -159,7 +159,7 @@ struct SessionCoordinatorR4Tests {
         }
         let harness = makeR4Coordinator(
             router: router,
-            executor: FakeStepExecutor(stepDelay: .milliseconds(500))
+            executor: FakeStepExecutor(stepDelay: .seconds(60))
         )
         let collector = await EventCollector(bus: harness.eventBus)
 
@@ -170,6 +170,7 @@ struct SessionCoordinatorR4Tests {
         async let first: Void = harness.coordinator.interrupt(source: .ui)
         async let second: Void = harness.coordinator.interrupt(source: .ui)
         _ = await (first, second)
+        #expect(await waitUntil { await !collector.interrupts().isEmpty })
         try? await Task.sleep(for: .milliseconds(100))
 
         #expect(await collector.interrupts() == [.ui])

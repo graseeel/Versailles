@@ -590,7 +590,7 @@ struct SessionCoordinatorTests {
     func mouseClickInterruptsActing() async {
         let step = LoopTestFixtures.step(.wait(milliseconds: 5_000))
         let router = FakeTurnRouter { _, _ in .local(steps: [step]) }
-        let executor = FakeStepExecutor(stepDelay: .seconds(5))
+        let executor = FakeStepExecutor(stepDelay: .seconds(60))
         let harness = LoopTestHarness(router: router, executor: executor)
         let collector = await EventCollector(bus: harness.eventBus)
 
@@ -693,6 +693,8 @@ struct SessionCoordinatorTests {
 
         let acting = await waitUntil { await harness.coordinator.state == .acting }
         #expect(acting)
+        // The state turns to acting before the step reaches the executor.
+        #expect(await waitUntil { await executor.executedSteps.count == 1 })
 
         await harness.coordinator.interrupt(source: .ui)
 
@@ -734,13 +736,19 @@ struct SessionCoordinatorTests {
             }
             return .local(steps: [fastStep])
         }
-        let executor = FakeStepExecutor(stepDelay: .milliseconds(150))
+        // The slow step ends only when it is cancelled, so the barge-in always finds it running.
+        let executor = FakeStepExecutor(customHandler: { step in
+            if step.id == slowStep.id { try? await Task.sleep(for: .seconds(60)) }
+            return ActionExecutionResult(step: step, outcome: Task.isCancelled ? .cancelled : .success,
+                                         duration: .zero, effectApplied: !Task.isCancelled)
+        })
         let harness = LoopTestHarness(router: router, executor: executor)
         let collector = await EventCollector(bus: harness.eventBus)
 
         await harness.coordinator.handleTranscript(LoopTestFixtures.transcript("turno lento"))
         let acting = await waitUntil { await harness.coordinator.state == .acting }
         #expect(acting)
+        #expect(await waitUntil { await executor.executedSteps.count == 1 })
 
         // New unrelated utterance barges in.
         await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("clica rápido"))

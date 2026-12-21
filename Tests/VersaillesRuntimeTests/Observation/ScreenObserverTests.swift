@@ -517,7 +517,7 @@ private func waitUntil(
 ///   The rounds run on a dedicated user-interactive thread, which macOS keeps on performance
 ///   cores, so every workload is timed on the same kind of core. Linux ignores the QoS.
 /// The workloads must be synchronous: an `await` would move the work off the measured thread.
-private func fastestThreadCPUTimes(
+func fastestThreadCPUTimes(
     rounds: Int = 7,
     _ workloads: [@Sendable () -> Void]
 ) async -> [Duration] {

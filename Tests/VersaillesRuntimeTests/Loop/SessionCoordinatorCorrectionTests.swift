@@ -315,7 +315,7 @@ struct SessionCoordinatorCorrectionTests {
         let router = FakeTurnRouter { _, _ in
             .local(steps: [LoopTestFixtures.step(.wait(milliseconds: 20))])
         }
-        let executor = FakeStepExecutor(stepDelay: .milliseconds(500))
+        let executor = FakeStepExecutor(stepDelay: .seconds(60))
         let harness = makeCorrectionCoordinator(router: router, executor: executor, overlay: LoopFakeOverlay())
         let collector = await EventCollector(bus: harness.eventBus)
 
@@ -835,7 +835,7 @@ struct SessionCoordinatorCorrectionTests {
     @Test("Cancellation emits exactly one turnFinished with real elapsed time")
     func cancellationTurnFinishedIsSingleAndReal() async {
         let router = FakeTurnRouter { _, _ in .local(steps: [LoopTestFixtures.step(.wait(milliseconds: 10))]) }
-        let executor = FakeStepExecutor(stepDelay: .milliseconds(300))
+        let executor = FakeStepExecutor(stepDelay: .seconds(60))
         let harness = makeCorrectionCoordinator(router: router, executor: executor, overlay: LoopFakeOverlay())
         let timing = await TimingCollector(coordinator: harness.coordinator)
 

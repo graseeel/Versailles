@@ -18,7 +18,7 @@ struct ShortcutInterruptTests {
             dependencies: SessionCoordinator.Dependencies(
                 router: router,
                 gate: FakeStepGate(),
-                executor: FakeStepExecutor(stepDelay: .milliseconds(500)),
+                executor: FakeStepExecutor(stepDelay: .seconds(60)),
                 observer: FakeObserver(),
                 voice: FakeVoiceIO(),
                 overlay: overlay,
@@ -34,6 +34,8 @@ struct ShortcutInterruptTests {
         #expect(await waitUntil { await coordinator.state == .acting })
 
         await coordinator.interrupt(source: .shortcut)
+        // The collector appends after the interrupt returns; the pause after it gives a duplicate time to show.
+        #expect(await waitUntil { await !collector.interrupts().isEmpty })
         try? await Task.sleep(for: .milliseconds(50))
 
         #expect(await collector.interrupts() == [.shortcut])

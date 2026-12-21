@@ -55,7 +55,7 @@ private final class PingLog: @unchecked Sendable {
     var times: [Duration] { lock.withLock { items.map(\.at) } }
 }
 
-@Suite("Connection keep-alive")
+@Suite("Connection keep-alive", .timeLimit(.minutes(2)))
 struct ConnectionKeepAliveTests {
     private func make(_ clock: VirtualClock, _ log: PingLog, policy: KeepAlivePolicy = .standard) -> ConnectionKeepAlive {
         let start = clock.now
@@ -181,7 +181,7 @@ struct ConnectionKeepAliveTests {
 }
 
 /// The decision providers' warm-up only opens the connection; it never asks a (paid) question.
-@Suite("Decision warm-up without a call")
+@Suite("Decision warm-up without a call", .timeLimit(.minutes(2)))
 struct DecisionWarmUpTests {
     private final class Recorder: HTTPTransport, @unchecked Sendable {
         private let lock = NSLock()

@@ -542,7 +542,7 @@ private func fastestThreadCPUTimes(
     }
 }
 
-@Suite("ScreenObserver")
+@Suite("ScreenObserver", .timeLimit(.minutes(2)))
 struct ScreenObserverTests {
     @Test func prefetchDoesNotBlockAndCurrentReusesTheInflightThenCachedSnapshot() async throws {
         let app = makeApp("Editor", pid: 100)

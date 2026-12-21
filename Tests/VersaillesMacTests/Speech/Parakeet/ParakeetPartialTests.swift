@@ -38,7 +38,7 @@ struct ParakeetPartialTests {
     }
 
     private func waitForCalls(_ count: Int, _ transcriber: CountingTranscriber) async {
-        for _ in 0..<400 where await transcriber.calls.count < count { try? await Task.sleep(for: .milliseconds(5)) }
+        await pollWhile(every: .milliseconds(5)) { await transcriber.calls.count < count }
     }
 
     @Test(.timeLimit(.minutes(1))) func speechGetsAPartialEverySecondAndTheFinalStillCoversEverything() async throws {

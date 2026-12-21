@@ -79,8 +79,11 @@ private actor CountingSession: SpeechToTextSession {
     func cancel() async { continuation.finish() }
 }
 
-/// Takes a moment to make its session and does not stop early when its caller is cancelled.
+/// Makes its session only when the test lets it, and does not stop early when its caller is cancelled. (It used to
+/// take 80 ms of real time, and the test cancelled after 10 ms: on a stalled machine both timers ended together
+/// and the order was luck.)
 private actor SlowSTT: SpeechToTextProvider {
+    nonisolated let gate = LoopLatch()
     nonisolated let id = ProviderID(rawValue: "slow-stt")
     nonisolated let kind = ProviderKind.speechToText
     nonisolated let displayName = "Slow STT"
@@ -89,8 +92,7 @@ private actor SlowSTT: SpeechToTextProvider {
     func supportedLocales() async -> [String] { ["pt-BR"] }
 
     func makeSession(locale: String, format: AudioFormat) async throws -> any SpeechToTextSession {
-        let deadline = ContinuousClock.now + .milliseconds(80)
-        while ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(5)) }
+        await gate.enterAndWait()
         return CountingSession()
     }
 }
@@ -118,10 +120,13 @@ struct VoicePipelineHoldTests {
     @Test(.timeLimit(.minutes(1)))
     func aStartCancelledWhileTheSessionIsMadeNeverOpensTheMicrophone() async throws {
         let microphone = HeldMicrophone()
-        let pipeline = VoicePipeline(dependencies: .init(audioInput: microphone, speechToText: SlowSTT()))
+        let stt = SlowSTT()
+        let pipeline = VoicePipeline(dependencies: .init(audioInput: microphone, speechToText: stt))
         let opening = Task { try await pipeline.start(locale: "pt-BR", format: holdFormat) }
-        try await Task.sleep(for: .milliseconds(10))
+        // The session is being made: cancel now, then let it finish (it ignores the cancellation).
+        #expect(await stt.gate.waitUntilEntered())
         opening.cancel()
+        await stt.gate.open()
         await #expect(throws: CancellationError.self) { try await opening.value }
         #expect(microphone.starts == 0)
         #expect(!(await pipeline.isListeningNow))
@@ -201,18 +206,15 @@ struct VoicePipelineHoldTests {
     }
 
     private func waitForSession(_ stt: CountingSTT) async -> CountingSession? {
-        for _ in 0..<15_000 {
-            if let session = await stt.sessions.first { return session }
-            try? await Task.sleep(for: .milliseconds(2))
+        var found: CountingSession?
+        _ = await SignalWait.poll(every: .milliseconds(2)) {
+            found = await stt.sessions.first
+            return found != nil
         }
-        return nil
+        return found
     }
 
     private func waitUntil(_ condition: () async -> Bool) async -> Bool {
-        for _ in 0..<15_000 {
-            if await condition() { return true }
-            try? await Task.sleep(for: .milliseconds(2))
-        }
-        return await condition()
+        await SignalWait.poll(every: .milliseconds(2), condition)
     }
 }

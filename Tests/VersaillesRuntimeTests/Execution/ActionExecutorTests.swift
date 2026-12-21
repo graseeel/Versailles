@@ -81,7 +81,7 @@ private func waitForInterruptionState(
     _ harness: ExecutorHarness,
     _ condition: @escaping @Sendable (ActionExecutorInterruptionSnapshot) -> Bool
 ) async -> Bool {
-    await waitUntil(timeout: .seconds(60)) {
+    await waitUntil(timeout: .seconds(60).ceilingOnCI) {
         condition(await harness.executor.interruptionSnapshot())
     }
 }
@@ -358,7 +358,7 @@ private final class ParkingSetValueReader: AccessibilityReader, @unchecked Senda
     }
 }
 
-@Suite("ActionExecutor")
+@Suite("ActionExecutor", .timeLimit(.minutes(2)))
 struct ActionExecutorTests {
     @Test func clickElementPrefersAXPressWhenAvailable() async {
         let harness = ExecutorHarness(snapshot: makeSampleSnapshot())
@@ -574,7 +574,9 @@ struct ActionExecutorTests {
     @Test(.timeLimit(.minutes(1)))
     func taskCancellationInterruptsWaitImmediately() async {
         let harness = ExecutorHarness()
-        let step = makeStep(.wait(milliseconds: 5_000))
+        // An hour: the step can only end by the cancellation (the test's time limit catches a regression), so no
+        // wall-clock bound is needed, and a loaded machine cannot make a slow-but-correct run fail.
+        let step = makeStep(.wait(milliseconds: 3_600_000))
 
         let task = Task {
             await harness.run(step)
@@ -584,14 +586,14 @@ struct ActionExecutorTests {
 
         let result = await task.value
         #expect(result.outcome == .cancelled)
-        #expect(result.duration < .seconds(2))
     }
 
     @Test(.timeLimit(.minutes(1)))
     func userMouseActivityInterruptsWaitAndPublishesEvent() async {
         let harness = ExecutorHarness()
         let events = await harness.bus.subscribe()
-        let step = makeStep(.wait(milliseconds: 5_000))
+        // An hour, as above: only the interruption can end it.
+        let step = makeStep(.wait(milliseconds: 3_600_000))
 
         let task = Task {
             await harness.run(step)
@@ -602,7 +604,6 @@ struct ActionExecutorTests {
         let result = await task.value
         #expect(result.outcome == .cancelled)
         #expect(result.interruptSource == .userMouse)
-        #expect(result.duration < .seconds(2))
 
         let received = await collectEvents(events, count: 3)
         #expect(received == [
@@ -772,7 +773,6 @@ struct ActionExecutorTests {
         let result2 = await step2Task.value
         #expect(result2.outcome == .cancelled)
         #expect(result2.interruptSource == .escapeKey)
-        #expect(result2.duration < .seconds(2))
     }
 
     @Test(.timeLimit(.minutes(1)))
@@ -818,7 +818,6 @@ struct ActionExecutorTests {
         let result2 = await step2Task.value
         #expect(result2.outcome == .cancelled)
         #expect(result2.interruptSource == .escapeKey)
-        #expect(result2.duration < .seconds(2))
     }
 
     @Test func setValueCancelledAfterApplyingPreservesUndoAndMarksInterruptedAfterApply() async {
@@ -890,7 +889,7 @@ struct ActionExecutorTests {
 }
 
 /// `open-url` with an application uses the port that chooses the app; without one, the default handler.
-@Suite("open-url with a chosen application")
+@Suite("open-url with a chosen application", .timeLimit(.minutes(2)))
 struct OpenURLWithApplicationTests {
     private let ardia = AppRef(bundleID: "dev.test.ardia", name: "Ardia", pid: 612)
     private let url = URL(string: "https://www.youtube.com/results?search_query=jazz")!

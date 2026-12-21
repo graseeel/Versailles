@@ -46,9 +46,7 @@ struct InvocationPanelWindowTests {
         window.show(focus: false, onKey: {}, onCancel: {})
         model.update(phase: .typing, mode: .textOnly, announcement: nil, audioLevel: 0)
         window.focusForTyping()
-        for _ in 0..<100 where window.typingFocusReportForTesting == nil {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await pollWhile(every: .milliseconds(10)) { window.typingFocusReportForTesting == nil }
         let line = try #require(window.typingFocusReportForTesting)
         if line.hasPrefix("typing focus: focused=true") {
             #expect(line.hasPrefix("typing focus: focused=true field=true after="), "\(line)")

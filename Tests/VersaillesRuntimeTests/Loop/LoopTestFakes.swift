@@ -514,7 +514,7 @@ actor EventCollector {
     }
 
     func waitFor(
-        timeout: Duration = .seconds(3),
+        timeout: Duration = .seconds(3).ceilingOnCI,
         predicate: @Sendable ([AgentEvent]) -> Bool
     ) async -> Bool {
         let deadline = ContinuousClock().now.advanced(by: timeout)
@@ -637,7 +637,7 @@ func makePlannedStream(_ steps: [PlannedStep]) -> AsyncThrowingStream<PlannedSte
 }
 
 func waitUntil(
-    timeout: Duration = .seconds(30),
+    timeout: Duration = SignalWait.onCI ? .seconds(60) : .seconds(30),
     _ condition: @Sendable () async -> Bool
 ) async -> Bool {
     let deadline = ContinuousClock().now.advanced(by: timeout)
@@ -675,7 +675,7 @@ actor LoopLatch {
     }
 
     func waitUntilEntered() async -> Bool {
-        await waitUntil(timeout: .seconds(30)) { await self.hasEntered }
+        await waitUntil(timeout: .seconds(30).ceilingOnCI) { await self.hasEntered }
     }
 
     var hasEntered: Bool { isEntered }

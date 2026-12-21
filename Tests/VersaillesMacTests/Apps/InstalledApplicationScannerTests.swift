@@ -163,10 +163,12 @@ struct InstalledApplicationScannerTests {
 }
 
 private func waitUntil(_ condition: @escaping @Sendable () async -> Bool) async throws {
-    for _ in 0..<1_000 {
+    let deadline = ContinuousClock.now.advanced(by: TestEnvironment.signalWaitLimit)
+    while ContinuousClock.now < deadline {
         if await condition() { return }
         try await Task.sleep(for: .milliseconds(1))
     }
+    if await condition() { return }
     Issue.record("Condition was not met before timeout")
 }
 

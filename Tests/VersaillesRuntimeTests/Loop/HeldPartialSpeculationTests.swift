@@ -32,9 +32,7 @@ struct HeldPartialSpeculationTests {
         }
         let harness = LoopTestHarness(router: router)
         await harness.coordinator.handleTranscript(LoopTestFixtures.transcript("abre as notas", isFinal: true))
-        for _ in 0..<200 where await router.routedTranscripts.isEmpty {
-            try? await Task.sleep(for: .milliseconds(2))
-        }
+        _ = await SignalWait.poll(every: .milliseconds(2)) { await !router.routedTranscripts.isEmpty }
         #expect(await router.routedTranscripts.count == 1, "the turn is running")
 
         await harness.coordinator.speculate(partial: LoopTestFixtures.transcript("abre as notas e escreve", isFinal: false))

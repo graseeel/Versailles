@@ -67,6 +67,9 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
     public var onPlannerCall: (@Sendable (TextModelCallReport) -> Void)?
     /// Told how each decision call went (ids, ms, image metadata, outcome tag), for the log; never the utterance or screen content.
     public var onDecisionCall: (@Sendable (DecisionCallReport) -> Void)?
+    /// The "Jev only" step loop (`docs/pesquisa/so-jev.md`). Nil unless the internal switch is on; it only
+    /// steps requests when no text model is connected, so a configured generator is never bypassed.
+    public var jevOnly: JevOnlyPlanner?
     /// Starts a generic planner draft after a stable partial; the final turn validates it before use.
     public var plannerSpeculationEnabled: Bool
     /// Told when a paid planner draft starts, is reused by the final, or is thrown away, for the log: counts and
@@ -90,8 +93,10 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         plannerPromptBuilder: PlannerPromptBuilder = PlannerPromptBuilder(),
         planParser: StreamingPlanParser = StreamingPlanParser(),
         decisionBatchBuilder: DecisionBatchBuilder = DecisionBatchBuilder(),
+        jevOnly: JevOnlyPlanner? = nil,
         plannerSpeculationEnabled: Bool = PlannerSpeculationSettings.isEnabled()
     ) {
+        self.jevOnly = jevOnly
         self.plannerSpeculationEnabled = plannerSpeculationEnabled
         self.configuration = configuration
         self.fastPath = fastPath
@@ -221,7 +226,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
             }
             metrics.totalDuration = started.duration(to: clock.now)
             var planned: [PlannedStep] = steps.map { .action($0) }
-            if generator == nil {
+            if generator == nil, jevOnly == nil {
                 // Without a text model nobody can plan the rest: do the first step, then say so plainly.
                 planned.append(.control(.cannot(SpokenMessages.restNeedsTextModel(
                     firstStep: fast.actions[0], remainder: fast.remainder
@@ -590,6 +595,16 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
                 metrics: metrics
             )
         }
+        if generator == nil, let jevOnly {
+            // No text model: the Jev steps the request over options built from this screen.
+            let steps = await jevOnly.nextSteps(
+                transcript: transcript, snapshot: snapshot, metadata: context.observationMetadata,
+                generation: context.snapshotGeneration, replanReason: nil, startsTurn: true,
+                done: context.actionHistory.compactMap(\.redactedLine)
+            )
+            metrics.totalDuration = started.duration(to: clock.now)
+            return .planned(Self.stream(of: steps), metrics: metrics)
+        }
         if let prefetchedStream, let stream = prefetchedStream.take() {
             metrics.totalDuration = started.duration(to: clock.now)
             return .planned(stream, metrics: metrics)
@@ -625,7 +640,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         clock: ContinuousClock,
         reason: SpokenMessages.DecisionProblem
     ) async throws -> RouteDecision {
-        guard generator != nil else {
+        guard generator != nil || jevOnly != nil else {
             // Did not fall back to planner — ended as unableToDecide (RT6).
             metrics.usedPlannerFallback = false
             metrics.totalDuration = started.duration(to: clock.now)
@@ -986,6 +1001,15 @@ extension TurnRouterEngine: TurnRouter {
         transcript: Transcript,
         context: RoutingContext
     ) async throws -> AsyncThrowingStream<PlannedStep, Error>? {
+        if generator == nil, let jevOnly {
+            guard let snapshot = context.snapshot else { return nil }
+            let steps = await jevOnly.nextSteps(
+                transcript: transcript, snapshot: snapshot, metadata: context.observationMetadata,
+                generation: context.snapshotGeneration, replanReason: context.replanReason, startsTurn: false,
+                done: context.history.compactMap(\.redactedLine)
+            )
+            return Self.stream(of: steps)
+        }
         guard let generator else {
             guard context.replanReason == nil else { return nil }
             let fast = fastPath.evaluate(

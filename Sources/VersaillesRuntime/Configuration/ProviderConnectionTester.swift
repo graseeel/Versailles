@@ -570,7 +570,8 @@ public struct ProviderConnectionTester: Sendable {
             }
             return .failure(Self.report(
                 providerID: entry.id, failure: .secretStoreError,
-                message: "Não foi possível ler a chave salva. Tente salvar a chave de novo."
+                message: SecretAccessProblem(error: error)?.messagePtBR
+                    ?? "Não foi possível ler a chave salva. Tente salvar a chave de novo."
             ))
         }
     }

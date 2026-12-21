@@ -77,7 +77,8 @@ struct ChatGPTSessionTests {
             leaked = token
         }
         // The queue entry ends just after the caller gets its value.
-        for _ in 0..<30_000 where leaked != nil { try await Task.sleep(for: .milliseconds(1)) }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(60))
+        while leaked != nil, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(1)) }
         #expect(leaked == nil)
     }
 

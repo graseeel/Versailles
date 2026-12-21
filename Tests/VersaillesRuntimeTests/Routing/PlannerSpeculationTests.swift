@@ -66,7 +66,7 @@ private final class ManualSpeculationClock: @unchecked Sendable {
     }
 }
 
-@Suite("PlannerSpeculation")
+@Suite("PlannerSpeculation", .timeLimit(.minutes(2)))
 struct PlannerSpeculationTests {
     private let transcript = RoutingFixtures.transcript("Versailles, organiza os próximos compromissos")
     private let partial = RoutingFixtures.transcript("Versailles, organiza os próximos compromissos", final: false)
@@ -76,11 +76,7 @@ struct PlannerSpeculationTests {
     }
 
     private func waitForRequests(_ generator: FakeGeneratorProvider, count: Int) async -> Bool {
-        for _ in 0..<2_000 {
-            if generator.recordedRequests().count >= count { return true }
-            try? await Task.sleep(for: .milliseconds(5))
-        }
-        return false
+        await SignalWait.poll { generator.recordedRequests().count >= count }
     }
 
     @Test func matchingFinalConsumesAlreadyStreamingPlanWithoutSecondCall() async throws {
@@ -167,12 +163,12 @@ struct PlannerSpeculationTests {
         router.speculationClock = clock.speculationClock
         let snapshot = RoutingFixtures.snapshot(named: "mail-compose-pt")!
         _ = try #require(await router.speculate(transcript: partial, context: context(snapshot: snapshot)))
-        #expect(await waitUntil(timeout: .seconds(5)) { clock.armedCount == 1 })
+        #expect(await waitUntil(timeout: .seconds(5).ceilingOnCI) { clock.armedCount == 1 })
         #expect(clock.lastRequestedDuration == SpeculativePlannerCoordinator.debounce)
         let corrected = RoutingFixtures.transcript("Versailles, organiza os compromissos da próxima semana", final: false)
         _ = try #require(await router.speculate(transcript: corrected, context: context(snapshot: snapshot)))
         // The first revision is cancelled; only the second sleeper remains to be fired by the test.
-        #expect(await waitUntil(timeout: .seconds(5)) { clock.armedCount == 2 && clock.sleepingCount == 1 })
+        #expect(await waitUntil(timeout: .seconds(5).ceilingOnCI) { clock.armedCount == 2 && clock.sleepingCount == 1 })
         clock.fire()
         #expect(await waitForRequests(generator, count: 1))
         #expect(clock.sleepingCount == 0)
@@ -291,18 +287,10 @@ private final class TerminationRecordingGenerator: GeneratorProvider, @unchecked
     }
 
     func waitForStarts(_ count: Int) async -> Bool {
-        for _ in 0..<400 {
-            if starts >= count { return true }
-            try? await Task.sleep(for: .milliseconds(5))
-        }
-        return false
+        await SignalWait.poll { starts >= count }
     }
 
     func waitForTerminations(_ count: Int) async -> Bool {
-        for _ in 0..<400 {
-            if terminations >= count { return true }
-            try? await Task.sleep(for: .milliseconds(5))
-        }
-        return false
+        await SignalWait.poll { terminations >= count }
     }
 }

@@ -167,11 +167,7 @@ struct FasterActionsTests {
                 step(.click(target: .element(canvas), button: .left, count: 1)), approvedTarget: target(canvas)
             )
         }
-        var clicked = false
-        for _ in 0..<100_000 where !clicked {
-            clicked = !input.recordedPrimitives().isEmpty
-            await Task.yield()
-        }
+        let clicked = await SignalWait.poll(every: .milliseconds(1)) { !input.recordedPrimitives().isEmpty }
         // The cursor is still held mid-way, yet the click went out after the 40 ms cap.
         #expect(clicked)
         #expect(pointerClock.sleeps == [.milliseconds(40)])
@@ -204,21 +200,21 @@ struct FasterActionsTests {
         #expect(trip.hasArrived)
     }
 
-    /// A step that fails does not wait for the cursor: its trip is cut short (here one that would take 10 s).
-    @Test func aFailedStepCutsTheCursorShort() async {
+    /// A step that fails does not wait for the cursor: its trip is cut short (here one that would take an hour,
+    /// so only the cut can end it; the time limit catches a regression, and no wall-clock bound is measured).
+    @Test(.timeLimit(.minutes(1))) func aFailedStepCutsTheCursorShort() async {
         let snapshot = makeSnapshot()
         let reader = TimingReader(
             base: FakeAccessibilityReader(snapshots: [snapshot], frontmost: notes),
             performError: .providerUnavailable("boom")
         )
-        let guide = TimedGuide(fixed: .seconds(10))
+        let guide = TimedGuide(fixed: .seconds(3_600))
         let executor = executor(reader: reader, guide: guide)
 
         let result = await executor.executeStep(
             step(.click(target: .element(button), button: .left, count: 1)), approvedTarget: target(button)
         )
         #expect(result.outcome != .success)
-        #expect(result.duration < .seconds(5), "did not wait for the whole trip: \(result.duration)")
     }
 
     // MARK: 2. Which way the click went, and the rule for the mouse

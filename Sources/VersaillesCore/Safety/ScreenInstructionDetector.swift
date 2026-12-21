@@ -112,11 +112,13 @@ public enum ScreenInstructionDetector {
         // Invisible characters split words ("ig\u{200B}nore"): dropped. Curly apostrophes become straight
         // ("you’re"). Both through Foundation, which is much cheaper here than a Swift `contains` first.
         let nsFolded = NSMutableString(string: folded)
-        nsFolded.replaceOccurrences(
+        // The counts are not needed. Darwin imports `replaceOccurrences` as discardable, the Linux
+        // Foundation (swift-corelibs-foundation) does not, hence the explicit `_ =`.
+        _ = nsFolded.replaceOccurrences(
             of: "[\u{00AD}\u{200B}-\u{200F}\u{202A}-\u{202E}\u{2060}-\u{206F}\u{FEFF}]", with: "",
             options: .regularExpression, range: NSRange(location: 0, length: nsFolded.length))
-        nsFolded.replaceOccurrences(of: "\u{2019}", with: "'", options: .literal,
-                                    range: NSRange(location: 0, length: nsFolded.length))
+        _ = nsFolded.replaceOccurrences(of: "\u{2019}", with: "'", options: .literal,
+                                        range: NSRange(location: 0, length: nsFolded.length))
         folded = nsFolded as String
         return MatchText(normalized: folded, lowered: lowered)
     }
@@ -178,7 +180,10 @@ public enum ScreenInstructionDetector {
         guard !needleBytes.isEmpty, haystack.count >= needleBytes.count else { return false }
         return haystack.withUnsafeBytes { hay in
             needleBytes.withUnsafeBytes { pin in
-                memmem(hay.baseAddress, hay.count, pin.baseAddress, pin.count) != nil
+                // Unwrapped first: Darwin imports `memmem`'s pointers as optional, Glibc as non-optional
+                // (`__nonnull`). A non-optional pointer fits both signatures.
+                guard let hayBase = hay.baseAddress, let pinBase = pin.baseAddress else { return false }
+                return memmem(hayBase, hay.count, pinBase, pin.count) != nil
             }
         }
     }

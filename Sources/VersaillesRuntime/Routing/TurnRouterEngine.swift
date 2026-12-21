@@ -206,10 +206,13 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
             } else {
                 actions = fast.actions
             }
-            let steps = actions.map {
-                ActionStep(
-                    id: UUID(), action: $0, origin: .fastPath,
-                    provenance: Self.provenance(for: $0, snapshot: snapshot, snapshotGeneration: context.snapshotGeneration)
+            let steps = actions.enumerated().map { index, action in
+                let kind = index < fast.actionItemKinds.count ? fast.actionItemKinds[index] : nil
+                return ActionStep(
+                    id: UUID(), action: action,
+                    rationale: kind.map { ActionStep.newItemRationale(for: $0) },
+                    origin: .fastPath,
+                    provenance: Self.provenance(for: action, snapshot: snapshot, snapshotGeneration: context.snapshotGeneration)
                 )
             }
             metrics.totalDuration = started.duration(to: clock.now)
@@ -218,10 +221,13 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         case .planner where !fast.actions.isEmpty:
             // Compound request: the FastPath closed its first step (opening an app). It runs now; the
             // model plans the rest from the screen that step leaves, never from the stale one.
-            let steps = fast.actions.map {
-                ActionStep(
-                    id: UUID(), action: $0, origin: .fastPath,
-                    provenance: Self.provenance(for: $0, snapshot: snapshot, snapshotGeneration: context.snapshotGeneration)
+            let steps = fast.actions.enumerated().map { index, action in
+                let kind = index < fast.actionItemKinds.count ? fast.actionItemKinds[index] : nil
+                return ActionStep(
+                    id: UUID(), action: action,
+                    rationale: kind.map { ActionStep.newItemRationale(for: $0) },
+                    origin: .fastPath,
+                    provenance: Self.provenance(for: action, snapshot: snapshot, snapshotGeneration: context.snapshotGeneration)
                 )
             }
             metrics.totalDuration = started.duration(to: clock.now)

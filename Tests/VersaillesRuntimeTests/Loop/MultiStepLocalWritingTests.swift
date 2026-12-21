@@ -25,8 +25,8 @@ private let plannerAnswer = "press cmd+n\ntype \"Lista de compras\\nLeite\\nPão
 /// `secure`: a real password field (`AXSecureTextField`) in the body's place (the gate must still block it).
 private func body(label: String?, value: String = "", focused: Bool = true, secure: Bool = false) -> ScreenElement {
     ScreenElement(
-        id: ElementID(rawValue: "e7"), role: secure ? .textField : .textArea,
-        rawRole: secure ? "AXSecureTextField" : "AXTextArea",
+        id: ElementID(rawValue: "e7"), role: .textArea,
+        rawRole: "AXTextArea", subrole: secure ? "AXSecureTextField" : nil,
         title: nil, label: label, value: value,
         frame: Rect(x: 300, y: 80, width: 600, height: 500), isEnabled: true, isFocused: focused,
         actions: [], app: notes
@@ -168,8 +168,16 @@ private struct EngineRouter: TurnRouter, DirectTextWriting {
         writer.directWritingInstruction(for: transcript, snapshot: snapshot)
     }
 
+    func directWritingPlan(for transcript: Transcript, snapshot: AccessibilitySnapshot?) -> DirectWritePlan? {
+        writer.directWritingPlan(for: transcript, snapshot: snapshot)
+    }
+
     func directTextStream(instruction: String, locale: String) -> AsyncThrowingStream<String, Error>? {
         writer.directTextStream(instruction: instruction, locale: locale)
+    }
+
+    func directTextStream(instruction: String, locale: String, hasTitle: Bool) -> AsyncThrowingStream<String, Error>? {
+        writer.directTextStream(instruction: instruction, locale: locale, hasTitle: hasTitle)
     }
 }
 
@@ -216,7 +224,8 @@ struct MultiStepLocalWritingTests {
         initial: ObservationUpdate,
         afterAction: @escaping @Sendable (Action, ObservationUpdate) -> ObservationUpdate,
         activationComesForward: Bool? = nil,
-        activationNext: ObservationUpdate? = nil
+        activationNext: ObservationUpdate? = nil,
+        menuProbe: (any NewItemMenuProbing)? = nil
     ) async -> Harness {
         let observer = ScriptedObserver(initial: initial, afterAction: afterAction)
         let activation = activationComesForward.map {
@@ -230,7 +239,8 @@ struct MultiStepLocalWritingTests {
             dependencies: .init(
                 router: router, gate: realGate(), executor: executor, observer: observer,
                 voice: FakeVoiceIO(), overlay: overlay, journal: ActionJournal(), eventBus: bus,
-                diagnostics: { diagnostics.append($0) }, frontWaiter: activation
+                diagnostics: { diagnostics.append($0) }, frontWaiter: activation,
+                newItemMenuProbe: menuProbe
             ),
             configuration: SessionCoordinatorConfiguration(
                 interruptedDisplayDuration: .milliseconds(50), confirmationTimeout: .milliseconds(200),
@@ -435,6 +445,231 @@ struct MultiStepLocalWritingTests {
         #expect(h.diagnostics.all.contains("direct write start app=com.apple.Notes title=only"), "\(h.diagnostics.all)")
         #expect(await h.events.stateChanges().last == .idle)
         #expect(await h.events.interrupts().isEmpty)
+    }
+
+    /// Field test, 21/12/2026: with Notes in front, "cria uma nota chamada Tarefas para mim" went to the model
+    /// (five calls) and the title lost "para mim". Command-N now runs at once and the whole title is typed into
+    /// the new note, with no model call, as after an opening.
+    @Test func withNotesInFrontATitledNoteIsCommandNAndTheWholeTitleWithoutAnyModel() async throws {
+        let (router, generator) = engineRouter()
+        let cmdN = try KeyCombo(key: "n", modifiers: [.command])
+        let h = await harness(
+            router: router,
+            initial: observation(app: notes, front: .external(notes), elements: [noteList(focused: true)], generation: 1),
+            afterAction: { action, current in
+                guard case .press = action else { return current }
+                return observation(app: notes, front: .external(notes),
+                                   elements: [noteList(), body(label: "Corpo da nota")], generation: 2)
+            }
+        )
+        await h.coordinator.runTurn(transcript: typed("cria uma nota chamada Tarefas para mim"))
+        let executed = await h.executor.executedSteps
+        #expect(executed.first?.action == .press(cmdN), "\(executed.map(\.action))")
+        #expect(typedText(executed) == "Tarefas para mim")
+        #expect(generator.recordedRequests().isEmpty)
+        #expect(h.diagnostics.all.contains("direct write start app=com.apple.Notes title=only"), "\(h.diagnostics.all)")
+        #expect(await h.events.stateChanges().last == .idle)
+        #expect(await h.events.interrupts().isEmpty)
+    }
+
+    @Test func singleLineTextFieldRefusesDirectWrite() async throws {
+        let (router, generator) = engineRouter(writes: ["Leite\n"])
+        let singleLine = ScreenElement(
+            id: ElementID(rawValue: "e9"), role: .textField, rawRole: "AXTextField",
+            title: nil, label: "Para", value: "",
+            frame: Rect(x: 300, y: 80, width: 400, height: 28), isEnabled: true, isFocused: true,
+            actions: [], app: notes
+        )
+        let h = await harness(
+            router: router,
+            initial: observation(app: finder, front: .external(finder), elements: [], generation: 1),
+            afterAction: { action, current in
+                switch action {
+                case .openApplication:
+                    observation(app: notes, front: .external(notes), elements: [], generation: 2)
+                case .press:
+                    observation(app: notes, front: .external(notes), elements: [singleLine], generation: 3)
+                default:
+                    current
+                }
+            }
+        )
+        await h.coordinator.runTurn(transcript: typed("abre o Notas, cria uma nota com o título Proposta e escreve um texto"))
+        #expect(h.diagnostics.all.contains("direct write skipped reason=focusNotMultilineText app=com.apple.Notes"), "\(h.diagnostics.all)")
+        #expect(typedText(await h.executor.executedSteps).isEmpty)
+        // Normal planner fallback runs instead of typing directly into the single-line field.
+        #expect(!generator.recordedRequests().isEmpty)
+    }
+
+    @Test func commandNMenuProbeGuardsMismatchAllowsSynonymsAndNoNounLogsTimeoutAndCachesByPID() async throws {
+        actor FakeMenuProbe: NewItemMenuProbing {
+            var answer: String?
+            var calls = 0
+            init(answer: String?) { self.answer = answer }
+            func setAnswer(_ next: String?) { answer = next }
+            func commandNMenuItemTitle(in app: AppRef, timeout: Duration) async -> String? {
+                calls += 1
+                return answer
+            }
+        }
+
+        let cmdN = try KeyCombo(key: "n", modifiers: [.command])
+
+        // 1. Mismatch: Notes has "Nova Nota", user asks for a spreadsheet.
+        do {
+            let probe = FakeMenuProbe(answer: "Nova Nota")
+            let (router, _) = engineRouter(writes: ["done\n"])
+            let h = await harness(
+                router: router,
+                initial: observation(app: finder, front: .external(finder), elements: [], generation: 1),
+                afterAction: { action, current in
+                    if case .openApplication = action {
+                        return observation(app: notes, front: .external(notes), elements: [], generation: 2)
+                    }
+                    return current
+                },
+                menuProbe: probe
+            )
+            await h.coordinator.runTurn(transcript: typed("abre o Notas e cria uma planilha"))
+            let actions = await h.executor.executedSteps.map(\.action)
+            #expect(!actions.contains(.press(cmdN)), "Cmd+N must not run on mismatch: \(actions)")
+            #expect(h.diagnostics.all.contains("newItem menu mismatch app=com.apple.Notes kind=spreadsheet"), "\(h.diagnostics.all)")
+            #expect(await probe.calls == 1)
+        }
+
+        // 2. Single-step local mismatch falls back to planner without pressing Cmd+N.
+        do {
+            let probe = FakeMenuProbe(answer: "Nova Nota")
+            let (router, generator) = engineRouter()
+            let h = await harness(
+                router: router,
+                initial: observation(app: notes, front: .external(notes), elements: [], generation: 1),
+                afterAction: { _, current in current },
+                menuProbe: probe
+            )
+            await h.coordinator.runTurn(transcript: typed("cria uma planilha"))
+            let actions = await h.executor.executedSteps.map(\.action)
+            #expect(!actions.contains(.press(cmdN)), "Cmd+N must not run on single-step mismatch: \(actions)")
+            #expect(h.diagnostics.all.contains("newItem menu mismatch app=com.apple.Notes kind=spreadsheet"), "\(h.diagnostics.all)")
+            #expect(!generator.recordedRequests().isEmpty)
+        }
+
+        // 3. No noun ("Novo") proceeds with Cmd+N and caches by PID across turns.
+        do {
+            let probe = FakeMenuProbe(answer: "Novo")
+            let (router, _) = engineRouter()
+            let h = await harness(
+                router: router,
+                initial: observation(app: notes, front: .external(notes), elements: [], generation: 1),
+                afterAction: { _, current in current },
+                menuProbe: probe
+            )
+            await h.coordinator.runTurn(transcript: typed("cria uma planilha"))
+            await h.coordinator.runTurn(transcript: typed("cria um documento"))
+            let cmdNCount = await h.executor.executedSteps.filter { $0.action == .press(cmdN) }.count
+            #expect(cmdNCount == 2)
+            #expect(await probe.calls == 1, "expected menu probe result to be cached by PID")
+        }
+
+        // 4. Synonym ("Novo E-mail" for requested "mensagem") proceeds with Cmd+N.
+        do {
+            let probe = FakeMenuProbe(answer: "Novo E-mail")
+            let (router, _) = engineRouter()
+            let h = await harness(
+                router: router,
+                initial: observation(app: notes, front: .external(notes), elements: [], generation: 1),
+                afterAction: { _, current in current },
+                menuProbe: probe
+            )
+            await h.coordinator.runTurn(transcript: typed("cria uma mensagem"))
+            #expect(await h.executor.executedSteps.map(\.action) == [.press(cmdN)])
+        }
+
+        // 5. Probe unavailable / timed out (nil) logs and proceeds with Cmd+N.
+        do {
+            let probe = FakeMenuProbe(answer: nil)
+            let (router, _) = engineRouter()
+            let h = await harness(
+                router: router,
+                initial: observation(app: notes, front: .external(notes), elements: [], generation: 1),
+                afterAction: { _, current in current },
+                menuProbe: probe
+            )
+            await h.coordinator.runTurn(transcript: typed("cria uma nota"))
+            #expect(await h.executor.executedSteps.map(\.action) == [.press(cmdN)])
+            #expect(h.diagnostics.all.contains("newItem menu probe unavailable app=com.apple.Notes kind=note"), "\(h.diagnostics.all)")
+        }
+    }
+
+    /// The app does not make the item asked for (Notes and a spreadsheet): the planner is told so, and the
+    /// notice carries only Versailles's own words, so it can say so to the person instead of making a note
+    /// titled "Planilha" (M2).
+    @Test func menuMismatchTellsThePlannerTheAppLacksThatKindOfItem() async throws {
+        actor Probe: NewItemMenuProbing {
+            func commandNMenuItemTitle(in app: AppRef, timeout: Duration) async -> String? { "Nova Nota" }
+        }
+        let (router, generator) = engineRouter()
+        let h = await harness(
+            router: router,
+            initial: observation(app: notes, front: .external(notes), elements: [], generation: 1),
+            afterAction: { _, current in current },
+            menuProbe: Probe()
+        )
+        await h.coordinator.runTurn(transcript: typed("abre o Notas e cria uma planilha"))
+
+        let requests = generator.recordedRequests()
+        #expect(!requests.isEmpty)
+        let texts = requests.flatMap(\.messages).flatMap(\.content).compactMap { part -> String? in
+            if case let .text(text) = part { return text }
+            return nil
+        }
+        let notice = try #require(texts.first { $0.hasPrefix("<runtime>") && $0.contains("App fact") }, "no notice in \(texts.map { String($0.prefix(40)) })")
+        #expect(notice.contains("\"spreadsheet\""))
+        #expect(notice.contains(notes.name))
+        #expect(notice.contains("cannot \"REASON\""))
+        // A request with more after the item (the planner loop's own hand-off) carries it too.
+        let (router2, generator2) = engineRouter()
+        let h2 = await harness(
+            router: router2,
+            initial: observation(app: notes, front: .external(notes), elements: [], generation: 1),
+            afterAction: { _, current in current },
+            menuProbe: Probe()
+        )
+        await h2.coordinator.runTurn(transcript: typed("abre o Notas, cria uma planilha e escreve a lista de compras"))
+        let texts2 = generator2.recordedRequests().flatMap(\.messages).flatMap(\.content).compactMap { part -> String? in
+            if case let .text(text) = part { return text }
+            return nil
+        }
+        #expect(texts2.contains { $0.hasPrefix("<runtime>") && $0.contains("App fact") }, "\(h2.diagnostics.all)")
+        // Once: the next request does not carry a stale fact.
+        await h.coordinator.runTurn(transcript: typed("abre o Notas e cria uma nota"))
+        let later = generator.recordedRequests().dropFirst(requests.count).flatMap(\.messages).flatMap(\.content)
+        #expect(!later.contains { if case let .text(text) = $0 { text.hasPrefix("<runtime>") && text.contains("App fact") } else { false } })
+    }
+
+    /// An app's first menu read is cold and gets 150 ms: at 50 ms every read in the logs of 21/12/2026 gave up.
+    /// Its answer is kept by pid, so the next turns do not read again.
+    @Test func theFirstMenuReadOfAnAppGets150msAndItsAnswerIsKeptByPID() async throws {
+        actor RecordingProbe: NewItemMenuProbing {
+            var timeouts: [Duration] = []
+            func commandNMenuItemTitle(in app: AppRef, timeout: Duration) async -> String? {
+                timeouts.append(timeout)
+                return "Nova Nota"
+            }
+        }
+        let probe = RecordingProbe()
+        let (router, _) = engineRouter()
+        let h = await harness(
+            router: router,
+            initial: observation(app: notes, front: .external(notes), elements: [], generation: 1),
+            afterAction: { _, current in current },
+            menuProbe: probe
+        )
+        await h.coordinator.runTurn(transcript: typed("cria uma nota"))
+        await h.coordinator.runTurn(transcript: typed("nova nota"))
+        #expect(await probe.timeouts == [.milliseconds(150)])
+        let cmdN = try KeyCombo(key: "n", modifiers: [.command])
+        #expect(await h.executor.executedSteps.map(\.action) == [.press(cmdN), .press(cmdN)])
     }
 
     @Test func notesOpensThenCmdNGoesToNotesOnlyAfterItComesForwardAndTheListIsWrittenDirectly() async throws {

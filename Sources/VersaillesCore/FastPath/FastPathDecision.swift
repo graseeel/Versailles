@@ -52,6 +52,13 @@ public struct FastPathDecision: Sendable, Hashable {
     /// the rest of the request, in the person's own words. The route is then `.planner` and `actions`
     /// holds only that first step; the model does the rest from the screen the first step leaves.
     public var remainder: String?
+    /// Explicit title attached to a new-item step in a compound request (for example
+    /// "abre o Notas, cria uma nota com o título Compras e escreve …"). Only set when the title introducer
+    /// appeared right after the new item, never inferred from inside a writing instruction.
+    public var directWriteTitle: String?
+    /// Generic item kind requested for each local action when known (parallel to `actions`, or `nil` for
+    /// non-new-item actions). Used to check whether an app's Command-N menu item matches the requested kind.
+    public var actionItemKinds: [NewItemKind?]
 
     public init(
         addressed: Bool,
@@ -60,7 +67,9 @@ public struct FastPathDecision: Sendable, Hashable {
         actions: [Action] = [],
         reason: FastPathReason? = nil,
         clarification: FastPathClarification? = nil,
-        remainder: String? = nil
+        remainder: String? = nil,
+        directWriteTitle: String? = nil,
+        actionItemKinds: [NewItemKind?] = []
     ) {
         self.addressed = addressed
         self.stop = stop
@@ -69,6 +78,8 @@ public struct FastPathDecision: Sendable, Hashable {
         self.reason = reason
         self.clarification = clarification
         self.remainder = remainder
+        self.directWriteTitle = directWriteTitle
+        self.actionItemKinds = actionItemKinds
     }
 
     /// The canonical lines for `actions`, or empty when an action cannot serialize.

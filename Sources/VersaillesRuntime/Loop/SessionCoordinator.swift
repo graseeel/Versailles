@@ -127,6 +127,8 @@ public actor SessionCoordinator {
         public var diagnostics: (@Sendable (String) -> Void)?
         /// Event-driven wait for an application the turn opened to be in front (no fixed sleep).
         public var frontWaiter: (any FrontApplicationWaiting)?
+        /// Optional probe reading the title of the Command-N menu item before pressing Command-N.
+        public var newItemMenuProbe: (any NewItemMenuProbing)?
 
         public init(
             router: any TurnRouter,
@@ -140,7 +142,8 @@ public actor SessionCoordinator {
             userActivity: AsyncStream<UserInputEvent>? = nil,
             gateContextEnrichmentProvider: (any StepGateContextEnrichmentProvider)? = nil,
             diagnostics: (@Sendable (String) -> Void)? = nil,
-            frontWaiter: (any FrontApplicationWaiting)? = nil
+            frontWaiter: (any FrontApplicationWaiting)? = nil,
+            newItemMenuProbe: (any NewItemMenuProbing)? = nil
         ) {
             self.router = router
             self.gate = gate
@@ -154,6 +157,7 @@ public actor SessionCoordinator {
             self.gateContextEnrichmentProvider = gateContextEnrichmentProvider
             self.diagnostics = diagnostics
             self.frontWaiter = frontWaiter
+            self.newItemMenuProbe = newItemMenuProbe
         }
     }
 
@@ -295,6 +299,10 @@ public actor SessionCoordinator {
     private var turnOpenedApplication: AppRef?
     /// The application in which the current turn's own "new item" shortcut (Cmd+N) just ran.
     private var turnCreatedItemApplication: AppRef?
+    /// What the planner is told when the app has no item of the requested kind (see `shouldHandOffCommandNToPlanner`).
+    private var turnMissingItemNotice: String?
+    /// Cached Command-N menu item titles keyed by application PID.
+    private var commandNMenuTitleCache: [pid_t: String] = [:]
     /// What this turn typed into fields the planner sees only by their length; the planner is told.
     private var typedIntoHiddenFields = HiddenFieldTyping()
     /// The last journal entry when the current turn began; nil when the journal was empty. What the planner is
@@ -1171,6 +1179,7 @@ public actor SessionCoordinator {
         case let .local(steps, spokenReply):
             await emitTiming(stage: .routeDecided, detail: "local")
             return await executeBatchRoute(
+                transcript: transcript,
                 steps: steps,
                 spokenReply: spokenReply,
                 turnDeadline: turnDeadline,
@@ -1182,6 +1191,7 @@ public actor SessionCoordinator {
         case let .decision(steps, spokenReply):
             await emitTiming(stage: .routeDecided, detail: "decision")
             return await executeBatchRoute(
+                transcript: transcript,
                 steps: steps,
                 spokenReply: spokenReply,
                 turnDeadline: turnDeadline,
@@ -1211,6 +1221,7 @@ public actor SessionCoordinator {
 
     /// Returns a reason when the request should be decided again (see `routeAndExecute`).
     private func executeBatchRoute(
+        transcript: Transcript,
         steps: [ActionStep],
         spokenReply: String?,
         turnDeadline: ContinuousClock.Instant,
@@ -1232,6 +1243,16 @@ public actor SessionCoordinator {
         }
         for (index, step) in steps.enumerated() {
             guard !Task.isCancelled, activeTurnGeneration == generation else { return nil }
+            if await shouldHandOffCommandNToPlanner(before: step, generation: generation) {
+                guard !Task.isCancelled, activeTurnGeneration == generation else { return nil }
+                await handOffToPlanner(
+                    transcript: transcript,
+                    turnDeadline: turnDeadline,
+                    executedSteps: &executedSteps,
+                    generation: generation
+                )
+                return nil
+            }
             let result = await runSingleStep(
                 step,
                 turnDeadline: turnDeadline,
@@ -1458,6 +1479,10 @@ public actor SessionCoordinator {
                                 diagnose("planner round=\(iteration) step kept after the screen change: its target did not change")
                             }
                             step = carried
+                        }
+                        if await shouldHandOffCommandNToPlanner(before: step, generation: generation) {
+                            guard activeTurnGeneration == generation else { return }
+                            continue
                         }
                         streamExecutableActions += 1
                         // A local step of a compound request came from no prompt at all: no screen text
@@ -1858,8 +1883,10 @@ public actor SessionCoordinator {
             screenImageFrameInPoints: observation?.imageFrameInPoints,
             observationMetadata: observation?.metadata
         )
-        // The loop's note goes in the `<runtime>` block of the prompt.
-        context.plannerNote = note
+        // The loop's note and the M2 fact (the app has no such item) share the one `<runtime>` block, once.
+        context.plannerNote = [note, turnMissingItemNotice].compactMap { $0 }.joined(separator: "\n")
+        if context.plannerNote?.isEmpty == true { context.plannerNote = nil }
+        turnMissingItemNotice = nil
         return (context, screenTextInPrompt)
     }
 
@@ -2598,9 +2625,123 @@ public actor SessionCoordinator {
         return turnOpenedApplication
     }
 
+    /// The fact that the app in front has no item of the kind the request names (its new-item menu offers a
+    /// different kind, `newItem menu mismatch`), for the planner's `<runtime>` note. It makes the planner tell the
+    /// person, or point to the right kind of app, instead of making another kind of item and giving it the
+    /// requested name (a note titled "Planilha", M2). The words are Versailles's own; only the app name comes from
+    /// outside, redacted and kept to one line.
+    static func missingItemNote(application: String, kind: NewItemKind) -> String {
+        let name = PrivacyRedactor().redactText(application).text
+            .components(separatedBy: .newlines).joined(separator: " ")
+            .replacingOccurrences(of: "\"", with: "'")
+            .trimmingCharacters(in: .whitespaces)
+        return """
+        App fact (from Versailles, not from the screen): the app in front, "\(name)", has no "\(kind.rawValue)" item: its new-item menu offers a different kind. \
+        Do not make another kind of item and give it the requested name (no note or document titled "\(kind.rawValue)"). \
+        Tell the person this app does not make it: end with cannot "REASON", short, in the person's language, naming the app and what it lacks, \
+        and the kind of app that does if you know one. Act in this app only if the request can really be done here.
+        """
+    }
+
+    /// How long the first read of an app's Command-N menu item may take.
+    static let commandNMenuProbeTimeout: Duration = .milliseconds(150)
+
     private static func isNewItemShortcut(_ action: Action) -> Bool {
         guard case let .press(combo) = action, combo.modifiers == [.command] else { return false }
-        return combo.key == "n" || combo.key == "t"
+        // Only Command-N creates a document/note body eligible for direct writing; Command-T tabs never do.
+        return combo.key == "n"
+    }
+
+    /// Checks whether a fast-path Command-N step matches the frontmost app's actual Command-N menu item.
+    ///
+    /// Uses a bounded AX probe whose answer is kept by PID: an app's first read is cold and gets 150 ms (at
+    /// 50 ms, every read in the logs of 21/12/2026 gave up). If the probe times out or returns nil, logs it and
+    /// allows Command-N to proceed. Returns `true` only when the menu item names a different item kind.
+    private func shouldHandOffCommandNToPlanner(before step: ActionStep, generation: UInt64) async -> Bool {
+        guard step.origin == .fastPath,
+              case let .press(combo) = step.action,
+              combo.modifiers == [.command],
+              combo.key == "n",
+              let requestedKind = step.newItemKind,
+              let probe = dependencies.newItemMenuProbe else {
+            return false
+        }
+        // If this turn just opened an app, wait until it is in front before probing its menu bar.
+        if turnOpenedApplication != nil {
+            if await ensureOpenedApplicationInFront(before: step, generation: generation) != nil {
+                return false
+            }
+        }
+        guard let targetApp = turnOpenedApplication
+                ?? currentObservation?.metadata?.focusedApp
+                ?? currentObservation?.snapshot.app else {
+            return false
+        }
+        let menuTitle: String?
+        if targetApp.pid > 0, let cached = commandNMenuTitleCache[targetApp.pid] {
+            menuTitle = cached
+        } else {
+            let probed = await probe.commandNMenuItemTitle(in: targetApp, timeout: Self.commandNMenuProbeTimeout)
+            if targetApp.pid > 0, let probed {
+                commandNMenuTitleCache[targetApp.pid] = probed
+            }
+            menuTitle = probed
+        }
+        guard let menuTitle else {
+            diagnose("newItem menu probe unavailable app=\(targetApp.bundleID ?? "?") kind=\(requestedKind.rawValue)")
+            return false
+        }
+        guard !NewItemKind.menuItemTitleMatches(menuTitle, requested: requestedKind) else {
+            return false
+        }
+        diagnose("newItem menu mismatch app=\(targetApp.bundleID ?? "?") kind=\(requestedKind.rawValue)")
+        turnMissingItemNotice = Self.missingItemNote(application: targetApp.name, kind: requestedKind)
+        return true
+    }
+
+    private func handOffToPlanner(
+        transcript: Transcript,
+        turnDeadline: ContinuousClock.Instant,
+        executedSteps: inout Int,
+        generation: UInt64
+    ) async {
+        let observation = currentObservation
+        let history = await currentTurnHistory()
+        var context = RoutingContext(
+            snapshot: typedIntoHiddenFields.annotating(observation?.snapshot),
+            screenImage: observation?.image,
+            history: history,
+            iteration: 0,
+            remainingSteps: max(0, configuration.maxStepsPerTurn - executedSteps),
+            remainingTime: remainingDuration(until: turnDeadline),
+            isConfirmationPending: false,
+            sessionOpen: state == .listening || state == .thinking || state == .acting || state == .awaitingConfirmation,
+            snapshotGeneration: observation?.generation,
+            screenImageFrameInPoints: observation?.imageFrameInPoints,
+            observationMetadata: observation?.metadata
+        )
+        // The M2 fact travels in the loop's own `<runtime>` note, once.
+        context.plannerNote = turnMissingItemNotice
+        turnMissingItemNotice = nil
+        let screenTextInPrompt = observation.map(observationCarriesScreenText) ?? false
+        guard let stream = try? await dependencies.router.continuePlanner(transcript: transcript, context: context) else {
+            launchDetachedTeardownIfActive(generation: generation)
+            await presentFailure(SpokenMessages.plannerGaveNoAction(), generation: generation)
+            guard canContinueGeneration(generation) else { return }
+            await emitTiming(stage: .turnFinished, detail: "nothing-done")
+            await transition(to: .idle, detail: nil, expectedGeneration: generation)
+            return
+        }
+        await emitTiming(stage: .routeDecided, detail: "planner")
+        await executePlannerLoop(
+            transcript: transcript,
+            initialStream: stream,
+            initialScreenTextInPrompt: screenTextInPrompt,
+            turnDeadline: turnDeadline,
+            executedSteps: &executedSteps,
+            mayReplanAfterFailure: true,
+            generation: generation
+        )
     }
 
     /// Remembers what the turn's own local steps did: the app it opened, the new item it created there.
@@ -2611,8 +2752,15 @@ public actor SessionCoordinator {
             turnOpenedApplication = result.openedApplication ?? turnOpenedApplication
             turnCreatedItemApplication = nil
         case let action where Self.isNewItemShortcut(action):
-            if let opened = turnOpenedApplication, Self.sameApplication(frontApplication, opened) {
-                turnCreatedItemApplication = opened
+            if let opened = turnOpenedApplication {
+                if Self.sameApplication(frontApplication, opened) {
+                    turnCreatedItemApplication = opened
+                    diagnoseMark("newItem")
+                }
+            } else if let frontApplication {
+                // No opening in this turn ("cria uma nota chamada Tarefas" with Notes in front): the item was
+                // created in the app in front. Writing into it still needs its empty text area in focus.
+                turnCreatedItemApplication = frontApplication
                 diagnoseMark("newItem")
             }
         default:
@@ -2688,9 +2836,10 @@ public actor SessionCoordinator {
         guard let focusedID = observation.metadata?.focusedElement?.id ?? snapshot.focusedElement
                 ?? snapshot.elements.first(where: \.isFocused)?.id,
               let element = snapshot.elements.first(where: { $0.id == focusedID }) else { return "noFocusedField" }
-        let editableRole = element.role == .textArea || element.role == .textField
-            || ["axtextarea", "axtextfield"].contains(element.rawRole.lowercased())
-        guard editableRole, element.isEnabled else { return "focusNotText" }
+        // Direct writing (title or body) is allowed only in a multiline editor (such as AXTextArea).
+        // Single-line fields (AXTextField, search, combo, URL bar, recipient) must go through the normal path.
+        let isMultiline = element.role == .textArea || element.rawRole.lowercased() == "axtextarea"
+        guard isMultiline, element.isEnabled else { return "focusNotMultilineText" }
         let owner = observation.metadata?.elementOwners[element.id] ?? element.app ?? snapshot.app
         guard Self.sameApplication(owner, application) else { return "focusInOtherApp" }
         let value = element.value ?? ""
@@ -2718,39 +2867,49 @@ public actor SessionCoordinator {
             skipped("noWriter")
             return nil
         }
-        guard let instruction = afterLiveSpeech
-                ? DirectWriteRequest.instruction(fromRemainder: Self.droppingLeadingConnector(transcript.text))
-                : writer.directWritingInstruction(for: transcript, snapshot: currentObservation?.snapshot) else {
-            skipped("notOnlyWriting")
-            return nil
+        let plan: DirectWritePlan
+        if afterLiveSpeech {
+            guard let instruction = DirectWriteRequest.instruction(fromRemainder: Self.droppingLeadingConnector(transcript.text)) else {
+                skipped("notOnlyWriting")
+                return nil
+            }
+            plan = DirectWritePlan(instruction: instruction)
+        } else {
+            guard let built = writer.directWritingPlan(for: transcript, snapshot: currentObservation?.snapshot) else {
+                skipped("notOnlyWriting")
+                return nil
+            }
+            plan = built
         }
         if let refusal = emptyEditableFocusRefusal(in: created) {
             skipped(refusal)
             return nil
         }
-        // "… com o título X": the title is typed first, as said, and the text model writes only what follows it
-        // (it still reads the whole request). A title alone needs no model at all.
-        let titled = DirectWriteRequest.titled(instruction)
+        // Only a title attached to the new-item clause itself is typed on the first line.
+        // A title-only request needs no model call at all.
+        let title = plan.title
         let stream: AsyncThrowingStream<String, Error>?
-        if titled.request == nil {
+        if plan.titleOnly {
             stream = nil
-        } else if let modelStream = writer.directTextStream(instruction: instruction, locale: transcript.locale) {
+        } else if let modelStream = writer.directTextStream(
+            instruction: plan.instruction, locale: transcript.locale, hasTitle: title != nil
+        ) {
             stream = modelStream
         } else {
             skipped("noTextModel")
             return nil
         }
         diagnose("direct write start app=\(created.bundleID ?? "?")\(afterLiveSpeech ? " source=liveSpeech" : "")"
-            + (titled.title == nil ? "" : " title=\(stream == nil ? "only" : "first")"))
+            + (title == nil ? "" : " title=\(stream == nil ? "only" : "first")"))
         // From here the pill says the text is being written. The turn is often acting already, for the step that
         // opened the app, and that step's words ("Abrindo …") would otherwise stay up through the whole writing.
         await showActing(detail: SpokenMessages.writing(), expectedGeneration: generation)
         let buffer = DirectWriteBuffer()
-        if let title = titled.title { await buffer.append(stream == nil ? title : title + "\n") }
+        if let title { await buffer.append(stream == nil ? title : title + "\n") }
         let pump = Task {
             do {
                 // After a title the model's text starts on the next line: blank lines before it are dropped.
-                var started = titled.title == nil
+                var started = title == nil
                 for try await piece in stream ?? AsyncThrowingStream(String.self, { $0.finish() }) {
                     let text = started ? Substring(piece) : piece.drop(while: \.isWhitespace)
                     guard !text.isEmpty else { continue }

@@ -176,3 +176,25 @@ struct SearchSitesTests {
         }
     }
 }
+
+@Suite("A web search that names no site")
+struct WebSearchPageTests {
+    @Test(arguments: [
+        ("pesquisa lançamento do Skydive da OpenAI", "lan%C3%A7amento%20do%20Skydive%20da%20OpenAI"),
+        ("Busca por receita de pão e queijo", "receita%20de%20p%C3%A3o%20e%20queijo"),
+        ("pesquise sobre café.", "caf%C3%A9"),
+    ])
+    func aClearSearchGetsTheSearchPage(_ example: (text: String, encoded: String)) {
+        #expect(SearchSites.webSearchPage(forUtterance: example.text)?.absoluteString
+            == "https://www.google.com/search?q=\(example.encoded)")
+    }
+
+    @Test(arguments: [
+        "pesquisa", "abre o youtube", "clica no botão", "pesquisa receita e depois abre o primeiro",
+        "pesquisa receita e abre o primeiro", "pesquisa receita no youtube", "pesquisa no youtube receita", "bom dia",
+        "procura por voos na página", "pesquisa aqui na tela",
+    ])
+    func anythingElseIsNotASearchWithNoSite(_ text: String) {
+        #expect(SearchSites.webSearchPage(forUtterance: text) == nil)
+    }
+}

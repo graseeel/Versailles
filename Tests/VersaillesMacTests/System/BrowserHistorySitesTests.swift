@@ -2,6 +2,7 @@ import Foundation
 import SQLite3
 import Testing
 @testable import VersaillesMac
+import VersaillesRuntime
 
 /// The sites a short name opens come from the browsers' own history, read-only: Chromium-family and Firefox-family
 /// databases made here in a temporary folder, never the person's.
@@ -85,4 +86,43 @@ struct BrowserHistorySitesTests {
     func aHostWithNoNameToSay(host: String) {
         #expect(BrowserHistoryIndex.key(forHost: host) == nil)
     }
+
+    /// The person's choice (`PrivacySettings.useBrowserHistory`) is read at every call: off, no file is opened and
+    /// the index is dropped; on again, the next build finds the sites. No restart in between.
+    @Test func theChoiceAppliesWithoutRestartingTheApp() async throws {
+        let name = "BrowserHistorySitesTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let file = try Self.chromium([("https://x.com/home", 40)])
+        let opened = OSAllocatedCounter()
+        let sites = BrowserHistorySites(
+            sources: { opened.increment(); return [file] },
+            isAllowed: { UserDefaults(suiteName: name).map { PrivacySettings.isUsingBrowserHistory(in: $0) } ?? true }
+        )
+        // Nothing saved: on.
+        await sites.rebuild()
+        #expect(sites.site(named: "x") == URL(string: "https://x.com"))
+        #expect(opened.value == 1)
+
+        // Off: the index is gone at once, and a new build opens no file.
+        PrivacySettings(useBrowserHistory: false).save(to: defaults)
+        #expect(sites.site(named: "x") == nil)
+        await sites.rebuild()
+        sites.refreshIfStale()
+        #expect(opened.value == 1, "no history file is looked for while it is off")
+        #expect(sites.site(named: "x") == nil)
+
+        // On again.
+        PrivacySettings(useBrowserHistory: true).save(to: defaults)
+        await sites.rebuild()
+        #expect(sites.site(named: "x") == URL(string: "https://x.com"))
+        #expect(opened.value == 2)
+    }
+}
+
+private final class OSAllocatedCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    func increment() { lock.lock(); count += 1; lock.unlock() }
+    var value: Int { lock.lock(); defer { lock.unlock() }; return count }
 }

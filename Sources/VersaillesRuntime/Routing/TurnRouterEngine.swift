@@ -644,6 +644,18 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         started: ContinuousClock.Instant,
         clock: ContinuousClock
     ) async throws -> RouteDecision {
+        // A plain web search ("pesquisa X") needs no screen: with the window in front unreadable, it opens in the
+        // browser. Nothing is typed anywhere; the step is the page's address only.
+        if snapshot?.elements.isEmpty != false, let page = SearchSites.webSearchPage(forUtterance: transcript.text) {
+            let action = Action.openURL(page)
+            let step = ActionStep(
+                id: UUID(), action: action, rationale: SearchSites.browserSearchRationale, origin: .fastPath,
+                provenance: Self.provenance(for: action, snapshot: snapshot, snapshotGeneration: context.snapshotGeneration)
+            )
+            metrics.usedPlannerFallback = false
+            metrics.totalDuration = started.duration(to: clock.now)
+            return .steps([step], metrics: metrics, route: .local)
+        }
         guard let snapshot else {
             // RT6b: no snapshot means no planner ran — the fallback flag must
             // not claim one did.

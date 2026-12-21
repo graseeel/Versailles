@@ -1448,7 +1448,8 @@ public actor SessionCoordinator {
 
         guard !Task.isCancelled, activeTurnGeneration == generation else { return nil }
         if let spokenReply, !spokenReply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            await speakReply(spokenReply, generation: generation)
+            // On the pill as well as spoken: what was done ("Pesquisei no navegador"), never silence.
+            await presentNotice(spokenReply, generation: generation, state: .acting)
         }
         // L-R7-2 (PROBE 2): `speakReply` above is a suspension point — a watchdog-expired
         // or superseded turn must not launch teardown nor drop the next turn's state.

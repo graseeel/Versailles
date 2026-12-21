@@ -220,3 +220,49 @@ extension SearchSites {
         return nil
     }
 }
+
+// MARK: - A search with no site
+
+extension SearchSites {
+    /// Marks the one step of a search opened in the browser because the screen could not be read; the app shell
+    /// shows "Pesquisei no navegador" on the pill for it.
+    public static let browserSearchRationale = "versailles.browser-search"
+
+    /// Words that point the search at the screen in front rather than at the web.
+    static let screenReferences: Set<String> = [
+        "pagina", "tela", "janela", "aqui", "site", "campo", "barra", "app", "aplicativo", "page", "screen", "window", "here",
+    ]
+
+    /// The page for a request that only asks to search the web and names no site ("pesquisa lançamento do
+    /// Skydive da OpenAI"), or nil when the request is anything else. The search page is the table's own
+    /// `Google` row, so no address is written twice.
+    ///
+    /// Clearly a search only: it starts with a search verb, has text to search, names no site of the table (those
+    /// are `request(words:original:)`'s) and carries no second step ("… e abre o primeiro", "… depois …").
+    static func webSearchPage(words: [String], original: String?) -> URL? {
+        guard let verb = words.first, searchVerbs.contains(verb), words.count >= 2 else { return nil }
+        let rest = Array(words.dropFirst())
+        guard !rest.contains(where: sequencers.contains) else { return nil }
+        let actions = enterVerbs.union(playVerbs).union(searchVerbs)
+        for (index, word) in rest.enumerated() where connectors.contains(word) {
+            if index + 1 < rest.count, actions.contains(rest[index + 1]) { return nil }
+        }
+        // A search aimed at what is on the screen ("procura voos na página", "pesquisa aqui") is the screen's, and
+        // with the screen unreadable it is not a web search.
+        guard !rest.contains(where: screenReferences.contains) else { return nil }
+        // A site of the table spoken after a preposition ("… no youtube") is a site request, not this.
+        for index in rest.indices where site(at: index, in: rest) != nil { return nil }
+        var lead = 1
+        if lead < words.count, queryIntroducers.contains(words[lead]) { lead += 1 }
+        guard lead < words.count else { return nil }
+        let alignment = OriginalAlignment(words: words, original: original)
+        let text = (alignment.originalText(wordRange: lead..<words.count) ?? words[lead...].joined(separator: " "))
+            .trimmingCharacters(in: CharacterSet(charactersIn: " ,;.!?").union(.whitespacesAndNewlines))
+        return standard.first { $0.names.contains("Google") }?.searchURL(for: text)
+    }
+
+    /// The same, for a whole utterance as the router receives it.
+    public static func webSearchPage(forUtterance text: String) -> URL? {
+        webSearchPage(words: TextNormalizer.words(TextNormalizer.normalize(text)), original: text)
+    }
+}

@@ -281,6 +281,11 @@ public enum SpokenMessages: Sendable {
             : "I cannot change the volume yet. Use the volume keys on the keyboard."
     }
 
+    /// What the pill says after a web search opened in the browser because the screen could not be read.
+    public static func searchedInBrowser(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages) ? "Pesquisei no navegador" : "Searched in the browser"
+    }
+
     /// The app in front could not be read (it may be Versailles itself), so there is nothing to plan from.
     public static func noScreenToPlan(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
         isPortuguese(preferredLanguages)

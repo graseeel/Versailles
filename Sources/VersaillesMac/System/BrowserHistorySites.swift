@@ -1,6 +1,7 @@
 import Foundation
 import os
 import SQLite3
+import VersaillesRuntime
 
 /// The sites this Mac's browsers already know, from their own history, so a short name that is no installed app
 /// ("abre o X") opens the site the person visits. No site is listed in the product.
@@ -11,6 +12,8 @@ import SQLite3
 /// - The histories are found by shape, not by browser name: a Chromium-family `History` file in a profile folder
 ///   (`Default`, `Profile N`), a Firefox-family `places.sqlite`, Safari's `History.db` (readable only with Full Disk
 ///   Access; without it, it is skipped).
+/// - Off by choice: with `PrivacySettings.useBrowserHistory` false no history file is opened and the index in
+///   memory is dropped. The choice is read at every call, so it applies without restarting the app.
 /// - The index is built in the background and refreshed at most every `refreshInterval`; a lookup never waits for
 ///   it. Until the first build ends, nothing is known.
 public final class BrowserHistorySites: Sendable {
@@ -29,18 +32,37 @@ public final class BrowserHistorySites: Sendable {
 
     private let state = OSAllocatedUnfairLock(initialState: State())
     private let sources: @Sendable () -> [URL]
+    private let isAllowed: @Sendable () -> Bool
 
-    init(sources: @escaping @Sendable () -> [URL] = { BrowserHistorySources.locate() }) {
+    init(
+        sources: @escaping @Sendable () -> [URL] = { BrowserHistorySources.locate() },
+        isAllowed: @escaping @Sendable () -> Bool = { PrivacySettings.isUsingBrowserHistory() }
+    ) {
         self.sources = sources
+        self.isAllowed = isAllowed
+    }
+
+    /// Whether the person allows the histories to be used. When not, what was read is dropped on the spot.
+    private func allowed() -> Bool {
+        guard isAllowed() else {
+            state.withLock { state in
+                state.index = BrowserHistoryIndex(entries: [])
+                state.builtAt = nil
+            }
+            return false
+        }
+        return true
     }
 
     /// The home page of the site the histories know by `name` (normalized words, "x", "mercado livre"), or nil.
     public func site(named name: String) -> URL? {
-        state.withLock { $0.index }.site(named: name)
+        guard allowed() else { return nil }
+        return state.withLock { $0.index }.site(named: name)
     }
 
     /// Starts a rebuild in the background when the index is missing or older than `refreshInterval`.
     public func refreshIfStale() {
+        guard allowed() else { return }
         let start: Bool = state.withLock { state in
             guard !state.building else { return false }
             if let builtAt = state.builtAt, builtAt.duration(to: .now) < Self.refreshInterval { return false }
@@ -56,13 +78,18 @@ public final class BrowserHistorySites: Sendable {
     /// Reads every history found and replaces the index. Internal for tests.
     func rebuild() async {
         var entries: [BrowserHistoryIndex.Entry] = []
-        for file in sources() {
-            entries += BrowserHistoryReader.visits(in: file, limit: Self.rowsPerHistory)
+        if allowed() {
+            for file in sources() {
+                // Switched off while reading: stop, and keep nothing.
+                guard isAllowed() else { break }
+                entries += BrowserHistoryReader.visits(in: file, limit: Self.rowsPerHistory)
+            }
         }
-        let index = BrowserHistoryIndex(entries: entries)
+        // Allowed at the end too, or what was read is thrown away.
+        let index = allowed() ? BrowserHistoryIndex(entries: entries) : BrowserHistoryIndex(entries: [])
         state.withLock { state in
             state.index = index
-            state.builtAt = .now
+            state.builtAt = index.count == 0 && !isAllowed() ? nil : .now
             state.building = false
         }
         ShortcutTrace.log("browser history: sites=\(index.count)", level: .debug, category: "router")

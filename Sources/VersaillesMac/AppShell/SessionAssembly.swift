@@ -208,7 +208,10 @@ struct InvokedRouter: TurnRouter, InvocationFastPathProviding, DirectTextWriting
             speculated: reusable(preparedRoute, image: context.screenImage)) {
         case let .steps(steps, _, .local) where steps.isEmpty:
             return .local(steps: [], spokenReply: setAsideReply(transcript, context: context, snapshot: snapshot))
-        case let .steps(steps, _, .local): return .local(steps: steps)
+        case let .steps(steps, _, .local):
+            // A search opened in the browser (the screen could not be read) says so on the pill.
+            let searched = steps.count == 1 && steps[0].rationale == SearchSites.browserSearchRationale
+            return .local(steps: steps, spokenReply: searched ? SpokenMessages.searchedInBrowser() : nil)
         case let .steps(steps, _, .decision): return .decision(steps: steps)
         case let .planned(stream, _): return .planner(stream: stream)
         case let .unableToDecide(message, _): return .local(steps: [], spokenReply: message)

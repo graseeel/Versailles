@@ -217,8 +217,9 @@ struct InvokedRouter: TurnRouter, InvocationFastPathProviding, DirectTextWriting
         case let .steps(steps, _, .decision): return .decision(steps: steps)
         case let .planned(stream, _): return .planner(stream: stream)
         case let .unableToDecide(message, _): return .local(steps: [], spokenReply: message)
-        // The person pressed the shortcut on purpose: a request set aside is answered on the pill, never with
-        // silence ("thinking" then idle in 60 ms, nothing done and nothing said).
+        // A request made with the shortcut or the keyboard is set aside only when it is noise or half a sentence.
+        // The person called on purpose, so it is answered on the pill, never with silence ("thinking" then idle
+        // in 60 ms, nothing done and nothing said).
         case .ignored: return .local(steps: [], spokenReply: setAsideReply(transcript, context: context, snapshot: snapshot))
         case let .continuous(request, _): return .continuous(request)
         case .steps: return .ignore
@@ -233,7 +234,8 @@ struct InvokedRouter: TurnRouter, InvocationFastPathProviding, DirectTextWriting
                                             snapshot: snapshot, lastActionLine: context.history.last?.redactedLine)
         let words = TextNormalizer.words(TextNormalizer.normalize(transcript.text)).count
         ShortcutTrace.log("router: set aside reason=\(fast.reason?.rawValue ?? "none") words=\(words) "
-            + "input=\(transcript.providerID == FastPathEngine.typedProviderID ? "typed" : "voice")", category: "router")
+            + "input=\(transcript.providerID == FastPathEngine.typedProviderID ? "typed" : "voice") "
+            + "origin=\(transcript.origin.rawValue)", category: "router")
         if fast.stop { return nil }
         switch fast.reason {
         case .volumeUp, .volumeDown, .volumeMute:

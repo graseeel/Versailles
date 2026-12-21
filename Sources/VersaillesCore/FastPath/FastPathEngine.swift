@@ -64,12 +64,13 @@ public struct FastPathEngine: Sendable {
         let afterWake = stripped.words
         let joinedAfter = afterWake.joined(separator: " ")
         let matchedNewItem = NewItemRequest.match(ArraySlice(afterWake))
-        // Text typed into the assistant's own panel is for the assistant, whatever its first word: the
-        // side-conversation filter exists for the microphone only.
-        let typed = transcript.providerID == Self.typedProviderID
+        // Words the person called the assistant for (shortcut or keyboard) are for the assistant, whatever their
+        // first word: the side-conversation filter below is only for speech overheard by an open microphone.
+        // A partial is not a request yet: read as one, every growing fragment would start a planner draft.
+        let called = transcript.origin == .typed || (transcript.origin.isDeliberate && transcript.isFinal)
         // In an open voice session without a wake word, a bare non-tab new-item phrase without a verb
         // (such as "nova mensagem" or "another window") may be side conversation and must not press Cmd+N.
-        let bareSpokenNewItem = !stripped.hasWakeWord && !typed
+        let bareSpokenNewItem = !stripped.hasWakeWord && !called
             && matchedNewItem.map { !$0.hasVerb && $0.kind != .tab } == true
         let commandShaped = !bareSpokenNewItem && (
             Addressing.isCommandShaped(words: afterWake)
@@ -83,10 +84,10 @@ public struct FastPathEngine: Sendable {
             // "mais" right after a scroll scrolls again.
             || (lastActionLine?.hasPrefix("scroll ") == true && CommandGrammar.moreScrollPhrases.contains(joinedAfter))
         )
-        let addressed = stripped.hasWakeWord || typed || (sessionOpen && commandShaped)
+        let addressed = stripped.hasWakeWord || called || (sessionOpen && commandShaped)
         // A bare wake word followed by a long declarative is not a command to
         // the assistant (corpus #169 "Versailles is really crowded today").
-        if stripped.hasWakeWord, !typed, !commandShaped, afterWake.count >= 4,
+        if stripped.hasWakeWord, !called, !commandShaped, afterWake.count >= 4,
            !isPlannerShaped(joinedAfter) {
             return FastPathDecision(addressed: false, stop: false, route: .ignore, reason: .notAddressed)
         }
@@ -98,7 +99,7 @@ public struct FastPathEngine: Sendable {
         if isTrivialFragment(joinedAfter) && !stripped.hasWakeWord {
             return FastPathDecision(addressed: false, stop: false, route: .ignore, reason: .trivialFragment)
         }
-        if isConversational(joinedAfter), sessionOpen || stripped.hasWakeWord {
+        if isConversational(joinedAfter), sessionOpen || stripped.hasWakeWord || called {
             return FastPathDecision(addressed: true, stop: false, route: .ignore, reason: .trivialFragment)
         }
         if isBareWakeOnly(joinedAfter) {
@@ -272,7 +273,14 @@ public struct FastPathEngine: Sendable {
     // MARK: - heuristics
 
     private func isTrivialFragment(_ joined: String) -> Bool {
-        let trivial: Set<String> = ["um", "e", "eh", "hmm", "ah", "uh", "mm"]
+        let trivial: Set<String> = [
+            "um", "e", "eh", "hmm", "ah", "uh", "mm",
+            // Sounds and leftovers of speech, whole utterance only. They were set aside for not starting with a
+            // command verb; a request made with the shortcut skips that filter, so they are named here.
+            "hum", "hm", "hmmm", "uhum", "aham", "ahn", "ha", "oh", "uhm", "umm", "er", "huh", "mhm", "uh huh",
+            "ta", "ta bom", "ta certo", "ta ok", "ok", "okay", "certo", "all right", "alright", "got it",
+            "obrigado", "obrigada", "muito obrigado", "muito obrigada", "thanks", "thank you",
+        ]
         return trivial.contains(joined)
     }
 

@@ -130,13 +130,16 @@ struct LiveSpeechClauseTurnsTests {
     }
 
     @Test func aRiskyOrUnknownClauseNeverRunsAsALocalAction() {
-        for text in ["apaga a nota, rola pra baixo", "abre o Nota, rola pra baixo"] {
-            var (coordinator, advance) = makeCoordinator()
-            let requests = speak([text], into: &coordinator, advance: advance)
-            guard let first = requests.first else { Issue.record("nothing for \(text)"); continue }
-            // Its own turn: the session routes it and its safety gate decides, as after the release.
-            guard case .clauseTurn = first.kind else { Issue.record("\(text): \(first.kind)"); continue }
-        }
+        var (coordinator, advance) = makeCoordinator()
+        let requests = speak(["abre o Nota, rola pra baixo"], into: &coordinator, advance: advance)
+        // Its own turn: the session routes it and its safety gate decides, as after the release.
+        guard case .clauseTurn? = requests.first?.kind else { Issue.record("\(requests)"); return }
+
+        // "apaga" is no verb of the local grammar: the clause waits for the release, with what follows it.
+        var (other, advanceOther) = makeCoordinator()
+        let waiting = speak(["apaga a nota, rola pra baixo"], into: &other, advance: advanceOther)
+        #expect(early(waiting).isEmpty, "\(waiting)")
+        #expect(deferred(waiting) == 1)
     }
 
     // MARK: - Screen intents and the continuous scroll

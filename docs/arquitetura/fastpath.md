@@ -55,6 +55,8 @@ Regras da sessão aberta:
 
 ### 1.3 Heurísticas de conversa paralela
 
+**Só para fala sem chamado (21/12/2026).** A origem vem na transcrição (`Transcript.origin`, `RequestOrigin`). Pedido feito com o atalho ou digitado (`shortcut`, `typed`) é sempre endereçado: se a gramática não o entende, segue para a decisão ou para o planejador, e o modelo de decisão não é consultado sobre "é comigo?". As regras abaixo valem para `openMicrophone`, o microfone que continua aberto depois de um pedido, que é também o padrão quando ninguém diz a origem. Parada (§2), ruído ("hum", "tá bom") e frase incompleta ("abre o") são tratados antes, em qualquer origem. Parcial não conta como pedido. Trecho no meio da fala que a gramática não entende espera o fim e é lido com o resto. A origem não dá permissão para nada: o portão de segurança não a consulta.
+
 O FastPath só decide "é comigo" localmente quando há evidência textual forte. Fora isso, ele **não** decide sozinho: delega ao provedor de decisão (que mede `addressed_to_assistant`) ou ignora, conforme §5. Evidências locais, em ordem:
 
 1. **Wake word presente** (ou sessão aberta válida, §1.2) → endereçado. É a evidência mais forte e a única que dispensa o resto.

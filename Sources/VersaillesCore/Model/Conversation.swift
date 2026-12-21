@@ -26,7 +26,10 @@ public struct Transcript: Hashable, Codable, Sendable {
     public var providerID: String
     /// Applications explicitly tagged with `@` by the user (only the chosen ones, never the full catalog).
     public var mentionedApplications: [MentionedApplication]
+    /// Whether the person called the assistant for these words (shortcut, keyboard) or it only overheard them.
+    public var origin: RequestOrigin
 
+    /// `origin`: when not given, the keyboard provider's text is typed and anything else is overheard speech.
     public init(
         id: UUID,
         text: String,
@@ -36,7 +39,8 @@ public struct Transcript: Hashable, Codable, Sendable {
         startedAt: Date,
         updatedAt: Date,
         providerID: String,
-        mentionedApplications: [MentionedApplication] = []
+        mentionedApplications: [MentionedApplication] = [],
+        origin: RequestOrigin? = nil
     ) {
         self.id = id
         self.text = text
@@ -47,10 +51,15 @@ public struct Transcript: Hashable, Codable, Sendable {
         self.updatedAt = updatedAt
         self.providerID = providerID
         self.mentionedApplications = mentionedApplications
+        self.origin = origin ?? Self.defaultOrigin(providerID: providerID)
+    }
+
+    private static func defaultOrigin(providerID: String) -> RequestOrigin {
+        providerID == FastPathEngine.typedProviderID ? .typed : .openMicrophone
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, text, isFinal, locale, confidence, startedAt, updatedAt, providerID, mentionedApplications
+        case id, text, isFinal, locale, confidence, startedAt, updatedAt, providerID, mentionedApplications, origin
     }
 
     public init(from decoder: any Decoder) throws {
@@ -64,6 +73,8 @@ public struct Transcript: Hashable, Codable, Sendable {
         updatedAt = try container.decode(Date.self, forKey: .updatedAt)
         providerID = try container.decode(String.self, forKey: .providerID)
         mentionedApplications = try container.decodeIfPresent([MentionedApplication].self, forKey: .mentionedApplications) ?? []
+        origin = try container.decodeIfPresent(RequestOrigin.self, forKey: .origin)
+            ?? Self.defaultOrigin(providerID: providerID)
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -78,6 +89,9 @@ public struct Transcript: Hashable, Codable, Sendable {
         try container.encode(providerID, forKey: .providerID)
         if !mentionedApplications.isEmpty {
             try container.encode(mentionedApplications, forKey: .mentionedApplications)
+        }
+        if origin != Self.defaultOrigin(providerID: providerID) {
+            try container.encode(origin, forKey: .origin)
         }
     }
 }

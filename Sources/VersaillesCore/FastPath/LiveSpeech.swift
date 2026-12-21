@@ -436,8 +436,9 @@ public enum SpokenImperatives {
 /// same request opened, a web search, a scroll, a screen command (`ScreenIntent`, the continuous scroll aside)
 /// or a navigation key. Any other clause becomes a turn of its own (`clauseTurn`): the session routes it with
 /// its safety gate, after the clauses before it and on the screen they left, and it holds back none of the
-/// clauses after it. Only a site clause that the rest of the request goes on with, a continuous scroll, or a
-/// clause the panel could not run, waits for the release with everything after it. The final transcript is
+/// clauses after it. Only a site clause that the rest of the request goes on with, a continuous scroll, a clause
+/// the grammar does not read as a request by itself ("do começo"), or one the panel could not run, waits for the
+/// release with everything after it, and the final turn reads them together. The final transcript is
 /// then cut after what already ran; when it contradicts a clause that ran, nothing more runs (`corrected`).
 public struct LiveSpeechCoordinator: Sendable {
     private struct Acted: Sendable {
@@ -445,7 +446,7 @@ public struct LiveSpeechCoordinator: Sendable {
         var clause: LiveSpeechClauseKind
         var transcriptID: UUID
         /// What it did: the final may write the clause with other words and still ask for this. Both nil for a
-        /// clause turn the local path does not understand.
+        /// clause turn for the model.
         var action: Action?
         var intent: ScreenIntent?
         var application: FastPathApplication?
@@ -460,6 +461,8 @@ public struct LiveSpeechCoordinator: Sendable {
         var intent: ScreenIntent?
         /// The clause is a stop phrase ("para", "pare", "stop"), not a pause of the media.
         var isStop = false
+        /// The grammar does not read the clause as a request by itself ("do começo", "o volume tá muito alto").
+        var isUnread = false
     }
 
     /// Keys that only move around: harmless to press at once, never typing into a field.
@@ -479,6 +482,8 @@ public struct LiveSpeechCoordinator: Sendable {
     private var hasDeferred = false
     private var finished = false
     private var finalTranscript: Transcript?
+    /// Where the utterance came from, as its transcripts say; the clauses cut from it carry the same.
+    private var origin = RequestOrigin.openMicrophone
     private let fastPath: FastPathEngine
     private let applicationNames: (@Sendable () -> [String])?
     private let createsAfterPause: Bool
@@ -525,6 +530,7 @@ public struct LiveSpeechCoordinator: Sendable {
     /// request it is, the same way in every partial and in the final.
     public mutating func ingest(_ transcript: Transcript) -> [LiveSpeechRequest] {
         guard !finished else { return [] }
+        origin = transcript.origin
         var transcript = transcript
         transcript.text = SpokenImperatives.canonical(transcript.text)
         if transcript.isFinal { return finish(transcript) }
@@ -592,6 +598,12 @@ public struct LiveSpeechCoordinator: Sendable {
             hasDeferred = true
             return LiveSpeechRequest(kind: .deferred(segment.text), detail: "Aguardando o fim da fala", clause: .search)
         }
+        if clause.isUnread {
+            // Alone it may be half of what is being said ("do começo"), and as a turn of its own it would become a
+            // request the person never made. It waits, and the final turn reads it with what follows.
+            hasDeferred = true
+            return LiveSpeechRequest(kind: .deferred(segment.text), detail: "Aguardando o fim da fala", clause: clause.kind)
+        }
         if case .scrollContinuously? = clause.intent {
             // A loop until "pare" would hold the queue, and the microphone, while the person still speaks: it
             // and what follows wait for the release.
@@ -599,8 +611,8 @@ public struct LiveSpeechCoordinator: Sendable {
             return LiveSpeechRequest(kind: .deferred(segment.text), detail: "Aguardando o fim da fala", clause: .screen)
         }
         if let immediate = immediate(segment, clause: clause) { return immediate }
-        // Unknown, risky or for the model: a turn of its own, with the safety gate, after the ones before it.
-        let transcript = Self.transcript(Self.canonical(segment.text))
+        // Risky or for the model, but a request by itself: a turn of its own, with the safety gate, after the ones before it.
+        let transcript = Self.transcript(Self.canonical(segment.text), origin: origin)
         acted.append(Acted(segment: segment, clause: clause.kind, transcriptID: transcript.id, action: clause.action,
                            intent: clause.intent, lineBefore: lastLocalActionLine))
         return LiveSpeechRequest(kind: .clauseTurn(transcript), detail: "Fazendo este trecho", clause: clause.kind)
@@ -609,7 +621,7 @@ public struct LiveSpeechCoordinator: Sendable {
     /// A stop clause as a request of its own. It counts as done for the final's cut, except after a clause held for
     /// the release: the final then starts at that clause and carries the stop in its own words.
     private mutating func stopRequest(_ segment: LiveSpeechSegment) -> LiveSpeechRequest {
-        let transcript = Self.transcript(Self.canonical(segment.text))
+        let transcript = Self.transcript(Self.canonical(segment.text), origin: origin)
         if !hasDeferred {
             acted.append(Acted(segment: segment, clause: .other, transcriptID: transcript.id, action: nil, intent: nil,
                                lineBefore: lastLocalActionLine))
@@ -618,7 +630,7 @@ public struct LiveSpeechCoordinator: Sendable {
     }
 
     private mutating func immediate(_ segment: LiveSpeechSegment, clause: Reading) -> LiveSpeechRequest? {
-        let transcript = Self.transcript(Self.canonical(segment.text))
+        let transcript = Self.transcript(Self.canonical(segment.text), origin: origin)
         guard let action = clause.action else {
             // A screen command is resolved on the screen without a model; the continuous scroll never runs early.
             guard let intent = clause.intent, !intent.isContinuous else { return nil }
@@ -745,10 +757,12 @@ public struct LiveSpeechCoordinator: Sendable {
     }
 
     private func classify(_ text: String, lastActionLine: String? = nil) -> Reading {
-        let transcript = Self.transcript(Self.canonical(text))
+        // Read as overheard speech on purpose: only the grammar's own verdict tells a request from half a sentence.
+        let transcript = Self.transcript(Self.canonical(text), origin: .openMicrophone)
         let decision = decide?(transcript, lastActionLine)
             ?? fastPath.evaluate(transcript: transcript, sessionOpen: true, snapshot: nil, lastActionLine: lastActionLine)
         if decision.route == .local, decision.stop { return Reading(kind: .other, isStop: true) }
+        if decision.route == .ignore { return Reading(kind: .other, isUnread: true) }
         guard decision.route == .local, !decision.stop, decision.clarification == nil else {
             return Reading(kind: .other)
         }
@@ -776,10 +790,10 @@ public struct LiveSpeechCoordinator: Sendable {
         }
     }
 
-    private static func transcript(_ text: String) -> Transcript {
+    private static func transcript(_ text: String, origin: RequestOrigin) -> Transcript {
         let now = Date()
         return Transcript(id: UUID(), text: text, isFinal: true, locale: "pt-BR",
-                          startedAt: now, updatedAt: now, providerID: "live-speech")
+                          startedAt: now, updatedAt: now, providerID: "live-speech", origin: origin)
     }
 
     private mutating func finish(_ transcript: Transcript) -> [LiveSpeechRequest] {

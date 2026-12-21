@@ -2,7 +2,7 @@ import Foundation
 import Testing
 import VersaillesCore
 import VersaillesPlatform
-import VersaillesRuntime
+@testable import VersaillesRuntime
 import VersaillesTestSupport
 
 private struct ExecutorHarness {
@@ -33,6 +33,129 @@ private struct ExecutorHarness {
             eventBus: bus,
             configuration: configuration
         )
+    }
+}
+
+private func waitForInterruptionState(
+    _ harness: ExecutorHarness,
+    _ condition: @escaping @Sendable (ActionExecutorInterruptionSnapshot) -> Bool
+) async -> Bool {
+    await waitUntil(timeout: .seconds(5)) {
+        condition(await harness.executor.interruptionSnapshot())
+    }
+}
+
+private func waitForEvent(
+    _ events: AsyncStream<AgentEvent>,
+    matching condition: @escaping @Sendable (AgentEvent) -> Bool
+) async -> Bool {
+    await withTaskGroup(of: Bool.self) { group in
+        group.addTask {
+            for await event in events {
+                if condition(event) { return true }
+            }
+            return false
+        }
+        group.addTask {
+            try? await Task.sleep(for: .seconds(5))
+            return false
+        }
+        let result = await group.next() ?? false
+        group.cancelAll()
+        return result
+    }
+}
+
+private func collectEvents(
+    _ events: AsyncStream<AgentEvent>,
+    count: Int
+) async -> [AgentEvent] {
+    await withTaskGroup(of: [AgentEvent].self) { group in
+        group.addTask {
+            var received: [AgentEvent] = []
+            for await event in events {
+                received.append(event)
+                if received.count == count { break }
+            }
+            return received
+        }
+        group.addTask {
+            try? await Task.sleep(for: .seconds(5))
+            return []
+        }
+        let result = await group.next() ?? []
+        group.cancelAll()
+        return result
+    }
+}
+
+private final class EscapeInputDriver: InputDriver, @unchecked Sendable {
+    let executeLatch = LoopLatch()
+    private let lock = NSLock()
+    private var subscribed = false
+    private var subscriptionWaiter: CheckedContinuation<Void, Never>?
+    private let stream: AsyncStream<UserInputEvent>
+    private let continuation: AsyncStream<UserInputEvent>.Continuation
+    private var executeLatches: [LoopLatch] = []
+    private var executeCallCount = 0
+
+    init() {
+        (stream, continuation) = AsyncStream.makeStream()
+    }
+
+    func setExecuteLatches(_ latches: [LoopLatch]) {
+        lock.lock()
+        executeLatches = latches
+        executeCallCount = 0
+        lock.unlock()
+    }
+
+    func executeCallLatch(_ index: Int) -> LoopLatch {
+        lock.lock()
+        defer { lock.unlock() }
+        return executeLatches[index]
+    }
+
+    var userActivity: AsyncStream<UserInputEvent> {
+        let waiter: CheckedContinuation<Void, Never>?
+        lock.lock()
+        subscribed = true
+        waiter = subscriptionWaiter
+        subscriptionWaiter = nil
+        lock.unlock()
+        waiter?.resume()
+        return stream
+    }
+
+    func waitUntilSubscribed() async {
+        await withCheckedContinuation { continuation in
+            lock.lock()
+            if subscribed {
+                lock.unlock()
+                continuation.resume()
+            } else {
+                subscriptionWaiter = continuation
+                lock.unlock()
+            }
+        }
+    }
+
+    func simulateUserActivity(_ event: UserInputEvent) {
+        continuation.yield(event)
+    }
+
+    private func nextExecuteLatch() -> LoopLatch {
+        lock.lock()
+        defer { lock.unlock() }
+        let latch = executeCallCount < executeLatches.count
+            ? executeLatches[executeCallCount]
+            : executeLatch
+        executeCallCount += 1
+        return latch
+    }
+
+    func execute(_ primitive: InputPrimitive) async throws {
+        await nextExecuteLatch().enterAndWait()
     }
 }
 
@@ -392,14 +515,15 @@ struct ActionExecutorTests {
         #expect(received == [.stepProposed(step), .stepFinished(step, .success)])
     }
 
-    @Test func taskCancellationInterruptsWaitImmediately() async {
+    @Test(.timeLimit(.minutes(1)))
+    func taskCancellationInterruptsWaitImmediately() async {
         let harness = ExecutorHarness()
         let step = makeStep(.wait(milliseconds: 5_000))
 
         let task = Task {
             await harness.executor.executeStep(step)
         }
-        try? await Task.sleep(for: .milliseconds(40))
+        #expect(await waitForInterruptionState(harness) { $0.activeStepCount == 1 })
         task.cancel()
 
         let result = await task.value
@@ -407,7 +531,8 @@ struct ActionExecutorTests {
         #expect(result.duration < .seconds(2))
     }
 
-    @Test func userMouseActivityInterruptsWaitAndPublishesEvent() async {
+    @Test(.timeLimit(.minutes(1)))
+    func userMouseActivityInterruptsWaitAndPublishesEvent() async {
         let harness = ExecutorHarness()
         let events = await harness.bus.subscribe()
         let step = makeStep(.wait(milliseconds: 5_000))
@@ -415,7 +540,7 @@ struct ActionExecutorTests {
         let task = Task {
             await harness.executor.executeStep(step)
         }
-        try? await Task.sleep(for: .milliseconds(40))
+        #expect(await waitForInterruptionState(harness) { $0.activeStepCount == 1 })
         harness.input.simulateUserActivity(.mouseMoved)
 
         let result = await task.value
@@ -423,11 +548,7 @@ struct ActionExecutorTests {
         #expect(result.interruptSource == .userMouse)
         #expect(result.duration < .seconds(2))
 
-        var received: [AgentEvent] = []
-        for await event in events {
-            received.append(event)
-            if received.count == 3 { break }
-        }
+        let received = await collectEvents(events, count: 3)
         #expect(received == [
             .stepProposed(step),
             .interrupted(.userMouse),
@@ -435,24 +556,35 @@ struct ActionExecutorTests {
         ])
     }
 
-    @Test func singleEscapeDoesNotInterruptButDoubleEscapeWithinOneSecondDoes() async {
-        let harness = ExecutorHarness()
-        let step = makeStep(.wait(milliseconds: 5_000))
+    @Test(.timeLimit(.minutes(1)))
+    func singleEscapeDoesNotInterruptButDoubleEscapeWithinOneSecondDoes() async throws {
+        let input = EscapeInputDriver()
+        defer { Task { await input.executeLatch.open() } }
+        let base = Date(timeIntervalSince1970: 10_000)
+        var detector = DoubleEscapeTracker(window: .seconds(1))
+        let singleEscapeInterrupts = detector.recordEscape(at: base)
+        let doubleEscapeInterrupts = detector.recordEscape(at: base.addingTimeInterval(0.4))
+        #expect(!singleEscapeInterrupts)
+        #expect(doubleEscapeInterrupts)
+
+        let harness = ExecutorHarness(inputOverride: input)
+        let events = await harness.bus.subscribe()
+        let step = makeStep(.press(try KeyCombo(key: "space")))
 
         let task = Task {
             await harness.executor.executeStep(step)
         }
-        try? await Task.sleep(for: .milliseconds(30))
-        let base = Date(timeIntervalSince1970: 10_000)
-        harness.input.simulateUserActivity(.escapePressed(base))
-        try? await Task.sleep(for: .milliseconds(80))
-        #expect(!task.isCancelled)
+        #expect(await input.executeLatch.waitUntilEntered())
+        await input.waitUntilSubscribed()
+        #expect(await waitForInterruptionState(harness) { $0.activeStepCount == 1 })
+        input.simulateUserActivity(.escapePressed(base))
+        input.simulateUserActivity(.escapePressed(base.addingTimeInterval(0.4)))
 
-        harness.input.simulateUserActivity(.escapePressed(base.addingTimeInterval(0.4)))
+        #expect(await waitForEvent(events) { $0 == .interrupted(.escapeKey) })
+        await input.executeLatch.open()
         let result = await task.value
         #expect(result.outcome == .cancelled)
         #expect(result.interruptSource == .escapeKey)
-        #expect(result.duration < .seconds(2))
     }
 
     @Test func slowDoubleEscapeBeyondWindowDoesNotInterrupt() async {
@@ -513,47 +645,89 @@ struct ActionExecutorTests {
         ])
     }
 
-    @Test func doubleEscapeAcrossConsecutiveStepsInterruptsSecondStep() async {
-        let harness = ExecutorHarness()
+    @Test(.timeLimit(.minutes(1)))
+    func doubleEscapeAcrossConsecutiveStepsInterruptsSecondStep() async throws {
+        let input = EscapeInputDriver()
+        let firstLatch = LoopLatch()
+        let secondLatch = LoopLatch()
+        input.setExecuteLatches([firstLatch, secondLatch])
+        defer {
+            Task {
+                await firstLatch.open()
+                await secondLatch.open()
+            }
+        }
+        let harness = ExecutorHarness(inputOverride: input)
+        let events = await harness.bus.subscribe()
         let base = Date(timeIntervalSince1970: 30_000)
+        let combo = try KeyCombo(key: "space")
 
         let step1Task = Task {
-            await harness.executor.executeStep(makeStep(.wait(milliseconds: 120)))
+            await harness.executor.executeStep(makeStep(.press(combo)))
         }
-        try? await Task.sleep(for: .milliseconds(20))
-        harness.input.simulateUserActivity(.escapePressed(base))
+        #expect(await firstLatch.waitUntilEntered())
+        #expect(await waitForInterruptionState(harness) { $0.activeStepCount == 1 })
+        input.simulateUserActivity(.escapePressed(base))
+        #expect(await waitForInterruptionState(harness) { $0.handledInputEventCount == 1 })
+        await firstLatch.open()
         let result1 = await step1Task.value
         #expect(result1.outcome == .success)
         #expect(result1.interruptSource == nil)
 
         let step2Task = Task {
-            await harness.executor.executeStep(makeStep(.wait(milliseconds: 5_000)))
+            await harness.executor.executeStep(makeStep(.press(combo)))
         }
-        try? await Task.sleep(for: .milliseconds(20))
-        harness.input.simulateUserActivity(.escapePressed(base.addingTimeInterval(0.4)))
+        #expect(await secondLatch.waitUntilEntered())
+        #expect(await waitForInterruptionState(harness) { $0.activeStepCount == 1 })
+        input.simulateUserActivity(.escapePressed(base.addingTimeInterval(0.4)))
+        #expect(await waitForEvent(events) { $0 == .interrupted(.escapeKey) })
+        await secondLatch.open()
         let result2 = await step2Task.value
         #expect(result2.outcome == .cancelled)
         #expect(result2.interruptSource == .escapeKey)
         #expect(result2.duration < .seconds(2))
     }
 
-    @Test func doubleEscapeBetweenStepsInterruptsNextStep() async {
-        let harness = ExecutorHarness()
+    @Test(.timeLimit(.minutes(1)))
+    func doubleEscapeBetweenStepsInterruptsNextStep() async throws {
+        let input = EscapeInputDriver()
+        let firstLatch = LoopLatch()
+        let secondLatch = LoopLatch()
+        input.setExecuteLatches([firstLatch, secondLatch])
+        defer {
+            Task {
+                await firstLatch.open()
+                await secondLatch.open()
+            }
+        }
+        let harness = ExecutorHarness(inputOverride: input)
+        let events = await harness.bus.subscribe()
         let base = Date(timeIntervalSince1970: 40_000)
+        let combo = try KeyCombo(key: "space")
 
         // Start monitoring with a quick step.
-        #expect(await harness.executor.execute(makeStep(.wait(milliseconds: 10))) == .success)
+        let firstTask = Task {
+            await harness.executor.executeStep(makeStep(.press(combo)))
+        }
+        #expect(await firstLatch.waitUntilEntered())
+        #expect(await waitForInterruptionState(harness) { $0.activeStepCount == 1 })
+        await firstLatch.open()
+        #expect((await firstTask.value).outcome == .success)
+        #expect(await waitForInterruptionState(harness) { $0.activeStepCount == 0 })
 
-        // First Escape happens in the gap between steps.
-        harness.input.simulateUserActivity(.escapePressed(base))
-        try? await Task.sleep(for: .milliseconds(20))
+        // First Escape happens and is consumed in the gap between steps.
+        input.simulateUserActivity(.escapePressed(base))
+        #expect(await waitForInterruptionState(harness) { $0.handledInputEventCount == 1 })
 
         // Second Escape arrives inside the next step within the 1 s window.
         let step2Task = Task {
-            await harness.executor.executeStep(makeStep(.wait(milliseconds: 5_000)))
+            await harness.executor.executeStep(makeStep(.press(combo)))
         }
-        try? await Task.sleep(for: .milliseconds(20))
-        harness.input.simulateUserActivity(.escapePressed(base.addingTimeInterval(0.5)))
+        #expect(await secondLatch.waitUntilEntered())
+        #expect(await waitForInterruptionState(harness) { $0.activeStepCount == 1 })
+        input.simulateUserActivity(.escapePressed(base.addingTimeInterval(0.5)))
+        #expect(await waitForEvent(events) { $0 == .interrupted(.escapeKey) })
+        await secondLatch.open()
         let result2 = await step2Task.value
         #expect(result2.outcome == .cancelled)
         #expect(result2.interruptSource == .escapeKey)

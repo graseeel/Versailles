@@ -143,6 +143,7 @@ private actor ExecutorInterruptState {
 
     private var detector: ExecutionInterruptDetector
     private var activeSteps: [UUID: ActiveStep] = [:]
+    private var handledInputEventCount = 0
 
     init(detector: ExecutionInterruptDetector) {
         self.detector = detector
@@ -160,7 +161,15 @@ private actor ExecutorInterruptState {
         detector.doubleEscapeTracker.reset()
     }
 
+    func snapshot() -> ActionExecutorInterruptionSnapshot {
+        ActionExecutorInterruptionSnapshot(
+            activeStepCount: activeSteps.count,
+            handledInputEventCount: handledInputEventCount
+        )
+    }
+
     func handle(_ event: UserInputEvent, eventBus: EventBus?) async {
+        handledInputEventCount += 1
         // Always track Escape presses so Esc×2 survives across and between rapid steps.
         if case .escapePressed = event {
             guard let source = detector.consume(event) else { return }
@@ -188,11 +197,17 @@ private actor ExecutorInterruptState {
     }
 }
 
+struct ActionExecutorInterruptionSnapshot: Sendable {
+    let activeStepCount: Int
+    let handledInputEventCount: Int
+}
+
 /// Owns the persistent user-activity listener and double-Escape detector for an `ActionExecutor`.
 private final class InterruptSession: @unchecked Sendable {
     let state: ExecutorInterruptState
     private let lock = NSLock()
     private var monitorTask: Task<Void, Never>?
+    private var pendingActivityStream: AsyncStream<UserInputEvent>?
 
     init(configuration: ActionExecutorConfiguration) {
         let detector = ExecutionInterruptDetector(
@@ -208,13 +223,22 @@ private final class InterruptSession: @unchecked Sendable {
         stopMonitoring()
     }
 
-    func ensureMonitoringStarted(input: any InputDriver, eventBus: EventBus?) {
+    func prepareMonitoring(input: any InputDriver) {
         lock.lock()
         defer { lock.unlock() }
-        guard monitorTask == nil else { return }
+        guard monitorTask == nil, pendingActivityStream == nil else { return }
 
         // Subscribe synchronously before returning so early user activity is not missed.
-        let activityStream = input.userActivity
+        pendingActivityStream = input.userActivity
+    }
+
+    func startMonitoring(eventBus: EventBus?) {
+        lock.lock()
+        guard monitorTask == nil, let activityStream = pendingActivityStream else {
+            lock.unlock()
+            return
+        }
+        pendingActivityStream = nil
         let state = self.state
         monitorTask = Task {
             for await event in activityStream {
@@ -222,14 +246,20 @@ private final class InterruptSession: @unchecked Sendable {
                 await state.handle(event, eventBus: eventBus)
             }
         }
+        lock.unlock()
     }
 
     func stopMonitoring() {
         lock.lock()
         let task = monitorTask
         monitorTask = nil
+        pendingActivityStream = nil
         lock.unlock()
         task?.cancel()
+    }
+
+    func snapshot() async -> ActionExecutorInterruptionSnapshot {
+        await state.snapshot()
     }
 }
 
@@ -272,6 +302,10 @@ public struct ActionExecutor: Sendable {
         interruptSession.stopMonitoring()
     }
 
+    func interruptionSnapshot() async -> ActionExecutorInterruptionSnapshot {
+        await interruptSession.snapshot()
+    }
+
     /// Executes one step and returns only its terminal `ActionOutcome`.
     public func execute(_ step: ActionStep) async -> ActionOutcome {
         await executeStep(step).outcome
@@ -310,7 +344,7 @@ public struct ActionExecutor: Sendable {
             )
         }
 
-        interruptSession.ensureMonitoringStarted(input: input, eventBus: eventBus)
+        interruptSession.prepareMonitoring(input: input)
 
         let stepID = UUID()
         let tracker = StepMetadataTracker()
@@ -318,13 +352,13 @@ public struct ActionExecutor: Sendable {
             try await self.performAction(step.action, tracker: tracker)
         }
 
-        await interruptSession.state.beginStep(id: stepID) {
-            executionTask.cancel()
-        }
-
         var outcome: ActionOutcome
         do {
             try await withTaskCancellationHandler {
+                await interruptSession.state.beginStep(id: stepID) {
+                    executionTask.cancel()
+                }
+                interruptSession.startMonitoring(eventBus: eventBus)
                 try await executionTask.value
             } onCancel: {
                 executionTask.cancel()

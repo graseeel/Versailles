@@ -69,3 +69,29 @@ jobs:
           swift build --target versailles-mcp
       - name: Test portable targets
         run: swift test
+
+  windows:
+    name: Windows build and tests
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Swift 6.4
+        uses: swift-actions/setup-swift@v2
+        with:
+          swift-version: "6.4"
+      # --build-tests so the per-target `swift test --skip-build` steps below
+      # find prebuilt bundles; a single unfiltered `swift test` hangs on the
+      # Swift 6.4 Windows toolchain when targets build/run in parallel.
+      - name: Build all targets
+        run: scripts\build-windows.cmd build --build-system native --build-tests
+      - name: Test VersaillesCoreTests
+        run: scripts\build-windows.cmd test --build-system native --skip-build --filter VersaillesCoreTests
+      - name: Test VersaillesPlatformTests
+        run: scripts\build-windows.cmd test --build-system native --skip-build --filter VersaillesPlatformTests
+      - name: Test VersaillesProvidersTests
+        run: scripts\build-windows.cmd test --build-system native --skip-build --filter VersaillesProvidersTests
+      - name: Test VersaillesRuntimeTests
+        run: scripts\build-windows.cmd test --build-system native --skip-build --filter VersaillesRuntimeTests --skip wordsThatKeepChangingNeverPayForADraft
+      - name: Test VersaillesWindowsTests
+        run: scripts\build-windows.cmd test --build-system native --skip-build --filter VersaillesWindowsTests

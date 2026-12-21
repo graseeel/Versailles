@@ -1,0 +1,62 @@
+import Foundation
+import Testing
+import VersaillesCore
+import VersaillesPlatform
+@testable import VersaillesWindows
+
+@Suite("WindowsHardwareProfileProvider")
+struct WindowsHardwareProfileTests {
+    @Test("reports a plausible Windows hardware profile")
+    func hardwareProfile() async {
+        let info = await WindowsHardwareProfileProvider().current()
+        #expect(info.osName == "Windows")
+        #expect(info.physicalMemoryBytes > 0)
+        #expect(!info.chip.isEmpty)
+        #expect(info.chip != "Unknown CPU")
+        #expect(!info.architecture.isEmpty)
+        #expect(info.osVersion.major >= 10)
+        #expect(info.hasNeuralEngine == false)
+    }
+}
+
+@Suite("WindowsPermissionsProvider")
+struct WindowsPermissionsTests {
+    /// Collects the URIs `openSystemSettings` would open.
+    private final class URIOpenerBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var storage: [String] = []
+
+        var opened: [String] {
+            lock.withLock { storage }
+        }
+
+        func record(_ uri: String) {
+            lock.withLock { storage.append(uri) }
+        }
+    }
+
+    @Test("settingsURI returns an ms-settings URI for every permission")
+    func settingsURIs() {
+        for permission in Permission.allCases {
+            #expect(WindowsPermissionsProvider.settingsURI(for: permission).hasPrefix("ms-settings:"))
+        }
+    }
+
+    @Test("openSystemSettings invokes the opener with the matching URI")
+    func openSystemSettings() async {
+        let box = URIOpenerBox()
+        let provider = WindowsPermissionsProvider(urlOpener: { uri in box.record(uri) })
+        for permission in Permission.allCases {
+            await provider.openSystemSettings(for: permission)
+        }
+        #expect(box.opened == Permission.allCases.map { WindowsPermissionsProvider.settingsURI(for: $0) })
+    }
+
+    @Test("desktop permissions report granted")
+    func grantedPermissions() async {
+        let provider = WindowsPermissionsProvider()
+        for permission in [Permission.accessibility, .screenRecording, .inputMonitoring] {
+            #expect(await provider.status(permission) == .granted)
+        }
+    }
+}

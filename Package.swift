@@ -44,10 +44,42 @@ targets += [
         name: "CWinUIA",
         dependencies: [],
         path: "Sources/CWinUIA",
-        linkerSettings: [.linkedLibrary("ole32"), .linkedLibrary("oleaut32"), .linkedLibrary("uiautomationcore")]
+        linkerSettings: [.linkedLibrary("ole32"), .linkedLibrary("oleaut32"), .linkedLibrary("uiautomationcore"), .linkedLibrary("user32")]
     ),
-    .target(name: "VersaillesWindows", dependencies: ["VersaillesCore", "VersaillesPlatform", "CWinUIA"], path: "Sources/VersaillesWindows"),
+    .target(
+        name: "CWinNative",
+        dependencies: [],
+        path: "Sources/CWinNative",
+        linkerSettings: [
+            .linkedLibrary("user32"),
+            .linkedLibrary("gdi32"),
+            .linkedLibrary("windowscodecs"),
+            .linkedLibrary("ole32"),
+            .linkedLibrary("oleaut32"),
+            .linkedLibrary("advapi32"),
+            .linkedLibrary("mmdevapi"),
+            .linkedLibrary("uuid"),
+            .linkedLibrary("gdiplus"),
+            .linkedLibrary("shell32"),
+            .linkedLibrary("dwmapi"),
+            .linkedLibrary("comctl32"),
+        ]
+    ),
+    .target(name: "VersaillesWindows", dependencies: ["VersaillesCore", "VersaillesPlatform", "VersaillesProviders", "VersaillesRuntime", "CWinUIA", "CWinNative"], path: "Sources/VersaillesWindows"),
     .executableTarget(name: "versailles-win", dependencies: ["VersaillesCore", "VersaillesPlatform", "VersaillesProviders", "VersaillesRuntime", "VersaillesWindows"], path: "Sources/versailles-win"),
+    .executableTarget(name: "VersaillesWinApp", dependencies: ["VersaillesCore", "VersaillesPlatform", "VersaillesProviders", "VersaillesRuntime", "VersaillesWindows"], path: "Sources/VersaillesWinApp"),
+    .testTarget(
+        name: "VersaillesWindowsTests",
+        dependencies: [
+            "VersaillesWindows",
+            "VersaillesCore",
+            "VersaillesPlatform",
+            "VersaillesProviders",
+            "VersaillesRuntime",
+            "VersaillesTestSupport",
+        ],
+        path: "Tests/VersaillesWindowsTests"
+    ),
 ]
 #endif
 
@@ -87,5 +119,6 @@ package.products += [
 #if os(Windows)
 package.products += [
     .executable(name: "versailles-win", targets: ["versailles-win"]),
+    .executable(name: "VersaillesWinApp", targets: ["VersaillesWinApp"]),
 ]
 #endif

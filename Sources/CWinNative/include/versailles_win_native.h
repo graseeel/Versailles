@@ -1,0 +1,146 @@
+// versailles_win_native.h - Windows-native shims for input hooks, WIC
+// image encoding, WASAPI audio, and SAPI speech synthesis.
+//
+// All functions are extern "C" and safe to call from Swift via the
+// CWinNative Clang target. Buffers returned to the caller are malloc'd
+// and must be released with versailles_win_free.
+//
+// Return-code conventions:
+//   versailles_win_encode_image / versailles_win_sapi_synthesize: 0 = ok.
+//   versailles_win_audio_output_write: returns the number of int16 samples
+//   consumed from the input, or -1 if the stream was stopped or a WASAPI
+//   error aborted the write before completion.
+//   versailles_win_has_microphone: 1 = capture endpoint present, 0 = absent.
+
+#ifndef VERSAILLES_WIN_NATIVE_H
+#define VERSAILLES_WIN_NATIVE_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// --- Low-level input hooks -------------------------------------------------
+// event_kind: 0=escapePressed, 1=mouseMoved, 2=mouseClicked, 3=keyPressed.
+// x/y are screen coordinates in physical pixels. timestamp_ms is Unix epoch
+// milliseconds. agent_tag is compared against KBDLLHOOKSTRUCT/MSLLHOOKSTRUCT
+// dwExtraInfo so hooks installed with a marker can ignore our own injected
+// input; injected events flagged LLKHF_INJECTED/LLMHF_INJECTED are always
+// ignored. Pass 0 to disable the tag check.
+typedef void (*versailles_win_input_callback)(
+    int event_kind,
+    double x,
+    double y,
+    int64_t timestamp_ms,
+    void* context
+);
+
+void* versailles_win_hooks_start(uintptr_t agent_tag, versailles_win_input_callback callback, void* context);
+void versailles_win_hooks_stop(void* handle);
+
+// --- WIC image encoding ----------------------------------------------------
+// format: 0=PNG, 1=JPEG. rgba is width*height*4 tightly packed RGBA8.
+// quality is clamped to 0.05...1.0 for JPEG and ignored for PNG.
+// On success returns 0 and sets *out_data (malloc'd, release with
+// versailles_win_free) and *out_size.
+int versailles_win_encode_image(
+    const uint8_t* rgba,
+    int width,
+    int height,
+    int format,
+    float quality,
+    uint8_t** out_data,
+    size_t* out_size
+);
+void versailles_win_free(void* ptr);
+
+// --- WASAPI audio input ----------------------------------------------------
+typedef void (*versailles_win_audio_chunk_callback)(
+    const int16_t* samples,
+    size_t sample_count,
+    float rms_level,
+    int sample_rate,
+    int channels,
+    void* context
+);
+typedef void (*versailles_win_audio_error_callback)(int32_t error_code, const char* message, void* context);
+
+void* versailles_win_audio_input_start(
+    int target_sample_rate,
+    int target_channels,
+    versailles_win_audio_chunk_callback on_chunk,
+    versailles_win_audio_error_callback on_error,
+    void* context
+);
+void versailles_win_audio_input_stop(void* handle);
+int versailles_win_has_microphone(void);
+
+// --- WASAPI audio output ---------------------------------------------------
+void* versailles_win_audio_output_open(int sample_rate, int channels);
+int versailles_win_audio_output_write(void* handle, const int16_t* samples, size_t sample_count);
+void versailles_win_audio_output_drain(void* handle);
+void versailles_win_audio_output_stop(void* handle);
+void versailles_win_audio_output_close(void* handle);
+
+// --- SAPI text-to-speech ---------------------------------------------------
+// Synthesizes text_utf8 with the voice best matching locale_utf8 (BCP-47,
+// e.g. "en-US"; NULL/empty picks the default voice). On success returns 0
+// and sets *out_samples (malloc'd int16 PCM), *out_sample_count, and
+// *out_sample_rate (typically 24000). Release with versailles_win_free.
+int versailles_win_sapi_synthesize(
+    const char* text_utf8,
+    const char* locale_utf8,
+    int16_t** out_samples,
+    size_t* out_sample_count,
+    int* out_sample_rate
+);
+
+// --- Native Win32 Overlay, PointerGuide & Desktop Shell --------------------
+// action_id:
+//   1 = stop requested
+//   2 = confirmation approved (payload = request_id)
+//   3 = confirmation denied (payload = request_id)
+//   4 = hotkey pressed
+//   5 = invocation text submitted (payload = user text)
+//   6 = invocation voice toggle (payload = "toggle")
+//   7 = tray open settings
+//   8 = tray open onboarding
+//   9 = tray quit
+//  10 = settings saved (payload = JSON object)
+//  11 = settings test connection (payload = JSON object)
+//  12 = invocation cancelled
+typedef void (*versailles_win_ui_action_callback)(
+    int action_id,
+    const char* payload_utf8,
+    void* context
+);
+
+void* versailles_win_ui_start(int enable_shell, versailles_win_ui_action_callback callback, void* context);
+void versailles_win_ui_stop(void* handle);
+
+// state_code: 0=idle, 1=listening, 2=thinking, 3=acting, 4=awaitingConfirmation, 5=speaking, 6=interrupted, 7=error
+void versailles_win_ui_overlay_show(void* handle, int state_code, const char* title_utf8, const char* detail_utf8);
+void versailles_win_ui_overlay_set_audio_level(void* handle, float level);
+// style: 0=outline, 1=fill, 2=pulse
+void versailles_win_ui_overlay_highlight(void* handle, double x, double y, double width, double height, int style);
+void versailles_win_ui_overlay_pointer_intent(void* handle, double x, double y);
+// mode: 0=hidden, 1=moving, 2=clicking, 3=typing
+void versailles_win_ui_pointer_update(void* handle, double x, double y, int mode);
+void versailles_win_ui_overlay_confirm(void* handle, const char* request_id_utf8, const char* summary_utf8, const char* risk_utf8, int timeout_seconds);
+void versailles_win_ui_overlay_hide(void* handle);
+int versailles_win_ui_is_own_point(void* handle, double x, double y);
+
+void versailles_win_ui_show_invocation(void* handle, int focus_voice);
+void versailles_win_ui_hide_invocation(void* handle);
+void versailles_win_ui_invocation_set_status(void* handle, const char* status_utf8);
+void versailles_win_ui_show_settings(void* handle, const char* initial_state_json_utf8, int onboarding_mode);
+void versailles_win_ui_settings_set_test_result(void* handle, const char* message_utf8, int ok);
+int versailles_win_ui_set_hotkey(void* handle, unsigned int modifiers, unsigned int vk);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif // VERSAILLES_WIN_NATIVE_H

@@ -2,6 +2,7 @@ import Foundation
 import WinSDK
 import VersaillesCore
 import VersaillesPlatform
+import VersaillesRuntime
 
 /// Application launching/activation on Windows.
 ///
@@ -26,9 +27,20 @@ public final class WindowsApplicationController: ApplicationController, @uncheck
     public init() {}
 
     /// Resolves a bare application name to its installed path, or nil when
-    /// the name is not a plain catalogued application name.
+    /// the name is not a plain catalogued application name. A full path to an
+    /// existing `.exe`/`.lnk` is accepted as-is: the FastPath hands us the
+    /// installed app's `bundleID`, which on Windows is its path.
     public func resolveApplication(_ name: String) -> ResolvedApplication? {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let loweredPath = trimmed.lowercased()
+        if (loweredPath.hasSuffix(".exe") || loweredPath.hasSuffix(".lnk")),
+           FileManager.default.fileExists(atPath: trimmed) {
+            return ResolvedApplication(
+                path: trimmed,
+                displayName: Self.displayName(ofPath: trimmed),
+                isShortcut: loweredPath.hasSuffix(".lnk")
+            )
+        }
         guard Self.isPlainApplicationName(trimmed) else { return nil }
         let catalog = self.catalog()
         let lowered = trimmed.lowercased()
@@ -59,6 +71,72 @@ public final class WindowsApplicationController: ApplicationController, @uncheck
         try shellExecute(url.absoluteString)
     }
 
+    /// Opens `url` inside `application` when it resolves to a known browser
+    /// executable and the URL is safe to embed in a command line; otherwise
+    /// falls back to the default handler.
+    public func open(url: URL, with application: AppRef) async throws {
+        guard let scheme = url.scheme?.lowercased(), ["http", "https", "mailto"].contains(scheme) else {
+            throw VersaillesError.invalidInput("URL scheme is not allowed on Windows: \(url.scheme ?? "none")")
+        }
+        if let browserPath = browserExecutablePath(for: application), Self.isSafeCommandLineURL(url) {
+            try launchWithURL(browserPath, url: url.absoluteString)
+            return
+        }
+        try shellExecute(url.absoluteString)
+    }
+
+    /// Browser executable stems (without `.exe`) recognized for URL handoff.
+    private static let browserExecutableStems: Set<String> = [
+        "chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "arc",
+    ]
+
+    /// Resolves the AppRef to a browser .exe path. `bundleID` carries the
+    /// resolved filesystem path for apps opened through this controller;
+    /// other AppRefs resolve through the catalog by name.
+    private func browserExecutablePath(for app: AppRef) -> String? {
+        func isBrowserPath(_ path: String) -> Bool {
+            var last = path.split(separator: "\\").last.map(String.init)
+                ?? path.split(separator: "/").last.map(String.init)
+                ?? path
+            if last.lowercased().hasSuffix(".exe") { last = String(last.dropLast(4)) }
+            return Self.browserExecutableStems.contains(last.lowercased())
+        }
+        if let bundleID = app.bundleID, isBrowserPath(bundleID) {
+            return bundleID
+        }
+        for candidate in [app.name, app.bundleID].compactMap({ $0 }) {
+            if let resolved = resolveApplication(candidate), isBrowserPath(resolved.path) {
+                return resolved.path
+            }
+        }
+        return nil
+    }
+
+    /// A URL safe to place inside a quoted command-line argument: no double
+    /// quotes and no control characters.
+    private static func isSafeCommandLineURL(_ url: URL) -> Bool {
+        let text = url.absoluteString
+        return !text.contains("\"")
+            && !text.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) }
+    }
+
+    /// Launches `exePath` with the URL as its single argument via
+    /// CreateProcessW; browsers accept `"<url>"` on the command line.
+    private func launchWithURL(_ exePath: String, url: String) throws {
+        var commandLine = wideString("\"\(exePath)\" \"\(url)\"")
+        var startupInfo = STARTUPINFOW()
+        startupInfo.cb = DWORD(MemoryLayout<STARTUPINFOW>.size)
+        var processInfo = PROCESS_INFORMATION()
+        let created = commandLine.withUnsafeMutableBufferPointer { buffer in
+            CreateProcessW(nil, buffer.baseAddress, nil, nil, false, 0, nil, nil, &startupInfo, &processInfo)
+        }
+        guard created else {
+            throw VersaillesError.system(operation: "openURL.withApplication", code: lastWin32Error())
+        }
+        if let thread = processInfo.hThread { _ = CloseHandle(thread) }
+        if let process = processInfo.hProcess { _ = CloseHandle(process) }
+    }
+
     public func activate(_ app: AppRef) async throws {
         guard let window = largestVisibleWindow(pid: app.pid) else {
             throw VersaillesError.system(operation: "activateApplication", code: 0)
@@ -84,6 +162,66 @@ public final class WindowsApplicationController: ApplicationController, @uncheck
         return apps
     }
 
+    /// Deduplicated installed apps for `InstalledAppsCatalog` and
+    /// `FastPathEngine`: every catalog entry becomes an `InstalledApp`,
+    /// with well-known Windows apps getting canonical display names and
+    /// localized alternate names.
+    public func installedApplications() -> [InstalledApp] {
+        /// exe-stem -> (displayName, alternateNames) for known Windows apps.
+        let known: [String: (String, [String])] = [
+            "notepad": ("Notepad", ["Bloco de Notas"]),
+            "calc": ("Calculator", ["Calculadora"]),
+            "calculator": ("Calculator", ["Calculadora"]),
+            "mspaint": ("Paint", ["Microsoft Paint"]),
+            "paint": ("Paint", []),
+            "explorer": ("File Explorer", ["Explorer"]),
+            "cmd": ("Command Prompt", ["Prompt de Comando"]),
+            "powershell": ("Windows PowerShell", ["PowerShell"]),
+            "pwsh": ("PowerShell", []),
+            "regedit": ("Registry Editor", ["Editor do Registro"]),
+            "taskmgr": ("Task Manager", ["Gerenciador de Tarefas"]),
+            "msedge": ("Microsoft Edge", ["Edge"]),
+            "chrome": ("Google Chrome", ["Chrome"]),
+            "firefox": ("Mozilla Firefox", ["Firefox"]),
+            "brave": ("Brave", ["Brave Browser"]),
+            "opera": ("Opera", []),
+            "vivaldi": ("Vivaldi", []),
+            "arc": ("Arc", []),
+        ]
+        var byPath: [String: InstalledApp] = [:]
+        for resolved in catalog().values {
+            let path = resolved.path
+            let lowered = path.lowercased()
+            guard lowered.hasSuffix(".exe") || lowered.hasSuffix(".lnk") else { continue }
+            var stem = (path as NSString).lastPathComponent.lowercased()
+            for suffix in [".exe", ".lnk"] where stem.hasSuffix(suffix) {
+                stem = String(stem.dropLast(suffix.count))
+            }
+            let entry = known[stem]
+            let displayName = entry?.0 ?? resolved.displayName
+            // The exe file name itself ("calc.exe") is an alternate name so
+            // spoken aliases that resolve to exe names still match.
+            var alternates = Set(entry?.1 ?? [])
+            alternates.insert((path as NSString).lastPathComponent)
+            if var existing = byPath[path] {
+                var merged = Set(existing.alternateNames)
+                merged.formUnion(alternates)
+                if existing.displayName != displayName { merged.insert(displayName) }
+                if let preferred = entry?.0, preferred != existing.displayName {
+                    merged.insert(existing.displayName)
+                    existing.displayName = preferred
+                }
+                existing.alternateNames = merged.sorted()
+                byPath[path] = existing
+            } else {
+                byPath[path] = InstalledApp(
+                    displayName: displayName, bundleID: path, path: path, alternateNames: alternates.sorted()
+                )
+            }
+        }
+        return byPath.values.sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
+    }
+
     // MARK: - Name validation
 
     /// A plain application name: no quotes, path separators, shell
@@ -104,6 +242,11 @@ public final class WindowsApplicationController: ApplicationController, @uncheck
         lock.withLock {
             if let cachedCatalog { return cachedCatalog }
             var catalog: [String: ResolvedApplication] = [:]
+            // Built-in system apps first: their %WINDIR% paths are more
+            // reliable than whatever a Start Menu shortcut resolves to.
+            for (key, resolved) in Self.systemAppsCatalog() where catalog[key] == nil {
+                catalog[key] = resolved
+            }
             for (key, path) in Self.appPathsCatalog() where catalog[key] == nil {
                 catalog[key] = ResolvedApplication(path: path, displayName: Self.displayName(ofPath: path), isShortcut: false)
             }
@@ -213,6 +356,44 @@ public final class WindowsApplicationController: ApplicationController, @uncheck
                 if catalog[name] == nil {
                     catalog[name] = fullPath
                 }
+            }
+        }
+        return catalog
+    }
+
+    /// Built-in Windows system applications resolved from
+    /// `%WINDIR%\System32` when the executable exists. Catalog keys cover
+    /// the localized alias names so `open(application: "bloco de notas")`
+    /// resolves like "notepad".
+    private static func systemAppsCatalog() -> [String: ResolvedApplication] {
+        let windir = ProcessInfo.processInfo.environment["WINDIR"] ?? "C:\\Windows"
+        let system32 = windir + "\\System32"
+        struct Entry {
+            var aliases: [String]
+            var displayName: String
+            /// Candidate paths relative to System32, first existing wins.
+            var candidates: [String]
+        }
+        let entries: [Entry] = [
+            Entry(aliases: ["notepad", "notepad.exe", "bloco de notas"], displayName: "Notepad", candidates: ["notepad.exe"]),
+            Entry(aliases: ["calc", "calc.exe", "calculator", "calculadora"], displayName: "Calculator", candidates: ["calc.exe"]),
+            Entry(aliases: ["mspaint", "mspaint.exe", "paint"], displayName: "Paint", candidates: ["mspaint.exe"]),
+            Entry(aliases: ["explorer", "explorer.exe"], displayName: "File Explorer", candidates: ["explorer.exe"]),
+            Entry(aliases: ["cmd", "cmd.exe"], displayName: "Command Prompt", candidates: ["cmd.exe"]),
+            Entry(aliases: ["powershell", "powershell.exe"], displayName: "Windows PowerShell",
+                  candidates: ["WindowsPowerShell\\v1.0\\powershell.exe", "powershell.exe"]),
+            Entry(aliases: ["regedit", "regedit.exe"], displayName: "Registry Editor", candidates: ["regedit.exe"]),
+            Entry(aliases: ["taskmgr", "taskmgr.exe"], displayName: "Task Manager", candidates: ["taskmgr.exe"]),
+        ]
+        var catalog: [String: ResolvedApplication] = [:]
+        for entry in entries {
+            guard let path = entry.candidates
+                .map({ system32 + "\\" + $0 })
+                .first(where: { FileManager.default.fileExists(atPath: $0) }) else { continue }
+            let resolved = ResolvedApplication(path: path, displayName: entry.displayName, isShortcut: false)
+            for alias in entry.aliases {
+                let key = alias.lowercased()
+                if catalog[key] == nil { catalog[key] = resolved }
             }
         }
         return catalog

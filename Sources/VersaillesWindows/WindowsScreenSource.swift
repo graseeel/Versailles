@@ -2,13 +2,14 @@ import Foundation
 import WinSDK
 import VersaillesCore
 import VersaillesPlatform
+import CWinNative
 
-/// Screen capture on Windows via GDI `BitBlt` + `GetDIBits`.
-///
-/// Points are pixels: the frame size is the encoded image size before any
-/// `maxDimension` downscale, and `scale` is the ratio between the two.
-/// JPEG is not encodable without an imaging library, so frames are always
-/// PNG payloads regardless of the requested `CaptureFormat`.
+/// Screen capture on Windows via GDI `BitBlt` + `GetDIBits`, encoded with
+/// WIC (PNG/JPEG). Points are pixels: the frame size is the encoded image
+/// size before any `maxDimension` downscale, and `scale` is the ratio
+/// between the two. Secure-field rects from `secureRectsProvider` (or the
+/// `maskRects` argument of `captureWindow`) are painted opaque before
+/// encoding so credentials never reach a provider.
 public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
     private struct RawCapture {
         var rgba: [UInt8]
@@ -25,7 +26,13 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
     private var activity: CaptureActivity = .idle
     private var nextFrameID: UInt64 = 1
 
-    public init() {}
+    /// Screen-space rectangles (secure text fields) painted opaque into
+    /// every captured frame before downscale/encoding.
+    public var secureRectsProvider: (@Sendable () -> [Rect])?
+
+    public init(secureRectsProvider: (@Sendable () -> [Rect])? = nil) {
+        self.secureRectsProvider = secureRectsProvider
+    }
 
     public func displays() async throws -> [DisplayInfo] {
         let monitors = collectDisplays()
@@ -89,7 +96,7 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
 
     private func makeFrame(_ raw: RawCapture, config: CaptureConfiguration, changeRatio: Double?) -> ScreenFrame {
         let (rgba, width, height) = Self.downscaled(raw, maxDimension: config.maxDimension)
-        let png = PNGEncoder.encodeRGBA(width: width, height: height, rgba: rgba)
+        let (payload, mimeType) = Self.encode(rgba: rgba, width: width, height: height, format: config.format)
         let id = lock.withLock { () -> UInt64 in
             let current = nextFrameID
             nextFrameID += 1
@@ -101,9 +108,56 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
             capturedAt: Date(),
             frameInPoints: Rect(x: Double(raw.originX), y: Double(raw.originY), width: Double(raw.fullWidth), height: Double(raw.fullHeight)),
             scale: width > 0 ? Double(raw.width) / Double(width) : 1,
-            image: ImagePayload(data: png, mimeType: "image/png", pixelWidth: width, pixelHeight: height),
+            image: ImagePayload(data: payload, mimeType: mimeType, pixelWidth: width, pixelHeight: height),
             changeRatio: changeRatio
         )
+    }
+
+    /// Encodes RGBA8 pixels through WIC; PNG falls back to the in-tree
+    /// encoder when WIC fails, and a failed JPEG degrades to PNG rather
+    /// than emitting an empty payload.
+    private static func encode(rgba: [UInt8], width: Int, height: Int, format: CaptureFormat) -> (Data, String) {
+        let (wicFormat, mimeType, quality): (Int32, String, Float) = switch format {
+        case .jpeg(let requested): (1, "image/jpeg", Float(requested))
+        case .png: (0, "image/png", 0)
+        }
+        var outData: UnsafeMutablePointer<UInt8>?
+        var outSize = 0
+        let status = rgba.withUnsafeBufferPointer { buffer in
+            versailles_win_encode_image(
+                buffer.baseAddress, Int32(width), Int32(height), wicFormat, quality, &outData, &outSize
+            )
+        }
+        if status == 0, let outData, outSize > 0 {
+            let data = Data(bytes: outData, count: outSize)
+            versailles_win_free(outData)
+            return (data, mimeType)
+        }
+        if let outData { versailles_win_free(outData) }
+        return (PNGEncoder.encodeRGBA(width: width, height: height, rgba: rgba), "image/png")
+    }
+
+    /// Paints each screen-space rect opaque `(0x18, 0x18, 0x1C, 0xFF)` into
+    /// the capture, clipped to `[originX, originY) + (width, height)`.
+    public static func maskRects(_ rects: [Rect], in rgba: inout [UInt8], width: Int, height: Int, originX: Int32, originY: Int32) {
+        guard !rects.isEmpty, width > 0, height > 0, rgba.count >= width * height * 4 else { return }
+        for rect in rects {
+            let x0 = max(0, Int(rect.minX.rounded(.down)) - Int(originX))
+            let y0 = max(0, Int(rect.minY.rounded(.down)) - Int(originY))
+            let x1 = min(width, Int(rect.maxX.rounded(.up)) - Int(originX))
+            let y1 = min(height, Int(rect.maxY.rounded(.up)) - Int(originY))
+            guard x0 < x1, y0 < y1 else { continue }
+            for y in y0..<y1 {
+                var index = (y * width + x0) * 4
+                for _ in x0..<x1 {
+                    rgba[index] = 0x18
+                    rgba[index + 1] = 0x18
+                    rgba[index + 2] = 0x1C
+                    rgba[index + 3] = 0xFF
+                    index += 4
+                }
+            }
+        }
     }
 
     private func captureRaw(_ config: CaptureConfiguration) throws -> RawCapture {
@@ -121,12 +175,23 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
         guard width > 0, height > 0 else {
             throw VersaillesError.system(operation: "capture.emptyDisplay", code: 0)
         }
-        return try captureRawRect(originX: monitor.left, originY: monitor.top, width32: monitor.width, height32: monitor.height, displayIndex: index)
+        var raw = try captureRawRect(
+            originX: monitor.left, originY: monitor.top,
+            width32: monitor.width, height32: monitor.height,
+            displayIndex: index, showsCursor: config.showsCursor
+        )
+        if let provider = secureRectsProvider {
+            let rects = provider()
+            if !rects.isEmpty {
+                Self.maskRects(rects, in: &raw.rgba, width: raw.width, height: raw.height, originX: raw.originX, originY: raw.originY)
+            }
+        }
+        return raw
     }
 
     /// Captures only one window's rectangle. Scoped (--app-pid) runs use
     /// this so a provider never receives the rest of the monitor.
-    public func captureWindow(pid: Int32, maxDimension: Int) throws -> ScreenFrame {
+    public func captureWindow(pid: Int32, maxDimension: Int, format: CaptureFormat = .png, maskRects: [Rect] = []) throws -> ScreenFrame {
         guard let window = largestVisibleWindow(pid: pid), window.frame.size.width > 0, window.frame.size.height > 0 else {
             throw VersaillesError.system(operation: "capture.window", code: 0)
         }
@@ -136,7 +201,7 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
             center.x >= Double(monitor.left) && center.x < Double(monitor.left + monitor.width)
                 && center.y >= Double(monitor.top) && center.y < Double(monitor.top + monitor.height)
         }) ?? 0
-        let raw = try captureRawRect(
+        var raw = try captureRawRect(
             originX: Int32(window.frame.origin.x.rounded()),
             originY: Int32(window.frame.origin.y.rounded()),
             width32: Int32(window.frame.size.width.rounded()),
@@ -144,11 +209,14 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
             displayIndex: displayIndex,
             window: window.handle
         )
-        let config = CaptureConfiguration(display: nil, maxDimension: maxDimension, format: .png, idleFPS: 1, activeFPS: 2, changeThreshold: 0, excludeOwnWindows: false, showsCursor: false)
+        if !maskRects.isEmpty {
+            Self.maskRects(maskRects, in: &raw.rgba, width: raw.width, height: raw.height, originX: raw.originX, originY: raw.originY)
+        }
+        let config = CaptureConfiguration(display: nil, maxDimension: maxDimension, format: format, idleFPS: 1, activeFPS: 2, changeThreshold: 0, excludeOwnWindows: false, showsCursor: false)
         return makeFrame(raw, config: config, changeRatio: nil)
     }
 
-    private func captureRawRect(originX: Int32, originY: Int32, width32: Int32, height32: Int32, displayIndex: Int, window: HWND? = nil) throws -> RawCapture {
+    private func captureRawRect(originX: Int32, originY: Int32, width32: Int32, height32: Int32, displayIndex: Int, window: HWND? = nil, showsCursor: Bool = false) throws -> RawCapture {
         let width = Int(width32)
         let height = Int(height32)
         guard let screenDC = GetDC(nil) else {
@@ -176,6 +244,9 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
             guard BitBlt(memoryDC, 0, 0, Int32(width), Int32(height), screenDC, originX, originY, DWORD(SRCCOPY)) else {
                 throw VersaillesError.system(operation: "capture.bitBlt", code: lastWin32Error())
             }
+        }
+        if showsCursor {
+            Self.drawCursor(into: memoryDC, originX: originX, originY: originY)
         }
 
         var info = BITMAPINFO()
@@ -211,6 +282,23 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
             rgba: rgba, width: width, height: height, displayIndex: displayIndex,
             originX: originX, originY: originY, fullWidth: width32, fullHeight: height32
         )
+    }
+
+    /// Draws the system cursor onto the capture DC, offset so its hotspot
+    /// lands on the cursor's screen position relative to the capture origin.
+    private static func drawCursor(into dc: HDC, originX: Int32, originY: Int32) {
+        var info = CURSORINFO()
+        info.cbSize = DWORD(MemoryLayout<CURSORINFO>.size)
+        guard GetCursorInfo(&info), info.flags == DWORD(CURSOR_SHOWING) else { return }
+        var icon = ICONINFO()
+        guard GetIconInfo(info.hCursor, &icon) else { return }
+        defer {
+            if let mask = icon.hbmMask { _ = DeleteObject(mask) }
+            if let color = icon.hbmColor { _ = DeleteObject(color) }
+        }
+        let x = Int(info.ptScreenPos.x) - Int(originX) - Int(icon.xHotspot)
+        let y = Int(info.ptScreenPos.y) - Int(originY) - Int(icon.yHotspot)
+        _ = DrawIconEx(dc, Int32(x), Int32(y), info.hCursor, 0, 0, 0, nil, DWORD(DI_NORMAL))
     }
 
     private static func downscaled(_ raw: RawCapture, maxDimension: Int) -> ([UInt8], Int, Int) {

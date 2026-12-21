@@ -18,13 +18,32 @@ extern "C" {
 //   {"id":runtime-id,"name":string,"role":control-type-name,
 //    "rect":[x,y,w,h]|null,"enabled":bool,"focusable":bool,"focused":bool,
 //    "offscreen":bool,"password":bool,"value":string|null,"depth":int,
-//    "parent":index|null,"pid":int,"class_name":string}]}
+//    "parent":index|null,"pid":int,"class_name":string,
+//    "help":string,"selected":bool,"actions":[string]}]}
 // Single-element JSON: one element object, or NULL when there is none.
+// "actions" lists canonical action names derived from cached pattern
+// availability (AXPress/AXToggle/AXSelect/AXExpand/AXCollapse/AXFocus).
 
 char* versailles_uia_snapshot_for_window(uintptr_t hwnd, int max_elements, int max_depth, int interactive_only);
 char* versailles_uia_snapshot_desktop(int max_elements, int max_depth, int interactive_only);
 char* versailles_uia_element_from_point(int x, int y);
 char* versailles_uia_element_by_runtime_id(const char* runtime_id);
+char* versailles_uia_focused_element(void);
+int versailles_uia_is_descendant_of(const char* ancestor_runtime_id, const char* descendant_runtime_id);
+
+// UIA change events. kind: 0=treeChanged, 1=focusChanged, 2=valueChanged,
+// 3=windowCreated, 4=windowClosed, 5=applicationActivated. runtime_id is
+// always NULL: the callback must stay cheap and never block the WinEvent
+// hook thread with cross-process UIA calls. pid is the event window's
+// process id, or target_pid when the event carries no window.
+typedef void (*versailles_uia_event_callback)(
+    int kind,
+    int32_t pid,
+    const char* runtime_id,
+    void* context
+);
+void* versailles_uia_events_start(int32_t target_pid, versailles_uia_event_callback callback, void* context);
+void versailles_uia_events_stop(void* handle);
 
 int versailles_uia_perform(const char* runtime_id, const char* action);
 int versailles_uia_set_value(const char* runtime_id, const char* value_utf8);

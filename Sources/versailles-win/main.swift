@@ -37,6 +37,14 @@ func run(_ arguments: [String]) async throws -> Int {
         return try await screenshot(rest)
     case "run":
         return try await runAgent(rest)
+    case "hardware":
+        return try await hardware(rest)
+    case "permissions":
+        return try await permissions(rest)
+    case "secrets":
+        return try await secretsCommand(rest)
+    case "speak":
+        return try await speak(rest)
     case "help", "--help", "-h":
         printUsage()
         return 0
@@ -54,7 +62,12 @@ func printUsage() {
     Usage:
       versailles-win probe
       versailles-win screenshot --output frame.png [--display N] [--max-dimension N]
+                                [--format png|jpeg] [--quality FLOAT]
       versailles-win run "<task>" [options]
+      versailles-win hardware
+      versailles-win permissions
+      versailles-win secrets <set|status|delete> <name> [value]
+      versailles-win speak "<text>" [--locale pt-BR]
 
     Run options:
       --model MODEL                 vision model id (or env VERSAILLES_WIN_MODEL)
@@ -66,13 +79,21 @@ func printUsage() {
       --app-pid N                   scope observation to that process (skip frontmost)
       --start-delay SECONDS         wait before step 1 (front the target window meanwhile)
       --max-dimension N             longest screenshot side in pixels (default 1568)
+      --format jpeg|png             screenshot format (default jpeg with a model, png otherwise)
+      --quality FLOAT               JPEG quality 0.05...1.0 (default 0.85)
       --dry-run                     evaluate the safety gate and print decisions, never execute
       --actions-file FILE           take canonical action lines from FILE instead of a model
       --response-file FILE          take one model reply per line from FILE instead of a model
       --save-frames DIR             save each step screenshot into DIR
+      --overlay                     show the native pill/highlight/pointer overlay and confirm
+                                    on it instead of the terminal y/N prompt
+      --runtime                     run the task through WindowsSessionAssembly
+                                    (SessionCoordinator + router + observer + executor);
+                                    cannot be combined with --dry-run/--actions-file/--response-file
 
     Every step passes the Core safety gate before execution; steps the gate
-    marks for confirmation ask y/N on the terminal.
+    marks for confirmation ask y/N on the terminal (or on the overlay pill
+    with --overlay). Press Esc twice during `run` to interrupt the loop.
     """)
 }
 
@@ -148,11 +169,28 @@ func screenshot(_ arguments: [String]) async throws -> Int {
         printUsage()
         return 2
     }
+    let format = screenshotFormat(arguments)
+    let quality = screenshotQuality(arguments)
+    var config = makeCaptureConfiguration(arguments)
+    config.format = format == "jpeg" ? .jpeg(quality: quality) : .png
     let screen = WindowsScreenSource()
-    let frame = try await screen.capture(makeCaptureConfiguration(arguments))
+    let frame = try await screen.capture(config)
     try frame.image.data.write(to: URL(fileURLWithPath: output))
-    print("wrote \(output) (\(frame.image.pixelWidth)x\(frame.image.pixelHeight), \(frame.image.data.count) bytes)")
+    print("wrote \(output) (\(frame.image.pixelWidth)x\(frame.image.pixelHeight), \(frame.image.data.count) bytes, \(format))")
     return 0
+}
+
+func screenshotFormat(_ arguments: [String]) -> String {
+    switch flagValue("--format", in: arguments)?.lowercased() {
+    case "jpeg", "jpg": return "jpeg"
+    case "png": return "png"
+    default: return "png"
+    }
+}
+
+func screenshotQuality(_ arguments: [String]) -> Double {
+    guard let raw = flagValue("--quality", in: arguments), let value = Double(raw) else { return 0.85 }
+    return min(1.0, max(0.05, value))
 }
 
 func runAgent(_ arguments: [String]) async throws -> Int {
@@ -160,7 +198,7 @@ func runAgent(_ arguments: [String]) async throws -> Int {
     let valueFlags: Set<String> = [
         "--model", "--base-url", "--api-key-env", "--steps", "--display",
         "--max-dimension", "--save-frames", "--actions-file", "--response-file",
-        "--app-pid", "--output", "-o", "--start-delay",
+        "--app-pid", "--output", "-o", "--start-delay", "--format", "--quality", "--locale",
     ]
     var taskIndex: Int?
     var scanIndex = 0
@@ -185,6 +223,9 @@ func runAgent(_ arguments: [String]) async throws -> Int {
     let task = arguments[taskIndex]
     let flags = Array(arguments[..<taskIndex]) + Array(arguments[(taskIndex + 1)...])
     let dryRun = flags.contains("--dry-run")
+    if flags.contains("--runtime") {
+        return try await runRuntime(task: task, flags: flags)
+    }
     let maxSteps = flagValue("--steps", in: flags).flatMap { Int($0) } ?? 10
     guard maxSteps > 0 else { throw CLIError(description: "--steps must be positive") }
 
@@ -200,7 +241,55 @@ func runAgent(_ arguments: [String]) async throws -> Int {
         ),
         preferencesStore: InMemoryConfirmationPreferencesStore(.default)
     )
-    let config = makeCaptureConfiguration(flags)
+    var config = makeCaptureConfiguration(flags)
+
+    // --overlay: native pill/highlight/pointer + on-card confirmations.
+    // --runtime was handled above; here the manual vision loop gets the same
+    // visual shell without the tray/hotkey/invocation (enableShell = false).
+    let useOverlay = flags.contains("--overlay")
+    var uiHost: WindowsUIHost?
+    var overlay: WindowsOverlay?
+    var pointerGuide: WindowsPointerGuide?
+    let interruptMonitor = RunInterruptMonitor()
+    if useOverlay {
+        let host = WindowsUIHost(enableShell: false)
+        let cliOverlay = WindowsOverlay(host: host)
+        host.onAction = { action in
+            cliOverlay.handleAction(action)
+            if case .stopRequested = action {
+                interruptMonitor.trigger()
+            }
+        }
+        uiHost = host
+        overlay = cliOverlay
+        pointerGuide = WindowsPointerGuide(host: host)
+    }
+    // Secure-field rectangles masked out of every screenshot before it can
+    // reach a provider; refreshed each step from the live UIA tree.
+    let secureRects = SecureRectsBox()
+    screen.secureRectsProvider = { secureRects.rects }
+
+    // Esc×2 (or the overlay stop button) interrupts the loop between steps.
+    let interruptWatcher = Task {
+        var lastEscape: Date?
+        for await event in input.userActivity {
+            if Task.isCancelled { break }
+            guard case let .escapePressed(at) = event else {
+                lastEscape = nil
+                continue
+            }
+            if let last = lastEscape, at.timeIntervalSince(last) <= 1.0 {
+                interruptMonitor.trigger()
+                break
+            }
+            lastEscape = at
+        }
+    }
+    defer {
+        interruptWatcher.cancel()
+        uiHost?.overlayHide()
+        uiHost?.stop()
+    }
 
     var responses: [String]?
     if let responseFile = flagValue("--response-file", in: flags) {
@@ -239,6 +328,21 @@ func runAgent(_ arguments: [String]) async throws -> Int {
         generator = nil
     }
 
+    // --format defaults to jpeg when a model consumes the frames, png for
+    // scripted/dry runs; --quality only applies to jpeg.
+    let requestedFormat = flagValue("--format", in: flags)?.lowercased()
+    guard requestedFormat == nil || ["png", "jpeg", "jpg"].contains(requestedFormat!) else {
+        throw CLIError(description: "--format must be png or jpeg")
+    }
+    let captureFormat: CaptureFormat = {
+        switch requestedFormat {
+        case "jpeg", "jpg": return .jpeg(quality: screenshotQuality(flags))
+        case "png": return .png
+        default: return generator != nil ? .jpeg(quality: screenshotQuality(flags)) : .png
+        }
+    }()
+    config.format = captureFormat
+
     if let framesDir = flagValue("--save-frames", in: flags) {
         try FileManager.default.createDirectory(atPath: framesDir, withIntermediateDirectories: true)
     }
@@ -257,12 +361,20 @@ func runAgent(_ arguments: [String]) async throws -> Int {
     var generation: UInt64 = 0
     var observationFailures = 0
     for step in 1...maxSteps {
+        if interruptMonitor.triggered {
+            print("interrupted by user (Esc twice or overlay stop)")
+            return 0
+        }
+        await overlay?.show(state: .thinking, detail: "step \(step)")
+        // Mask secure fields (password boxes) out of the frame before any
+        // provider can see them; refreshed from the live tree each step.
+        secureRects.update(await reader.secureFieldRects(in: scopedApp))
         // Scoped runs capture only the target window: a provider must
         // never receive the rest of the monitor (other apps, terminals).
         // Failure here aborts before any provider call (no full-screen fallback).
         let frame: ScreenFrame
         if let scopedApp {
-            frame = try screen.captureWindow(pid: scopedApp.pid, maxDimension: config.maxDimension)
+            frame = try screen.captureWindow(pid: scopedApp.pid, maxDimension: config.maxDimension, format: captureFormat, maskRects: secureRects.rects)
         } else {
             frame = try await screen.capture(config)
         }
@@ -384,17 +496,23 @@ func runAgent(_ arguments: [String]) async throws -> Int {
                 history.append("step \(step): \(cleaned) (gate confirm, not executed, dry-run)")
                 continue
             }
-            print("step \(step): confirmation needed (\(request.risk)): \(request.summary)")
-            // Drop anything typed ahead (e.g. by a model press y) so the
-            // answer read here is the person's, given after seeing the prompt.
-            _ = FlushConsoleInputBuffer(GetStdHandle(DWORD(bitPattern: Int32(-10))))
-            print("Execute? [y/N] ", terminator: "")
-            let answer = (readLine() ?? "").trimmingCharacters(in: .whitespaces).lowercased()
-            let expired = Date() > request.expiresAt
-            guard !expired, ["y", "yes", "sim", "s"].contains(answer) else {
-                let message = expired
-                    ? "step \(step): confirmation expired, skipped: \(cleaned)"
-                    : "step \(step): skipped by user: \(cleaned)"
+            let approved: Bool
+            var skipReason = "declined"
+            if let overlay {
+                approved = await overlay.requestConfirmation(request)
+            } else {
+                print("step \(step): confirmation needed (\(request.risk)): \(request.summary)")
+                // Drop anything typed ahead (e.g. by a model press y) so the
+                // answer read here is the person's, given after seeing the prompt.
+                _ = FlushConsoleInputBuffer(GetStdHandle(DWORD(bitPattern: Int32(-10))))
+                print("Execute? [y/N] ", terminator: "")
+                let answer = (readLine() ?? "").trimmingCharacters(in: .whitespaces).lowercased()
+                let expired = Date() > request.expiresAt
+                approved = !expired && ["y", "yes", "sim", "s"].contains(answer)
+                skipReason = expired ? "expired" : "declined by user"
+            }
+            guard approved else {
+                let message = "step \(step): confirmation \(skipReason), skipped: \(cleaned)"
                 print(message)
                 history.append(message)
                 continue
@@ -410,6 +528,15 @@ func runAgent(_ arguments: [String]) async throws -> Int {
             continue
         }
 
+        if interruptMonitor.triggered {
+            print("interrupted by user before executing step \(step)")
+            return 0
+        }
+        await overlay?.show(state: .acting, detail: cleaned)
+        if let elementFrame = resolved?.frame {
+            await overlay?.highlight(elementFrame, style: .outline)
+        }
+        await pointerTravelIfPointTarget(action, guide: pointerGuide)
         do {
             let result = try await execute(action, snapshot: snapshot, approvedTarget: resolved, snapshotApp: scopedApp, input: input, controller: controller, reader: reader)
             print("step \(step): \(cleaned) -> \(result)")
@@ -762,4 +889,206 @@ func execute(
         try await reader.setValue(value, on: pinned.id)
         return "set value"
     }
+}
+
+// MARK: - --runtime (full session pipeline)
+
+/// Runs the task through `WindowsSessionAssembly`: SessionCoordinator +
+/// TurnRouterEngine + FastPathEngine + ScreenObserver + ActionExecutor, with
+/// the same safety gate and confirmation flow as the desktop app.
+func runRuntime(task: String, flags: [String]) async throws -> Int {
+    if flags.contains("--dry-run")
+        || flagValue("--actions-file", in: flags) != nil
+        || flagValue("--response-file", in: flags) != nil {
+        throw CLIError(description: "--runtime cannot be combined with --dry-run, --actions-file or --response-file")
+    }
+    // The session pipeline resolves providers from the saved
+    // ProvidersConfiguration + Credential Manager/env secrets, not from the
+    // manual loop's one-shot provider flags.
+    for flag in ["--model", "--base-url", "--api-key-env"] where flagValue(flag, in: flags) != nil {
+        FileHandle.standardError.write(Data("note: \(flag) is ignored with --runtime; configure providers in settings or providers.json\n".utf8))
+    }
+    let useOverlay = flags.contains("--overlay")
+    var host: WindowsUIHost?
+    let box = AssemblyBox()
+    if useOverlay {
+        let uiHost = WindowsUIHost(enableShell: false)
+        let cliOverlay = WindowsOverlay(host: uiHost, onStop: {
+            Task { await box.assembly?.interrupt() }
+        })
+        uiHost.onAction = { action in
+            cliOverlay.handleAction(action)
+        }
+        host = uiHost
+        box.assembly = WindowsSessionAssembly(
+            uiHost: uiHost,
+            includeConsoleHostsAsOwn: true,
+            overlay: cliOverlay
+        )
+    } else {
+        box.assembly = WindowsSessionAssembly(
+            uiHost: nil,
+            includeConsoleHostsAsOwn: true,
+            overlay: TerminalOverlay()
+        )
+    }
+    await box.assembly?.start()
+    await box.assembly?.submitText(task)
+    await box.assembly?.stop()
+    host?.stop()
+    return 0
+}
+
+/// Moves the visible pointer guide to the target of point-based actions so
+/// the user sees where the agent is about to act.
+func pointerTravelIfPointTarget(_ action: Action, guide: WindowsPointerGuide?) async {
+    guard let guide else { return }
+    switch action {
+    case let .click(target, _, _):
+        if case let .point(point) = target { await guide.travel(to: point) }
+    case let .moveMouse(to: point):
+        await guide.travel(to: point)
+    case let .drag(from, _):
+        await guide.travel(to: from)
+    default:
+        break
+    }
+}
+
+// MARK: - hardware / permissions / secrets / speak
+
+func hardware(_ arguments: [String]) async throws -> Int {
+    let info = await WindowsHardwareProfileProvider().current()
+    let memoryGB = info.physicalMemoryBytes / 1_000_000_000
+    let osVersion = "\(info.osVersion.major).\(info.osVersion.minor).\(info.osVersion.patch)"
+    print("chip: \(info.chip)")
+    print("architecture: \(info.architecture)")
+    print("memory: \(memoryGB) GB")
+    print("performance cores: \(info.performanceCores.map(String.init) ?? "unknown")")
+    print("efficiency cores: \(info.efficiencyCores.map(String.init) ?? "n/a")")
+    print("neural engine: \(info.hasNeuralEngine)")
+    print("os: \(info.osName) \(osVersion)")
+    return 0
+}
+
+func permissions(_ arguments: [String]) async throws -> Int {
+    let provider = WindowsPermissionsProvider()
+    for permission in Permission.allCases {
+        let status = await provider.status(permission)
+        print("\(permission.rawValue): \(status.rawValue)")
+    }
+    return 0
+}
+
+func secretsCommand(_ arguments: [String]) async throws -> Int {
+    guard let action = arguments.first else {
+        FileHandle.standardError.write(Data("usage: versailles-win secrets <set|status|delete> <name> [value]\n".utf8))
+        return 2
+    }
+    guard action == "set" || action == "status" || action == "delete" else {
+        throw CLIError(description: "unknown secrets action: \(action) (expected set, status or delete)")
+    }
+    guard let name = arguments.dropFirst().first, !name.isEmpty else {
+        throw CLIError(description: "secrets \(action) requires a secret name")
+    }
+    let store = WindowsCredentialStore()
+    let ref = SecretRef(name: name)
+    switch action {
+    case "set":
+        var value = arguments.count > 2 ? arguments[2] : nil
+        if value == nil {
+            FileHandle.standardError.write(Data("value for '\(name)' (input hidden): ".utf8))
+            value = readLine()
+        }
+        guard let secret = value, !secret.isEmpty else {
+            throw CLIError(description: "secrets set requires a non-empty value")
+        }
+        try await store.setSecret(Secret(secret), for: ref)
+        print("stored \(name)")
+    case "status":
+        let secret = try await store.secret(for: ref)
+        print(secret == nil ? "missing" : "present")
+    default:
+        try await store.removeSecret(for: ref)
+        print("deleted \(name)")
+    }
+    return 0
+}
+
+func speak(_ arguments: [String]) async throws -> Int {
+    var parts = arguments
+    var locale = "pt-BR"
+    if let index = parts.firstIndex(of: "--locale"), index + 1 < parts.count {
+        locale = parts[index + 1]
+        parts.removeSubrange(index...(index + 1))
+    }
+    let text = parts.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !text.isEmpty else {
+        throw CLIError(description: "speak requires text")
+    }
+    let provider = WindowsSapiTextToSpeechProvider()
+    let output = WindowsAudioOutput()
+    let stream = provider.synthesize(text, voice: nil, locale: locale)
+    try await output.play(stream)
+    return 0
+}
+
+// MARK: - Helpers
+
+/// Thread-safe box feeding `WindowsScreenSource.secureRectsProvider`.
+final class SecureRectsBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [Rect] = []
+
+    var rects: [Rect] {
+        lock.withLock { storage }
+    }
+
+    func update(_ newRects: [Rect]) {
+        lock.withLock { storage = newRects }
+    }
+}
+
+/// Forward reference so the overlay's stop callback (wired before the
+/// assembly exists) can reach it; `@unchecked Sendable` like the assembly.
+final class AssemblyBox: @unchecked Sendable {
+    var assembly: WindowsSessionAssembly?
+}
+
+/// Set by the Esc×2 watcher or the overlay stop button; polled between steps.
+final class RunInterruptMonitor: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage = false
+
+    var triggered: Bool {
+        lock.withLock { storage }
+    }
+
+    func trigger() {
+        lock.withLock { storage = true }
+    }
+}
+
+/// Terminal-backed `Overlay` for `run --runtime` without `--overlay`:
+/// confirmations keep the classic y/N prompt, everything visual is a no-op.
+final class TerminalOverlay: Overlay, @unchecked Sendable {
+    func show(state: AgentState, detail: String?) async {
+        let suffix = detail.map { ": \($0)" } ?? ""
+        FileHandle.standardOutput.write(Data("\n[versailles] \(state.rawValue)\(suffix)\n".utf8))
+    }
+
+    func highlight(_ rect: Rect, style: HighlightStyle) async {}
+
+    func showPointerIntent(at point: Point) async {}
+
+    func requestConfirmation(_ request: ConfirmationRequest) async -> Bool {
+        FileHandle.standardOutput.write(Data("confirmation needed (\(request.risk)): \(request.summary)\n".utf8))
+        _ = FlushConsoleInputBuffer(GetStdHandle(DWORD(bitPattern: Int32(-10))))
+        FileHandle.standardOutput.write(Data("Execute? [y/N] ".utf8))
+        let answer = (readLine() ?? "").trimmingCharacters(in: .whitespaces).lowercased()
+        let expired = Date() > request.expiresAt
+        return !expired && ["y", "yes", "sim", "s"].contains(answer)
+    }
+
+    func hide() async {}
 }

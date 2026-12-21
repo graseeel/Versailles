@@ -1,0 +1,407 @@
+import CWinNative
+import Foundation
+import VersaillesCore
+import VersaillesPlatform
+
+/// One action delivered by the native Win32 shell (tray menu, global hotkey,
+/// invocation bar, settings window, pill buttons).
+public enum WindowsUIAction: Sendable, Equatable {
+    /// Pill "Parar" button or tray "Parar agente".
+    case stopRequested
+    /// Pill confirmation card button; `requestID` matches `ConfirmationRequest.id`.
+    case confirmationResolved(requestID: String, approved: Bool)
+    /// Global hotkey (default Ctrl+Alt+Space).
+    case hotkeyPressed
+    /// Text submitted in the invocation bar.
+    case invocationTextSubmitted(String)
+    /// Invocation bar "Falar" button.
+    case invocationVoiceToggle
+    /// Tray "Configuracoes...".
+    case openSettings
+    /// Tray "Assistente inicial...".
+    case openOnboarding
+    /// Tray "Sair".
+    case quitRequested
+    /// Settings window "Salvar"; payload is the serialized form JSON.
+    case settingsSaved(json: String)
+    /// Settings window "Testar conexao"; payload is the serialized form JSON.
+    case settingsTestConnection(json: String)
+    /// Invocation bar cancelled with Esc.
+    case invocationCancelled
+}
+
+/// Owns the native Win32 UI thread created by `versailles_win_ui_start`.
+///
+/// Every `versailles_win_ui_*` entry point is safe to call from any thread:
+/// the native side funnels calls through a mutex-protected command queue on
+/// its dedicated UI thread. The action callback arrives on that UI thread, so
+/// `onAction` handlers must hop to a `Task` before touching actors.
+public final class WindowsUIHost: @unchecked Sendable {
+    private let lock = NSLock()
+    private var handle: UnsafeMutableRawPointer?
+    private var opaqueContext: UnsafeMutableRawPointer?
+    /// Invoked on the native UI thread for every shell action.
+    public var onAction: (@Sendable (WindowsUIAction) -> Void)?
+
+    /// - Parameter enableShell: tray icon, global hotkey, invocation bar and
+    ///   settings window. The overlay pill, highlight and pointer guide exist
+    ///   either way.
+    public init(enableShell: Bool = false) {
+        let retained = Unmanaged.passRetained(self)
+        let started = versailles_win_ui_start(enableShell ? 1 : 0, Self.actionCallback, retained.toOpaque())
+        lock.withLock {
+            if let started {
+                handle = started
+                opaqueContext = retained.toOpaque()
+            }
+        }
+        if started == nil {
+            retained.release()
+        }
+    }
+
+    deinit {
+        stop()
+    }
+
+    private static let actionCallback: versailles_win_ui_action_callback = { actionID, payload, context in
+        guard let context else { return }
+        let host = Unmanaged<WindowsUIHost>.fromOpaque(context).takeUnretainedValue()
+        host.dispatch(actionID: Int(actionID), payload: payload)
+    }
+
+    private func dispatch(actionID: Int, payload: UnsafePointer<CChar>?) {
+        let text = payload.map { String(cString: $0) } ?? ""
+        let action: WindowsUIAction
+        switch actionID {
+        case 1: action = .stopRequested
+        case 2: action = .confirmationResolved(requestID: text, approved: true)
+        case 3: action = .confirmationResolved(requestID: text, approved: false)
+        case 4: action = .hotkeyPressed
+        case 5: action = .invocationTextSubmitted(text)
+        case 6: action = .invocationVoiceToggle
+        case 7: action = .openSettings
+        case 8: action = .openOnboarding
+        case 9: action = .quitRequested
+        case 10: action = .settingsSaved(json: text)
+        case 11: action = .settingsTestConnection(json: text)
+        case 12: action = .invocationCancelled
+        default: return
+        }
+        lock.lock()
+        let handler = onAction
+        lock.unlock()
+        handler?(action)
+    }
+
+    /// False once `stop()` ran or when the native thread failed to start.
+    public var isRunning: Bool {
+        lock.withLock { handle != nil }
+    }
+
+    /// Stops the native UI thread and releases the retained context. Idempotent.
+    public func stop() {
+        let (handle, context) = lock.withLock { () -> (UnsafeMutableRawPointer?, UnsafeMutableRawPointer?) in
+            let pair = (self.handle, self.opaqueContext)
+            self.handle = nil
+            self.opaqueContext = nil
+            return pair
+        }
+        if let handle {
+            versailles_win_ui_stop(handle)
+        }
+        if let context {
+            Unmanaged<WindowsUIHost>.fromOpaque(context).release()
+        }
+    }
+
+    private func withHandle(_ body: (UnsafeMutableRawPointer) -> Void) {
+        lock.lock()
+        let handle = self.handle
+        lock.unlock()
+        guard let handle else { return }
+        body(handle)
+    }
+
+    // MARK: - Overlay
+
+    /// `stateCode`: 0=idle, 1=listening, 2=thinking, 3=acting,
+    /// 4=awaitingConfirmation, 5=speaking, 6=interrupted, 7=error.
+    public func overlayShow(stateCode: Int, title: String? = nil, detail: String? = nil) {
+        withHandle { versailles_win_ui_overlay_show($0, Int32(stateCode), title, detail) }
+    }
+
+    public func setAudioLevel(_ level: Float) {
+        withHandle { versailles_win_ui_overlay_set_audio_level($0, level) }
+    }
+
+    /// `style`: 0=outline, 1=fill, 2=pulse.
+    public func overlayHighlight(x: Double, y: Double, width: Double, height: Double, style: Int) {
+        withHandle { versailles_win_ui_overlay_highlight($0, x, y, width, height, Int32(style)) }
+    }
+
+    public func overlayPointerIntent(x: Double, y: Double) {
+        withHandle { versailles_win_ui_overlay_pointer_intent($0, x, y) }
+    }
+
+    /// `mode`: 0=hidden, 1=moving, 2=clicking, 3=typing.
+    public func pointerUpdate(x: Double, y: Double, mode: Int) {
+        withHandle { versailles_win_ui_pointer_update($0, x, y, Int32(mode)) }
+    }
+
+    public func overlayConfirm(requestID: String, summary: String, risk: String, timeoutSeconds: Int) {
+        withHandle {
+            versailles_win_ui_overlay_confirm($0, requestID, summary, risk, Int32(timeoutSeconds))
+        }
+    }
+
+    public func overlayHide() {
+        withHandle { versailles_win_ui_overlay_hide($0) }
+    }
+
+    /// True when `(x, y)` lands on one of our overlay windows (pill, card,
+    /// invocation bar). Clicks there must not count as user activity.
+    public func isOwnPoint(x: Double, y: Double) -> Bool {
+        lock.lock()
+        let handle = self.handle
+        lock.unlock()
+        guard let handle else { return false }
+        return versailles_win_ui_is_own_point(handle, x, y) != 0
+    }
+
+    // MARK: - Invocation bar & settings
+
+    public func showInvocation(focusVoice: Bool) {
+        withHandle { versailles_win_ui_show_invocation($0, focusVoice ? 1 : 0) }
+    }
+
+    public func hideInvocation() {
+        withHandle { versailles_win_ui_hide_invocation($0) }
+    }
+
+    public func invocationSetStatus(_ status: String) {
+        withHandle { versailles_win_ui_invocation_set_status($0, status) }
+    }
+
+    /// `initialStateJSON`: flat JSON object with the keys the settings window
+    /// understands (`providerType`, `baseURL`, `model`, `hasApiKey`,
+    /// `sttEnabled`, `sttModel`, `silentMode`, `hardwareSummary`,
+    /// `permissionsSummary`).
+    public func showSettings(initialStateJSON: String, onboarding: Bool) {
+        withHandle { versailles_win_ui_show_settings($0, initialStateJSON, onboarding ? 1 : 0) }
+    }
+
+    public func settingsSetTestResult(message: String, ok: Bool) {
+        withHandle { versailles_win_ui_settings_set_test_result($0, message, ok ? 1 : 0) }
+    }
+
+    /// `modifiers`/`vk` are Win32 `MOD_*`/`VK_*` values.
+    @discardableResult
+    public func setHotkey(modifiers: UInt32, vk: UInt32) -> Bool {
+        lock.lock()
+        let handle = self.handle
+        lock.unlock()
+        guard let handle else { return false }
+        return versailles_win_ui_set_hotkey(handle, modifiers, vk) != 0
+    }
+}
+
+/// The agent's floating UI: status pill, highlights, pointer guide and
+/// interactive confirmations, backed by `WindowsUIHost`.
+///
+/// In `headless` mode (or with no host) every visual call is a no-op, but
+/// `requestConfirmation` still suspends until resolved or expired so the
+/// coordinator's own timeout semantics are preserved.
+public final class WindowsOverlay: Overlay, @unchecked Sendable {
+    private let lock = NSLock()
+    private let host: WindowsUIHost?
+    private let headless: Bool
+    /// Called when the pill's stop button (or tray "Parar agente") arrives
+    /// through `handleAction`.
+    public let onStop: (@Sendable () -> Void)?
+    private var confirmations: [String: CheckedContinuation<Bool, Never>] = [:]
+
+    public init(host: WindowsUIHost? = nil, headless: Bool = false, onStop: (@Sendable () -> Void)? = nil) {
+        self.host = host
+        self.headless = headless
+        self.onStop = onStop
+    }
+
+    // MARK: - Overlay protocol
+
+    public func show(state: AgentState, detail: String?) async {
+        host?.overlayShow(stateCode: Self.stateCode(for: state), detail: detail)
+    }
+
+    public func highlight(_ rect: Rect, style: HighlightStyle) async {
+        let styleCode: Int32
+        switch style {
+        case .outline: styleCode = 0
+        case .fill: styleCode = 1
+        case .pulse: styleCode = 2
+        }
+        host?.overlayHighlight(
+            x: rect.origin.x, y: rect.origin.y,
+            width: rect.size.width, height: rect.size.height,
+            style: Int(styleCode)
+        )
+    }
+
+    public func showPointerIntent(at point: Point) async {
+        host?.overlayPointerIntent(x: point.x, y: point.y)
+    }
+
+    public func requestConfirmation(_ request: ConfirmationRequest) async -> Bool {
+        let requestID = request.id.uuidString
+        let remaining = request.expiresAt.timeIntervalSinceNow
+        if !headless {
+            host?.overlayConfirm(
+                requestID: requestID,
+                summary: request.summary,
+                risk: Self.riskLabel(request.risk),
+                timeoutSeconds: max(1, Int(remaining.rounded(.up)))
+            )
+        }
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                lock.lock()
+                confirmations[requestID] = continuation
+                lock.unlock()
+                let nanos = UInt64(max(0, remaining) * 1_000_000_000)
+                Task { [weak self] in
+                    if nanos > 0 {
+                        try? await Task.sleep(nanoseconds: nanos)
+                    }
+                    self?.resolveConfirmation(id: requestID, approved: false)
+                }
+            }
+        } onCancel: {
+            resolveConfirmation(id: requestID, approved: false)
+        }
+    }
+
+    public func hide() async {
+        host?.overlayHide()
+    }
+
+    // MARK: - Extras
+
+    /// Live microphone level (0...1) for the pill's listening animation.
+    public func setAudioLevel(_ level: Float) {
+        host?.setAudioLevel(level)
+    }
+
+    /// True when the point is on our own overlay UI; used to filter
+    /// `userActivityWithPoint` before it reaches the interrupt detector.
+    public func isOwnPoint(_ point: Point) -> Bool {
+        host?.isOwnPoint(x: point.x, y: point.y) ?? false
+    }
+
+    /// Resolves a pending `requestConfirmation`, exactly once. Called by the
+    /// host action routing (`handleAction`) and directly by tests.
+    public func resolveConfirmation(id: String, approved: Bool) {
+        lock.lock()
+        let continuation = confirmations.removeValue(forKey: id)
+        lock.unlock()
+        guard let continuation else { return }
+        host?.overlayHide()
+        continuation.resume(returning: approved)
+    }
+
+    /// Routes one `WindowsUIAction` arriving from `WindowsUIHost.onAction`.
+    /// Confirmation actions resolve the pending card; the stop action reaches
+    /// `onStop`. Everything else is left for the caller's own switch.
+    public func handleAction(_ action: WindowsUIAction) {
+        switch action {
+        case let .confirmationResolved(requestID, approved):
+            resolveConfirmation(id: requestID, approved: approved)
+        case .stopRequested:
+            onStop?()
+        default:
+            break
+        }
+    }
+
+    /// Number of confirmations still waiting for a resolution (tests/diagnostics).
+    public var pendingConfirmationCount: Int {
+        lock.withLock { confirmations.count }
+    }
+
+    // MARK: - Mapping helpers
+
+    static func stateCode(for state: AgentState) -> Int {
+        switch state {
+        case .idle: return 0
+        case .listening: return 1
+        case .thinking: return 2
+        case .acting: return 3
+        case .awaitingConfirmation: return 4
+        case .interrupted: return 6
+        case .error: return 7
+        }
+    }
+
+    static func riskLabel(_ risk: RiskLevel) -> String {
+        switch risk {
+        case .none: return "none"
+        case .low: return "low"
+        case .medium: return "medium"
+        case .high: return "high"
+        case .blocked: return "blocked"
+        }
+    }
+}
+
+/// The visible cursor that travels to each point before the real mouse acts,
+/// drawn by the native pointer-guide window (`mode` 1=moving, 2=clicking,
+/// 3=typing). Never receives input itself.
+public final class WindowsPointerGuide: PointerGuide, @unchecked Sendable {
+    private let lock = NSLock()
+    private let host: WindowsUIHost?
+    private var current: Point?
+
+    public init(host: WindowsUIHost? = nil) {
+        self.host = host
+    }
+
+    public func travel(to point: Point) async {
+        let origin = lock.withLock { current } ?? point
+        let distance = hypot(point.x - origin.x, point.y - origin.y)
+        let totalMilliseconds = Self.milliseconds(PointerTravel.duration(distance: distance))
+        let steps = max(1, totalMilliseconds / 16)
+        for step in 1...steps {
+            let t = Double(step) / Double(steps)
+            host?.pointerUpdate(
+                x: origin.x + (point.x - origin.x) * t,
+                y: origin.y + (point.y - origin.y) * t,
+                mode: 1
+            )
+            try? await Task.sleep(nanoseconds: 16_000_000)
+        }
+        host?.pointerUpdate(x: point.x, y: point.y, mode: 1)
+        lock.withLock { current = point }
+    }
+
+    public func click() async {
+        guard let point = lock.withLock({ current }) else { return }
+        host?.pointerUpdate(x: point.x, y: point.y, mode: 2)
+    }
+
+    public func beginTyping(near point: Point?) async {
+        if let point {
+            await travel(to: point)
+        }
+        guard let current = lock.withLock({ current }) else { return }
+        host?.pointerUpdate(x: current.x, y: current.y, mode: 3)
+    }
+
+    public func finish() async {
+        host?.pointerUpdate(x: 0, y: 0, mode: 0)
+        lock.withLock { current = nil }
+    }
+
+    private static func milliseconds(_ duration: Duration) -> Int {
+        let components = duration.components
+        return Int(components.seconds * 1_000 + components.attoseconds / 1_000_000_000_000_000)
+    }
+}

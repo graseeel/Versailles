@@ -6,6 +6,8 @@ setlocal
 set "VCVARS="
 if exist "%ProgramFiles(x86)%\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" set "VCVARS=%ProgramFiles(x86)%\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
 if not defined VCVARS if exist "%ProgramFiles%\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat" set "VCVARS=%ProgramFiles%\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat"
+if not defined VCVARS if exist "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat" set "VCVARS=%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+if not defined VCVARS if exist "%ProgramFiles%\Microsoft Visual Studio\2022\Professional\VC\Auxiliary\Build\vcvars64.bat" set "VCVARS=%ProgramFiles%\Microsoft Visual Studio\2022\Professional\VC\Auxiliary\Build\vcvars64.bat"
 if not defined VCVARS if exist "%ProgramFiles%\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" set "VCVARS=%ProgramFiles%\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
 if not defined VCVARS (
   echo vcvars64.bat not found - install Visual Studio 2022 Build Tools ^(C++ workload^).
@@ -15,6 +17,15 @@ call "%VCVARS%" >nul
 rem Discover the installed Swift toolchain/SDK instead of hardcoding a version.
 rem (for /d only expands a wildcard in the final component, so iterate the
 rem version level and append the rest.)
+rem CI images (swift-actions/setup-swift) have no %LOCALAPPDATA% toolchain
+rem tree: swift.exe is already on PATH and SDKROOT is already set, so skip
+rem discovery entirely and use the environment as-is.
+set "USE_PATH_SWIFT="
+if not exist "%LOCALAPPDATA%\Programs\Swift\Toolchains" (
+  where swift.exe >nul 2>nul
+  if not errorlevel 1 if defined SDKROOT set "USE_PATH_SWIFT=1"
+)
+if defined USE_PATH_SWIFT goto :swift_ready
 set "SWIFT_BIN="
 for /d %%V in ("%LOCALAPPDATA%\Programs\Swift\Toolchains\*") do if exist "%%V\usr\bin\swift.exe" set "SWIFT_BIN=%%V\usr\bin"
 set "SWIFT_RT="
@@ -34,6 +45,7 @@ if not defined SDKROOT (
   exit /b 1
 )
 set "PATH=%SWIFT_BIN%;%SWIFT_RT%;%PATH%"
+:swift_ready
 pushd "%~dp0.."
 echo CD=%CD%
 echo swift %*

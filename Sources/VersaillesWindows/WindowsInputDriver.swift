@@ -2,40 +2,200 @@ import Foundation
 import WinSDK
 import VersaillesCore
 import VersaillesPlatform
+import CWinNative
+
+/// Broadcast hub over the `CWinNative` low-level keyboard/mouse hooks.
+///
+/// The hooks start lazily on the first subscriber across either stream and
+/// stop when the last subscriber terminates. The C callback context is an
+/// unmanaged retained pointer to this box-free hub; callbacks only ever run
+/// on the hook thread, which `versailles_win_hooks_stop` joins before it
+/// returns, so delivery after stop is impossible.
+final class WindowsUserActivityHub: @unchecked Sendable {
+    private let lock = NSLock()
+    private var activityContinuations: [Foundation.UUID: AsyncStream<UserInputEvent>.Continuation] = [:]
+    private var pointContinuations: [Foundation.UUID: AsyncStream<(UserInputEvent, Point?)>.Continuation] = [:]
+    private var hookHandle: UnsafeMutableRawPointer?
+    private var retainedSelf: UnsafeMutableRawPointer?
+    private let agentTag: UInt
+
+    init(agentTag: UInt) {
+        self.agentTag = agentTag
+    }
+
+    deinit {
+        stopHooks()
+    }
+
+    var userActivity: AsyncStream<UserInputEvent> {
+        AsyncStream { continuation in
+            let id = Foundation.UUID()
+            continuation.onTermination = { [weak self] _ in
+                self?.removeActivity(id)
+            }
+            var retainedToRelease: UnsafeMutableRawPointer?
+            lock.withLock {
+                activityContinuations[id] = continuation
+                retainedToRelease = ensureHooksLocked()
+            }
+            if let retainedToRelease {
+                Unmanaged<WindowsUserActivityHub>.fromOpaque(retainedToRelease).release()
+            }
+        }
+    }
+
+    var userActivityWithPoint: AsyncStream<(UserInputEvent, Point?)> {
+        AsyncStream { continuation in
+            let id = Foundation.UUID()
+            continuation.onTermination = { [weak self] _ in
+                self?.removePoint(id)
+            }
+            var retainedToRelease: UnsafeMutableRawPointer?
+            lock.withLock {
+                pointContinuations[id] = continuation
+                retainedToRelease = ensureHooksLocked()
+            }
+            if let retainedToRelease {
+                Unmanaged<WindowsUserActivityHub>.fromOpaque(retainedToRelease).release()
+            }
+        }
+    }
+
+    /// Starts the hooks if needed. Returns the `retainedSelf` pointer when
+    /// hook installation failed so the caller can release it outside the
+    /// lock (releasing inside could deadlock via `deinit -> stopHooks`).
+    private func ensureHooksLocked() -> UnsafeMutableRawPointer? {
+        guard hookHandle == nil else { return nil }
+        if retainedSelf == nil {
+            retainedSelf = Unmanaged.passRetained(self).toOpaque()
+        }
+        guard let handle = versailles_win_hooks_start(agentTag, Self.hookCallback, retainedSelf) else {
+            let retained = retainedSelf
+            retainedSelf = nil
+            return retained
+        }
+        hookHandle = handle
+        return nil
+    }
+
+    private static let hookCallback: versailles_win_input_callback = { kind, x, y, timestampMs, context in
+        guard let context else { return }
+        let hub = Unmanaged<WindowsUserActivityHub>.fromOpaque(context).takeUnretainedValue()
+        hub.deliver(kind: Int(kind), x: x, y: y, timestampMs: timestampMs)
+    }
+
+    private func deliver(kind: Int, x: Double, y: Double, timestampMs: Int64) {
+        let event: UserInputEvent
+        switch kind {
+        case 0:
+            event = .escapePressed(Date(timeIntervalSince1970: Double(timestampMs) / 1000))
+        case 1:
+            event = .mouseMoved
+        case 2:
+            event = .mouseClicked
+        case 3:
+            event = .keyPressed
+        default:
+            return
+        }
+        // Click coordinates matter for overlay filtering; keyboard and
+        // escape events carry no meaningful point.
+        let point: Point? = (kind == 1 || kind == 2) ? Point(x: x, y: y) : nil
+        // Copy under the lock, yield outside it: a slow subscriber must
+        // never stall the hook thread.
+        let (activities, points) = lock.withLock {
+            (Array(activityContinuations.values), Array(pointContinuations.values))
+        }
+        for continuation in activities {
+            continuation.yield(event)
+        }
+        for continuation in points {
+            continuation.yield((event, point))
+        }
+    }
+
+    private func removeActivity(_ id: Foundation.UUID) {
+        let shouldStop = lock.withLock { () -> Bool in
+            activityContinuations.removeValue(forKey: id)
+            return hookHandle != nil && activityContinuations.isEmpty && pointContinuations.isEmpty
+        }
+        if shouldStop { stopHooks() }
+    }
+
+    private func removePoint(_ id: Foundation.UUID) {
+        let shouldStop = lock.withLock { () -> Bool in
+            pointContinuations.removeValue(forKey: id)
+            return hookHandle != nil && activityContinuations.isEmpty && pointContinuations.isEmpty
+        }
+        if shouldStop { stopHooks() }
+    }
+
+    private func stopHooks() {
+        let handle: UnsafeMutableRawPointer? = lock.withLock {
+            let current = hookHandle
+            hookHandle = nil
+            return current
+        }
+        if let handle {
+            versailles_win_hooks_stop(handle)
+        }
+        let retained: UnsafeMutableRawPointer? = lock.withLock {
+            let current = retainedSelf
+            retainedSelf = nil
+            return current
+        }
+        if let retained {
+            Unmanaged<WindowsUserActivityHub>.fromOpaque(retained).release()
+        }
+    }
+}
 
 /// Input injection on Windows via `SendInput`.
 ///
-/// `userActivity` never emits: real-user interruption needs low-level hooks
-/// (`WH_KEYBOARD_LL`/`WH_MOUSE_LL`), whose callbacks cannot be expressed as
-/// Swift closures without a C shim. The CLI loop substitutes console
-/// interruption (Esc/Ctrl+C between steps) until that shim exists.
+/// Every injected `INPUT` carries `agentTag` in `dwExtraInfo`; the
+/// `CWinNative` low-level hooks ignore events carrying that tag (and all
+/// `SendInput`-marked events), so `userActivity` only reports the person's
+/// input.
 public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
-    public var userActivity: AsyncStream<UserInputEvent> {
-        AsyncStream { _ in }
+    /// Marker written into `dwExtraInfo` of every INPUT this driver sends.
+    /// Default spells "VERSAILL" little-endian.
+    public let agentTag: UInt
+
+    private let hub: WindowsUserActivityHub
+
+    public init(agentTag: UInt = UInt(truncatingIfNeeded: 0x5645_5253_4149_4C4C)) {
+        self.agentTag = agentTag
+        self.hub = WindowsUserActivityHub(agentTag: agentTag)
     }
 
-    public init() {}
+    public var userActivity: AsyncStream<UserInputEvent> {
+        hub.userActivity
+    }
+
+    public var userActivityWithPoint: AsyncStream<(UserInputEvent, Point?)> {
+        hub.userActivityWithPoint
+    }
 
     public func execute(_ primitive: InputPrimitive) async throws {
-        try Self.executeSync(primitive)
+        try Self.executeSync(primitive, agentTag: agentTag)
     }
 
-    static func executeSync(_ primitive: InputPrimitive) throws {
+    static func executeSync(_ primitive: InputPrimitive, agentTag: UInt = 0) throws {
         switch primitive {
         case let .moveMouse(to: point):
             move(to: point)
         case let .mouseDown(button, at: point):
             move(to: point)
-            try send([mouseInput(flags: buttonFlags(button, isDown: true))])
+            try send([mouseInput(flags: buttonFlags(button, isDown: true), agentTag: agentTag)])
         case let .mouseUp(button, at: point):
             move(to: point)
-            try send([mouseInput(flags: buttonFlags(button, isDown: false))])
+            try send([mouseInput(flags: buttonFlags(button, isDown: false), agentTag: agentTag)])
         case let .click(button, at: point, count):
             move(to: point)
             for _ in 0..<max(1, count) {
                 try send([
-                    mouseInput(flags: buttonFlags(button, isDown: true)),
-                    mouseInput(flags: buttonFlags(button, isDown: false)),
+                    mouseInput(flags: buttonFlags(button, isDown: true), agentTag: agentTag),
+                    mouseInput(flags: buttonFlags(button, isDown: false), agentTag: agentTag),
                 ])
             }
         case let .scroll(at: point, dx, dy):
@@ -45,20 +205,20 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
             let clampedDx = min(max(dx, -10_000), 10_000)
             if clampedDy != 0 {
                 // Positive dy scrolls down (Windows wheel delta is negative for that).
-                inputs.append(mouseInput(flags: DWORD(MOUSEEVENTF_WHEEL), data: Int32(-clampedDy * 120)))
+                inputs.append(mouseInput(flags: DWORD(MOUSEEVENTF_WHEEL), data: Int32(-clampedDy * 120), agentTag: agentTag))
             }
             if clampedDx != 0 {
-                inputs.append(mouseInput(flags: DWORD(MOUSEEVENTF_HWHEEL), data: Int32(clampedDx * 120)))
+                inputs.append(mouseInput(flags: DWORD(MOUSEEVENTF_HWHEEL), data: Int32(clampedDx * 120), agentTag: agentTag))
             }
             if !inputs.isEmpty { try send(inputs) }
         case let .press(combo):
-            try send(pressInputs(combo))
+            try send(pressInputs(combo, agentTag: agentTag))
         case let .typeText(text):
             var inputs: [INPUT] = []
             inputs.reserveCapacity(text.utf16.count * 2)
             for unit in text.utf16 {
-                inputs.append(unicodeInput(unit, keyUp: false))
-                inputs.append(unicodeInput(unit, keyUp: true))
+                inputs.append(unicodeInput(unit, keyUp: false, agentTag: agentTag))
+                inputs.append(unicodeInput(unit, keyUp: true, agentTag: agentTag))
             }
             if !inputs.isEmpty { try send(inputs) }
         }
@@ -86,27 +246,30 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
         }
     }
 
-    private static func mouseInput(flags: DWORD, data: Int32 = 0) -> INPUT {
+    private static func mouseInput(flags: DWORD, data: Int32 = 0, agentTag: UInt = 0) -> INPUT {
         var input = INPUT()
         input.type = DWORD(INPUT_MOUSE)
         input.mi.dwFlags = flags
         input.mi.mouseData = DWORD(bitPattern: data)
+        input.mi.dwExtraInfo = ULONG_PTR(truncatingIfNeeded: agentTag)
         return input
     }
 
-    private static func keyInput(virtualKey: WORD, flags: DWORD = 0) -> INPUT {
+    private static func keyInput(virtualKey: WORD, flags: DWORD = 0, agentTag: UInt = 0) -> INPUT {
         var input = INPUT()
         input.type = DWORD(INPUT_KEYBOARD)
         input.ki.wVk = virtualKey
         input.ki.dwFlags = flags
+        input.ki.dwExtraInfo = ULONG_PTR(truncatingIfNeeded: agentTag)
         return input
     }
 
-    private static func unicodeInput(_ unit: UInt16, keyUp: Bool) -> INPUT {
+    private static func unicodeInput(_ unit: UInt16, keyUp: Bool, agentTag: UInt = 0) -> INPUT {
         var input = INPUT()
         input.type = DWORD(INPUT_KEYBOARD)
         input.ki.wScan = WORD(unit)
         input.ki.dwFlags = DWORD(KEYEVENTF_UNICODE) | (keyUp ? DWORD(KEYEVENTF_KEYUP) : 0)
+        input.ki.dwExtraInfo = ULONG_PTR(truncatingIfNeeded: agentTag)
         return input
     }
 
@@ -121,7 +284,7 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
         }
     }
 
-    private static func pressInputs(_ combo: KeyCombo) throws -> [INPUT] {
+    private static func pressInputs(_ combo: KeyCombo, agentTag: UInt) throws -> [INPUT] {
         var inputs: [INPUT] = []
         // Modifier press order: ctrl, alt, shift; release in reverse.
         // `.command` maps to Ctrl, never the Win key: canonical planner lines
@@ -141,21 +304,22 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
             }
         }
         for virtualKey in heldVirtualKeys {
-            inputs.append(keyInput(virtualKey: virtualKey))
+            inputs.append(keyInput(virtualKey: virtualKey, agentTag: agentTag))
         }
         // .function has no Windows modifier key; it is dropped rather than
         // mapped to something unrelated.
         let (key, extended) = try virtualKey(for: combo.key)
         let flags = extended ? DWORD(KEYEVENTF_EXTENDEDKEY) : 0
-        inputs.append(keyInput(virtualKey: key, flags: flags))
-        inputs.append(keyInput(virtualKey: key, flags: flags | DWORD(KEYEVENTF_KEYUP)))
+        inputs.append(keyInput(virtualKey: key, flags: flags, agentTag: agentTag))
+        inputs.append(keyInput(virtualKey: key, flags: flags | DWORD(KEYEVENTF_KEYUP), agentTag: agentTag))
         for virtualKey in heldVirtualKeys.reversed() {
-            inputs.append(keyInput(virtualKey: virtualKey, flags: DWORD(KEYEVENTF_KEYUP)))
+            inputs.append(keyInput(virtualKey: virtualKey, flags: DWORD(KEYEVENTF_KEYUP), agentTag: agentTag))
         }
         return inputs
     }
 
-    private static func virtualKey(for canonicalKey: String) throws -> (WORD, Bool) {
+    /// Internal (not private) so tests can exercise the key table.
+    static func virtualKey(for canonicalKey: String) throws -> (WORD, Bool) {
         let named: [String: (UInt32, Bool)] = [
             "return": (0x0D, false), "escape": (0x1B, false), "tab": (0x09, false),
             "space": (0x20, false), "delete": (0x08, false), "forward-delete": (0x2E, true),

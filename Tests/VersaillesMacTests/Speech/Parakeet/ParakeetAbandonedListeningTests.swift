@@ -59,7 +59,7 @@ struct ParakeetAbandonedListeningTests {
         #expect(await inference.isLoaded)
         #expect(await inference.unloadScheduled)
 
-        #expect(await inference.listeningAbandoned())
+        #expect(await inference.listeningAbandoned() == .released)
         #expect(await !inference.isLoaded)
         #expect(await inference.unloadScheduled == false)
     }
@@ -73,7 +73,7 @@ struct ParakeetAbandonedListeningTests {
         while loads.started < 1 { await Task.yield() }
 
         press.cancel()
-        #expect(await inference.listeningAbandoned())
+        #expect(await inference.listeningAbandoned() == .released)
         loads.release()
         _ = await press.result
         await settle()
@@ -91,7 +91,7 @@ struct ParakeetAbandonedListeningTests {
         let press = Task { try await inference.prepareForListening() }
         while loads.started < 1 { await Task.yield() }
 
-        #expect(await inference.listeningAbandoned())
+        #expect(await inference.listeningAbandoned() == .released)
         loads.release()
         _ = await press.result
         await settle()
@@ -108,7 +108,7 @@ struct ParakeetAbandonedListeningTests {
         let tap = Task { try await inference.prepareForListening() }
         while loads.started < 1 { await Task.yield() }
         tap.cancel()
-        #expect(await inference.listeningAbandoned())
+        #expect(await inference.listeningAbandoned() == .released)
 
         let hold = Task { try await inference.prepareForListening() }
         await settle()
@@ -126,7 +126,7 @@ struct ParakeetAbandonedListeningTests {
         try await inference.prepareForListening()
         try await inference.prepareForListening()
 
-        #expect(await inference.listeningAbandoned() == false)
+        #expect(await inference.listeningAbandoned() == .kept)
         #expect(await inference.isLoaded)
         #expect(await inference.unloadScheduled)
     }
@@ -136,13 +136,24 @@ struct ParakeetAbandonedListeningTests {
                                                 keepLoaded: { true }) { QuietRuntime() }
         try await inference.prepareForListening()
 
-        #expect(await inference.listeningAbandoned() == false)
+        #expect(await inference.listeningAbandoned() == .kept)
         #expect(await inference.isLoaded)
+    }
+
+    /// Round 7c: a second tap, or a tap that reaches the model before its press did, finds nothing loaded. The log
+    /// said "kept" there, as if a model had stayed.
+    @Test(.timeLimit(.minutes(1))) func aTapAfterTheModelWentBackFindsNothing() async throws {
+        let inference = ParakeetCoreMLInference(idleTimeout: .seconds(60), sleep: neverFires) { QuietRuntime() }
+        try await inference.prepareForListening()
+        #expect(await inference.listeningAbandoned() == .released)
+
+        #expect(await inference.listeningAbandoned() == .nothing)
+        #expect(await !inference.isLoaded)
     }
 
     @Test func nothingLoadedNothingToGiveBack() async {
         let inference = ParakeetCoreMLInference(idleTimeout: .seconds(60), sleep: neverFires) { QuietRuntime() }
-        #expect(await inference.listeningAbandoned() == false)
+        #expect(await inference.listeningAbandoned() == .nothing)
         #expect(await !inference.isLoaded)
     }
 }

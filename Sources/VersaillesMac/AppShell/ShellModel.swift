@@ -475,8 +475,8 @@ public final class ShellModel {
     /// press's preparation. A model loaded before the press stays. Fixed words only in the log.
     public func voiceNotNeeded(reason: String) async {
         guard state.selectedSpeechEngine == .parakeetLocal, !state.skippedSteps.contains(.voice) else { return }
-        let released = await parakeet.service.listeningNotNeeded()
-        ShortcutTrace.log("voice model not needed reason=\(reason) action=\(released ? "released" : "kept")")
+        let outcome = await parakeet.service.listeningNotNeeded()
+        ShortcutTrace.log("voice model not needed reason=\(reason) action=\(outcome.rawValue)")
     }
 
     /// The speech providers for the voice the person chose, which is the source of truth: choosing Apple uses

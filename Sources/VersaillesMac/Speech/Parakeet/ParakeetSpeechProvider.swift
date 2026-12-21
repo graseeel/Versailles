@@ -3,6 +3,16 @@ import Foundation
 import VersaillesCore
 import VersaillesProviders
 
+/// What a press that did not become speech left of the voice model (logged as `voice model not needed … action=`).
+public enum ParakeetListeningRelease: String, Sendable {
+    /// The press loaded the model (or was loading it), and it went back at once.
+    case released
+    /// A model loaded before the press, or kept loaded by choice, stays with its idle timer.
+    case kept
+    /// No model was loaded or loading: nothing to give back (the log said "kept" here before round 7c).
+    case nothing
+}
+
 /// Offline Parakeet Ultra speech recognition through direct CoreML inference.
 ///
 /// The model has no streaming mode. While someone speaks, the session re-transcribes the audio gathered so far
@@ -62,8 +72,8 @@ public final class ParakeetSpeechToTextProvider: SpeechToTextProvider, SpeechPre
     }
 
     /// The press that prepared listening did not become speech (a tap that types, or no microphone): gives back
-    /// what that press loaded, at once, and stops its preparation. Returns whether it released anything.
-    public func listeningNotNeeded() async -> Bool {
+    /// what that press loaded, at once, and stops its preparation. Returns what happened to the model.
+    public func listeningNotNeeded() async -> ParakeetListeningRelease {
         await inference.listeningAbandoned()
     }
 

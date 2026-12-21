@@ -94,9 +94,12 @@ import VersaillesRuntime
         let reads = ReadCounter()
         let voice = OpeningVoice()
         let circumstances = lidClosed
+        // The clocks never run out: on real time, a stalled machine let the 6 s microphone watchdog fail the pill
+        // before the tap, and the idle timer could close the typing field before the last checks.
         let controller = InvocationPanelController(
             model: model, voice: voice, coordinator: CauseCoordinatorFake(),
-            failureHold: .seconds(30), present: {}, dismiss: {}, announce: { _ in },
+            idleTimeout: UnexercisedClocks.idleTimeout, failureHold: .seconds(30),
+            watchdogSleep: UnexercisedClocks.watchdogSleep, present: {}, dismiss: {}, announce: { _ in },
             microphoneCircumstances: { reads.increment(); return circumstances })
         controller.open(hold: true)
         await waitUntilAsync { await voice.opening }

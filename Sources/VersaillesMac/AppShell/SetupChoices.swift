@@ -13,7 +13,7 @@ struct PermissionRows: View {
             ForEach(model.rows, id: \.permission) { item in
                 let granted = item.status == .granted
                 HStack(spacing: 10) {
-                    AzougueIcon(systemName: granted ? "checkmark.circle.fill" : "circle")
+                    DobraIcon(systemName: granted ? "checkmark.circle.fill" : "circle")
                         .font(.system(size: 19)).foregroundStyle(granted ? Color.green : .secondary)
                         .contentTransition(reduced ? .opacity : .symbolEffect(.replace))
                         .accessibilityLabel(granted ? "Concedida" : "Pendente")
@@ -76,12 +76,23 @@ struct VoiceChoices: View {
                         .disabled(!option.isAvailableNow || control.pendingRemoval)
                         .task { await control.observe() }
                     if !option.isAvailableNow { Text("Requer um Mac com Apple Silicon e Neural Engine.").font(.caption) }
+                    if VoiceAlwaysReadyRow.isVisible(
+                        onboarding: onboarding,
+                        selectedEngine: model.state.selectedSpeechEngine,
+                        skippedSteps: model.state.skippedSteps
+                    ) {
+                        VoiceAlwaysReadyRow(
+                            keepLoaded: control.keepVoiceModelLoaded,
+                            disabled: !option.isAvailableNow || model.busy || control.pendingRemoval,
+                            onChange: { control.setKeepVoiceModelLoaded($0) }
+                        )
+                    }
                 } else {
                     Button {
                         model.perform { try await model.choose(option.option) }
                     } label: {
                         HStack(spacing: 12) {
-                            AzougueIcon(systemName: selected ? "checkmark.circle.fill" : "circle")
+                            DobraIcon(systemName: selected ? "checkmark.circle.fill" : "circle")
                                 .foregroundStyle(selected ? Color.setupAccent : .secondary)
                                 .font(.system(size: 18))
                             VStack(alignment: .leading, spacing: 3) {

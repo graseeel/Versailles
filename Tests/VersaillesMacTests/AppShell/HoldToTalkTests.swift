@@ -298,14 +298,17 @@ struct HoldToTalkTests {
                                 shown: PresentLog? = nil) -> InvocationPanelController {
         InvocationPanelController(
             model: model, voice: voice, coordinator: coordinator,
-            failureHold: .milliseconds(10), microphoneLimit: .seconds(5), audioLimit: .seconds(5),
+            idleTimeout: UnexercisedClocks.idleTimeout, failureHold: .milliseconds(10),
+            microphoneLimit: .seconds(5), audioLimit: .seconds(5), watchdogSleep: UnexercisedClocks.watchdogSleep,
             present: { shown?.entries.append("present") }, dismiss: dismiss, announce: { _ in },
             presentForVoice: { shown?.entries.append("voice") },
             focusForTyping: { shown?.entries.append("focus") })
     }
 
+    /// Ends as soon as the condition holds; `signalWaitLimit` is only the ceiling (60 s on CI).
     private func waitUntil(_ condition: () async -> Bool) async {
-        for _ in 0..<1000 {
+        let deadline = ContinuousClock.now.advanced(by: TestEnvironment.signalWaitLimit)
+        while ContinuousClock.now < deadline {
             if await condition() { return }
             try? await Task.sleep(for: .milliseconds(2))
         }

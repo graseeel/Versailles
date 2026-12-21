@@ -22,7 +22,7 @@ struct ParakeetCard: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            AzougueIcon(systemName: selected ? "checkmark.circle.fill" : "waveform")
+            DobraIcon(systemName: selected ? "checkmark.circle.fill" : "waveform")
                 .font(.system(size: 17)).foregroundStyle(Color.setupAccent)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
@@ -52,7 +52,7 @@ struct ParakeetCard: View {
     }
 
     private var firstLoad: some View {
-        Text("A primeira carga leva cerca de 20 s e usa cerca de 1,2 GB de memória.")
+        Text("A primeira carga leva cerca de 20 s. Usa até ~1,3 GB de memória enquanto ativo; libera sozinho depois de cerca de 1 minuto sem falar.")
             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
 

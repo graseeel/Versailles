@@ -1,0 +1,619 @@
+import Foundation
+import VersaillesCore
+
+// Two requests the screen answers without a model, by generic mechanisms only (never a site or an app by name):
+// - "clica no primeiro resultado" / "click the second video": the Nth item of the page's main list;
+// - "pesquisa receita de bolo" with no site named: the page's own search field.
+// Both act locally only when nothing is ambiguous. Otherwise they say so, and the normal route (the Jev, with a
+// shorter list for an ordinal) decides.
+
+/// "o primeiro resultado", "the second video": which item of a list the person means, by position.
+public struct OrdinalReference: Hashable, Sendable {
+    public enum Noun: String, Hashable, Sendable {
+        case result, video, link
+    }
+
+    /// 1-based.
+    public var position: Int
+    public var noun: Noun
+
+    public init(position: Int, noun: Noun) {
+        self.position = position
+        self.noun = noun
+    }
+
+    /// The reference, when the whole request is "[verb] [the] <ordinal> <result|video|link>" in Portuguese or
+    /// English, with courtesy words around it. Nil for anything else ("fecha o primeiro vídeo", "clica no resultado",
+    /// two requests in one).
+    public static func parse(_ text: String) -> OrdinalReference? {
+        var words = LocalTargetWords.trimCourtesy(TextNormalizer.words(TextNormalizer.normalize(text)))
+        guard !words.isEmpty else { return nil }
+        if verbs.contains(words[0]) { words.removeFirst() }
+        var fillers = 0
+        while let first = words.first, fillerWords.contains(first), fillers < 3 {
+            words.removeFirst()
+            fillers += 1
+        }
+        guard words.count >= 2, let position = ordinal(words[0]), let noun = nouns[words[1]] else { return nil }
+        let rest = Array(words.dropFirst(2))
+        guard rest.isEmpty || trailingPlaces.contains(rest) else { return nil }
+        return OrdinalReference(position: position, noun: noun)
+    }
+
+    private static let verbs: Set<String> = [
+        "clica", "clique", "clicar", "abre", "abra", "abrir", "toca", "toque", "tocar", "entra", "entre", "entrar",
+        "seleciona", "selecione", "selecionar", "escolhe", "escolha", "aperta", "aperte", "vai", "va", "assiste",
+        "assista", "click", "open", "play", "select", "choose", "pick", "tap", "press", "go", "watch",
+    ]
+    private static let fillerWords: Set<String> = [
+        "no", "na", "em", "o", "a", "ao", "pro", "pra", "para", "on", "the", "to", "in", "into",
+    ]
+    private static let nouns: [String: Noun] = [
+        "resultado": .result, "result": .result, "video": .video, "link": .link,
+    ]
+    private static let trailingPlaces: Set<[String]> = [
+        ["da", "lista"], ["da", "pagina"], ["da", "busca"], ["da", "pesquisa"],
+        ["on", "the", "page"], ["in", "the", "list"], ["on", "the", "list"],
+    ]
+    private static let ordinalWords: [String: Int] = [
+        "primeiro": 1, "primeira": 1, "segundo": 2, "segunda": 2, "terceiro": 3, "terceira": 3,
+        "quarto": 4, "quarta": 4, "quinto": 5, "quinta": 5,
+        "first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5,
+    ]
+
+    /// "primeiro", "first", "1º", "2o", "3rd".
+    private static func ordinal(_ word: String) -> Int? {
+        if let value = ordinalWords[word] { return value }
+        guard let digit = word.first?.wholeNumberValue, (1...9).contains(digit) else { return nil }
+        let suffix = word.dropFirst()
+        return ["º", "ª", "o", "a", "st", "nd", "rd", "th"].contains(String(suffix)) ? digit : nil
+    }
+}
+
+/// How an ordinal closes on the screen in front.
+public enum OrdinalTargetResolution: Hashable, Sendable {
+    /// One clear item: click it locally.
+    case target(ElementID)
+    /// More than one reading is possible, or the screen does not show enough to be sure: the Jev chooses among
+    /// `candidates` (a clean list in reading order: no ad, no page link such as "skip to content" or a cookie banner).
+    case ambiguous(candidates: [ElementID], reason: OrdinalAmbiguity)
+    /// The list has fewer items than the position asked ("o quinto" of three): there is nothing to choose.
+    case tooFew(available: Int)
+    /// No list on the screen: the normal route decides.
+    case noCandidates
+}
+
+public enum OrdinalAmbiguity: String, Hashable, Sendable {
+    /// An item marked as an ad (sponsored, promoted) sits at or above the asked one.
+    case advertisement
+    /// Items side by side in rows: "the first" has no single reading order.
+    case grid
+    /// Two lists of comparable weight: the person may mean either.
+    case competingLists
+    /// The page does not show a list the way a results list looks (a title with its source line under it, an even
+    /// spacing), the tree was cut, or "video" has no sign of media: not sure enough to click alone.
+    case unclear
+}
+
+/// Picks the Nth item of the page's main list from the accessibility snapshot: the links whose text reads like a
+/// title, in the column that holds most of them, in reading order (rows first, then left to right), keeping only
+/// the larger titles when the list mixes titles with smaller links (source, channel) under them.
+///
+/// Pure: no accessibility call, no clock. The rule is "local only without doubt". An ad at or above the asked item,
+/// a grid, two lists alike, a list that does not look like results, a cut tree: all go to the Jev with a clean
+/// list (no ad, no page-level link). A list shorter than the position asked is said, not guessed.
+public struct OrdinalTargeting: Sendable {
+    /// Candidates handed to the Jev when the target is not clear.
+    public var maxCandidates = 12
+
+    public init(maxCandidates: Int = 12) {
+        self.maxCandidates = maxCandidates
+    }
+
+    struct Candidate {
+        var element: ScreenElement
+        var frame: Rect
+        var text: String
+        var index: Int
+    }
+
+    public func resolve(_ reference: OrdinalReference, on snapshot: AccessibilitySnapshot) -> OrdinalTargetResolution {
+        let all = Self.readingOrder(Self.titleLinks(in: snapshot))
+        guard !all.isEmpty else { return .noCandidates }
+        func ambiguous(_ list: [Candidate], _ reason: OrdinalAmbiguity) -> OrdinalTargetResolution {
+            .ambiguous(candidates: list.prefix(max(1, maxCandidates)).map(\.element.id), reason: reason)
+        }
+        /// The list without its ads: what the Jev is shown.
+        func clean(_ list: [Candidate]) -> [Candidate] {
+            let ads = Self.advertisementIndexes(in: list, snapshot: snapshot)
+            let kept = list.enumerated().filter { !ads.contains($0.offset) }.map(\.element)
+            return kept.isEmpty ? list : kept
+        }
+
+        // Titles are drawn larger than the source or channel links under them.
+        let (titles, twoLevels) = Self.larger(all)
+        if Self.isGrid(titles) { return ambiguous(clean(titles), .grid) }
+        // The main list is the column holding most title links. A second column of comparable weight makes it unclear.
+        let columns = Self.columns(titles).sorted { $0.count > $1.count }
+        if columns.count > 1, columns[1].count >= 2, columns[1].count * 2 > columns[0].count {
+            return ambiguous(clean(titles), .competingLists)
+        }
+        let list = Self.readingOrder(columns[0])
+        if zip(list, list.dropFirst()).contains(where: { Self.sameRow($0.frame, $1.frame) }) {
+            return ambiguous(clean(list), .grid)
+        }
+        let ads = Self.advertisementIndexes(in: list, snapshot: snapshot)
+        let position = reference.position
+        guard position <= list.count else {
+            let available = list.count - ads.count
+            return available > 0 ? .tooFew(available: available) : ambiguous(list, .advertisement)
+        }
+        // An ad at or above the asked place: the asked item is not the one the person sees as "the Nth result".
+        if ads.contains(where: { $0 < position }) { return ambiguous(clean(list), .advertisement) }
+        // A truncated tree may lack the markers, the first items or the ad above them.
+        if snapshot.truncated { return ambiguous(clean(list), .unclear) }
+        // Without a title-and-source structure nothing tells a result from a page link ("Skip to content", a cookie
+        // banner): the Jev reads them.
+        guard twoLevels, Self.spacingIsEven(list) else { return ambiguous(clean(list), .unclear) }
+        let target = list[position - 1]
+        if reference.noun == .video, !Self.hasMediaSignal(target, in: list, snapshot: snapshot) {
+            return ambiguous(clean(list), .unclear)
+        }
+        return .target(target.element.id)
+    }
+
+    // MARK: - Candidates
+
+    /// Words of the role of an ancestor that mark a part of the page that is not its content.
+    static let pageLevelParts = ["navigation", "banner", "contentinfo", "complementary", "dialog", "alert", "toolbar", "menu", "tablist"]
+
+    /// Enabled links with a frame whose own text reads like a title (three words or fifteen characters): navigation
+    /// ("Início", "Entrar") and bare thumbnails are left out, and so is anything inside a navigation, banner, footer,
+    /// side, dialog or toolbar part of the page (a cookie banner, "skip to content"). The same text twice in one
+    /// row is one item.
+    static func titleLinks(in snapshot: AccessibilitySnapshot) -> [Candidate] {
+        let byID = Dictionary(snapshot.elements.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var result: [Candidate] = []
+        for (index, element) in snapshot.elements.enumerated() {
+            guard element.role == .link, element.isEnabled, let frame = element.frame,
+                  frame.size.width > 0, frame.size.height > 0,
+                  let text = LocalTargetWords.visibleText(element) else { continue }
+            let words = TextNormalizer.words(TextNormalizer.normalize(text))
+            guard words.count >= 3 || text.count >= 15 else { continue }
+            guard !isInPageLevelPart(element, byID: byID) else { continue }
+            let normalized = words.joined(separator: " ")
+            if result.contains(where: {
+                TextNormalizer.normalize($0.text) == normalized && sameRow($0.frame, frame)
+            }) { continue }
+            result.append(Candidate(element: element, frame: frame, text: text, index: index))
+        }
+        return result
+    }
+
+    static func isInPageLevelPart(_ element: ScreenElement, byID: [ElementID: ScreenElement]) -> Bool {
+        var parent = element.parent
+        var depth = 0
+        while let id = parent, depth < 8, let ancestor = byID[id] {
+            let evidence = TextNormalizer.normalize(
+                [ancestor.role.rawValue, ancestor.rawRole, ancestor.subrole].compactMap { $0 }.joined(separator: " ")
+            ).replacingOccurrences(of: " ", with: "")
+            if pageLevelParts.contains(where: { evidence.contains($0) }) { return true }
+            parent = ancestor.parent
+            depth += 1
+        }
+        return false
+    }
+
+    /// The larger titles when the candidates mix titles with smaller links under them (two or more of each).
+    static func larger(_ candidates: [Candidate]) -> (list: [Candidate], filtered: Bool) {
+        guard let smallest = candidates.map(\.frame.size.height).min(), smallest > 0 else { return (candidates, false) }
+        let tall = candidates.filter { $0.frame.size.height >= smallest * 1.2 }
+        guard tall.count >= 2, candidates.count - tall.count >= 2 else { return (candidates, false) }
+        return (tall, true)
+    }
+
+    /// Top to bottom by rows, then left to right inside a row, then tree order. A row is the items whose frames
+    /// overlap the first one's by more than half: a card that sits one point higher is still in its row.
+    static func readingOrder(_ candidates: [Candidate]) -> [Candidate] {
+        ReadingOrder.sorted(candidates, frame: { $0.frame }, index: { $0.index })
+    }
+
+    /// Groups by left edge, within a small tolerance.
+    static func columns(_ candidates: [Candidate], tolerance: Double = 24) -> [[Candidate]] {
+        var columns: [(left: Double, items: [Candidate])] = []
+        for candidate in candidates.sorted(by: { $0.frame.minX < $1.frame.minX }) {
+            if let last = columns.indices.last, candidate.frame.minX - columns[last].left <= tolerance {
+                columns[last].items.append(candidate)
+            } else {
+                columns.append((candidate.frame.minX, [candidate]))
+            }
+        }
+        return columns.map(\.items)
+    }
+
+    /// Two frames overlap vertically by more than half of the shorter one.
+    static func sameRow(_ lhs: Rect, _ rhs: Rect) -> Bool {
+        let overlap = min(lhs.maxY, rhs.maxY) - max(lhs.minY, rhs.minY)
+        return overlap > 0.5 * min(lhs.size.height, rhs.size.height)
+    }
+
+    /// Items of alike size side by side in different columns: a grid, however few items it has. (A sidebar link is
+    /// another size.)
+    static func isGrid(_ candidates: [Candidate]) -> Bool {
+        let columns = columns(candidates)
+        guard columns.count > 1 else { return false }
+        func alike(_ lhs: Double, _ rhs: Double) -> Bool { min(lhs, rhs) >= 0.75 * max(lhs, rhs) }
+        for (index, column) in columns.enumerated() {
+            for other in columns[(index + 1)...] {
+                for lhs in column {
+                    for rhs in other where sameRow(lhs.frame, rhs.frame)
+                        && alike(lhs.frame.size.width, rhs.frame.size.width)
+                        && alike(lhs.frame.size.height, rhs.frame.size.height) {
+                        return true
+                    }
+                }
+            }
+        }
+        return false
+    }
+
+    /// The distance between the first two items is the one the rest keep: a link above the list ("skip to
+    /// content", a banner's button) breaks it. Lists under four items are not judged by it.
+    static func spacingIsEven(_ list: [Candidate]) -> Bool {
+        guard list.count >= 4 else { return true }
+        let gaps = zip(list, list.dropFirst()).map { $1.frame.minY - $0.frame.minY }
+        let rest = gaps.dropFirst().sorted()
+        let median = rest[rest.count / 2]
+        guard median > 0 else { return true }
+        return gaps[0] >= 0.65 * median && gaps[0] <= 1.35 * median
+    }
+
+    // MARK: - What belongs to an item
+
+    /// Elements that are not list items, by the item they sit next to: the nearest item whose column they overlap
+    /// within 60 points, or every item whose frame they touch (a group around several).
+    static func owned(by list: [Candidate], snapshot: AccessibilitySnapshot) -> [Int: [ScreenElement]] {
+        let items = Set(list.map(\.element.id))
+        var owned: [Int: [ScreenElement]] = [:]
+        for element in snapshot.elements where !items.contains(element.id) {
+            guard let frame = element.frame, frame.size.width > 0, frame.size.height > 0 else { continue }
+            var best: (index: Int, gap: Double)?
+            var touching: [Int] = []
+            for (index, item) in list.enumerated() {
+                guard frame.maxX > item.frame.minX - 40, frame.minX < item.frame.maxX + 40 else { continue }
+                let gap = max(0, frame.minY - item.frame.maxY, item.frame.minY - frame.maxY)
+                if gap == 0 { touching.append(index) }
+                if best == nil || gap < best!.gap || (gap == best!.gap && index > best!.index) { best = (index, gap) }
+            }
+            if !touching.isEmpty {
+                for index in touching { owned[index, default: []].append(element) }
+            } else if let best, best.gap <= 60 {
+                owned[best.index, default: []].append(element)
+            }
+        }
+        return owned
+    }
+
+    // MARK: - Advertisements
+
+    /// Words a page uses to mark an ad, in the languages the app is used in. Generic: no site's own wording.
+    static let adMarkers: Set<String> = [
+        "patrocinado", "patrocinada", "patrocinados", "anuncio", "anuncios", "publicidade", "promovido", "promovida",
+        "sponsored", "ad", "ads", "advertisement", "promoted",
+        "publicidad", "anunciado", "annonce", "sponsorise", "anzeige", "gesponsert", "annuncio", "sponsorizzato",
+    ]
+
+    /// The items that are ads: one that starts with a marker in its own first words, sits inside an element marked
+    /// so, or has a marker next to it (above it, under it, or as a source line "Anúncio · site"). Under or above:
+    /// the marker belongs to the item it is nearest to.
+    static func advertisementIndexes(in list: [Candidate], snapshot: AccessibilitySnapshot) -> Set<Int> {
+        guard !list.isEmpty else { return [] }
+        let byID = Dictionary(snapshot.elements.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var ads = Set<Int>()
+        for (index, item) in list.enumerated() {
+            let words = TextNormalizer.words(TextNormalizer.normalize(item.text))
+            if words.prefix(3).contains(where: { adMarkers.contains($0) }) { ads.insert(index) }
+            var parent = item.element.parent
+            var depth = 0
+            while let id = parent, depth < 6, let element = byID[id] {
+                if isMarker(element) { ads.insert(index); break }
+                parent = element.parent
+                depth += 1
+            }
+        }
+        for (index, elements) in owned(by: list, snapshot: snapshot) where elements.contains(where: isMarker) {
+            ads.insert(index)
+        }
+        return ads
+    }
+
+    /// A short text (four words at most) carrying an ad marker, or a longer line that starts with one
+    /// ("Anúncio · loja.exemplo.com › formas").
+    static func isMarker(_ element: ScreenElement) -> Bool {
+        guard let text = LocalTargetWords.visibleText(element) else { return false }
+        let words = TextNormalizer.words(TextNormalizer.normalize(text))
+        guard !words.isEmpty else { return false }
+        if words.count <= 4, words.contains(where: { adMarkers.contains($0) }) { return true }
+        return words.prefix(2).contains { adMarkers.contains($0) }
+    }
+
+    // MARK: - Video
+
+    /// A duration ("10:32") or the word video on the item or next to it. Without one, "the first video" may be an
+    /// article.
+    static func hasMediaSignal(_ item: Candidate, in list: [Candidate], snapshot: AccessibilitySnapshot) -> Bool {
+        guard let position = list.firstIndex(where: { $0.element.id == item.element.id }) else { return false }
+        let texts = [item.text] + (owned(by: list, snapshot: snapshot)[position] ?? []).compactMap(LocalTargetWords.visibleText)
+        return texts.contains { text in
+            if TextNormalizer.words(TextNormalizer.normalize(text)).contains(where: { ["video", "videos", "watch"].contains($0) }) {
+                return true
+            }
+            return text.range(of: #"\b\d{1,2}:\d{2}\b"#, options: .regularExpression) != nil
+        }
+    }
+}
+
+/// Reading order of frames: rows from the top, left to right inside a row, elements without a frame last.
+enum ReadingOrder {
+    static func sorted<T>(_ items: [T], frame: (T) -> Rect?, index: (T) -> Int) -> [T] {
+        let framed = items.filter { frame($0) != nil }.sorted {
+            let l = frame($0)!, r = frame($1)!
+            return (l.minY, l.minX, index($0)) < (r.minY, r.minX, index($1))
+        }
+        var result: [T] = []
+        var row: [T] = []
+        func flush() {
+            result += row.sorted {
+                (frame($0)!.minX, index($0)) < (frame($1)!.minX, index($1))
+            }
+            row = []
+        }
+        for item in framed {
+            if let anchor = row.first, !OrdinalTargeting.sameRow(frame(anchor)!, frame(item)!) { flush() }
+            row.append(item)
+        }
+        flush()
+        return result + items.filter { frame($0) == nil }.sorted { index($0) < index($1) }
+    }
+}
+
+// MARK: - Search field
+
+/// "pesquisa receita de bolo" with no site named, on the page in front: type the person's words into the page's
+/// own search field and press Return. No model, no site table.
+///
+/// The field is an `AXSearchField`, or a one-line text field whose label, title or placeholder has a search word
+/// (a whole word, in one of the system's languages, never a prefix: "Procurador" and "such as" are not search),
+/// and nothing about an address, a message or a password. Never a field of a toolbar (the browser's address bar),
+/// never one without a frame. Exactly one such field, and empty, or nothing is done here: typing would add to old
+/// words, and two fields would be a guess. And only for a request to search content: "procura o botão salvar" is a
+/// look at the screen, not a search.
+public struct SearchFieldTargeting: Sendable {
+    public init() {}
+
+    /// The steps for `utterance` on `snapshot`, or nil when it is not a search, names another site, or the page has
+    /// no single empty search field.
+    public func actions(for utterance: String, on snapshot: AccessibilitySnapshot) -> [Action]? {
+        guard let query = query(in: utterance, on: snapshot), let field = field(on: snapshot),
+              let submit = try? KeyCombo(key: "return") else { return nil }
+        return [.typeText(text: query, into: .element(field.id)), .press(submit)]
+    }
+
+    /// The query in the person's own spelling: the words after the search verb, without "por"/"for" and courtesy,
+    /// and without the name of the site in front when it is said. Nil when another site is named (a capitalized name
+    /// or an address after "no"/"on" that is not the page in front), or when more than one request is said.
+    func query(in utterance: String, on snapshot: AccessibilitySnapshot) -> String? {
+        guard JevOnlyClauses.split(utterance).count == 1 else { return nil }
+        let trim = CharacterSet(charactersIn: " ,;.!?").union(.whitespacesAndNewlines)
+        var tokens = utterance.split(whereSeparator: \.isWhitespace).map { String($0).trimmingCharacters(in: trim) }
+            .filter { !$0.isEmpty }
+        func word(_ token: String) -> String { TextNormalizer.normalize(token) }
+        while tokens.count >= 2, LocalTargetWords.leadingCourtesy.contains([word(tokens[0]), word(tokens[1])]) {
+            tokens.removeFirst(2)
+        }
+        while let first = tokens.first, LocalTargetWords.leadingCourtesy.contains([word(first)]) { tokens.removeFirst() }
+        guard let verb = tokens.first, Self.searchVerbs.contains(word(verb)) else { return nil }
+        tokens.removeFirst()
+        var hadLead = false
+        if let lead = tokens.first, ["por", "for", "sobre", "about"].contains(word(lead)) {
+            tokens.removeFirst()
+            hadLead = true
+        }
+        while tokens.count >= 2, LocalTargetWords.trailingCourtesy.contains([word(tokens[tokens.count - 2]), word(tokens[tokens.count - 1])]) {
+            tokens.removeLast(2)
+        }
+        while let last = tokens.last, LocalTargetWords.trailingCourtesy.contains([word(last)]) { tokens.removeLast() }
+
+        // "no"/"on" and a name at the end: the page in front is searched only when the name is the page's own (whole
+        // words of its title or app). Any other name, written how it may, could be another site, or a word of the
+        // query: not guessed here.
+        let front = TextNormalizer.words(TextNormalizer.normalize(
+            [snapshot.windowTitle, snapshot.app.name].compactMap { $0 }.joined(separator: " ")
+        ))
+        if let at = tokens.lastIndex(where: { Self.sitePrepositions.contains(word($0)) }) {
+            let tail = Array(tokens[(at + 1)...])
+            if !tail.isEmpty, tail.count <= 4 {
+                let named = TextNormalizer.words(TextNormalizer.normalize(tail.joined(separator: " ")))
+                guard !named.isEmpty, Self.contains(front, phrase: named) else { return nil }
+                tokens.removeSubrange(at...)
+            }
+        }
+        guard Self.isContentQuery(tokens.map(word), hadLead: hadLead) else { return nil }
+        let query = tokens.joined(separator: " ").trimmingCharacters(in: trim)
+        return query.isEmpty ? nil : query
+    }
+
+    /// Whole-word run of `phrase` inside `words`.
+    private static func contains(_ words: [String], phrase: [String]) -> Bool {
+        guard !phrase.isEmpty, words.count >= phrase.count else { return false }
+        return (0...(words.count - phrase.count)).contains { Array(words[$0..<($0 + phrase.count)]) == phrase }
+    }
+
+    /// Whether the words after a search verb are content to search for. "procura o botão de salvar", "search the
+    /// page for the checkout button", "busca isso" ask to find something on the screen: they start with an article,
+    /// a pronoun or "aí", or name an element of the screen in their first words. After "por"/"for" the article is
+    /// allowed ("search for the best pizza").
+    static func isContentQuery(_ words: [String], hadLead: Bool) -> Bool {
+        guard let first = words.first else { return false }
+        if !hadLead, nonQueryStarts.contains(first) { return false }
+        return !words.prefix(3).contains { screenNouns.contains($0) }
+    }
+
+    private static let nonQueryStarts: Set<String> = [
+        "o", "a", "os", "as", "um", "uma", "uns", "umas", "esse", "essa", "esses", "essas", "este", "esta", "isso", "isto",
+        "aquele", "aquela", "ai", "aqui", "meu", "minha", "the", "this", "that", "these", "those", "it", "my", "an", "here",
+    ]
+    private static let screenNouns: Set<String> = [
+        "botao", "botoes", "button", "buttons", "link", "links", "aba", "abas", "tab", "tabs", "campo", "campos", "field",
+        "opcao", "opcoes", "option", "icone", "icon", "janela", "window", "pagina", "page", "tela", "screen", "menu",
+        "checkbox", "barra", "toolbar",
+    ]
+
+    /// The single empty search field of the snapshot, or nil. A field of a toolbar (the address bar) or without a
+    /// frame (off the screen) is no candidate.
+    func field(on snapshot: AccessibilitySnapshot) -> ScreenElement? {
+        let byID = Dictionary(snapshot.elements.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let fields = snapshot.elements.filter {
+            Self.isSearchField($0) && $0.frame != nil && !OrdinalTargeting.isInPageLevelPart($0, byID: byID)
+        }
+        guard fields.count == 1, Self.isEmpty(fields[0].value) else { return nil }
+        return fields[0]
+    }
+
+    static func isSearchField(_ element: ScreenElement) -> Bool {
+        guard element.isEnabled else { return false }
+        let roleEvidence = TextNormalizer.normalize([element.rawRole, element.subrole].compactMap { $0 }.joined(separator: " "))
+        let compactRole = roleEvidence.replacingOccurrences(of: " ", with: "")
+        if compactRole.contains("secure") { return false }
+        let searchRole = compactRole.contains("axsearchfield")
+        guard searchRole || element.role == .textField || element.role == .comboBox else { return false }
+        // What the field says it is for: its label, title and placeholder. Its help text only excludes ("such as"
+        // in a help line must not make a name field a search field).
+        let own = TextNormalizer.words(TextNormalizer.normalize(
+            [element.label, element.title, element.placeholder].compactMap { $0 }.joined(separator: " ")
+        ))
+        let everything = TextNormalizer.words(TextNormalizer.normalize(
+            [element.label, element.title, element.placeholder, element.help].compactMap { $0 }.joined(separator: " ")
+        ))
+        if everything.contains(where: { word in excludedPrefixes.contains { word.hasPrefix($0) } }) { return false }
+        let phrase = everything.joined(separator: " ")
+        if excludedPhrases.contains(where: { phrase.contains($0) }) { return false }
+        if searchRole { return true }
+        if own.contains(where: { searchWords.contains($0) }) { return true }
+        // "Pesquisa", "Busca": a noun is search only when it is nearly all the label ("Pesquisa de satisfação" is not).
+        return own.count <= 2 && own.contains { searchNouns.contains($0) }
+    }
+
+    /// Whole words: "search", "pesquisar", "buscar", "procurar", "rechercher", "suchen", "cercare", "zoeken".
+    private static let searchWords: Set<String> = [
+        "search", "pesquisar", "pesquise", "buscar", "busque", "procurar", "procure", "rechercher", "recherchez",
+        "suchen", "cercare", "zoeken",
+    ]
+    private static let searchNouns: Set<String> = [
+        "pesquisa", "busca", "procura", "buscador", "recherche", "suche", "ricerca", "cerca", "zoek",
+    ]
+    /// An address bar, a message box or a secret is never a site's search field. Prefixes here: the safe side.
+    private static let excludedPrefixes = [
+        "endereco", "address", "adress", "url", "direccion", "adresse", "indirizz",
+        "mensagem", "message", "comentario", "comment", "responder", "reply", "escrev", "write", "compose", "chat",
+        "enviar", "send", "senha", "password", "passcode",
+    ]
+    /// "Search or enter the name of a website": a browser's address bar, whatever its label.
+    private static let excludedPhrases = [
+        "nome do site", "nome do website", "nome del sito", "nombre del sitio", "nom du site", "website name", "site name",
+        "web address", "website address",
+    ]
+
+    static let searchVerbs: Set<String> = [
+        "pesquisa", "pesquise", "pesquisar", "procura", "procure", "procurar", "busca", "busque", "buscar", "search",
+    ]
+    private static let sitePrepositions: Set<String> = ["no", "na", "em", "on", "in", "at"]
+
+    /// Nothing typed: no value, blanks, or a hidden value of length zero.
+    private static func isEmpty(_ value: String?) -> Bool {
+        guard let value else { return true }
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty || trimmed == "<hidden len=0>"
+    }
+}
+
+// MARK: - Shared
+
+/// What the screen closes alone, with the origin the safety gate judges it by.
+public struct LocalScreenTarget: Hashable, Sendable {
+    public var actions: [Action]
+    /// `.planner` for an ordinal click: the target was picked by its place on the page, not named by the person, so
+    /// the gate checks it against the request like any step chosen on the screen (a "Comprar" link first in the list
+    /// is not "asked for"). `.fastPath` for a search: the person's own words, typed into the page's search field.
+    public var origin: ActionOrigin
+
+    public init(actions: [Action], origin: ActionOrigin) {
+        self.actions = actions
+        self.origin = origin
+    }
+}
+
+/// The steps for a request the screen closes alone: a clear ordinal, or a search in the page's own field.
+/// Nil leaves the request to the normal route.
+public enum LocalScreenTargets {
+    public static func resolve(_ utterance: String, on snapshot: AccessibilitySnapshot?) -> LocalScreenTarget? {
+        guard let snapshot else { return nil }
+        if let reference = OrdinalReference.parse(utterance) {
+            guard case let .target(id) = OrdinalTargeting().resolve(reference, on: snapshot) else { return nil }
+            return LocalScreenTarget(actions: [.click(target: .element(id), button: .left, count: 1)], origin: .planner)
+        }
+        return SearchFieldTargeting().actions(for: utterance, on: snapshot)
+            .map { LocalScreenTarget(actions: $0, origin: .fastPath) }
+    }
+
+    /// For an ordinal past the end of the list: how many items it has ("o quinto" of three). Nil otherwise.
+    public static func ordinalItemsAvailable(for utterance: String, on snapshot: AccessibilitySnapshot?) -> Int? {
+        guard let snapshot, let reference = OrdinalReference.parse(utterance),
+              case let .tooFew(available) = OrdinalTargeting().resolve(reference, on: snapshot) else { return nil }
+        return available
+    }
+
+    /// For an ordinal the screen cannot settle: the few candidates the Jev should choose from. Nil otherwise.
+    public static func ordinalCandidates(for utterance: String, on snapshot: AccessibilitySnapshot?) -> [ElementID]? {
+        guard let snapshot, let reference = OrdinalReference.parse(utterance),
+              case let .ambiguous(candidates, _) = OrdinalTargeting().resolve(reference, on: snapshot),
+              !candidates.isEmpty else { return nil }
+        return candidates
+    }
+}
+
+enum LocalTargetWords {
+    static let leadingCourtesy: Set<[String]> = [
+        ["por", "favor"], ["please"], ["agora"], ["now"], ["entao"], ["ok"],
+    ]
+    static let trailingCourtesy: Set<[String]> = [
+        ["por", "favor"], ["please"], ["agora"], ["now"], ["pra", "mim"], ["for", "me"], ["ai"],
+    ]
+
+    static func trimCourtesy(_ words: [String]) -> [String] {
+        var words = words
+        var changed = true
+        while changed {
+            changed = false
+            for phrase in leadingCourtesy where words.starts(with: phrase) && words.count > phrase.count {
+                words.removeFirst(phrase.count)
+                changed = true
+            }
+            for phrase in trailingCourtesy where words.count > phrase.count && Array(words.suffix(phrase.count)) == phrase {
+                words.removeLast(phrase.count)
+                changed = true
+            }
+        }
+        return words
+    }
+
+    /// The text a person reads on the element: label, then title. Never the value.
+    static func visibleText(_ element: ScreenElement) -> String? {
+        for candidate in [element.label, element.title] {
+            guard let candidate else { continue }
+            let trimmed = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        return nil
+    }
+}

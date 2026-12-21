@@ -20,20 +20,31 @@ public struct TurnCompletion: Sendable {
     /// Whether the turn ended asking the person something (the planner's `ask`, a question that waits for its
     /// answer). Call only after the turn returns, as `succeeded`; false when no end was buffered in time.
     public func endedAsking() async -> Bool {
-        guard !Task.isCancelled else { return false }
-        return await withTaskGroup(of: Bool.self) { group in
+        await finishDetail() == "ask"
+    }
+
+    /// Whether the router ruled the turn not addressed to the assistant and nothing ran (`turnFinished`
+    /// "ignored"). Call only after the turn returns, as `endedAsking`.
+    public func endedIgnored() async -> Bool {
+        await finishDetail() == "ignored"
+    }
+
+    /// The detail of the first `turnFinished` buffered for this turn; nil when none came in time.
+    private func finishDetail() async -> String? {
+        guard !Task.isCancelled else { return nil }
+        return await withTaskGroup(of: String?.self) { group in
             group.addTask {
                 for await event in timing where event.stage == .turnFinished {
-                    return event.detail == "ask"
+                    return event.detail
                 }
-                return false
+                return nil
             }
             group.addTask {
                 try? await Task.sleep(for: .milliseconds(250))
-                return false
+                return nil
             }
             defer { group.cancelAll() }
-            return await group.next() ?? false
+            return await group.next() ?? nil
         }
     }
 

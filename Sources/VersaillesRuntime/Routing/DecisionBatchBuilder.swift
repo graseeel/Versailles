@@ -80,7 +80,7 @@ public struct DecisionBatchBuilder: Sendable {
             }.joined(separator: ", ")
             evidence.append(NamedEvidence(key: EvidenceKey.mentionedApps, value: .text(tagged)))
         }
-        if let snapshotText = snapshot.map({
+        if let snapshotText = Self.evidenceSnapshot(for: transcript, snapshot: snapshot).map({
             Self.serializeSnapshot($0, metadata: observationMetadata, privacyRedactor: privacyRedactor)
         }), !snapshotText.isEmpty {
             evidence.append(NamedEvidence(key: EvidenceKey.snapshot, value: .text(snapshotText)))
@@ -123,6 +123,41 @@ public struct DecisionBatchBuilder: Sendable {
             )
         }
         return DecisionRequest(evidence: evidence, questions: questions)
+    }
+
+    /// Steps for a request the screen settles alone, with no decision call: a clear ordinal ("clica no primeiro
+    /// resultado": the Nth title of the page's main list) or a search with no site named ("pesquisa X": the
+    /// page's single, empty search field, then Return). Nil leaves the request to the decision and the planner.
+    ///
+    /// The router asks this before the grouped decision. The safety gate judges every step: an ordinal click
+    /// carries the planner's origin (its target was picked by place on the page, not named by the person), a
+    /// search the FastPath's (the person's own words).
+    public func localSteps(
+        transcript: Transcript,
+        snapshot: AccessibilitySnapshot?,
+        snapshotGeneration: UInt64?
+    ) -> [ActionStep]? {
+        guard let local = LocalScreenTargets.resolve(transcript.text, on: snapshot), !local.actions.isEmpty else {
+            return nil
+        }
+        return local.actions.map { action in
+            ActionStep(
+                id: UUID(), action: action, origin: local.origin,
+                provenance: TurnRouterEngine.provenance(for: action, snapshot: snapshot, snapshotGeneration: snapshotGeneration)
+            )
+        }
+    }
+
+    /// The snapshot the decision sees: for an ordinal the screen could not settle, only its candidates (a shorter
+    /// list, in reading order); otherwise the whole snapshot.
+    static func evidenceSnapshot(for transcript: Transcript, snapshot: AccessibilitySnapshot?) -> AccessibilitySnapshot? {
+        guard var snapshot else { return nil }
+        guard let candidates = LocalScreenTargets.ordinalCandidates(for: transcript.text, on: snapshot) else {
+            return snapshot
+        }
+        let byID = Dictionary(snapshot.elements.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        snapshot.elements = candidates.compactMap { byID[$0] }
+        return snapshot
     }
 
     /// Maps a decision response to steps; `.planner` when the model wants the

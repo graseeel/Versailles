@@ -138,6 +138,12 @@ extension SearchSites {
         site(at: 0, in: words)?.count == words.count
     }
 
+    /// The site of the table whose spoken name is exactly `words` (normalized), or nil.
+    static func site(named words: [String]) -> SearchSite? {
+        guard let found = site(at: 0, in: words), found.count == words.count else { return nil }
+        return found.site
+    }
+
     /// The site request in a whole utterance: "entra no <site> e coloca X", "pesquisa X no <site>".
     static func request(words: [String], original: String?) -> SiteRequest? {
         guard !words.isEmpty else { return nil }

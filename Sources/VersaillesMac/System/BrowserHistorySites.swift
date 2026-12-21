@@ -1,0 +1,203 @@
+import Foundation
+import os
+import SQLite3
+
+/// The sites this Mac's browsers already know, from their own history, so a short name that is no installed app
+/// ("abre o X") opens the site the person visits. No site is listed in the product.
+///
+/// - Read only, local only: each history database is opened read-only and immutable (the browser keeps it locked
+///   while it runs; nothing is ever written to it), and only the address and the visit count are read.
+/// - Nothing is logged but counts. Hosts and addresses never leave this type except as the one site asked for.
+/// - The histories are found by shape, not by browser name: a Chromium-family `History` file in a profile folder
+///   (`Default`, `Profile N`), a Firefox-family `places.sqlite`, Safari's `History.db` (readable only with Full Disk
+///   Access; without it, it is skipped).
+/// - The index is built in the background and refreshed at most every `refreshInterval`; a lookup never waits for
+///   it. Until the first build ends, nothing is known.
+public final class BrowserHistorySites: Sendable {
+    public static let shared = BrowserHistorySites()
+
+    /// How old the index may get before the next invocation rebuilds it.
+    static let refreshInterval: Duration = .seconds(600)
+    /// Rows read per history, the most visited first.
+    static let rowsPerHistory = 20_000
+
+    private struct State: Sendable {
+        var index = BrowserHistoryIndex(entries: [])
+        var builtAt: ContinuousClock.Instant?
+        var building = false
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
+    private let sources: @Sendable () -> [URL]
+
+    init(sources: @escaping @Sendable () -> [URL] = { BrowserHistorySources.locate() }) {
+        self.sources = sources
+    }
+
+    /// The home page of the site the histories know by `name` (normalized words, "x", "mercado livre"), or nil.
+    public func site(named name: String) -> URL? {
+        state.withLock { $0.index }.site(named: name)
+    }
+
+    /// Starts a rebuild in the background when the index is missing or older than `refreshInterval`.
+    public func refreshIfStale() {
+        let start: Bool = state.withLock { state in
+            guard !state.building else { return false }
+            if let builtAt = state.builtAt, builtAt.duration(to: .now) < Self.refreshInterval { return false }
+            state.building = true
+            return true
+        }
+        guard start else { return }
+        Task.detached(priority: .utility) { [self] in
+            await rebuild()
+        }
+    }
+
+    /// Reads every history found and replaces the index. Internal for tests.
+    func rebuild() async {
+        var entries: [BrowserHistoryIndex.Entry] = []
+        for file in sources() {
+            entries += BrowserHistoryReader.visits(in: file, limit: Self.rowsPerHistory)
+        }
+        let index = BrowserHistoryIndex(entries: entries)
+        state.withLock { state in
+            state.index = index
+            state.builtAt = .now
+            state.building = false
+        }
+        ShortcutTrace.log("browser history: sites=\(index.count)", level: .debug, category: "router")
+    }
+}
+
+/// Spoken name → the site's home page, built from history rows.
+struct BrowserHistoryIndex: Sendable {
+    struct Entry: Sendable, Hashable {
+        var url: URL
+        var visits: Int
+    }
+
+    private struct Site: Sendable {
+        var host: String
+        var secure: Bool
+        var visits: Int
+    }
+
+    private var sites: [String: Site] = [:]
+
+    var count: Int { sites.count }
+
+    init(entries: [Entry]) {
+        // Visits per host, and per spoken key the host with the most of them.
+        var hosts: [String: Site] = [:]
+        for entry in entries {
+            guard let scheme = entry.url.scheme?.lowercased(), ["http", "https"].contains(scheme),
+                  let host = entry.url.host(percentEncoded: false)?.lowercased(), Self.key(forHost: host) != nil else {
+                continue
+            }
+            var site = hosts[host] ?? Site(host: host, secure: false, visits: 0)
+            site.visits += max(entry.visits, 1)
+            site.secure = site.secure || scheme == "https"
+            hosts[host] = site
+        }
+        for site in hosts.values {
+            guard let key = Self.key(forHost: site.host) else { continue }
+            if let known = sites[key], known.visits >= site.visits { continue }
+            sites[key] = site
+        }
+    }
+
+    /// The home page of the site called `name`, or nil.
+    func site(named name: String) -> URL? {
+        guard let key = Self.spokenKey(name), let site = sites[key] else { return nil }
+        return URL(string: "\(site.secure ? "https" : "http")://\(site.host)")
+    }
+
+    /// The name people say for a host: the label before its public suffix ("x.com" → "x",
+    /// "www.mercadolivre.com.br" → "mercadolivre"). Only a site's own host, with at most "www." or "m." before it:
+    /// "mail.example.com" is a part of a site, never the site said by name. Nil for an address with no name to say.
+    static func key(forHost host: String) -> String? {
+        var labels = host.split(separator: ".").map(String.init)
+        guard labels.count >= 2, !labels.contains(where: \.isEmpty), Int(labels[labels.count - 1]) == nil else {
+            return nil
+        }
+        if ["www", "m"].contains(labels[0]), labels.count >= 3 { labels.removeFirst() }
+        // A two-part public suffix: a country code after a short generic label ("com.br", "co.uk", "org.br").
+        let last = labels[labels.count - 1]
+        let suffixCount = labels.count >= 3 && last.count == 2 && labels[labels.count - 2].count <= 3 ? 2 : 1
+        guard labels.count == suffixCount + 1 else { return nil }
+        let name = labels[0]
+        return name.allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" } ? name.replacingOccurrences(of: "-", with: "") : nil
+    }
+
+    /// A spoken name as a key: its letters and digits only ("mercado livre" → "mercadolivre").
+    static func spokenKey(_ name: String) -> String? {
+        let key = String(name.lowercased().filter { $0.isLetter || $0.isNumber })
+        return key.isEmpty ? nil : key
+    }
+}
+
+/// Finds history databases by their shape under the person's Library.
+enum BrowserHistorySources {
+    static func locate(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> [URL] {
+        let library = home.appending(path: "Library", directoryHint: .isDirectory)
+        let support = library.appending(path: "Application Support", directoryHint: .isDirectory)
+        var found: [URL] = []
+        let manager = FileManager.default
+        // Chromium family: <vendor>/[<product>/][User Data/]<profile>/History, at most four levels down.
+        if let enumerator = manager.enumerator(at: support, includingPropertiesForKeys: [.isDirectoryKey],
+                                               options: [.skipsHiddenFiles, .skipsPackageDescendants]) {
+            for case let url as URL in enumerator {
+                if enumerator.level >= 4 { enumerator.skipDescendants() }
+                let name = url.lastPathComponent
+                let parent = url.deletingLastPathComponent().lastPathComponent
+                if name == "History", parent == "Default" || parent.hasPrefix("Profile ") {
+                    found.append(url)
+                } else if name == "places.sqlite", url.deletingLastPathComponent().deletingLastPathComponent()
+                    .lastPathComponent == "Profiles" {
+                    found.append(url)
+                }
+            }
+        }
+        found.append(library.appending(path: "Safari/History.db"))
+        return found.filter { manager.isReadableFile(atPath: $0.path(percentEncoded: false)) }
+    }
+}
+
+/// Reads addresses and visit counts from one history database, read-only and immutable.
+enum BrowserHistoryReader {
+    /// The queries each kind of history answers; the first whose table exists is used.
+    static let queries = [
+        "SELECT url, visit_count FROM urls WHERE visit_count > 0 ORDER BY visit_count DESC LIMIT ?",
+        "SELECT url, visit_count FROM moz_places WHERE visit_count > 0 ORDER BY visit_count DESC LIMIT ?",
+        "SELECT url, visit_count FROM history_items WHERE visit_count > 0 ORDER BY visit_count DESC LIMIT ?",
+    ]
+
+    static func visits(in file: URL, limit: Int) -> [BrowserHistoryIndex.Entry] {
+        guard var components = URLComponents(url: file, resolvingAgainstBaseURL: false) else { return [] }
+        components.scheme = "file"
+        // `immutable`: no lock is taken and the journal is not read, so the browser's own lock never blocks it.
+        components.queryItems = [URLQueryItem(name: "immutable", value: "1")]
+        guard let uri = components.string else { return [] }
+        var database: OpaquePointer?
+        defer { sqlite3_close_v2(database) }
+        guard sqlite3_open_v2(uri, &database, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI, nil) == SQLITE_OK else { return [] }
+        for query in queries {
+            var statement: OpaquePointer?
+            guard sqlite3_prepare_v2(database, query, -1, &statement, nil) == SQLITE_OK else {
+                sqlite3_finalize(statement)
+                continue
+            }
+            defer { sqlite3_finalize(statement) }
+            sqlite3_bind_int(statement, 1, Int32(clamping: limit))
+            var entries: [BrowserHistoryIndex.Entry] = []
+            while sqlite3_step(statement) == SQLITE_ROW {
+                guard let text = sqlite3_column_text(statement, 0), let url = URL(string: String(cString: text)) else {
+                    continue
+                }
+                entries.append(BrowserHistoryIndex.Entry(url: url, visits: Int(sqlite3_column_int64(statement, 1))))
+            }
+            return entries
+        }
+        return []
+    }
+}

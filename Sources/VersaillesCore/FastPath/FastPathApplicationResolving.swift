@@ -33,6 +33,10 @@ public protocol FastPathApplicationResolving: Sendable {
     /// is the one the person chose for the system, not whichever browser a model thinks of first (L8, 21/12/2026:
     /// Safari opened while Ardia was the default).
     func defaultBrowser() -> FastPathApplication?
+    /// The home page of a site this Mac's browsers already know (their history) by `name`, a short spoken name
+    /// written as normalized words ("x", "mercado livre"); nil when none does. Only for a name that is no
+    /// installed app: "abre o X" opens the site the person visits, with no list of sites in the product.
+    func knownSite(named name: String) -> URL?
 }
 
 public extension FastPathApplicationResolving {
@@ -41,19 +45,27 @@ public extension FastPathApplicationResolving {
     func isApplicationNameContinued(_ name: String) -> Bool? { nil }
     func tiedApplications(for name: String) -> [FastPathApplication] { [] }
     func defaultBrowser() -> FastPathApplication? { nil }
+    func knownSite(named name: String) -> URL? { nil }
 }
 
-/// `base`, plus the system's default web browser, which only the platform can read.
+/// `base`, plus the system's default web browser and the sites its history knows, which only the platform can read.
 public struct DefaultBrowserApplicationResolver: FastPathApplicationResolving {
     private let base: any FastPathApplicationResolving
     private let platformDefaultBrowser: @Sendable () -> FastPathApplication?
+    private let platformKnownSite: (@Sendable (String) -> URL?)?
 
     public init(
         base: any FastPathApplicationResolving,
-        defaultBrowser: @escaping @Sendable () -> FastPathApplication?
+        defaultBrowser: @escaping @Sendable () -> FastPathApplication?,
+        knownSite: (@Sendable (String) -> URL?)? = nil
     ) {
         self.base = base
         self.platformDefaultBrowser = defaultBrowser
+        self.platformKnownSite = knownSite
+    }
+
+    public func knownSite(named name: String) -> URL? {
+        platformKnownSite?(name) ?? base.knownSite(named: name)
     }
 
     /// The default browser as the catalog names it, so the step opens the same app the catalog would.

@@ -91,6 +91,9 @@ public struct RoutingContext: Sendable {
     /// steps after it the loop kept). Written by the loop from the parser's own words, never from screen or
     /// request text; nil on every ordinary round.
     public var plannerNote: String? = nil
+    /// The canonical line of the last scroll of an earlier turn, only while `ScrollFollowUp.window` has not
+    /// passed since it ran: "mais", "more" then scroll again. Nil otherwise, and on every round after the first.
+    public var recentScrollLine: String? = nil
 
     public init(
         snapshot: AccessibilitySnapshot? = nil,
@@ -131,6 +134,9 @@ public enum TurnRoute: Sendable {
     case planner(stream: AsyncThrowingStream<PlannedStep, Error>)
     /// Utterance was not addressed to the agent or requires no action.
     case ignore
+    /// One step repeated until the person stops it ("continua rolando pra baixo até eu falar pare"): run by
+    /// `ContinuousActionRunner`, each step through the same gate and executor as any other.
+    case continuous(ContinuousActionRequest)
 }
 
 /// Routes transcripts to local FastPath, decision batch, streaming planner, or ignore.
@@ -430,6 +436,18 @@ public extension StepExecutor {
 }
 
 extension ActionExecutor: StepExecutor {}
+
+/// The microphone opened only to hear a stop phrase while a continuous action runs.
+///
+/// Recognition runs on this Mac, with no model and no network; nothing heard is published, journaled or routed,
+/// and nothing but a stop phrase (`StopPhrases`) ever comes out. `StopOnlyListener` conforms.
+public protocol StopOnlyListening: Sendable {
+    /// Opens the microphone for stop phrases. The stream yields once each time one is heard and finishes when
+    /// listening ends. Never throws: when the microphone cannot open, the stream is already finished.
+    func open(locale: String) async -> AsyncStream<Void>
+    /// Closes the microphone and ends the stream. Idempotent, also while `open` is still under way.
+    func close() async
+}
 
 /// Voice I/O port consumed by `SessionCoordinator`.
 ///

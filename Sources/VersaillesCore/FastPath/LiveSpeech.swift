@@ -61,6 +61,13 @@ struct LiveSpeechTokens: Sendable {
         return String(text[tokens[range.lowerBound].range.lowerBound..<tokens[range.upperBound - 1].range.upperBound])
     }
 
+    /// Word `index` continues a written address ("x.com"): a dot, and no space, joins it to the word before.
+    func continuesAddress(_ index: Int) -> Bool {
+        guard index > 0, index < tokens.count else { return false }
+        let gap = text[tokens[index - 1].range.upperBound..<tokens[index].range.lowerBound]
+        return gap == "."
+    }
+
     /// The original text from word `index` to the end, trailing punctuation kept.
     func text(from index: Int) -> String {
         guard index < tokens.count else { return "" }
@@ -84,31 +91,59 @@ public struct LiveSpeechSegmenter: Sendable {
 
     /// Words that join two clauses ("abre as notas e cria…"), normalized.
     public static let connectors: Set<String> = ["e", "and", "depois", "entao", "ai", "then"]
-    static let actionVerbs: Set<String> = [
+    static let actionVerbs: Set<String> = Set<String>([
         "abre", "abra", "abrir", "open", "cria", "crie", "criar", "create", "pesquisa", "pesquise",
         "procura", "procure", "busca", "busque", "search", "digita", "digite", "escreve", "escreva",
         "type", "write", "preenche", "preencha", "fill", "envia", "envie", "send", "apaga", "apague",
         "delete", "compra", "compre", "buy", "fecha", "feche", "close", "toca", "toque", "play",
         "entra", "entre", "acessa", "acesse", "visit", "mostra", "mostre", "show", "coloca", "coloque",
         "manda", "mande",
+    ]).union(screenVerbs)
+    /// Scrolling, media and navigation ("rola pra baixo", "pausa o vídeo", "sai da tela cheia", "take me to X"):
+    /// each starts a clause of its own, so it runs while the person goes on speaking.
+    static let screenVerbs: Set<String> = [
+        "rolar", "rola", "role", "desce", "desca", "sobe", "suba", "scroll", "pausa", "pause", "play",
+        "continua", "continue", "entra", "enter", "sai", "saia", "exit", "pula", "pule", "skip", "vai", "go",
+        "take",
     ]
+    /// Stop words said inside a request ("rola pra baixo, para, rola pra cima"): each starts a clause of its own.
+    /// "para" is also a preposition, so it opens one only where `startsStopClause` allows.
+    static let stopVerbs: Set<String> = ["para", "pare", "stop", "halt", "cancela", "cancele", "cancel"]
+    /// Words that repeat the scroll just made ("rola pra baixo, mais"; "scroll down, more, up").
+    static let repeatWords: Set<String> = ["mais", "more", "up", "down"]
+    /// Starts of a repeat clause with more than one word.
+    static let repeatPhrases: [[String]] = [
+        ["mais", "um", "pouco"], ["um", "pouco", "mais"], ["mais", "um", "pouquinho"], ["a", "bit", "more"],
+        ["a", "little", "more"], ["some", "more"],
+    ]
+    /// Screen verbs that cut a clause with no punctuation only before a known screen command; the others
+    /// ("play", "entra") always could.
+    static let gatedScreenVerbs: Set<String> = screenVerbs.subtracting(["play", "entra"])
+    /// Words that name the media a stop or a pause is about ("para o vídeo" pauses it, it is no stop).
+    static let mediaNouns: Set<String> = ["video", "videos", "musica", "som", "audio", "podcast", "filme", "tudo"]
+    static let scrollVerbs: Set<String> = ["rola", "rolar", "role", "scroll"]
+    static let shortScrollVerbs: Set<String> = ["desce", "desca", "sobe", "suba"]
+    static let scrollDirections: Set<String> = ["pra", "para", "baixo", "cima", "up", "down"]
     /// Verbs whose object is short (an app, a window, a site): the next imperative starts a new clause even
     /// without a comma or a connector.
-    static let shortObjectVerbs: Set<String> = [
+    static let shortObjectVerbs: Set<String> = Set<String>([
         "abre", "abra", "abrir", "open", "cria", "crie", "criar", "create", "fecha", "feche", "close",
         "toca", "toque", "play", "entra", "entre", "acessa", "acesse", "visit", "mostra", "mostre", "show",
-    ]
+    ]).union(screenVerbs)
     /// Verbs whose object is free text: what follows is content, never a new clause.
     static let contentVerbs: Set<String> = [
         "digita", "digite", "escreve", "escreva", "type", "write", "preenche", "preencha", "fill",
         "envia", "envie", "send", "manda", "mande", "coloca", "coloque",
     ]
     /// Imperatives (not infinitives) that may start a clause with no connector before them.
-    static let bareImperatives: Set<String> = actionVerbs.subtracting(["abrir", "criar"])
+    static let bareImperatives: Set<String> = actionVerbs.subtracting(["abrir", "criar", "rolar"])
+        .union(["pare", "stop", "halt", "cancela", "cancele", "cancel"])
     /// Words after which a verb-looking word is a noun ("abre a busca", "abre o app de compra").
     static let nounMarkers: Set<String> = [
         "o", "a", "os", "as", "um", "uma", "de", "do", "da", "dos", "das", "no", "na", "nos", "nas", "em",
         "para", "pra", "com", "the", "an", "to", "of", "my", "meu", "minha",
+        // A relative clause ("o site que vai…") or a key named ("aperta enter") is no new command either.
+        "que", "that", "which", "press", "aperta", "aperte", "tecla", "key",
     ]
 
     private var consumed: [String] = []
@@ -149,7 +184,7 @@ public struct LiveSpeechSegmenter: Sendable {
         var start = consumed.count
         while true {
             while start < words.count, Self.connectors.contains(words[start]) { start += 1 }
-            guard start < words.count, let boundary = boundary(in: words, tokens: tokens.tokens, clauseStart: start) else { break }
+            guard start < words.count, let boundary = boundary(in: tokens, clauseStart: start) else { break }
             ready.append(LiveSpeechSegment(text: tokens.text(of: start..<boundary.end),
                                            words: Array(words[start..<boundary.end])))
             start = boundary.next
@@ -161,22 +196,34 @@ public struct LiveSpeechSegmenter: Sendable {
         return Ingested(ready: ready, tail: tail, rewritten: false)
     }
 
-    private func boundary(in words: [String], tokens: [LiveSpeechToken], clauseStart: Int) -> (end: Int, next: Int)? {
+    private func boundary(in transcript: LiveSpeechTokens, clauseStart: Int) -> (end: Int, next: Int)? {
+        let words = transcript.words
+        let tokens = transcript.tokens
         let verb = words[clauseStart]
         // "escreve compre pão e abre..." is one thing to type: never cut free text.
         if Self.contentVerbs.contains(verb) { return nil }
-        let bareAllowed = Self.shortObjectVerbs.contains(verb)
+        // "tela cheia pausa o vídeo", "stop scroll up", "more up": a clause that opens with a screen command, a
+        // stop or a repeat cuts like one that opens with a verb, one word in.
+        let opensWithCommand = MediaCommands.startsWithIntent(words: Array(words[clauseStart...]))
+            || (Self.stopVerbs.contains(verb) && Self.startsStopClause(words, at: clauseStart))
+            || Self.startsRepeat(words, at: clauseStart)
+        let bareAllowed = Self.shortObjectVerbs.contains(verb) || opensWithCommand
+        let minimumLength = opensWithCommand ? 1 : 2
         var index = clauseStart + 1
         while index < words.count {
             let word = words[index]
-            if Self.connectors.contains(word), let verbIndex = verbIndex(in: words, after: index) {
+            if Self.connectors.contains(word), let verbIndex = verbIndex(in: words, after: index, clauseStart: clauseStart) {
                 return (index, verbIndex)
             }
-            if Self.actionVerbs.contains(word), tokens[index - 1].punctuationAfter {
+            if Self.opensClause(words, at: index, clauseStart: clauseStart), tokens[index - 1].punctuationAfter {
                 return (index, index)
             }
-            if bareAllowed, Self.bareImperatives.contains(word), index - clauseStart >= 2,
-               !Self.nounMarkers.contains(words[index - 1]) {
+            // "vai pro x.com rola…": the "com" of an address is no preposition.
+            if bareAllowed, index - clauseStart >= minimumLength,
+               !Self.nounMarkers.contains(words[index - 1]) || transcript.continuesAddress(index - 1),
+               (Self.bareImperatives.contains(word) && Self.cutsWithoutPunctuation(words, at: index))
+                || (Self.startsRepeat(words, at: index)
+                    && Self.isFinishedScroll(Array(words[clauseStart..<index]))) {
                 return (index, index)
             }
             index += 1
@@ -184,11 +231,61 @@ public struct LiveSpeechSegmenter: Sendable {
         return nil
     }
 
+    private static func startsRepeat(_ words: [String], at index: Int) -> Bool {
+        repeatWords.contains(words[index]) || repeatPhrases.contains { words[index...].starts(with: $0) }
+    }
+
+    /// A scroll clause that says which way ("rola pra baixo", "scroll down"), or a repeat: "more" may follow it.
+    private static func isFinishedScroll(_ before: [String]) -> Bool {
+        guard let first = before.first else { return false }
+        if before.count >= 2, scrollVerbs.contains(first), scrollDirections.contains(before[1]) { return true }
+        return startsRepeat(before, at: 0)
+    }
+
+    /// Whether word `index` starts a clause after a comma or a connector: an action verb, a stop, or a repeat.
+    private static func opensClause(_ words: [String], at index: Int, clauseStart: Int) -> Bool {
+        let word = words[index]
+        if actionVerbs.contains(word) { return true }
+        if stopVerbs.contains(word) { return startsStopClause(words, at: index) }
+        guard index > clauseStart else { return false }
+        // "scroll, down" is one clause: a scroll verb alone is not a finished clause to repeat.
+        let before = words[clauseStart..<index]
+        if before.count == 1, let first = before.first, scrollVerbs.contains(first) { return false }
+        if repeatWords.contains(word) { return true }
+        return repeatPhrases.contains { words[index...].starts(with: $0) }
+    }
+
+    /// "para" alone, or before the media it pauses or a verb, is a stop; "para mim", "para o café" is not.
+    static func startsStopClause(_ words: [String], at index: Int) -> Bool {
+        guard words[index] == "para" else { return true }
+        guard index + 1 < words.count else { return true }
+        let next = words[index + 1]
+        if mediaNouns.contains(next) || actionVerbs.contains(next) { return true }
+        if ["o", "a", "os", "as"].contains(next), index + 2 < words.count, mediaNouns.contains(words[index + 2]) { return true }
+        return false
+    }
+
+    /// A word that cuts a clause with no punctuation before it: the old verbs always; the screen verbs only when
+    /// what follows is a known screen command ("show me what I should take" is no command to take anything).
+    private static func cutsWithoutPunctuation(_ words: [String], at index: Int) -> Bool {
+        let word = words[index]
+        guard gatedScreenVerbs.contains(word) else { return true }
+        let rest = Array(words[index...])
+        if scrollVerbs.contains(word) { return rest.count >= 2 && scrollDirections.contains(rest[1]) }
+        if shortScrollVerbs.contains(word) { return true }
+        switch word {
+        case "vai": return rest.count >= 3 && ["pro", "pra", "para", "ao", "a", "na", "no"].contains(rest[1])
+        case "go": return rest.count >= 3 && rest[1] == "to"
+        case "take": return rest.count >= 4 && rest[1] == "me" && rest[2] == "to"
+        default: return MediaCommands.startsWithIntent(words: rest)
+        }
+    }
+
     /// The action verb after one or more connectors ("e cria", "e aí cria"), if the next word is one.
-    private func verbIndex(in words: [String], after connector: Int) -> Int? {
+    private func verbIndex(in words: [String], after connector: Int, clauseStart: Int) -> Int? {
         var index = connector + 1
         while index < words.count, Self.connectors.contains(words[index]) { index += 1 }
-        guard index < words.count, Self.actionVerbs.contains(words[index]) else { return nil }
+        guard index < words.count, Self.opensClause(words, at: index, clauseStart: clauseStart) else { return nil }
         return index
     }
 
@@ -196,7 +293,7 @@ public struct LiveSpeechSegmenter: Sendable {
     /// nothing visibly starts after it.
     static func clauseEnd(in tokens: LiveSpeechTokens, from start: Int) -> Int {
         guard start < tokens.tokens.count else { return tokens.tokens.count }
-        return LiveSpeechSegmenter().boundary(in: tokens.words, tokens: tokens.tokens, clauseStart: start)?.end
+        return LiveSpeechSegmenter().boundary(in: tokens, clauseStart: start)?.end
             ?? tokens.tokens.count
     }
 
@@ -218,7 +315,9 @@ public struct LiveSpeechSegmenter: Sendable {
 /// What a clause would do, for the logs and the pill (never the words themselves).
 public enum LiveSpeechClauseKind: String, Hashable, Sendable {
     /// `newItem`: any other new item made with Command-N (a document, a message…).
-    case open, newNote, newWindow, newTab, newItem, search, other
+    /// `scroll`: a local scroll. `screen`: a `ScreenIntent` (full screen, media, seek…). `navigation`: a
+    /// navigation key with no modifier (arrows, page up/down, home/end, Escape).
+    case open, newNote, newWindow, newTab, newItem, search, scroll, screen, navigation, other
 
     /// A new note, window, tab or other item, created with its shortcut in the app in front.
     public var createsItem: Bool { [.newNote, .newWindow, .newTab, .newItem].contains(self) }
@@ -228,7 +327,14 @@ public enum LiveSpeechClauseKind: String, Hashable, Sendable {
 public struct LiveSpeechRequest: Hashable, Sendable {
     public enum Kind: Hashable, Sendable {
         case immediate(Transcript)
+        /// A clause the local path does not run alone: its own turn now (the session routes it, safety gate
+        /// included), in the serial queue after the clauses before it, while the person goes on speaking.
+        case clauseTurn(Transcript)
         case finalTurn(Transcript)
+        /// A stop said while the shortcut is held ("para", "pare", "stop", "cancela", "pausa" alone). The panel runs
+        /// it at once, never behind the queue: it interrupts the turn running and drops the clauses emitted before
+        /// it that have not started. The clauses after it run as usual.
+        case stop(Transcript)
         case finalHandled
         case deferred(String)
         case corrected(alreadyActed: String, final: String)
@@ -261,7 +367,8 @@ public struct LiveSpeechRequest: Hashable, Sendable {
         case .newTab: "Abri uma nova aba"
         case .newItem: "Criei um item novo"
         case .search: "Abri a busca"
-        case .other: nil
+        case .scroll: "Rolei a página"
+        case .screen, .navigation, .other: nil
         }
     }
 
@@ -274,19 +381,39 @@ public struct LiveSpeechRequest: Hashable, Sendable {
 
 /// Reconciles partial clauses with the recognizer's final correction.
 ///
-/// While the shortcut is held, a clause runs at once only when the local path resolves it alone and it is
-/// harmless: opening an installed app named exactly (low risk), a new note/window/tab (`Cmd+N`/`Cmd+T`) in
-/// the app this same request opened, or a web search. Anything else, and everything after it, waits for the
-/// release and the normal turn with the safety gate. The final transcript is then cut after what already ran.
+/// While the shortcut is held, a clause runs at once when the local path resolves it alone and it is harmless:
+/// opening an installed app named exactly (low risk), a new note/window/tab (`Cmd+N`/`Cmd+T`) in the app this
+/// same request opened, a web search, a scroll, a screen command (`ScreenIntent`, the continuous scroll aside)
+/// or a navigation key. Any other clause becomes a turn of its own (`clauseTurn`): the session routes it with
+/// its safety gate, after the clauses before it and on the screen they left, and it holds back none of the
+/// clauses after it. Only a site clause that the rest of the request goes on with, a continuous scroll, or a
+/// clause the panel could not run, waits for the release with everything after it. The final transcript is
+/// then cut after what already ran; when it contradicts a clause that ran, nothing more runs (`corrected`).
 public struct LiveSpeechCoordinator: Sendable {
     private struct Acted: Sendable {
         var segment: LiveSpeechSegment
         var clause: LiveSpeechClauseKind
         var transcriptID: UUID
-        /// What it did: the final may write the clause with other words and still ask for this.
-        var action: Action
+        /// What it did: the final may write the clause with other words and still ask for this. Both nil for a
+        /// clause turn the local path does not understand.
+        var action: Action?
+        var intent: ScreenIntent?
         var application: FastPathApplication?
+        /// The local action line before it ran ("desce mais" reads it).
+        var lineBefore: String?
     }
+
+    /// What the local path makes of one clause.
+    struct Reading {
+        var kind: LiveSpeechClauseKind
+        var action: Action?
+        var intent: ScreenIntent?
+        /// The clause is a stop phrase ("para", "pare", "stop"), not a pause of the media.
+        var isStop = false
+    }
+
+    /// Keys that only move around: harmless to press at once, never typing into a field.
+    static let navigationKeys: Set<String> = ["escape", "home", "end", "page-up", "page-down", "up", "down", "left", "right"]
 
     /// Imperatives the local grammar does not take yet, said the way people say them ("crie uma nova nota").
     /// Only an early clause is rewritten, and only its first word, so the session's local path runs it.
@@ -297,6 +424,8 @@ public struct LiveSpeechCoordinator: Sendable {
     private var lastChange: ContinuousClock.Instant?
     private var acted: [Acted] = []
     private var openedApplication: FastPathApplication?
+    /// The last local action that ran early, as a line: "desce mais" after a scroll goes on with it.
+    private var lastLocalActionLine: String?
     private var hasDeferred = false
     private var finished = false
     private var finalTranscript: Transcript?
@@ -304,6 +433,8 @@ public struct LiveSpeechCoordinator: Sendable {
     private let applicationNames: (@Sendable () -> [String])?
     private let createsAfterPause: Bool
     private let now: @Sendable () -> ContinuousClock.Instant
+    /// Tests only: decides a clause before the grammar does (nil lets the grammar decide).
+    private let decide: (@Sendable (Transcript, String?) -> FastPathDecision?)?
 
     /// `applicationNames`: installed app names, local only. With them, an opening runs as soon as its app name
     /// is stable and no other app's name continues it ("abre as notas" before the person says what comes next).
@@ -316,10 +447,22 @@ public struct LiveSpeechCoordinator: Sendable {
         createsAfterPause: Bool = true,
         now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }
     ) {
+        self.init(fastPath: fastPath, applicationNames: applicationNames, createsAfterPause: createsAfterPause,
+                  now: now, decide: nil)
+    }
+
+    init(
+        fastPath: FastPathEngine = FastPathEngine(),
+        applicationNames: (@Sendable () -> [String])? = nil,
+        createsAfterPause: Bool = true,
+        now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now },
+        decide: (@Sendable (Transcript, String?) -> FastPathDecision?)?
+    ) {
         self.fastPath = fastPath
         self.applicationNames = applicationNames
         self.createsAfterPause = createsAfterPause
         self.now = now
+        self.decide = decide
     }
 
     /// Clauses that already ran while the person was speaking.
@@ -346,9 +489,12 @@ public struct LiveSpeechCoordinator: Sendable {
             let next = index + 1 < ingested.ready.count ? ingested.ready[index + 1] : ingested.tail
             requests.append(request(for: segment, next: next))
         }
-        if !hasDeferred, let tail = ingested.tail {
+        if let tail = ingested.tail {
             let paused = createsAfterPause && lastChange.duration(to: now()) >= LiveSpeechSegmenter.pauseDelay
-            if let opening = stableTailOpening(tail) ?? (paused ? pausedTailCreation(tail) : nil) {
+            let opening: LiveSpeechRequest? = hasDeferred
+                ? (paused ? pausedStop(tail) : nil)
+                : stableTailOpening(tail) ?? (paused ? pausedTailClause(tail) : nil)
+            if let opening {
                 segmenter.consumeTail()
                 requests.append(opening)
             }
@@ -370,7 +516,9 @@ public struct LiveSpeechCoordinator: Sendable {
     }
 
     private mutating func request(for segment: LiveSpeechSegment, next: LiveSpeechSegment? = nil) -> LiveSpeechRequest {
-        let clause = classify(segment.text)
+        let clause = classify(segment.text, lastActionLine: lastLocalActionLine)
+        // A stop never waits: not behind a clause held for the release, not behind the queue.
+        if clause.isStop { return stopRequest(segment) }
         if hasDeferred {
             // The planner needs the screen left by the previous turn. Queue this clause until release;
             // the serial controller then runs it in order with the normal safety checks.
@@ -383,32 +531,64 @@ public struct LiveSpeechCoordinator: Sendable {
             hasDeferred = true
             return LiveSpeechRequest(kind: .deferred(segment.text), detail: "Aguardando o fim da fala", clause: .search)
         }
+        if case .scrollContinuously? = clause.intent {
+            // A loop until "pare" would hold the queue, and the microphone, while the person still speaks: it
+            // and what follows wait for the release.
+            hasDeferred = true
+            return LiveSpeechRequest(kind: .deferred(segment.text), detail: "Aguardando o fim da fala", clause: .screen)
+        }
         if let immediate = immediate(segment, clause: clause) { return immediate }
-        // No early planner for unknown/risky clauses: the final turn owns them and the safety gate.
-        hasDeferred = true
-        return LiveSpeechRequest(kind: .deferred(segment.text), detail: "Aguardando o fim da fala", clause: clause.kind)
+        // Unknown, risky or for the model: a turn of its own, with the safety gate, after the ones before it.
+        let transcript = Self.transcript(Self.canonical(segment.text))
+        acted.append(Acted(segment: segment, clause: clause.kind, transcriptID: transcript.id, action: clause.action,
+                           intent: clause.intent, lineBefore: lastLocalActionLine))
+        return LiveSpeechRequest(kind: .clauseTurn(transcript), detail: "Fazendo este trecho", clause: clause.kind)
     }
 
-    private mutating func immediate(_ segment: LiveSpeechSegment,
-                                    clause: (kind: LiveSpeechClauseKind, action: Action?)) -> LiveSpeechRequest? {
-        guard let action = clause.action else { return nil }
+    /// A stop clause as a request of its own. It counts as done for the final's cut, except after a clause held for
+    /// the release: the final then starts at that clause and carries the stop in its own words.
+    private mutating func stopRequest(_ segment: LiveSpeechSegment) -> LiveSpeechRequest {
         let transcript = Self.transcript(Self.canonical(segment.text))
+        if !hasDeferred {
+            acted.append(Acted(segment: segment, clause: .other, transcriptID: transcript.id, action: nil, intent: nil,
+                               lineBefore: lastLocalActionLine))
+        }
+        return LiveSpeechRequest(kind: .stop(transcript), detail: "Parando", clause: .other)
+    }
+
+    private mutating func immediate(_ segment: LiveSpeechSegment, clause: Reading) -> LiveSpeechRequest? {
+        let transcript = Self.transcript(Self.canonical(segment.text))
+        guard let action = clause.action else {
+            // A screen command is resolved on the screen without a model; the continuous scroll never runs early.
+            guard let intent = clause.intent, !intent.isContinuous else { return nil }
+            acted.append(Acted(segment: segment, clause: .screen, transcriptID: transcript.id, intent: intent,
+                               lineBefore: lastLocalActionLine))
+            return LiveSpeechRequest(kind: .immediate(transcript), detail: "Ajustando a tela", clause: .screen)
+        }
         switch action {
         case let .openApplication(name):
             // The grammar already resolved this complete clause, by ear if need be ("not ion" for "Notion"): the
             // name in the action is the app's own, which resolves exactly.
             guard let app = lowRiskApplication(named: name, action: action), app.displayName == name else { return nil }
             openedApplication = app
-            acted.append(Acted(segment: segment, clause: .open, transcriptID: transcript.id, action: action, application: app))
+            acted.append(Acted(segment: segment, clause: .open, transcriptID: transcript.id, action: action, application: app,
+                               lineBefore: lastLocalActionLine))
             return LiveSpeechRequest(kind: .immediate(transcript), detail: "Abrindo \(app.displayName)",
                                      clause: .open, application: app)
+        // Both run in the session's turn, through its safety gate with the real target, like any early clause.
+        // A scroll is low risk by the classifier's own table; a navigation key moves, never types.
+        case let .press(combo) where combo.modifiers.isEmpty && Self.navigationKeys.contains(combo.key):
+            return localAction(segment, action: action, transcript: transcript, clause: .navigation,
+                               detail: "Apertando a tecla")
+        case .scroll:
+            return localAction(segment, action: action, transcript: transcript, clause: .scroll, detail: "Rolando a página")
         case let .press(combo):
-            // Only creation, never arbitrary shortcuts (send/delete/close/save stay deferred), and only in the
-            // app this request opened: Cmd+N must never land in whatever happened to be in front.
+            // Only creation, never arbitrary shortcuts (send/delete/close/save are turns), and only in the app
+            // this request opened: Cmd+N must never land in whatever happened to be in front.
             guard combo.modifiers == [.command], ["n", "t"].contains(combo.key),
                   let app = openedApplication else { return nil }
             acted.append(Acted(segment: segment, clause: clause.kind, transcriptID: transcript.id, action: action,
-                               application: app))
+                               application: app, lineBefore: lastLocalActionLine))
             let detail = switch clause.kind {
             case .newTab: "Criando uma nova aba"
             case .newItem: "Criando um item novo"
@@ -417,19 +597,30 @@ public struct LiveSpeechCoordinator: Sendable {
             return LiveSpeechRequest(kind: .immediate(transcript), detail: detail, clause: clause.kind, application: app)
         case let .openURL(url):
             guard ["http", "https"].contains(url.scheme?.lowercased()) else { return nil }
-            acted.append(Acted(segment: segment, clause: .search, transcriptID: transcript.id, action: action))
+            acted.append(Acted(segment: segment, clause: .search, transcriptID: transcript.id, action: action,
+                               lineBefore: lastLocalActionLine))
             return LiveSpeechRequest(kind: .immediate(transcript), detail: "Abrindo a busca", clause: .search)
         default:
             return nil
         }
     }
 
+    /// A scroll or a navigation key: it runs at once, and what follows ("desce mais") may go on with it.
+    private mutating func localAction(_ segment: LiveSpeechSegment, action: Action, transcript: Transcript,
+                                      clause: LiveSpeechClauseKind, detail: String) -> LiveSpeechRequest {
+        acted.append(Acted(segment: segment, clause: clause, transcriptID: transcript.id, action: action,
+                           lineBefore: lastLocalActionLine))
+        if let line = try? action.line { lastLocalActionLine = line }
+        return LiveSpeechRequest(kind: .immediate(transcript), detail: detail, clause: clause)
+    }
+
+
     /// "abre as notas" with nothing after it yet: run it when the grammar resolved it to an installed app (the
     /// name as heard, or written the way a recognizer writes it) and no installed app's name continues it
     /// ("abre o Safari" waits: "Safari Technology Preview" might follow).
     private mutating func stableTailOpening(_ tail: LiveSpeechSegment) -> LiveSpeechRequest? {
         guard let names = applicationNames?() else { return nil }
-        let clause = classify(tail.text)
+        let clause = classify(tail.text, lastActionLine: lastLocalActionLine)
         guard clause.kind == .open, case let .openApplication(name)? = clause.action,
               let app = lowRiskApplication(named: name, action: .openApplication(name: name)), app.displayName == name else { return nil }
         let spoken = Self.object(of: tail.words).joined(separator: " ")
@@ -447,10 +638,16 @@ public struct LiveSpeechCoordinator: Sendable {
         return immediate(tail, clause: clause)
     }
 
-    /// "crie uma nova nota" and then a pause: the person finished the clause.
-    private mutating func pausedTailCreation(_ tail: LiveSpeechSegment) -> LiveSpeechRequest? {
-        let clause = classify(tail.text)
-        guard clause.kind.createsItem else { return nil }
+    /// A stop said last, with a clause held for the release before it: it still runs after a pause.
+    private mutating func pausedStop(_ tail: LiveSpeechSegment) -> LiveSpeechRequest? {
+        classify(tail.text, lastActionLine: lastLocalActionLine).isStop ? stopRequest(tail) : nil
+    }
+
+    /// "crie uma nova nota", "rola pra baixo" or "tela cheia" and then a pause: the person finished the clause.
+    private mutating func pausedTailClause(_ tail: LiveSpeechSegment) -> LiveSpeechRequest? {
+        let clause = classify(tail.text, lastActionLine: lastLocalActionLine)
+        if clause.isStop { return stopRequest(tail) }
+        guard clause.kind.createsItem || [.scroll, .screen, .navigation].contains(clause.kind) else { return nil }
         return immediate(tail, clause: clause)
     }
 
@@ -478,31 +675,43 @@ public struct LiveSpeechCoordinator: Sendable {
 
     static func canonical(_ text: String) -> String {
         let tokens = LiveSpeechTokens(text)
+        // "up" or "down" alone, after a scroll: the way to scroll.
+        if tokens.tokens.count == 1, let only = tokens.tokens.first, ["up", "down"].contains(only.word) {
+            return "scroll " + only.word
+        }
         guard let first = tokens.tokens.first, let verb = canonicalVerbs[first.word] else { return text }
         return verb + text[first.range.upperBound...]
     }
 
-    private func classify(_ text: String) -> (kind: LiveSpeechClauseKind, action: Action?) {
-        let decision = fastPath.evaluate(transcript: Self.transcript(Self.canonical(text)), sessionOpen: true,
-                                         snapshot: nil, lastActionLine: nil)
-        guard decision.route == .local, !decision.stop, decision.clarification == nil, decision.actions.count == 1 else {
-            return (.other, nil)
+    private func classify(_ text: String, lastActionLine: String? = nil) -> Reading {
+        let transcript = Self.transcript(Self.canonical(text))
+        let decision = decide?(transcript, lastActionLine)
+            ?? fastPath.evaluate(transcript: transcript, sessionOpen: true, snapshot: nil, lastActionLine: lastActionLine)
+        if decision.route == .local, decision.stop { return Reading(kind: .other, isStop: true) }
+        guard decision.route == .local, !decision.stop, decision.clarification == nil else {
+            return Reading(kind: .other)
         }
+        if decision.actions.isEmpty, let intent = decision.intent { return Reading(kind: .screen, intent: intent) }
+        guard decision.actions.count == 1 else { return Reading(kind: .other) }
         let action = decision.actions[0]
         switch action {
-        case .openApplication: return (.open, action)
-        case .openURL: return (.search, action)
-        case let .press(combo) where combo.modifiers == [.command] && combo.key == "t": return (.newTab, action)
+        case .openApplication: return Reading(kind: .open, action: action)
+        case .openURL: return Reading(kind: .search, action: action)
+        case .scroll: return Reading(kind: .scroll, action: action)
+        case let .press(combo) where combo.modifiers.isEmpty && Self.navigationKeys.contains(combo.key):
+            return Reading(kind: .navigation, action: action)
+        case let .press(combo) where combo.modifiers == [.command] && combo.key == "t": return Reading(kind: .newTab, action: action)
         case let .press(combo) where combo.modifiers == [.command] && combo.key == "n":
             let normalized = TextNormalizer.normalize(Self.canonical(text))
             let words = TextNormalizer.words(FastPathEngine.stripRequestLeadIns(normalized))
-            switch NewItemRequest.match(ArraySlice(words))?.item {
-            case .note?: return (.newNote, action)
-            case .window?: return (.newWindow, action)
-            case .other?: return (.newItem, action)
-            case .tab?, nil: return (words.contains("janela") || words.contains("window") ? .newWindow : .newNote, action)
+            let kind: LiveSpeechClauseKind = switch NewItemRequest.match(ArraySlice(words))?.item {
+            case .note?: .newNote
+            case .window?: .newWindow
+            case .other?: .newItem
+            case .tab?, nil: words.contains("janela") || words.contains("window") ? .newWindow : .newNote
             }
-        default: return (.other, action)
+            return Reading(kind: kind, action: action)
+        default: return Reading(kind: .other, action: action)
         }
     }
 
@@ -578,12 +787,17 @@ public struct LiveSpeechCoordinator: Sendable {
         let sameLength = start + clause.segment.words.count
         // The clause as the grammar cuts the final decides when the local path understands it; the span as long
         // as what ran covers a cut the rewrite moved.
-        for end in [LiveSpeechSegmenter.clauseEnd(in: tokens, from: start), min(sameLength, words.count)] where end > start {
-            guard let action = classify(tokens.text(of: start..<end)).action else { continue }
-            return action == clause.action ? end : nil
+        let finalEnd = LiveSpeechSegmenter.clauseEnd(in: tokens, from: start)
+        for end in [finalEnd, min(sameLength, words.count)] where end > start {
+            let reading = classify(tokens.text(of: start..<end), lastActionLine: clause.lineBefore)
+            guard reading.action != nil || reading.intent != nil else { continue }
+            return reading.action == clause.action && reading.intent == clause.intent ? end : nil
         }
         // Nothing there that the local path understands: one misheard word keeps the clause, more is a change.
         guard sameLength <= words.count else { return nil }
+        // A clause turn the local path never understood: the final cutting it longer asks for something else
+        // ("take me to X" ran, the final says "take me to the news site").
+        if clause.action == nil, clause.intent == nil, finalEnd > sameLength { return nil }
         let differing = zip(words[start..<sameLength], clause.segment.words).filter { $0 != $1 }.count
         return differing <= 1 ? sameLength : nil
     }
@@ -597,5 +811,13 @@ public struct LiveSpeechCoordinator: Sendable {
         let rest = done.dropFirst().map { $0.prefix(1).lowercased() + $0.dropFirst() }
         let list = rest.isEmpty ? first : ([first] + rest.dropLast()).joined(separator: ", ") + " e " + rest.last!
         return "\(list), mas a fala final mudou esse trecho. Parei aqui."
+    }
+}
+
+extension ScreenIntent {
+    /// A loop that runs until a stop phrase: never early, while the person still speaks.
+    var isContinuous: Bool {
+        if case .scrollContinuously = self { return true }
+        return false
     }
 }

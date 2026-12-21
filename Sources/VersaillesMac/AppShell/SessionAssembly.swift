@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import VersaillesCore
 import VersaillesPlatform
@@ -17,9 +18,16 @@ public struct RoutingServices: Sendable {
         var config = FastPathConfig.default
         config.appAliases["calculadora"] = "com.apple.calculator"
         config.appAliases["calculator"] = "com.apple.calculator"
+        // "abre o X": a short name that is no installed app opens the site the browsers' history knows by it. The
+        // index refreshes in the background, at most every few minutes; a lookup never waits for it.
+        let sites = BrowserHistorySites.shared
+        if applications != nil { sites.refreshIfStale() }
         fastPath = FastPathEngine(
             config: config,
-            appResolver: applications.map { DefaultBrowserApplicationResolver(base: $0, defaultBrowser: DefaultBrowser.current) }
+            appResolver: applications.map {
+                DefaultBrowserApplicationResolver(base: $0, defaultBrowser: DefaultBrowser.current,
+                                                  knownSite: { sites.site(named: $0) })
+            }
         )
     }
 
@@ -191,7 +199,7 @@ struct InvokedRouter: TurnRouter, InvocationFastPathProviding, DirectTextWriting
         guard transcript.isFinal else { return .ignore }
         let snapshot = Self.externalSnapshot(context.snapshot, metadata: context.observationMetadata)
         let session = RouterSessionContext(sessionOpen: context.sessionOpen,
-            lastActionLine: context.history.last?.redactedLine, actionHistory: context.history,
+            lastActionLine: context.history.last?.redactedLine ?? context.recentScrollLine, actionHistory: context.history,
             snapshotGeneration: context.snapshotGeneration, screenImageFrameInPoints: context.screenImageFrameInPoints,
             observationMetadata: context.observationMetadata)
         // Keep the spoken explanation for an unavailable route.
@@ -207,6 +215,7 @@ struct InvokedRouter: TurnRouter, InvocationFastPathProviding, DirectTextWriting
         // The person pressed the shortcut on purpose: a request set aside is answered on the pill, never with
         // silence ("thinking" then idle in 60 ms, nothing done and nothing said).
         case .ignored: return .local(steps: [], spokenReply: setAsideReply(transcript, context: context, snapshot: snapshot))
+        case let .continuous(request, _): return .continuous(request)
         case .steps: return .ignore
         }
     }
@@ -315,11 +324,17 @@ public struct SessionAssembly: Sendable {
                                       logSink: StderrLogSink())
         let voice = VoicePipeline(dependencies: .init(audioInput: microphone, speechToText: speech,
                                                       textToSpeech: synthesis, audioOutput: speakers))
+        // While a continuous scroll runs, the same microphone hears only stop phrases, recognized on this Mac
+        // whatever recognizer the person chose for requests. It never asks for the microphone permission.
+        let stopListener = StopOnlyListener(
+            audioInput: microphone, recognizer: (speech as? AppleSpeechProvider) ?? AppleSpeechProvider(),
+            mayOpenMicrophone: { AVCaptureDevice.authorizationStatus(for: .audio) == .authorized },
+            diagnostics: { ShortcutTrace.log($0) })
         return SessionCoordinator(dependencies: .init(router: router, gate: makeGate(), executor: executor,
             observer: observer, voice: voice, overlay: overlay, journal: journal, eventBus: events,
             userActivity: filtered, gateContextEnrichmentProvider: gateEnrichment,
             diagnostics: { ShortcutTrace.log($0) }, frontWaiter: WorkspaceFrontApplicationWaiter(),
-            newItemMenuProbe: AXNewItemMenuProbe()),
+            newItemMenuProbe: AXNewItemMenuProbe(), stopListener: stopListener),
             configuration: .init(silentMode: silent, reopenListeningOnAsk: reopenListeningOnAsk),
             applicationResolver: installedApplications)
     }
@@ -352,3 +367,6 @@ public struct SessionAssembly: Sendable {
         return .succeeded
     }
 }
+
+/// Apple's recognizer runs on this Mac (`SpeechAnalyzer`): it may serve the stop-only microphone.
+extension AppleSpeechProvider: OnDeviceSpeechRecognizing {}

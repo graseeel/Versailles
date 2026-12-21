@@ -68,8 +68,19 @@ public enum InvocationTurnEnding: Hashable, Sendable {
     case asked
 }
 
+/// How a clause said while the shortcut was held ended, as far as the panel is concerned.
+public enum InvocationClauseEnding: Hashable, Sendable {
+    /// It ran (done, failed, refused or stopped: the session says which on its own).
+    case handled
+    /// The router took it for words not addressed to the assistant: nothing ran, and nothing says so but the panel.
+    case ignored
+}
+
 public protocol InvocationTurnCoordinating: Sendable {
     func runTurn(transcript: Transcript) async
+    /// Runs a clause said while the shortcut was held, as a turn of its own, and says whether the session ignored it.
+    /// By default it runs `runTurn` and the clause counts as handled.
+    func runClauseTurn(transcript: Transcript) async -> InvocationClauseEnding
     /// Runs a request typed or spoken in the panel and says how it ended. By default it runs `runTurn` and the turn
     /// counts as finished.
     func runSubmittedTurn(transcript: Transcript) async -> InvocationTurnEnding
@@ -79,6 +90,9 @@ public protocol InvocationTurnCoordinating: Sendable {
     func interrupt() async
     /// Stops the running request, saying what stopped it: the shortcut pressed again, or Escape.
     func interrupt(source: InterruptSource) async
+    /// Stops the running request while the person still holds the shortcut and talks ("para" said in the middle):
+    /// the microphone the panel listens with stays open. By default the same as `interrupt(source:)`.
+    func interruptKeepingMicrophone(source: InterruptSource) async
     /// A partial of the speech still being held, for speculation only; never executes anything.
     func speculate(partial: Transcript) async
 }
@@ -97,6 +111,15 @@ extension InvocationTurnCoordinating {
 
     public func interrupt(source: InterruptSource) async {
         await interrupt()
+    }
+
+    public func runClauseTurn(transcript: Transcript) async -> InvocationClauseEnding {
+        await runTurn(transcript: transcript)
+        return .handled
+    }
+
+    public func interruptKeepingMicrophone(source: InterruptSource) async {
+        await interrupt(source: source)
     }
 }
 
@@ -126,6 +149,17 @@ public struct InvocationCoordinatorAdapter: InvocationTurnCoordinating {
 
     public func interrupt(source: InterruptSource) async {
         await session.interrupt(source: source)
+    }
+
+    /// The session marks a turn it ignored with `turnFinished` "ignored", buffered before `runTurn` returns.
+    public func runClauseTurn(transcript: Transcript) async -> InvocationClauseEnding {
+        let completion = await TurnCompletion(session: session)
+        await session.runTurn(transcript: transcript)
+        return await completion.endedIgnored() ? .ignored : .handled
+    }
+
+    public func interruptKeepingMicrophone(source: InterruptSource) async {
+        await session.interrupt(source: source, keepsMicrophone: true)
     }
 
     public func speculate(partial: Transcript) async {
@@ -202,6 +236,12 @@ public final class InvocationPanelController {
     private var liveSpeechCreatedItem: AppRef?
     /// The session reported an error during the early clause running now (the pill shows it instead of what was done).
     private var liveSpeechActionFailed = false
+    /// A turn of the live speech queue (an early clause or the final) is running in the session now.
+    private var liveSpeechTurnRunning = false
+    /// A stop said while holding, on its way to the session. Nothing queued starts before it arrives.
+    private var liveSpeechStopTask: Task<Void, Never>?
+    /// The session ignored a clause said while holding: the end says so instead of closing as done.
+    private var liveSpeechIgnoredClause = false
     /// Why the listening ended was written for this opening.
     private var listeningEndLogged = false
     /// The session behind the pill stopped while an error showed: the shortcut then only closes the error.
@@ -316,6 +356,7 @@ public final class InvocationPanelController {
         liveSpeechFinalHandled = false
         liveSpeechCreatedItem = nil
         liveSpeechActionFailed = false
+        liveSpeechIgnoredClause = false
         sessionStoppedBehindFailure = false
         listeningEndLogged = false
         voiceReleased = false
@@ -345,6 +386,8 @@ public final class InvocationPanelController {
         case .tap:
             logListeningEnd("tap")
             ShortcutTrace.log("hold ended as a tap: typing, audio discarded")
+            // The speech is thrown away for typing: a clause of it still running stops too, as on Escape.
+            interruptRunningLiveTurn(source: .shortcut, reason: "tap")
             finalVoiceTranscript = nil
             resetLiveSpeech()
             stopMicrophone()
@@ -504,7 +547,7 @@ public final class InvocationPanelController {
                 )
             case .submitVoice:
                 if liveSpeechFinalHandled {
-                    if model.phase == .listening, liveSpeechHadEarlyAction { close() }
+                    if model.phase == .listening, liveSpeechHadEarlyAction { finishLiveSpeech() }
                 } else if let finalVoiceTranscript {
                     submit(finalVoiceTranscript, kind: .voice)
                 } else {
@@ -700,7 +743,7 @@ public final class InvocationPanelController {
                 ShortcutTrace.log("live: final dedup skipped=\(request.skippedClauses) remaining-chars=0")
             case .corrected:
                 ShortcutTrace.log("live: final corrected an executed clause skipped=0 final-chars=\(finalCharacters)", level: .warning)
-            case .immediate, .deferred:
+            case .immediate, .clauseTurn, .deferred, .stop:
                 break
             }
         }
@@ -720,30 +763,61 @@ public final class InvocationPanelController {
 
     private func enqueueLiveRequests(_ requests: [LiveSpeechRequest]) {
         guard !requests.isEmpty else { return }
+        var incoming: [LiveSpeechRequest] = []
         for request in requests {
             switch request.kind {
-            case .immediate, .deferred: ShortcutTrace.log("live: clause ready kind=\(request.clause.rawValue)")
+            case .immediate, .clauseTurn, .deferred: ShortcutTrace.log("live: clause ready kind=\(request.clause.rawValue)")
+            case .stop: ShortcutTrace.log("live: clause ready kind=stop")
             default: break
             }
+            switch request.kind {
+            case .stop:
+                // Never queued: behind the turn running it would arrive when there is nothing left to stop.
+                incoming.removeAll(where: Self.isEarlyClause)
+                stopLiveSpeech()
+            case .corrected:
+                // The final rewrote a clause already run: nothing said after it may run before the person hears so.
+                let dropped = liveSpeechQueue.count(where: Self.isPendingClause) + incoming.count(where: Self.isPendingClause)
+                liveSpeechQueue.removeAll(where: Self.isPendingClause)
+                incoming.removeAll(where: Self.isPendingClause)
+                if dropped > 0 { ShortcutTrace.log("live: correction dropped queued=\(dropped)") }
+                incoming.append(request)
+            default:
+                incoming.append(request)
+            }
         }
-        liveSpeechQueue.append(contentsOf: requests)
+        guard !incoming.isEmpty else { return }
+        liveSpeechQueue.append(contentsOf: incoming)
         guard liveSpeechQueueTask == nil else { return }
         liveSpeechQueueTask = Task { [weak self] in
             guard let self else { return }
             while !liveSpeechQueue.isEmpty, !Task.isCancelled {
+                if let stop = liveSpeechStopTask {
+                    // A stop on its way reaches the session before the next clause does.
+                    await stop.value
+                    if liveSpeechStopTask == stop { liveSpeechStopTask = nil }
+                    continue
+                }
                 let request = liveSpeechQueue.removeFirst()
                 switch request.kind {
                 case .finalHandled:
                     liveSpeechFinalHandled = true
-                    if isOpen { close() }
-                case let .immediate(transcript), let .finalTurn(transcript):
+                    if isOpen { finishLiveSpeech() }
+                case let .immediate(transcript), let .clauseTurn(transcript), let .finalTurn(transcript):
                     if case .finalTurn = request.kind { liveSpeechFinalHandled = true }
+                    // A clause said while held runs now, as a turn of its own: a local one at once, any other one
+                    // routed by the session with its safety gate. One at a time, each on the screen the previous
+                    // one left (the session reads it again at the start of every turn).
+                    let early: Bool = switch request.kind {
+                    case .immediate, .clauseTurn: true
+                    default: false
+                    }
                     model.update(phase: model.phase, mode: model.mode, announcement: request.detail, audioLevel: model.audioLevel)
                     if liveSpeechHadEarlyAction { liveSpeechNeedsFinalTurn = true }
                     // Held, the pill only shows: it never took the keyboard, so it stays, listening, while the early
                     // clause runs (field feedback, 20/12/2026: it vanished at every action). The final turn, after the
                     // release, gives the screen back as before.
-                    let keepsThePill: Bool = if case .immediate = request.kind { holding } else { false }
+                    let keepsThePill = early && holding
                     if !keepsThePill { await releaseFocus() }
                     guard !Task.isCancelled else { break }
                     if case .immediate = request.kind {
@@ -752,13 +826,14 @@ public final class InvocationPanelController {
                             // the release, in order, with the normal turn.
                             ShortcutTrace.log("live: not dispatched action=\(request.clause.rawValue) reason=app-not-in-front", level: .warning)
                             let replacement = liveSpeech?.revoke(request)
-                            liveSpeechQueue.removeAll { if case .immediate = $0.kind { true } else { false } }
+                            // Every clause after it goes to the final turn now, the turns for the session too.
+                            liveSpeechQueue.removeAll(where: Self.isEarlyClause)
                             if let replacement {
                                 // The release came while waiting: the final was cut as if this clause had run.
                                 liveSpeechQueue.removeAll {
                                     switch $0.kind {
                                     case .finalTurn, .finalHandled, .corrected: true
-                                    case .immediate, .deferred: false
+                                    case .immediate, .clauseTurn, .deferred, .stop: false
                                     }
                                 }
                                 logFinal(replacement, finalCharacters: finalVoiceTranscript?.text.count ?? 0)
@@ -769,17 +844,40 @@ public final class InvocationPanelController {
                         }
                         guard !Task.isCancelled else { break }
                         ShortcutTrace.log("live: dispatched action=\(request.clause.rawValue) app=\(request.application?.displayName ?? "-")")
+                    } else if case .clauseTurn = request.kind {
+                        ShortcutTrace.log("live: dispatched turn kind=\(request.clause.rawValue)")
                     }
+                    let began = ContinuousClock.now
                     liveSpeechActionFailed = false
+                    var ignored = false
+                    liveSpeechTurnRunning = true
                     if case .finalTurn = request.kind, let created = liveSpeechCreatedItem {
                         // The session may write straight into the note this utterance created (the direct-writing
                         // direct writing), once it checks the app is still in front with an empty field.
                         ShortcutTrace.log("live: final turn created-item app=\(created.name)")
                         await coordinator.runTurn(transcript: transcript, createdItemApplication: created)
+                    } else if case .clauseTurn = request.kind {
+                        ignored = await coordinator.runClauseTurn(transcript: transcript) == .ignored
                     } else {
                         await coordinator.runTurn(transcript: transcript)
                     }
-                    if case .immediate = request.kind, holding, isOpen, failureTask == nil, !liveSpeechActionFailed {
+                    liveSpeechTurnRunning = false
+                    if ignored {
+                        // "take me to X" taken for conversation: nothing ran, and the end must not say it was done.
+                        liveSpeechIgnoredClause = true
+                        liveSpeechActionFailed = true
+                        ShortcutTrace.log("live: clause ignored kind=\(request.clause.rawValue)", level: .warning)
+                        if holding, isOpen, failureTask == nil {
+                            model.update(phase: model.phase, mode: model.mode, announcement: Self.ignoredClauseDetail,
+                                         audioLevel: model.audioLevel)
+                        }
+                    }
+                    if early {
+                        let parts = began.duration(to: .now).components
+                        let milliseconds = parts.seconds * 1000 + parts.attoseconds / 1_000_000_000_000_000
+                        ShortcutTrace.log("live: clause done kind=\(request.clause.rawValue) ms=\(milliseconds)")
+                    }
+                    if early, holding, isOpen, failureTask == nil, !liveSpeechActionFailed {
                         // What was done, as a short line in the listening pill. Never "Pronto": the person still talks.
                         model.update(phase: model.phase, mode: model.mode, announcement: Self.doneDetail(for: request),
                                      audioLevel: model.audioLevel)
@@ -790,9 +888,12 @@ public final class InvocationPanelController {
                             liveSpeechCreatedItem = request.application.map {
                                 AppRef(bundleID: $0.bundleID, name: $0.displayName, pid: 0)
                             }
-                        case .open, .search, .other:
+                        case .open, .search, .scroll, .screen, .navigation, .other:
                             liveSpeechCreatedItem = nil
                         }
+                    } else if case .clauseTurn = request.kind {
+                        // The session did something else in front: the final no longer writes into a new item.
+                        liveSpeechCreatedItem = nil
                     }
                     liveSpeechHadEarlyAction = true
                     if !liveSpeechQueue.isEmpty { liveSpeechNeedsFinalTurn = true }
@@ -800,6 +901,9 @@ public final class InvocationPanelController {
                     liveSpeechNeedsFinalTurn = true
                     model.update(phase: model.phase, mode: model.mode, announcement: request.detail, audioLevel: model.audioLevel)
                     ShortcutTrace.log("live: deferred until release kind=\(request.clause.rawValue) chars=\(text.count)")
+                case .stop:
+                    // Handled when it arrives (`stopLiveSpeech`), never queued.
+                    break
                 case .corrected:
                     liveSpeechFinalHandled = true
                     liveSpeechHadEarlyAction = false
@@ -814,7 +918,7 @@ public final class InvocationPanelController {
             liveSpeechQueueTask = nil
             guard !Task.isCancelled, isOpen, !holding, holdReleased else { return }
             if liveSpeechFinalHandled {
-                if model.phase == .listening || model.phase == .submitting { close() }
+                if model.phase == .listening || model.phase == .submitting { finishLiveSpeech() }
                 return
             }
             if liveSpeechEndpointPending {
@@ -825,6 +929,70 @@ public final class InvocationPanelController {
                 handle(.endpointReached)
             }
         }
+    }
+
+    /// A clause that runs before the final and has not started yet.
+    nonisolated static func isEarlyClause(_ request: LiveSpeechRequest) -> Bool {
+        switch request.kind {
+        case .immediate, .clauseTurn: true
+        case .deferred, .finalTurn, .finalHandled, .corrected, .stop: false
+        }
+    }
+
+    /// A clause not started yet, early or held for the release.
+    nonisolated static func isPendingClause(_ request: LiveSpeechRequest) -> Bool {
+        if case .deferred = request.kind { return true }
+        return isEarlyClause(request)
+    }
+
+    /// What the pill says when the session ignored a clause said while holding.
+    nonisolated static let ignoredClauseDetail = "Não entendi um trecho; ele não foi feito"
+    /// What the end of the request says when a clause was ignored: never "Pedido concluído".
+    nonisolated static let ignoredClauseFinal = "Não entendi parte do pedido; essa parte não foi feita. Tente de novo."
+
+    /// "para" said while holding: the turn running stops now, from the voice, and the clauses said before the stop
+    /// that did not start yet never do. The microphone stays open: the person still talks, and what comes after the
+    /// stop is a new request that runs in order.
+    private func stopLiveSpeech() {
+        let dropped = liveSpeechQueue.count(where: Self.isEarlyClause)
+        liveSpeechQueue.removeAll(where: Self.isEarlyClause)
+        ShortcutTrace.log("live: stop said running=\(liveSpeechTurnRunning) dropped=\(dropped)")
+        liveSpeechHadEarlyAction = true
+        liveSpeechNeedsFinalTurn = true
+        liveSpeechCreatedItem = nil
+        if holding, isOpen, failureTask == nil {
+            model.update(phase: model.phase, mode: model.mode, announcement: "Parei", audioLevel: model.audioLevel)
+        }
+        let previous = liveSpeechStopTask
+        let keepsMicrophone = holding
+        liveSpeechStopTask = Task { [coordinator] in
+            await previous?.value
+            if keepsMicrophone {
+                await coordinator.interruptKeepingMicrophone(source: .voice)
+            } else {
+                await coordinator.interrupt(source: .voice)
+            }
+        }
+    }
+
+    /// The live speech is being thrown away (Escape, the close button, the shortcut, a tap to type) while one of its
+    /// turns runs in the session: that turn stops too. Cancelling the queue alone would leave it running, since the
+    /// session does not follow its caller's cancellation.
+    private func interruptRunningLiveTurn(source: InterruptSource, reason: String) {
+        guard liveSpeechTurnRunning else { return }
+        ShortcutTrace.log("live: \(reason) during a turn; interrupting source=\(source.rawValue)")
+        Task { [coordinator] in await coordinator.interrupt(source: source) }
+    }
+
+    /// The request said while holding ended with nothing left to run: the panel closes, unless the session ignored
+    /// a clause, which is then said.
+    private func finishLiveSpeech() {
+        guard liveSpeechIgnoredClause else {
+            close()
+            return
+        }
+        liveSpeechIgnoredClause = false
+        fail(Self.ignoredClauseFinal)
     }
 
     /// Hands a held partial to the session for speculation.
@@ -868,6 +1036,7 @@ public final class InvocationPanelController {
         liveSpeechEndpointPending = false
         liveSpeechFinalHandled = false
         liveSpeechCreatedItem = nil
+        liveSpeechStopTask = nil
     }
 
     private func makeTranscript(
@@ -1008,6 +1177,8 @@ public final class InvocationPanelController {
     private func close() {
         guard isOpen else { return }
         logListeningEnd("closed")
+        // Escape (or the shortcut) while a clause said while holding runs: the panel goes, and so does the turn.
+        interruptRunningLiveTurn(source: Self.interruptSource(closing: session?.state), reason: "closed")
         isOpen = false
         holding = false
         holdReleased = false
@@ -1063,7 +1234,8 @@ public final class InvocationPanelController {
 
     /// What an early clause did, for the listening pill: short, and never "Pronto", since the person still talks.
     static func doneDetail(for request: LiveSpeechRequest) -> String {
-        LiveSpeechRequest.doneSummary(clause: request.clause, application: request.application) ?? request.detail
+        if case .clauseTurn = request.kind { return "Trecho feito; pode continuar" }
+        return LiveSpeechRequest.doneSummary(clause: request.clause, application: request.application) ?? request.detail
     }
 
     /// Why this opening's listening ended, once. Fixed words only, never what was said.

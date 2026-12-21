@@ -129,6 +129,9 @@ public actor SessionCoordinator {
         public var frontWaiter: (any FrontApplicationWaiting)?
         /// Optional probe reading the title of the Command-N menu item before pressing Command-N.
         public var newItemMenuProbe: (any NewItemMenuProbing)?
+        /// The microphone that hears only stop phrases while a continuous action runs. Nil: such a loop still
+        /// stops on Esc, the person's mouse or keyboard, the end of the page and its time limit.
+        public var stopListener: (any StopOnlyListening)?
 
         public init(
             router: any TurnRouter,
@@ -143,7 +146,8 @@ public actor SessionCoordinator {
             gateContextEnrichmentProvider: (any StepGateContextEnrichmentProvider)? = nil,
             diagnostics: (@Sendable (String) -> Void)? = nil,
             frontWaiter: (any FrontApplicationWaiting)? = nil,
-            newItemMenuProbe: (any NewItemMenuProbing)? = nil
+            newItemMenuProbe: (any NewItemMenuProbing)? = nil,
+            stopListener: (any StopOnlyListening)? = nil
         ) {
             self.router = router
             self.gate = gate
@@ -158,6 +162,7 @@ public actor SessionCoordinator {
             self.diagnostics = diagnostics
             self.frontWaiter = frontWaiter
             self.newItemMenuProbe = newItemMenuProbe
+            self.stopListener = stopListener
         }
     }
 
@@ -234,6 +239,13 @@ public actor SessionCoordinator {
 
     /// Current user-visible state mirrored on `EventBus` and `Overlay`.
     public private(set) var state: AgentState = .idle
+    /// The continuous loop running now ("Rolando… diga pare"), for the pill and the app shell; nil otherwise.
+    public private(set) var continuousRun: ContinuousRunStatus?
+    /// The turn generation whose loop owns `continuousRun` and the stop-only microphone.
+    private var continuousRunGeneration: UInt64?
+    /// The last scroll that ran, in any turn, and when (on `timeSource`): "mais" right after it scrolls again
+    /// (`ScrollFollowUp`).
+    private var lastScroll: (line: String, at: ContinuousClock.Instant)?
     private var stateSequence: UInt64 = 0
 
     private var activeTurnID: UUID?
@@ -471,6 +483,7 @@ public actor SessionCoordinator {
 
         resolvePendingConfirmation(.cancelled)
         await cancelActiveTurnAndWait()
+        await dependencies.stopListener?.close()
         await dependencies.voice.stopSpeaking()
         await dependencies.voice.stopListening()
         launchDetachedObserverTeardown(token: nextTerminalCleanupToken())
@@ -498,6 +511,8 @@ public actor SessionCoordinator {
         if activeTurnTask != nil {
             await cancelActiveTurnAndWait()
         }
+        // A continuous loop's stop-only microphone is closed before the request microphone opens.
+        if continuousRun != nil { await dependencies.stopListener?.close() }
 
         let turnID = UUID()
         let startedAt = ContinuousClock().now
@@ -563,7 +578,10 @@ public actor SessionCoordinator {
 
     /// Immediately cancels the active turn root task, transitions to `.interrupted`,
     /// holds that state for `interruptedDisplayDuration` (~1.5 s), then transitions to `.idle`.
-    public func interrupt(source: InterruptSource) async {
+    ///
+    /// `keepsMicrophone`: the person is still holding the shortcut and talking (a stop said in the middle of a held
+    /// request). The microphone and the recognizer belong to that hold, so they stay open; only the turn stops.
+    public func interrupt(source: InterruptSource, keepsMicrophone: Bool = false) async {
         guard isInterruptibleState || activeTurnTask != nil else { return }
         // Idempotency under concurrency: the first interrupt marks the bumped generation
         // synchronously (below, before any await), so a duplicate that enters during the
@@ -578,6 +596,7 @@ public actor SessionCoordinator {
             || state == .thinking
             || state == .acting
             || state == .awaitingConfirmation
+        let closesStopListener = continuousRun != nil
 
         interruptedResetTask?.cancel()
         interruptedResetTask = nil
@@ -592,6 +611,8 @@ public actor SessionCoordinator {
 
         resolvePendingConfirmation(.cancelled)
         taskToCancel?.cancel()
+        // The stop-only microphone closes with the loop, before anything else may open the microphone.
+        if closesStopListener { await dependencies.stopListener?.close() }
 
         // Detached observer teardown with the 100 ms budget: a non-cooperative observer must
         // not hold the interrupt path hostage after state is published (L-R5-3). The token is
@@ -613,7 +634,7 @@ public actor SessionCoordinator {
         let stopVoiceTask = Task {
             await self.dependencies.voice.stopSpeaking()
         }
-        if state == .listening || wasActive {
+        if !keepsMicrophone, state == .listening || wasActive {
             await dependencies.voice.stopListening()
         }
         if let taskToCancel {
@@ -633,6 +654,13 @@ public actor SessionCoordinator {
     public func handleUserInputEvent(_ event: UserInputEvent) async {
         // Always track Escape presses so Esc×2 stays accurate across rapid transitions.
         if case .escapePressed = event {
+            // A continuous loop stops on the first Esc: it only repeats a step the person asked for, and stopping
+            // it is always safe.
+            if continuousRun != nil, activeTurnTask != nil {
+                _ = interruptDetector.consume(event)
+                await interrupt(source: .escapeKey)
+                return
+            }
             guard let source = interruptDetector.consume(event) else {
                 await showEscapeAgainHint()
                 return
@@ -1258,7 +1286,7 @@ public actor SessionCoordinator {
         try Task.checkCancellation()
         let history = await currentTurnHistory()
         let remainingTime = remainingDuration(until: turnDeadline)
-        let routingContext = RoutingContext(
+        var routingContext = RoutingContext(
             snapshot: typedIntoHiddenFields.annotating(observation.snapshot),
             screenImage: observation.image,
             history: history,
@@ -1273,6 +1301,9 @@ public actor SessionCoordinator {
             screenImageFrameInPoints: observation.imageFrameInPoints,
             observationMetadata: observation.metadata
         )
+        // "mais" right after a scroll of an earlier turn scrolls again, for `ScrollFollowUp.window` only.
+        routingContext.recentScrollLine = ScrollFollowUp.line(lastScroll?.line, scrolledAt: lastScroll?.at,
+                                                              now: timeSource.now())
 
         let route = try await dependencies.router.route(
             transcript: transcript,
@@ -1329,6 +1360,11 @@ public actor SessionCoordinator {
                 mayReplanAfterFailure: redecisionReason == nil,
                 generation: generation
             )
+
+        case let .continuous(request):
+            await emitTiming(stage: .routeDecided, detail: "continuous")
+            await runContinuously(request, transcript: transcript, turnID: turnID, turnDeadline: turnDeadline,
+                                  generation: generation)
         }
         return nil
     }
@@ -2369,6 +2405,7 @@ public actor SessionCoordinator {
         executedSteps += 1
         noteTurnLocalProgress(step: step, result: executionResult, frontApplication: gateContext.focusedApp)
         if executionResult.outcome == .success {
+            if case .scroll = step.action, let line = try? step.action.line { lastScroll = (line, timeSource.now()) }
             if Self.isNewItemShortcut(step.action) { turnPressedNewItemShortcut = true }
             typedIntoHiddenFields.record(step.action, into: resolvedElement, metadata: resolvedMetadata)
             if DeletingKeyGuard.choosesItem(step.action), let approvedTarget { turnSubject = approvedTarget }
@@ -2436,6 +2473,107 @@ public actor SessionCoordinator {
         }
 
         return .continueTurn
+    }
+
+    // MARK: - Continuous loop
+
+    /// Runs one step again and again until the person stops it (`ContinuousActionRunner`). Each step goes
+    /// through `runSingleStep`: the same gate, executor, journal and re-observation as any other step.
+    ///
+    /// The request microphone is closed for the loop and the stop-only one opens in its place; it closes when
+    /// the loop ends, however it ends. The pill shows "Rolando… diga pare" the whole time.
+    private func runContinuously(
+        _ request: ContinuousActionRequest,
+        transcript: Transcript,
+        turnID: UUID,
+        turnDeadline: ContinuousClock.Instant,
+        generation: UInt64
+    ) async {
+        guard canContinueGeneration(generation) else { return }
+        let detail = SpokenMessages.continuousScrolling()
+        await dependencies.voice.stopListening()
+        var stops = AsyncStream<Void> { $0.finish() }
+        var listening = false
+        if let listener = dependencies.stopListener {
+            stops = await listener.open(locale: transcript.locale)
+            listening = true
+        }
+        // Closed before the loop could start: nothing is left open.
+        guard canContinueGeneration(generation) else {
+            await dependencies.stopListener?.close()
+            return
+        }
+        continuousRun = ContinuousRunStatus(action: request.action, detail: detail, listeningForStop: listening)
+        continuousRunGeneration = generation
+        await showActing(detail: detail, expectedGeneration: generation)
+        diagnose("continuous started action=\(LoopDiagnostics.verb(of: request.action)) stopListening=\(listening)")
+
+        let runner = ContinuousActionRunner(clock: timeSource)
+        let reason = await runner.run(request, step: { [weak self] in
+            await self?.runContinuousStep(request, turnDeadline: turnDeadline, generation: generation) ?? .stopped
+        }, stopHeard: stops)
+
+        let stepsRun = continuousRun?.stepsRun ?? 0
+        // A newer loop may already own the microphone and the status (a request said right after an
+        // interruption): only this loop's own are closed and cleared.
+        if continuousRunGeneration == generation {
+            await dependencies.stopListener?.close()
+            if continuousRunGeneration == generation {
+                continuousRun = nil
+                continuousRunGeneration = nil
+            }
+        }
+        diagnose("continuous stopped reason=\(reason.rawValue) steps=\(stepsRun)")
+
+        switch reason {
+        case .interrupted:
+            // Whoever cancelled the turn (Esc, mouse, keyboard, a new request) already says so.
+            launchDetachedTeardownIfActive(generation: generation)
+        case .stepFailed:
+            // `runSingleStep` already said why on the pill when it had something to say.
+            guard canContinueGeneration(generation) else { return }
+            launchDetachedTeardownIfActive(generation: generation)
+            await emitTiming(stage: .turnFinished, turnID: turnID, detail: "continuous-\(reason.rawValue)")
+            if state == .acting { await transition(to: .idle, detail: nil, expectedGeneration: generation) }
+        case .stopPhrase, .endOfContent, .timeLimit:
+            guard canContinueGeneration(generation) else { return }
+            launchDetachedTeardownIfActive(generation: generation)
+            await emitTiming(stage: .turnFinished, turnID: turnID, detail: "continuous-\(reason.rawValue)")
+            await transition(to: .idle, detail: nil, expectedGeneration: generation)
+        }
+    }
+
+    /// One step of the loop, and whether it changed the screen.
+    private func runContinuousStep(
+        _ request: ContinuousActionRequest,
+        turnDeadline: ContinuousClock.Instant,
+        generation: UInt64
+    ) async -> ContinuousStepOutcome {
+        guard canContinueGeneration(generation) else { return .stopped }
+        let before = currentObservation
+        let step = ActionStep(
+            id: UUID(), action: request.action, origin: .fastPath,
+            provenance: before.map {
+                StepProvenance(referencedElementIDs: [], textFromScreen: false, snapshotGeneration: $0.generation ?? 0)
+            }
+        )
+        // The loop has its own limits (time, stop phrase, end of page): its steps never use up the turn's.
+        var stepsOfThisCall = 0
+        let result = await runSingleStep(
+            step, turnDeadline: turnDeadline, executedSteps: &stepsOfThisCall, generation: generation
+        )
+        switch result {
+        case .continueTurn:
+            continuousRun?.stepsRun += 1
+            return .done(screenChanged: ContinuousScreenChange.changed(before: before, after: currentObservation))
+        case let .failure(reason, userMessage, _, _):
+            _ = reason
+            diagnose("continuous step failed")
+            await presentFailure(userMessage, generation: generation)
+            return .stopped
+        case .stopTurnCleanly, .stopTurnInterrupted, .stopTurnLimitReached:
+            return .stopped
+        }
     }
 
     // MARK: - Safety refusal

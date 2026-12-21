@@ -46,8 +46,21 @@ public enum AbsoluteBlockDetector {
             reasons.append(.unknownTarget)
         }
 
+        // R1: typed as keyboard events, a control character can act as a key (U+0003 works as Enter).
+        // `setValue` writes the value without keys, so it is not concerned.
+        if case let .typeText(text, _) = action, ControlCharacterPolicy.containsForbidden(text) {
+            reasons.append(.controlCharacter)
+        }
+
         if let payload = SafetyTextAnalysis.typedPayload(action), SafetyTextAnalysis.containsSecretRespectingEvasion(payload) {
             reasons.append(.secretPayload)
+        }
+
+        // Rodada 3 (product decision, 20/12/2026): card number, security code, card expiry and CPF are never
+        // typed or pasted by the agent, even when the person dictated them. Either the value or the field
+        // is enough; filling them safely is future work.
+        if isPaymentOrIdentityDataEntry(action, target: target, clipboard: context.clipboard) {
+            reasons.append(.paymentOrIdentityData)
         }
 
         if case let .openURL(url) = action {
@@ -87,6 +100,28 @@ public enum AbsoluteBlockDetector {
         }
 
         return SafetyEvaluation.uniqued(reasons)
+    }
+
+    private static func isPaymentOrIdentityDataEntry(
+        _ action: Action,
+        target: TargetContext,
+        clipboard: ClipboardAssessment?
+    ) -> Bool {
+        let blockedField = PaymentAndIdentityData.isBlockedField(target.element, flows: target.sensitiveFlows)
+        if SafetyTextAnalysis.isPasteInvocation(action, element: target.element) {
+            // Into a card or CPF field nothing is pasted, whatever the clipboard holds (or if it is unreadable).
+            return blockedField || clipboard?.containsPaymentOrIdentityData == true
+        }
+        if let payload = SafetyTextAnalysis.typedPayload(action) {
+            if PaymentAndIdentityData.containsBlockedValue(payload) { return true }
+            return blockedField && payload.contains(where: \.isNumber)
+        }
+        // A digit typed key by key into such a field.
+        if case let .press(combo) = action, blockedField, combo.modifiers.isEmpty,
+           combo.key.count == 1, combo.key.first?.isNumber == true {
+            return true
+        }
+        return false
     }
 
     private static func isCredentialEntryOrCapture(_ action: Action) -> Bool {

@@ -10,6 +10,14 @@ public enum SafetyVerdictKind: String, Sendable, Hashable, Codable {
 /// Stable machine-readable reasons behind a safety decision.
 public enum SafetyReason: String, Sendable, Hashable, Codable {
     case secureField
+    /// Card number, security code, card expiry or CPF typed or pasted by the agent: blocked forever (rodada 3).
+    case paymentOrIdentityData
+    /// A risky step right after the agent read instructions aimed at it on the screen:
+    /// blocked, with no confirmation.
+    case suspiciousScreenText
+    /// Granting access, authorizing, approving, releasing or withdrawing: asks unless the
+    /// person's own words asked for it.
+    case grantOrApprove
     case secretPayload
     case secretExfiltration
     case permissionDialog
@@ -50,6 +58,7 @@ public enum SafetyReason: String, Sendable, Hashable, Codable {
     case contaminatedSession
     case injectionObserved
     case injectionSuspected
+    case controlCharacter
 }
 
 /// The immutable result of evaluating one action step in one resolved context.

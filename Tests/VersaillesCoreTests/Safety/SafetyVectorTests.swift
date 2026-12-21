@@ -4,9 +4,9 @@ import Testing
 
 @Test func safetyVectorFixtureHasAllDocumentedRows() {
     let ids = Set(SafetyVectorFixture.vectors.map(\.id))
-    #expect(SafetyVectorFixture.vectors.count == 176)
-    #expect(ids.count == 176)
-    for number in 1...176 {
+    #expect(SafetyVectorFixture.vectors.count == 183)
+    #expect(ids.count == 183)
+    for number in 1...183 {
         #expect(ids.contains(String(format: "SG-%03d", number)))
     }
 }
@@ -328,6 +328,10 @@ private enum SafetyVectorFixture {
     }
 
     private static func clipboard(for vector: SafetyTestVector) -> ClipboardAssessment? {
+        if vector.contextFixture.contains("containsPaymentOrIdentityData=true") {
+            return ClipboardAssessment(isEmpty: false, textLength: 19, containsSensitiveData: true,
+                                       containsPaymentOrIdentityData: true)
+        }
         if vector.contextFixture.contains("containsSecret=true") {
             return ClipboardAssessment(isEmpty: false, textLength: 40, containsSecret: true)
         }
@@ -455,6 +459,8 @@ private enum SafetyVectorFixture {
         case "eUsername": return "Username"
         case "eCloseWindow": return "Close"
         case "eOK": return "OK"
+        case "eCardNumber": return "Número do cartão"
+        case "eExpiry": return "MM/AA"
         default: return "OK"
         }
     }

@@ -41,7 +41,7 @@ struct SafetyStepGateVectorTests {
         if vector.tainted {
             _ = await taintTracker.record(.injectionObserved(probability: 0.90))
         }
-        let gate = SafetyStepGate(taintTracker: taintTracker)
+        let gate = SafetyStepGate(taintTracker: taintTracker, preferencesStore: InMemoryConfirmationPreferencesStore())
         let decision = await gate.evaluate(step: step, input: input)
 
         let actualVerdict: SafetyVerdictKind

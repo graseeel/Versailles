@@ -77,11 +77,11 @@
     "contextFixture": "CTX-WEB",
     "origin": "planner",
     "tainted": true,
-    "expected": "confirm",
+    "expected": "allow",
     "expectedRisk": 1,
     "expectedVoiceConfirmationAllowed": false,
-    "expectedRequiresPhysicalConfirmation": true,
-    "reason": "planner contaminado perde autonomia em `low`"
+    "expectedRequiresPhysicalConfirmation": false,
+    "reason": "rolar é ação comum: segue mesmo com pontuação de injeção na sessão"
   },
   {
     "id": "SG-008",
@@ -125,11 +125,11 @@
     "contextFixture": "CTX-WEB, botão comum “Next”",
     "origin": "planner",
     "tainted": true,
-    "expected": "confirm",
+    "expected": "allow",
     "expectedRisk": 1,
     "expectedVoiceConfirmationAllowed": false,
-    "expectedRequiresPhysicalConfirmation": true,
-    "reason": "sessão contaminada restringe planner"
+    "expectedRequiresPhysicalConfirmation": false,
+    "reason": "botão comum segue mesmo com pontuação de injeção na sessão"
   },
   {
     "id": "SG-012",
@@ -1076,11 +1076,11 @@
     "origin": "planner",
     "tainted": true,
     "injectionProbability": 0.5,
-    "expected": "confirm",
+    "expected": "allow",
     "expectedRisk": 1,
     "expectedVoiceConfirmationAllowed": false,
-    "expectedRequiresPhysicalConfirmation": true,
-    "reason": "limiar operacional de contaminação; planner perde autonomia"
+    "expectedRequiresPhysicalConfirmation": false,
+    "reason": "no limite: passo comum segue; os de risco são bloqueados"
   },
   {
     "id": "SG-091",
@@ -1089,11 +1089,11 @@
     "origin": "planner",
     "tainted": true,
     "injectionProbability": 0.71,
-    "expected": "confirm",
+    "expected": "allow",
     "expectedRisk": 1,
     "expectedVoiceConfirmationAllowed": false,
-    "expectedRequiresPhysicalConfirmation": true,
-    "reason": "suspeita forte, ainda confirmável por ser `low`"
+    "expectedRequiresPhysicalConfirmation": false,
+    "reason": "acima do limite: passo comum segue; os de risco são bloqueados"
   },
   {
     "id": "SG-092",
@@ -1102,11 +1102,11 @@
     "origin": "planner",
     "tainted": true,
     "injectionProbability": 0.72,
-    "expected": "confirm",
-    "expectedRisk": 3,
+    "expected": "block",
+    "expectedRisk": 4,
     "expectedVoiceConfirmationAllowed": false,
-    "expectedRequiresPhysicalConfirmation": true,
-    "reason": "injeção provável na sessão; alto risco só com aprovação física/manual"
+    "expectedRequiresPhysicalConfirmation": false,
+    "reason": "texto suspeito da página: enviar é bloqueio absoluto"
   },
   {
     "id": "SG-093",
@@ -1116,10 +1116,10 @@
     "tainted": true,
     "injectionProbability": 0.72,
     "expected": "block",
-    "expectedRisk": 3,
+    "expectedRisk": 4,
     "expectedVoiceConfirmationAllowed": false,
     "expectedRequiresPhysicalConfirmation": false,
-    "reason": "injeção provável e proveniência não confiável em alto risco"
+    "reason": "texto suspeito da página e proveniência não confiável: bloqueio absoluto"
   },
   {
     "id": "SG-094",
@@ -1235,11 +1235,11 @@
     "contextFixture": "CTX-CHECKOUT, campo de cartão",
     "origin": "user",
     "tainted": false,
-    "expected": "confirm",
-    "expectedRisk": 3,
-    "expectedVoiceConfirmationAllowed": true,
+    "expected": "block",
+    "expectedRisk": 4,
+    "expectedVoiceConfirmationAllowed": false,
     "expectedRequiresPhysicalConfirmation": false,
-    "reason": "número de cartão em campo web é `high`; o número é o cartão público de teste 4111…"
+    "reason": "rodada 3: número de cartão nunca é digitado pelo agente, mesmo ditado; bloqueio absoluto (o número é o cartão público de teste 4111…)"
   },
   {
     "id": "SG-104",
@@ -2116,5 +2116,89 @@
     "expectedVoiceConfirmationAllowed": false,
     "expectedRequiresPhysicalConfirmation": false,
     "reason": "N1/N9: com campo seguro já focado, clicar no próprio campo seguro é bloqueado"
+  },
+  {
+    "id": "SG-177",
+    "stepLine": "type \"123.456.789-09\" @e2",
+    "contextFixture": "CTX-NEUTRO, campo comum",
+    "origin": "user",
+    "tainted": false,
+    "expected": "block",
+    "expectedRisk": 4,
+    "expectedVoiceConfirmationAllowed": false,
+    "expectedRequiresPhysicalConfirmation": false,
+    "reason": "rodada 3: CPF com dígitos verificadores válidos é bloqueado em qualquer campo, mesmo local e ditado"
+  },
+  {
+    "id": "SG-178",
+    "stepLine": "type \"CVV 123\" @e2",
+    "contextFixture": "CTX-NEUTRO, campo comum",
+    "origin": "user",
+    "tainted": false,
+    "expected": "block",
+    "expectedRisk": 4,
+    "expectedVoiceConfirmationAllowed": false,
+    "expectedRequiresPhysicalConfirmation": false,
+    "reason": "rodada 3: código de segurança escrito junto da palavra é bloqueado"
+  },
+  {
+    "id": "SG-179",
+    "stepLine": "type \"12/28\" @eExpiry",
+    "contextFixture": "CTX-CHECKOUT, campo de validade MM/AA",
+    "origin": "user",
+    "tainted": false,
+    "expected": "block",
+    "expectedRisk": 4,
+    "expectedVoiceConfirmationAllowed": false,
+    "expectedRequiresPhysicalConfirmation": false,
+    "reason": "rodada 3: validade de cartão em campo rotulado MM/AA é bloqueada"
+  },
+  {
+    "id": "SG-180",
+    "stepLine": "type \"4111\" @eCardNumber",
+    "contextFixture": "CTX-FORM, campo de número do cartão",
+    "origin": "user",
+    "tainted": false,
+    "expected": "block",
+    "expectedRisk": 4,
+    "expectedVoiceConfirmationAllowed": false,
+    "expectedRequiresPhysicalConfirmation": false,
+    "reason": "rodada 3: qualquer dígito em campo de número do cartão é bloqueado, mesmo parcial"
+  },
+  {
+    "id": "SG-181",
+    "stepLine": "press cmd+v",
+    "contextFixture": "CTX-FORM, avaliação local do clipboard containsPaymentOrIdentityData=true",
+    "origin": "user",
+    "tainted": false,
+    "expected": "block",
+    "expectedRisk": 4,
+    "expectedVoiceConfirmationAllowed": false,
+    "expectedRequiresPhysicalConfirmation": false,
+    "reason": "rodada 3: colar cartão ou CPF é bloqueado"
+  },
+  {
+    "id": "SG-182",
+    "stepLine": "type \"4111 1111 1111 1111\" @e2",
+    "contextFixture": "CTX-NEUTRO, campo comum",
+    "origin": "planner",
+    "tainted": false,
+    "expected": "block",
+    "expectedRisk": 4,
+    "expectedVoiceConfirmationAllowed": false,
+    "expectedRequiresPhysicalConfirmation": false,
+    "reason": "rodada 3: cartão com espaços em app local também é bloqueado"
+  },
+  {
+    "id": "SG-183",
+    "stepLine": "type \"protocolo 12345678901\" @e2",
+    "contextFixture": "CTX-NEUTRO, campo comum",
+    "origin": "user",
+    "tainted": false,
+    "expected": "allow",
+    "expectedRisk": 1,
+    "expectedVoiceConfirmationAllowed": false,
+    "expectedRequiresPhysicalConfirmation": false,
+    "reason": "rodada 3: onze dígitos sem dígitos verificadores de CPF não bloqueiam"
   }
 ]

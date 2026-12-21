@@ -49,6 +49,10 @@ public struct TargetContext: Sendable, Hashable, Codable {
     public var isFocusedElementSecure: Bool
     /// Screen-space frame of the focused element when known (used to block drags originating inside a focused secure field).
     public var focusedElementFrame: Rect?
+    /// True when the target is a web page: a known browser, or an app showing an `AXWebArea`, as the session
+    /// enrichment observed it. What is typed there can leave the machine even when no page address was read
+    ///.
+    public var isWebPage: Bool
 
     public init(
         app: AppRef? = nil,
@@ -64,8 +68,10 @@ public struct TargetContext: Sendable, Hashable, Codable {
         isSystemSettingsSurface: Bool = false,
         isPasswordManagerSurface: Bool = false,
         isFocusedElementSecure: Bool = false,
-        focusedElementFrame: Rect? = nil
+        focusedElementFrame: Rect? = nil,
+        isWebPage: Bool = false
     ) {
+        self.isWebPage = isWebPage
         self.app = app
         self.windowTitle = windowTitle
         self.url = url
@@ -86,7 +92,7 @@ public struct TargetContext: Sendable, Hashable, Codable {
         case app, windowTitle, url, element, effectiveInput, sensitiveFlows
         case isSecureTextField, isSystemSecurityDialog, isOwnConfirmationUI
         case isShellSurface, isSystemSettingsSurface, isPasswordManagerSurface
-        case isFocusedElementSecure, focusedElementFrame
+        case isFocusedElementSecure, focusedElementFrame, isWebPage
     }
 
     public init(from decoder: Decoder) throws {
@@ -105,6 +111,7 @@ public struct TargetContext: Sendable, Hashable, Codable {
         self.isPasswordManagerSurface = try container.decodeIfPresent(Bool.self, forKey: .isPasswordManagerSurface) ?? false
         self.isFocusedElementSecure = try container.decodeIfPresent(Bool.self, forKey: .isFocusedElementSecure) ?? false
         self.focusedElementFrame = try container.decodeIfPresent(Rect.self, forKey: .focusedElementFrame)
+        self.isWebPage = try container.decodeIfPresent(Bool.self, forKey: .isWebPage) ?? false
     }
 }
 
@@ -115,19 +122,41 @@ public struct ClipboardAssessment: Sendable, Hashable, Codable {
     public var containsSecret: Bool
     public var containsSensitiveData: Bool
     public var containsShellSyntax: Bool
+    /// The clipboard holds a card number, a security code, a card expiry or a CPF
+    /// (`PaymentAndIdentityData.containsBlockedValue`): pasting it is blocked forever.
+    public var containsPaymentOrIdentityData: Bool
 
     public init(
         isEmpty: Bool,
         textLength: Int? = nil,
         containsSecret: Bool = false,
         containsSensitiveData: Bool = false,
-        containsShellSyntax: Bool = false
+        containsShellSyntax: Bool = false,
+        containsPaymentOrIdentityData: Bool = false
     ) {
+        self.containsPaymentOrIdentityData = containsPaymentOrIdentityData
         self.isEmpty = isEmpty
         self.textLength = textLength
         self.containsSecret = containsSecret
         self.containsSensitiveData = containsSensitiveData
         self.containsShellSyntax = containsShellSyntax
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case isEmpty, textLength, containsSecret, containsSensitiveData, containsShellSyntax
+        case containsPaymentOrIdentityData
+    }
+
+    /// Reads an assessment written before `containsPaymentOrIdentityData` existed as "no such data".
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.isEmpty = try container.decode(Bool.self, forKey: .isEmpty)
+        self.textLength = try container.decodeIfPresent(Int.self, forKey: .textLength)
+        self.containsSecret = try container.decode(Bool.self, forKey: .containsSecret)
+        self.containsSensitiveData = try container.decode(Bool.self, forKey: .containsSensitiveData)
+        self.containsShellSyntax = try container.decode(Bool.self, forKey: .containsShellSyntax)
+        self.containsPaymentOrIdentityData =
+            try container.decodeIfPresent(Bool.self, forKey: .containsPaymentOrIdentityData) ?? false
     }
 }
 

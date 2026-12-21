@@ -9,15 +9,26 @@ import VersaillesRuntime
 /// - Clipboard: read only for paste actions (`Cmd+V`, `AXPaste`, or "Colar"/"Paste" menu items),
 ///   classified in memory and never retained.
 /// - Sensitive flows: messaging apps mark `return` and paste as sending.
-/// - Injection score, effective input and page URL are not produced by the composition yet.
+/// - Web pages: in a browser, the page URL is read from the accessibility tree (`AXWebArea`/`AXURL`,
+///   address bar as fallback) once per gated step, and the page is classified generically
+///   (checkout, banking, messaging) from its address, title and field labels.
+/// - Injection score and effective input are not produced by the composition yet.
 ///   A guessed effective input would weaken `reconstructedInput`, so it is left out.
 public struct SessionGateEnrichment: StepGateContextEnrichmentProvider {
     public typealias ClipboardReader = @Sendable () async -> String?
 
-    private let readClipboard: ClipboardReader
+    /// Reads the page in front of a browser. Returns `nil` when the address is not exposed.
+    public typealias PageReader = @Sendable (AppRef) async -> WebPageFacts?
 
-    public init(readClipboard: @escaping ClipboardReader = SessionGateEnrichment.generalPasteboardText) {
+    private let readClipboard: ClipboardReader
+    private let readPage: PageReader
+
+    public init(
+        readClipboard: @escaping ClipboardReader = SessionGateEnrichment.generalPasteboardText,
+        readPage: @escaping PageReader = WebPageReader.read
+    ) {
         self.readClipboard = readClipboard
+        self.readPage = readPage
     }
 
     @MainActor
@@ -50,6 +61,14 @@ public struct SessionGateEnrichment: StepGateContextEnrichmentProvider {
         }
         if let bundle = snapshot?.app.bundleID, Self.messagingBundles.contains(bundle) {
             result.sensitiveFlows.insert(.messaging)
+        }
+        if let snapshot, WebPageReader.isBrowser(snapshot.app, snapshot: snapshot) {
+            // Said even when the address cannot be read: the gate treats the page's fields as connected (A3).
+            result.isWebPage = true
+            let page = await readPage(snapshot.app)
+            result.url = page?.url
+            result.sensitiveFlows.formUnion(WebPageClassifier.flows(
+                url: page?.url, title: snapshot.windowTitle ?? page?.title, snapshot: snapshot))
         }
         return result
     }
@@ -119,6 +138,8 @@ public struct SessionGateEnrichment: StepGateContextEnrichmentProvider {
             textLength: classification.textLength,
             containsSecret: classification.containsSecret,
             containsSensitiveData: classification.containsSensitiveData,
-            containsShellSyntax: shellMarkers.contains { text.contains($0) })
+            containsShellSyntax: shellMarkers.contains { text.contains($0) },
+            containsPaymentOrIdentityData: classification.containsPaymentCard
+                || PaymentAndIdentityData.containsBlockedValue(text))
     }
 }

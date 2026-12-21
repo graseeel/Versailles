@@ -485,7 +485,10 @@ private func makeConfiguration(
         frameSettleQuietWindow: frameSettleQuietWindow,
         idleStopDelay: idleStopDelay,
         ownProcessID: ownProcessID,
-        ownBundleIdentifiers: ownBundleIdentifiers
+        ownBundleIdentifiers: ownBundleIdentifiers,
+        // These tests count the observation's own readings; the whole-page reading for suspicious instructions
+        // (one more per document) has its own tests (`PageInstructionScanTests`).
+        pageScanQuery: nil
     )
 }
 

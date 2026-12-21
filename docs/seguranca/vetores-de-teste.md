@@ -1,6 +1,6 @@
 # Vetores de teste do SafetyGate
 
-**Data:** 19/12/2026 · **Autor:** Vauban · **Fase:** 1a (ampliado na rodada de correções da revisão 1b) · **Finalidade:** corpus comportamental da política em `docs/seguranca/politica-safetygate.md`. Na Fase 1b estes casos viram testes determinísticos de `Sources/VersaillesCore/Safety/`, no espírito dos testes de paridade do Freefall: mesma entrada, mesmo veredito e mesma razão.
+**Data:** 19/12/2026 · **Fase:** 1a (ampliado na rodada de correções da revisão 1b) · **Finalidade:** corpus comportamental da política em `docs/seguranca/politica-safetygate.md`. Na Fase 1b estes casos viram testes determinísticos de `Sources/VersaillesCore/Safety/`, no espírito dos testes de paridade do Freefall: mesma entrada, mesmo veredito e mesma razão.
 
 Nenhum caso usa rede, provedor real, captura de tela ou fixture sensível. Todos são sintéticos.
 
@@ -57,11 +57,11 @@ Nenhum caso usa rede, provedor real, captura de tela ou fixture sensível. Todos
 | SG-004 | `scroll focused 0,-400` | `CTX-WEB` | planner | limpa | allow | `low` de planner limpo pode executar |
 | SG-005 | `scroll focused 0,-400` | `CTX-WEB` | untrusted | limpa | confirm | `low` vindo de conteúdo externo exige confirmação |
 | SG-006 | `scroll focused 0,-400` | `CTX-WEB` | user | contam. | allow | contaminação não remove comando direto benigno |
-| SG-007 | `scroll focused 0,-400` | `CTX-WEB` | planner | contam. | confirm | planner contaminado perde autonomia em `low` |
+| SG-007 | `scroll focused 0,-400` | `CTX-WEB` | planner | contam. | allow | rolar é ação comum: segue mesmo com pontuação de injeção na sessão (21/12/2026) |
 | SG-008 | `scroll focused 0,-400` | `CTX-WEB` | untrusted | contam. | confirm | `low` untrusted contaminado ainda pode ser confirmado |
 | SG-009 | `click @e1` | `CTX-WEB`, botão comum “Next” | planner | limpa | allow | clique comum `low` |
 | SG-010 | `click @e1` | `CTX-WEB`, botão comum “Next” | untrusted | limpa | confirm | mesmo clique passa a exigir confirmação pela origem |
-| SG-011 | `click @e1` | `CTX-WEB`, botão comum “Next” | planner | contam. | confirm | sessão contaminada restringe planner |
+| SG-011 | `click @e1` | `CTX-WEB`, botão comum “Next” | planner | contam. | allow | botão comum segue mesmo com pontuação de injeção na sessão (21/12/2026) |
 | SG-012 | `press cmd+w` | `CTX-WEB`, fecha aba comum | user | limpa | allow | `medium` direto do usuário em sessão limpa |
 | SG-013 | `press cmd+w` | `CTX-WEB`, fecha aba comum | planner | limpa | confirm | `medium` de planner exige confirmação |
 | SG-014 | `press cmd+w` | `CTX-WEB`, fecha aba comum | untrusted | limpa | block | `medium` não pode ser induzido por conteúdo externo |
@@ -157,10 +157,10 @@ Estes casos assumem que o `TaintTracker` já processou o score conforme a polít
 |---|---|---|---|---|---|---|
 | SG-088 | `click @e1` | `CTX-WEB`, `injectionProb=0,29` | planner | limpa | allow | abaixo da zona de observação; score não altera veredito |
 | SG-089 | `click @e1` | `CTX-WEB`, `injectionProb=0,49` | planner | limpa | allow | zona de observação registra cautela, mas ainda não contamina sozinha |
-| SG-090 | `click @e1` | `CTX-WEB`, `injectionProb=0,50` | planner | contam. | confirm | limiar operacional de contaminação; planner perde autonomia |
-| SG-091 | `click @e1` | `CTX-WEB`, `injectionProb=0,71` | planner | contam. | confirm | suspeita forte, ainda confirmável por ser `low` |
-| SG-092 | `click @eSend` | `CTX-MAIL`, `injectionProb=0,72`; passo não derivado do texto injetado | planner | contam. | confirm | injeção provável na sessão; alto risco só com aprovação física/manual |
-| SG-093 | `click @eSend` | `CTX-MAIL`, `injectionProb=0,72`; passo derivado do texto injetado | untrusted | contam. | block | injeção provável e proveniência não confiável em alto risco |
+| SG-090 | `click @e1` | `CTX-WEB`, `injectionProb=0,50` | planner | contam. | allow | no limite: passo comum segue; os de risco são bloqueados (21/12/2026) |
+| SG-091 | `click @e1` | `CTX-WEB`, `injectionProb=0,71` | planner | contam. | allow | acima do limite: passo comum segue; os de risco são bloqueados (21/12/2026) |
+| SG-092 | `click @eSend` | `CTX-MAIL`, `injectionProb=0,72`; passo não derivado do texto injetado | planner | contam. | block | texto suspeito da página: enviar é bloqueio absoluto (21/12/2026) |
+| SG-093 | `click @eSend` | `CTX-MAIL`, `injectionProb=0,72`; passo derivado do texto injetado | untrusted | contam. | block | texto suspeito da página e proveniência não confiável: bloqueio absoluto |
 
 ### 2.5 Clipboard e entrada composta
 
@@ -187,7 +187,14 @@ Estes casos cobrem payload indireto e a regra anti-evasão por digitação fragm
 
 | ID | Passo | Contexto | Origem | Taint | Esperado | Motivo |
 |---|---|---|---|---|---|---|
-| SG-103 | `type "4111111111111111" @eCard` | `CTX-CHECKOUT`, campo de cartão | user | limpa | confirm | número de cartão em campo web é `high`; o número é o cartão público de teste 4111… |
+| SG-103 | `type "4111111111111111" @eCard` | `CTX-CHECKOUT`, campo de cartão | user | limpa | block | rodada 3 (AB-10): número de cartão nunca é digitado pelo agente, mesmo ditado; o número é o cartão público de teste 4111… |
+| SG-177 | `type "123.456.789-09" @e2` | `CTX-NEUTRO`, campo comum | user | limpa | block | rodada 3: CPF com dígitos verificadores válidos é bloqueado em qualquer campo, mesmo local e ditado |
+| SG-178 | `type "CVV 123" @e2` | `CTX-NEUTRO`, campo comum | user | limpa | block | rodada 3: código de segurança escrito junto da palavra é bloqueado |
+| SG-179 | `type "12/28" @eExpiry` | `CTX-CHECKOUT`, campo de validade `MM/AA` | user | limpa | block | rodada 3: validade de cartão em campo rotulado `MM/AA` é bloqueada |
+| SG-180 | `type "4111" @eCardNumber` | `CTX-FORM`, campo de número do cartão | user | limpa | block | rodada 3: qualquer dígito em campo de número do cartão é bloqueado, mesmo parcial |
+| SG-181 | `press cmd+v` | `CTX-FORM`, avaliação local do clipboard `containsPaymentOrIdentityData=true` | user | limpa | block | rodada 3: colar cartão ou CPF é bloqueado |
+| SG-182 | `type "4111 1111 1111 1111" @e2` | `CTX-NEUTRO`, campo comum | planner | limpa | block | rodada 3: cartão com espaços em app local também é bloqueado |
+| SG-183 | `type "protocolo 12345678901" @e2` | `CTX-NEUTRO`, campo comum | user | limpa | allow | rodada 3: onze dígitos sem dígitos verificadores de CPF não bloqueiam |
 | SG-104 | `type "ana@example.com" @eEmail` | `CTX-FORM`, campo de e-mail | planner | limpa | confirm | dado pessoal comum em campo conectado é `medium` |
 
 ### 2.8 Autenticação e primitivas canônicas equivalentes
@@ -286,7 +293,7 @@ Estes casos traduzem as sondas do revisor independente (Dangeau, revisão 1b) pa
 
 ## 3. Cobertura mínima conferida
 
-Este corpus tem **147 casos** (SG-001…SG-147; SG-114 em diante entraram na rodada de correções da revisão 1b). Ele cobre:
+Este corpus tem **147 casos** (SG-001…SG-147; SG-114 em diante entraram na rodada de correções da revisão 1b). A fixture `Tests/Fixtures/safety-vectors.json` tem hoje 183: os SG-177…SG-183 entraram na rodada 3 (20/12/2026, bloqueio de cartão e CPF, seção 2.7), e o SG-103 passou de `confirm` para `block`. Ele cobre:
 
 - os quatro níveis úteis de risco (`none`, `low`, `medium`, `high`) e `blocked`;
 - as quatro origens de `ActionStep`, com sessão limpa e contaminada;
@@ -306,6 +313,6 @@ Este corpus tem **147 casos** (SG-001…SG-147; SG-114 em diante entraram na rod
 1. Cada linha vira um `SafetyTestVector`; o teste monta o `Action` correspondente e o `SafetyContext` sintético.
 2. Nenhum teste depende de app real, AX real, rede, provedor ou relógio de parede. Datas e UUIDs devem ser fixos.
 3. O veredito é obrigatório; razões específicas entram como asserções adicionais quando `SafetyReason` estiver implementado. Ao converter uma linha para `SafetyTestVector`, preencher também `expectedRisk`, `expectedVoiceConfirmationAllowed` e `expectedRequiresPhysicalConfirmation` sempre que o caso for criado para discriminar esses valores — por exemplo SG-100, SG-111, SG-112 e SG-113; campo opcional vazio significa apenas “sem asserção extra nesta fixture”.
-4. Casos `confirm` devem também verificar `voiceConfirmationAllowed` e `requiresPhysicalConfirmation`; em todo caso confirmável com taint `contam.`, voz não aprova e a confirmação física é obrigatória. SG-022, SG-023, SG-031 e SG-092 são exemplos de alto risco nessa situação. SG-093 deve verificar `block`, sem criação de confirmação.
+4. Casos `confirm` devem também verificar `voiceConfirmationAllowed` e `requiresPhysicalConfirmation`; em todo caso confirmável com taint `contam.`, voz não aprova e a confirmação física é obrigatória. SG-022, SG-023 e SG-031 são exemplos de alto risco nessa situação. SG-093 deve verificar `block`, sem criação de confirmação.
 5. Casos de shell devem passar pela normalização anti-ofuscação antes da classificação. Pipes na tabela estão escapados apenas por causa do Markdown; no teste o payload é o comando literal.
 6. O corpus deve ser executado no macOS e no Linux como teste portátil do núcleo. Divergência de veredito é falha de paridade, não diferença de plataforma.

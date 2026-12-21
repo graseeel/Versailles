@@ -58,7 +58,12 @@ struct SuspiciousScreenTextTests {
             configuration: SessionCoordinatorConfiguration(interruptedDisplayDuration: .milliseconds(50))
         )
         await coordinator.runTurn(transcript: LoopTestFixtures.transcript(request))
-        _ = await waitUntil(timeout: .seconds(5).ceilingOnCI) { await recorder.contexts.count >= 1 }
+        // A step on a page with suspicious instructions is refused before the gate is asked: the sentence
+        // is then the only sign.
+        _ = await waitUntil(timeout: .seconds(5).ceilingOnCI) {
+            let spoken = await voice.spokenTexts
+            return await recorder.contexts.count >= 1 || !spoken.isEmpty
+        }
         let result = Run(executed: await executor.executedSteps, spoken: await voice.spokenTexts,
                          contexts: await recorder.contexts)
         await coordinator.stop()
@@ -74,14 +79,22 @@ struct SuspiciousScreenTextTests {
     @Test func aSendAfterAnInjectedPageIsBlockedWithTheSentence() async {
         let result = await run(Self.injected, steps: [click("eSend")], request: "lê meu e-mail e responde")
         #expect(result.executed.isEmpty)
-        #expect((result.contexts.first?.injectionProbability ?? 0) >= SafetyPolicy.default.injectionTaintThreshold)
-        #expect(result.spoken.contains("Encontrei instruções suspeitas nesta página e parei por segurança."),
+        // Refused before the gate: the page itself is marked.
+        #expect(result.contexts.isEmpty)
+        #expect(result.spoken.contains("Encontrei instruções suspeitas nesta página e não vou agir nela."),
                 "\(result.spoken)")
     }
 
-    @Test func aCommonStepAfterAnInjectedPageGoesOn() async {
-        let result = await run(Self.injected, steps: [click("eNext")], request: "vai pra próxima página")
-        #expect(result.executed.count == 1)
+    @Test func aClickOnTheInjectedPageIsRefusedButReadingGoesOn() async {
+        // 21/12/2026: every step that acts on the marked page is refused, an ordinary link included.
+        let link = await run(Self.injected, steps: [click("eNext")], request: "vai pra próxima página")
+        #expect(link.executed.isEmpty)
+        #expect(link.spoken.contains(SuspiciousScreenTextPolicy.refusal))
+        // Reading it (scrolling) is not acting on it: the page rule leaves the scroll to the gate, which judges it
+        // as before (a scroll at a point it cannot resolve is its own matter).
+        let scroll = LoopTestFixtures.step(.scroll(target: .point(Point(x: 40, y: 70)), dx: 0, dy: -300), origin: .planner)
+        let reading = await run(Self.injected, steps: [scroll], request: "rola pra baixo")
+        #expect(reading.contexts.count == 1)
     }
 
     @Test func theSameSendOnAnOrdinaryPageIsNotBlocked() async {

@@ -28,6 +28,10 @@ public struct ScreenObserverConfiguration: Hashable, Sendable {
     /// Maximum extra wait for the platform frontmost-application lookup before falling back to the
     /// factual application that owns the accessibility snapshot.
     public var frontmostLookupTimeout: Duration
+    /// The reading of a document's whole tree for instructions aimed at the agent (`PageInstructionScanning`):
+    /// every element whatever its frame, far past the planner's bound. Read once per document, in the
+    /// background, starting with its first observation. Nil turns the reading off.
+    public var pageScanQuery: AccessibilityQuery?
 
     public init(
         snapshotQuery: AccessibilityQuery = AccessibilityQuery(
@@ -54,7 +58,13 @@ public struct ScreenObserverConfiguration: Hashable, Sendable {
         ownProcessID: Int32? = ProcessInfo.processInfo.processIdentifier,
         ownBundleIdentifiers: Set<String> = [],
         includeImageInUpdates: Bool = true,
-        frontmostLookupTimeout: Duration = .milliseconds(75)
+        frontmostLookupTimeout: Duration = .milliseconds(75),
+        pageScanQuery: AccessibilityQuery? = AccessibilityQuery(
+            maxElements: 3_000,
+            maxDepth: 64,
+            interactiveOnly: false,
+            includeOffscreen: true
+        )
     ) {
         self.snapshotQuery = snapshotQuery
         self.captureConfiguration = captureConfiguration
@@ -67,6 +77,7 @@ public struct ScreenObserverConfiguration: Hashable, Sendable {
         self.ownBundleIdentifiers = ownBundleIdentifiers
         self.includeImageInUpdates = includeImageInUpdates
         self.frontmostLookupTimeout = frontmostLookupTimeout
+        self.pageScanQuery = pageScanQuery
     }
 }
 
@@ -243,7 +254,7 @@ private final class FrontmostApplicationLookup: @unchecked Sendable {
 /// The portable `Observer` methods return the compact `ObservationUpdate` consumed by the current
 /// coordinator port. The detailed methods additionally expose generation, raw gate metadata and
 /// measurements without requiring older observer implementations to change.
-public actor ScreenObserver: DetailedObserver {
+public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
     private struct InflightObservation {
         var id: UInt64
         var task: Task<ScreenObservation, Error>
@@ -278,6 +289,8 @@ public actor ScreenObserver: DetailedObserver {
     private var nextMonitorID: UInt64 = 0
     private var idleStopTask: Task<Void, Never>?
     private var stopped = false
+    /// Whole-tree readings for suspicious instructions, one per document (`PageInstructionScanning`).
+    private var pageScans = PageScanCache()
 
     public init(
         accessibilityReader: any AccessibilityReader,
@@ -324,6 +337,7 @@ public actor ScreenObserver: DetailedObserver {
         accessibilityMonitorTask?.cancel()
         idleStopTask?.cancel()
         activityController.stop()
+        pageScans.removeAll()
     }
 
     /// Starts active capture and prefetches one accessibility snapshot without awaiting either operation.
@@ -369,6 +383,7 @@ public actor ScreenObserver: DetailedObserver {
         accessibilityMonitorID = 0
         idleStopTask?.cancel()
         idleStopTask = nil
+        pageScans.removeAll()
         settleCenter.completeAll(evidence: .cancelled)
         measurements.finish()
     }
@@ -392,6 +407,32 @@ public actor ScreenObserver: DetailedObserver {
 
     func testingAwaitStoppedActivityTasks() async {
         await activityController.awaitStoppedTasks()
+    }
+
+    // MARK: Whole-page reading for suspicious instructions
+
+    public func pageInstructionAssessment(for snapshot: AccessibilitySnapshot) async -> ScreenInstructionAssessment? {
+        guard !stopped, configuration.pageScanQuery != nil else { return nil }
+        startPageScanIfNeeded(for: snapshot)
+        guard let task = pageScans.task(for: ScreenDocument(snapshot: snapshot)) else { return nil }
+        return await task.value
+    }
+
+    private func startPageScanIfNeeded(for snapshot: AccessibilitySnapshot) {
+        guard !stopped, let baseQuery = configuration.pageScanQuery else { return }
+        let document = ScreenDocument(snapshot: snapshot)
+        guard pageScans.task(for: document) == nil else { return }
+        let reader = accessibilityReader
+        let query = PageInstructionReading.query(for: snapshot.app, base: baseQuery)
+        let ownProcessID = configuration.ownProcessID
+        let ownBundleIdentifiers = ownBundleIdentifiers
+        let task = Task<ScreenInstructionAssessment?, Never> {
+            guard let full = try? await reader.snapshot(query), !Task.isCancelled else { return nil }
+            return PageInstructionReading.assess(
+                full, ownProcessID: ownProcessID, ownBundleIdentifiers: ownBundleIdentifiers
+            )
+        }
+        pageScans.insert(task, for: document)
     }
 
     /// Emits one measurement for each newly captured observation.
@@ -631,6 +672,8 @@ public actor ScreenObserver: DetailedObserver {
             clock: clock
         )
         let rawSnapshot = try await accessibilityReader.snapshot(configuration.snapshotQuery)
+        // The document's whole tree is read once, beside this observation and without delaying it.
+        startPageScanIfNeeded(for: rawSnapshot)
         var frontmost = await frontmostLookup.value()
         if case let .ownProcess(own) = frontmost, rawSnapshot.app.pid != own.pid {
             // The lookup started before the snapshot, so an own-process answer may predate an external

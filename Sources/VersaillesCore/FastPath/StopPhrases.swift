@@ -72,6 +72,8 @@ public enum StopPhrases: Sendable {
             "stop", "halt", "cancel", "abort", "pause", "wait"
         ]
         if let first = words.first, verbStops.contains(first) {
+            // "pausa o vídeo", "stop the music": the media pauses; the assistant goes on.
+            if MediaCommands.isMediaPause(words: words) { return false }
             // Remaining false-positive guards.
             if first == "para", words.count >= 2, words[1] == "onde" { return false }
             if first == "espera", words.count >= 2, words[1] == "ele" || words[1] == "ela" { return false }

@@ -98,6 +98,9 @@ public enum KeyName: String, CaseIterable, Hashable, Codable, Sendable {
     case semicolon = "semicolon"
     case quote = "quote"
     case grave = "grave"
+    /// The system's play/pause media key. It has no virtual key code: the Mac driver sends it as a system media
+    /// event, and it takes no modifiers.
+    case mediaPlayPause = "media-play-pause"
 }
 
 /// A keyboard key plus its active modifiers.
@@ -257,6 +260,9 @@ public enum Action: Hashable, Codable, Sendable {
         case let .press(combo):
             if !KeyCombo.isValidKeyName(combo.key) { return "key is not a documented canonical key name" }
             if combo.key != combo.key.lowercased() { return "key must be normalized to lowercase" }
+            if combo.key == KeyName.mediaPlayPause.rawValue, !combo.modifiers.isEmpty {
+                return "a media key takes no modifiers"
+            }
             return nil
         case let .typeText(_, target):
             guard let target else { return nil }

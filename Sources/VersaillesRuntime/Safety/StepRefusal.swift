@@ -113,8 +113,10 @@ extension KeyCombo {
     /// A shortcut such as Cmd+W is handled by the application in front, wherever its focus is. Shift and
     /// Option alone compose characters, and a paste writes text, so those are aimed at the focused field. A
     /// deleting key (Cmd+Delete moves the selected file to the Trash) acts on what has the focus, so it goes only to
-    /// the element approved to take it, checked live (`DeletingKeyGuard`).
+    /// the element approved to take it, checked live (`DeletingKeyGuard`). A media key acts on whatever plays and
+    /// never on a field, so it needs no focused element either.
     var targetsFrontApplication: Bool {
-        !isPaste && !DeletingKeyGuard.deletes(self) && !modifiers.isDisjoint(with: [.command, .control])
+        !isPaste && !DeletingKeyGuard.deletes(self)
+            && (!modifiers.isDisjoint(with: [.command, .control]) || key == KeyName.mediaPlayPause.rawValue)
     }
 }

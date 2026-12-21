@@ -13,8 +13,9 @@ extension Tag {
 @Suite("CGEventInputDriver mapping and filtering")
 struct CGEventInputDriverTests {
     @Test func everyCanonicalKeyNameMapsToAVirtualKeyCode() {
+        // A media key has none: it is sent as a system media event (`MediaKeyEventTests`).
         for key in KeyName.allCases {
-            #expect(CGInputMapping.keyCode(forKey: key.rawValue) != nil)
+            #expect((CGInputMapping.keyCode(forKey: key.rawValue) != nil) != (CGInputMapping.mediaKeyType(for: key) != nil))
         }
         #expect(CGInputMapping.keyCode(for: .escape) == 0x35)
         #expect(CGInputMapping.keyCode(for: .return) == 0x24)

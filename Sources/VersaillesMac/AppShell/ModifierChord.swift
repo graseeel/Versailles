@@ -274,6 +274,11 @@ final class ModifierChordMonitor {
         case .scrollWheel where event.getIntegerValueField(.scrollWheelEventPointDeltaAxis1) == 0
             && event.getIntegerValueField(.scrollWheelEventPointDeltaAxis2) == 0:
             return
+        // The agent's own play/pause ("pausa o vídeo"): sent by this process. A system media event may not keep
+        // the agent's tag, so the sending process tells it apart from the person's key.
+        case _ where type == Self.systemDefined
+            && event.getIntegerValueField(.eventSourceUnixProcessID) == Int64(ProcessInfo.processInfo.processIdentifier):
+            return
         case _ where type == Self.systemDefined:
             if NSEvent(cgEvent: event)?.subtype.rawValue == Self.mediaKeySubtype { interrupt(because: "media key") }
         case .keyDown where chord.isReleaseEcho(sinceFlagsChange: ContinuousClock.now - lastFlagsChange):

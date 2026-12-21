@@ -92,7 +92,10 @@ public enum Addressing: Sendable {
             // Imperatives of multi-step tasks (search, play, go to a site, show).
             "pesquisa", "pesquise", "busca", "busque", "procure", "toca", "toque", "coloca", "coloque",
             "poe", "ponha", "bota", "entra", "acessa", "acesse", "mostra", "mostre", "search", "play",
-            "find", "show", "visit"
+            "find", "show", "visit",
+            // Screen and media commands (full screen, play/pause, seek, leaving the media).
+            "enter", "exit", "skip", "jump", "pula", "pule", "sai", "saia", "pausa", "pause", "despausa", "unpause",
+            "continue", "continua",
         ]
         if verbs.contains(first) { return true }
         // Bare navigation nouns / repeat tokens count as commands in session.

@@ -9,9 +9,19 @@ public enum CGInputMapping: Sendable {
     /// ASCII "VERS" in the upper 32 bits plus version 1 to avoid colliding with other automation tools.
     public static let defaultAgentEventTag: Int64 = 0x5645_5253_0000_0001
 
-    /// Returns the ANSI macOS virtual key code (`kVK_*`) for a `KeyName`.
+    /// Stands in for keys that have no virtual key code (media keys): no key on any layout uses it.
+    public static let noVirtualKeyCode: CGKeyCode = 0xFFFF
+
+    /// The `NX_KEYTYPE_*` value of a key sent as a system media event (`NX_SYSDEFINED`, subtype 8), or nil for an
+    /// ordinary key. `NX_KEYTYPE_PLAY` is 16 (IOKit `ev_keymap.h`).
+    public static func mediaKeyType(for name: KeyName) -> Int32? {
+        name == .mediaPlayPause ? 16 : nil
+    }
+
+    /// Returns the ANSI macOS virtual key code (`kVK_*`) for a `KeyName`; `noVirtualKeyCode` for a media key.
     public static func keyCode(for name: KeyName) -> CGKeyCode {
         switch name {
+        case .mediaPlayPause: return noVirtualKeyCode
         case .return: return 0x24
         case .tab: return 0x30
         case .space: return 0x31
@@ -95,9 +105,9 @@ public enum CGInputMapping: Sendable {
         }
     }
 
-    /// Returns the ANSI virtual key code for a canonical key string.
+    /// Returns the ANSI virtual key code for a canonical key string; nil for an unknown key or a media key.
     public static func keyCode(forKey key: String) -> CGKeyCode? {
-        guard let name = KeyName(rawValue: key.lowercased()) else { return nil }
+        guard let name = KeyName(rawValue: key.lowercased()), mediaKeyType(for: name) == nil else { return nil }
         return keyCode(for: name)
     }
 

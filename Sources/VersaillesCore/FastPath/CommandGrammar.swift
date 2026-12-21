@@ -14,6 +14,8 @@ public enum CommandMatch: Sendable, Equatable {
     case clarify(FastPathClarification)
     /// Grammar did not close; the caller decides planner vs ignore.
     case noMatch(FastPathReason)
+    /// A screen command that closes locally and is resolved on the screen by the caller (`ScreenIntent`).
+    case intent(ScreenIntent)
 }
 
 /// The instant-command grammar (fastpath.md §3): one verb + at most one named target.
@@ -67,6 +69,9 @@ public struct CommandGrammar: Sendable {
             return .decision(.unresolvedTarget)
         }
 
+        // --- screen commands said whole: full screen, play/pause, seek, leaving the media, continuous scroll
+        if let intent = MediaCommands.intent(words: words) { return .intent(intent) }
+
         // --- composite guard: two action verbs joined by "e"/"and" -> planner/decision
         if isComposite(words) { return .noMatch(.compositeCommand) }
 
@@ -79,7 +84,18 @@ public struct CommandGrammar: Sendable {
 
         // --- scroll (a scroll with a trailing task tail -> decision, corpus #95/#171)
         if hasScrollTail(words) { return .decision(.openEndedTask) }
-        if let action = scrollAction(words: words) { return .local([action]) }
+        switch scrollMatch(words: words) {
+        case let .scroll(action)?: return .local([action])
+        case .otherClause?: return .noMatch(.compositeCommand)
+        case nil: break
+        }
+        // "desce", "sobe um pouco": a short scroll said alone.
+        if let action = shortScrollAction(joined: joined) { return .local([action]) }
+        // "mais", "more" right after a scroll: the same scroll again.
+        if Self.moreScrollPhrases.contains(joined), let last = lastActionLine, last.hasPrefix("scroll "),
+           let action = Action(line: last) {
+            return .local([action])
+        }
         if joined == "rola" || joined == "scroll" || joined == "scrowl" {
             return .noMatch(.incompleteUtterance)
         }
@@ -164,7 +180,7 @@ public struct CommandGrammar: Sendable {
     /// turn-fragment ("e"/"and") followed by a scroll verb, plus a trailing
     /// sequencer token (depois/after/then/em seguida) beyond the scroll phrase.
     private func hasScrollTail(_ words: [String]) -> Bool {
-        guard scrollAction(words: words) != nil else { return false }
+        guard case .scroll? = scrollMatch(words: words) else { return false }
         let joined = words.joined(separator: " ")
         let tails = [" depois", "depois", " after that", " after", " em seguida", " then"]
         let hasTail = tails.contains { joined.hasSuffix($0) }
@@ -224,15 +240,63 @@ public struct CommandGrammar: Sendable {
 
     // MARK: - scroll
 
+    /// A scroll phrase said alone (with at most politeness or a sequencer around it), or said next to another
+    /// clause ("rola pra baixo, rola pra cima", "scroll down, click the first video"), which is not one scroll.
+    private enum ScrollMatch {
+        case scroll(Action)
+        case otherClause
+    }
+
+    /// Words that repeat the scroll just made.
+    static let moreScrollPhrases: Set<String> = [
+        "mais", "mais um pouco", "um pouco mais", "mais um pouquinho", "more", "a bit more", "a little more",
+        "some more", "little more",
+    ]
+
+    private func shortScrollAction(joined: String) -> Action? {
+        let down: Set<String> = ["desce", "desce mais", "desce um pouco", "desce mais um pouco", "desce um pouquinho"]
+        let up: Set<String> = ["sobe", "sobe mais", "sobe um pouco", "sobe mais um pouco", "sobe um pouquinho"]
+        if down.contains(joined) { return .scroll(target: .focused, dx: 0, dy: -400) }
+        if up.contains(joined) { return .scroll(target: .focused, dx: 0, dy: 400) }
+        return nil
+    }
+
+    private func scrollMatch(words: [String]) -> ScrollMatch? {
+        guard let action = scrollAction(words: words) else { return nil }
+        let joined = words.joined(separator: " ")
+        // The words around the scroll phrase: another action verb (or a screen command) there is another
+        // clause, never something to drop.
+        let phrases = scrollPhrases.down + scrollPhrases.up
+        for phrase in phrases {
+            let extra: String
+            if joined == phrase {
+                return .scroll(action)
+            } else if joined.hasPrefix(phrase + " ") {
+                extra = String(joined.dropFirst(phrase.count + 1))
+            } else if joined.hasSuffix(" " + phrase) {
+                extra = String(joined.dropLast(phrase.count + 1))
+            } else {
+                continue
+            }
+            let extraWords = MediaCommands.expandingFullScreen(TextNormalizer.words(extra))
+            if extraWords.contains(where: { MediaCommands.clauseVerbs.contains(fuzzyVerb($0)) }) {
+                return .otherClause
+            }
+        }
+        return .scroll(action)
+    }
+
+    private var scrollPhrases: (down: [String], up: [String]) {
+        (
+            ["rola para baixo", "rola pra baixo", "rola pra baixu", "rola para baixu",
+             "desce a pagina", "scroll down", "scrowl down", "rola para baixo agora"],
+            ["rola para cima", "rola pra cima", "sobe a pagina",
+             "scroll up", "scrowl up", "rola para cima agora", "rola pra cima agora"]
+        )
+    }
+
     private func scrollAction(words: [String]) -> Action? {
-        let downPhrases = [
-            "rola para baixo", "rola pra baixo", "rola pra baixu", "rola para baixu",
-            "desce a pagina", "scroll down", "scrowl down", "rola para baixo agora"
-        ]
-        let upPhrases = [
-            "rola para cima", "rola pra cima", "sobe a pagina",
-            "scroll up", "scrowl up", "rola para cima agora", "rola pra cima agora"
-        ]
+        let (downPhrases, upPhrases) = scrollPhrases
         let joined = words.joined(separator: " ")
         if downPhrases.contains(where: { fuzzyContains(joined, $0) }) {
             return .scroll(target: .focused, dx: 0, dy: -400)

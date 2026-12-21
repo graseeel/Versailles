@@ -53,6 +53,9 @@ public struct RoutingServices: Sendable {
         engine.onDecisionCall = { report in ShortcutTrace.log(report.logLine, category: "router") }
         // Each paid planner draft: started, reused by the final, or discarded with the reason. Counts only.
         engine.onSpeculation = { event in ShortcutTrace.log(event.logLine, category: "router") }
+        // Screen commands ("tela cheia"): the menu step presses the front app's menu item by title. One line each.
+        engine.menuCommand = AXMenuCommand()
+        engine.onScreenIntent = { report in ShortcutTrace.log(report.logLine, category: "router") }
         return InvokedRouter(engine: engine)
     }
 }

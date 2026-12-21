@@ -34,6 +34,10 @@ private let launchMetadata: InlineArray<284, UInt8> = [
 ]
 #endif
 
+// Install-time key hand-off between builds (scripts/package-app.sh --install). Runs and exits before
+// any UI; a normal launch never has these arguments.
+if let code = KeychainHandoff.runIfRequested(arguments: CommandLine.arguments) { exit(code) }
+
 // An Objective-C exception that AppKit catches is otherwise logged and the app keeps running in an
 // inconsistent state (for example with a UI lock still held), which looks like a silent freeze. Crash
 // instead, so the failure produces a report with the throwing stack. Registered before NSApplication

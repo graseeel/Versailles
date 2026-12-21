@@ -32,6 +32,7 @@ final class AppComposition {
     private(set) var lastProviderConfigSource: AgentTestProviderConfigSource?
     private(set) var running = false
     private var stopping = false
+    private var calculatorResult = CalculatorDemoResult.actionDidNotRun
     private var session: SessionCoordinator?
     private var interruption: Task<Void, Never>?
     private var invocation: InvocationPanelController?
@@ -84,7 +85,11 @@ final class AppComposition {
         ShellModel(
             permissions: permissions, hardware: MacHardwareProfileProvider(), secrets: secretStore,
             transport: httpTransport, factories: Self.factories, shortcut: shortcut,
-            runDemo: { [weak self] command in await self?.run(.calculator(command)) ?? false },
+            runDemo: { [weak self] command in
+                guard let self else { return .actionDidNotRun }
+                _ = await self.run(.calculator(command))
+                return self.calculatorResult
+            },
             onMute: { [weak self] muted in
                 if let current = self?.session { Task { await current.setSilentMode(muted) } }
             })
@@ -488,6 +493,7 @@ final class AppComposition {
     func run(_ trigger: Trigger, agentTest: AgentTestHooks? = nil) async -> Bool {
         guard !running else { return false }
         running = true
+        calculatorResult = .actionDidNotRun
         defer {
             running = false
             stopping = false
@@ -584,7 +590,8 @@ final class AppComposition {
                 success = await TurnCompletion.run(Transcript(id: UUID(), text: text, isFinal: true,
                     locale: "pt-BR", startedAt: now, updatedAt: now, providerID: "keyboard"), using: current)
             case .calculator(let command):
-                success = await assembly.runCalculator(using: current, command: command)
+                calculatorResult = await assembly.runCalculatorResult(using: current, command: command)
+                success = calculatorResult == .succeeded
             }
         }
         await interruption?.value
@@ -595,6 +602,7 @@ final class AppComposition {
             // Let the observers drain what the session already published before they are cancelled.
             try? await Task.sleep(for: .milliseconds(200))
         }
+        if stopping { calculatorResult = .actionDidNotRun }
         return success && !stopping
     }
 

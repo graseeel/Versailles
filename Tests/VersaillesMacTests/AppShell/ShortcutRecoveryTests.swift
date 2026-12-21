@@ -24,7 +24,8 @@ struct ShortcutRecoveryTests {
         let model = InvocationPanelModel()
         let controller = InvocationPanelController(
             model: model, voice: RecoveryVoiceFake(), coordinator: InvocationCoordinatorAdapter(session: session),
-            failureHold: .milliseconds(1), present: {}, dismiss: {}, announce: { _ in })
+            idleTimeout: UnexercisedClocks.idleTimeout, failureHold: .milliseconds(1),
+            watchdogSleep: UnexercisedClocks.watchdogSleep, present: {}, dismiss: {}, announce: { _ in })
         await controller.prepareVoice()
         controller.open()
         controller.cancel()
@@ -100,8 +101,9 @@ struct ShortcutRecoveryTests {
         var reported: String?
         let controller = InvocationPanelController(
             model: model, voice: RecoveryFailingVoice(), coordinator: RecoveryCoordinatorFake(),
-            failureHold: .milliseconds(80), present: {}, dismiss: { dismissed += 1 }, announce: { _ in },
-            onFailure: { reported = $0 })
+            idleTimeout: UnexercisedClocks.idleTimeout, failureHold: .milliseconds(80),
+            watchdogSleep: UnexercisedClocks.watchdogSleep,
+            present: {}, dismiss: { dismissed += 1 }, announce: { _ in }, onFailure: { reported = $0 })
         controller.open()
         await waitUntil { model.phase == .failed }
         #expect(model.phase == .failed)
@@ -122,7 +124,9 @@ struct ShortcutRecoveryTests {
         var focused = 0
         let controller = InvocationPanelController(
             model: model, voice: RecoveryFailingVoice(), coordinator: RecoveryCoordinatorFake(),
-            failureHold: .milliseconds(80), present: {}, dismiss: { dismissed += 1 }, announce: { _ in },
+            idleTimeout: UnexercisedClocks.idleTimeout, failureHold: .milliseconds(80),
+            watchdogSleep: UnexercisedClocks.watchdogSleep,
+            present: {}, dismiss: { dismissed += 1 }, announce: { _ in },
             focusForTyping: { focused += 1 })
         controller.open(hold: true)
         await waitUntil { model.phase == .failed }
@@ -149,7 +153,9 @@ struct ShortcutRecoveryTests {
         var focused = 0
         let controller = InvocationPanelController(
             model: model, voice: RecoveryFailingVoice(), coordinator: RecoveryCoordinatorFake(),
-            failureHold: .seconds(30), present: {}, dismiss: { dismissed += 1 }, announce: { _ in },
+            idleTimeout: UnexercisedClocks.idleTimeout, failureHold: .seconds(30),
+            watchdogSleep: UnexercisedClocks.watchdogSleep,
+            present: {}, dismiss: { dismissed += 1 }, announce: { _ in },
             focusForTyping: { focused += 1 })
         controller.open(hold: true)
         await waitUntil { model.phase == .failed }
@@ -172,7 +178,8 @@ struct ShortcutRecoveryTests {
         let coordinator = RecoveryCoordinatorFake()
         let controller = InvocationPanelController(
             model: model, voice: voice, coordinator: coordinator,
-            failureHold: .seconds(30), present: {}, dismiss: {}, announce: { _ in })
+            idleTimeout: UnexercisedClocks.idleTimeout, failureHold: .seconds(30),
+            watchdogSleep: UnexercisedClocks.watchdogSleep, present: {}, dismiss: {}, announce: { _ in })
         controller.open()
         voice.emit(.userSpeechStarted)
         await waitUntil { model.phase == .listening }
@@ -197,6 +204,7 @@ struct ShortcutRecoveryTests {
         let controller = InvocationPanelController(
             model: model, voice: RecoveryVoiceFake(), coordinator: RecoveryCoordinatorFake(),
             idleTimeout: .milliseconds(5), failureHold: .milliseconds(60),
+            watchdogSleep: UnexercisedClocks.watchdogSleep,
             present: {}, dismiss: { dismissed += 1 }, announce: { _ in })
         controller.open()
         await waitUntil { model.phase == .failed }
@@ -223,8 +231,8 @@ struct ShortcutRecoveryTests {
         let voice = RecoveryVoiceFake()
         let controller = InvocationPanelController(
             model: model, voice: voice, coordinator: RecoveryCoordinatorFake(),
-            failureHold: .seconds(30), voiceLimit: .milliseconds(30),
-            present: {}, dismiss: {}, announce: { _ in })
+            idleTimeout: UnexercisedClocks.idleTimeout, failureHold: .seconds(30), voiceLimit: .milliseconds(30),
+            watchdogSleep: UnexercisedClocks.watchdogSleep, present: {}, dismiss: {}, announce: { _ in })
         controller.open()
         voice.emit(.userSpeechStarted)
         await waitUntil { model.phase == .failed }
@@ -240,11 +248,15 @@ struct ShortcutRecoveryTests {
 
     @Test func aMicrophoneStartThatNeverReturnsIsWrittenInThePill() async {
         let model = InvocationPanelModel()
+        let clock = WatchdogClock()
         let controller = InvocationPanelController(
             model: model, voice: RecoveryMicrophoneFake(behavior: .hang), coordinator: RecoveryCoordinatorFake(),
-            failureHold: .seconds(30), microphoneLimit: .milliseconds(30),
+            idleTimeout: UnexercisedClocks.idleTimeout, failureHold: .seconds(30), microphoneLimit: .milliseconds(30),
+            watchdogSleep: { _ in try await clock.wait() },
             present: {}, dismiss: {}, announce: { _ in })
         controller.open()
+        // The start hangs; the limit runs out now, however slow the machine is.
+        await clock.expireAll()
         await waitUntil { model.phase == .failed }
         #expect(model.announcement == "O microfone não respondeu. Tente de novo.")
         controller.shortcutPressed()
@@ -257,7 +269,8 @@ struct ShortcutRecoveryTests {
         let model = InvocationPanelModel()
         let controller = InvocationPanelController(
             model: model, voice: RecoveryMicrophoneFake(behavior: .silentNoop), coordinator: RecoveryCoordinatorFake(),
-            failureHold: .seconds(30), present: {}, dismiss: {}, announce: { _ in })
+            idleTimeout: UnexercisedClocks.idleTimeout, failureHold: .seconds(30),
+            watchdogSleep: UnexercisedClocks.watchdogSleep, present: {}, dismiss: {}, announce: { _ in })
         controller.open()
         await waitUntil { model.phase == .failed }
         #expect(model.announcement == "O microfone não abriu. Tente de novo.")
@@ -267,11 +280,16 @@ struct ShortcutRecoveryTests {
 
     @Test func aMicrophoneWithoutSoundIsWrittenInThePill() async {
         let model = InvocationPanelModel()
+        let clock = WatchdogClock()
         let controller = InvocationPanelController(
             model: model, voice: RecoveryMicrophoneFake(behavior: .noAudio), coordinator: RecoveryCoordinatorFake(),
-            failureHold: .seconds(30), audioLimit: .milliseconds(30),
+            idleTimeout: UnexercisedClocks.idleTimeout, failureHold: .seconds(30), audioLimit: .milliseconds(30),
+            watchdogSleep: { _ in try await clock.wait() },
             present: {}, dismiss: {}, announce: { _ in })
         controller.open()
+        // Only once the microphone is open (its own watchdog is then cancelled) does the audio limit run out.
+        await waitUntil { controller.microphoneListeningForTesting }
+        await clock.expireAll()
         await waitUntil { model.phase == .failed }
         #expect(model.announcement == "O microfone não está mandando som. Confira a entrada de áudio.")
         controller.cancel()
@@ -284,12 +302,12 @@ struct ShortcutRecoveryTests {
         let clock = WatchdogClock()
         let controller = InvocationPanelController(
             model: model, voice: voice, coordinator: RecoveryCoordinatorFake(),
-            microphoneLimit: .milliseconds(40), audioLimit: .milliseconds(40),
+            idleTimeout: UnexercisedClocks.idleTimeout, microphoneLimit: .milliseconds(40), audioLimit: .milliseconds(40),
             watchdogSleep: { _ in try await clock.wait() },
             present: {}, dismiss: {}, announce: { _ in })
         controller.open()
-        // The microphone start has returned and the first sound reached the panel (ceiling: 10 s, never reached
-        // when it works). Only then do the limits run out, as they would after a normal start.
+        // The microphone start has returned and the first sound reached the panel (ceiling: `signalWaitLimit`,
+        // never reached when it works). Only then do the limits run out, as they would after a normal start.
         await waitUntil { controller.microphoneListeningForTesting && controller.heardAudioForTesting }
         #expect(controller.microphoneListeningForTesting && controller.heardAudioForTesting)
         // Now every limit has run out. The sound was heard, so there must be no alarm.
@@ -315,8 +333,10 @@ struct ShortcutRecoveryTests {
         for _ in 0..<20 { await Task.yield() }
     }
 
+    /// Ends as soon as the condition holds; `signalWaitLimit` is only the ceiling (60 s on CI).
     private func waitUntil(_ condition: () -> Bool) async {
-        for _ in 0..<5_000 where !condition() {
+        let deadline = ContinuousClock.now.advanced(by: TestEnvironment.signalWaitLimit)
+        while !condition(), ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(2))
         }
     }
@@ -389,7 +409,9 @@ private struct RecoveryObserverFake: Observer {
 }
 
 /// A clock that only moves when the test says so: every `wait()` ends (normally) at `expireAll()`, or throws
-/// `CancellationError` when its task is cancelled.
+/// `CancellationError` when its task is cancelled. A cancellation reaches this actor through a separate task,
+/// which a busy machine can run after `expireAll()`; the waiter's task, though, is already marked cancelled,
+/// so a wait that `expireAll()` ends for a cancelled task still throws.
 private actor WatchdogClock {
     private var waiters: [UUID: CheckedContinuation<Void, Error>] = [:]
     private var cancelled: Set<UUID> = []
@@ -410,6 +432,7 @@ private actor WatchdogClock {
         } onCancel: {
             Task { await self.cancel(id) }
         }
+        try Task.checkCancellation()
     }
 
     private func cancel(_ id: UUID) {

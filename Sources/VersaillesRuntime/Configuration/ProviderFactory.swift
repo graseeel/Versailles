@@ -40,19 +40,30 @@ public struct ProviderBuildIssue: Hashable, Codable, Sendable {
     public var kind: ProviderBuildIssueKind
     public var secretRef: SecretRef?
     public var message: String
+    /// For `.secretStoreError`: the system status of the failed read (keychain `OSStatus`), so the UI
+    /// can say why a saved key could not be read. Never secret material.
+    public var systemCode: Int32?
 
     public init(
         providerID: ProviderID,
         type: ConfiguredProviderType,
         kind: ProviderBuildIssueKind,
         secretRef: SecretRef? = nil,
-        message: String
+        message: String,
+        systemCode: Int32? = nil
     ) {
         self.providerID = providerID
         self.type = type
         self.kind = kind
         self.secretRef = secretRef
         self.message = message
+        self.systemCode = systemCode
+    }
+
+    /// Why a saved key could not be read, for `.secretStoreError` issues from the keychain.
+    public var secretAccessProblem: SecretAccessProblem? {
+        guard kind == .secretStoreError, let systemCode else { return nil }
+        return SecretAccessProblem(code: systemCode)
     }
 }
 
@@ -167,7 +178,8 @@ public struct ProviderFactory: Sendable {
                     type: entry.type,
                     kind: .secretStoreError,
                     secretRef: reportRef,
-                    message: "SecretStore failed at \(path).secretRef: \(StrictDecoding.errorCategory(error)) (<redacted>)"
+                    message: "SecretStore failed at \(path).secretRef: \(StrictDecoding.errorCategory(error)) (<redacted>)",
+                    systemCode: SecretAccessProblem(error: error)?.code
                 ))
                 continue
             }

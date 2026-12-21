@@ -185,6 +185,15 @@ struct LiveSpeechDirectWritingTests {
         #expect(await h.events.interrupts().isEmpty)
     }
 
+    @Test func aTitleInTheRestIsTypedFirstAsSaid() async throws {
+        let h = await harness(screen: newNote())
+        await h.coordinator.runTurn(transcript: spoken("e escreve uma lista de compras com o título mercado da semana."),
+                                    createdItemApplication: createdByLiveSpeech)
+        let typed = typedText(await h.executor.executedSteps)
+        #expect(typed.hasPrefix("Mercado da semana\n"), "\(typed)")
+        #expect(h.lines.all.contains("direct write start app=com.apple.Notes source=liveSpeech title=first"), "\(h.lines.all)")
+    }
+
     @Test func thePillSaysWritingWhileTheRestIsWritten() async throws {
         // Here the turn starts thinking, not acting: the writing is what turns the pill to acting, and it says
         // "Escrevendo" (in the system's language) rather than the typing of its first piece.

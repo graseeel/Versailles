@@ -76,13 +76,23 @@ public struct DirectTextWriter: DirectTextWriting {
     }
 
     /// The short request: the text only, in the system's language, no comments. No screen, no image.
+    ///
+    /// With a title in the request ("… com o título X"), the title is typed before the text, as said: the model
+    /// reads it, for what the text is about, and is told not to write it again.
     public static func request(instruction: String, locale: String) -> GenerationRequest {
         let portuguese = locale.lowercased().hasPrefix("pt")
-        let system = portuguese
+        let titled = DirectWriteRequest.titled(instruction).title != nil
+        var system = portuguese
             ? "Escreva só o texto pedido, no idioma do sistema (\(locale)), sem comentários, sem introdução e sem "
                 + "Markdown. Em listas, um item por linha, sem marcadores."
             : "Write only the requested text, in the system language (\(locale)), with no comments, no preamble "
                 + "and no Markdown. For lists, one item per line, without bullets."
+        if titled {
+            system += portuguese
+                ? " O título pedido já está escrito na primeira linha: escreva só o que vem depois dele, sem repeti-lo."
+                : " The requested title is already written on the first line: write only what follows it, without "
+                    + "repeating it."
+        }
         return GenerationRequest(
             messages: [
                 ChatMessage(role: .system, content: [.text(system)]),

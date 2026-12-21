@@ -217,7 +217,11 @@ public struct LiveSpeechSegmenter: Sendable {
 
 /// What a clause would do, for the logs and the pill (never the words themselves).
 public enum LiveSpeechClauseKind: String, Hashable, Sendable {
-    case open, newNote, newWindow, newTab, search, other
+    /// `newItem`: any other new item made with Command-N (a document, a message…).
+    case open, newNote, newWindow, newTab, newItem, search, other
+
+    /// A new note, window, tab or other item, created with its shortcut in the app in front.
+    public var createsItem: Bool { [.newNote, .newWindow, .newTab, .newItem].contains(self) }
 }
 
 /// Stable clauses ready to run while the shortcut remains held.
@@ -255,15 +259,16 @@ public struct LiveSpeechRequest: Hashable, Sendable {
         case .newNote: "Criei uma nova nota"
         case .newWindow: "Abri uma nova janela"
         case .newTab: "Abri uma nova aba"
+        case .newItem: "Criei um item novo"
         case .search: "Abri a busca"
         case .other: nil
         }
     }
 
-    /// A new note/window/tab: it runs only with `application` in front.
+    /// A new note, window, tab or other item: it runs only with `application` in front.
     public var requiresFrontmostApplication: Bool {
         guard case .immediate = kind else { return false }
-        return [.newNote, .newWindow, .newTab].contains(clause)
+        return clause.createsItem
     }
 }
 
@@ -404,7 +409,11 @@ public struct LiveSpeechCoordinator: Sendable {
                   let app = openedApplication else { return nil }
             acted.append(Acted(segment: segment, clause: clause.kind, transcriptID: transcript.id, action: action,
                                application: app))
-            let detail = clause.kind == .newTab ? "Criando uma nova aba" : "Criando uma nova nota ou janela"
+            let detail = switch clause.kind {
+            case .newTab: "Criando uma nova aba"
+            case .newItem: "Criando um item novo"
+            default: "Criando uma nova nota ou janela"
+            }
             return LiveSpeechRequest(kind: .immediate(transcript), detail: detail, clause: clause.kind, application: app)
         case let .openURL(url):
             guard ["http", "https"].contains(url.scheme?.lowercased()) else { return nil }
@@ -441,7 +450,7 @@ public struct LiveSpeechCoordinator: Sendable {
     /// "crie uma nova nota" and then a pause: the person finished the clause.
     private mutating func pausedTailCreation(_ tail: LiveSpeechSegment) -> LiveSpeechRequest? {
         let clause = classify(tail.text)
-        guard [.newNote, .newWindow, .newTab].contains(clause.kind) else { return nil }
+        guard clause.kind.createsItem else { return nil }
         return immediate(tail, clause: clause)
     }
 
@@ -485,8 +494,13 @@ public struct LiveSpeechCoordinator: Sendable {
         case .openURL: return (.search, action)
         case let .press(combo) where combo.modifiers == [.command] && combo.key == "t": return (.newTab, action)
         case let .press(combo) where combo.modifiers == [.command] && combo.key == "n":
-            let words = LiveSpeechTokens(text).words
-            return (words.contains("janela") || words.contains("window") ? .newWindow : .newNote, action)
+            let words = LiveSpeechTokens(Self.canonical(text)).words
+            switch NewItemRequest.match(ArraySlice(words))?.item {
+            case .note?: return (.newNote, action)
+            case .window?: return (.newWindow, action)
+            case .other?: return (.newItem, action)
+            case .tab?, nil: return (words.contains("janela") || words.contains("window") ? .newWindow : .newNote, action)
+            }
         default: return (.other, action)
         }
     }

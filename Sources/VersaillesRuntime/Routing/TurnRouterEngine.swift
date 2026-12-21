@@ -531,7 +531,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
             // Planilha na lista do Notas"). That is a request whose object lives on the screen, so the
             // planner gets it; the decision model's "not for me" is about conversation, not about targets
             // only the screen can resolve. Without a text model there is nobody to hand it to.
-            if fastPathReason == .unresolvedTarget, generator != nil {
+            if fastPathReason == .unresolvedTarget, generator != nil || jevOnly != nil {
                 return try await plannerDecision(
                     transcript: transcript, snapshot: snapshot, screenImage: screenImage, context: context,
                     prefetched: nil,

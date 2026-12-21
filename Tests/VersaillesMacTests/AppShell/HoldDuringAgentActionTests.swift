@@ -61,11 +61,9 @@ struct HoldDuringAgentActionTests {
     }
 
     /// Waits for the release checks to end the hold. Under the whole suite's load the main actor can be busy far
-    /// longer than a few checks, so this waits for the signal itself, up to five seconds.
+    /// longer than a few checks, so this waits for the signal itself (ceiling: `signalWaitLimit`).
     private func waitForRelease(_ harness: Harness) async {
-        for _ in 0..<500 where harness.signals.last != .fired {
-            try? await Task.sleep(for: .milliseconds(10))
-        }
+        await pollWhile(every: .milliseconds(10)) { harness.signals.last != .fired }
     }
 
     @Test func theAgentsCommandNDoesNotEndAHold() async throws {

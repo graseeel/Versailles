@@ -70,9 +70,9 @@ struct ParakeetDownloadTests {
             try FileManager.default.createDirectory(at: manager.modelDirectory, withIntermediateDirectories: true)
             try Data(repeating: 7, count: 1024).write(to: manager.modelDirectory.appendingPathComponent("tiny.bin.partial"))
             let task = Task { try await manager.download() }
-            for _ in 0..<100 {
-                if case .downloading = await manager.state { break }
-                try await Task.sleep(for: .milliseconds(10))
+            await pollWhile(every: .milliseconds(10)) {
+                if case .downloading = await manager.state { return false }
+                return true
             }
             await manager.cancelDownload()
             await #expect(throws: VersaillesError.self) { try await task.value }
@@ -85,9 +85,9 @@ struct ParakeetDownloadTests {
         try await withLocalServer(content: Data(repeating: 7, count: 64 * 1024 * 1024)) { root, base in
             let manager = try makeManager(root: root, base: base)
             let task = Task { try await manager.download() }
-            for _ in 0..<200 {
-                if case .downloading = await manager.state { break }
-                try await Task.sleep(for: .milliseconds(10))
+            await pollWhile(every: .milliseconds(10)) {
+                if case .downloading = await manager.state { return false }
+                return true
             }
             await #expect(throws: VersaillesError.self) { try await manager.remove() }
             #expect(FileManager.default.fileExists(atPath: manager.modelDirectory.path))

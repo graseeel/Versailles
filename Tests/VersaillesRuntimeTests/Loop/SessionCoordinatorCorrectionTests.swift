@@ -145,7 +145,7 @@ private func correctionMetadata(
     )
 }
 
-@Suite("SessionCoordinator corrections", .serialized)
+@Suite("SessionCoordinator corrections", .serialized, .timeLimit(.minutes(2)))
 struct SessionCoordinatorCorrectionTests {
     // MARK: F2/L1 — cancellation after the gate and before the executor
 
@@ -243,7 +243,7 @@ struct SessionCoordinatorCorrectionTests {
         // passes on the test's time, once the router has handed over the stalled stream.
         _ = await waitUntil { await router.routedTranscripts.count == 1 }
         await harness.time.expireWatchdog()
-        let finished = await waitUntil(timeout: .seconds(5)) {
+        let finished = await waitUntil(timeout: .seconds(5).ceilingOnCI) {
             let spokeLimit = await voice.spokenTexts.contains("Atingi o limite de tempo deste turno.")
             let state = await harness.coordinator.state
             return spokeLimit && state == .idle
@@ -258,7 +258,7 @@ struct SessionCoordinatorCorrectionTests {
 
         #expect(finished)
         #expect(await executor.executedSteps.isEmpty)
-        let drained = await waitUntil(timeout: .seconds(5)) {
+        let drained = await waitUntil(timeout: .seconds(5).ceilingOnCI) {
             await timing.events.contains { $0.stage == .turnFinished }
         }
         #expect(drained)
@@ -845,7 +845,7 @@ struct SessionCoordinatorCorrectionTests {
         await harness.coordinator.interrupt(source: .ui)
 
         // The collector may lag the interrupt return; poll instead of racing it.
-        let drained = await waitUntil(timeout: .seconds(5)) {
+        let drained = await waitUntil(timeout: .seconds(5).ceilingOnCI) {
             await timing.events.contains { $0.stage == .turnFinished }
         }
         #expect(drained)

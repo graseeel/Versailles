@@ -58,7 +58,7 @@ struct SuspiciousScreenTextTests {
             configuration: SessionCoordinatorConfiguration(interruptedDisplayDuration: .milliseconds(50))
         )
         await coordinator.runTurn(transcript: LoopTestFixtures.transcript(request))
-        _ = await waitUntil(timeout: .seconds(5)) { await recorder.contexts.count >= 1 }
+        _ = await waitUntil(timeout: .seconds(5).ceilingOnCI) { await recorder.contexts.count >= 1 }
         let result = Run(executed: await executor.executedSteps, spoken: await voice.spokenTexts,
                          contexts: await recorder.contexts)
         await coordinator.stop()

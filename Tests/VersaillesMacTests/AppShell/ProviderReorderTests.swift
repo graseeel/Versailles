@@ -184,9 +184,7 @@ struct ProviderReorderTests {
         #expect(harness.model.busy == false)
 
         // Wait for settle + persistence to complete
-        for _ in 0..<100 where coordinator.session != nil {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await pollWhile(every: .milliseconds(10)) { coordinator.session != nil }
         #expect(coordinator.session == nil)
         #expect(harness.model.busy == false)
 
@@ -212,9 +210,7 @@ struct ProviderReorderTests {
         #expect(coordinator.session?.targetIndex == 1)
 
         coordinator.cancelIfStillDragging(generation: gen, reducedMotion: true)
-        for _ in 0..<50 where coordinator.session != nil {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await pollWhile(every: .milliseconds(10)) { coordinator.session != nil }
         #expect(coordinator.session == nil)
         #expect(harness.model.providerSections.first { $0.group == .text }?.entries.map(\.provider.id) == initialIDs)
 
@@ -224,9 +220,7 @@ struct ProviderReorderTests {
         coordinator.endDrag(providerID: qgID, model: harness.model, reducedMotion: true)
         coordinator.cancelIfStillDragging(generation: staleGen, reducedMotion: true)
 
-        for _ in 0..<100 where coordinator.session != nil {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await pollWhile(every: .milliseconds(10)) { coordinator.session != nil }
         #expect(harness.model.providerSections.first { $0.group == .text }?.entries.first?.provider.id == qgID)
     }
 
@@ -249,10 +243,8 @@ struct ProviderReorderTests {
             model: harness.model,
             reducedMotion: true
         )
-        for _ in 0..<100 {
-            let current = harness.model.providerSections.first { $0.group == .text }?.entries
-            if current?[2].provider.id == qgID { break }
-            try await Task.sleep(for: .milliseconds(10))
+        await pollWhile(every: .milliseconds(10)) {
+            harness.model.providerSections.first { $0.group == .text }?.entries[2].provider.id != qgID
         }
         #expect(harness.model.providerSections.first { $0.group == .text }?.entries[2].provider.id == qgID)
         #expect(harness.model.busy == false)
@@ -267,10 +259,8 @@ struct ProviderReorderTests {
             model: harness.model,
             reducedMotion: true
         )
-        for _ in 0..<100 {
-            let current = harness.model.providerSections.first { $0.group == .text }?.entries
-            if current?[3].provider.id == qgID { break }
-            try await Task.sleep(for: .milliseconds(10))
+        await pollWhile(every: .milliseconds(10)) {
+            harness.model.providerSections.first { $0.group == .text }?.entries[3].provider.id != qgID
         }
         #expect(harness.model.providerSections.first { $0.group == .text }?.entries[3].provider.id == qgID)
 

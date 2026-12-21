@@ -4,7 +4,7 @@ import Testing
 @testable import VersaillesMac
 import VersaillesRuntime
 
-@Suite("SpotlightInstalledApplicationSource")
+@Suite("SpotlightInstalledApplicationSource", .timeLimit(.minutes(2)))
 struct SpotlightInstalledApplicationSourceTests {
     @Test(.timeLimit(.minutes(1))) func transientStartFailureCanBeRetried() async throws {
         try await withTemporarySpotlightDirectory { root in

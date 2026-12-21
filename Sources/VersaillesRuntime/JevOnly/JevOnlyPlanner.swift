@@ -209,6 +209,19 @@ public actor JevOnlyPlanner {
                 state.cursor += 1
                 continue
             }
+            // An open request the grammar answers with a sentence (an app that is not installed, two apps for
+            // one name, an address that is not web): said as it is, never handed to the screen.
+            if let clarification = fast.clarification {
+                switch clarification {
+                case .chooseApplication, .applicationNotFound, .unsupportedAddress:
+                    return finish(
+                        [.control(.cannot(SpokenMessages.clarification(clarification, preferredLanguages: preferredLanguages)))],
+                        .local
+                    )
+                case .confirmApplication:
+                    break
+                }
+            }
             if fast.route == .local, fast.clarification == nil, !fast.actions.isEmpty {
                 if fast.actions.count == 1, case let .typeText(text, nil) = fast.actions[0],
                    mayCompose || !Self.focusedElementIsTextInput(snapshot) {

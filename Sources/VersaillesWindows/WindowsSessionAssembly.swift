@@ -624,11 +624,37 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         let speech = configuration.providers.first {
             $0.enabled && $0.type == .openAISpeech && $0.effectiveKind == .speechToText
         }
+        // The settings window speaks preset labels, not raw provider types;
+        // a fresh install (no primary yet) defaults to QuebraGalho.
+        var providerType = "QuebraGalho"
+        var baseURL = "https://api.quebragalho.dev/v1"
+        var model = "muse-ember-1.1"
+        var hasApiKey = false
+        if let primary {
+            if primary.id.rawValue == "quebragalho"
+                || (primary.type == .openAICompatible && primary.baseURL?.host?.lowercased() == "api.quebragalho.dev") {
+                providerType = "QuebraGalho"
+            } else if primary.id.rawValue == "quebragalho-anthropic"
+                || (primary.type == .anthropic && primary.baseURL?.host?.lowercased() == "api.quebragalho.dev") {
+                providerType = "QuebraGalho (Anthropic)"
+            } else {
+                providerType = primary.type.rawValue
+            }
+            baseURL = primary.baseURL?.absoluteString ?? ""
+            model = primary.model
+            if let ref = primary.secretRef {
+                hasApiKey = (try? await secrets.secret(for: ref)) != nil
+            }
+        } else {
+            // Onboarding: reflect whether the QuebraGalho credential already
+            // exists (Credential Manager or VERSAILLES_QUEBRAGALO_API_KEY).
+            hasApiKey = (try? await secrets.secret(for: SecretRef(name: "provider.quebragalho.apiKey"))) != nil
+        }
         var object: [String: Any] = [
-            "providerType": primary?.type.rawValue ?? ConfiguredProviderType.openAICompatible.rawValue,
-            "baseURL": primary?.baseURL?.absoluteString ?? "",
-            "model": primary?.model ?? "",
-            "hasApiKey": primary?.secretRef != nil,
+            "providerType": providerType,
+            "baseURL": baseURL,
+            "model": model,
+            "hasApiKey": hasApiKey,
             "sttEnabled": speech != nil,
             "sttModel": speech?.model ?? "",
             "silentMode": silentMode,
@@ -666,35 +692,36 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             await currentSession()?.setSilentMode(value)
         }
         var configuration = (try? configurationStore.load()) ?? ProvidersConfiguration()
-        let providerType = ConfiguredProviderType(rawValue: Self.stringValue(object, "providerType")) ?? .openAICompatible
         let model = Self.stringValue(object, "model").trimmingCharacters(in: .whitespacesAndNewlines)
         if !model.isEmpty {
-            let refName = "provider.\(providerType.rawValue.lowercased()).apikey"
-            let ref = SecretRef(name: refName)
+            let ref = SecretRef(name: Self.secretRefName(forProviderLabel: Self.stringValue(object, "providerType")))
             let apiKey = Self.stringValue(object, "apiKey").trimmingCharacters(in: .whitespacesAndNewlines)
             if !apiKey.isEmpty {
                 try? await secrets.setSecret(Secret(apiKey), for: ref)
             }
-            let hasKey = !apiKey.isEmpty || Self.boolValue(object, "hasApiKey")
-            configuration.providers.removeAll { $0.id.rawValue == "primary" }
-            configuration.providers.append(ConfiguredProvider(
-                id: ProviderID(rawValue: "primary"),
-                type: providerType,
-                capabilities: Self.capabilities(for: providerType),
-                priority: 0,
-                enabled: true,
-                baseURL: URL(string: Self.stringValue(object, "baseURL")),
-                model: model,
-                secretRef: hasKey ? ref : nil
-            ))
+            // An empty password field keeps whatever credential already
+            // exists: saved in Credential Manager or provided by the
+            // environment (e.g. VERSAILLES_QUEBRAGALO_API_KEY).
+            let storedKey = (try? await secrets.secret(for: ref)) != nil
+            let hasKey = !apiKey.isEmpty || Self.boolValue(object, "hasApiKey") || storedKey
+            if let (provider, _) = buildConfiguredProvider(from: object, hasKey: hasKey) {
+                // Replace whichever managed generator entry was active so
+                // switching presets in Settings never leaves two primaries.
+                configuration.providers.removeAll {
+                    ["primary", "quebragalho", "quebragalho-anthropic"].contains($0.id.rawValue)
+                }
+                configuration.providers.append(provider)
+            }
         }
         // Speech-to-text: enabled with a model reuses the primary credential.
         let sttEnabled = Self.boolValue(object, "sttEnabled")
         let sttModel = Self.stringValue(object, "sttModel").trimmingCharacters(in: .whitespacesAndNewlines)
         configuration.providers.removeAll { $0.type == .openAISpeech && $0.effectiveKind == .speechToText }
         if sttEnabled, !sttModel.isEmpty {
-            let refName = "provider.\(providerType.rawValue.lowercased()).apikey"
-            let hasKey = !Self.stringValue(object, "apiKey").isEmpty || Self.boolValue(object, "hasApiKey")
+            let refName = Self.secretRefName(forProviderLabel: Self.stringValue(object, "providerType"))
+            let sttStoredKey = (try? await secrets.secret(for: SecretRef(name: refName))) != nil
+            let hasKey = !Self.stringValue(object, "apiKey").isEmpty
+                || Self.boolValue(object, "hasApiKey") || sttStoredKey
             configuration.providers.append(ConfiguredProvider(
                 id: ProviderID(rawValue: "primary-stt"),
                 type: .openAISpeech,
@@ -712,25 +739,95 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     }
 
     /// Tests the provider described by the settings JSON without saving it,
-    /// then reports the pt-BR result back to the settings window.
+    /// then reports the pt-BR result back to the settings window. A key typed
+    /// into the (unsaved) password field is overlaid for this request only.
     public func testConnection(json: String) async {
         guard let data = json.data(using: .utf8),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
-        let providerType = ConfiguredProviderType(rawValue: Self.stringValue(object, "providerType")) ?? .openAICompatible
-        let model = Self.stringValue(object, "model").trimmingCharacters(in: .whitespacesAndNewlines)
-        let entry = ConfiguredProvider(
-            id: ProviderID(rawValue: "primary"),
-            type: providerType,
-            capabilities: Self.capabilities(for: providerType),
-            priority: 0,
-            enabled: true,
-            baseURL: URL(string: Self.stringValue(object, "baseURL")),
-            model: model,
-            secretRef: SecretRef(name: "provider.\(providerType.rawValue.lowercased()).apikey")
-        )
-        let tester = ProviderConnectionTester(secretStore: secrets, transport: URLSessionTransport())
+        let ref = SecretRef(name: Self.secretRefName(forProviderLabel: Self.stringValue(object, "providerType")))
+        let apiKey = Self.stringValue(object, "apiKey").trimmingCharacters(in: .whitespacesAndNewlines)
+        let storedKey = (try? await secrets.secret(for: ref)) != nil
+        let hasKey = !apiKey.isEmpty || storedKey
+        guard let (entry, _) = buildConfiguredProvider(from: object, hasKey: hasKey) else { return }
+        let draft = apiKey.isEmpty ? nil : (ref, Secret(apiKey))
+        let store = DraftSecretStore(draft: draft, fallback: secrets)
+        let tester = ProviderConnectionTester(secretStore: store, transport: URLSessionTransport())
         let report = await tester.test(entry)
         uiHost?.settingsSetTestResult(message: report.messagePtBR, ok: report.isSuccess)
+    }
+
+    /// Secret reference for the provider selected in the settings window.
+    /// QuebraGalho presets use the canonical preset refs (also mapped by
+    /// `EnvironmentSecretStore`); other types keep the legacy
+    /// `provider.<type>.apikey` naming so previously saved keys stay reachable.
+    private static func secretRefName(forProviderLabel label: String) -> String {
+        switch label {
+        case "QuebraGalho": return "provider.quebragalho.apiKey"
+        case "QuebraGalho (Anthropic)": return "provider.quebragalho-anthropic.apiKey"
+        default:
+            let type = ConfiguredProviderType(rawValue: label) ?? .openAICompatible
+            return "provider.\(type.rawValue.lowercased()).apikey"
+        }
+    }
+
+    /// Builds the generator provider described by the settings JSON, plus the
+    /// secret reference its API key lives under. Returns nil when the model
+    /// field is empty. `hasKey` reports that a credential already exists (a
+    /// just-saved typed key, a stored one, or an env-provided one), keeping
+    /// `secretRef` attached; without it the entry stays keyless.
+    private func buildConfiguredProvider(from object: [String: Any], hasKey: Bool) -> (ConfiguredProvider, SecretRef)? {
+        let label = Self.stringValue(object, "providerType")
+        let model = Self.stringValue(object, "model").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !model.isEmpty else { return nil }
+        let baseURLText = Self.stringValue(object, "baseURL").trimmingCharacters(in: .whitespacesAndNewlines)
+        let parsedBaseURL = baseURLText.isEmpty ? nil : URL(string: baseURLText)
+        let ref = SecretRef(name: Self.secretRefName(forProviderLabel: label))
+
+        switch label {
+        case "QuebraGalho":
+            var provider = ConfiguredProvider.quebraGalho(model: model, priority: 85, enabled: true)
+            if let parsedBaseURL, parsedBaseURL.scheme != nil { provider.baseURL = parsedBaseURL }
+            provider.secretRef = hasKey ? ref : nil
+            return (provider, ref)
+        case "QuebraGalho (Anthropic)":
+            var provider = ConfiguredProvider.quebraGalhoAnthropic(model: model, priority: 84, enabled: true)
+            if let parsedBaseURL, parsedBaseURL.scheme != nil { provider.baseURL = parsedBaseURL }
+            provider.secretRef = hasKey ? ref : nil
+            return (provider, ref)
+        default:
+            let providerType = ConfiguredProviderType(rawValue: label) ?? .openAICompatible
+            let provider = ConfiguredProvider(
+                id: ProviderID(rawValue: "primary"),
+                type: providerType,
+                capabilities: Self.capabilities(for: providerType),
+                priority: 0,
+                enabled: true,
+                baseURL: parsedBaseURL,
+                model: model,
+                secretRef: hasKey ? ref : nil
+            )
+            return (provider, ref)
+        }
+    }
+
+    /// Read-through store that serves one unsaved draft key for its ref and
+    /// delegates everything else to the real secret store.
+    private struct DraftSecretStore: SecretStore {
+        let draft: (ref: SecretRef, secret: Secret)?
+        let fallback: any SecretStore
+
+        func secret(for ref: SecretRef) async throws -> Secret? {
+            if let draft, draft.ref == ref { return draft.secret }
+            return try await fallback.secret(for: ref)
+        }
+
+        func setSecret(_ secret: Secret, for ref: SecretRef) async throws {
+            try await fallback.setSecret(secret, for: ref)
+        }
+
+        func removeSecret(for ref: SecretRef) async throws {
+            try await fallback.removeSecret(for: ref)
+        }
     }
 
     private static func capabilities(for type: ConfiguredProviderType) -> Set<Capability> {

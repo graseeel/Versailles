@@ -135,3 +135,101 @@ struct WindowsSessionAssemblyTests {
         await assembly.stop()
     }
 }
+
+@Suite("WindowsSessionAssembly settings")
+struct WindowsSessionAssemblySettingsTests {
+    /// Isolated assembly: temporary providers.json + in-memory secrets, so
+    /// tests never touch the real user config or Credential Manager.
+    private func makeAssembly() throws -> (WindowsSessionAssembly, ConfigurationStore, InMemorySecretStore, URL) {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("versailles-win-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let store = ConfigurationStore(fileURL: dir.appendingPathComponent("providers.json"))
+        let secrets = InMemorySecretStore()
+        let assembly = WindowsSessionAssembly(secrets: secrets, configurationStore: store)
+        return (assembly, store, secrets, dir)
+    }
+
+    private func settingsObject(_ json: String) -> [String: Any] {
+        (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any] ?? [:]
+    }
+
+    private func settingsJSON(providerType: String, baseURL: String, model: String, apiKey: String = "") -> String {
+        let object: [String: Any] = [
+            "providerType": providerType,
+            "baseURL": baseURL,
+            "model": model,
+            "apiKey": apiKey,
+            "sttEnabled": false,
+            "sttModel": "",
+            "silentMode": false,
+        ]
+        let data = try! JSONSerialization.data(withJSONObject: object)
+        return String(data: data, encoding: .utf8)!
+    }
+
+    @Test("empty config defaults the settings form to QuebraGalho")
+    func emptyConfigDefaultsToQuebraGalho() async throws {
+        let (assembly, _, _, dir) = try makeAssembly()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let state = settingsObject(await assembly.settingsStateJSON())
+        #expect(state["providerType"] as? String == "QuebraGalho")
+        #expect(state["baseURL"] as? String == "https://api.quebragalho.dev/v1")
+        #expect(state["model"] as? String == "muse-ember-1.1")
+        #expect(state["hasApiKey"] as? Bool == false)
+    }
+
+    @Test("applySettings persists the QuebraGalho preset and its key")
+    func applyQuebraGalho() async throws {
+        let (assembly, store, secrets, dir) = try makeAssembly()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        await assembly.applySettings(json: settingsJSON(
+            providerType: "QuebraGalho",
+            baseURL: "https://api.quebragalho.dev/v1",
+            model: "muse-ember-1.1",
+            apiKey: "qg-test-key"
+        ))
+        let configuration = try store.load()
+        let provider = configuration.providers.first { $0.id.rawValue == "quebragalho" }
+        #expect(provider != nil)
+        #expect(provider?.type == .openAICompatible)
+        #expect(provider?.baseURL?.absoluteString == "https://api.quebragalho.dev/v1")
+        #expect(provider?.secretRef?.name == "provider.quebragalho.apiKey")
+        #expect(try await secrets.secret(for: SecretRef(name: "provider.quebragalho.apiKey"))?.reveal() == "qg-test-key")
+        // No leftover generic "primary" entry next to the preset.
+        #expect(configuration.providers.first { $0.id.rawValue == "primary" } == nil)
+
+        let state = settingsObject(await assembly.settingsStateJSON())
+        #expect(state["providerType"] as? String == "QuebraGalho")
+        #expect(state["hasApiKey"] as? Bool == true)
+    }
+
+    @Test("applySettings switches from QuebraGalho to QuebraGalho (Anthropic) cleanly")
+    func applyQuebraGalhoAnthropic() async throws {
+        let (assembly, store, _, dir) = try makeAssembly()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        await assembly.applySettings(json: settingsJSON(
+            providerType: "QuebraGalho",
+            baseURL: "https://api.quebragalho.dev/v1",
+            model: "muse-ember-1.1",
+            apiKey: "qg-test-key"
+        ))
+        await assembly.applySettings(json: settingsJSON(
+            providerType: "QuebraGalho (Anthropic)",
+            baseURL: "https://api.quebragalho.dev",
+            model: "muse-ember-1.1",
+            apiKey: "qg-anthropic-key"
+        ))
+        let configuration = try store.load()
+        #expect(configuration.providers.first { $0.id.rawValue == "quebragalho" } == nil)
+        let provider = configuration.providers.first { $0.id.rawValue == "quebragalho-anthropic" }
+        #expect(provider != nil)
+        #expect(provider?.type == .anthropic)
+        #expect(provider?.baseURL?.absoluteString == "https://api.quebragalho.dev")
+        #expect(provider?.secretRef?.name == "provider.quebragalho-anthropic.apiKey")
+
+        let state = settingsObject(await assembly.settingsStateJSON())
+        #expect(state["providerType"] as? String == "QuebraGalho (Anthropic)")
+        #expect(state["hasApiKey"] as? Bool == true)
+    }
+}

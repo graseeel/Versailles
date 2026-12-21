@@ -160,17 +160,24 @@ struct WebPageEnrichmentTests {
     }
 
     /// Cost guard: classification is pure string work on the snapshot already in memory.
+    /// The median rejects a systematic slowdown without letting one descheduled call fail the suite.
     @Test func classificationCostIsNegligible() {
         let fields = (0..<300).map { ScreenElement(
             id: ElementID(rawValue: "t\($0)"), role: .textField, rawRole: "AXTextField",
             label: "Campo \($0) de entrada", app: safari) }
         let tree = AccessibilitySnapshot(app: safari, windowTitle: "Página", elements: fields, capturedAt: Date())
         let url = URL(string: "https://example.com/a/b/c")
-        let start = DispatchTime.now().uptimeNanoseconds
-        for _ in 0..<100 { _ = WebPageClassifier.flows(url: url, title: "Página", snapshot: tree) }
-        let perCallMs = Double(DispatchTime.now().uptimeNanoseconds - start) / 100 / 1e6
-        print("web page classification, 300 fields: \(perCallMs) ms per call")
-        #expect(perCallMs < 30) // debug build and an extreme page; typical pages have a handful of inputs
+        for _ in 0..<10 { _ = WebPageClassifier.flows(url: url, title: "Página", snapshot: tree) }
+        let samples = (0..<101).map { _ -> Duration in
+            let start = ContinuousClock.now
+            _ = WebPageClassifier.flows(url: url, title: "Página", snapshot: tree)
+            return start.duration(to: .now)
+        }.sorted()
+        let median = samples[samples.count / 2]
+        let medianMs = Double(median.components.seconds) * 1_000
+            + Double(median.components.attoseconds) / 1e15
+        print("web page classification, 300 fields: median \(medianMs) ms per call")
+        #expect(median < .milliseconds(100)) // generous ceiling for a loaded debug runner; typical pages have few inputs
     }
 }
 

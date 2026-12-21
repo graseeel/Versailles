@@ -22,6 +22,218 @@ private final class SpotlightQueryReference: @unchecked Sendable {
     }
 }
 
+/// Incremental delta extracted from one or more `NSMetadataQueryDidUpdate` notifications.
+struct SpotlightUpdateDelta: Sendable, Equatable {
+    var added: Set<URL> = []
+    var changed: Set<URL> = []
+    var removed: Set<URL> = []
+    var requiresFullScan = false
+
+    var isEmpty: Bool {
+        added.isEmpty && changed.isEmpty && removed.isEmpty && !requiresFullScan
+    }
+
+    mutating func merge(_ other: SpotlightUpdateDelta) {
+        if other.requiresFullScan {
+            requiresFullScan = true
+        }
+        for rawURL in other.added {
+            let url = rawURL.standardizedFileURL
+            removed.remove(url)
+            changed.remove(url)
+            added.insert(url)
+        }
+        for rawURL in other.changed {
+            let url = rawURL.standardizedFileURL
+            removed.remove(url)
+            if !added.contains(url) {
+                changed.insert(url)
+            }
+        }
+        for rawURL in other.removed {
+            let url = rawURL.standardizedFileURL
+            added.remove(url)
+            changed.remove(url)
+            removed.insert(url)
+        }
+    }
+
+    /// URLs whose bundles must be re-read from disk.
+    var urlsToRead: Set<URL> {
+        added.union(changed)
+    }
+}
+
+/// Coalesces bursts of Spotlight update deltas into a single flush after a quiet interval.
+final class SpotlightUpdateCoalescer: @unchecked Sendable {
+    typealias Sleep = @Sendable (Duration) async throws -> Void
+
+    private struct State {
+        var pending = SpotlightUpdateDelta()
+        var generation: UInt64 = 0
+        var sleepTask: Task<Void, Never>?
+        var stopped = false
+    }
+
+    private let state = MacLockedState(State())
+    private let debounceInterval: Duration
+    private let sleep: Sleep
+    private let onFlush: @Sendable (SpotlightUpdateDelta) async -> Void
+
+    init(
+        debounceInterval: Duration = .milliseconds(1500),
+        sleep: @escaping Sleep = { try await Task.sleep(for: $0) },
+        onFlush: @escaping @Sendable (SpotlightUpdateDelta) async -> Void
+    ) {
+        self.debounceInterval = debounceInterval
+        self.sleep = sleep
+        self.onFlush = onFlush
+    }
+
+    deinit {
+        stop()
+    }
+
+    func submit(_ delta: SpotlightUpdateDelta) {
+        guard !delta.isEmpty else { return }
+        let launch: (generation: UInt64, previous: Task<Void, Never>?)? = state.withValue { state in
+            guard !state.stopped else { return nil }
+            state.pending.merge(delta)
+            state.generation += 1
+            let generation = state.generation
+            let previous = state.sleepTask
+            state.sleepTask = nil
+            return (generation, previous)
+        }
+        guard let launch else { return }
+        launch.previous?.cancel()
+        let generation = launch.generation
+        let task = Task { [weak self, sleep, debounceInterval] in
+            do {
+                try await sleep(debounceInterval)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled, let self else { return }
+            let batch = self.state.withValue { state -> SpotlightUpdateDelta? in
+                guard !state.stopped, state.generation == generation, !state.pending.isEmpty else {
+                    return nil
+                }
+                let batch = state.pending
+                state.pending = SpotlightUpdateDelta()
+                state.sleepTask = nil
+                return batch
+            }
+            guard let batch else { return }
+            await self.onFlush(batch)
+        }
+        let cancelled = state.withValue { state -> Bool in
+            if state.stopped || state.generation != generation {
+                return true
+            }
+            state.sleepTask = task
+            return false
+        }
+        if cancelled {
+            task.cancel()
+        }
+    }
+
+    func stop() {
+        let task = state.withValue { state -> Task<Void, Never>? in
+            guard !state.stopped else { return nil }
+            state.stopped = true
+            state.generation += 1
+            state.pending = SpotlightUpdateDelta()
+            let task = state.sleepTask
+            state.sleepTask = nil
+            return task
+        }
+        task?.cancel()
+    }
+}
+
+/// Keeps discovered application bundle candidates keyed by standardized URL so
+/// Spotlight update deltas only re-read added or changed bundles.
+final class SpotlightIncrementalCatalogState: @unchecked Sendable {
+    typealias CandidateReader = @Sendable (URL, Int) -> ApplicationBundleCandidate?
+
+    private let lock = NSLock()
+    private let roots: [URL]
+    private let rootRanksByParentPath: [String: Int]
+    private let candidateReader: CandidateReader
+    private var candidatesByURL: [URL: ApplicationBundleCandidate] = [:]
+
+    init(
+        roots: [URL],
+        candidateReader: @escaping CandidateReader
+    ) {
+        self.roots = roots
+        var ranks: [String: Int] = [:]
+        for (index, root) in roots.enumerated() {
+            let key = root.standardizedFileURL.path
+            if ranks[key] == nil {
+                ranks[key] = index
+            }
+        }
+        self.rootRanksByParentPath = ranks
+        self.candidateReader = candidateReader
+    }
+
+    func replace(with candidates: [ApplicationBundleCandidate]) -> [InstalledApp] {
+        var next: [URL: ApplicationBundleCandidate] = [:]
+        for candidate in candidates {
+            let url = candidate.url.standardizedFileURL
+            if let existing = next[url] {
+                if candidate.sourceRank < existing.sourceRank {
+                    next[url] = candidate
+                }
+            } else {
+                next[url] = candidate
+            }
+        }
+        lock.withLock {
+            candidatesByURL = next
+        }
+        return InstalledApplicationFilter.filter(Array(next.values))
+    }
+
+    func apply(_ delta: SpotlightUpdateDelta) -> [InstalledApp] {
+        let toRead = delta.urlsToRead
+        var updated: [URL: ApplicationBundleCandidate?] = [:]
+        for url in toRead {
+            let standardized = url.standardizedFileURL
+            let rank = sourceRank(for: standardized)
+            updated[standardized] = candidateReader(standardized, rank)
+        }
+        let snapshot = lock.withLock { () -> [ApplicationBundleCandidate] in
+            for url in delta.removed {
+                candidatesByURL.removeValue(forKey: url.standardizedFileURL)
+            }
+            for (url, candidate) in updated {
+                if let candidate {
+                    candidatesByURL[url] = candidate
+                } else {
+                    candidatesByURL.removeValue(forKey: url)
+                }
+            }
+            return Array(candidatesByURL.values)
+        }
+        return InstalledApplicationFilter.filter(snapshot)
+    }
+
+    func sourceRank(for url: URL) -> Int {
+        let parent = url.standardizedFileURL.deletingLastPathComponent().standardizedFileURL.path
+        return rootRanksByParentPath[parent] ?? roots.count
+    }
+
+    func clear() {
+        lock.withLock {
+            candidatesByURL.removeAll()
+        }
+    }
+}
+
 /// Serializes NSMetadataQuery startup, result access, and live notifications off MainActor.
 private final class SpotlightApplicationQuery: @unchecked Sendable {
     private struct Waiter {
@@ -39,19 +251,30 @@ private final class SpotlightApplicationQuery: @unchecked Sendable {
         var generation: UInt64 = 0
         var waiters: [Waiter] = []
         var cancelledWaiters: Set<UUID> = []
-        var changeSubscribers: [UUID: AsyncStream<Void>.Continuation] = [:]
     }
 
     private let state = MacLockedState(State())
     private let queue: OperationQueue
     private let startQuery: @Sendable (NSMetadataQuery) -> Bool
+    private let observeUpdates: Bool
+    private let onDelta: (@Sendable (SpotlightUpdateDelta) -> Void)?
+    /// Queue-confined map from live `NSMetadataItem` identity to its last known URL.
+    /// Needed because macOS clears `kMDItemURL`/`kMDItemPath` on removed items in
+    /// `NSMetadataQueryDidUpdate` notifications.
+    private var itemURLs: [ObjectIdentifier: URL] = [:]
 
-    init(startQuery: @escaping @Sendable (NSMetadataQuery) -> Bool = { $0.start() }) {
+    init(
+        observeUpdates: Bool = false,
+        onDelta: (@Sendable (SpotlightUpdateDelta) -> Void)? = nil,
+        startQuery: @escaping @Sendable (NSMetadataQuery) -> Bool = { $0.start() }
+    ) {
         let queue = OperationQueue()
         queue.name = "dev.versailles.installed-apps.spotlight"
         queue.qualityOfService = .utility
         queue.maxConcurrentOperationCount = 1
         self.queue = queue
+        self.observeUpdates = observeUpdates
+        self.onDelta = onDelta
         self.startQuery = startQuery
     }
 
@@ -113,22 +336,28 @@ private final class SpotlightApplicationQuery: @unchecked Sendable {
                     query.notificationBatchingInterval = 0.2
 
                     let center = NotificationCenter.default
-                    let observers = [
+                    let queryReference = SpotlightQueryReference(query)
+                    var observers: [NSObjectProtocol] = [
                         center.addObserver(
                             forName: .NSMetadataQueryDidFinishGathering,
                             object: query,
                             queue: self.queue
                         ) { [weak self] _ in
+                            self?.recordInitialItems(queryReference.query, generation: generation)
                             self?.finishStart(error: nil, generation: generation)
                         },
-                        center.addObserver(
-                            forName: .NSMetadataQueryDidUpdate,
-                            object: query,
-                            queue: self.queue
-                        ) { [weak self] _ in
-                            self?.emitChange(generation: generation)
-                        },
                     ]
+                    if self.observeUpdates {
+                        observers.append(
+                            center.addObserver(
+                                forName: .NSMetadataQueryDidUpdate,
+                                object: query,
+                                queue: self.queue
+                            ) { [weak self] notification in
+                                self?.handleUpdate(notification, query: queryReference.query, generation: generation)
+                            }
+                        )
+                    }
 
                     let accepted = self.state.withValue { state -> Bool in
                         guard !state.stopped, state.generation == generation else { return false }
@@ -163,67 +392,41 @@ private final class SpotlightApplicationQuery: @unchecked Sendable {
                     return
                 }
                 query.disableUpdates()
+                defer { query.enableUpdates() }
                 var urls: [URL] = []
                 for index in 0..<query.resultCount {
                     guard let item = query.result(at: index) as? NSMetadataItem else { continue }
-                    if let url = item.value(forAttribute: NSMetadataItemURLKey) as? URL {
-                        urls.append(url.standardizedFileURL)
-                    } else if let path = item.value(forAttribute: NSMetadataItemPathKey) as? String {
-                        urls.append(URL(fileURLWithPath: path).standardizedFileURL)
+                    if let url = Self.url(for: item) {
+                        if self.observeUpdates {
+                            self.itemURLs[ObjectIdentifier(item)] = url
+                        }
+                        urls.append(url)
                     }
                 }
-                query.enableUpdates()
                 continuation.resume(returning: Array(Set(urls)))
             }
         }
     }
 
-    func changes() -> AsyncStream<Void> {
-        let id = UUID()
-        var registered: AsyncStream<Void>.Continuation?
-        let stream = AsyncStream<Void>(bufferingPolicy: .bufferingNewest(1)) { continuation in
-            registered = continuation
-            continuation.onTermination = { [weak self] _ in
-                self?.removeChangeSubscriber(id)
-            }
-        }
-        guard let continuation = registered else {
-            return AsyncStream { $0.finish() }
-        }
-        let accepted = state.withValue { state -> Bool in
-            guard !state.stopped else { return false }
-            state.changeSubscribers[id] = continuation
-            return true
-        }
-        if !accepted { continuation.finish() }
-        return stream
-    }
-
     func stop() {
-        let result = state.withValue { state -> (NSMetadataQuery?, [NSObjectProtocol], [AsyncStream<Void>.Continuation]) in
-            guard !state.stopped else { return (nil, [], []) }
+        let result = state.withValue { state -> (NSMetadataQuery?, [NSObjectProtocol]) in
+            guard !state.stopped else { return (nil, []) }
             state.stopped = true
             state.generation += 1
             let query = state.query
             let observers = state.observers
-            let subscribers = Array(state.changeSubscribers.values)
             state.query = nil
             state.observers = []
-            state.changeSubscribers = [:]
-            return (query, observers, subscribers)
+            return (query, observers)
         }
         for observer in result.1 {
             NotificationCenter.default.removeObserver(observer)
         }
-        for continuation in result.2 {
-            continuation.finish()
-        }
         finishStart(error: SpotlightQueryError.stopped, generation: nil)
-        if let query = result.0 {
-            let reference = SpotlightQueryReference(query)
-            queue.addOperation {
-                reference.query.stop()
-            }
+        let reference = result.0.map(SpotlightQueryReference.init)
+        queue.addOperation { [weak self] in
+            self?.itemURLs.removeAll()
+            reference?.query.stop()
         }
     }
 
@@ -289,18 +492,76 @@ private final class SpotlightApplicationQuery: @unchecked Sendable {
         waiter?.continuation.resume(throwing: CancellationError())
     }
 
-    private func emitChange(generation: UInt64) {
-        let subscribers = state.read { state -> [AsyncStream<Void>.Continuation] in
-            guard generation == state.generation, !state.stopped else { return [] }
-            return Array(state.changeSubscribers.values)
+    private func recordInitialItems(_ query: NSMetadataQuery, generation: UInt64) {
+        guard observeUpdates, state.read({ !$0.stopped && $0.generation == generation }) else {
+            return
         }
-        for continuation in subscribers {
-            continuation.yield(())
+        query.disableUpdates()
+        defer { query.enableUpdates() }
+        for index in 0..<query.resultCount {
+            guard let item = query.result(at: index) as? NSMetadataItem,
+                  let url = Self.url(for: item) else { continue }
+            itemURLs[ObjectIdentifier(item)] = url
         }
     }
 
-    private func removeChangeSubscriber(_ id: UUID) {
-        _ = state.withValue { $0.changeSubscribers.removeValue(forKey: id) }
+    private func handleUpdate(_ notification: Notification, query: NSMetadataQuery, generation: UInt64) {
+        guard state.read({ !$0.stopped && $0.generation == generation }) else { return }
+        guard let onDelta else { return }
+        query.disableUpdates()
+        defer { query.enableUpdates() }
+        let delta = extractDelta(from: notification.userInfo)
+        guard !delta.isEmpty else { return }
+        onDelta(delta)
+    }
+
+    private func extractDelta(from userInfo: [AnyHashable: Any]?) -> SpotlightUpdateDelta {
+        guard let userInfo else {
+            return SpotlightUpdateDelta(requiresFullScan: true)
+        }
+        var delta = SpotlightUpdateDelta()
+        if let added = userInfo[NSMetadataQueryUpdateAddedItemsKey] as? [NSMetadataItem] {
+            for item in added {
+                if let url = Self.url(for: item) {
+                    itemURLs[ObjectIdentifier(item)] = url
+                    delta.added.insert(url)
+                } else {
+                    delta.requiresFullScan = true
+                }
+            }
+        }
+        if let changed = userInfo[NSMetadataQueryUpdateChangedItemsKey] as? [NSMetadataItem] {
+            for item in changed {
+                let id = ObjectIdentifier(item)
+                if let url = Self.url(for: item) ?? itemURLs[id] {
+                    itemURLs[id] = url
+                    delta.changed.insert(url)
+                } else {
+                    delta.requiresFullScan = true
+                }
+            }
+        }
+        if let removed = userInfo[NSMetadataQueryUpdateRemovedItemsKey] as? [NSMetadataItem] {
+            for item in removed {
+                let id = ObjectIdentifier(item)
+                if let url = itemURLs.removeValue(forKey: id) ?? Self.url(for: item) {
+                    delta.removed.insert(url)
+                } else {
+                    delta.requiresFullScan = true
+                }
+            }
+        }
+        return delta
+    }
+
+    private static func url(for item: NSMetadataItem) -> URL? {
+        if let url = item.value(forAttribute: NSMetadataItemURLKey) as? URL {
+            return url.standardizedFileURL
+        }
+        if let path = item.value(forAttribute: NSMetadataItemPathKey) as? String {
+            return URL(fileURLWithPath: path).standardizedFileURL
+        }
+        return nil
     }
 }
 
@@ -329,12 +590,40 @@ final class SpotlightScanSerializer: @unchecked Sendable {
     }
 }
 
+/// Sources that can be told to look again (panel opened, or a lookup missed).
+public protocol InstalledApplicationRefreshing: Sendable {
+    func refresh()
+}
+
 /// Folder + Spotlight source. The full list stays local and is filtered by the scanner.
-public final class SpotlightInstalledApplicationSource: InstalledApplicationScanSourcing, @unchecked Sendable {
+///
+/// By default (`liveUpdates: false`), each scan gathers once with a short-lived
+/// `NSMetadataQuery` and tears it down right after, so no live Spotlight query (and no
+/// `mds` traffic) stays alive while idle. Fresh scans are requested through `refresh()`.
+///
+/// When `liveUpdates: true` is opted into, a single live query observes
+/// `NSMetadataQueryDidUpdate`, coalesces bursts over `debounceInterval`, and incrementally
+/// re-reads only added or changed bundles while removing deleted ones directly.
+public final class SpotlightInstalledApplicationSource: InstalledApplicationScanSourcing,
+    InstalledApplicationRefreshing, @unchecked Sendable
+{
+    private struct RefreshState {
+        var stopped = false
+        var liveQuery: SpotlightApplicationQuery?
+        var subscribers: [UUID: AsyncStream<[InstalledApp]>.Continuation] = [:]
+        var refreshSubscribers: [UUID: AsyncStream<Void>.Continuation] = [:]
+    }
+
+    static let defaultDebounceInterval: Duration = .milliseconds(1500)
+
     private let scanner: InstalledApplicationScanner
     private let roots: [URL]
-    private let query: SpotlightApplicationQuery
+    private let startQuery: @Sendable (NSMetadataQuery) -> Bool
+    private let liveUpdates: Bool
     private let serializer = SpotlightScanSerializer()
+    private let refreshState = MacLockedState(RefreshState())
+    private let incrementalState: SpotlightIncrementalCatalogState
+    private var coalescer: SpotlightUpdateCoalescer?
 
     public init(
         scanner: InstalledApplicationScanner = InstalledApplicationScanner(),
@@ -342,24 +631,62 @@ public final class SpotlightInstalledApplicationSource: InstalledApplicationScan
     ) {
         self.scanner = scanner
         self.roots = roots
-        query = SpotlightApplicationQuery()
+        self.startQuery = { $0.start() }
+        self.liveUpdates = false
+        self.incrementalState = SpotlightIncrementalCatalogState(
+            roots: roots,
+            candidateReader: { scanner.candidate(at: $0, sourceRank: $1) }
+        )
     }
 
     init(
         scanner: InstalledApplicationScanner,
         roots: [URL],
+        liveUpdates: Bool = false,
+        debounceInterval: Duration = SpotlightInstalledApplicationSource.defaultDebounceInterval,
+        sleep: @escaping SpotlightUpdateCoalescer.Sleep = { try await Task.sleep(for: $0) },
+        candidateReader: SpotlightIncrementalCatalogState.CandidateReader? = nil,
         startQuery: @escaping @Sendable (NSMetadataQuery) -> Bool
     ) {
         self.scanner = scanner
         self.roots = roots
-        query = SpotlightApplicationQuery(startQuery: startQuery)
+        self.liveUpdates = liveUpdates
+        self.startQuery = startQuery
+        let reader = candidateReader ?? { scanner.candidate(at: $0, sourceRank: $1) }
+        self.incrementalState = SpotlightIncrementalCatalogState(
+            roots: roots,
+            candidateReader: reader
+        )
+        if liveUpdates {
+            self.coalescer = SpotlightUpdateCoalescer(
+                debounceInterval: debounceInterval,
+                sleep: sleep
+            ) { [weak self] delta in
+                await self?.flushDelta(delta)
+            }
+        }
     }
 
     public func scan() async throws -> [InstalledApp] {
-        let query = self.query
         let scanner = self.scanner
         let roots = self.roots
-        return try await serializer.scan {
+        let startQuery = self.startQuery
+        let liveUpdates = self.liveUpdates
+        let incrementalState = self.incrementalState
+        return try await serializer.scan { [weak self] in
+            if liveUpdates, let self {
+                let query = try await self.ensureLiveQueryStarted()
+                try Task.checkCancellation()
+                let spotlightApps = await query.applicationURLs()
+                try Task.checkCancellation()
+                let candidates = try await scanner.scanCandidates(roots: roots, spotlightApps: spotlightApps)
+                try Task.checkCancellation()
+                return incrementalState.replace(with: candidates)
+            }
+
+            // One-shot gather: the query is stopped as soon as the URLs are read.
+            let query = SpotlightApplicationQuery(observeUpdates: false, startQuery: startQuery)
+            defer { query.stop() }
             try await query.start()
             try Task.checkCancellation()
             let spotlightApps = await query.applicationURLs()
@@ -370,29 +697,139 @@ public final class SpotlightInstalledApplicationSource: InstalledApplicationScan
         }
     }
 
+    /// Submits a coalesced update delta directly (used by live queries and tests).
+    func submitDelta(_ delta: SpotlightUpdateDelta) {
+        coalescer?.submit(delta)
+    }
+
+    /// Asks every subscriber to rescan. Coalesces bursts (newest-one buffer).
+    public func refresh() {
+        let subscribers = refreshState.read { $0.stopped ? [] : Array($0.refreshSubscribers.values) }
+        for continuation in subscribers { continuation.yield(()) }
+    }
+
     public func updates() -> AsyncThrowingStream<[InstalledApp], Error> {
-        let changes = query.changes()
-        return AsyncThrowingStream { continuation in
-            let task = Task {
+        let id = UUID()
+        var registeredRefresh: AsyncStream<Void>.Continuation?
+        let requests = AsyncStream<Void>(bufferingPolicy: .bufferingNewest(1)) { registeredRefresh = $0 }
+        var registeredApps: AsyncStream<[InstalledApp]>.Continuation?
+        let deltaApps = AsyncStream<[InstalledApp]>(bufferingPolicy: .bufferingNewest(1)) { registeredApps = $0 }
+        guard let refreshContinuation = registeredRefresh, let appsContinuation = registeredApps else {
+            return AsyncThrowingStream { $0.finish() }
+        }
+        let accepted = refreshState.withValue { state -> Bool in
+            guard !state.stopped else { return false }
+            state.refreshSubscribers[id] = refreshContinuation
+            state.subscribers[id] = appsContinuation
+            return true
+        }
+        if !accepted {
+            refreshContinuation.finish()
+            appsContinuation.finish()
+        }
+        return AsyncThrowingStream { output in
+            let refreshTask = Task { [weak self] in
                 do {
-                    // The monitor subscribes before its initial scan. Changes during
-                    // that scan stay buffered and trigger a fresh scan here.
-                    for await _ in changes {
+                    // The monitor subscribes before its initial scan, so a refresh during
+                    // that scan stays buffered and triggers a fresh scan here.
+                    for await _ in requests {
                         try Task.checkCancellation()
-                        continuation.yield(try await scan())
+                        guard let self else { break }
+                        output.yield(try await self.scan())
                     }
-                    continuation.finish()
+                    output.finish()
                 } catch {
-                    continuation.finish(throwing: error)
+                    output.finish(throwing: error)
                 }
             }
-            continuation.onTermination = { _ in
-                task.cancel()
+            let deltaTask = Task {
+                for await apps in deltaApps {
+                    output.yield(apps)
+                }
+            }
+            output.onTermination = { [weak self] _ in
+                refreshTask.cancel()
+                deltaTask.cancel()
+                refreshContinuation.finish()
+                appsContinuation.finish()
+                _ = self?.refreshState.withValue {
+                    $0.refreshSubscribers.removeValue(forKey: id)
+                    $0.subscribers.removeValue(forKey: id)
+                }
             }
         }
     }
 
     public func stop() {
-        query.stop()
+        coalescer?.stop()
+        let result = refreshState.withValue {
+            state -> (SpotlightApplicationQuery?, [AsyncStream<Void>.Continuation], [AsyncStream<[InstalledApp]>.Continuation]) in
+            state.stopped = true
+            let query = state.liveQuery
+            state.liveQuery = nil
+            let refreshAll = Array(state.refreshSubscribers.values)
+            let appsAll = Array(state.subscribers.values)
+            state.refreshSubscribers = [:]
+            state.subscribers = [:]
+            return (query, refreshAll, appsAll)
+        }
+        result.0?.stop()
+        incrementalState.clear()
+        for continuation in result.1 { continuation.finish() }
+        for continuation in result.2 { continuation.finish() }
+    }
+
+    private func ensureLiveQueryStarted() async throws -> SpotlightApplicationQuery {
+        let query = refreshState.withValue { state -> SpotlightApplicationQuery? in
+            guard !state.stopped else { return nil }
+            if let existing = state.liveQuery {
+                return existing
+            }
+            let created = SpotlightApplicationQuery(
+                observeUpdates: true,
+                onDelta: { [weak self] delta in
+                    self?.coalescer?.submit(delta)
+                },
+                startQuery: startQuery
+            )
+            state.liveQuery = created
+            return created
+        }
+        guard let query else { throw SpotlightQueryError.stopped }
+        do {
+            try await query.start()
+            return query
+        } catch {
+            let shouldStop = refreshState.withValue { state -> Bool in
+                if state.liveQuery === query {
+                    state.liveQuery = nil
+                    return true
+                }
+                return false
+            }
+            if shouldStop { query.stop() }
+            throw error
+        }
+    }
+
+    private func flushDelta(_ delta: SpotlightUpdateDelta) async {
+        guard !refreshState.read({ $0.stopped }) else { return }
+        let apps: [InstalledApp]
+        if delta.requiresFullScan {
+            guard let rescanned = try? await scan() else { return }
+            apps = rescanned
+        } else {
+            let incrementalState = self.incrementalState
+            guard let updated = try? await serializer.scan({
+                incrementalState.apply(delta)
+            }) else {
+                return
+            }
+            apps = updated
+        }
+        let subscribers = refreshState.read { $0.stopped ? [] : Array($0.subscribers.values) }
+        for continuation in subscribers {
+            continuation.yield(apps)
+        }
     }
 }

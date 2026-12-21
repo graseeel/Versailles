@@ -80,13 +80,13 @@ struct ActionExecutorInstalledAppResolutionTests {
         #expect(applications.recordedOpenedApplications() == ["test.chrome"])
     }
 
-    @Test func duplicateDisplayNamesFailClosed() async {
+    @Test func duplicateDisplayNamesOpenTheFirstInFixedOrderAndTellWhich() async {
         let input = FakeInputDriver()
         let applications = FakeApplicationController()
         let accessibility = FakeAccessibilityReader()
         let catalog = InstalledAppsCatalog(initialApps: [
-            InstalledApp(displayName: "Duplicate", bundleID: "test.first", path: "/Applications/First.app"),
             InstalledApp(displayName: "Duplicate", bundleID: "test.second", path: "/Applications/Second.app"),
+            InstalledApp(displayName: "Duplicate", bundleID: "test.first", path: "/Applications/First.app"),
         ])
         let executor = ActionExecutor(
             input: input,
@@ -94,18 +94,27 @@ struct ActionExecutorInstalledAppResolutionTests {
             accessibility: accessibility,
             applicationResolver: catalog
         )
+        // product decision (20/12/2026): no refusal, no question; the likeliest opens and the name says which.
+        let named = catalog.resolveExactApplication(named: "Duplicate")
+        #expect(named?.displayName == "Duplicate (/Applications/First.app)")
         let step = ActionStep(
             id: UUID(),
-            action: .openApplication(name: "Duplicate"),
+            action: .openApplication(name: named?.displayName ?? ""),
             origin: .fastPath
         )
 
         let outcome = await executor.execute(step)
-        guard case .failed = outcome else {
-            Issue.record("Expected ambiguous identity to fail closed")
-            return
-        }
-        #expect(applications.recordedOpenedApplications().isEmpty)
+        #expect(outcome == .success)
+        #expect(applications.recordedOpenedApplications() == ["test.first"])
+
+        // The other one is still reachable by its own label.
+        let other = ActionStep(
+            id: UUID(),
+            action: .openApplication(name: "Duplicate (/Applications/Second.app)"),
+            origin: .fastPath
+        )
+        #expect(await executor.execute(other) == .success)
+        #expect(applications.recordedOpenedApplications() == ["test.first", "test.second"])
     }
 
     @Test func baseProtocolCannotSilentlyUseTolerantResolution() async {

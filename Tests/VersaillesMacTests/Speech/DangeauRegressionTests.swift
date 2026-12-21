@@ -194,32 +194,63 @@ struct FloatToPCM16RoundingTests {
 
 @Suite("Dangeau regression: non-cooperative withTimeout (residual A2)")
 struct WithTimeoutRegressionTests {
-    @Test("withTimeout returns promptly even when operation ignores cancellation", .timeLimit(.minutes(1)))
+    @Test("withTimeout returns before an operation that ignores cancellation finishes", .timeLimit(.minutes(1)))
     @available(macOS 26, *)
-    func returnsPromptlyOnStuckOperation() async {
-        let clock = ContinuousClock()
-        let start = clock.now
-        let timedOut: Bool
-        do {
-            _ = try await withTimeout(.milliseconds(100)) {
-                // Intentionally ignore cancellation via an uncancelled sleep
-                // inside a detached task that we wait on.
-                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                    DispatchQueue.global().asyncAfter(deadline: .now() + 2.0) {
-                        continuation.resume()
-                    }
+    func returnsPromptlyOnStuckOperation() async throws {
+        let operation = StuckOperation()
+        defer { Task { await operation.release() } }
+        let result = Task { () -> Bool in
+            do {
+                _ = try await withTimeout(.milliseconds(1)) {
+                    await operation.wait()
+                    return true
                 }
+                return false
+            } catch is FinalizeTimeout {
                 return true
+            } catch {
+                return false
             }
-            timedOut = false
-        } catch is FinalizeTimeout {
-            timedOut = true
-        } catch {
-            timedOut = false
         }
-        let elapsed = start.duration(to: clock.now)
-        #expect(timedOut)
-        #expect(elapsed < .seconds(1))
+        try await operation.waitUntilStarted()
+        #expect(await result.value)
+        #expect(await !operation.hasFinished, "withTimeout waited for the operation instead of returning at its deadline")
+    }
+}
+
+private actor StuckOperation {
+    private var started = false
+    private var finished = false
+    private var continuation: CheckedContinuation<Void, Never>?
+
+    func wait() async {
+        started = true
+        await withCheckedContinuation { continuation = $0 }
+        finished = true
+    }
+
+    var hasFinished: Bool { finished }
+
+    func waitUntilStarted() async throws {
+        try await waitForTestSignal("stuck operation") { await self.started }
+    }
+
+    func release() {
+        continuation?.resume()
+        continuation = nil
+    }
+}
+
+private struct TestSignalTimeout: Error {}
+
+private func waitForTestSignal(_ description: String, condition: @Sendable () async -> Bool) async throws {
+    let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+    while await !condition() {
+        if ContinuousClock.now >= deadline {
+            Issue.record("timed out waiting for \(description)")
+            throw TestSignalTimeout()
+        }
+        await Task.yield()
     }
 }
 

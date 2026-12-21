@@ -101,30 +101,67 @@ struct AppNameMatcherTests {
         ])
         #expect(tied.match("safari")?.bundleID == "test.safari")
         #expect(tied.match("safiri") == nil)
+    }
 
-        // Exact display name tie across distinct bundle IDs must refuse (nil).
+    /// product decision (20/12/2026): an installed app is opened without asking. When several answer to one
+    /// name the likeliest is taken and the answer says which one it is, instead of refusing every one of them.
+    @Test func severalAppsOfOneNameOpenTheLikeliestAndSayWhich() {
+        // The same display name in two system folders: a real tie. The fixed order takes the shallower path,
+        // and the answer carries the folder, which `matchExact` takes back.
         let exactTie = AppNameMatcher(apps: [
             InstalledApp(displayName: "Notes", bundleID: "com.apple.Notes", path: "/System/Applications/Notes.app"),
             InstalledApp(displayName: "Notes", bundleID: "com.example.Notes", path: "/Applications/Notes.app"),
-        ])
-        #expect(exactTie.match("Notes") == nil)
-        #expect(exactTie.match("notes") == nil)
-        #expect(exactTie.matchExact("Notes") == nil)
+        ], homeDirectory: "/Users/test")
+        #expect(exactTie.match("Notes")?.bundleID == "com.example.Notes")
+        #expect(exactTie.match("notes")?.displayName == "Notes (/Applications)")
+        #expect(exactTie.matchExact("Notes")?.displayName == "Notes (/Applications)")
+        #expect(exactTie.matchExact("Notes (/System/Applications)")?.bundleID == "com.apple.Notes")
+        #expect(exactTie.matchExact("notes (/applications)")?.bundleID == "com.example.Notes")
 
-        // Accent-folded exact display name tie must refuse (nil).
+        // Accent-folded exact display names are the same name: the same rule.
         let accentTie = AppNameMatcher(apps: [
             InstalledApp(displayName: "Café", bundleID: "com.example.cafe.accent", path: "/Applications/CafeAccent.app"),
             InstalledApp(displayName: "Cafe", bundleID: "com.example.cafe.plain", path: "/Applications/CafePlain.app"),
-        ])
-        #expect(accentTie.match("cafe") == nil)
-        #expect(accentTie.match("Café") == nil)
+        ], homeDirectory: "/Users/test")
+        #expect(accentTie.match("cafe")?.bundleID == "com.example.cafe.accent")
+        // Same folder: the whole path tells them apart.
+        #expect(accentTie.match("Café")?.displayName == "Café (/Applications/CafeAccent.app)")
+        #expect(accentTie.matchExact("Cafe (/Applications/CafePlain.app)")?.bundleID == "com.example.cafe.plain")
 
-        // Bundle ID tie across distinct paths must refuse (nil).
+        // One bundle identifier in two places: the one installed properly, with no label (nothing was guessed).
         let bundleTie = AppNameMatcher(apps: [
             InstalledApp(displayName: "Dup", bundleID: "com.example.dup", path: "/Applications/DupA.app"),
             InstalledApp(displayName: "Dup", bundleID: "com.example.dup", path: "/Users/test/Applications/DupB.app"),
-        ])
-        #expect(bundleTie.match("com.example.dup") == nil)
-        #expect(bundleTie.matchExact("com.example.dup") == nil)
+        ], homeDirectory: "/Users/test")
+        #expect(bundleTie.match("com.example.dup")?.path == "/Applications/DupA.app")
+        #expect(bundleTie.matchExact("com.example.dup")?.displayName == "Dup")
+    }
+
+    @Test func theInstalledCopyBeatsALooseOneAndNothingIsGuessed() {
+        let matcher = AppNameMatcher(apps: [
+            InstalledApp(displayName: "Orbit", bundleID: "dev.orbit", path: "/Users/test/Downloads/Orbit.app"),
+            InstalledApp(displayName: "Orbit", bundleID: "com.orbit", path: "/Applications/Orbit.app"),
+            InstalledApp(displayName: "Orbit", bundleID: "me.orbit", path: "/Users/test/Applications/Orbit.app"),
+        ], homeDirectory: "/Users/test")
+        // /Applications > ~/Applications > anywhere else, and the answer keeps the plain name.
+        #expect(matcher.match("orbit")?.bundleID == "com.orbit")
+        #expect(matcher.match("orbit")?.displayName == "Orbit")
+        #expect(matcher.matchExact("Orbit")?.bundleID == "com.orbit")
+        let withoutSystemCopy = AppNameMatcher(apps: [
+            InstalledApp(displayName: "Orbit", bundleID: "dev.orbit", path: "/Users/test/Downloads/Orbit.app"),
+            InstalledApp(displayName: "Orbit", bundleID: "me.orbit", path: "/Users/test/Applications/Orbit.app"),
+        ], homeDirectory: "/Users/test")
+        #expect(withoutSystemCopy.match("orbit")?.bundleID == "me.orbit")
+    }
+
+    @Test func tolerantTiersStillRefuseWhatTheyCannotTellApart() {
+        // Neither the prefix nor the spelling decides between two different names: the caller (the fast
+        // path's similar-sounding list) picks, `match` does not.
+        let matcher = AppNameMatcher(apps: [
+            InstalledApp(displayName: "Safari", bundleID: "test.safari", path: "/tmp/Safari.app"),
+            InstalledApp(displayName: "Safira", bundleID: "test.safira", path: "/tmp/Safira.app"),
+        ], homeDirectory: "/Users/test")
+        #expect(matcher.match("safiri") == nil)
+        #expect(matcher.match("saf") == nil)
     }
 }

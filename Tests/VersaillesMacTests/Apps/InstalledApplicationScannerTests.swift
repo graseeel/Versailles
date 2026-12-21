@@ -172,7 +172,7 @@ private func waitUntil(_ condition: @escaping @Sendable () async -> Bool) async 
 
 private func withTemporaryDirectory(_ body: (URL) async throws -> Void) async throws {
     let url = FileManager.default.temporaryDirectory
-        .appendingPathComponent("vatel-apps-tests-\(UUID().uuidString)", isDirectory: true)
+        .appendingPathComponent("apps-apps-tests-\(UUID().uuidString)", isDirectory: true)
     try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: url) }
     try await body(url)

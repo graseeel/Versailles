@@ -26,19 +26,50 @@ public struct AppNameMatcher: Sendable {
 
     private struct IndexedApp: Sendable {
         let app: InstalledApp
-        let normalizedName: String
+        /// The display name first, then every alternate name, normalized and without repeats.
+        let normalizedNames: [String]
         let normalizedBundleID: String
+        /// How properly installed the app is (`standing(ofPath:homeDirectory:)`).
+        let standing: Int
+        /// Only for an app that shares its display name with another one: "Name (folder)", the name that says
+        /// which of them is meant. Several apps with one name are told apart by it, never by guessing again.
+        let label: String?
+    }
+
+    /// An app that answers to the name being looked up, and how well: 0 when it is the display name (or the
+    /// label), 1 when it is only another name of the app (for example the name of its file).
+    private struct Candidate: Sendable {
+        let entry: IndexedApp
+        let quality: Int
+        var viaLabel = false
     }
 
     private let indexedApps: [IndexedApp]
     private let aliases: [String: String]
 
-    public init(apps: [InstalledApp], aliases: [String: String] = AppNameMatcher.defaultAliases) {
-        self.indexedApps = apps.map { app in
+    /// `homeDirectory`: the person's home folder, where `~/Applications` counts as properly installed.
+    public init(
+        apps: [InstalledApp],
+        aliases: [String: String] = AppNameMatcher.defaultAliases,
+        homeDirectory: String = NSHomeDirectory()
+    ) {
+        let base = apps.map { app -> (app: InstalledApp, names: [String], bundle: String) in
+            let primary = AppNameMatcher.normalize(app.displayName)
+            var names = [primary]
+            for alternate in app.alternateNames {
+                let normalized = AppNameMatcher.normalize(alternate)
+                if !normalized.isEmpty, !names.contains(normalized) { names.append(normalized) }
+            }
+            return (app, names, AppNameMatcher.normalize(app.bundleID))
+        }
+        let labels = AppNameMatcher.labels(for: base.map(\.app), homeDirectory: homeDirectory)
+        self.indexedApps = base.map { row in
             IndexedApp(
-                app: app,
-                normalizedName: AppNameMatcher.normalize(app.displayName),
-                normalizedBundleID: AppNameMatcher.normalize(app.bundleID)
+                app: row.app,
+                normalizedNames: row.names,
+                normalizedBundleID: row.bundle,
+                standing: AppNameMatcher.standing(ofPath: row.app.path, homeDirectory: homeDirectory),
+                label: labels[row.app]
             )
         }
         self.aliases = aliases.reduce(into: [:]) { result, row in
@@ -46,24 +77,86 @@ public struct AppNameMatcher: Sendable {
         }
     }
 
+    /// How properly an app is installed, from where it lives: 2 in the system's application folders
+    /// (`/Applications`, `/System`), 1 in the person's own `~/Applications`, 0 anywhere else (a download, a
+    /// build folder, a scratch copy). When several apps answer to one name, the higher standing is the one meant.
+    static func standing(ofPath path: String, homeDirectory: String) -> Int {
+        if path.hasPrefix("/Applications/") || path.hasPrefix("/System/") { return 2 }
+        let home = homeDirectory.hasSuffix("/") ? String(homeDirectory.dropLast()) : homeDirectory
+        if !home.isEmpty, path.hasPrefix(home + "/Applications/") { return 1 }
+        return 0
+    }
+
+    /// "Name (folder)" for every app that shares its normalized display name with another one: the folder
+    /// when the folders differ, the whole path when they do not.
+    private static func labels(for apps: [InstalledApp], homeDirectory: String) -> [InstalledApp: String] {
+        var groups: [String: [InstalledApp]] = [:]
+        for app in apps { groups[normalize(app.displayName), default: []].append(app) }
+        let home = homeDirectory.hasSuffix("/") ? String(homeDirectory.dropLast()) : homeDirectory
+        func abbreviated(_ path: String) -> String {
+            guard !home.isEmpty, path == home || path.hasPrefix(home + "/") else { return path }
+            return "~" + path.dropFirst(home.count)
+        }
+        var result: [InstalledApp: String] = [:]
+        for (_, members) in groups where Set(members).count > 1 {
+            let unique = Array(Set(members))
+            let folders = unique.map { abbreviated(URL(fileURLWithPath: $0.path).deletingLastPathComponent().path) }
+            let foldersTell = Set(folders).count == unique.count
+            for (app, folder) in zip(unique, folders) {
+                result[app] = "\(app.displayName) (\(foldersTell ? folder : abbreviated(app.path)))"
+            }
+        }
+        return result
+    }
+
     public func hasAlias(_ input: String) -> Bool {
         aliases[Self.normalize(input)] != nil
     }
 
+    /// Whether the display name of another installed app goes on from `input` ("safari technology preview"
+    /// after "safari"): the person may still be saying it. An app that sits lower than the one `input` names,
+    /// such as a build folder's copy ("Tracker Dev" after "Tracker"), does not count: nobody means it by the short name.
+    public func isNameContinued(_ input: String) -> Bool {
+        let query = Self.normalize(input)
+        guard !query.isEmpty else { return false }
+        let own = matchExact(input)?.path
+        let ownStanding = indexedApps.first { $0.app.path == own }?.standing ?? 0
+        return indexedApps.contains { entry in
+            entry.standing >= ownStanding && entry.normalizedNames[0].hasPrefix(query + " ")
+        }
+    }
+
     /// Exact identity lookup for execution: no aliases, prefixes, or edit distance.
+    ///
+    /// Several apps can answer to one exact name (an installed app and a development copy whose file has the
+    /// same name, two copies of one app). The display name beats a file name used as an alternate name, an app
+    /// in the system folders beats a copy in a loose folder, and what is still tied is settled by a fixed
+    /// order and answered with the app's label (`displayName` becomes "Name (folder)"), which `matchExact`
+    /// takes back, so the person can be told which one was opened.
     public func matchExact(_ input: String) -> InstalledApp? {
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        let matches = indexedApps.compactMap { entry -> InstalledApp? in
+        let candidates = indexedApps.compactMap { entry -> Candidate? in
             let app = entry.app
-            let matched = app.bundleID.caseInsensitiveCompare(trimmed) == .orderedSame
-                || app.displayName.caseInsensitiveCompare(trimmed) == .orderedSame
-            return matched ? app : nil
+            if app.bundleID.caseInsensitiveCompare(trimmed) == .orderedSame
+                || app.displayName.caseInsensitiveCompare(trimmed) == .orderedSame {
+                return Candidate(entry: entry, quality: 0)
+            }
+            if let label = entry.label, label.caseInsensitiveCompare(trimmed) == .orderedSame {
+                return Candidate(entry: entry, quality: 0, viaLabel: true)
+            }
+            if app.alternateNames.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+                return Candidate(entry: entry, quality: 1)
+            }
+            return nil
         }
-        return uniqueApp(matches)
+        return pick(candidates, guess: true)
     }
 
-    /// Returns one unambiguous installed app, or nil when the name is unknown or tied.
+    /// Returns one installed app, or nil when the name is unknown or tied between apps that are not the same
+    /// name. The exact tiers (bundle identifier, alias, whole name) settle several apps of one name as
+    /// `matchExact` does; the tolerant tiers (prefix, joined letters, whole word, small spelling errors)
+    /// only narrow by name quality and standing, and a tie that remains is left to the caller.
     public func match(_ input: String) -> InstalledApp? {
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
@@ -71,40 +164,203 @@ public struct AppNameMatcher: Sendable {
         let query = Self.normalize(trimmed)
         guard !query.isEmpty else { return nil }
 
-        let bundleMatches = indexedApps.compactMap { entry -> InstalledApp? in
+        let bundleMatches = indexedApps.compactMap { entry -> Candidate? in
             let matched = entry.app.bundleID.caseInsensitiveCompare(trimmed) == .orderedSame
                 || entry.normalizedBundleID == query
-            return matched ? entry.app : nil
+            return matched ? Candidate(entry: entry, quality: 0) : nil
         }
-        if let unique = uniqueApp(bundleMatches) { return unique }
-        if !bundleMatches.isEmpty { return nil }
+        if !bundleMatches.isEmpty { return pick(bundleMatches, guess: true) }
 
         if let target = aliases[query] {
             let normalizedTarget = Self.normalize(target)
-            let targetMatches = indexedApps.compactMap { entry -> InstalledApp? in
-                let matched = entry.app.bundleID.caseInsensitiveCompare(target) == .orderedSame
-                    || entry.normalizedBundleID == normalizedTarget
-                    || entry.normalizedName == normalizedTarget
-                return matched ? entry.app : nil
+            let targetMatches = indexedApps.compactMap { entry -> Candidate? in
+                if entry.app.bundleID.caseInsensitiveCompare(target) == .orderedSame
+                    || entry.normalizedBundleID == normalizedTarget {
+                    return Candidate(entry: entry, quality: 0)
+                }
+                guard let index = entry.normalizedNames.firstIndex(of: normalizedTarget) else { return nil }
+                return Candidate(entry: entry, quality: index == 0 ? 0 : 1)
             }
-            return uniqueApp(targetMatches)
+            return pick(targetMatches, guess: true)
         }
 
-        let exactMatches = indexedApps.compactMap { entry -> InstalledApp? in
-            entry.normalizedName == query ? entry.app : nil
+        let exactMatches = indexedApps.compactMap { entry -> Candidate? in
+            if entry.normalizedNames.first == query { return Candidate(entry: entry, quality: 0) }
+            if let label = entry.label, Self.normalize(label) == query {
+                return Candidate(entry: entry, quality: 0, viaLabel: true)
+            }
+            return entry.normalizedNames.contains(query) ? Candidate(entry: entry, quality: 1) : nil
         }
-        if let unique = uniqueApp(exactMatches) { return unique }
-        if !exactMatches.isEmpty { return nil }
+        if !exactMatches.isEmpty { return pick(exactMatches, guess: true) }
+
+        func tier(_ matches: (String) -> Bool) -> [Candidate] {
+            indexedApps.compactMap { entry -> Candidate? in
+                guard let index = entry.normalizedNames.firstIndex(where: matches) else { return nil }
+                // The display name counts as the better name even when an alternate name matched first.
+                return Candidate(entry: entry, quality: matches(entry.normalizedNames[0]) ? 0 : (index == 0 ? 0 : 1))
+            }
+        }
 
         if query.count >= 2 {
-            let prefixMatches = indexedApps.compactMap { entry -> InstalledApp? in
-                entry.normalizedName.hasPrefix(query) ? entry.app : nil
+            let prefixMatches = tier { $0.hasPrefix(query) }
+            if !prefixMatches.isEmpty {
+                if let unique = pick(prefixMatches, guess: false) { return unique }
+                return nil
             }
-            if let unique = uniqueApp(prefixMatches) { return unique }
-            if !prefixMatches.isEmpty { return nil }
+        }
+
+        // The same letters with other spaces: a recognizer hears "whats app" or "ar dia" for one word.
+        let joinedQuery = Self.withoutSpaces(query)
+        if joinedQuery.count >= 4 {
+            let joinedMatches = tier { Self.withoutSpaces($0) == joinedQuery }
+            if !joinedMatches.isEmpty {
+                if let unique = pick(joinedMatches, guess: false) { return unique }
+                return nil
+            }
+        }
+
+        // One whole word of one app's name ("photoshop" for "Adobe Photoshop 2025"): the person named it.
+        if !query.contains(" "), query.count >= 5 {
+            let wordMatches = tier { $0.split(separator: " ").contains { $0 == query } }
+            if !wordMatches.isEmpty {
+                if let unique = pick(wordMatches, guess: false) { return unique }
+                return nil
+            }
         }
 
         return fuzzyMatch(query)
+    }
+
+    /// One app out of the candidates that all answer to the name being looked up.
+    ///
+    /// The candidates narrow by name quality (the display name beats an alternate name), then by standing (an
+    /// app installed properly beats a loose copy). One left is the answer. Several left are a real tie: with
+    /// `guess` the first in a fixed order is taken (and told apart by its label when it shares its name with
+    /// the others), without it nothing is.
+    private func pick(_ candidates: [Candidate], guess: Bool) -> InstalledApp? {
+        var seen = Set<InstalledApp>()
+        var pool = candidates.filter { seen.insert($0.entry.app).inserted }
+        guard let bestQuality = pool.map(\.quality).min() else { return nil }
+        pool = pool.filter { $0.quality == bestQuality }
+        guard let bestStanding = pool.map(\.entry.standing).max() else { return nil }
+        pool = pool.filter { $0.entry.standing == bestStanding }
+        if pool.count == 1 { return present(pool[0], guessed: false) }
+        guard guess, let winner = pool.min(by: { Self.isBefore($0.entry.app, $1.entry.app) }) else { return nil }
+        return present(winner, guessed: true)
+    }
+
+    /// The fixed order that settles a real tie: the shallower path (`/Applications/X.app` before
+    /// `/Applications/Folder/X.app`), then the path, then the bundle identifier.
+    private static func isBefore(_ lhs: InstalledApp, _ rhs: InstalledApp) -> Bool {
+        let depths = (lhs.path.split(separator: "/").count, rhs.path.split(separator: "/").count)
+        if depths.0 != depths.1 { return depths.0 < depths.1 }
+        if lhs.path != rhs.path { return lhs.path < rhs.path }
+        return lhs.bundleID < rhs.bundleID
+    }
+
+    /// The app as it is answered: under its label when it was chosen among apps of its own name, or asked
+    /// for by that label; otherwise as the catalog has it.
+    private func present(_ candidate: Candidate, guessed: Bool) -> InstalledApp {
+        guard let label = candidate.entry.label, guessed || candidate.viaLabel else { return candidate.entry.app }
+        let app = candidate.entry.app
+        return InstalledApp(
+            displayName: label, bundleID: app.bundleID, path: app.path,
+            alternateNames: app.alternateNames + [app.displayName]
+        )
+    }
+
+    /// Installed apps whose name sounds like `input` although `match` is not sure of any, best first: the
+    /// closest by pronunciation, then the one whose display name (not a file name) is closest, then the one
+    /// installed most properly, then by name. Several can remain, tied; the first is the most probable.
+    ///
+    /// Speech recognition writes brands and foreign names by ear ("Notchon" for "Notion"), so the comparison
+    /// is between pronunciations (`phoneticKey`), not spellings. Empty when nothing sounds close enough.
+    public func similarApps(to input: String, limit: Int = 3) -> [InstalledApp] {
+        let query = Self.normalize(input)
+        guard query.count >= 3, limit > 0 else { return [] }
+        let key = Self.phoneticKey(query)
+        guard key.count >= 3 else { return [] }
+        // Three letters tolerate nothing, and four tolerate one difference only after the same first letter:
+        // one letter in a short word is often another word ("arco" for "Arc" is, "ark" is not).
+        let maximum = key.count <= 3 ? 0 : key.count <= 7 ? 1 : 2
+        func distance(to name: String) -> Int? {
+            let candidate = Self.phoneticKey(name)
+            let distance = editDistance(key, candidate)
+            guard distance <= maximum else { return nil }
+            if distance > 0, key.count == 4, key.first != candidate.first { return nil }
+            return distance
+        }
+
+        var ranked: [(entry: IndexedApp, distance: Int, quality: Int)] = []
+        for entry in indexedApps {
+            var best = Int.max
+            var bestQuality = 1
+            for (index, name) in entry.normalizedNames.enumerated() {
+                let quality = index == 0 ? 0 : 1
+                var found: [Int] = []
+                if let whole = distance(to: name) { found.append(whole) }
+                // Also each word of a long name: "premiere" for "Adobe Premiere Pro".
+                let words = name.split(separator: " ").map(String.init)
+                if words.count > 1 {
+                    for word in words where word.count >= 4 {
+                        if let part = distance(to: word) { found.append(part) }
+                    }
+                }
+                for value in found where value < best || (value == best && quality < bestQuality) {
+                    best = value
+                    bestQuality = quality
+                }
+            }
+            if best != Int.max { ranked.append((entry, best, bestQuality)) }
+        }
+        guard let closest = ranked.map(\.distance).min() else { return [] }
+        var pool = ranked.filter { $0.distance == closest }
+        if let quality = pool.map(\.quality).min() { pool = pool.filter { $0.quality == quality } }
+        if let standing = pool.map(\.entry.standing).max() { pool = pool.filter { $0.entry.standing == standing } }
+        var seen = Set<InstalledApp>()
+        let unique = pool.filter { seen.insert($0.entry.app).inserted }
+        let ordered = unique.sorted {
+            let names = $0.entry.app.displayName.localizedCaseInsensitiveCompare($1.entry.app.displayName)
+            if names != .orderedSame { return names == .orderedAscending }
+            return Self.isBefore($0.entry.app, $1.entry.app)
+        }
+        // Apps that share one name are told apart by their labels.
+        return ordered.prefix(limit).map { present(Candidate(entry: $0.entry, quality: $0.quality), guessed: true) }
+    }
+
+    /// A rough pt-BR/en pronunciation of a normalized name: letters that sound alike become one letter,
+    /// unstressed vowels that listeners confuse merge, and doubled letters collapse. Only for comparing
+    /// two names with each other, never shown.
+    static func phoneticKey(_ normalized: String) -> String {
+        var text = withoutSpaces(normalized)
+        // "-tion" is said "-xon" ("Notion" is heard "Nôuxon"), before the letters below change.
+        for (from, to) in [("tion", "xon"), ("ph", "f"), ("th", "t"), ("sh", "x"), ("ch", "x"), ("nh", "n"),
+                           ("lh", "l"), ("qu", "k"), ("ck", "k"), ("ss", "s"), ("sc", "s")] {
+            text = text.replacingOccurrences(of: from, with: to)
+        }
+        let letters = Array(text)
+        var out: [Character] = []
+        for (index, letter) in letters.enumerated() {
+            let next = index + 1 < letters.count ? letters[index + 1] : nil
+            var mapped: Character? = letter
+            switch letter {
+            case "h": mapped = nil
+            case "c": mapped = (next == "e" || next == "i" || next == "y") ? "s" : "k"
+            case "q": mapped = "k"
+            case "z": mapped = "s"
+            case "w": mapped = "u"
+            case "y": mapped = "i"
+            case "e": mapped = "i"
+            case "o": mapped = "u"
+            default: break
+            }
+            if let mapped, mapped != out.last { out.append(mapped) }
+        }
+        return String(out)
+    }
+
+    private static func withoutSpaces(_ text: String) -> String {
+        text.replacingOccurrences(of: " ", with: "")
     }
 
     public static func normalize(_ text: String) -> String {
@@ -129,24 +385,22 @@ public struct AppNameMatcher: Sendable {
         guard query.count >= 4 else { return nil }
         let maximumDistance = query.count >= 8 ? 2 : 1
         var bestDistance = Int.max
-        var bestApps: [InstalledApp] = []
+        var best: [Candidate] = []
 
         for entry in indexedApps {
-            let distance = editDistance(query, entry.normalizedName)
+            let displayDistance = editDistance(query, entry.normalizedNames[0])
+            let alternateDistance = entry.normalizedNames.dropFirst().map { editDistance(query, $0) }.min() ?? Int.max
+            let distance = min(displayDistance, alternateDistance)
             guard distance <= maximumDistance else { continue }
+            let candidate = Candidate(entry: entry, quality: displayDistance <= alternateDistance ? 0 : 1)
             if distance < bestDistance {
                 bestDistance = distance
-                bestApps = [entry.app]
-            } else if distance == bestDistance, !bestApps.contains(entry.app) {
-                bestApps.append(entry.app)
+                best = [candidate]
+            } else if distance == bestDistance {
+                best.append(candidate)
             }
         }
-        return uniqueApp(bestApps)
-    }
-
-    private func uniqueApp(_ matches: [InstalledApp]) -> InstalledApp? {
-        let unique = Array(Set(matches))
-        return unique.count == 1 ? unique[0] : nil
+        return pick(best, guess: false)
     }
 
     private func editDistance(_ lhs: String, _ rhs: String) -> Int {

@@ -40,29 +40,53 @@ public struct FastPathDecision: Sendable, Hashable {
     public var stop: Bool
     /// The destination decided locally.
     public var route: FastPathRoute
-    /// Canonical actions already parsed; non-empty only for `.local` non-stop decisions.
+    /// Canonical actions already parsed: the whole command for `.local` non-stop decisions, or the
+    /// local first step of a compound `.planner` request (see `remainder`).
     public var actions: [Action]
     /// Diagnostic reason for the route.
     public var reason: FastPathReason?
+    /// Set when the request must be answered with a question instead of an action (route stays `.local`
+    /// with no actions, so nothing downstream asks a model or clicks).
+    public var clarification: FastPathClarification?
+    /// For a compound request whose first step closes locally ("abre o <navegador>, entra no <site> e…"):
+    /// the rest of the request, in the person's own words. The route is then `.planner` and `actions`
+    /// holds only that first step; the model does the rest from the screen the first step leaves.
+    public var remainder: String?
 
     public init(
         addressed: Bool,
         stop: Bool,
         route: FastPathRoute,
         actions: [Action] = [],
-        reason: FastPathReason? = nil
+        reason: FastPathReason? = nil,
+        clarification: FastPathClarification? = nil,
+        remainder: String? = nil
     ) {
         self.addressed = addressed
         self.stop = stop
         self.route = route
         self.actions = actions
         self.reason = reason
+        self.clarification = clarification
+        self.remainder = remainder
     }
 
     /// The canonical lines for `actions`, or empty when an action cannot serialize.
     public var actionLines: [String] {
         actions.compactMap { try? $0.line }
     }
+}
+
+/// An open-application request whose name matches no installed app for sure, but sounds like one.
+///
+/// The grammar no longer produces this: since 20/12/2026 an installed app opens without confirmation, so a
+/// name that only sounds like one opens the closest app (`FastPathApplicationResolving.similarApplications`).
+/// The type stays because the router still reads it.
+public enum FastPathClarification: Sendable, Hashable {
+    /// One installed app sounds like the name heard. It opens only after the person confirms.
+    case confirmApplication(heard: String, FastPathApplication)
+    /// Several installed apps sound like it. Nothing happens until the person says which.
+    case chooseApplication(heard: String, [FastPathApplication])
 }
 
 /// Tunables for the local FastPath (docs/arquitetura/fastpath.md §1.2, §4, §7).

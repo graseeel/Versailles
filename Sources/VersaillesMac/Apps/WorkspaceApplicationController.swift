@@ -67,9 +67,13 @@ public enum ApplicationResolutionHelper: Sendable {
 /// Manages macOS applications via `NSWorkspace`.
 public final class WorkspaceApplicationController: ApplicationController, @unchecked Sendable {
     private let workspace: NSWorkspace
+    private let searchRoots: [URL]
 
-    public init(workspace: NSWorkspace = .shared) {
+    /// - Parameter searchRoots: Folders searched when LaunchServices does not know the app. Defaults to
+    ///   the standard application folders, including `~/Applications`.
+    public init(workspace: NSWorkspace = .shared, searchRoots: [URL] = InstalledApplicationScanner.defaultRoots) {
         self.workspace = workspace
+        self.searchRoots = searchRoots
     }
 
     /// Opens an application by bundle identifier, absolute `.app` path, or display name.
@@ -81,7 +85,7 @@ public final class WorkspaceApplicationController: ApplicationController, @unche
         }
 
         guard let appURL = resolveApplicationURL(for: trimmed) else {
-            throw VersaillesError.invalidInput("Application not found: \(trimmed)")
+            throw VersaillesError.invalidInput(ApplicationOpenFailure.notFoundReason(trimmed))
         }
 
         let config = NSWorkspace.OpenConfiguration()
@@ -93,7 +97,9 @@ public final class WorkspaceApplicationController: ApplicationController, @unche
         } catch is CancellationError {
             throw VersaillesError.cancelled
         } catch {
-            throw VersaillesError.providerUnavailable("Failed to open application '\(trimmed)': \(error.localizedDescription)")
+            throw VersaillesError.providerUnavailable(
+                ApplicationOpenFailure.launchFailedReason(trimmed, detail: error.localizedDescription)
+            )
         }
     }
 
@@ -112,6 +118,38 @@ public final class WorkspaceApplicationController: ApplicationController, @unche
         } catch {
             throw VersaillesError.providerUnavailable("Failed to open URL '\(url.absoluteString)': \(error.localizedDescription)")
         }
+    }
+
+    /// Opens a URL with `application` when it is one of the apps macOS lists for that URL (a browser for
+    /// `https`), otherwise in the URL's default handler. The app comes to the front with the URL.
+    public func open(url: URL, with application: AppRef) async throws {
+        try Task.checkCancellation()
+        try ApplicationResolutionHelper.validateURL(url)
+        guard let appURL = handlerURL(for: url, application: application) else {
+            try await open(url: url)
+            return
+        }
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = true
+        do {
+            _ = try await workspace.open([url], withApplicationAt: appURL, configuration: config)
+        } catch is CancellationError {
+            throw VersaillesError.cancelled
+        } catch {
+            throw VersaillesError.providerUnavailable(
+                "Failed to open URL '\(url.absoluteString)' with \(application.name): \(error.localizedDescription)"
+            )
+        }
+    }
+
+    /// The bundle of `application` (found by its running process, else by bundle identifier) when macOS lists
+    /// it among the apps that open `url`; nil otherwise, and the URL goes to its default handler.
+    func handlerURL(for url: URL, application: AppRef) -> URL? {
+        let running = workspace.runningApplications.first { $0.processIdentifier == application.pid && !$0.isTerminated }
+        let byBundleID = application.bundleID.flatMap { workspace.urlForApplication(withBundleIdentifier: $0) }
+        guard let appURL = running?.bundleURL ?? byBundleID else { return nil }
+        let handlers = Set(workspace.urlsForApplications(toOpen: url).map(\.standardizedFileURL))
+        return handlers.contains(appURL.standardizedFileURL) ? appURL : nil
     }
 
     /// Activates an already running application matching PID, bundle ID or name.
@@ -153,38 +191,45 @@ public final class WorkspaceApplicationController: ApplicationController, @unche
         }
 
         if let runningURL = workspace.runningApplications.first(where: {
-            !$0.isTerminated && $0.localizedName?.caseInsensitiveCompare(identifier) == .orderedSame
+            !$0.isTerminated && RunningApplicationName.matches($0, name: identifier)
         })?.bundleURL {
             return runningURL
         }
 
-        let bundleName = identifier.hasSuffix(".app") ? identifier : "\(identifier).app"
-        let searchRoots = [
-            URL(fileURLWithPath: "/Applications", isDirectory: true),
-            URL(fileURLWithPath: "/System/Applications", isDirectory: true),
-            URL(fileURLWithPath: "/System/Applications/Utilities", isDirectory: true),
-            fileManager.homeDirectoryForCurrentUser.appendingPathComponent("Applications", isDirectory: true),
-        ]
+        // LaunchServices only knows apps it has registered. An app the scanner found by folder (for
+        // example one just copied into ~/Applications) is looked up here by its own Info.plist.
+        return Self.findBundle(identifier: identifier, in: searchRoots, fileManager: fileManager)
+    }
 
-        for root in searchRoots {
-            let direct = root.appendingPathComponent(bundleName, isDirectory: true)
-            if fileManager.fileExists(atPath: direct.path) {
-                return direct
-            }
-            guard let children = try? fileManager.contentsOfDirectory(
-                at: root,
-                includingPropertiesForKeys: [.isDirectoryKey],
-                options: [.skipsHiddenFiles]
-            ) else {
-                continue
-            }
-            if let match = children.first(where: {
-                $0.lastPathComponent.caseInsensitiveCompare(bundleName) == .orderedSame
-            }) {
-                return match
+    /// Finds an `.app` in `roots` (and one level of plain subfolders) whose file name, bundle identifier
+    /// or display names equal `identifier`, ignoring case. Earlier roots win.
+    static func findBundle(identifier: String, in roots: [URL], fileManager: FileManager = .default) -> URL? {
+        let fileName = identifier.hasSuffix(".app") ? identifier : "\(identifier).app"
+        let wanted = identifier.hasSuffix(".app") ? String(identifier.dropLast(4)) : identifier
+        func matches(_ app: URL) -> Bool {
+            if app.lastPathComponent.caseInsensitiveCompare(fileName) == .orderedSame { return true }
+            guard let data = try? Data(contentsOf: app.appendingPathComponent("Contents/Info.plist")),
+                  let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+            else { return false }
+            if let bundleID = plist["CFBundleIdentifier"] as? String,
+               bundleID.caseInsensitiveCompare(wanted) == .orderedSame { return true }
+            let names = ApplicationDisplayName.resolve(bundleURL: app, infoPlist: plist)
+            return ([names.display] + names.alternates).contains { $0.caseInsensitiveCompare(wanted) == .orderedSame }
+        }
+        func children(_ folder: URL) -> [URL] {
+            (try? fileManager.contentsOfDirectory(
+                at: folder, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]
+            )) ?? []
+        }
+        for root in roots {
+            let entries = children(root)
+            if let hit = entries.first(where: { $0.pathExtension.lowercased() == "app" && matches($0) }) { return hit }
+            for folder in entries where folder.pathExtension.lowercased() != "app" {
+                if let hit = children(folder).first(where: { $0.pathExtension.lowercased() == "app" && matches($0) }) {
+                    return hit
+                }
             }
         }
-
         return nil
     }
 
@@ -193,7 +238,7 @@ public final class WorkspaceApplicationController: ApplicationController, @unche
             let match = ApplicationResolutionHelper.verifyPIDIdentity(
                 expected: app,
                 actualBundleID: byPID.bundleIdentifier,
-                actualName: byPID.localizedName
+                actualName: RunningApplicationName.localized(byPID)
             )
             if case let .mismatch(reason) = match {
                 throw VersaillesError.invalidInput("Cannot activate recycled PID: \(reason)")
@@ -206,15 +251,14 @@ public final class WorkspaceApplicationController: ApplicationController, @unche
             return byBundle
         }
         return workspace.runningApplications.first { running in
-            !running.isTerminated &&
-            running.localizedName?.caseInsensitiveCompare(app.name) == .orderedSame
+            !running.isTerminated && RunningApplicationName.matches(running, name: app.name)
         }
     }
 
     private static func makeAppRef(from running: NSRunningApplication, fallbackName: String) -> AppRef {
         AppRef(
             bundleID: running.bundleIdentifier,
-            name: running.localizedName ?? fallbackName,
+            name: RunningApplicationName.localized(running) ?? fallbackName,
             pid: running.processIdentifier
         )
     }

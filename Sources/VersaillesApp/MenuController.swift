@@ -22,12 +22,15 @@ final class MenuController: NSObject, NSApplicationDelegate {
     private var overlay: NotchOverlay { app.overlay }
     private var demo: Task<Void, Never>?
     private let agentTest: AgentTestOptions.Parsed
+    /// The app that was in front when the test mode started (see `AgentTestFrontApplication`).
+    private let agentTestFront: AgentTestFrontApplication?
     private var agentTestRunner: AgentTestRunner?
     private var testing: Bool { agentTest != .disabled }
     private var automatic: Bool { testing || once || CommandLine.arguments.contains("--demo-fastpath") }
 
-    init(agentTest: AgentTestOptions.Parsed = .disabled) {
+    init(agentTest: AgentTestOptions.Parsed = .disabled, agentTestFront: AgentTestFrontApplication? = nil) {
         self.agentTest = agentTest
+        self.agentTestFront = agentTestFront
         super.init()
     }
 
@@ -87,7 +90,8 @@ final class MenuController: NSObject, NSApplicationDelegate {
                     return
                 }
             }
-            let runner = AgentTestRunner(options: options, app: app, paidCallTransport: paidTransport)
+            let runner = AgentTestRunner(options: options, app: app, paidCallTransport: paidTransport,
+                                         front: agentTestFront)
             agentTestRunner = runner
             Task { await runner.run() }
         } else if case let .invalid(message) = agentTest {

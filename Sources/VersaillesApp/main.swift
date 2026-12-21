@@ -49,9 +49,12 @@ UserDefaults.standard.register(defaults: ["NSApplicationCrashOnExceptions": true
 let agentTest = AgentTestOptions.parse(arguments: CommandLine.arguments,
                                        environment: ProcessInfo.processInfo.environment)
 if case let .enabled(options) = agentTest, !AgentTestRunner.prepare(options) { exit(73) }
+// The app in front before Versailles takes the front: each request of the test runs there, not on Versailles.
+let agentTestFront = AgentTestFrontApplication.live()
+if case .enabled = agentTest { agentTestFront.recordNow() }
 
 let application = NSApplication.shared
 application.setActivationPolicy(.accessory)
-let delegate = MenuController(agentTest: agentTest)
+let delegate = MenuController(agentTest: agentTest, agentTestFront: agentTestFront)
 application.delegate = delegate
 application.run()

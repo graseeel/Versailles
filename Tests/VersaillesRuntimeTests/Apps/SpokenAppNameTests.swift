@@ -130,11 +130,18 @@ struct SpokenAppNameTests {
 
     // MARK: Not an app at all: the screen still gets to answer (a message, a file, a tab)
 
-    @Test(arguments: ["Abre o primeiro e-mail.", "Abre o Fulano de Tal.", "Abre o arquivo de contas.", "Abre a conversa com a Maria."])
+    @Test(arguments: ["Abre o primeiro e-mail.", "Abre o arquivo de contas.", "Abre a conversa com a Maria."])
     func notSimilarToAnyAppStillGoesToTheScreen(_ text: String) {
         let decision = decide(text)
         #expect(decision.route == .decision || decision.route == .planner, "\(text)")
         #expect(decision.clarification == nil && decision.actions.isEmpty, "\(text)")
+    }
+
+    /// A name that is no installed app, not even by ear, is said not found (issue #90): never clicked for.
+    @Test func aNameThatIsNoAppIsSaidNotFound() {
+        let decision = decide("Abre o Fulano de Tal.")
+        #expect(decision.route == .local && decision.actions.isEmpty)
+        #expect(decision.clarification == .applicationNotFound(name: "Fulano de Tal"))
     }
 
     @Test(arguments: ["Abre o primeiro.", "Abre o próximo.", "Abre a última.", "Abre o primeiro e-mail e responde."])
@@ -151,10 +158,15 @@ struct SpokenAppNameTests {
             InstalledApp(displayName: "Arc", bundleID: "company.browser.Arc", path: "/Applications/Arc.app"),
             InstalledApp(displayName: "Zoom", bundleID: "us.zoom.xos", path: "/Applications/zoom.us.app"),
         ])
-        for text in ["Abre o mapa.", "Abre o amor.", "Abre o arte.", "Abre a foto."] {
+        for (text, name) in [("Abre o mapa.", "mapa"), ("Abre o amor.", "amor"), ("Abre o arte.", "arte")] {
             let decision = decide(text, catalog: small)
-            #expect(decision.clarification == nil && decision.route == .decision, "\(text)")
+            // No app opens by ear and none is offered: the name is said not found.
+            #expect(decision.actions.isEmpty && decision.route == .local, "\(text)")
+            #expect(decision.clarification == .applicationNotFound(name: name), "\(text)")
         }
+        // A word that names a kind of thing (a photo), not an app, still goes on to the screen.
+        let photo = decide("Abre a foto.", catalog: small)
+        #expect(photo.clarification == nil && photo.route == .decision)
     }
 
     // MARK: The router opens the app and asks no model
@@ -213,9 +225,9 @@ struct SpokenAppNameTests {
                        FastPathApplication(displayName: "Ardia", bundleID: "b"),
                        FastPathApplication(displayName: "Arc", bundleID: "c")]
         #expect(SpokenMessages.chooseApplication(options: options, preferredLanguages: ["pt-BR", "en-US"])
-            == "Não tenho certeza de qual app você quis dizer: Ardea, Ardia ou Arc. Diga o nome de novo.")
+            == "Qual: Ardea, Ardia ou Arc?")
         #expect(SpokenMessages.chooseApplication(options: options, preferredLanguages: ["en-US", "pt-BR"])
-            == "I'm not sure which app you meant: Ardea, Ardia or Arc. Say the name again.")
+            == "Which one: Ardea, Ardia or Arc?")
         #expect(SpokenMessages.targetChanged(preferredLanguages: ["pt-BR"])
             == "A janela mudou enquanto eu ia clicar. Tente de novo.")
         #expect(SpokenMessages.targetChanged(preferredLanguages: ["de-DE"])

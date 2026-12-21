@@ -17,7 +17,10 @@ public struct RoutingServices: Sendable {
         var config = FastPathConfig.default
         config.appAliases["calculadora"] = "com.apple.calculator"
         config.appAliases["calculator"] = "com.apple.calculator"
-        fastPath = FastPathEngine(config: config, appResolver: applications)
+        fastPath = FastPathEngine(
+            config: config,
+            appResolver: applications.map { DefaultBrowserApplicationResolver(base: $0, defaultBrowser: DefaultBrowser.current) }
+        )
     }
 
     public func makeRouter() async -> any TurnRouter {

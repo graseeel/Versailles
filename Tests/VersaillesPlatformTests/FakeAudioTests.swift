@@ -58,7 +58,8 @@ private actor PlaybackCompletion {
     func markFinished() { finished = true }
 }
 
-@Test func fakeAudioOutputStopCancelsPlaybackWaitingOnUpstream() async throws {
+@Test(.timeLimit(.minutes(1)))
+func fakeAudioOutputStopCancelsPlaybackWaitingOnUpstream() async throws {
     let output = FakeAudioOutput()
     let (stream, continuation) = AsyncThrowingStream<AudioChunk, Error>.makeStream()
     _ = continuation
@@ -72,10 +73,12 @@ private actor PlaybackCompletion {
         await completion.markFinished()
     }
 
-    try await Task.sleep(for: .milliseconds(20))
+    // Waits for the events themselves, not for a guessed time: playback has begun, and after `stop` it has
+    // ended. A playback that never ends is cut by the time limit and fails there.
+    while !(await output.isPlaying) { await Task.yield() }
     #expect(await output.isPlaying)
     await output.stop()
-    try await Task.sleep(for: .milliseconds(50))
+    while !(await completion.finished) { await Task.yield() }
 
     let finished = await completion.finished
     playback.cancel()

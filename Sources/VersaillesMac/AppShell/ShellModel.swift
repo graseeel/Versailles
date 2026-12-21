@@ -129,8 +129,28 @@ public final class ShellModel {
     }
 
     func request(_ permission: Permission) async {
-        _ = await permissions.request(permission)
+        let result = await permissions.request(permission)
         await refreshPermissions()
+        // When macOS already holds an answer for this app (for example after the signature changed), these two
+        // requests show no prompt and the button looks dead: send the person to the right pane instead.
+        // Only the Settings URL is opened; the privacy database is never touched.
+        guard Self.requestMayShowNoPrompt(permission), result != .granted,
+              state.permissionStatuses[permission] != .granted else { return }
+        await permissions.openSystemSettings(for: permission)
+        notice = Self.silentRequestNotice(preferredLanguages: Locale.preferredLanguages)
+    }
+
+    /// Screen recording and Input Monitoring requests are silent when macOS keeps a stored answer.
+    static func requestMayShowNoPrompt(_ permission: Permission) -> Bool {
+        permission == .screenRecording || permission == .inputMonitoring
+    }
+
+    /// Short line shown when a request came back without granting, in the system language.
+    static func silentRequestNotice(preferredLanguages: [String]) -> String {
+        if preferredLanguages.first?.lowercased().hasPrefix("pt") == true {
+            return "O macOS não mostrou o aviso. Remova o Versailles antigo da lista com − e adicione de novo com +."
+        }
+        return "macOS did not show the prompt. Remove the old Versailles from the list with − and add it again with +."
     }
 
     func perform(_ work: @escaping @MainActor () async throws -> Void) {

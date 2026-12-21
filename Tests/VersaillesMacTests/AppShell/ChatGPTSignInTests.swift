@@ -89,7 +89,7 @@ struct ChatGPTSignInFlowTests {
     }
 
     @Test func signInExpiresAtTheFiveMinuteDeadlineUsingInjectedClock() async throws {
-        let openAI = try FakeOpenAI()
+        let openAI = try await FakeOpenAI()
         let browser = FakeBrowser()
         let clock = ManualClock()
         let flow = ChatGPTSignInFlow(
@@ -122,7 +122,7 @@ struct ChatGPTSignInFlowTests {
     // MARK: - Whole flow
 
     @Test func signsInThroughTheBrowserAndClosesThePort() async throws {
-        let openAI = try FakeOpenAI()
+        let openAI = try await FakeOpenAI()
         let browser = FakeBrowser()
         let flow = makeFlow(openAI) { url in
             openAI.remember(url)
@@ -142,7 +142,7 @@ struct ChatGPTSignInFlowTests {
     }
 
     @Test func foreignRequestsAreRefusedAndTheRealOneStillWorks() async throws {
-        let openAI = try FakeOpenAI()
+        let openAI = try await FakeOpenAI()
         let browser = FakeBrowser()
         let flow = makeFlow(openAI) { url in
             openAI.remember(url)
@@ -159,7 +159,7 @@ struct ChatGPTSignInFlowTests {
     }
 
     @Test func onlyAForgedStateNeverExchangesACode() async throws {
-        let openAI = try FakeOpenAI()
+        let openAI = try await FakeOpenAI()
         let browser = FakeBrowser()
         let flow = makeFlow(openAI, timeout: .milliseconds(400)) { url in
             browser.visit(url, steps: [{ _ in "/auth/callback?state=forged&code=evil&client_id=oaiapp_evil" }])
@@ -170,7 +170,7 @@ struct ChatGPTSignInFlowTests {
     }
 
     @Test func cancellingClosesThePort() async throws {
-        let openAI = try FakeOpenAI()
+        let openAI = try await FakeOpenAI()
         let browser = FakeBrowser()
         let flow = makeFlow(openAI) { url in browser.visit(url, steps: []) }
         let attempt = Task { try await flow.signIn() }
@@ -198,7 +198,7 @@ struct ChatGPTSignInFlowTests {
 
     @Test func failuresCloseThePortToo() async throws {
         // Browser that does not open.
-        let openAI = try FakeOpenAI()
+        let openAI = try await FakeOpenAI()
         let closed = FakeBrowser()
         let noBrowser = makeFlow(openAI) { url in
             _ = closed.visit(url, steps: [])
@@ -215,7 +215,7 @@ struct ChatGPTSignInFlowTests {
 
         // Token endpoint failing after the callback.
         let broken = FakeBrowser()
-        let failing = makeFlow(try FakeOpenAI(tokenStatus: 500)) { url in
+        let failing = makeFlow(try await FakeOpenAI(tokenStatus: 500)) { url in
             broken.visit(url) { $0 + "&code=c1&client_id=oaiapp_new" }
         }
         await #expect(throws: ChatGPTSignInError.exchangeFailed) { try await failing.signIn() }
@@ -223,7 +223,7 @@ struct ChatGPTSignInFlowTests {
     }
 
     @Test func anIdleConnectionDoesNotBlockTheCallback() async throws {
-        let openAI = try FakeOpenAI()
+        let openAI = try await FakeOpenAI()
         let browser = FakeBrowser()
         var idle: Int32 = -1
         let flow = makeFlow(openAI) { url in
@@ -240,7 +240,7 @@ struct ChatGPTSignInFlowTests {
     // MARK: - Screen model
 
     @Test func modelGoesThroughSignInAndSignOut() async throws {
-        let openAI = try FakeOpenAI()
+        let openAI = try await FakeOpenAI()
         let browser = FakeBrowser()
         var changes: [ChatGPTAccountState] = []
         let model = ChatGPTSignInModel(
@@ -267,7 +267,7 @@ struct ChatGPTSignInFlowTests {
 
     @Test func modelReturnsToTheButtonAfterCancelling() async throws {
         let model = ChatGPTSignInModel(
-            secretStore: secrets, transport: try FakeOpenAI().transport, gate: gate, openBrowser: { _ in true }
+            secretStore: secrets, transport: try await FakeOpenAI().transport, gate: gate, openBrowser: { _ in true }
         )
         await model.load()
         model.signIn()
@@ -342,16 +342,33 @@ private final class FakeOpenAI: Sendable {
         }
     }
 
-    init(tokenStatus: Int = 200) throws {
+    /// The test RSA key, made once per process and off the main thread. A 2048-bit generation takes from under
+    /// a second to many seconds; made inside `init` on the main actor, it froze every other main-actor test
+    /// that was waiting on a real-time deadline.
+    private struct GeneratedKey: Sendable {
+        let modulus: Data
+        let exponent: Data
+        let privateKey: Data
+    }
+
+    private static let generatedKey = Task.detached(priority: .userInitiated) { () throws -> GeneratedKey in
         var failure: Unmanaged<CFError>?
         let attributes = [kSecAttrKeyType: kSecAttrKeyTypeRSA, kSecAttrKeySizeInBits: 2048] as CFDictionary
         let key = try #require(SecKeyCreateRandomKey(attributes, &failure))
         let publicKey = try #require(SecKeyCopyPublicKey(key))
         let der = try #require(SecKeyCopyExternalRepresentation(publicKey, &failure)) as Data
         // PKCS#1 for a 2048-bit key: 30 82 LL LL | 02 82 01 01 00 <256 bytes> | 02 03 01 00 01.
-        let modulus = Data(der[9..<265])
-        let exponent = Data(der.suffix(3))
-        let privateKey = try #require(SecKeyCopyExternalRepresentation(key, &failure)) as Data
+        return GeneratedKey(
+            modulus: Data(der[9..<265]),
+            exponent: Data(der.suffix(3)),
+            privateKey: try #require(SecKeyCopyExternalRepresentation(key, &failure)) as Data)
+    }
+
+    init(tokenStatus: Int = 200) async throws {
+        let generated = try await Self.generatedKey.value
+        let modulus = generated.modulus
+        let exponent = generated.exponent
+        let privateKey = generated.privateKey
         let nonce = Box()
         self.nonce = nonce
         transport = ScriptedSSEHTTPTransport(sendHandler: { request in

@@ -30,11 +30,12 @@ private struct Fixture {
     let progress: OnboardingStateStore
 
     init(granted: Bool = true, successfulDemo: Bool = true, approve: Bool = false,
+         requestResults: [Permission: PermissionStatus] = [:],
          parakeetManager: ParakeetModelManager = .init()) throws {
         overlay = FakeOverlay(defaultConfirmationResponse: approve)
         permissions = FakePermissionsProvider(statuses: granted
             ? Dictionary(uniqueKeysWithValues: OnboardingFlow.minimumRequiredPermissions.map { ($0, .granted) })
-            : [:])
+            : [:], requestResults: requestResults)
         store = ConfigurationStore(fileURL: directory.appendingPathComponent("providers.json"))
         progress = OnboardingStateStore(fileURL: directory.appendingPathComponent("onboarding.json"))
         let hardware = FakeHardwareProfile(hardwareInfo: HardwareInfo(chip: "Test", architecture: "arm64",
@@ -2436,4 +2437,38 @@ private final class CountingGenerator: GeneratorProvider, @unchecked Sendable {
 private actor Counter {
     private(set) var value = 0
     func increment() { value += 1 }
+}
+
+@Suite @MainActor
+struct SilentPermissionRequestTests {
+    @Test func aRequestThatGrantsNothingOpensThePaneAndExplainsInTheSystemLanguage() async throws {
+        for permission in [Permission.screenRecording, .inputMonitoring] {
+            let fixture = try Fixture(requestResults: [permission: .unknown])
+            defer { fixture.clean() }
+            await fixture.model.request(permission)
+            #expect(fixture.permissions.recordedOpenedSettings() == [permission])
+            #expect(fixture.model.notice == ShellModel.silentRequestNotice(preferredLanguages: Locale.preferredLanguages))
+        }
+    }
+
+    @Test func aGrantedRequestOpensNothing() async throws {
+        let fixture = try Fixture()
+        defer { fixture.clean() }
+        await fixture.model.request(.screenRecording)
+        #expect(fixture.permissions.recordedOpenedSettings().isEmpty)
+        #expect(fixture.model.notice == nil)
+    }
+
+    @Test func otherPermissionsKeepTheirOwnPrompts() async throws {
+        let fixture = try Fixture(requestResults: [.microphone: .unknown])
+        defer { fixture.clean() }
+        await fixture.model.request(.microphone)
+        #expect(fixture.permissions.recordedOpenedSettings().isEmpty)
+    }
+
+    @Test func theLineFollowsTheSystemLanguage() {
+        #expect(ShellModel.silentRequestNotice(preferredLanguages: ["pt-BR", "en"])
+            == "O macOS não mostrou o aviso. Remova o Versailles antigo da lista com − e adicione de novo com +.")
+        #expect(ShellModel.silentRequestNotice(preferredLanguages: ["en-US"]).hasPrefix("macOS did not show the prompt."))
+    }
 }

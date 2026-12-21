@@ -62,8 +62,9 @@ private func loadPerformanceCorpus() throws -> [PerfCase] {
         )
     }
 
-    let clock = ContinuousClock()
-    let start = clock.now
+    // CPU time of this thread, not the wall clock: a loaded runner that preempts the test adds wall time but no
+    // CPU time, so the 5 ms bound below keeps its meaning without the flake.
+    let start = threadCPUTime()
     var checksum = 0
     for (i, transcript) in transcripts.enumerated() {
         let decision = engine.evaluate(
@@ -74,7 +75,7 @@ private func loadPerformanceCorpus() throws -> [PerfCase] {
         )
         checksum &+= decision.route.rawValue.count
     }
-    let elapsed = start.duration(to: clock.now)
+    let elapsed = threadCPUTime() - start
     let totalMs = Double(elapsed.components.seconds) * 1000
         + Double(elapsed.components.attoseconds) / 1e15
     let perUtteranceMs = totalMs / Double(transcripts.count)
@@ -83,4 +84,11 @@ private func loadPerformanceCorpus() throws -> [PerfCase] {
     // Local, deterministic, no I/O: even on a loaded CI machine this stays
     // far below the "~110 ms end-to-end local budget" of fastpath.md.
     #expect(perUtteranceMs < 5.0)
+}
+
+/// CPU time used so far by the calling thread.
+private func threadCPUTime() -> Duration {
+    var time = timespec()
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &time)
+    return .seconds(Int64(time.tv_sec)) + .nanoseconds(Int64(time.tv_nsec))
 }

@@ -1,8 +1,13 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 import Testing
 import VersaillesCore
 import VersaillesProviders
-import VersaillesRuntime
+@testable import VersaillesRuntime
 
 private actor PlannerCancellationProbe {
     private var outputReceived = false
@@ -692,86 +697,87 @@ struct StreamingPlanParserTests {
         #expect(await probe.waitForUpstreamTermination())
     }
 
-    // Linearity guard: quadrupling the single-character-delta payload must not
-    // multiply the parse time by anything near 16x (the quadratic signature).
-    // Absolute deadlines are flaky under parallel load (the full Runtime suite
-    // runs tests concurrently, and shared CI runners stall), while a ratio of
-    // the *best* (minimum) times at two sizes cancels a machine-wide slowdown:
-    // load inflates both measurements, and taking minima over repeated runs
-    // discards one-off scheduling spikes. Verified by mutation: making
-    // `append` rescan the whole buffered line on every delta (a quadratic
-    // parse that still returns correct results) fails this test at ~16x.
-    @Test func longLineInSingleCharacterDeltasParsesInLinearTime() async throws {
+    // The parser core is synchronous; stream and actor scheduling would only add
+    // noise. Measure its own thread CPU time on a dedicated user-interactive
+    // thread, interleaving sizes and keeping the fastest round. External load
+    // and other parallel tests therefore cannot inflate this ratio.
+    @Test(.timeLimit(.minutes(1)))
+    func longLineInSingleCharacterDeltasParsesInLinearTime() async throws {
         let configuration = StreamingPlanParserConfiguration(
             maxLineBytes: 262_144,
             maxOutputBytes: 524_288
         )
-        let parser = StreamingPlanParser(configuration: configuration)
         let snapshot = PlannerTestFixtures.snapshot()
+        let publicParser = StreamingPlanParser(configuration: configuration)
+        let publicEvents = PlannerTestFixtures.throwingGenerationStream([
+            .textDelta("type \"hello\" @e1\n"),
+            .finished(PlannerTestFixtures.usage()),
+        ])
+        let publicSteps = try await PlannerTestFixtures.collect(
+            publicParser.parse(publicEvents, snapshot: snapshot)
+        )
+        #expect(PlannerTestFixtures.actions(from: publicSteps).count == 1)
 
-        func makeEvents(payloadCount: Int) -> [GenerationEvent] {
-            let payload = String(repeating: "x", count: payloadCount)
-            let line = "type \"\(payload)\" @e1\n"
-            var events: [GenerationEvent] = []
-            events.reserveCapacity(line.count + 1)
-            for character in line {
-                events.append(.textDelta(String(character)))
-            }
-            events.append(.finished(PlannerTestFixtures.usage()))
-            return events
-        }
-
-        func parseTimed(_ events: [GenerationEvent]) async throws -> (Duration, [PlannedStep]) {
-            let started = ContinuousClock.now
-            let steps = try await PlannerTestFixtures.collect(
-                parser.parse(PlannerTestFixtures.throwingGenerationStream(events), snapshot: snapshot)
+        @Sendable func parse(payloadCount: Int) -> [PlannedStep] {
+            var core = PlannerStreamCore(
+                snapshot: snapshot,
+                snapshotGeneration: 0,
+                configuration: configuration
             )
-            return (started.duration(to: ContinuousClock.now), steps)
+            let line = "type \"\(String(repeating: "x", count: payloadCount))\" @e1"
+            var steps: [PlannedStep] = []
+            for character in line {
+                steps.append(contentsOf: core.append(String(character)).steps)
+            }
+            steps.append(contentsOf: core.append("\n").steps)
+            return steps
         }
 
-        func nanoseconds(_ duration: Duration) -> Double {
-            let components = duration.components
-            return Double(components.seconds) * 1_000_000_000
-                + Double(components.attoseconds) / 1_000_000_000
+        func fastestTimes() async -> (times: [Duration], allValid: Bool) {
+            await withCheckedContinuation { continuation in
+                let thread = Thread {
+                    func threadCPUTime() -> Duration {
+                        var spec = timespec()
+                        precondition(
+                            clock_gettime(CLOCK_THREAD_CPUTIME_ID, &spec) == 0,
+                            "thread CPU clock unavailable"
+                        ) // portable-allow-trap: test helper, must not measure with a dead clock
+                        return .seconds(Int64(spec.tv_sec)) + .nanoseconds(Int64(spec.tv_nsec))
+                    }
+                    let sizes = [10_000, 40_000]
+                    for size in sizes { _ = parse(payloadCount: size) }
+                    var fastest = [Duration.seconds(Int64.max), Duration.seconds(Int64.max)]
+                    var allValid = true
+                    for _ in 0..<7 {
+                        for (index, size) in sizes.enumerated() {
+                            let started = threadCPUTime()
+                            let steps = parse(payloadCount: size)
+                            fastest[index] = min(fastest[index], threadCPUTime() - started)
+                            allValid = allValid && PlannerTestFixtures.actions(from: steps).count == 1
+                        }
+                    }
+                    continuation.resume(returning: (fastest, allValid))
+                }
+                thread.qualityOfService = .userInteractive
+                thread.start()
+            }
         }
 
-        let smallEvents = makeEvents(payloadCount: 10_000)
-        let largeEvents = makeEvents(payloadCount: 40_000)
-
-        // Warm up both sizes untimed so first-run costs (stream machinery, caches)
-        // do not pollute the ratio.
-        for events in [smallEvents, largeEvents] {
-            let (_, warmedSteps) = try await parseTimed(events)
-            #expect(PlannerTestFixtures.actions(from: warmedSteps).count == 1)
-        }
-
-        var bestSmall: Duration?
-        var bestLarge: Duration?
-        for _ in 0..<3 {
-            // Interleave the sizes so both are measured under similar load.
-            let (smallTime, smallSteps) = try await parseTimed(smallEvents)
-            if bestSmall.map({ smallTime < $0 }) ?? true { bestSmall = smallTime }
-            #expect(PlannerTestFixtures.actions(from: smallSteps).count == 1)
-
-            let (largeTime, largeSteps) = try await parseTimed(largeEvents)
-            if bestLarge.map({ largeTime < $0 }) ?? true { bestLarge = largeTime }
-            #expect(PlannerTestFixtures.actions(from: largeSteps).count == 1)
-        }
-
-        guard let bestSmall, let bestLarge else {
-            Issue.record("Expected timed parse samples at both sizes")
-            return
-        }
-        let smallNanoseconds = nanoseconds(bestSmall)
-        let largeNanoseconds = nanoseconds(bestLarge)
-        // The small size already costs milliseconds of real work, so the ratio
-        // is not dominated by clock resolution. Linear growth predicts ~4x;
-        // quadratic growth predicts ~16x. 8x sits between the two signatures.
+        let result = await fastestTimes()
+        let smallNanoseconds = nanoseconds(result.times[0])
+        let largeNanoseconds = nanoseconds(result.times[1])
+        #expect(result.allValid)
         #expect(smallNanoseconds > 0)
         #expect(
             largeNanoseconds < smallNanoseconds * 8,
-            "parsing 4x the single-character deltas took \(largeNanoseconds / smallNanoseconds)x as long (\(bestSmall) for 10k payload, \(bestLarge) for 40k); linear predicts ~4x, quadratic ~16x"
+            "parsing 4x the single-character deltas took \(largeNanoseconds / smallNanoseconds)x as long; linear predicts ~4x, quadratic ~16x"
         )
+    }
+
+    private func nanoseconds(_ duration: Duration) -> Double {
+        let components = duration.components
+        return Double(components.seconds) * 1_000_000_000
+            + Double(components.attoseconds) / 1_000_000_000
     }
 
 }

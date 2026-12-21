@@ -14,13 +14,17 @@ extension ShellModel {
     }
 
     var newProviderChoices: [NewProvider] {
-        let hasAccount = configuration.providers.contains { $0.type == .chatGPTSubscription }
-        return NewProvider.allCases.filter { $0 != .chatGPT || !hasAccount }
+        NewProvider.allCases.filter { kind in
+            guard kind == .chatGPT || kind == .claudeCode else { return true }
+            let type = kind.preset?.type
+            return !configuration.providers.contains { $0.type == type }
+        }
     }
 
     func newProvider(_ kind: NewProvider, title: String, address: String, name: String) throws -> ConfiguredProvider {
         var copy = configuration
         switch kind {
+        case .claudeCode: return try copy.addClaudeCodeSubscription(model: name)
         case .chatGPT: return try copy.addChatGPTSubscription(model: name)
         case .quebraGalho: return try copy.addQuebraGalho(model: name)
         case .quebraGalhoAnthropic: return try copy.addQuebraGalhoAnthropic(model: name)

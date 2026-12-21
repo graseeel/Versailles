@@ -1,5 +1,6 @@
 import Foundation
 import VersaillesCore
+import VersaillesProviders
 
 /// Short sentences the person reads on the pill or hears, in the language of the system.
 ///
@@ -164,6 +165,9 @@ public enum SpokenMessages: Sendable {
                     ? "O modelo de texto parou de responder no meio do plano (\(timedOut.providerName)). Tente de novo ou escolha outro modelo em Ajustes › Provedores."
                     : "The text model stopped answering halfway through the plan (\(timedOut.providerName)). Try again or pick another model in Settings › Providers."
             }
+        }
+        if let error = error as? ClaudeCodeError {
+            return error.message(preferredLanguages: preferredLanguages)
         }
         guard let error = error as? VersaillesError else { return nil }
         switch error {

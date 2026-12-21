@@ -19,6 +19,10 @@ public final class ShellModel {
         secretStore: secrets, transport: modelTransport, defaults: defaults,
         onChange: { [weak self] _ in Task { await self?.chatGPTAccountChanged() } }
     )
+    @ObservationIgnored private(set) lazy var claudeCode = ClaudeCodeSubscriptionModel(
+        consent: ClaudeCodeRiskConsent(defaults: defaults)
+    )
+    var claudeState: ClaudeCodeSubscriptionModel.State?
     private let defaults: UserDefaults
     private let shortcut: GlobalShortcut
     private let runDemo: @MainActor (String) async -> CalculatorDemoResult
@@ -77,11 +81,13 @@ public final class ShellModel {
         self.shortcut = shortcut
         self.store = store
         self.defaults = defaults
+        claudeState = ClaudeCodeRiskConsent(defaults: defaults).isAccepted ? nil : .riskNotAccepted
         self.runDemo = runDemo
         self.onMute = onMute
         self.appleSpeechAssets = appleSpeechAssets
         silent = defaults.bool(forKey: "Versailles.silent")
-        factory = ProviderFactory(secretStore: secrets, transport: transport, platformFactories: factories)
+        factory = ProviderFactory(secretStore: secrets, transport: transport, platformFactories: factories,
+                                  claudeCodeConsent: ClaudeCodeRiskConsent(defaults: defaults))
         flow = OnboardingFlow(permissions: permissions, hardware: hardware, secretStore: secrets,
             configurationStore: store, transport: transport, platformFactories: factories, stateStore: progress,
             parakeetModelProvider: parakeet.service,
@@ -411,7 +417,7 @@ public final class ShellModel {
 
     func save(_ entry: ConfiguredProvider, key: Secret? = nil) async throws {
         // A subscription's reference holds the whole session, never an API key.
-        let key = entry.type == .chatGPTSubscription ? nil : key
+        let key = entry.type == .chatGPTSubscription || entry.type == .claudeCodeSubscription ? nil : key
         var proposed = configuration
         if let index = proposed.providers.firstIndex(where: { $0.id == entry.id && $0.effectiveKind == entry.effectiveKind }) {
             proposed.providers[index] = entry

@@ -90,9 +90,12 @@ public struct TextModelCallReport: Hashable, Sendable {
     public var reasoningEffort: String?
     /// Prompt tokens the provider served from its cache; nil when the answer did not say (`cached=?`).
     public var cachedInputTokens: Int? = nil
+    /// Tokens the answer cost to write, thinking included, so a call where the model thought first shows as a
+    /// count far above what `chars` needs; nil when the answer did not say (`out=?`).
+    public var outputTokens: Int? = nil
 
     /// One log line: `planner call provider=… model=… round=… first-text-ms=… total-ms=… chars=… outcome=… effort=…
-    /// cached=…`.
+    /// cached=… out=…`.
     public var logLine: String {
         let first = timeToFirstText.map { String(Self.milliseconds($0)) } ?? "none"
         let outcomeTag: String = switch outcome {
@@ -105,6 +108,7 @@ public struct TextModelCallReport: Hashable, Sendable {
             + "first-text-ms=\(first) total-ms=\(Self.milliseconds(total)) chars=\(textCharacters) outcome=\(outcomeTag) "
             + "effort=\(reasoningEffort ?? (outcome == .finished ? "none" : "?"))"
             + " cached=\(cachedInputTokens.map(String.init) ?? "?")"
+            + " out=\(outputTokens.map(String.init) ?? "?")"
     }
 
     static func milliseconds(_ duration: Duration) -> Int64 {
@@ -216,7 +220,7 @@ enum TextModelWait {
                         providerID: providerID, model: summary.model, round: round,
                         timeToFirstText: summary.firstText, total: summary.elapsed,
                         textCharacters: summary.characters, outcome: outcome, reasoningEffort: summary.effort,
-                        cachedInputTokens: summary.cached
+                        cachedInputTokens: summary.cached, outputTokens: summary.output
                     ))
                 }
             }
@@ -234,6 +238,7 @@ enum TextModelWait {
         private var model: String?
         private var reasoningEffort: String?
         private var cachedInputTokens: Int?
+        private var outputTokens: Int?
         private var finished = false
         private var completed = false
         private var expired = false
@@ -254,6 +259,7 @@ enum TextModelWait {
                 model = usage.model
                 reasoningEffort = usage.reasoningEffort
                 cachedInputTokens = usage.cachedInputTokens
+                outputTokens = usage.outputTokens
                 completed = true
             case .textDelta:
                 break
@@ -278,8 +284,8 @@ enum TextModelWait {
             return lastText == nil ? .firstText : .stalled
         }
 
-        func summary(at now: ContinuousClock.Instant) -> (model: String?, firstText: Duration?, elapsed: Duration, characters: Int, completed: Bool, effort: String?, cached: Int?) {
-            (model, firstText, startedAt.duration(to: now), characters, completed, reasoningEffort, cachedInputTokens)
+        func summary(at now: ContinuousClock.Instant) -> (model: String?, firstText: Duration?, elapsed: Duration, characters: Int, completed: Bool, effort: String?, cached: Int?, output: Int?) {
+            (model, firstText, startedAt.duration(to: now), characters, completed, reasoningEffort, cachedInputTokens, outputTokens)
         }
     }
 }

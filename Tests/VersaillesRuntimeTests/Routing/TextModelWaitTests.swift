@@ -340,23 +340,26 @@ struct TextModelWaitTests {
             reasoningEffort: "low"
         )
         #expect(report.logLine == "planner call provider=quebragalho model=muse-ember-1.1 round=1 "
-            + "first-text-ms=1935 total-ms=1964 chars=9 outcome=finished effort=low cached=?")
+            + "first-text-ms=1935 total-ms=1964 chars=9 outcome=finished effort=low cached=? out=?")
         // No effort sent is "none"; a call that ended before the provider said is "?".
         var sentNone = report
         sentNone.reasoningEffort = nil
-        #expect(sentNone.logLine.hasSuffix("outcome=finished effort=none cached=?"))
+        #expect(sentNone.logLine.hasSuffix("outcome=finished effort=none cached=? out=?"))
         var cut = sentNone
         cut.outcome = .timedOut(.firstText)
-        #expect(cut.logLine.hasSuffix("outcome=timeout-firstText effort=? cached=?"))
+        #expect(cut.logLine.hasSuffix("outcome=timeout-firstText effort=? cached=? out=?"))
         // The prompt-cache hits the provider reported, and 0 when it said none.
         var hit = report
         hit.cachedInputTokens = 1_065
-        #expect(hit.logLine.hasSuffix("effort=low cached=1065"))
+        #expect(hit.logLine.hasSuffix("effort=low cached=1065 out=?"))
         hit.cachedInputTokens = 0
-        #expect(hit.logLine.hasSuffix("effort=low cached=0"))
+        #expect(hit.logLine.hasSuffix("effort=low cached=0 out=?"))
+        // The tokens the answer cost, thinking included.
+        hit.outputTokens = 243
+        #expect(hit.logLine.hasSuffix("effort=low cached=0 out=243"))
     }
 
-    @Test func theReportCarriesTheCachedTokensTheAnswerReported() async throws {
+    @Test func theReportCarriesTheTokenCountsTheAnswerReported() async throws {
         let usage = GenerationUsage(model: "gpt-6-luna", inputTokens: 1_068, outputTokens: 12, total: .milliseconds(40),
                                     reasoningEffort: "none", cachedInputTokens: 1_065)
         let upstream = AsyncThrowingStream<GenerationEvent, Error> { continuation in
@@ -371,7 +374,8 @@ struct TextModelWaitTests {
         for try await _ in stream {}
         #expect(await waitUntil { log.reports.count == 1 })
         #expect(log.reports.first?.cachedInputTokens == 1_065)
-        #expect(log.reports.first?.logLine.hasSuffix("cached=1065") == true)
+        #expect(log.reports.first?.outputTokens == 12)
+        #expect(log.reports.first?.logLine.hasSuffix("cached=1065 out=12") == true)
     }
 
     @Test func theRouterPutsTheLimitOnEveryPlannerCall() async throws {

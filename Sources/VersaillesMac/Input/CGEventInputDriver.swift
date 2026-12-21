@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 import os
@@ -320,6 +321,19 @@ public final class CGEventInputDriver: InputDriver, @unchecked Sendable {
             scrollEvent.location = point
             post(scrollEvent)
 
+        case let .press(combo) where Self.mediaKeyType(of: combo) != nil:
+            guard combo.modifiers.isEmpty, let type = Self.mediaKeyType(of: combo) else {
+                throw VersaillesError.invalidInput("A media key takes no modifiers: \(combo.key)")
+            }
+            // Down then up, as the keyboard's own media key sends them. Tagged like every event of the agent, so
+            // the shortcut monitor and the interrupt detector never take it for the person's key.
+            for down in [true, false] {
+                guard let event = Self.mediaKeyEvent(type: type, down: down) else {
+                    throw VersaillesError.providerUnavailable("Unable to construct media key event")
+                }
+                post(event)
+            }
+
         case let .press(combo):
             guard let keyCode = CGInputMapping.keyCode(forKey: combo.key) else {
                 throw VersaillesError.invalidInput("Unsupported key name: \(combo.key)")
@@ -611,6 +625,26 @@ public final class CGEventInputDriver: InputDriver, @unchecked Sendable {
             post(event)
         }
     }
+
+    /// The `NX_KEYTYPE_*` of a combo whose key is a media key, or nil for an ordinary key.
+    static func mediaKeyType(of combo: KeyCombo) -> Int32? {
+        KeyName(rawValue: combo.key).flatMap(CGInputMapping.mediaKeyType(for:))
+    }
+
+    /// A system media key event (`NX_SYSDEFINED`, subtype 8 "aux control button"), the only form in which macOS
+    /// accepts play/pause: it has no virtual key code. `data1` holds the key type in its upper 16 bits and the
+    /// state in the next byte (0xA down, 0xB up); the modifier flags carry the same state, as the keyboard sends.
+    static func mediaKeyEvent(type: Int32, down: Bool) -> CGEvent? {
+        let state = down ? 0xA : 0xB
+        return NSEvent.otherEvent(
+            with: .systemDefined, location: .zero, modifierFlags: NSEvent.ModifierFlags(rawValue: UInt(state << 8)),
+            timestamp: 0, windowNumber: 0, context: nil, subtype: mediaKeySubtype,
+            data1: (Int(type) << 16) | (state << 8), data2: -1
+        )?.cgEvent
+    }
+
+    /// `NX_SUBTYPE_AUX_CONTROL_BUTTONS`: volume, brightness and media keys.
+    static let mediaKeySubtype: Int16 = 8
 
     /// Marks `event` as the agent's own (`eventSourceUserData`), so the listening tap and the interrupt
     /// detector never take it for the person's input: an Esc sent to cancel a drag must not count as the

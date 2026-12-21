@@ -70,6 +70,13 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
     /// The "Jev only" step loop (`docs/pesquisa/so-jev.md`). Nil unless the internal switch is on; it only
     /// steps requests when no text model is connected, so a configured generator is never bypassed.
     public var jevOnly: JevOnlyPlanner?
+    /// Presses a menu item by title for a screen command ("tela cheia" → "Entrar em Tela Cheia"). Nil: the
+    /// fallback key runs instead of the menu step.
+    public var menuCommand: (any MenuCommandPressing)?
+    /// How long the menu step may take before the fallback key runs.
+    public var menuCommandTimeout: Duration = .milliseconds(150)
+    /// Told how each screen command closed (`ScreenIntentReport.logLine`): kinds, counts and times, never words.
+    public var onScreenIntent: (@Sendable (ScreenIntentReport) -> Void)?
     /// Starts a generic planner draft after a stable partial; the final turn validates it before use.
     public var plannerSpeculationEnabled: Bool
     /// Told when a paid planner draft starts, is reused by the final, or is thrown away, for the log: counts and
@@ -189,6 +196,19 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         case .ignore:
             metrics.totalDuration = started.duration(to: clock.now)
             return .ignored(metrics: metrics)
+
+        case .local where fast.intent != nil && !fast.stop:
+            // A screen command ("tela cheia", "pausa o vídeo"): closed on the screen, without a model.
+            if let intent = fast.intent,
+               let decision = try await screenIntentDecision(
+                   intent, transcript: transcript, snapshot: snapshot, screenImage: screenImage,
+                   screenImageFrameInPoints: screenImageFrameInPoints, context: context,
+                   metrics: metrics, started: started
+               ) {
+                return decision
+            }
+            metrics.totalDuration = started.duration(to: clock.now)
+            return .steps([], metrics: metrics, route: .local)
 
         case .local:
             let actions: [Action]
@@ -1141,5 +1161,150 @@ extension TurnRouterEngine: TurnRouter {
         case .ignored, .unableToDecide:
             return .ignore
         }
+    }
+}
+
+// MARK: - Screen commands
+
+/// How one screen command closed, for the log: the intent's kind, the way it closed, counts and time. Never the
+/// utterance or a screen text.
+public struct ScreenIntentReport: Hashable, Sendable {
+    public enum Outcome: String, Sendable {
+        /// The player's own button, pressed through the executor.
+        case button
+        /// A menu item pressed by title.
+        case menu
+        /// The menu step pressed something whose answer was unclear: no fallback key after it.
+        case menuUnconfirmed
+        /// The fallback key (Control-Command-F, Escape, the media key).
+        case key
+        /// A seek click on the progress slider.
+        case slider
+        /// The screen already showed the asked state.
+        case alreadyDone
+        /// Handed to the decision model, with this many candidate controls.
+        case decision
+    }
+
+    public var kind: String
+    public var outcome: Outcome
+    public var candidates: Int
+    public var duration: Duration
+
+    public var logLine: String {
+        let ms = Int((Double(duration.components.seconds) * 1000 + Double(duration.components.attoseconds) / 1e15).rounded())
+        return "screen intent kind=\(kind) outcome=\(outcome.rawValue) candidates=\(candidates) ms=\(ms)"
+    }
+
+    static func kind(of intent: ScreenIntent) -> String {
+        switch intent {
+        case let .fullScreen(enter): enter ? "fullScreen" : "exitFullScreen"
+        case let .media(command): "media.\(command.rawValue)"
+        case .seek: "seek"
+        case .scrollContinuously: "scrollContinuously"
+        case .leaveMedia: "leaveMedia"
+        }
+    }
+}
+
+extension TurnRouterEngine {
+    /// Closes a screen command on the screen in front (`ScreenIntentResolver`): the player's button or the seek
+    /// click as ordinary steps behind the safety gate, the menu item through `menuCommand`, the fallback key, or the
+    /// decision model when two controls fit alike. Nil when the intent is not a one-shot screen command
+    /// (continuous scrolling has its own runner).
+    func screenIntentDecision(
+        _ intent: ScreenIntent,
+        transcript: Transcript,
+        snapshot: AccessibilitySnapshot?,
+        screenImage: ImagePayload?,
+        screenImageFrameInPoints: Rect?,
+        context: RouterSessionContext,
+        metrics initial: RoutingMetrics = RoutingMetrics(),
+        started: ContinuousClock.Instant = ContinuousClock.now
+    ) async throws -> RouteDecision? {
+        let clock = ContinuousClock()
+        var metrics = initial
+        let kind = ScreenIntentReport.kind(of: intent)
+        func report(_ outcome: ScreenIntentReport.Outcome, candidates: Int = 0) {
+            onScreenIntent?(ScreenIntentReport(kind: kind, outcome: outcome, candidates: candidates,
+                                               duration: started.duration(to: clock.now)))
+        }
+        func steps(_ actions: [Action]) -> RouteDecision {
+            let steps = actions.map { action in
+                ActionStep(id: UUID(), action: action, origin: .fastPath,
+                           provenance: Self.provenance(for: action, snapshot: snapshot,
+                                                       snapshotGeneration: context.snapshotGeneration))
+            }
+            metrics.totalDuration = started.duration(to: clock.now)
+            return .steps(steps, metrics: metrics, route: .local)
+        }
+
+        switch ScreenIntentResolver().resolve(intent, on: snapshot) {
+        case .notScreenResolvable:
+            return nil
+        case let .actions(actions):
+            let pressesAButton = actions.contains { if case .performElementAction = $0 { true } else { false } }
+            let clicks = actions.contains { if case .click = $0 { true } else { false } }
+            report(clicks ? .slider : pressesAButton ? .button : .key)
+            return steps(actions)
+        case .alreadyDone:
+            report(.alreadyDone)
+            return steps([])
+        case let .menu(titles, fallback):
+            if let menuCommand, let app = snapshot?.app {
+                switch await menuCommand.pressMenuItem(titledAnyOf: titles, in: app, timeout: menuCommandTimeout) {
+                case .pressed:
+                    report(.menu)
+                    return steps([])
+                case .unconfirmed:
+                    // It may have happened: a fallback key could undo it (Control-Command-F toggles).
+                    report(.menuUnconfirmed)
+                    return steps([])
+                case .notPressed:
+                    break
+                }
+            }
+            report(.key)
+            return steps(fallback)
+        case let .needsDecision(candidates):
+            report(.decision, candidates: candidates.count)
+            let decided = try await decisionDecision(
+                transcript: transcript, snapshot: snapshot, screenImage: screenImage,
+                screenImageFrameInPoints: screenImageFrameInPoints ?? context.screenImageFrameInPoints,
+                fastPathReason: .multipleMatches, context: context, prefetched: nil,
+                metrics: &metrics, started: started, clock: clock
+            )
+            guard case let .seek(fraction) = intent, case let .steps(chosen, decidedMetrics, route) = decided else {
+                return decided
+            }
+            return .steps(Self.seekSteps(chosen, fraction: fraction, snapshot: snapshot),
+                          metrics: decidedMetrics, route: route)
+        }
+    }
+
+    /// The decision model points at the control; the fraction stays the person's. A single click the model put on
+    /// a horizontal slider becomes the click at the asked fraction of that slider. Anything else is left as the
+    /// model chose it.
+    static func seekSteps(_ steps: [ActionStep], fraction: Double, snapshot: AccessibilitySnapshot?) -> [ActionStep] {
+        guard steps.count == 1, case let .click(target, .left, 1) = steps[0].action,
+              let snapshot else { return steps }
+        let sliders = snapshot.elements.filter { $0.role == .slider && $0.frame != nil }
+        let slider: ScreenElement?
+        switch target {
+        case let .element(id):
+            slider = sliders.first { $0.id == id }
+        case let .point(point):
+            let containing = sliders.filter { element in
+                guard let frame = element.frame else { return false }
+                return point.x >= frame.minX && point.x <= frame.maxX && point.y >= frame.minY && point.y <= frame.maxY
+            }
+            slider = containing.count == 1 ? containing[0] : nil
+        case .focused:
+            slider = nil
+        }
+        guard let slider, let click = ScreenIntentResolver.seekClick(on: slider, fraction: fraction) else { return steps }
+        var step = steps[0]
+        step.action = click
+        return [step]
     }
 }

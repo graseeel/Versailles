@@ -3895,7 +3895,9 @@ public actor SessionCoordinator {
         guard immediateStops.contains(first) else { return false }
         if first == "para", words.count >= 2, words[1] == "onde" { return false }
         if first == "stop", words.count >= 2, words[1] == "at" { return false }
-        return true
+        // The FastPath's own reading has the last word: "para o vídeo", "stop the video" pause the media and
+        // "para o café" is a preposition; none of them stops the assistant. "para", "pare", "stop" alone still do.
+        return StopPhrases.isStop(normalized: normalized, config: .default)
     }
 
     private static func interruptDetail(for source: InterruptSource) -> String {

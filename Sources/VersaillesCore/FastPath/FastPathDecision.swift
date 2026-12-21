@@ -59,6 +59,9 @@ public struct FastPathDecision: Sendable, Hashable {
     /// Generic item kind requested for each local action when known (parallel to `actions`, or `nil` for
     /// non-new-item actions). Used to check whether an app's Command-N menu item matches the requested kind.
     public var actionItemKinds: [NewItemKind?]
+    /// A screen command closed locally but resolved on the screen by the caller (full screen, media, seek,
+    /// continuous scroll). Set only with `route == .local`, `stop == false` and no `actions`.
+    public var intent: ScreenIntent?
 
     public init(
         addressed: Bool,
@@ -69,7 +72,8 @@ public struct FastPathDecision: Sendable, Hashable {
         clarification: FastPathClarification? = nil,
         remainder: String? = nil,
         directWriteTitle: String? = nil,
-        actionItemKinds: [NewItemKind?] = []
+        actionItemKinds: [NewItemKind?] = [],
+        intent: ScreenIntent? = nil
     ) {
         self.addressed = addressed
         self.stop = stop
@@ -80,6 +84,7 @@ public struct FastPathDecision: Sendable, Hashable {
         self.remainder = remainder
         self.directWriteTitle = directWriteTitle
         self.actionItemKinds = actionItemKinds
+        self.intent = intent
     }
 
     /// The canonical lines for `actions`, or empty when an action cannot serialize.

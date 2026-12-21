@@ -78,6 +78,10 @@ public struct FastPathEngine: Sendable {
             || isAddressedQuestion(joinedAfter)
             || isQuestionShaped(joinedAfter)
             || joinedAfter.hasPrefix("e ") || joinedAfter.hasPrefix("and ")
+            // "tela cheia", "keep scrolling down…": a screen command, alone or first of several.
+            || MediaCommands.startsWithIntent(words: TextNormalizer.words(Self.stripRequestLeadIns(joinedAfter)))
+            // "mais" right after a scroll scrolls again.
+            || (lastActionLine?.hasPrefix("scroll ") == true && CommandGrammar.moreScrollPhrases.contains(joinedAfter))
         )
         let addressed = stripped.hasWakeWord || typed || (sessionOpen && commandShaped)
         // A bare wake word followed by a long declarative is not a command to
@@ -185,6 +189,11 @@ public struct FastPathEngine: Sendable {
         case let .local(actions):
             let reason = stripped.hasWakeWord ? FastPathReason.wakeWord : FastPathReason.openSessionCommand
             return FastPathDecision(addressed: true, stop: false, route: .local, actions: actions, reason: reason)
+        case let .intent(intent):
+            // Resolved on the screen by the caller: no canonical line here.
+            let reason = stripped.hasWakeWord ? FastPathReason.wakeWord : FastPathReason.openSessionCommand
+            return FastPathDecision(addressed: true, stop: false, route: .local, actions: [], reason: reason,
+                                    intent: intent)
         case let .clarify(clarification):
             // Answered with a sentence: route stays `.local` with no actions, so nothing downstream clicks or
             // asks a model.

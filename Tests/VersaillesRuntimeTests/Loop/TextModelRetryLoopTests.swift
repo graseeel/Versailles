@@ -10,10 +10,22 @@ import VersaillesTestSupport
 ///
 /// Every case runs the real `TurnRouterEngine` (prompt, wait limits, parser) and the real `SessionCoordinator` over
 /// scripted text models that hang (nothing written until cancelled, as a server sending only keep-alives), fail with
-/// the transport's own timeout, or answer. Limits are 200 ms instead of 15 s.
+/// the transport's own timeout, or answer. Only an attempt that hangs on purpose has a short limit (200 ms instead of
+/// 15 s); one that answers gets a ceiling far above any stall, so a loaded machine never makes it late.
 @Suite("New try after a late text model", .serialized)
 struct TextModelRetryLoopTests {
     private static let limit: Duration = .milliseconds(200)
+    /// For an attempt that answers: only a ceiling, so that a product that asks a hanging model when it should not
+    /// fails the test instead of hanging it.
+    private static let answerCeiling: Duration = .seconds(60)
+
+    /// The limits of the attempt being made. `hanging` is how many attempts, counted from the first, hang on purpose:
+    /// only those run out. The new try is told apart as the product does it (`TextModelRetry.isSecondAttempt`).
+    fileprivate static func limits(hanging: Int) -> TextModelWaitLimits {
+        let attempt = TextModelRetry.isSecondAttempt ? 2 : 1
+        let wait = attempt <= hanging ? limit : answerCeiling
+        return TextModelWaitLimits(firstText: wait, betweenText: wait, firstTextBeforeNewTry: wait)
+    }
 
     // MARK: - Planner loop
 
@@ -23,7 +35,8 @@ struct TextModelRetryLoopTests {
         let gemini = LateScriptedTextModel(id: "gemini", name: "Google Gemini", planner: [.lines(["press cmd+n", "done"])])
         let calls = RetestLogLines()
         let log = RetestLogLines()
-        let harness = LoopTestHarness(router: Self.router([quebraGalho, gemini], calls: calls), diagnostics: log.append)
+        let harness = LoopTestHarness(router: Self.router([quebraGalho, gemini], calls: calls, hanging: 1),
+                                      diagnostics: log.append)
 
         await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("cria um documento novo no TextEdit"))
         #expect(await waitUntil { await harness.coordinator.state == .idle })
@@ -33,7 +46,8 @@ struct TextModelRetryLoopTests {
         #expect(gemini.requestCount == 1)
         // Another service: no need for a connection of its own.
         #expect(gemini.freshConnectionPerCall == [false])
-        #expect(calls.lines.count == 2)
+        // A call is reported after its answer ended, which can be after the turn is already idle.
+        #expect(await waitUntil { calls.lines.count == 2 })
         #expect(calls.lines.first?.contains("provider=quebragalho") == true)
         #expect(calls.lines.first?.contains("outcome=timeout-firstText") == true)
         #expect(calls.lines.last?.contains("provider=gemini") == true)
@@ -68,7 +82,8 @@ struct TextModelRetryLoopTests {
         let quebraGalho = LateScriptedTextModel(id: "quebragalho", name: "QuebraGalho", planner: [.hang])
         let gemini = LateScriptedTextModel(id: "gemini", name: "Google Gemini", planner: [.hang])
         let log = RetestLogLines()
-        let harness = LoopTestHarness(router: Self.router([quebraGalho, gemini], calls: RetestLogLines()), diagnostics: log.append)
+        let harness = LoopTestHarness(router: Self.router([quebraGalho, gemini], calls: RetestLogLines(), hanging: 2),
+                                      diagnostics: log.append)
 
         await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("cria um documento novo no TextEdit"))
         #expect(await waitUntil { await harness.coordinator.state == .error })
@@ -122,7 +137,7 @@ struct TextModelRetryLoopTests {
     func directWritingLateIsTriedAgain() async {
         let quebraGalho = LateScriptedTextModel(id: "quebragalho", name: "QuebraGalho", writing: [.hang])
         let gemini = LateScriptedTextModel(id: "gemini", name: "Google Gemini", writing: [.lines(["Arroz", "Feijão"])])
-        let run = await DirectWriteRun.run([quebraGalho, gemini])
+        let run = await DirectWriteRun.run([quebraGalho, gemini], hanging: 1)
 
         #expect(run.typed == "Arroz\nFeijão\n")
         #expect(quebraGalho.writingCount == 1)
@@ -135,7 +150,7 @@ struct TextModelRetryLoopTests {
     @Test("Direct writing: late twice ends with the plain sentence and nothing typed")
     func directWritingLateTwice() async {
         let model = LateScriptedTextModel(id: "quebragalho", name: "QuebraGalho", writing: [.hang, .hang])
-        let run = await DirectWriteRun.run([model])
+        let run = await DirectWriteRun.run([model], hanging: 2)
 
         #expect(run.typed.isEmpty)
         #expect(model.writingCount == 2)
@@ -185,20 +200,26 @@ struct TextModelRetryLoopTests {
 
     // MARK: - Helpers
 
-    private static func router(_ models: [LateScriptedTextModel], calls: RetestLogLines) -> FakeTurnRouter {
+    private static func router(
+        _ models: [LateScriptedTextModel], calls: RetestLogLines, hanging: Int = 0
+    ) -> FakeTurnRouter {
         var engine = TurnRouterEngine(fastPath: FastPathEngine(), generator: GeneratorFallback.make(models))
-        engine.textModelWait = TextModelWaitLimits(firstText: limit, betweenText: limit)
         engine.onPlannerCall = { calls.append($0.logLine) }
-        let planner = engine
+        let base = engine
+        let planner: @Sendable () -> TurnRouterEngine = {
+            var engine = base
+            engine.textModelWait = limits(hanging: hanging)
+            return engine
+        }
         return FakeTurnRouter(
             routeHandler: { transcript, context in
-                guard let stream = try await planner.continuePlanner(transcript: transcript, context: context) else {
+                guard let stream = try await planner().continuePlanner(transcript: transcript, context: context) else {
                     return .ignore
                 }
                 return .planner(stream: stream)
             },
             continueHandler: { transcript, context in
-                try await planner.continuePlanner(transcript: transcript, context: context)
+                try await planner().continuePlanner(transcript: transcript, context: context)
             }
         )
     }
@@ -294,15 +315,14 @@ private enum DirectWriteRun {
     static let editor = AppRef(bundleID: "com.example.editor", name: "Editor", pid: 610)
     static let versailles = AppRef(bundleID: "dev.versailles.app", name: "Versailles", pid: 9_001)
 
-    static func run(_ models: [LateScriptedTextModel]) async -> Result {
-        var engine = TurnRouterEngine(fastPath: FastPathEngine(), generator: GeneratorFallback.make(models))
-        engine.textModelWait = TextModelWaitLimits(firstText: .milliseconds(200), betweenText: .milliseconds(200))
+    static func run(_ models: [LateScriptedTextModel], hanging: Int) async -> Result {
+        let engine = TurnRouterEngine(fastPath: FastPathEngine(), generator: GeneratorFallback.make(models))
         let executor = FakeStepExecutor(customHandler: { ActionExecutionResult(step: $0, outcome: .success, duration: .zero) })
         let overlay = LoopFakeOverlay()
         let lines = RetestLogLines()
         let coordinator = SessionCoordinator(
             dependencies: .init(
-                router: WritingRouter(engine: engine),
+                router: WritingRouter(engine: engine, hanging: hanging),
                 gate: SafetyStepGate(ownProcessIdentity: AgentProcessIdentity(
                     pids: [versailles.pid], bundleIDPrefixes: ["dev.versailles"], processNames: ["Versailles"]
                 ), preferencesStore: InMemoryConfirmationPreferencesStore()),
@@ -360,6 +380,7 @@ private enum DirectWriteRun {
 
     private struct WritingRouter: TurnRouter, DirectTextWriting {
         let engine: TurnRouterEngine
+        let hanging: Int
         func route(transcript: Transcript, context: RoutingContext) async throws -> TurnRoute {
             try await engine.route(transcript: transcript, context: context)
         }
@@ -367,7 +388,8 @@ private enum DirectWriteRun {
             try await engine.continuePlanner(transcript: transcript, context: context)
         }
         private var writer: DirectTextWriter {
-            DirectTextWriter(fastPath: engine.fastPath, generator: engine.generator, limits: engine.textModelWait)
+            DirectTextWriter(fastPath: engine.fastPath, generator: engine.generator,
+                             limits: TextModelRetryLoopTests.limits(hanging: hanging))
         }
         func directWritingInstruction(for transcript: Transcript, snapshot: AccessibilitySnapshot?) -> String? {
             writer.directWritingInstruction(for: transcript, snapshot: snapshot)

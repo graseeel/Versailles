@@ -91,7 +91,7 @@ private actor SessionTestObserver: Observer {
 
 private actor SessionTestExecutor: StepExecutor {
     private(set) var started = 0
-    func executeStep(_ step: ActionStep) async -> ActionExecutionResult {
+    func executeStep(_ step: ActionStep, approvedTarget: ScreenElement?) async -> ActionExecutionResult {
         started += 1
         do { try await Task.sleep(for: .seconds(30)) } catch {}
         return ActionExecutionResult(step: step, outcome: .cancelled, duration: .zero, effectApplied: false)

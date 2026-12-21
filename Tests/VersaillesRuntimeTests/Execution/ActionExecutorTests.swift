@@ -716,7 +716,8 @@ struct ActionExecutorTests {
         _ = await task.value
 
         #expect(harness.logSink.records().contains { $0.message.contains("drag cancelled") })
-        #expect(await waitForEvent(events) { $0 == .assistantSpeech(SpokenMessages.dragStopped(preferredLanguages: ["pt-BR"])) })
+        // The executor speaks in the system's language (English on the Linux runner), so the test expects the same.
+        #expect(await waitForEvent(events) { $0 == .assistantSpeech(SpokenMessages.dragStopped()) })
         #expect(SpokenMessages.dragStopped(preferredLanguages: ["pt-BR"]) == "Parei o arraste no meio.")
         #expect(SpokenMessages.dragStopped(preferredLanguages: ["en-US"]) == "I stopped the drag halfway.")
     }

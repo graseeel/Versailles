@@ -64,6 +64,8 @@ public struct RoutingServices: Sendable {
         // Screen commands ("tela cheia"): the menu step presses the front app's menu item by title. One line each.
         engine.menuCommand = AXMenuCommand()
         engine.onScreenIntent = { report in ShortcutTrace.log(report.logLine, category: "router") }
+        // Off unless `Versailles.debug.logTranscripts` is set on this Mac: the text the grammar and the planner read.
+        engine.onStageText = { stage, text in ShortcutTrace.transcripts.record(stage, text) }
         return InvokedRouter(engine: engine)
     }
 }

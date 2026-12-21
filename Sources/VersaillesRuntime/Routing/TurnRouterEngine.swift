@@ -77,6 +77,9 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
     public var menuCommandTimeout: Duration = .milliseconds(150)
     /// Told how each screen command closed (`ScreenIntentReport.logLine`): kinds, counts and times, never words.
     public var onScreenIntent: (@Sendable (ScreenIntentReport) -> Void)?
+    /// Told the text each stage reads (the grammar, the planner), for the opt-in local transcript log
+    /// (`TranscriptDebugLog`). Nil, as by default, nothing is told.
+    public var onStageText: (@Sendable (TranscriptDebugLog.Stage, String) -> Void)?
     /// Starts a generic planner draft after a stable partial; the final turn validates it before use.
     public var plannerSpeculationEnabled: Bool
     /// Told when a paid planner draft starts, is reused by the final, or is thrown away, for the log: counts and
@@ -165,6 +168,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         let started = clock.now
 
         let fastPathStarted = clock.now
+        onStageText?(.grammar, transcript.text)
         let fast = fastPath.evaluate(
             transcript: transcript,
             sessionOpen: context.sessionOpen,
@@ -677,9 +681,11 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
             return .planned(Self.stream(of: steps), metrics: metrics)
         }
         if let prefetchedStream, let stream = prefetchedStream.take() {
+            recordPlannerText(transcript)
             metrics.totalDuration = started.duration(to: clock.now)
             return .planned(stream, metrics: metrics)
         }
+        recordPlannerText(transcript)
         let generationRequest: GenerationRequest
         if let prefetched {
             generationRequest = prefetched
@@ -699,6 +705,12 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
             snapshotGeneration: context.snapshotGeneration,
             metrics: &metrics, started: started, clock: clock
         )
+    }
+
+    /// The request text as the planner's prompt carries it (after its privacy redaction), for `onStageText`.
+    private func recordPlannerText(_ transcript: Transcript) {
+        guard let onStageText else { return }
+        onStageText(.planner, plannerPromptBuilder.privacyRedactor.redactTranscript(transcript).transcript.text)
     }
 
     private func plannerOrUnable(
@@ -1097,6 +1109,7 @@ extension TurnRouterEngine: TurnRouter {
         }
         guard let snapshot = context.snapshot else { return nil }
         let image = generator.capabilities.contains(.imageInput) ? context.screenImage : nil
+        recordPlannerText(transcript)
         let request = plannerPromptBuilder.makeRequest(
             transcript: transcript, snapshot: snapshot, screenImage: image, actionHistory: context.history,
             note: context.plannerNote

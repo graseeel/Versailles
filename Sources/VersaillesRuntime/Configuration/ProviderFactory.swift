@@ -310,7 +310,8 @@ public struct ProviderFactory: Sendable {
                 extraHeaders: extraHeaders,
                 includeStreamUsage: includeUsage,
                 timeout: timeout,
-                capabilities: entry.capabilities
+                capabilities: entry.capabilities,
+                reasoningEffort: entry.defaultReasoningEffort
             )
             return OpenAICompatibleGenerator(configuration: config, transport: transport)
 

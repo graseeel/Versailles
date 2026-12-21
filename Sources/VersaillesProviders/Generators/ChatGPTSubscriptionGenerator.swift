@@ -21,6 +21,12 @@ public struct ChatGPTSubscriptionGenerator: GeneratorProvider, Sendable {
         public var model: String
         public var timeout: Duration?
         public var capabilities: Set<Capability>
+        /// Reasoning effort sent when a request sets none (`reasoning.effort`). Nil sends nothing.
+        ///
+        /// `none` where the model takes it, then `low` (every reasoning model does), then no field: each refusal
+        /// (HTTP 400) is answered by one more request with the next, and remembered per model.
+        /// https://platform.openai.com/docs/guides/reasoning
+        public var reasoningEffort: String?
 
         public init(
             id: ProviderID = defaultID,
@@ -28,7 +34,8 @@ public struct ChatGPTSubscriptionGenerator: GeneratorProvider, Sendable {
             baseURL: URL = defaultBaseURL,
             model: String,
             timeout: Duration? = nil,
-            capabilities: Set<Capability> = [.textInput, .imageInput, .textGeneration, .streamingOutput]
+            capabilities: Set<Capability> = [.textInput, .imageInput, .textGeneration, .streamingOutput],
+            reasoningEffort: String? = "none"
         ) {
             self.id = id
             self.displayName = displayName
@@ -36,6 +43,7 @@ public struct ChatGPTSubscriptionGenerator: GeneratorProvider, Sendable {
             self.model = model
             self.timeout = timeout
             self.capabilities = capabilities
+            self.reasoningEffort = reasoningEffort
         }
     }
 
@@ -47,6 +55,7 @@ public struct ChatGPTSubscriptionGenerator: GeneratorProvider, Sendable {
     public let configuration: Configuration
     private let tokens: any ChatGPTTokenSource
     private let transport: any HTTPTransport
+    private let effortMemory = GeneratorSupport.EffortMemory()
 
     /// `tokens` is asked once per request, so a renewed token is always picked up.
     public init(
@@ -61,38 +70,65 @@ public struct ChatGPTSubscriptionGenerator: GeneratorProvider, Sendable {
 
     public func generate(_ request: GenerationRequest) -> AsyncThrowingStream<GenerationEvent, Error> {
         let sent = SentToken()
-        return GeneratorSupport.runStream(
-            providerName: "ChatGPT",
-            requiredTerminator: "response.completed",
-            buildRequest: { [configuration, tokens] in
-                let body = try Self.makeBody(for: request, configuration: configuration)
-                let token = try await tokens.accessToken()
-                await sent.set(token)
-                return HTTPRequest(
-                    url: try GeneratorSupport.makeURL(baseURL: configuration.baseURL, suffix: ["responses"]),
-                    method: "POST",
-                    headers: [
-                        "Authorization": "Bearer \(token.reveal())",
-                        "Content-Type": "application/json",
-                        "Accept": "text/event-stream",
-                    ],
-                    body: body,
-                    timeout: configuration.timeout
-                )
-            },
-            transport: transport,
-            initialModel: request.modelOverride ?? configuration.model,
-            httpErrorMapper: { [tokens] error in
-                let token = await sent.value
-                if let mapped = Self.mapError(error, token: token) {
-                    if mapped == .signInRequired, let token { await tokens.reject(token) }
-                    return mapped
-                }
-                return GeneratorSupport.normalizeError(error, cancelled: false, apiKey: token)
-            },
-            processEvent: Self.process,
-            finalize: { _ in [] }
-        )
+        let configuration = configuration
+        let tokens = tokens
+        let transport = transport
+        return GeneratorSupport.withEffortFallback(
+            ladder: Self.effortLadder(for: request, configuration: configuration),
+            model: request.modelOverride ?? configuration.model,
+            memory: effortMemory,
+            isRefusal: { error in
+                if case .requestRejected(400, _)? = error as? ChatGPTSubscriptionError { return true }
+                return false
+            }
+        ) { effort in
+            var attempt = request
+            if request.reasoningEffort == nil { attempt.reasoningEffort = effort }
+            let sentRequest = attempt
+            return GeneratorSupport.runStream(
+                providerName: "ChatGPT",
+                requiredTerminator: "response.completed",
+                buildRequest: {
+                    let body = try Self.makeBody(for: sentRequest, configuration: configuration)
+                    let token = try await tokens.accessToken()
+                    await sent.set(token)
+                    return HTTPRequest(
+                        url: try GeneratorSupport.makeURL(baseURL: configuration.baseURL, suffix: ["responses"]),
+                        method: "POST",
+                        headers: [
+                            "Authorization": "Bearer \(token.reveal())",
+                            "Content-Type": "application/json",
+                            "Accept": "text/event-stream",
+                        ],
+                        body: body,
+                        timeout: configuration.timeout
+                    )
+                },
+                transport: transport,
+                initialModel: sentRequest.modelOverride ?? configuration.model,
+                reasoningEffort: sentRequest.reasoningEffort,
+                httpErrorMapper: { error in
+                    let token = await sent.value
+                    if let mapped = Self.mapError(error, token: token) {
+                        if mapped == .signInRequired, let token { await tokens.reject(token) }
+                        return mapped
+                    }
+                    return GeneratorSupport.normalizeError(error, cancelled: false, apiKey: token)
+                },
+                processEvent: Self.process,
+                finalize: { _ in [] }
+            )
+        }
+    }
+
+    /// The efforts to try, lowest first, when a request sets none: the configured default, then `low`, then nothing.
+    static func effortLadder(for request: GenerationRequest, configuration: Configuration) -> [String?] {
+        if let own = request.reasoningEffort, !own.isEmpty { return [own] }
+        guard let effort = configuration.reasoningEffort, !effort.isEmpty else { return [nil] }
+        var ladder: [String?] = [effort]
+        if effort != "low" { ladder.append("low") }
+        ladder.append(nil)
+        return ladder
     }
 
     // MARK: - Request

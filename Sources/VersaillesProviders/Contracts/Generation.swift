@@ -58,19 +58,23 @@ public struct GenerationUsage: Hashable, Codable, Sendable {
     public var outputTokens: Int?
     public var timeToFirstToken: Duration?
     public var total: Duration
+    /// The reasoning effort the request that produced this answer carried (nil: none was sent).
+    public var reasoningEffort: String?
 
     public init(
         model: String,
         inputTokens: Int? = nil,
         outputTokens: Int? = nil,
         timeToFirstToken: Duration? = nil,
-        total: Duration
+        total: Duration,
+        reasoningEffort: String? = nil
     ) {
         self.model = model
         self.inputTokens = inputTokens
         self.outputTokens = outputTokens
         self.timeToFirstToken = timeToFirstToken
         self.total = total
+        self.reasoningEffort = reasoningEffort
     }
 }
 

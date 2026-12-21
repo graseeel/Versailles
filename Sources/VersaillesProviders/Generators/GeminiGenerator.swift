@@ -44,6 +44,14 @@ public struct GeminiGenerator: GeneratorProvider, Sendable {
         public var extraHeaders: [String: String]
         public var timeout: Duration?
         public var capabilities: Set<Capability>
+        /// Thinking level sent when a request sets none (`generationConfig.thinkingConfig.thinkingLevel`).
+        /// Nil sends nothing.
+        ///
+        /// `minimal` is the lowest level of the Gemini 3 family's Flash-Lite and Flash models (their documented
+        /// default); earlier models and some Pro models answer HTTP 400, and the request is then sent once more
+        /// without it (see `effortLadder`).
+        /// https://ai.google.dev/gemini-api/docs/thinking
+        public var reasoningEffort: String?
 
         public init(
             id: ProviderID = ProviderID(rawValue: "gemini"),
@@ -53,7 +61,8 @@ public struct GeminiGenerator: GeneratorProvider, Sendable {
             apiKey: Secret? = nil,
             extraHeaders: [String: String] = [:],
             timeout: Duration? = nil,
-            capabilities: Set<Capability> = [.textInput, .imageInput, .textGeneration, .streamingOutput]
+            capabilities: Set<Capability> = [.textInput, .imageInput, .textGeneration, .streamingOutput],
+            reasoningEffort: String? = "minimal"
         ) {
             self.id = id
             self.displayName = displayName
@@ -63,6 +72,7 @@ public struct GeminiGenerator: GeneratorProvider, Sendable {
             self.extraHeaders = extraHeaders
             self.timeout = timeout
             self.capabilities = capabilities
+            self.reasoningEffort = reasoningEffort
         }
     }
 
@@ -73,6 +83,7 @@ public struct GeminiGenerator: GeneratorProvider, Sendable {
 
     public let configuration: Configuration
     private let transport: any HTTPTransport
+    private let effortMemory = GeneratorSupport.EffortMemory()
 
     public init(configuration: Configuration, transport: any HTTPTransport = URLSessionTransport()) {
         self.configuration = configuration
@@ -83,43 +94,72 @@ public struct GeminiGenerator: GeneratorProvider, Sendable {
         let richRequest = RichGenerationRequest(base: request)
         let config = configuration
         let selectedModel = request.modelOverride ?? config.model
-        return GeneratorSupport.runStream(
-            providerName: "Gemini",
-            apiKey: config.apiKey,
-            requiredTerminator: nil,
-            buildRequest: { try Self.makeHTTPRequest(for: richRequest, configuration: config) },
-            transport: transport,
-            initialModel: selectedModel,
-            httpErrorMapper: { Self.mapModelNotFoundHTTPError($0, model: selectedModel) },
-            processEvent: { sseEvent, state in
-                try Self.processSSEEvent(sseEvent, state: &state, includeToolCalls: false)
-                    .mapToGenerationEvents()
-            },
-            finalize: { state in
-                [.finished(state.makeUsage())]
-            }
-        )
+        let transport = transport
+        return GeneratorSupport.withEffortFallback(
+            ladder: Self.effortLadder(for: richRequest, configuration: config),
+            model: selectedModel,
+            memory: effortMemory
+        ) { effort in
+            var configured = config
+            if request.reasoningEffort == nil { configured.reasoningEffort = effort }
+            let attempt = configured
+            return GeneratorSupport.runStream(
+                providerName: "Gemini",
+                apiKey: attempt.apiKey,
+                requiredTerminator: nil,
+                buildRequest: { try Self.makeHTTPRequest(for: richRequest, configuration: attempt) },
+                transport: transport,
+                initialModel: selectedModel,
+                reasoningEffort: request.reasoningEffort ?? attempt.reasoningEffort,
+                httpErrorMapper: { Self.mapModelNotFoundHTTPError($0, model: selectedModel) },
+                processEvent: { sseEvent, state in
+                    try Self.processSSEEvent(sseEvent, state: &state, includeToolCalls: false)
+                        .mapToGenerationEvents()
+                },
+                finalize: { state in
+                    [.finished(state.makeUsage())]
+                }
+            )
+        }
+    }
+
+    /// The thinking levels to try, lowest first, when a request sets none: the configured default, then nothing.
+    static func effortLadder(for request: RichGenerationRequest, configuration: Configuration) -> [String?] {
+        if let own = request.base.reasoningEffort, !own.isEmpty { return [own] }
+        guard let effort = configuration.reasoningEffort, !effort.isEmpty else { return [nil] }
+        return [effort, nil]
     }
 
     /// Streams text, function calls, and usage accounting from Gemini `streamGenerateContent`.
     public func generateRich(_ request: RichGenerationRequest) -> AsyncThrowingStream<RichGenerationEvent, Error> {
         let config = configuration
         let selectedModel = request.base.modelOverride ?? config.model
-        return GeneratorSupport.runStream(
-            providerName: "Gemini",
-            apiKey: config.apiKey,
-            requiredTerminator: nil,
-            buildRequest: { try Self.makeHTTPRequest(for: request, configuration: config) },
-            transport: transport,
-            initialModel: selectedModel,
-            httpErrorMapper: { Self.mapModelNotFoundHTTPError($0, model: selectedModel) },
-            processEvent: { sseEvent, state in
-                try Self.processSSEEvent(sseEvent, state: &state, includeToolCalls: true)
-            },
-            finalize: { state in
-                [.finished(state.makeUsage())]
-            }
-        )
+        let transport = transport
+        return GeneratorSupport.withEffortFallback(
+            ladder: Self.effortLadder(for: request, configuration: config),
+            model: selectedModel,
+            memory: effortMemory
+        ) { effort in
+            var configured = config
+            if request.base.reasoningEffort == nil { configured.reasoningEffort = effort }
+            let attempt = configured
+            return GeneratorSupport.runStream(
+                providerName: "Gemini",
+                apiKey: attempt.apiKey,
+                requiredTerminator: nil,
+                buildRequest: { try Self.makeHTTPRequest(for: request, configuration: attempt) },
+                transport: transport,
+                initialModel: selectedModel,
+                reasoningEffort: request.base.reasoningEffort ?? attempt.reasoningEffort,
+                httpErrorMapper: { Self.mapModelNotFoundHTTPError($0, model: selectedModel) },
+                processEvent: { sseEvent, state in
+                    try Self.processSSEEvent(sseEvent, state: &state, includeToolCalls: true)
+                },
+                finalize: { state in
+                    [.finished(state.makeUsage())]
+                }
+            )
+        }
     }
 
     /// Builds the portable `HTTPRequest` for Gemini `streamGenerateContent?alt=sse`.
@@ -199,6 +239,9 @@ public struct GeminiGenerator: GeneratorProvider, Sendable {
         }
         if !base.stopSequences.isEmpty {
             generationConfig["stopSequences"] = base.stopSequences
+        }
+        if let level = base.reasoningEffort ?? configuration.reasoningEffort, !level.isEmpty {
+            generationConfig["thinkingConfig"] = ["thinkingLevel": level]
         }
         if !generationConfig.isEmpty {
             payload["generationConfig"] = generationConfig

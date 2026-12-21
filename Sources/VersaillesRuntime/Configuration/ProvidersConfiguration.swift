@@ -562,6 +562,21 @@ public extension ConfiguredProvider {
         )
     }
 
+    /// Reasoning effort sent to this text model when a request sets none.
+    ///
+    /// The one that measured fastest, not simply the lowest word: on QuebraGalho (20/12/2026) `gpt-6-luna` wrote
+    /// its first word in 1.3 s with `none` and 2.6 to 3.5 s with `minimal` or the default, but `muse-ember-1.1`
+    /// took 6.3 to 9.7 s with `none` against 1.9 to 2.4 s with `low`. So: `none` for QuebraGalho's `gpt-*` models and
+    /// for OpenAI itself, `low` for every other QuebraGalho model. A model that refuses the value costs one quick
+    /// retry with `low`, then one without the field, remembered per model (`OpenAICompatibleGenerator`).
+    /// Other endpoints (Ollama, LM Studio, OpenRouter) are sent nothing.
+    var defaultReasoningEffort: String? {
+        guard type == .openAICompatible, let host = baseURL?.host?.lowercased() else { return nil }
+        if host == "api.openai.com" { return "none" }
+        guard host == Self.quebraGalhoBaseURL.host else { return nil }
+        return model.lowercased().hasPrefix("gpt-") ? "none" : "low"
+    }
+
     /// Ready-made "QuebraGalho" option in Anthropic format (Texto group):
     /// `https://api.quebragalho.dev` serving `/v1/messages` via `AnthropicGenerator`.
     static func quebraGalhoAnthropic(

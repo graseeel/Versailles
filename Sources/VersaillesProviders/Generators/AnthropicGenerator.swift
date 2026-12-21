@@ -26,6 +26,13 @@ public struct AnthropicGenerator: GeneratorProvider, Sendable {
         public var extraHeaders: [String: String]
         public var timeout: Duration?
         public var capabilities: Set<Capability>
+        /// Effort sent when a request sets none (`output_config.effort`). Nil sends nothing.
+        ///
+        /// `low` is the lowest effort of the Claude 5 models; turning thinking off (`thinking: disabled`) answers
+        /// HTTP 400 there. A model that does not take the field answers 400 too, and the request is then sent once
+        /// more without it (see `effortLadder`).
+        /// https://docs.claude.com/en/docs/build-with-claude/effort
+        public var reasoningEffort: String?
 
         public init(
             id: ProviderID = ProviderID(rawValue: "anthropic"),
@@ -37,7 +44,8 @@ public struct AnthropicGenerator: GeneratorProvider, Sendable {
             defaultMaxOutputTokens: Int = AnthropicGenerator.defaultMaxOutputTokens,
             extraHeaders: [String: String] = [:],
             timeout: Duration? = nil,
-            capabilities: Set<Capability> = [.textInput, .imageInput, .textGeneration, .streamingOutput]
+            capabilities: Set<Capability> = [.textInput, .imageInput, .textGeneration, .streamingOutput],
+            reasoningEffort: String? = "low"
         ) {
             self.id = id
             self.displayName = displayName
@@ -49,6 +57,7 @@ public struct AnthropicGenerator: GeneratorProvider, Sendable {
             self.extraHeaders = extraHeaders
             self.timeout = timeout
             self.capabilities = capabilities
+            self.reasoningEffort = reasoningEffort
         }
     }
 
@@ -59,6 +68,7 @@ public struct AnthropicGenerator: GeneratorProvider, Sendable {
 
     public let configuration: Configuration
     private let transport: any HTTPTransport
+    private let effortMemory = GeneratorSupport.EffortMemory()
 
     public init(configuration: Configuration, transport: any HTTPTransport = URLSessionTransport()) {
         self.configuration = configuration
@@ -69,43 +79,72 @@ public struct AnthropicGenerator: GeneratorProvider, Sendable {
         let richRequest = RichGenerationRequest(base: request)
         let config = configuration
         let selectedModel = request.modelOverride ?? config.model
-        return GeneratorSupport.runStream(
-            providerName: "Anthropic",
-            apiKey: config.apiKey,
-            requiredTerminator: "message_stop",
-            buildRequest: { try Self.makeHTTPRequest(for: richRequest, configuration: config) },
-            transport: transport,
-            initialModel: selectedModel,
-            processEvent: { sseEvent, state in
-                try Self.processSSEEvent(sseEvent, state: &state, includeToolCalls: false)
-                    .mapToGenerationEvents()
-            },
-            finalize: { state in
-                [.finished(state.makeUsage())]
-            }
-        )
+        let transport = transport
+        return GeneratorSupport.withEffortFallback(
+            ladder: Self.effortLadder(for: richRequest, configuration: config),
+            model: selectedModel,
+            memory: effortMemory
+        ) { effort in
+            var configured = config
+            if request.reasoningEffort == nil { configured.reasoningEffort = effort }
+            let attempt = configured
+            return GeneratorSupport.runStream(
+                providerName: "Anthropic",
+                apiKey: attempt.apiKey,
+                requiredTerminator: "message_stop",
+                buildRequest: { try Self.makeHTTPRequest(for: richRequest, configuration: attempt) },
+                transport: transport,
+                initialModel: selectedModel,
+                reasoningEffort: request.reasoningEffort ?? attempt.reasoningEffort,
+                processEvent: { sseEvent, state in
+                    try Self.processSSEEvent(sseEvent, state: &state, includeToolCalls: false)
+                        .mapToGenerationEvents()
+                },
+                finalize: { state in
+                    [.finished(state.makeUsage())]
+                }
+            )
+        }
+    }
+
+    /// The efforts to try, lowest first, when a request sets none: the configured default, then nothing.
+    static func effortLadder(for request: RichGenerationRequest, configuration: Configuration) -> [String?] {
+        if let own = request.base.reasoningEffort, !own.isEmpty { return [own] }
+        guard let effort = configuration.reasoningEffort, !effort.isEmpty else { return [nil] }
+        return [effort, nil]
     }
 
     /// Streams text, `tool_use` deltas, completed tool calls, and usage accounting.
     public func generateRich(_ request: RichGenerationRequest) -> AsyncThrowingStream<RichGenerationEvent, Error> {
         let config = configuration
         let selectedModel = request.base.modelOverride ?? config.model
-        return GeneratorSupport.runStream(
-            providerName: "Anthropic",
-            apiKey: config.apiKey,
-            requiredTerminator: "message_stop",
-            buildRequest: { try Self.makeHTTPRequest(for: request, configuration: config) },
-            transport: transport,
-            initialModel: selectedModel,
-            processEvent: { sseEvent, state in
-                try Self.processSSEEvent(sseEvent, state: &state, includeToolCalls: true)
-            },
-            finalize: { state in
-                var events = state.toolCalls.finalizeAll().map { RichGenerationEvent.toolCallCompleted($0) }
-                events.append(.finished(state.makeUsage()))
-                return events
-            }
-        )
+        let transport = transport
+        return GeneratorSupport.withEffortFallback(
+            ladder: Self.effortLadder(for: request, configuration: config),
+            model: selectedModel,
+            memory: effortMemory
+        ) { effort in
+            var configured = config
+            if request.base.reasoningEffort == nil { configured.reasoningEffort = effort }
+            let attempt = configured
+            return GeneratorSupport.runStream(
+                providerName: "Anthropic",
+                apiKey: attempt.apiKey,
+                requiredTerminator: "message_stop",
+                buildRequest: { try Self.makeHTTPRequest(for: request, configuration: attempt) },
+                transport: transport,
+                initialModel: selectedModel,
+                reasoningEffort: request.base.reasoningEffort ?? attempt.reasoningEffort,
+                processEvent: { sseEvent, state in
+                    try Self.processSSEEvent(sseEvent, state: &state, includeToolCalls: true)
+                },
+                finalize: { state in
+                    var events = state.toolCalls.finalizeAll().map { RichGenerationEvent.toolCallCompleted($0) }
+                    events.append(.finished(state.makeUsage()))
+                    return events
+                }
+            )
+        }
     }
 
     /// Builds the portable `HTTPRequest` for Anthropic `/v1/messages`.
@@ -172,6 +211,9 @@ public struct AnthropicGenerator: GeneratorProvider, Sendable {
         }
         if let temperature = base.temperature {
             payload["temperature"] = temperature
+        }
+        if let effort = base.reasoningEffort ?? configuration.reasoningEffort, !effort.isEmpty {
+            payload["output_config"] = ["effort": effort]
         }
         if !base.stopSequences.isEmpty {
             payload["stop_sequences"] = base.stopSequences

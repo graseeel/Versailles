@@ -25,10 +25,52 @@ public protocol FastPathApplicationResolving: Sendable {
     /// a build folder) does not count when `name` is installed properly: nobody means the copy by the short
     /// name. Nil when the resolver cannot tell, and the caller goes by the names it has.
     func isApplicationNameContinued(_ name: String) -> Bool?
+    /// Installed applications that answer to `name` equally well, with nothing to set one above the others
+    /// ("System" for "System Settings" and "System Information"). Empty when one app (or none) answers. The
+    /// person is asked which one is meant instead of the app being picked for them.
+    func tiedApplications(for name: String) -> [FastPathApplication]
+    /// The system's default web browser, for "abre o navegador"; nil when the platform does not say. "The browser"
+    /// is the one the person chose for the system, not whichever browser a model thinks of first (L8, 21/12/2026:
+    /// Safari opened while Ardia was the default).
+    func defaultBrowser() -> FastPathApplication?
 }
 
 public extension FastPathApplicationResolving {
     func hasApplicationAlias(_ normalizedName: String) -> Bool { false }
     func similarApplications(to name: String) -> [FastPathApplication] { [] }
     func isApplicationNameContinued(_ name: String) -> Bool? { nil }
+    func tiedApplications(for name: String) -> [FastPathApplication] { [] }
+    func defaultBrowser() -> FastPathApplication? { nil }
+}
+
+/// `base`, plus the system's default web browser, which only the platform can read.
+public struct DefaultBrowserApplicationResolver: FastPathApplicationResolving {
+    private let base: any FastPathApplicationResolving
+    private let platformDefaultBrowser: @Sendable () -> FastPathApplication?
+
+    public init(
+        base: any FastPathApplicationResolving,
+        defaultBrowser: @escaping @Sendable () -> FastPathApplication?
+    ) {
+        self.base = base
+        self.platformDefaultBrowser = defaultBrowser
+    }
+
+    /// The default browser as the catalog names it, so the step opens the same app the catalog would.
+    public func defaultBrowser() -> FastPathApplication? {
+        guard let browser = platformDefaultBrowser() else { return nil }
+        if let known = base.resolveExactApplication(named: browser.displayName), known.bundleID == browser.bundleID {
+            return known
+        }
+        return browser
+    }
+
+    public func resolveApplication(named name: String) -> FastPathApplication? { base.resolveApplication(named: name) }
+    public func resolveExactApplication(named name: String) -> FastPathApplication? {
+        base.resolveExactApplication(named: name)
+    }
+    public func hasApplicationAlias(_ normalizedName: String) -> Bool { base.hasApplicationAlias(normalizedName) }
+    public func similarApplications(to name: String) -> [FastPathApplication] { base.similarApplications(to: name) }
+    public func isApplicationNameContinued(_ name: String) -> Bool? { base.isApplicationNameContinued(name) }
+    public func tiedApplications(for name: String) -> [FastPathApplication] { base.tiedApplications(for: name) }
 }

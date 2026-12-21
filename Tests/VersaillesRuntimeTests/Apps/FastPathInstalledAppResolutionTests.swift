@@ -41,7 +41,10 @@ struct FastPathInstalledAppResolutionTests {
             InstalledApp(displayName: "Mail", bundleID: "test.other.mail", path: "/Applications/Mail.app"),
         ])
         let engine = FastPathEngine(appResolver: catalog)
-        #expect(evaluate("abre o correio", engine: engine).route == .decision)
+        // The alias is known but its app is not installed: not the legacy "Mail", and not a click either.
+        let decision = evaluate("abre o correio", engine: engine)
+        #expect(decision.actions.isEmpty)
+        #expect(decision.clarification == .applicationNotFound(name: "correio"))
     }
 
     @Test func displayNamePreservesHighRiskClassification() throws {
@@ -60,11 +63,12 @@ struct FastPathInstalledAppResolutionTests {
         }
     }
 
-    @Test func unknownApplicationStillNeedsDecision() {
+    @Test func unknownApplicationIsSaidNotFound() {
         let engine = FastPathEngine(appResolver: catalog)
         let decision = evaluate("abre o aplicativo inexistente", engine: engine)
-        #expect(decision.route == .decision)
+        #expect(decision.route == .local)
         #expect(decision.actions.isEmpty)
+        #expect(decision.clarification == .applicationNotFound(name: "inexistente"))
     }
 
     @Test func existingStaticAliasesRemainUnchangedWithoutCatalog() {

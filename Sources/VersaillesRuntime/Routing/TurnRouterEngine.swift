@@ -174,8 +174,8 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
                     provenance: Self.provenance(for: action, snapshot: snapshot, snapshotGeneration: context.snapshotGeneration)
                 )
                 return .steps([step], metrics: metrics, route: .local)
-            case let .chooseApplication(_, options):
-                return .unableToDecide(message: SpokenMessages.chooseApplication(options: options), metrics: metrics)
+            case .chooseApplication, .applicationNotFound, .unsupportedAddress:
+                return .unableToDecide(message: SpokenMessages.clarification(clarification), metrics: metrics)
             }
         }
 
@@ -522,6 +522,17 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
             metrics.totalDuration = started.duration(to: clock.now)
             return .steps(steps, metrics: metrics, route: .decision)
         case .ignore:
+            // The grammar read a clear action verb but could not resolve the target locally ("clica na nota
+            // Planilha na lista do Notas"). That is a request whose object lives on the screen, so the
+            // planner gets it; the decision model's "not for me" is about conversation, not about targets
+            // only the screen can resolve. Without a text model there is nobody to hand it to.
+            if fastPathReason == .unresolvedTarget, generator != nil {
+                return try await plannerDecision(
+                    transcript: transcript, snapshot: snapshot, screenImage: screenImage, context: context,
+                    prefetched: nil,
+                    metrics: &metrics, started: started, clock: clock
+                )
+            }
             metrics.totalDuration = started.duration(to: clock.now)
             return .ignored(metrics: metrics)
         case .planner:

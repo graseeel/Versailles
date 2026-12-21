@@ -64,6 +64,7 @@ func printUsage() {
       --steps N                     max steps (default 10)
       --display N                   display number from `probe` (default: primary)
       --app-pid N                   scope observation to that process (skip frontmost)
+      --start-delay SECONDS         wait before step 1 (front the target window meanwhile)
       --max-dimension N             longest screenshot side in pixels (default 1568)
       --dry-run                     evaluate the safety gate and print decisions, never execute
       --actions-file FILE           take canonical action lines from FILE instead of a model
@@ -159,7 +160,7 @@ func runAgent(_ arguments: [String]) async throws -> Int {
     let valueFlags: Set<String> = [
         "--model", "--base-url", "--api-key-env", "--steps", "--display",
         "--max-dimension", "--save-frames", "--actions-file", "--response-file",
-        "--app-pid", "--output", "-o",
+        "--app-pid", "--output", "-o", "--start-delay",
     ]
     var taskIndex: Int?
     var scanIndex = 0
@@ -240,6 +241,15 @@ func runAgent(_ arguments: [String]) async throws -> Int {
 
     if let framesDir = flagValue("--save-frames", in: flags) {
         try FileManager.default.createDirectory(atPath: framesDir, withIntermediateDirectories: true)
+    }
+
+    let startDelay = flagValue("--start-delay", in: flags).flatMap { Double($0) } ?? 0
+    guard startDelay >= 0, startDelay <= 60 else {
+        throw CLIError(description: "--start-delay must be between 0 and 60 seconds")
+    }
+    if startDelay > 0 {
+        print("starting in \(Int(startDelay))s — front the target window now")
+        try await Task.sleep(nanoseconds: UInt64(startDelay * 1_000_000_000))
     }
 
     var history: [String] = []

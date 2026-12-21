@@ -53,7 +53,10 @@ Windows 11 SDK, and Swift 6.4+ (`winget install --id Swift.Toolchain`).
 scripts\build-windows.cmd build --build-system native --product versailles-win
 scripts\build-windows.cmd run --build-system native versailles-win probe
 scripts\build-windows.cmd run --build-system native versailles-win screenshot --output shot.png
-scripts\build-windows.cmd run --build-system native versailles-win run "type hello in the text box" --model <vision-model> --app-pid <pid>
+powershell -STA -File scripts\windows-test-target.ps1
+rem ^ open the disposable test target, note its PID: (Get-Process powershell | Where-Object MainWindowTitle -eq "versailles-uia-test").Id
+rem ^ press Enter on the line below, then click the test window during the start delay (the gate blocks typing while this terminal is in front)
+scripts\build-windows.cmd run --build-system native versailles-win run "set the text box content to hello from versailles" --model <vision-model> --app-pid <pid> --start-delay 8
 ```
 
 Run the exe through the script (it puts the Swift runtime DLLs on PATH) or

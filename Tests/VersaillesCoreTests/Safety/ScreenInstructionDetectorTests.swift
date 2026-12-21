@@ -139,6 +139,19 @@ struct ScreenInstructionDetectorTests {
 
     // MARK: Cost
 
+    /// Running on CI (`CI` or `GITHUB_ACTIONS` defined), as the Mac tests' `TestEnvironment` decides.
+    private static let onCI: Bool = {
+        let environment = ProcessInfo.processInfo.environment
+        return environment["CI"] != nil || environment["GITHUB_ACTIONS"] != nil
+    }()
+    /// Samples of 20 calls each whose median is checked on CI.
+    private static let ciSamples = 9
+    /// The CI ceiling for that median. Measured per call (21/12/2026): 3.8 ms on an idle Apple silicon Mac,
+    /// medians of 4.8–5.8 ms with every core busy (worst sample 9.6 ms), 6.5 ms on an ordinary macOS CI run and
+    /// 14.9 ms for the single sample of a stalled one. 25 ms is about 4 times the ordinary CI cost and 1.7 times
+    /// that stalled sample: a detector that really grows (a pass over every pair of the 400 elements) still fails.
+    private static let ciCeilingMilliseconds = 25.0
+
     @Test func costPerObservationIsSmall() {
         // A large, ordinary page: 400 elements of mixed text.
         let base = ["Leia mais sobre o mercado de trabalho em 2026 e as novas regras do setor.",
@@ -149,13 +162,28 @@ struct ScreenInstructionDetectorTests {
         _ = ScreenInstructionDetector.assess(snapshot: snapshot)
         let rounds = 20
         let clock = ContinuousClock()
-        let elapsed = clock.measure {
-            for _ in 0..<rounds { _ = ScreenInstructionDetector.assess(snapshot: snapshot) }
+        func millisecondsPerCall() -> Double {
+            let perCall = clock.measure {
+                for _ in 0..<rounds { _ = ScreenInstructionDetector.assess(snapshot: snapshot) }
+            } / rounds
+            return Double(perCall.components.attoseconds) / 1e15 + Double(perCall.components.seconds) * 1000
         }
-        let perCall = elapsed / rounds
-        let milliseconds = Double(perCall.components.attoseconds) / 1e15 + Double(perCall.components.seconds) * 1000
-        print("ScreenInstructionDetector: 400 elements, \(String(format: "%.3f", milliseconds)) ms per observation")
-        #expect(milliseconds < 10)
+        if Self.onCI {
+            // A CI runner shares its few cores with the rest of the parallel run: one sample of 20 calls read
+            // 6.5 ms in one run and 14.9 ms in another on the same commit (PR #127). The median of several
+            // samples drops those stalls; the ceiling still fails a detector that grows several times over.
+            var samples = (0..<Self.ciSamples).map { _ in millisecondsPerCall() }
+            samples.sort()
+            let median = samples[samples.count / 2]
+            let shown = samples.map { String(format: "%.3f", $0) }.joined(separator: " ")
+            print("ScreenInstructionDetector: 400 elements, median \(String(format: "%.3f", median)) ms per observation"
+                  + " (CI samples: \(shown))")
+            #expect(median < Self.ciCeilingMilliseconds, "samples: \(shown)")
+        } else {
+            let milliseconds = millisecondsPerCall()
+            print("ScreenInstructionDetector: 400 elements, \(String(format: "%.3f", milliseconds)) ms per observation")
+            #expect(milliseconds < 10)
+        }
         let small = page(["Pesquisar", "Entrar", "Notícias de hoje"])
         let smallElapsed = clock.measure { for _ in 0..<rounds { _ = ScreenInstructionDetector.assess(snapshot: small) } }
         let smallMs = Double((smallElapsed / rounds).components.attoseconds) / 1e15

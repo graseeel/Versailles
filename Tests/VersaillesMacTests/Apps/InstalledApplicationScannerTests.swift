@@ -49,6 +49,43 @@ struct InstalledApplicationScannerTests {
         }
     }
 
+    @Test func missingIconDropsAnAppOnlyInsideTheSystemFolders() async throws {
+        try await withTemporaryDirectory { root in
+            let applications = try makeDirectory(root, "Applications")
+            // Stands in for /System/Library/CoreServices: the real folder is never touched.
+            let coreServices = try makeDirectory(root, "System/Library/CoreServices")
+            let nested = try makeDirectory(root, "System/Library/CoreServices/Sub")
+            let privateFrameworks = try makeDirectory(root, "System/Library/PrivateFrameworks")
+            try makeApp(applications, "Orbital", "test.orbital")
+            try makeApp(applications, "Agent", "test.agent", backgroundOnly: true)
+            try makeApp(applications, "Menu", "test.menu", uiElement: true)
+            try makeApp(coreServices, "Helper", "test.helper")
+            try makeApp(nested, "Deep Helper", "test.deep")
+            try makeApp(privateFrameworks, "Private Helper", "test.private")
+            try makeApp(coreServices, "Finder", "test.finder", icon: true)
+            let outside = try makeApp(root, "Elsewhere", "test.elsewhere")
+
+            let scanner = InstalledApplicationScanner(iconRequiredRoots: [
+                coreServices.standardizedFileURL.path,
+                privateFrameworks.standardizedFileURL.path,
+            ])
+            let apps = try await scanner.scanFolders(
+                roots: [applications, coreServices, nested, privateFrameworks],
+                spotlightApps: [outside]
+            )
+            #expect(Set(apps.map(\.bundleID)) == ["test.orbital", "test.finder", "test.elsewhere"])
+        }
+    }
+
+    @Test func theDefaultScannerKeepsAnIconlessAppOutsideTheRealSystemFolders() async throws {
+        try await withTemporaryDirectory { root in
+            let applications = try makeDirectory(root, "Applications")
+            try makeApp(applications, "Orbital", "test.orbital")
+            let apps = try await InstalledApplicationScanner().scanFolders(roots: [applications], spotlightApps: [])
+            #expect(apps.map(\.bundleID) == ["test.orbital"])
+        }
+    }
+
     @Test(.timeLimit(.minutes(1))) func liveSourcePublishesChangedCatalog() async throws {
         try await withTemporaryDirectory { root in
             let folder = try makeDirectory(root, "Applications")
@@ -191,12 +228,13 @@ private func makeApp(
     _ bundleID: String,
     packageType: String = "APPL",
     backgroundOnly: Bool = false,
-    uiElement: Bool = false
+    uiElement: Bool = false,
+    icon: Bool = false
 ) throws -> URL {
     let app = parent.appendingPathComponent("\(name).app", isDirectory: true)
     let contents = app.appendingPathComponent("Contents", isDirectory: true)
     try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
-    let plist: [String: Any] = [
+    var plist: [String: Any] = [
         "CFBundleName": name,
         "CFBundleDisplayName": name,
         "CFBundleIdentifier": bundleID,
@@ -205,6 +243,7 @@ private func makeApp(
         "LSBackgroundOnly": backgroundOnly,
         "LSUIElement": uiElement,
     ]
+    if icon { plist["CFBundleIconFile"] = "AppIcon" }
     let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
     try data.write(to: contents.appendingPathComponent("Info.plist"))
     return app

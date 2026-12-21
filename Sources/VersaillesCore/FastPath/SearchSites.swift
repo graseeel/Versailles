@@ -133,6 +133,11 @@ extension SearchSites {
         return nil
     }
 
+    /// Whether `words` (normalized) are exactly the spoken name of a site of the table.
+    static func isKnownSite(words: [String]) -> Bool {
+        site(at: 0, in: words)?.count == words.count
+    }
+
     /// The site request in a whole utterance: "entra no <site> e coloca X", "pesquisa X no <site>".
     static func request(words: [String], original: String?) -> SiteRequest? {
         guard !words.isEmpty else { return nil }

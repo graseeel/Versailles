@@ -28,9 +28,10 @@ public struct AnthropicGenerator: GeneratorProvider, Sendable {
         public var capabilities: Set<Capability>
         /// Effort sent when a request sets none (`output_config.effort`). Nil sends nothing.
         ///
-        /// `low` is the lowest effort of the Claude 5 models; turning thinking off (`thinking: disabled`) answers
-        /// HTTP 400 there. A model that does not take the field answers 400 too, and the request is then sent once
-        /// more without it (see `effortLadder`).
+        /// `low` is the lowest effort of the Claude 5 models. Effort does not turn thinking off. Claude Haiku 5.5
+        /// would take `thinking: disabled` (other Claude 5 models answer 400 to it), but its thinking is left on:
+        /// without it the planner answered wrong more often. A model that does not take the effort field answers
+        /// 400, and the request is then sent once more without it (see `effortLadder`).
         /// https://docs.claude.com/en/docs/build-with-claude/effort
         public var reasoningEffort: String?
         /// Marks the system prompt as a cacheable prefix (`cache_control`); see `systemPayload`.
@@ -72,11 +73,25 @@ public struct AnthropicGenerator: GeneratorProvider, Sendable {
 
     public let configuration: Configuration
     private let transport: any HTTPTransport
-    private let effortMemory = GeneratorSupport.EffortMemory()
+    private let effortMemory: GeneratorSupport.EffortMemory
+    /// Shared by every instance: the app builds its providers again for each invocation, and a model that
+    /// refused the effort must not be asked with it again while the app runs.
+    private static let processEffortMemory = GeneratorSupport.EffortMemory()
 
     public init(configuration: Configuration, transport: any HTTPTransport = URLSessionTransport()) {
+        self.init(configuration: configuration, transport: transport, effortMemory: Self.processEffortMemory)
+    }
+
+    /// With a memory of its own, so one test's refusals do not reach another's.
+    init(configuration: Configuration, transport: any HTTPTransport, effortMemory: GeneratorSupport.EffortMemory) {
         self.configuration = configuration
         self.transport = transport
+        self.effortMemory = effortMemory
+    }
+
+    /// What the memory is kept under: a proxy's refusal says nothing about another endpoint.
+    private func memoryKey(model: String) -> String {
+        "\(configuration.baseURL.absoluteString) \(model)"
     }
 
     public func warmUp() async {
@@ -91,7 +106,7 @@ public struct AnthropicGenerator: GeneratorProvider, Sendable {
         let transport = transport
         return GeneratorSupport.withEffortFallback(
             ladder: Self.effortLadder(for: richRequest, configuration: config),
-            model: selectedModel,
+            model: memoryKey(model: selectedModel),
             memory: effortMemory
         ) { effort in
             var configured = config
@@ -130,7 +145,7 @@ public struct AnthropicGenerator: GeneratorProvider, Sendable {
         let transport = transport
         return GeneratorSupport.withEffortFallback(
             ladder: Self.effortLadder(for: request, configuration: config),
-            model: selectedModel,
+            model: memoryKey(model: selectedModel),
             memory: effortMemory
         ) { effort in
             var configured = config

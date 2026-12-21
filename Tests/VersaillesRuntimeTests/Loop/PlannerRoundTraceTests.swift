@@ -266,7 +266,11 @@ final class TimedPlannerModel: @unchecked Sendable {
         var core = PlannerStreamCore(
             snapshot: context.snapshot ?? LoopTestFixtures.snapshot(),
             snapshotGeneration: context.snapshotGeneration ?? 0,
-            configuration: StreamingPlanParserConfiguration()
+            configuration: StreamingPlanParserConfiguration(),
+            // The scripts write `click 640,400`: an image as large as the screen keeps the point where it is.
+            screenImage: PlannerScreenImage(
+                pixelWidth: 1440, pixelHeight: 900, frameInPoints: Rect(x: 0, y: 0, width: 1440, height: 900)
+            )
         )
         var items: [PlannedStep] = []
         var costs: [Int] = []

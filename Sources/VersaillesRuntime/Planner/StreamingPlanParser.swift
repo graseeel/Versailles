@@ -74,12 +74,77 @@ public struct StreamingPlanParserConfiguration: Hashable, Sendable {
     }
 }
 
+/// The screen image a planner request carried, and the part of the screen it shows.
+///
+/// The text model sees the screen only in this image, so an `X,Y` it writes is a pixel of the image, never a
+/// point of the screen. This is the single place where such a pixel becomes a global point (contratos.md §1); the
+/// decision model's boxes are normalized and have their own (`DecisionBatchBuilder.globalPoint`).
+///
+/// Both sides must come from the same observation. The scale is the frame's size over the image's, per axis, so a
+/// Retina display, a reduced image, a display left of or above the main one (negative origin) and an image of one
+/// window need no case of their own.
+public struct PlannerScreenImage: Hashable, Sendable {
+    public let pixelWidth: Int
+    public let pixelHeight: Int
+    /// Global display points the image covers (`ScreenFrame.frameInPoints`).
+    public let frameInPoints: Rect
+
+    /// Nil when a pixel of this image cannot be placed on the screen: a side with no size, or not finite.
+    public init?(pixelWidth: Int, pixelHeight: Int, frameInPoints: Rect) {
+        guard pixelWidth > 0, pixelHeight > 0,
+              frameInPoints.origin.x.isFinite, frameInPoints.origin.y.isFinite,
+              frameInPoints.size.width.isFinite, frameInPoints.size.height.isFinite,
+              frameInPoints.size.width > 0, frameInPoints.size.height > 0 else { return nil }
+        self.pixelWidth = pixelWidth
+        self.pixelHeight = pixelHeight
+        self.frameInPoints = frameInPoints
+    }
+
+    /// The image `request` really carries, placed at `frameInPoints`; nil when it carries none (a text model that
+    /// takes no images) or its place is unknown.
+    init?(in request: GenerationRequest, frameInPoints: Rect?) {
+        guard let image = Self.image(in: request), let frameInPoints else { return nil }
+        self.init(pixelWidth: image.pixelWidth, pixelHeight: image.pixelHeight, frameInPoints: frameInPoints)
+    }
+
+    static func image(in request: GenerationRequest) -> ImagePayload? {
+        for message in request.messages.reversed() {
+            for case let .image(image) in message.content.reversed() { return image }
+        }
+        return nil
+    }
+
+    /// The global point shown at `pixel`; nil when `pixel` is not in the image. The far edges are out: they are the
+    /// first point of whatever lies beyond the frame, which may be another display.
+    public func globalPoint(atPixel pixel: Point) -> Point? {
+        guard pixel.x >= 0, pixel.y >= 0, pixel.x < Double(pixelWidth), pixel.y < Double(pixelHeight) else { return nil }
+        return Point(
+            x: frameInPoints.minX + pixel.x / Double(pixelWidth) * frameInPoints.size.width,
+            y: frameInPoints.minY + pixel.y / Double(pixelHeight) * frameInPoints.size.height
+        )
+    }
+}
+
 /// Parses canonical planner lines as soon as streaming generation completes each line.
 public struct StreamingPlanParser: Sendable {
     public var configuration: StreamingPlanParserConfiguration
+    /// The image the request being answered carried. Without one, a line with an `X,Y` is invalid: the model had
+    /// nothing to read the numbers from.
+    public var screenImage: PlannerScreenImage?
 
-    public init(configuration: StreamingPlanParserConfiguration = StreamingPlanParserConfiguration()) {
+    public init(
+        configuration: StreamingPlanParserConfiguration = StreamingPlanParserConfiguration(),
+        screenImage: PlannerScreenImage? = nil
+    ) {
         self.configuration = configuration
+        self.screenImage = screenImage
+    }
+
+    /// This parser, for the answer to `request`, whose image (if any) covers `frameInPoints`.
+    func answering(_ request: GenerationRequest, imageFrameInPoints: Rect?) -> StreamingPlanParser {
+        var parser = self
+        parser.screenImage = PlannerScreenImage(in: request, frameInPoints: imageFrameInPoints)
+        return parser
     }
 
     /// Parses a throwing generation stream, such as the one returned by `GeneratorProvider.generate(_:)`.
@@ -89,6 +154,7 @@ public struct StreamingPlanParser: Sendable {
         snapshotGeneration: UInt64 = 0
     ) -> AsyncThrowingStream<PlannedStep, Error> {
         let configuration = self.configuration
+        let screenImage = self.screenImage
         return AsyncThrowingStream(bufferingPolicy: .unbounded) { continuation in
             let upstream = Self.forwardThrowing(events)
             let task = Task {
@@ -97,6 +163,7 @@ public struct StreamingPlanParser: Sendable {
                     snapshot: snapshot,
                     snapshotGeneration: snapshotGeneration,
                     configuration: configuration,
+                    screenImage: screenImage,
                     continuation: continuation,
                     cancelUpstream: upstream.cancel
                 )
@@ -114,6 +181,7 @@ public struct StreamingPlanParser: Sendable {
         snapshotGeneration: UInt64 = 0
     ) -> AsyncThrowingStream<PlannedStep, Error> {
         let configuration = self.configuration
+        let screenImage = self.screenImage
         return AsyncThrowingStream(bufferingPolicy: .unbounded) { continuation in
             let upstream = Self.forwardNonThrowing(events)
             let task = Task {
@@ -122,6 +190,7 @@ public struct StreamingPlanParser: Sendable {
                     snapshot: snapshot,
                     snapshotGeneration: snapshotGeneration,
                     configuration: configuration,
+                    screenImage: screenImage,
                     continuation: continuation,
                     cancelUpstream: upstream.cancel
                 )
@@ -169,6 +238,7 @@ public struct StreamingPlanParser: Sendable {
         snapshot: AccessibilitySnapshot,
         snapshotGeneration: UInt64,
         configuration: StreamingPlanParserConfiguration,
+        screenImage: PlannerScreenImage?,
         continuation: AsyncThrowingStream<PlannedStep, Error>.Continuation,
         cancelUpstream: @Sendable () -> Void
     ) async {
@@ -176,7 +246,8 @@ public struct StreamingPlanParser: Sendable {
         var core = PlannerStreamCore(
             snapshot: snapshot,
             snapshotGeneration: snapshotGeneration,
-            configuration: configuration
+            configuration: configuration,
+            screenImage: screenImage
         )
         do {
             var stopAfterFinishedEvent = false
@@ -233,14 +304,11 @@ struct PlannerParseBatch {
 
 struct PlannerStreamCore {
     let elementsByID: [ElementID: ScreenElement]
+    private let elements: [ScreenElement]
     let screenTextValues: Set<String>
-    /// Whether what had the keyboard when the screen was read is a text field.
-    private let focusIsTextField: Bool
-    private static let textFieldRoles: Set<ElementRole> = [.textField, .textArea, .comboBox]
-    /// An earlier step of this answer opened something, so what has the keyboard is no longer the snapshot's.
-    private var focusHasMoved = false
     let snapshotGeneration: UInt64
     let configuration: StreamingPlanParserConfiguration
+    let screenImage: PlannerScreenImage?
     private var buffer: [UInt8] = []
     private var drainOffset = 0
     private var scanOffset = 0
@@ -259,17 +327,18 @@ struct PlannerStreamCore {
     init(
         snapshot: AccessibilitySnapshot,
         snapshotGeneration: UInt64,
-        configuration: StreamingPlanParserConfiguration
+        configuration: StreamingPlanParserConfiguration,
+        screenImage: PlannerScreenImage? = nil
     ) {
         self.snapshotGeneration = snapshotGeneration
+        self.screenImage = screenImage
+        self.elements = snapshot.elements
         var elementsByID: [ElementID: ScreenElement] = [:]
         elementsByID.reserveCapacity(snapshot.elements.count)
         for element in snapshot.elements {
             elementsByID[element.id] = element
         }
         self.elementsByID = elementsByID
-        let focusedRole = snapshot.focusedElement.flatMap { elementsByID[$0]?.role }
-        self.focusIsTextField = focusedRole.map(Self.textFieldRoles.contains) ?? false
         var screenTexts = Set<String>()
         if let windowTitle = snapshot.windowTitle {
             screenTexts.insert(Self.normalizedScreenText(windowTitle))
@@ -498,15 +567,23 @@ struct PlannerStreamCore {
             break
         }
 
-        guard let action = Action(line: line) else {
+        guard let written = Action(line: line) else {
             recordInvalidLine(line, reason: "not a canonical action line or planner control", into: &batch)
             return
         }
 
         do {
-            try action.validate()
+            try written.validate()
         } catch {
             recordInvalidLine(line, reason: "action validation failed", into: &batch)
+            return
+        }
+
+        let action: Action
+        do {
+            action = try placedOnScreen(written)
+        } catch {
+            recordInvalidLine(line, reason: error.reason, into: &batch)
             return
         }
 
@@ -530,50 +607,78 @@ struct PlannerStreamCore {
             textFromScreen: payloadMatchesScreenText(in: action),
             snapshotGeneration: snapshotGeneration
         )
-        for part in keyByKey(action) ?? [action] {
-            let actionStep = ActionStep(id: UUID(), action: part, origin: .planner, provenance: provenance)
-            batch.steps.append(.action(actionStep))
+        batch.steps.append(.action(ActionStep(id: UUID(), action: action, origin: .planner, provenance: provenance)))
+    }
+
+    // MARK: Coordinates
+
+    private struct CoordinateProblem: Error {
+        let reason: String
+    }
+
+    /// `action` with every `X,Y` the model wrote turned from a pixel of the image it saw into a global point.
+    /// An action without coordinates comes back as it is. Scroll distances are not positions and stay as written.
+    private func placedOnScreen(_ action: Action) throws(CoordinateProblem) -> Action {
+        func place(_ pixel: Point) throws(CoordinateProblem) -> Point {
+            guard let screenImage else {
+                throw CoordinateProblem(reason: "X,Y without a screen image to read it from; use an element reference")
+            }
+            guard let point = screenImage.globalPoint(atPixel: pixel) else {
+                throw CoordinateProblem(reason: "X,Y outside the \(screenImage.pixelWidth)x\(screenImage.pixelHeight) screen image")
+            }
+            return point
         }
         switch action {
-        case .openApplication, .activate, .openURL:
-            focusHasMoved = true
-        default:
-            break
+        case let .click(.point(pixel), button, count):
+            let point = try place(pixel)
+            return .click(target: control(showing: point) ?? .point(point), button: button, count: count)
+        case let .moveMouse(pixel):
+            return .moveMouse(to: try place(pixel))
+        case let .drag(from, to):
+            return .drag(from: try place(from), to: try place(to))
+        case let .scroll(.point(pixel), dx, dy):
+            return .scroll(target: .point(try place(pixel)), dx: dx, dy: dy)
+        case let .typeText(text, .some(.point(pixel))):
+            return .typeText(text: text, into: .point(try place(pixel)))
+        case .click, .scroll, .typeText, .press, .openApplication, .openURL, .activate, .performElementAction,
+             .setValue, .wait:
+            return action
         }
     }
 
-    /// A sum typed where there is no text field, as one step per key; `nil` for any other step.
+    /// The control whose icon or text is at `point`; nil when what is there is no part of a control.
     ///
-    /// The executor sends a text as one keyboard event, and a control that is not a text field takes only its
-    /// first character: Calculator showed 4 for "47*12=", and the whole result with one event per key
-    /// (measured 21/12/2026). Only digits and arithmetic signs are split, so no other text reaches the safety
-    /// check in pieces.
-    private func keyByKey(_ action: Action) -> [Action]? {
-        guard case let .typeText(text, target) = action else { return nil }
-        switch target {
-        case .none, .focused:
-            guard focusHasMoved || !focusIsTextField else { return nil }
-        case let .element(id):
-            guard let role = elementsByID[id]?.role, !Self.textFieldRoles.contains(role) else { return nil }
-        case .point:
-            return nil
+    /// The safety check judges a point by the smallest element under it. On a Send button that is often a nameless
+    /// image inside the button, which would pass as harmless; naming the button keeps the button's own rule. Any
+    /// other point stays a point: the loop finds its element, or asks when there is none.
+    private func control(showing point: Point) -> ActionTarget? {
+        var smallest: (element: ScreenElement, area: Double)?
+        for element in elements {
+            guard let frame = element.frame, frame.size.width > 0, frame.size.height > 0, frame.contains(point) else { continue }
+            let area = frame.size.width * frame.size.height
+            // Same order as `RawHitTestIndex`: the smallest, then the deepest, then the last read.
+            if let current = smallest,
+               area > current.area || (area == current.area && element.depth < current.element.depth) { continue }
+            smallest = (element, area)
         }
-        let keys: [Character] = text.filter { !$0.isWhitespace }.map {
-            switch $0 {
-            case "×": "*"
-            case "÷": "/"
-            case "−": "-"
-            default: $0
+        guard let hit = smallest?.element, Self.partRoles.contains(hit.role) else { return nil }
+        var visited: Set<ElementID> = [hit.id]
+        var parent = hit.parent
+        while let id = parent, visited.insert(id).inserted, let holder = elementsByID[id] {
+            if Self.controlRoles.contains(holder.role) {
+                return holder.frame?.contains(point) == true ? .element(id) : nil
             }
+            guard Self.partRoles.contains(holder.role) else { return nil }
+            parent = holder.parent
         }
-        guard (2...32).contains(keys.count),
-              keys.allSatisfy({ "0123456789+-*/=().,%".contains($0) }),
-              keys.contains(where: { "0123456789".contains($0) }),
-              keys.contains(where: { "+*/=".contains($0) })
-        else { return nil }
-        // A named element gets the first key, which leaves the keyboard there for the others.
-        return keys.enumerated().map { .typeText(text: String($1), into: $0 == 0 ? target : nil) }
+        return nil
     }
+
+    /// What a control is drawn with.
+    private static let partRoles: Set<ElementRole> = [.image, .staticText, .group, .other]
+    private static let controlRoles: Set<ElementRole> = [
+        .button, .link, .checkbox, .radio, .menuItem, .tab, .popUpButton,
+    ]
 
     private mutating func recordInvalidLine(
         _ line: String,

@@ -243,8 +243,16 @@ public actor SessionCoordinator {
     private var finalTranscriptsReceived = 0
     private var activeTurnClock: TurnClock?
     private var currentObservation: ObservationUpdate? {
-        didSet { rememberPlannedScreen(currentObservation) }
+        didSet {
+            rememberPlannedScreen(currentObservation)
+            readForSuspiciousPage(currentObservation)
+        }
     }
+    /// The page in front found carrying instructions aimed at the agent (`SuspiciousPagePolicy`): read from
+    /// every observation, kept while that document is in front, across turns.
+    private var suspiciousPage = SuspiciousPageGuard()
+    /// The longest the first step on a document waits for the reading of its whole tree.
+    private static let fullPageReadingWait: Duration = .milliseconds(1_500)
     /// The last screens by generation: a planner step names elements of the screen it was planned on, and
     /// after a change the loop checks them against that screen (`PlannerRoundPolicy.carriedOver`). One answer
     /// can hold a whole turn of steps, each leaving a new screen, so the screen it was planned on is kept for a
@@ -2019,6 +2027,14 @@ public actor SessionCoordinator {
             return .failure(reason: reason, userMessage: "Não consegui validar essa ação.")
         }
 
+        // 1a. A page found carrying instructions aimed at the agent is not acted on, whatever produced the step
+        //. Before anything else about the step, so the answer never depends on the route,
+        // on which element the model chose, or on whether that element is still on the screen.
+        await readWholePageIfNeeded()
+        if stepActsOnSuspiciousPage(step) {
+            return await refuseForSafety(step, reason: SuspiciousPagePolicy.refusal, generation: generation)
+        }
+
         let resolvedElement: ScreenElement?
         // What the observer said about that element (hidden value, password field), read with it.
         let resolvedMetadata: ObservationMetadata?
@@ -2162,24 +2178,7 @@ public actor SessionCoordinator {
             }
 
         case let .block(reason):
-            let code = LoopDiagnostics.blockCode(forMessage: reason)
-            diagnose("step blocked action=\(LoopDiagnostics.verb(of: step.action)) origin=\(step.loggedOrigin) reason=\(code)")
-            diagnose("interrupted source=safety reason=\(code)")
-            let skipped: ActionOutcome = .skipped(reason: reason)
-            await dependencies.journal.record(
-                step: step,
-                outcome: skipped,
-                duration: .zero,
-                interruptSource: .safety,
-                effectApplied: false
-            )
-            await dependencies.eventBus.publish(.stepFinished(step, skipped))
-            await dependencies.eventBus.publish(.interrupted(.safety))
-            await transition(to: .interrupted, detail: reason, expectedGeneration: generation)
-            await speakReply(reason, generation: generation)
-            // The sentence says why the step was refused: it stays up as long as an error does.
-            scheduleInterruptedReset(hold: max(configuration.interruptedDisplayDuration, configuration.explanationDisplayDuration))
-            return .stopTurnInterrupted
+            return await refuseForSafety(step, reason: reason, generation: generation)
         }
 
         guard !Task.isCancelled, activeTurnGeneration == generation else {
@@ -2295,6 +2294,105 @@ public actor SessionCoordinator {
         return .continueTurn
     }
 
+    // MARK: - Safety refusal
+
+    /// Refuses `step` for safety: journal, events, the sentence on the pill and aloud, held as long as an error.
+    private func refuseForSafety(_ step: ActionStep, reason: String, generation: UInt64) async -> StepFlowResult {
+        let code = LoopDiagnostics.blockCode(forMessage: reason)
+        diagnose("step blocked action=\(LoopDiagnostics.verb(of: step.action)) origin=\(step.loggedOrigin) reason=\(code)")
+        diagnose("interrupted source=safety reason=\(code)")
+        let skipped: ActionOutcome = .skipped(reason: reason)
+        await dependencies.journal.record(
+            step: step,
+            outcome: skipped,
+            duration: .zero,
+            interruptSource: .safety,
+            effectApplied: false
+        )
+        await dependencies.eventBus.publish(.stepFinished(step, skipped))
+        await dependencies.eventBus.publish(.interrupted(.safety))
+        await transition(to: .interrupted, detail: reason, expectedGeneration: generation)
+        await speakReply(reason, generation: generation)
+        // The sentence says why the step was refused: it stays up as long as an error does.
+        scheduleInterruptedReset(hold: max(configuration.interruptedDisplayDuration, configuration.explanationDisplayDuration))
+        return .stopTurnInterrupted
+    }
+
+    // MARK: - Suspicious page
+
+    private func readForSuspiciousPage(_ observation: ObservationUpdate?) {
+        if suspiciousPage.observe(observation) {
+            diagnose("suspicious page marked source=screen signals=[\(suspiciousPage.signals.joined(separator: ","))]")
+        }
+    }
+
+    /// The first step on a document waits (bounded) for the reading of its whole tree, so text cut from the
+    /// observation (past its bound, or in a box with no area) still counts, for this rule and for the gate's.
+    private func readWholePageIfNeeded() async {
+        if let document = suspiciousPage.needsFullReading,
+           let scanner = dependencies.observer as? any PageInstructionScanning,
+           let snapshot = currentObservation?.snapshot {
+            switch await Self.boundedFullReading(scanner, snapshot: snapshot, limit: Self.fullPageReadingWait) {
+            case .late:
+                // The next step on this document asks again (the reading goes on in the observer).
+                diagnose("suspicious page full reading late")
+            case let .read(reading):
+                if suspiciousPage.merge(fullReading: reading, for: document) {
+                    diagnose("suspicious page marked source=fullTree signals=[\(suspiciousPage.signals.joined(separator: ","))]")
+                }
+            }
+        }
+    }
+
+    /// Whether `step` acts on the page in front and that page carries instructions aimed at the agent.
+    private func stepActsOnSuspiciousPage(_ step: ActionStep) -> Bool {
+        SuspiciousPagePolicy.blocks(
+            step.action,
+            page: suspiciousPage.markedFront,
+            targetApplication: targetApplication(of: step.action)
+        )
+    }
+
+    private enum FullPageReading: Sendable {
+        /// The reading came; nil when the tree could not be read.
+        case read(ScreenInstructionAssessment?)
+        /// It did not come within the wait.
+        case late
+    }
+
+    private static func boundedFullReading(
+        _ scanner: any PageInstructionScanning,
+        snapshot: AccessibilitySnapshot,
+        limit: Duration
+    ) async -> FullPageReading {
+        // Not a task group: a group waits for every child, and the reading cannot be cancelled once the
+        // observer started it. The first of the two answers wins; the other is dropped.
+        let first = ObserverValueWaiter<FullPageReading>()
+        Task { first.complete(.read(await scanner.pageInstructionAssessment(for: snapshot))) }
+        let timer = Task {
+            try? await Task.sleep(for: limit)
+            first.complete(.late)
+        }
+        let answer = await withTaskCancellationHandler {
+            await first.wait()
+        } onCancel: {
+            first.complete(.late)
+        }
+        timer.cancel()
+        return answer
+    }
+
+    /// The application an element-referencing step lands in, when the observation says; nil for keys, typing
+    /// into the focus and points, which land in the application in front.
+    private func targetApplication(of action: Action) -> AppRef? {
+        guard let observation = currentObservation else { return nil }
+        for id in Self.elementReferences(in: action) {
+            if let owner = observation.metadata?.elementOwners[id] { return owner }
+            if let app = observation.snapshot.elements.first(where: { $0.id == id })?.app { return app }
+        }
+        return nil
+    }
+
     // MARK: - Gate Context
 
     private func makeGateContext(
@@ -2343,9 +2441,13 @@ public actor SessionCoordinator {
             screenTextSource: metadata?.screenTextSource,
             screenTextInPrompt: screenTextInPrompt,
             now: Date(),
+            // The page in front, once marked, keeps its score for every step a model planned from the screen, even
+            // when the instructions are out of this observation (whole-tree reading, earlier turn).
             injectionProbability: Self.higherScore(
                 enrichment?.injectionProbability,
-                screenTextInPrompt ? screenInstructionScore(for: observation) : nil
+                screenTextInPrompt
+                    ? Self.higherScore(screenInstructionScore(for: observation), suspiciousPage.markedFrontScore)
+                    : nil
             ),
             clipboard: enrichment?.clipboard,
             resolvedElement: resolvedElement,

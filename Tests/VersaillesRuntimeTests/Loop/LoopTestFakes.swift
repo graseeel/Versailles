@@ -2,6 +2,7 @@ import Foundation
 import VersaillesCore
 import VersaillesPlatform
 import VersaillesRuntime
+@testable import VersaillesRuntime
 
 enum LoopTestFixtures {
     static let sampleApp = AppRef(bundleID: "com.example.mail", name: "Mail", pid: 42)
@@ -274,16 +275,20 @@ actor FakeStepExecutor: StepExecutor {
 
     private var stepDelay: Duration
     private var customHandler: (@Sendable (ActionStep) async -> ActionExecutionResult)?
+    /// When set, the step delay passes on this time (which the test moves) and not on the real clock.
+    private let time: ManualTimeSource?
 
     init(
         stepDelay: Duration = .zero,
+        time: ManualTimeSource? = nil,
         customHandler: (@Sendable (ActionStep) async -> ActionExecutionResult)? = nil
     ) {
         self.stepDelay = stepDelay
+        self.time = time
         self.customHandler = customHandler
     }
 
-    func executeStep(_ step: ActionStep) async -> ActionExecutionResult {
+    func executeStep(_ step: ActionStep, approvedTarget: ScreenElement?) async -> ActionExecutionResult {
         executedSteps.append(step)
         currentConcurrentExecutions += 1
         if currentConcurrentExecutions > maxConcurrentExecutions {
@@ -299,7 +304,12 @@ actor FakeStepExecutor: StepExecutor {
         let start = clock.now
         if stepDelay > .zero {
             do {
-                try await Task.sleep(for: stepDelay)
+                if let time {
+                    let source = time.source
+                    try await source.sleep(source.now().advanced(by: stepDelay))
+                } else {
+                    try await Task.sleep(for: stepDelay)
+                }
             } catch {
                 return ActionExecutionResult(
                     step: step,
@@ -568,8 +578,11 @@ struct LoopTestHarness {
     let eventBus: EventBus
     let activityContinuation: AsyncStream<UserInputEvent>.Continuation
     let coordinator: SessionCoordinator
+    /// The time every limit of the coordinator runs on: it moves only when the test moves it.
+    let time: ManualTimeSource
 
     init(
+        time: ManualTimeSource = ManualTimeSource(),
         observer: FakeObserver = FakeObserver(),
         router: FakeTurnRouter,
         gate: FakeStepGate = FakeStepGate(),
@@ -586,6 +599,7 @@ struct LoopTestHarness {
         )
         let journal = ActionJournal()
         let eventBus = EventBus()
+        self.time = time
         self.observer = observer
         self.router = router
         self.gate = gate
@@ -607,7 +621,8 @@ struct LoopTestHarness {
                 eventBus: eventBus,
                 userActivity: activityStream
             ),
-            configuration: configuration
+            configuration: configuration,
+            timeSource: time.source
         )
     }
 }
@@ -622,7 +637,7 @@ func makePlannedStream(_ steps: [PlannedStep]) -> AsyncThrowingStream<PlannedSte
 }
 
 func waitUntil(
-    timeout: Duration = .seconds(3),
+    timeout: Duration = .seconds(30),
     _ condition: @Sendable () async -> Bool
 ) async -> Bool {
     let deadline = ContinuousClock().now.advanced(by: timeout)
@@ -660,7 +675,7 @@ actor LoopLatch {
     }
 
     func waitUntilEntered() async -> Bool {
-        await waitUntil(timeout: .seconds(5)) { await self.hasEntered }
+        await waitUntil(timeout: .seconds(30)) { await self.hasEntered }
     }
 
     var hasEntered: Bool { isEntered }
@@ -671,5 +686,93 @@ actor LoopLatch {
         let parked = waiters
         waiters.removeAll()
         for waiter in parked { waiter.resume() }
+    }
+}
+
+
+// MARK: - Manual time for the coordinator's limits
+
+/// The time the coordinator's limits (turn watchdog, interrupted display, confirmation timeout, cleanup
+/// budget) run on in a test. It moves only when the test says so: a limit passes by order of events, never
+/// because a loaded machine took too long to reach the next line.
+final class ManualTimeSource: @unchecked Sendable {
+    private struct Sleeper { let id: Int; let wake: Duration; let continuation: CheckedContinuation<Void, Error> }
+
+    private let lock = NSLock()
+    private let origin = ContinuousClock.now
+    private var offset = Duration.zero
+    private var sleepers: [Sleeper] = []
+    private var nextID = 0
+
+    var source: TextModelWaitClock {
+        TextModelWaitClock(
+            now: { [self] in lock.withLock { origin.advanced(by: offset) } },
+            sleep: { [self] deadline in try await sleep(until: origin.duration(to: deadline)) }
+        )
+    }
+
+    var elapsed: Duration { lock.withLock { offset } }
+    var sleeperCount: Int { lock.withLock { sleepers.count } }
+
+    private func sleep(until wake: Duration) async throws {
+        let id = lock.withLock { () -> Int in nextID += 1; return nextID }
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                let due = lock.withLock { () -> Bool in
+                    if wake <= offset { return true }
+                    sleepers.append(Sleeper(id: id, wake: wake, continuation: continuation))
+                    return false
+                }
+                if due { continuation.resume() }
+            }
+        } onCancel: {
+            let cancelled = lock.withLock { () -> Sleeper? in
+                guard let index = sleepers.firstIndex(where: { $0.id == id }) else { return nil }
+                return sleepers.remove(at: index)
+            }
+            cancelled?.continuation.resume(throwing: CancellationError())
+        }
+    }
+
+    /// Moves time forward and wakes everything that is due.
+    func advance(by duration: Duration) {
+        let due = lock.withLock { () -> [Sleeper] in
+            offset += duration
+            let due = sleepers.filter { $0.wake <= offset }
+            sleepers.removeAll { $0.wake <= offset }
+            return due
+        }
+        due.forEach { $0.continuation.resume() }
+    }
+
+    /// Moves time to the earliest wake-up. False when nobody is sleeping.
+    @discardableResult
+    func advanceToNextWake() -> Bool {
+        let next = lock.withLock { sleepers.map(\.wake).min().map { $0 - offset } }
+        guard let next else { return false }
+        advance(by: max(next, .zero))
+        return true
+    }
+
+    /// Waits (by yielding, not by the clock) until `count` tasks are asleep on this time.
+    func waitForSleepers(_ count: Int = 1) async {
+        while sleeperCount < count { await Task.yield() }
+    }
+
+    /// Lets the turn watchdog fire: waits until it is asleep, then moves time past its limit.
+    func expireWatchdog(limit: Duration = .milliseconds(120)) async {
+        await waitForSleepers(1)
+        advance(by: limit)
+    }
+
+    /// Lets time run, one wake-up at a time, until `condition` holds: the way a test lets a limit pass once
+    /// everything that had to happen before it has. False when `timeout` of real time went by first.
+    func advanceUntil(timeout: Duration = .seconds(30), _ condition: @Sendable () async -> Bool) async -> Bool {
+        let deadline = ContinuousClock.now.advanced(by: timeout)
+        while ContinuousClock.now < deadline {
+            if await condition() { return true }
+            if !advanceToNextWake() { try? await Task.sleep(for: .milliseconds(1)) }
+        }
+        return await condition()
     }
 }

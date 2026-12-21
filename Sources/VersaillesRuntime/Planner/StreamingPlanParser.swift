@@ -8,6 +8,8 @@ public enum PlannerControl: Hashable, Sendable {
     case done
     /// The model needs the user to answer one question before planning can continue.
     case ask(String)
+    /// The request cannot be done on this computer; the reason is shown to the person as is.
+    case cannot(String)
 }
 
 /// A recoverable error produced for one invalid planner output line.
@@ -31,7 +33,7 @@ public enum PlannedStep: Hashable, Sendable {
     /// A valid canonical action, always originated by the planner and carrying snapshot
     /// provenance in `ActionStep.provenance`.
     case action(ActionStep)
-    /// A terminal planner control (`done` or `ask`).
+    /// A terminal planner control (`done`, `ask` or `cannot`).
     case control(PlannerControl)
     /// A single invalid line. Consecutive line errors can still abort the stream.
     case lineError(PlannerLineError)
@@ -485,19 +487,24 @@ struct PlannerStreamCore {
         if lowered == "done" {
             return .valid(.done)
         }
-        guard lowered == "ask" || lowered.hasPrefix("ask ") || lowered.hasPrefix("ask\t") else {
+        let keyword: String
+        if lowered == "ask" || lowered.hasPrefix("ask ") || lowered.hasPrefix("ask\t") {
+            keyword = "ask"
+        } else if lowered == "cannot" || lowered.hasPrefix("cannot ") || lowered.hasPrefix("cannot\t") {
+            keyword = "cannot"
+        } else {
             return .notControl
         }
 
-        var index = line.index(line.startIndex, offsetBy: 3)
+        var index = line.index(line.startIndex, offsetBy: keyword.count)
         guard index < line.endIndex, line[index].isWhitespace else {
-            return .invalid("ask requires one quoted non-empty question")
+            return .invalid("\(keyword) requires one quoted non-empty text")
         }
         while index < line.endIndex, line[index].isWhitespace {
             index = line.index(after: index)
         }
         guard index < line.endIndex, line[index] == "\"" else {
-            return .invalid("ask requires one quoted non-empty question")
+            return .invalid("\(keyword) requires one quoted non-empty text")
         }
         index = line.index(after: index)
 
@@ -513,7 +520,7 @@ struct PlannerStreamCore {
             if character == "\\" {
                 index = line.index(after: index)
                 guard index < line.endIndex else {
-                    return .invalid("ask has an unfinished escape")
+                    return .invalid("\(keyword) has an unfinished escape")
                 }
                 switch line[index] {
                 case "n": question.append("\n")
@@ -522,7 +529,7 @@ struct PlannerStreamCore {
                 case "\\": question.append("\\")
                 case "\"": question.append("\"")
                 default:
-                    return .invalid("ask has an unsupported escape")
+                    return .invalid("\(keyword) has an unsupported escape")
                 }
                 index = line.index(after: index)
             } else {
@@ -532,16 +539,16 @@ struct PlannerStreamCore {
         }
 
         guard closed else {
-            return .invalid("ask has an unterminated quoted question")
+            return .invalid("\(keyword) has an unterminated quoted text")
         }
         while index < line.endIndex, line[index].isWhitespace {
             index = line.index(after: index)
         }
         let trimmedQuestion = question.trimmingCharacters(in: .whitespacesAndNewlines)
         guard index == line.endIndex, !trimmedQuestion.isEmpty else {
-            return .invalid("ask requires exactly one quoted non-empty question")
+            return .invalid("\(keyword) requires exactly one quoted non-empty text")
         }
-        return .valid(.ask(trimmedQuestion))
+        return .valid(keyword == "ask" ? .ask(trimmedQuestion) : .cannot(trimmedQuestion))
     }
 
     private func elementReferences(in action: Action) -> [ElementID] {
@@ -617,5 +624,6 @@ struct PlannerStreamCore {
         "wait",
         "done",
         "ask",
+        "cannot",
     ]
 }

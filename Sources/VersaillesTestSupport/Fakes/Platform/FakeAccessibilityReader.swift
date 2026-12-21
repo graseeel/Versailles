@@ -99,21 +99,26 @@ public final class FakeAccessibilityReader: AccessibilityReader, @unchecked Send
             }
 
             var elements = base.elements
+            // The focused element survives every filter, as in the real reader.
+            let focused = elements.first { $0.id == base.focusedElement } ?? elements.first(where: \.isFocused)
             if !query.includeOffscreen {
-                elements = elements.filter { $0.frame != nil }
+                elements = elements.filter { $0.frame != nil || $0.id == focused?.id }
             }
             if query.interactiveOnly {
                 elements = elements.filter { element in
-                    !element.actions.isEmpty || Self.interactiveRoles.contains(element.role)
+                    element.id == focused?.id || !element.actions.isEmpty || Self.interactiveRoles.contains(element.role)
                 }
             }
             if let roles = query.roles {
-                elements = elements.filter { roles.contains($0.role) }
+                elements = elements.filter { roles.contains($0.role) || $0.id == focused?.id }
             }
-            elements = elements.filter { $0.depth <= query.maxDepth }
+            elements = elements.filter { $0.depth <= query.maxDepth || $0.id == focused?.id }
             let truncatedByCount = elements.count > query.maxElements
             if truncatedByCount {
                 elements = Array(elements.prefix(query.maxElements))
+                if let focused, !elements.isEmpty, !elements.contains(where: { $0.id == focused.id }) {
+                    elements[elements.count - 1] = focused
+                }
             }
 
             return AccessibilitySnapshot(
@@ -141,6 +146,21 @@ public final class FakeAccessibilityReader: AccessibilityReader, @unchecked Send
                     return lhs.id.rawValue < rhs.id.rawValue
                 }
                 .first
+        }
+    }
+
+    /// Verifies the approved element against the scripted tree. The id is kept, because scripted ids are stable.
+    public func pin(_ approved: ScreenElement) async throws -> ScreenElement {
+        try state.withValue { value in
+            guard let snapshot = selectSnapshot(from: value.snapshots, queryApp: approved.app, frontmost: value.frontmost),
+                  var live = snapshot.elements.first(where: { $0.id == approved.id }) else {
+                throw ApprovedElementError.vanished(approved.id)
+            }
+            if let attribute = ElementIdentity.mismatch(approved: approved, live: live, approvedValueIsRedacted: true) {
+                throw ApprovedElementError.changed(approved.id, attribute: attribute)
+            }
+            live.isFocused = snapshot.focusedElement.map { $0 == live.id } ?? live.isFocused
+            return live
         }
     }
 
@@ -189,7 +209,7 @@ public final class FakeAccessibilityReader: AccessibilityReader, @unchecked Send
             if action.kind == .perform {
                 let actionName = action.value ?? ""
                 guard matchedElement.actions.contains(actionName) else {
-                    throw VersaillesError.invalidInput("Element \(element.rawValue) does not offer action \(actionName)")
+                    throw VersaillesError.unsupported("Element \(element.rawValue) does not offer action \(actionName)")
                 }
             }
             value.actions.append(action)

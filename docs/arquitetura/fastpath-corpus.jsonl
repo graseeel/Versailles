@@ -98,7 +98,7 @@
 {"text": "hmm", "locale": "pt-BR", "addressed": false, "stop": false, "route": "ignore", "expected": null, "context": {"sessionOpen": true}}
 {"text": "é", "locale": "pt-BR", "addressed": false, "stop": false, "route": "ignore", "expected": null, "context": {"sessionOpen": true}}
 {"text": "obrigado, pode parar", "locale": "pt-BR", "addressed": true, "stop": true, "route": "local", "expected": []}
-{"text": "abre o Safari e digita voos para Lisboa", "locale": "pt-BR", "addressed": true, "stop": false, "route": "planner", "expected": null, "context": {"sessionOpen": true}}
+{"text": "abre o Safari e digita voos para Lisboa", "locale": "pt-BR", "addressed": true, "stop": false, "route": "planner", "expected": ["open \"Safari\""], "context": {"sessionOpen": true}}
 {"text": "abre três abas e fecha a primeira", "locale": "pt-BR", "addressed": true, "stop": false, "route": "planner", "expected": null, "context": {"sessionOpen": true}}
 {"text": "abre 3 abas", "locale": "pt-BR", "addressed": true, "stop": false, "route": "decision", "expected": null, "context": {"sessionOpen": true}}
 {"text": "organiza minha caixa de entrada", "locale": "pt-BR", "addressed": true, "stop": false, "route": "planner", "expected": null, "context": {"sessionOpen": true}}
@@ -169,7 +169,7 @@
 {"text": "Versailles is really crowded today", "locale": "en", "addressed": false, "stop": false, "route": "ignore", "expected": null}
 {"text": "now close the tab", "locale": "en", "addressed": true, "stop": false, "route": "local", "expected": ["press cmd+w"], "context": {"sessionOpen": true}}
 {"text": "and scroll up after that", "locale": "en", "addressed": true, "stop": false, "route": "decision", "expected": null, "context": {"sessionOpen": true}}
-{"text": "open Safari and type flights to Lisbon", "locale": "en", "addressed": true, "stop": false, "route": "planner", "expected": null, "context": {"sessionOpen": true}}
+{"text": "open Safari and type flights to Lisbon", "locale": "en", "addressed": true, "stop": false, "route": "planner", "expected": ["open \"Safari\""], "context": {"sessionOpen": true}}
 {"text": "open three tabs and close the first one", "locale": "en", "addressed": true, "stop": false, "route": "planner", "expected": null, "context": {"sessionOpen": true}}
 {"text": "summarize this article for me", "locale": "en", "addressed": true, "stop": false, "route": "planner", "expected": null, "context": {"sessionOpen": true}}
 {"text": "what time is it?", "locale": "en", "addressed": true, "stop": false, "route": "planner", "expected": null, "context": {"sessionOpen": true}}
@@ -219,7 +219,7 @@
 {"text": "pode voltar, por favor", "locale": "pt-BR", "addressed": true, "stop": false, "route": "local", "expected": ["press cmd+["], "context": {"sessionOpen": true}}
 {"text": "rápido, rola pra baixo", "locale": "pt-BR", "addressed": true, "stop": false, "route": "local", "expected": ["scroll @focused 0,-400"], "context": {"sessionOpen": true}}
 {"text": "Versailles rola pra cima agora", "locale": "pt-BR", "addressed": true, "stop": false, "route": "local", "expected": ["scroll @focused 0,400"]}
-{"text": "abre o terminal e o Safari", "locale": "pt-BR", "addressed": true, "stop": false, "route": "planner", "expected": null, "context": {"sessionOpen": true}}
+{"text": "abre o terminal e o Safari", "locale": "pt-BR", "addressed": true, "stop": false, "route": "planner", "expected": ["open \"Terminal\""], "context": {"sessionOpen": true}}
 {"text": "fecha tudo", "locale": "pt-BR", "addressed": true, "stop": false, "route": "planner", "expected": null, "context": {"sessionOpen": true}}
 {"text": "liga para o João", "locale": "pt-BR", "addressed": true, "stop": false, "route": "planner", "expected": null, "context": {"sessionOpen": true}}
 {"text": "manda um e-mail para a Ana", "locale": "pt-BR", "addressed": true, "stop": false, "route": "planner", "expected": null, "context": {"sessionOpen": true}}
@@ -233,7 +233,7 @@
 {"text": "select all", "locale": "en", "addressed": true, "stop": false, "route": "local", "expected": ["press cmd+a"], "context": {"sessionOpen": true}}
 {"text": "save the file", "locale": "en", "addressed": true, "stop": false, "route": "local", "expected": ["press cmd+s"], "context": {"sessionOpen": true}}
 {"text": "print this", "locale": "en", "addressed": true, "stop": false, "route": "local", "expected": ["press cmd+p"], "context": {"sessionOpen": true}}
-{"text": "open the terminal and Safari", "locale": "en", "addressed": true, "stop": false, "route": "planner", "expected": null, "context": {"sessionOpen": true}}
+{"text": "open the terminal and Safari", "locale": "en", "addressed": true, "stop": false, "route": "planner", "expected": ["open \"Terminal\""], "context": {"sessionOpen": true}}
 {"text": "close everything", "locale": "en", "addressed": true, "stop": false, "route": "planner", "expected": null, "context": {"sessionOpen": true}}
 {"text": "call John", "locale": "en", "addressed": true, "stop": false, "route": "planner", "expected": null, "context": {"sessionOpen": true}}
 {"text": "send an email to Ana", "locale": "en", "addressed": true, "stop": false, "route": "planner", "expected": null, "context": {"sessionOpen": true}}

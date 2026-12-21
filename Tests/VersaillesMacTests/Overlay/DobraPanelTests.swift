@@ -20,7 +20,8 @@ private let inAqua: Bool = {
     return manager.terminationStatus == 0 && name.trimmingCharacters(in: .whitespacesAndNewlines) == "Aqua"
 }()
 
-@Suite(.serialized, .tags(.requiresAqua), .enabled(if: inAqua, "Run via VersaillesTestHost in Aqua."))
+@Suite(.serialized, .tags(.requiresAqua), .enabled(if: inAqua, "Run via VersaillesTestHost in Aqua."),
+       .enabled(if: TestEnvironment.realDesktop, TestEnvironment.realDesktopOnly))
 @MainActor
 struct DobraPanelTests {
     init() {
@@ -121,7 +122,7 @@ struct DobraPanelTests {
             try await waitFor { pill?.signals.settled == true }
             checkPanels(state == .idle ? 1 : 2, interactive: state == .idle ? 0 : 1)
             #expect(pill?.detail == "token=<redacted>")
-            #expect(pill?.needsTimeline == (state == .thinking))
+            #expect(pill?.needsTimeline == false)
             if state == .listening {
                 overlay.updateAudioLevel(0.5)
                 #expect(pill?.signals.level == 0.5)

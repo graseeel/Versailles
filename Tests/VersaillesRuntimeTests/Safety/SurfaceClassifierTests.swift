@@ -62,7 +62,7 @@ struct SurfaceClassifierTests {
         #expect(!SurfaceClassifier.isSecureTextField(nil))
     }
 
-    @Test("Secure focused-element detection uses Le Nôtre raw observation facts")
+    @Test("Secure focused-element detection uses the observation layer raw observation facts")
     func secureFocusedElement() {
         let byFlag = ObservedFocusedElement(id: ElementID(rawValue: "e1"), isSecure: true)
         let byRawRole = ObservedFocusedElement(id: ElementID(rawValue: "e2"), rawRole: "AXSecureTextField")

@@ -34,6 +34,7 @@ public struct DecisionBatchBuilder: Sendable {
     /// Evidence keys used in the batch request.
     public enum EvidenceKey {
         public static let utterance = "utterance"
+        public static let mentionedApps = "mentioned_apps"
         public static let snapshot = "snapshot"
         public static let intent = "fastpath_intent"
         public static let targetDescription = "target_description"
@@ -71,6 +72,14 @@ public struct DecisionBatchBuilder: Sendable {
                 value: .text(privacyRedactor.redactText(transcript.text).text)
             ),
         ]
+        if !transcript.mentionedApplications.isEmpty {
+            let tagged = transcript.mentionedApplications.map { app in
+                let displayName = privacyRedactor.redactText(app.displayName).text
+                let bundleID = privacyRedactor.redactText(app.bundleID).text
+                return "\(displayName) (bundle: \(bundleID))"
+            }.joined(separator: ", ")
+            evidence.append(NamedEvidence(key: EvidenceKey.mentionedApps, value: .text(tagged)))
+        }
         if let snapshotText = snapshot.map({
             Self.serializeSnapshot($0, metadata: observationMetadata, privacyRedactor: privacyRedactor)
         }), !snapshotText.isEmpty {
@@ -184,7 +193,9 @@ public struct DecisionBatchBuilder: Sendable {
             textFromScreen: false,
             snapshotGeneration: snapshotGeneration ?? 0
         )
-        return [ActionStep(id: UUID(), action: action, origin: .fastPath, provenance: provenance)]
+        // The target was chosen by the decision model looking at the screen, not by the local
+        // grammar from the person's words, so the step is a planner step for the safety gate.
+        return [ActionStep(id: UUID(), action: action, origin: .planner, provenance: provenance)]
     }
 
     /// The single conversion point from a normalized [0,1] decision box to a

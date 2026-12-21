@@ -1,0 +1,257 @@
+import Foundation
+import VersaillesCore
+
+/// Short sentences the person reads on the pill or hears, in the language of the system.
+///
+/// Portuguese when the first preferred language is Portuguese, English otherwise (the two languages the
+/// app speaks). The language list is a parameter so a test does not depend on the machine it runs on.
+public enum SpokenMessages: Sendable {
+    public static func isPortuguese(_ preferredLanguages: [String] = Locale.preferredLanguages) -> Bool {
+        preferredLanguages.first?.lowercased().hasPrefix("pt") ?? false
+    }
+
+    /// The approved element changed, or something else came over it, before the click: nothing was done.
+    public static func targetChanged(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages)
+            ? "A janela mudou enquanto eu ia clicar. Tente de novo."
+            : "The window changed while I was about to click. Try again."
+    }
+
+    /// A drag was interrupted halfway and given up (Esc, pointer back to where it began, then released).
+    public static func dragStopped(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages) ? "Parei o arraste no meio." : "I stopped the drag halfway."
+    }
+
+    /// Several installed apps sound like the name heard: nothing opens until the person says which.
+    public static func chooseApplication(
+        options: [FastPathApplication],
+        preferredLanguages: [String] = Locale.preferredLanguages
+    ) -> String {
+        let names = options.map(\.displayName)
+        let list: String
+        if isPortuguese(preferredLanguages) {
+            list = joined(names, last: "ou")
+            return "Não tenho certeza de qual app você quis dizer: \(list). Diga o nome de novo."
+        }
+        list = joined(names, last: "or")
+        return "I'm not sure which app you meant: \(list). Say the name again."
+    }
+
+    /// Why the decision model gave no answer for a request only it or a text model could route.
+    public enum DecisionProblem: Sendable {
+        case notConfigured
+        case timedOut
+        case failed
+    }
+
+    /// A request with several steps, or text to write, and no text model to plan it.
+    public static func needsTextModel(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages)
+            ? "Esse pedido tem vários passos e precisa de um modelo de texto (ChatGPT, Claude ou Gemini). Conecte um em Ajustes › Provedores."
+            : "This request has several steps and needs a text model (ChatGPT, Claude or Gemini). Connect one in Settings › Providers."
+    }
+
+    /// The first step of a compound request ran; the rest needs a text model that is not connected.
+    public static func restNeedsTextModel(
+        firstStep: Action,
+        remainder: String?,
+        preferredLanguages: [String] = Locale.preferredLanguages
+    ) -> String {
+        let portuguese = isPortuguese(preferredLanguages)
+        let done: String
+        if case let .openApplication(name) = firstStep {
+            done = portuguese ? "Abri o \(name)." : "I opened \(name)."
+        } else {
+            done = portuguese ? "Fiz o primeiro passo." : "I did the first step."
+        }
+        let rest = remainder.map { " (“\(shortened($0, maxCharacters: 80))”)" } ?? ""
+        return portuguese
+            ? "\(done) Para fazer o resto\(rest), conecte um modelo de texto (ChatGPT, Claude ou Gemini) em Ajustes › Provedores."
+            : "\(done) To do the rest\(rest), connect a text model (ChatGPT, Claude or Gemini) in Settings › Providers."
+    }
+
+    /// The decision model gave no answer and no text model can take over.
+    public static func decisionUnavailable(
+        _ problem: DecisionProblem,
+        preferredLanguages: [String] = Locale.preferredLanguages
+    ) -> String {
+        let portuguese = isPortuguese(preferredLanguages)
+        switch problem {
+        case .notConfigured:
+            return needsTextModel(preferredLanguages: preferredLanguages)
+        case .timedOut:
+            return portuguese
+                ? "O modelo de decisão demorou demais para responder. Tente de novo; com um modelo de texto conectado, eu teria outro caminho."
+                : "The decision model took too long to answer. Try again; with a text model connected I would have another way."
+        case .failed:
+            return portuguese
+                ? "O modelo de decisão não respondeu. Confira a conexão e a chave em Ajustes › Provedores."
+                : "The decision model did not answer. Check the connection and the key in Settings › Providers."
+        }
+    }
+
+    /// The text model answered, but with nothing that is an action (prose, a refusal): nothing was done.
+    public static func plannerGaveNoAction(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages)
+            ? "O modelo de texto respondeu sem nenhuma ação que eu possa fazer. Tente de novo ou escolha um modelo maior em Ajustes › Provedores."
+            : "The text model answered without any action I can take. Try again or pick a larger model in Settings › Providers."
+    }
+
+    /// The text model said `done` before anything was done in the turn: the request is not served, and the
+    /// person is told so instead of the pill closing without a word.
+    public static func plannerDoneWithoutActing(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages)
+            ? "O modelo de texto disse que já estava tudo feito, mas eu não fiz nada. Tente de novo ou diga o pedido de outro jeito."
+            : "The text model said everything was already done, but I did nothing. Try again or say the request another way."
+    }
+
+    /// Why the text model gave no plan, for the pill. Nil for an error that is not the model's
+    /// (the caller keeps its own wording). Never quotes the server's message: it can echo anything.
+    public static func textModelFailure(
+        _ error: Error,
+        preferredLanguages: [String] = Locale.preferredLanguages
+    ) -> String? {
+        let pt = isPortuguese(preferredLanguages)
+        if let timedOut = error as? TextModelTimedOut {
+            let seconds = max(1, Int(timedOut.limit.components.seconds))
+            switch timedOut.phase {
+            case .firstText:
+                return pt
+                    ? "O modelo de texto demorou demais para responder (\(timedOut.providerName), mais de \(seconds) s). Tente de novo ou escolha um modelo mais rápido em Ajustes › Provedores."
+                    : "The text model took too long to answer (\(timedOut.providerName), over \(seconds) s). Try again or pick a faster model in Settings › Providers."
+            case .stalled:
+                return pt
+                    ? "O modelo de texto parou de responder no meio do plano (\(timedOut.providerName)). Tente de novo ou escolha outro modelo em Ajustes › Provedores."
+                    : "The text model stopped answering halfway through the plan (\(timedOut.providerName)). Try again or pick another model in Settings › Providers."
+            }
+        }
+        guard let error = error as? VersaillesError else { return nil }
+        switch error {
+        case .timeout:
+            return pt
+                ? "O modelo de texto demorou demais para responder. Tente de novo ou escolha um modelo mais rápido em Ajustes › Provedores."
+                : "The text model took too long to answer. Try again or pick a faster model in Settings › Providers."
+        case .http(401, _), .http(403, _):
+            return pt
+                ? "O modelo de texto recusou a chave. Confira a chave em Ajustes › Provedores."
+                : "The text model refused the key. Check the key in Settings › Providers."
+        case .http(402, _):
+            return pt
+                ? "O modelo de texto recusou o pedido por falta de créditos ou de plano. Confira a sua conta do provedor."
+                : "The text model refused the request for lack of credits or plan. Check your provider account."
+        case .http(404, _):
+            return pt
+                ? "O modelo de texto escolhido não existe para essa chave. Confira o nome do modelo em Ajustes › Provedores."
+                : "The chosen text model does not exist for this key. Check the model name in Settings › Providers."
+        case .http(429, _):
+            return pt
+                ? "O modelo de texto atingiu o limite de uso. Aguarde um pouco e tente de novo."
+                : "The text model hit its usage limit. Wait a little and try again."
+        case let .http(status, _) where (500...599).contains(status):
+            return modelDown(pt)
+        case .providerUnavailable:
+            return modelDown(pt)
+        case .network:
+            return pt
+                ? "Não consegui falar com o modelo de texto. Confira sua conexão com a internet."
+                : "I could not reach the text model. Check your internet connection."
+        case .decoding:
+            return pt
+                ? "O modelo de texto mandou uma resposta que não consegui ler. Tente de novo ou escolha outro modelo em Ajustes › Provedores."
+                : "The text model sent an answer I could not read. Try again or pick another model in Settings › Providers."
+        case .invalidInput:
+            // The plan parser gives up on an answer made of lines that are not actions.
+            return pt
+                ? "O modelo de texto respondeu num formato que não sei seguir. Tente de novo ou escolha outro modelo em Ajustes › Provedores."
+                : "The text model answered in a format I cannot follow. Try again or pick another model in Settings › Providers."
+        case .http, .cancelled, .unsupported, .missingCapability, .permissionDenied, .system, .elementNotFound:
+            return nil
+        }
+    }
+
+    private static func modelDown(_ portuguese: Bool) -> String {
+        portuguese
+            ? "O modelo de texto está fora do ar agora (o serviço respondeu com erro). Tente de novo ou escolha outro modelo em Ajustes › Provedores."
+            : "The text model is down right now (the service answered with an error). Try again or pick another model in Settings › Providers."
+    }
+
+    /// Why a spoken or typed request ended with nothing done, for a turn the person started on purpose.
+    public enum NotARequestReason: Sendable {
+        /// Nothing usable was heard (a sound, one short word).
+        case nothingHeard
+        /// It began a command and stopped ("abre o").
+        case incomplete
+        /// It did not read as a request to the assistant.
+        case notACommand
+    }
+
+    /// The pill's answer when the request was set aside without any action: never silence.
+    public static func notARequest(
+        _ reason: NotARequestReason,
+        preferredLanguages: [String] = Locale.preferredLanguages
+    ) -> String {
+        let pt = isPortuguese(preferredLanguages)
+        switch reason {
+        case .nothingHeard:
+            return pt
+                ? "Não ouvi um pedido. Segure o atalho e diga o que fazer, por exemplo: “abre o Notas”."
+                : "I did not hear a request. Hold the shortcut and say what to do, for example: “open Notes”."
+        case .incomplete:
+            return pt
+                ? "O pedido ficou pela metade. Diga de novo, inteiro, por exemplo: “abre o Notas”."
+                : "The request was cut short. Say it again in full, for example: “open Notes”."
+        case .notACommand:
+            return pt
+                ? "Não entendi isso como um pedido. Comece pelo que fazer, por exemplo: “abre o Notas e escreve…”."
+                : "I did not take that as a request. Start with what to do, for example: “open Notes and write…”."
+        }
+    }
+
+    /// A volume request: the action contract has no volume keys yet, so nothing can be done.
+    /// The app the request opened did not come to the front in time, so its shortcut was not sent anywhere.
+    public static func openedApplicationNotInFront(
+        _ name: String,
+        preferredLanguages: [String] = Locale.preferredLanguages
+    ) -> String {
+        isPortuguese(preferredLanguages)
+            ? "O app \(name) não ficou na frente a tempo, então não usei o atalho. Tente de novo."
+            : "\(name) did not come to the front in time, so I did not use the shortcut. Try again."
+    }
+
+    /// The text model stopped while its text was being typed: part of it is on the screen.
+    /// What the pill says while text is written straight into the item the request created: short, in the
+    /// system's language.
+    public static func writing(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages) ? "Escrevendo" : "Writing"
+    }
+
+    public static func directWriteStopped(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages)
+            ? "Comecei a escrever, mas o modelo de texto parou de responder. Confira o que ficou escrito."
+            : "I started writing, but the text model stopped answering. Check what was written."
+    }
+
+    public static func volumeNotSupported(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages)
+            ? "Ainda não consigo mudar o volume. Use as teclas de volume do teclado."
+            : "I cannot change the volume yet. Use the volume keys on the keyboard."
+    }
+
+    /// The app in front could not be read (it may be Versailles itself), so there is nothing to plan from.
+    public static func noScreenToPlan(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages)
+            ? "Não consegui ler a janela em frente. Clique no app que você quer usar e peça de novo."
+            : "I could not read the window in front. Click the app you want to use and ask again."
+    }
+
+    private static func shortened(_ text: String, maxCharacters: Int) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count > maxCharacters else { return trimmed }
+        return String(trimmed.prefix(maxCharacters - 1)) + "…"
+    }
+
+    private static func joined(_ names: [String], last conjunction: String) -> String {
+        guard let final = names.last, names.count > 1 else { return names.first ?? "" }
+        return names.dropLast().joined(separator: ", ") + " \(conjunction) " + final
+    }
+}

@@ -5,7 +5,7 @@ import VersaillesCore
 import VersaillesTestSupport
 
 /// Jev wire tests over `MockHTTPTransport` (no network). Fixtures follow the
-/// **real** wire measured live in the Saint-Simon review: `score` criteria
+/// **real** wire measured live in the review: `score` criteria
 /// is a flat list of levels, answers carry `legend`/`probabilities`, and
 /// `box` needs `state` as an object referencing the image asset.
 @Suite("JevDecisionProvider")

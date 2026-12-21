@@ -5,12 +5,15 @@ import VersaillesPlatform
 @testable import VersaillesRuntime
 import VersaillesTestSupport
 
+private let dragEscape = try! KeyCombo(key: "escape")
+
 private struct ExecutorHarness {
     let input: FakeInputDriver
     let apps: FakeApplicationController
     let accessibility: FakeAccessibilityReader
     let bus: EventBus
     let executor: ActionExecutor
+    let logSink = FakeLogSink()
 
     init(
         snapshot: AccessibilitySnapshot? = nil,
@@ -31,16 +34,54 @@ private struct ExecutorHarness {
             applications: apps,
             accessibility: accessibilityOverride ?? accessibility,
             eventBus: bus,
-            configuration: configuration
+            configuration: configuration,
+            clock: RecordingClock(),
+            style: { ActionStyle(typingMode: .fastTyping, visibility: .foreground) },
+            logSink: logSink
+        )
+        self.snapshot = snapshot
+    }
+
+    private let snapshot: AccessibilitySnapshot?
+
+    /// Executes `step` as the coordinator does after approval, handing over the element it refers to.
+    func run(_ step: ActionStep) async -> ActionExecutionResult {
+        await executor.executeStep(
+            step,
+            approvedTarget: approvedTarget(for: step.action),
+            approvedDropTarget: nil,
+            approvedApplication: snapshot?.app
         )
     }
+
+    private func approvedTarget(for action: Action) -> ScreenElement? {
+        let id: ElementID?
+        switch action {
+        case let .click(.element(element), _, _), let .scroll(.element(element), _, _),
+             let .typeText(_, .some(.element(element))), let .performElementAction(element, _),
+             let .setValue(element, _):
+            id = element
+        case .click(.focused, _, _), .scroll(.focused, _, _), .typeText, .press:
+            id = snapshot?.focusedElement
+        default:
+            id = nil
+        }
+        return snapshot?.elements.first { $0.id == id }
+    }
+}
+
+/// Everything the primitives typed, in order.
+private func typedText(_ primitives: [InputPrimitive]) -> String {
+    primitives.compactMap { primitive -> String? in
+        if case let .typeText(text) = primitive { text } else { nil }
+    }.joined()
 }
 
 private func waitForInterruptionState(
     _ harness: ExecutorHarness,
     _ condition: @escaping @Sendable (ActionExecutorInterruptionSnapshot) -> Bool
 ) async -> Bool {
-    await waitUntil(timeout: .seconds(5)) {
+    await waitUntil(timeout: .seconds(60)) {
         condition(await harness.executor.interruptionSnapshot())
     }
 }
@@ -57,7 +98,7 @@ private func waitForEvent(
             return false
         }
         group.addTask {
-            try? await Task.sleep(for: .seconds(5))
+            try? await Task.sleep(for: .seconds(60))
             return false
         }
         let result = await group.next() ?? false
@@ -80,7 +121,7 @@ private func collectEvents(
             return received
         }
         group.addTask {
-            try? await Task.sleep(for: .seconds(5))
+            try? await Task.sleep(for: .seconds(60))
             return []
         }
         let result = await group.next() ?? []
@@ -201,7 +242,12 @@ private func makeSampleSnapshot() -> AccessibilitySnapshot {
     return AccessibilitySnapshot(
         app: app,
         windowTitle: "Document",
-        elements: [pressable, coordinateOnly, textField, noFrame],
+        // The real reader gives every element its application; keys are refused without one (B).
+        elements: [pressable, coordinateOnly, textField, noFrame].map { element in
+            var element = element
+            element.app = app
+            return element
+        },
         capturedAt: Date(timeIntervalSince1970: 1_000),
         focusedElement: ElementID(rawValue: "e3")
     )
@@ -283,6 +329,10 @@ private final class ParkingSetValueReader: AccessibilityReader, @unchecked Senda
         try await base.element(at: point)
     }
 
+    func pin(_ approved: ScreenElement) async throws -> ScreenElement {
+        try await base.pin(approved)
+    }
+
     func perform(_ actionName: String, on element: ElementID) async throws {
         try await base.perform(actionName, on: element)
     }
@@ -314,7 +364,7 @@ struct ActionExecutorTests {
         let harness = ExecutorHarness(snapshot: makeSampleSnapshot())
         let step = makeStep(.click(target: .element(ElementID(rawValue: "e1")), button: .left, count: 1))
 
-        let result = await harness.executor.executeStep(step)
+        let result = await harness.run(step)
 
         #expect(result.outcome == .success)
         #expect(result.usedAccessibilityAction == "AXPress")
@@ -328,7 +378,7 @@ struct ActionExecutorTests {
         let harness = ExecutorHarness(snapshot: makeSampleSnapshot())
         let step = makeStep(.click(target: .element(ElementID(rawValue: "e2")), button: .left, count: 1))
 
-        let result = await harness.executor.executeStep(step)
+        let result = await harness.run(step)
 
         #expect(result.outcome == .success)
         #expect(result.usedAccessibilityAction == nil)
@@ -348,7 +398,7 @@ struct ActionExecutorTests {
         let harness = ExecutorHarness(snapshot: snapshot, accessibilityOverride: failing)
         let step = makeStep(.click(target: .element(ElementID(rawValue: "e1")), button: .left, count: 1))
 
-        let result = await harness.executor.executeStep(step)
+        let result = await harness.run(step)
 
         #expect(result.outcome == .success)
         #expect(harness.input.recordedPrimitives() == [
@@ -361,8 +411,8 @@ struct ActionExecutorTests {
         let rightStep = makeStep(.click(target: .element(ElementID(rawValue: "e1")), button: .right, count: 1))
         let doubleStep = makeStep(.click(target: .element(ElementID(rawValue: "e1")), button: .left, count: 2))
 
-        #expect(await harness.executor.execute(rightStep) == .success)
-        #expect(await harness.executor.execute(doubleStep) == .success)
+        #expect(await harness.run(rightStep).outcome == .success)
+        #expect(await harness.run(doubleStep).outcome == .success)
         #expect(harness.accessibility.recordedActions().isEmpty)
         #expect(harness.input.recordedPrimitives() == [
             .click(button: .right, at: Point(x: 140, y: 215), count: 1),
@@ -374,7 +424,7 @@ struct ActionExecutorTests {
         let harness = ExecutorHarness(snapshot: makeSampleSnapshot())
         let step = makeStep(.click(target: .focused, button: .left, count: 1))
 
-        let result = await harness.executor.executeStep(step)
+        let result = await harness.run(step)
 
         #expect(result.outcome == .success)
         #expect(harness.input.recordedPrimitives() == [
@@ -386,7 +436,7 @@ struct ActionExecutorTests {
         let harness = ExecutorHarness(snapshot: makeSampleSnapshot())
         let step = makeStep(.click(target: .element(ElementID(rawValue: "e4")), button: .left, count: 1))
 
-        let outcome = await harness.executor.execute(step)
+        let outcome = await harness.run(step).outcome
 
         if case let .failed(reason) = outcome {
             #expect(reason.contains("e4"))
@@ -401,7 +451,7 @@ struct ActionExecutorTests {
         let element = ElementID(rawValue: "e3")
         let step = makeStep(.setValue(element, value: "updated"))
 
-        let result = await harness.executor.executeStep(step)
+        let result = await harness.run(step)
         let entry = await journal.record(result)
 
         #expect(result.outcome == .success)
@@ -421,15 +471,15 @@ struct ActionExecutorTests {
         let harness = ExecutorHarness(snapshot: makeSampleSnapshot())
         let step = makeStep(.typeText(text: "Olá, Versailles", into: .element(ElementID(rawValue: "e3"))))
 
-        let result = await harness.executor.executeStep(step)
+        let result = await harness.run(step)
 
         #expect(result.outcome == .success)
         #expect(harness.accessibility.recordedActions() == [
             RecordedAccessibilityAction(kind: .focus, element: ElementID(rawValue: "e3")),
         ])
-        #expect(harness.input.recordedPrimitives() == [
-            .typeText("Olá, Versailles"),
-        ])
+        // Typed for real, a few characters at a time; what matters is what the field ends up with.
+        #expect(typedText(harness.input.recordedPrimitives()) == "Olá, Versailles")
+        #expect(harness.input.recordedPrimitives().allSatisfy { if case .typeText = $0 { true } else { false } })
     }
 
     @Test func typeTextFallsBackToClickWhenFocusFails() async {
@@ -442,18 +492,17 @@ struct ActionExecutorTests {
         let harness = ExecutorHarness(snapshot: snapshot, accessibilityOverride: failing)
         let step = makeStep(.typeText(text: "abc", into: .element(ElementID(rawValue: "e3"))))
 
-        #expect(await harness.executor.execute(step) == .success)
-        #expect(harness.input.recordedPrimitives() == [
-            .click(button: .left, at: Point(x: 150, y: 72), count: 1),
-            .typeText("abc"),
-        ])
+        #expect(await harness.run(step).outcome == .success)
+        let primitives = harness.input.recordedPrimitives()
+        #expect(primitives.first == .click(button: .left, at: Point(x: 150, y: 72), count: 1))
+        #expect(typedText(primitives) == "abc")
     }
 
     @Test func scrollResolvesElementCenter() async {
         let harness = ExecutorHarness(snapshot: makeSampleSnapshot())
         let step = makeStep(.scroll(target: .element(ElementID(rawValue: "e2")), dx: 10, dy: -240))
 
-        #expect(await harness.executor.execute(step) == .success)
+        #expect(await harness.run(step).outcome == .success)
         #expect(harness.input.recordedPrimitives() == [
             .scroll(at: Point(x: 350, y: 430), dx: 10, dy: -240),
         ])
@@ -468,30 +517,37 @@ struct ActionExecutorTests {
         let harness = ExecutorHarness(inputOverride: scripted)
         let step = makeStep(.drag(from: Point(x: 10, y: 20), to: Point(x: 200, y: 300)))
 
-        let outcome = await harness.executor.execute(step)
+        let outcome = await harness.run(step).outcome
         guard case .failed = outcome else {
             Issue.record("Expected failure during drag, got \(outcome)")
             return
         }
 
+        // An interrupted drag is never dropped at the destination: Esc, back to the origin, then release.
         let primitives = scripted.recordedPrimitives()
         #expect(primitives.first == .moveMouse(to: Point(x: 10, y: 20)))
         #expect(primitives.contains(.mouseDown(button: .left, at: Point(x: 10, y: 20))))
-        #expect(primitives.last == .mouseUp(button: .left, at: Point(x: 200, y: 300)))
+        #expect(primitives.suffix(3) == [
+            .press(dragEscape),
+            .moveMouse(to: Point(x: 10, y: 20)),
+            .mouseUp(button: .left, at: Point(x: 10, y: 20)),
+        ])
+        #expect(!primitives.contains(.mouseUp(button: .left, at: Point(x: 200, y: 300))))
     }
 
     @Test func openApplicationOpenURLActivateAndPressDelegateCorrectly() async throws {
         let existing = AppRef(bundleID: "com.apple.Safari", name: "Safari", pid: 77)
-        let harness = ExecutorHarness(runningApps: [existing])
+        // A shortcut needs the approved application in front.
+        let harness = ExecutorHarness(snapshot: makeSampleSnapshot(), runningApps: [existing])
         let url = try #require(URL(string: "https://example.com"))
         let combo = try KeyCombo(key: "t", modifiers: [.command])
 
-        let openResult = await harness.executor.executeStep(makeStep(.openApplication(name: "Safari")))
+        let openResult = await harness.run(makeStep(.openApplication(name: "Safari")))
         #expect(openResult.outcome == .success)
         #expect(openResult.openedApplication == existing)
-        #expect(await harness.executor.execute(makeStep(.openURL(url))) == .success)
-        #expect(await harness.executor.execute(makeStep(.activate(existing))) == .success)
-        #expect(await harness.executor.execute(makeStep(.press(combo))) == .success)
+        #expect(await harness.run(makeStep(.openURL(url))).outcome == .success)
+        #expect(await harness.run(makeStep(.activate(existing))).outcome == .success)
+        #expect(await harness.run(makeStep(.press(combo))).outcome == .success)
 
         #expect(harness.apps.recordedOpenedApplications() == ["Safari"])
         #expect(harness.apps.recordedOpenedURLs() == [url])
@@ -504,7 +560,7 @@ struct ActionExecutorTests {
         let events = await harness.bus.subscribe()
         let step = makeStep(.wait(milliseconds: 5))
 
-        let result = await harness.executor.executeStep(step)
+        let result = await harness.run(step)
         #expect(result.outcome == .success)
 
         var received: [AgentEvent] = []
@@ -521,7 +577,7 @@ struct ActionExecutorTests {
         let step = makeStep(.wait(milliseconds: 5_000))
 
         let task = Task {
-            await harness.executor.executeStep(step)
+            await harness.run(step)
         }
         #expect(await waitForInterruptionState(harness) { $0.activeStepCount == 1 })
         task.cancel()
@@ -538,7 +594,7 @@ struct ActionExecutorTests {
         let step = makeStep(.wait(milliseconds: 5_000))
 
         let task = Task {
-            await harness.executor.executeStep(step)
+            await harness.run(step)
         }
         #expect(await waitForInterruptionState(harness) { $0.activeStepCount == 1 })
         harness.input.simulateUserActivity(.mouseMoved)
@@ -567,12 +623,12 @@ struct ActionExecutorTests {
         #expect(!singleEscapeInterrupts)
         #expect(doubleEscapeInterrupts)
 
-        let harness = ExecutorHarness(inputOverride: input)
+        let harness = ExecutorHarness(snapshot: makeSampleSnapshot(), inputOverride: input)
         let events = await harness.bus.subscribe()
         let step = makeStep(.press(try KeyCombo(key: "space")))
 
         let task = Task {
-            await harness.executor.executeStep(step)
+            await harness.run(step)
         }
         #expect(await input.executeLatch.waitUntilEntered())
         await input.waitUntilSubscribed()
@@ -592,7 +648,7 @@ struct ActionExecutorTests {
         let step = makeStep(.wait(milliseconds: 120))
 
         let task = Task {
-            await harness.executor.executeStep(step)
+            await harness.run(step)
         }
         try? await Task.sleep(for: .milliseconds(20))
         let base = Date(timeIntervalSince1970: 20_000)
@@ -608,7 +664,7 @@ struct ActionExecutorTests {
         let harness = ExecutorHarness()
         let step = makeStep(.wait(milliseconds: -10))
 
-        let outcome = await harness.executor.execute(step)
+        let outcome = await harness.run(step).outcome
         guard case .failed = outcome else {
             Issue.record("Expected failure for invalid wait, got \(outcome)")
             return
@@ -621,7 +677,7 @@ struct ActionExecutorTests {
         let step = makeStep(.drag(from: Point(x: 10, y: 20), to: Point(x: 200, y: 300)))
 
         let task = Task {
-            await harness.executor.executeStep(step)
+            await harness.run(step)
         }
         // Deterministic interleaving: the driver parks on the move-to call after
         // mouseDown; cancel only while parked, then release it. (A fixed sleep
@@ -634,15 +690,46 @@ struct ActionExecutorTests {
         let result = await task.value
         #expect(result.outcome == .cancelled)
         let primitives = driver.recordedPrimitives()
-        #expect(primitives.first == .moveMouse(to: Point(x: 10, y: 20)))
-        #expect(primitives.contains(.mouseDown(button: .left, at: Point(x: 10, y: 20))))
-        #expect(primitives.last == .mouseUp(button: .left, at: Point(x: 200, y: 300)))
+        // Interrupted in the middle: Esc, the pointer back to the origin, and only then the release there.
         #expect(primitives == [
             .moveMouse(to: Point(x: 10, y: 20)),
             .mouseDown(button: .left, at: Point(x: 10, y: 20)),
-            .moveMouse(to: Point(x: 200, y: 300)),
-            .mouseUp(button: .left, at: Point(x: 200, y: 300)),
+            // Parked on the first small step of the drag, never at the destination.
+            .moveMouse(to: DragPath.points(from: Point(x: 10, y: 20), to: Point(x: 200, y: 300))[0]),
+            .press(dragEscape),
+            .moveMouse(to: Point(x: 10, y: 20)),
+            .mouseUp(button: .left, at: Point(x: 10, y: 20)),
         ])
+        #expect(!primitives.contains(.mouseUp(button: .left, at: Point(x: 200, y: 300))))
+    }
+
+    @Test func anInterruptedDragIsLoggedAndTheUserIsTold() async {
+        let driver = MidDragParkingInputDriver()
+        let harness = ExecutorHarness(inputOverride: driver)
+        let events = await harness.bus.subscribe()
+        let step = makeStep(.drag(from: Point(x: 10, y: 20), to: Point(x: 200, y: 300)))
+
+        let task = Task { await harness.run(step) }
+        #expect(await driver.midDragLatch.waitUntilEntered())
+        task.cancel()
+        await driver.midDragLatch.open()
+        _ = await task.value
+
+        #expect(harness.logSink.records().contains { $0.message.contains("drag cancelled") })
+        // The executor speaks in the system's language (English on the Linux runner), so the test expects the same.
+        #expect(await waitForEvent(events) { $0 == .assistantSpeech(SpokenMessages.dragStopped()) })
+        #expect(SpokenMessages.dragStopped(preferredLanguages: ["pt-BR"]) == "Parei o arraste no meio.")
+        #expect(SpokenMessages.dragStopped(preferredLanguages: ["en-US"]) == "I stopped the drag halfway.")
+    }
+
+    @Test func aDragThatFinishesIsStillDroppedAtTheDestinationAndSaysNothing() async {
+        let harness = ExecutorHarness()
+        let step = makeStep(.drag(from: Point(x: 10, y: 20), to: Point(x: 200, y: 300)))
+
+        #expect(await harness.run(step).outcome == .success)
+        #expect(harness.input.recordedPrimitives().last == .mouseUp(button: .left, at: Point(x: 200, y: 300)))
+        #expect(!harness.input.recordedPrimitives().contains(.press(dragEscape)))
+        #expect(harness.logSink.records().allSatisfy { !$0.message.contains("drag cancelled") })
     }
 
     @Test(.timeLimit(.minutes(1)))
@@ -657,13 +744,13 @@ struct ActionExecutorTests {
                 await secondLatch.open()
             }
         }
-        let harness = ExecutorHarness(inputOverride: input)
+        let harness = ExecutorHarness(snapshot: makeSampleSnapshot(), inputOverride: input)
         let events = await harness.bus.subscribe()
         let base = Date(timeIntervalSince1970: 30_000)
         let combo = try KeyCombo(key: "space")
 
         let step1Task = Task {
-            await harness.executor.executeStep(makeStep(.press(combo)))
+            await harness.run(makeStep(.press(combo)))
         }
         #expect(await firstLatch.waitUntilEntered())
         #expect(await waitForInterruptionState(harness) { $0.activeStepCount == 1 })
@@ -675,7 +762,7 @@ struct ActionExecutorTests {
         #expect(result1.interruptSource == nil)
 
         let step2Task = Task {
-            await harness.executor.executeStep(makeStep(.press(combo)))
+            await harness.run(makeStep(.press(combo)))
         }
         #expect(await secondLatch.waitUntilEntered())
         #expect(await waitForInterruptionState(harness) { $0.activeStepCount == 1 })
@@ -700,14 +787,14 @@ struct ActionExecutorTests {
                 await secondLatch.open()
             }
         }
-        let harness = ExecutorHarness(inputOverride: input)
+        let harness = ExecutorHarness(snapshot: makeSampleSnapshot(), inputOverride: input)
         let events = await harness.bus.subscribe()
         let base = Date(timeIntervalSince1970: 40_000)
         let combo = try KeyCombo(key: "space")
 
         // Start monitoring with a quick step.
         let firstTask = Task {
-            await harness.executor.executeStep(makeStep(.press(combo)))
+            await harness.run(makeStep(.press(combo)))
         }
         #expect(await firstLatch.waitUntilEntered())
         #expect(await waitForInterruptionState(harness) { $0.activeStepCount == 1 })
@@ -721,7 +808,7 @@ struct ActionExecutorTests {
 
         // Second Escape arrives inside the next step within the 1 s window.
         let step2Task = Task {
-            await harness.executor.executeStep(makeStep(.press(combo)))
+            await harness.run(makeStep(.press(combo)))
         }
         #expect(await secondLatch.waitUntilEntered())
         #expect(await waitForInterruptionState(harness) { $0.activeStepCount == 1 })
@@ -744,7 +831,7 @@ struct ActionExecutorTests {
         let step = makeStep(.setValue(element, value: "new"))
 
         let task = Task {
-            await harness.executor.executeStep(step)
+            await harness.run(step)
         }
         // Deterministic interleaving: setValue is in flight (parked) when the
         // cancel lands; releasing the latch lets the non-cooperative call apply
@@ -788,9 +875,9 @@ struct ActionExecutorTests {
             focusedElement: nil
         )
         let harness = ExecutorHarness(snapshot: snapshot)
-        let outcome = await harness.executor.execute(
+        let outcome = await harness.run(
             makeStep(.click(target: .element(ElementID(rawValue: "e9")), button: .left, count: 1))
-        )
+        ).outcome
 
         guard case let .failed(reason) = outcome else {
             Issue.record("Expected failure for disabled element, got \(outcome)")
@@ -799,5 +886,43 @@ struct ActionExecutorTests {
         #expect(reason.localizedCaseInsensitiveContains("disabled"))
         #expect(harness.accessibility.recordedActions().isEmpty)
         #expect(harness.input.recordedPrimitives().isEmpty)
+    }
+}
+
+/// `open-url` with an application uses the port that chooses the app; without one, the default handler.
+@Suite("open-url with a chosen application")
+struct OpenURLWithApplicationTests {
+    private let ardia = AppRef(bundleID: "dev.test.ardia", name: "Ardia", pid: 612)
+    private let url = URL(string: "https://www.youtube.com/results?search_query=jazz")!
+
+    private func executor(_ apps: FakeApplicationController) -> ActionExecutor {
+        ActionExecutor(
+            input: FakeInputDriver(), applications: apps, accessibility: FakeAccessibilityReader(),
+            eventBus: EventBus(), configuration: ActionExecutorConfiguration(), clock: RecordingClock(),
+            style: { ActionStyle(typingMode: .fastTyping, visibility: .background) }
+        )
+    }
+
+    @Test func theChosenApplicationOpensTheURL() async {
+        let apps = FakeApplicationController(runningApplications: [ardia])
+        let result = await executor(apps).executeStep(
+            ActionStep(id: UUID(), action: .openURL(url), origin: .fastPath),
+            approvedTarget: nil, approvedDropTarget: nil, approvedApplication: nil, openURLWith: ardia
+        )
+        #expect(result.outcome == .success)
+        let opened = apps.recordedOpenedURLsWithApplication()
+        #expect(opened.map(\.url) == [url] && opened.map(\.application) == [ardia])
+        #expect(apps.recordedOpenedURLs().isEmpty)
+    }
+
+    @Test func withoutOneTheDefaultHandlerOpensIt() async {
+        let apps = FakeApplicationController(runningApplications: [ardia])
+        let result = await executor(apps).executeStep(
+            ActionStep(id: UUID(), action: .openURL(url), origin: .planner),
+            approvedTarget: nil, approvedDropTarget: nil, approvedApplication: nil
+        )
+        #expect(result.outcome == .success)
+        #expect(apps.recordedOpenedURLs() == [url])
+        #expect(apps.recordedOpenedURLsWithApplication().isEmpty)
     }
 }

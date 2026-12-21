@@ -58,6 +58,9 @@ public protocol ScreenSource: Sendable {
 }
 
 /// Constraints for an accessibility snapshot query.
+///
+/// The element with the keyboard focus is always part of the result, whatever the filters say, unless
+/// `maxElements` is 0: keyboard input is only sent to a focused element that was seen and approved.
 public struct AccessibilityQuery: Hashable, Codable, Sendable {
     public var app: AppRef?
     public var maxElements: Int
@@ -137,6 +140,17 @@ public enum FrontmostResolution: Hashable, Sendable {
 /// For it, `frontmostApplication()` is nil, `frontmostResolution()` is `.ownProcess`, `snapshot` is an
 /// empty snapshot of the own application, a hit test over an own window is a synthetic own surface without
 /// a handle, and `changes(for:)` finishes at once (`docs/arquitetura/contratos.md`).
+/// `AccessibilityReader.perform` sent the action, and the application answered with an error that does not
+/// prove it refused: the element left during the action, or a generic failure.
+/// The action may have happened, so it must not be repeated another way, such as a real click.
+public enum AccessibilityActionError: Error, Hashable, Sendable {
+    case unconfirmed(ElementID, action: String)
+    /// The action was never sent: the check that comes before it failed (the application did not answer the
+    /// question of which actions the element offers). Nothing happened, so unlike ``unconfirmed(_:action:)``
+    /// this is a plain failure and never "may have worked".
+    case notSent(ElementID, action: String)
+}
+
 public protocol AccessibilityReader: Sendable {
     /// Returns the frontmost application, when one exists; nil when unknown or when Versailles is in front.
     func frontmostApplication() async throws -> AppRef?
@@ -149,6 +163,16 @@ public protocol AccessibilityReader: Sendable {
     /// Returns the deepest element of `app` at a global screen point. The request is addressed to `app`
     /// alone, so callers that know the target application should prefer this to `element(at:)`.
     func element(at point: Point, in app: AppRef) async throws -> ScreenElement?
+    /// Binds an element approved from an earlier snapshot to its live handle, without reading the tree again.
+    ///
+    /// Re-reads that one element and throws `ApprovedElementError` unless it is still the approved one
+    /// (`ElementIdentity`). The result carries the live attributes and an id that names this very handle in
+    /// `perform`, `setValue` and `focus`, even if a later snapshot reuses the approved id for another control.
+    /// Passing that result back checks the same handle again, against its last attributes, and keeps its id.
+    func pin(_ approved: ScreenElement) async throws -> ScreenElement
+    /// `pin`, plus proof that a real click at `point` would reach the element or something inside it.
+    /// Throws `ApprovedElementError.covered` when anything else is there.
+    func pin(_ approved: ScreenElement, at point: Point) async throws -> ScreenElement
     /// Performs a named accessibility action on an element.
     func perform(_ actionName: String, on element: ElementID) async throws
     /// Sets the value of an element.
@@ -165,6 +189,21 @@ extension AccessibilityReader {
     public func frontmostResolution() async throws -> FrontmostResolution {
         guard let app = try await frontmostApplication() else { return .unknown }
         return .external(app)
+    }
+
+    /// Default for readers that keep no element handles: fails closed, so nothing is acted on by id alone.
+    public func pin(_ approved: ScreenElement) async throws -> ScreenElement {
+        throw VersaillesError.unsupported("This accessibility reader cannot act on approved elements")
+    }
+
+    /// Default for readers whose hit test cannot tell what contains what: the element hit must itself be the
+    /// approved one.
+    public func pin(_ approved: ScreenElement, at point: Point) async throws -> ScreenElement {
+        let live = try await pin(approved)
+        guard let hit = try await element(at: point), ElementIdentity.mismatch(approved: live, live: hit) == nil else {
+            throw ApprovedElementError.covered(approved.id)
+        }
+        return live
     }
 
     /// Default for readers without a per-application hit test: the global hit, unless it is known to

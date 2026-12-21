@@ -7,7 +7,7 @@ import VersaillesCore
 /// Keys are read from the environment (the caller uses `scripts/with-keys.sh`
 /// with `~/.config/versailles/keys.env`); they are never printed.
 ///
-/// These exercise the full batch shapes the Saint-Simon review found broken
+/// These exercise the full batch shapes the review found broken
 /// live: `score` with a levels list on both providers, and `box` with
 /// speech + image on Jev (400 before the fix).
 @Suite("LiveDecisions", .enabled(if: ProcessInfo.processInfo.environment["VERSAILLES_LIVE"] == "1"))

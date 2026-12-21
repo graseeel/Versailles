@@ -5,7 +5,7 @@ import Testing
 import VersaillesCore
 import VersaillesPlatform
 
-// Lifecycle tests for EngineAudioInput (Dangeau residual A1).
+// Lifecycle tests for EngineAudioInput.
 //
 // The microphone permission probe is injected, so these tests run without
 // hardware or TCC: a denied probe proves a start reached the permission
@@ -220,7 +220,7 @@ struct EngineAudioInputLifecycleTests {
         await input.stop()
     }
 
-    /// C1 (Dangeau, low): immediate resume — a new `start` right after
+    /// C1: immediate resume — a new `start` right after
     /// `stop`, while the previous starter is still parked in the permission
     /// prompt, must claim the slot at once instead of waiting for the
     /// cancelled starter to unwind. Removing the slot release in `stop()`

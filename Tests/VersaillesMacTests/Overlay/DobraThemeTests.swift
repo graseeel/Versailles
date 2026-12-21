@@ -184,7 +184,9 @@ extension DobraPanelTests {
         try #require(ready(), sourceLocation: sourceLocation)
     }
 
-    @Test func actionTextStaysVisibleBeforeRetractingWithMotion() async throws {
+    /// Shows the real pill window.
+    @Test(.enabled(if: TestEnvironment.realDesktop, TestEnvironment.realDesktopOnly))
+    func actionTextStaysVisibleBeforeRetractingWithMotion() async throws {
         let overlay = NotchOverlay(actionHoldDuration: .milliseconds(700), reduceMotion: { false })
         let began = ContinuousClock.now
         await overlay.show(state: .acting, detail: "Abrindo Calculadora…")
@@ -206,7 +208,9 @@ extension DobraPanelTests {
         try await waitUntil { visibleOverlayPanels.isEmpty }
     }
 
-    @Test func secondActionReplacesTextWithoutRetractingAndExtendsHold() async throws {
+    /// Shows the real pill window.
+    @Test(.enabled(if: TestEnvironment.realDesktop, TestEnvironment.realDesktopOnly))
+    func secondActionReplacesTextWithoutRetractingAndExtendsHold() async throws {
         let overlay = NotchOverlay(actionHoldDuration: .milliseconds(600), reduceMotion: { true })
         await overlay.show(state: .acting, detail: "Abrindo Calculadora…")
         await overlay.show(state: .idle, detail: nil)
@@ -234,7 +238,9 @@ extension DobraPanelTests {
         #expect(ContinuousClock.now - secondStarted >= .milliseconds(700))
     }
 
-    @Test func reducedMotionHoldsSameDurationWithoutDropAnimation() async throws {
+    /// Shows the real pill window.
+    @Test(.enabled(if: TestEnvironment.realDesktop, TestEnvironment.realDesktopOnly))
+    func reducedMotionHoldsSameDurationWithoutDropAnimation() async throws {
         let overlay = NotchOverlay(actionHoldDuration: .milliseconds(600), reduceMotion: { true })
         let began = ContinuousClock.now
         await overlay.show(state: .acting, detail: "Abrindo Safari…")
@@ -252,7 +258,9 @@ extension DobraPanelTests {
         #expect(ContinuousClock.now - began >= .milliseconds(700))
     }
 
-    @Test func urgentStateInterruptsActionHoldImmediately() async throws {
+    /// Shows the real pill window.
+    @Test(.enabled(if: TestEnvironment.realDesktop, TestEnvironment.realDesktopOnly))
+    func urgentStateInterruptsActionHoldImmediately() async throws {
         let overlay = NotchOverlay(actionHoldDuration: .seconds(5), reduceMotion: { true })
         await overlay.show(state: .acting, detail: "Abrindo Mail…")
         await overlay.show(state: .idle, detail: nil)
@@ -267,7 +275,9 @@ extension DobraPanelTests {
         try await waitUntil { visibleOverlayPanels.isEmpty }
     }
 
-    @Test func themeChangeInUserDefaultsUpdatesLivePillWithoutRestart() async throws {
+    /// Shows the real pill window.
+    @Test(.enabled(if: TestEnvironment.realDesktop, TestEnvironment.realDesktopOnly))
+    func themeChangeInUserDefaultsUpdatesLivePillWithoutRestart() async throws {
         let defaults = UserDefaults.standard
         let previous = defaults.object(forKey: PillThemeSettings.themeKey)
         defer {

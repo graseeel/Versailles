@@ -6,10 +6,10 @@ import Testing
 import VersaillesCore
 import VersaillesPlatform
 
-// Regression group for Dangeau review 1b (achados 4, 9, 11 — P1/P2/P3 probes).
+// Regression group for speech review 1b (achados 4, 9, 11 — P1/P2/P3 probes).
 // These tests assert the CORRECT behaviour; they fail on the pre-fix code.
 
-@Suite("Dangeau regression: stereo interleaved (P1)")
+@Suite("Speech regression: stereo interleaved (P1)")
 struct StereoInterleavedRegressionTests {
     private func pcm16Interleaved(frames: [(Int16, Int16)]) -> (AVAudioFormat, Data) {
         var bytes = [UInt8]()
@@ -124,7 +124,7 @@ struct StereoInterleavedRegressionTests {
     }
 }
 
-@Suite("Dangeau regression: RMS Int16 buffer (P3)")
+@Suite("Speech regression: RMS Int16 buffer (P3)")
 struct RMSInt16RegressionTests {
     @Test("RMSLevel.level(of: AVAudioPCMBuffer) reads Int16 buffers")
     func rmsInt16Buffer() throws {
@@ -157,7 +157,7 @@ struct RMSInt16RegressionTests {
     }
 }
 
-@Suite("Dangeau regression: float to PCM16 rounding (P2)")
+@Suite("Speech regression: float to PCM16 rounding (P2)")
 struct FloatToPCM16RoundingTests {
     private func encodeFloat(_ samples: [Float]) throws -> Data {
         let formatAV = try #require(AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false))
@@ -192,7 +192,7 @@ struct FloatToPCM16RoundingTests {
     }
 }
 
-@Suite("Dangeau regression: non-cooperative withTimeout (residual A2)")
+@Suite("Speech regression: non-cooperative withTimeout (residual A2)")
 struct WithTimeoutRegressionTests {
     @Test("withTimeout returns before an operation that ignores cancellation finishes", .timeLimit(.minutes(1)))
     @available(macOS 26, *)
@@ -244,7 +244,7 @@ private actor StuckOperation {
 private struct TestSignalTimeout: Error {}
 
 private func waitForTestSignal(_ description: String, condition: @Sendable () async -> Bool) async throws {
-    let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+    let deadline = ContinuousClock.now.advanced(by: TestEnvironment.signalWaitLimit)
     while await !condition() {
         if ContinuousClock.now >= deadline {
             Issue.record("timed out waiting for \(description)")
@@ -254,7 +254,7 @@ private func waitForTestSignal(_ description: String, condition: @Sendable () as
     }
 }
 
-@Suite("Dangeau regression: concrete Apple types conform to frozen protocols (achado 3)")
+@Suite("Speech regression: concrete Apple types conform to frozen protocols (achado 3)")
 struct AppleConformanceRegressionTests {
     @Test("Apple providers are usable through SpeechToTextProvider/TextToSpeechProvider",
           .enabled("Locale pt-BR is not supported by SpeechTranscriber on this machine.") {

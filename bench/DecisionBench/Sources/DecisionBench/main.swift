@@ -23,6 +23,11 @@ if mode == "glide-self-test" {
     for failure in failures { FileHandle.standardError.write("glide-self-test: \(failure)\n".data(using: .utf8)!) }
     exit(1)
 }
+if mode == "image-latency" {
+    let dryRun = args.contains("--dry-run")
+    await runImageLatency(dryRun: dryRun, dataRoot: dataRoot)
+    exit(0)
+}
 let keys = Keys.load()
 let missingKeys = [
     keys.gemini.isEmpty ? "VERSAILLES_GEMINI_API_KEY" : nil,

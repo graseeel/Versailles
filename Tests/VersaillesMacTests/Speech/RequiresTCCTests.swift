@@ -10,7 +10,7 @@ import VersaillesProviders
 /// transcription tests that must NOT require it.
 ///
 /// Gates are real swift-testing skips via the `.enabled(if:)` trait
-/// (Dangeau residuals A5 and the missing-fixture failure):
+///:
 /// - `liveCapture` runs only when the Microphone permission is granted
 ///   for this process — in practice via VersaillesTestHost in the Aqua
 ///   session; otherwise it is reported as skipped with the reason, never

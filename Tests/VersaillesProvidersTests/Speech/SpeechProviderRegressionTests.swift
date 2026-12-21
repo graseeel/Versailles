@@ -4,9 +4,9 @@ import Testing
 import VersaillesCore
 import VersaillesTestSupport
 
-// Regression group for Dangeau review 1b (achados 6, 7, 8 — Q1/Q2/Q4 probes).
+// Regression group for speech review 1b (achados 6, 7, 8 — Q1/Q2/Q4 probes).
 
-@Suite("Dangeau regression: WAVEncoder malformed format (Q4)")
+@Suite("Speech regression: WAVEncoder malformed format (Q4)")
 struct WAVEncoderMalformedTests {
     @Test("NaN sample rate does not trap")
     func nanSampleRate() {
@@ -42,7 +42,7 @@ struct WAVEncoderMalformedTests {
     }
 }
 
-@Suite("Dangeau regression: OpenAI TTS odd-byte splits (Q1)")
+@Suite("Speech regression: OpenAI TTS odd-byte splits (Q1)")
 struct OpenAITTSOddSplitTests {
     private let base = URL(string: "https://example.com")!
     private let ttsURL = URL(string: "https://example.com/v1/audio/speech")!
@@ -91,7 +91,7 @@ struct OpenAITTSOddSplitTests {
     }
 }
 
-@Suite("Dangeau regression: OpenAI STT format validation (Q2)")
+@Suite("Speech regression: OpenAI STT format validation (Q2)")
 struct OpenAISTTFormatValidationTests {
     private let base = URL(string: "https://example.com")!
     private let sttURL = URL(string: "https://example.com/v1/audio/transcriptions")!

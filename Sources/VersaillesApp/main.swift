@@ -1,4 +1,5 @@
 import AppKit
+import VersaillesMac
 import VersaillesRuntime
 
 // SwiftPM launches a bare executable. Embed the launch metadata directly in Mach-O.

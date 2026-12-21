@@ -3,6 +3,9 @@ import Foundation
 /// Pure synchronous local router (fastpath.md §5, §7): stop -> addressing ->
 /// grammar -> planner/decision/ignore. No I/O; safe on partials and finals (§6).
 public struct FastPathEngine: Sendable {
+    /// `Transcript.providerID` of text typed into the invocation panel.
+    public static let typedProviderID = "keyboard"
+
     /// Tunables.
     public var config: FastPathConfig
     private let appResolver: (any FastPathApplicationResolving)?
@@ -55,10 +58,13 @@ public struct FastPathEngine: Sendable {
             || isAddressedQuestion(joinedAfter)
             || isQuestionShaped(joinedAfter)
             || joinedAfter.hasPrefix("e ") || joinedAfter.hasPrefix("and ")
-        let addressed = stripped.hasWakeWord || (sessionOpen && commandShaped)
+        // Text typed into the assistant's own panel is for the assistant, whatever its first word: the
+        // side-conversation filter exists for the microphone only.
+        let typed = transcript.providerID == Self.typedProviderID
+        let addressed = stripped.hasWakeWord || typed || (sessionOpen && commandShaped)
         // A bare wake word followed by a long declarative is not a command to
         // the assistant (corpus #169 "Versailles is really crowded today").
-        if stripped.hasWakeWord, !commandShaped, afterWake.count >= 4,
+        if stripped.hasWakeWord, !typed, !commandShaped, afterWake.count >= 4,
            !isPlannerShaped(joinedAfter) {
             return FastPathDecision(addressed: false, stop: false, route: .ignore, reason: .notAddressed)
         }
@@ -93,6 +99,22 @@ public struct FastPathEngine: Sendable {
 
         // 3) Grammar (§3). Composite -> planner (multiple dependent steps).
         let bodyNormalized = stripRequestLeadIns(joinedAfter)
+        if ["cria nova nota", "crie nova nota", "cria uma nova nota", "crie uma nova nota",
+            "create new note", "create a new note", "cria nova janela", "crie nova janela",
+            "cria uma nova janela", "crie uma nova janela", "create new window", "create a new window"].contains(bodyNormalized),
+           let combo = try? KeyCombo(key: "n", modifiers: [.command]) {
+            let reason = stripped.hasWakeWord ? FastPathReason.wakeWord : FastPathReason.openSessionCommand
+            return FastPathDecision(addressed: true, stop: false, route: .local, actions: [.press(combo)], reason: reason)
+        }
+        // Explicit @-mentioned application on a simple open/go command resolves directly
+        // by bundle ID without relying on fuzzy app-name recognition.
+        if let mentionedOpen = directMentionedOpenAction(
+            bodyNormalized: bodyNormalized,
+            mentions: transcript.mentionedApplications
+        ) {
+            let reason = stripped.hasWakeWord ? FastPathReason.wakeWord : FastPathReason.openSessionCommand
+            return FastPathDecision(addressed: true, stop: false, route: .local, actions: [mentionedOpen], reason: reason)
+        }
         let bodyOriginal = originalRemainderAfterWake(original: original, stripped: stripped, bodyNormalized: bodyNormalized)
         switch grammar.parse(
             normalized: bodyNormalized,
@@ -110,6 +132,44 @@ public struct FastPathEngine: Sendable {
         case let .decision(reason):
             return FastPathDecision(addressed: true, stop: false, route: .decision, actions: [], reason: reason)
         case let .noMatch(reason):
+            let bodyWords = TextNormalizer.words(bodyNormalized)
+            // A compound request that starts by opening an app: the opening and the instant "new item"
+            // shortcuts right after it run now, in order; the rest goes to the model with the screen they
+            // leave. Nothing of the request is dropped.
+            if reason == .compositeCommand, let split = CompoundRequest.leadingLocalSteps(
+                words: bodyWords,
+                original: bodyOriginal,
+                parse: { prefix, originalPrefix in
+                    grammar.parse(
+                        normalized: prefix, originalRemainder: originalPrefix,
+                        snapshot: snapshot, lastActionLine: lastActionLine
+                    )
+                }
+            ) {
+                guard let remainder = split.remainder else {
+                    return FastPathDecision(
+                        addressed: true, stop: false, route: .local,
+                        actions: split.actions, reason: .compositeCommand
+                    )
+                }
+                return FastPathDecision(
+                    addressed: true, stop: false, route: .planner,
+                    actions: split.actions, reason: .compositeCommand, remainder: remainder
+                )
+            }
+            // "entra no <site> e coloca X", "pesquisa X no <site>" with no browser named: the page opens locally
+            // in the default browser, as after "abre o <navegador>"; only the choice of what to play is left
+            // to the model. Which sites there are is `SearchSites.standard`.
+            if reason != .incompleteUtterance, let site = SearchSites.request(words: bodyWords, original: bodyOriginal) {
+                let local = stripped.hasWakeWord ? FastPathReason.wakeWord : FastPathReason.openSessionCommand
+                guard let remainder = site.remainder else {
+                    return FastPathDecision(addressed: true, stop: false, route: .local, actions: [site.action], reason: local)
+                }
+                return FastPathDecision(
+                    addressed: true, stop: false, route: .planner, actions: [site.action],
+                    reason: .compositeCommand, remainder: remainder
+                )
+            }
             if reason == .compositeCommand || reason == .openEndedTask {
                 return FastPathDecision(addressed: true, stop: false, route: .planner, actions: [], reason: reason)
             }
@@ -237,5 +297,53 @@ public struct FastPathEngine: Sendable {
         let tokens = remainder.split(separator: " ", omittingEmptySubsequences: false).map(String.init)
         guard dropCount < tokens.count else { return remainder }
         return tokens.dropFirst(dropCount).joined(separator: " ")
+    }
+
+    /// Resolves a single-intent open/go command targeting an explicitly `@`-mentioned application
+    /// directly to its bundle identifier without relying on name recognition.
+    private func directMentionedOpenAction(
+        bodyNormalized: String,
+        mentions: [MentionedApplication]
+    ) -> Action? {
+        guard mentions.count == 1 else { return nil }
+        let mention = mentions[0]
+        let bundleID = mention.bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !bundleID.isEmpty else { return nil }
+
+        let words = TextNormalizer.words(bodyNormalized)
+        guard let verb = words.first else { return nil }
+        let isOpen = ["abre", "abra", "abrir", "open"].contains(verb)
+        let isGo = ["vai", "go"].contains(verb)
+        guard isOpen || isGo else { return nil }
+
+        var rest = Array(words.dropFirst())
+        if isGo, let first = rest.first, ["para", "to", "for"].contains(first) {
+            rest.removeFirst()
+        }
+        if let first = rest.first, ["o", "a", "os", "as", "um", "uma", "the", "an"].contains(first) {
+            rest.removeFirst()
+        }
+        while !rest.isEmpty {
+            if rest.suffix(2) == ["por", "favor"]
+                || rest.suffix(2) == ["pra", "mim"]
+                || rest.suffix(2) == ["para", "mim"]
+                || rest.suffix(2) == ["for", "me"] {
+                rest.removeLast(2)
+            } else if let last = rest.last, last == "please" {
+                rest.removeLast()
+            } else {
+                break
+            }
+        }
+        guard !rest.isEmpty else { return nil }
+
+        let target = rest.joined(separator: " ")
+        let normalizedDisplay = TextNormalizer.normalize(mention.displayName)
+        let normalizedBundle = TextNormalizer.normalize(bundleID)
+        guard (!normalizedDisplay.isEmpty && target == normalizedDisplay)
+            || (!normalizedBundle.isEmpty && target == normalizedBundle) else {
+            return nil
+        }
+        return .openApplication(name: bundleID)
     }
 }

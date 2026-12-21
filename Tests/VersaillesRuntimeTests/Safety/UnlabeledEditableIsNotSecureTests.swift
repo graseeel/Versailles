@@ -3,12 +3,12 @@ import Testing
 @testable import VersaillesRuntime
 import VersaillesCore
 
-// "Hide the value" and "treat as a password field" used to be one decision.
+// (20/12/2026) "hide the value" and "treat as a password field" used to be one decision.
 //
 // Any editable field without a textual label had its value hidden (privacy, still wanted) AND was put in
 // `secureElementIDs`, so rule N1 refused every key and every typed text while it had focus. The body of a
 // new note in Notes (and of a TextEdit document) is exactly such a field: Versailles could not write
-// anywhere in a real run. These tests pin the split:
+// anywhere. These tests pin the split:
 // - an unlabeled body keeps its value hidden but is NOT a secure field: typing and Cmd+N pass the gate;
 // - every real secure signal still blocks: secure role/subrole (native and web `type=password`), secret
 //   label on a plain role, secret context (sibling/ancestor), mask-only hints, unknown editable roles.
@@ -74,7 +74,7 @@ private func screen(app: AppRef, _ elements: [ScreenElement]) -> Screen {
 private func gate() -> SafetyStepGate {
     SafetyStepGate(ownProcessIdentity: AgentProcessIdentity(
         pids: [versailles.pid], bundleIDPrefixes: ["dev.versailles"], processNames: ["Versailles"]
-    ))
+    ), preferencesStore: InMemoryConfirmationPreferencesStore())
 }
 
 private func typeStep(_ text: String = "Lista de compras\nLeite") -> ActionStep {

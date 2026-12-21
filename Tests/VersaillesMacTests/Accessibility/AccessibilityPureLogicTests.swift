@@ -329,7 +329,7 @@ private final class CriticalSectionConcurrencyProbe: @unchecked Sendable {
         ),
         app: fixture.app
     )
-    #expect(shallow.elements.allSatisfy { $0.depth <= 1 })
+    #expect(shallow.elements.allSatisfy { $0.depth <= 1 || $0.id == shallow.focusedElement })
 }
 
 @Test func prunerDropsMissingFramesWhenOffscreenIsExcludedAndCapsElements() {
@@ -407,6 +407,54 @@ private final class CriticalSectionConcurrencyProbe: @unchecked Sendable {
     #expect(interactiveOnly.elements.first?.parent == nil)
 }
 
+/// Keys need an approved focused element, so no filter or limit may hide it.
+@Test(arguments: [
+    AccessibilityQuery(maxElements: 2, maxDepth: 5, interactiveOnly: false, includeOffscreen: true),
+    AccessibilityQuery(maxElements: 9, maxDepth: 5, interactiveOnly: false, includeOffscreen: false),
+    AccessibilityQuery(maxElements: 9, maxDepth: 5, interactiveOnly: true, includeOffscreen: true),
+    AccessibilityQuery(maxElements: 9, maxDepth: 1, interactiveOnly: false, includeOffscreen: true),
+    AccessibilityQuery(maxElements: 9, maxDepth: 5, interactiveOnly: false, includeOffscreen: true, roles: [.button]),
+])
+func prunerAlwaysKeepsTheFocusedElement(_ query: AccessibilityQuery) {
+    let frame = Rect(x: 0, y: 0, width: 10, height: 10)
+    var all = (1...4).map {
+        AccessibilityDraftElement(
+            id: ElementID(rawValue: "e\($0)"), parent: nil, depth: 1, rawRole: "AXButton", frame: frame
+        )
+    }
+    all.append(AccessibilityDraftElement(
+        id: ElementID(rawValue: "e5"), parent: ElementID(rawValue: "e4"), depth: 3, rawRole: "AXStaticText",
+        isFocused: true
+    ))
+
+    let result = AccessibilityTreePruner.prune(drafts: all, query: query, app: AppRef(bundleID: nil, name: "App", pid: 1))
+
+    #expect(result.focusedElement == ElementID(rawValue: "e5"))
+    #expect(result.elements.last?.id == ElementID(rawValue: "e5"))
+    // It only takes another element's place when there is no room left.
+    #expect(result.elements.count == min(5, query.maxElements))
+}
+
+/// A container can say it is focused too; the application's own answer wins, even for an element that does
+/// not say so itself.
+@Test func prunerPrefersTheFocusNamedByTheApplication() {
+    let all = ["e1", "e2"].map {
+        AccessibilityDraftElement(
+            id: ElementID(rawValue: $0), parent: nil, depth: 0, rawRole: "AXGroup", isFocused: $0 == "e1"
+        )
+    }
+
+    let result = AccessibilityTreePruner.prune(
+        drafts: all,
+        query: AccessibilityQuery(maxElements: 9, maxDepth: 5, interactiveOnly: false, includeOffscreen: true),
+        app: AppRef(bundleID: nil, name: "App", pid: 1),
+        focusedID: ElementID(rawValue: "e2")
+    )
+
+    #expect(result.focusedElement == ElementID(rawValue: "e2"))
+    #expect(result.elements.last?.isFocused == true)
+}
+
 private func drafts(from snapshot: AccessibilitySnapshot) -> [AccessibilityDraftElement] {
     snapshot.elements.map { element in
         AccessibilityDraftElement(
@@ -462,4 +510,90 @@ private func fixtureURL(_ name: String) -> URL {
         url.deleteLastPathComponent()
     }
     return url.appendingPathComponent("Fixtures").appendingPathComponent(name)
+}
+
+// R4: once AXPerformAction was sent, only "action unsupported" proves the app refused.
+
+@Test func performAnswerAfterSendingOnlyCountsUnsupportedAsARefusal() {
+    let element = ElementID(rawValue: "ax-pin-1")
+    func answer(_ error: AXError) -> any Error {
+        AccessibilityActionAnswer.error(after: error, action: "AXPress", element: element)
+    }
+
+    #expect(answer(.actionUnsupported) as? VersaillesError == .unsupported("AX perform action AXPress is unsupported"))
+    #expect(answer(.cannotComplete) as? VersaillesError == .timeout)
+    #expect(answer(.apiDisabled) as? VersaillesError == .permissionDenied(.accessibility))
+    for error in [AXError.invalidUIElement, .failure, .illegalArgument, .notImplemented, .attributeUnsupported] {
+        #expect(
+            answer(error) as? AccessibilityActionError == .unconfirmed(element, action: "AXPress"),
+            "AXError \(error.rawValue)"
+        )
+    }
+}
+
+/// Orchestrator, 20/12/2026: a timeout is never repeated, so actions wait longer than reads.
+@Test func actionsWaitLongerForTheAppThanReads() {
+    let reader = AXAccessibilityReader(logSink: FakeLogSink())
+    #expect(abs(reader.testingMessagingTimeout - 0.08) < 0.0001)
+    #expect(abs(reader.testingActionMessagingTimeout - 0.4) < 0.0001)
+}
+
+// C: "cannot complete" before the action was sent is a plain failure; after it, it may
+// have worked. Only the question before the action can tell the two apart.
+
+@Test func cannotCompleteBeforeTheActionIsSentIsNotSentNotATimeout() {
+    let element = ElementID(rawValue: "ax-pin-1")
+    #expect(
+        AccessibilityActionAnswer.notSent(after: .cannotComplete, action: "AXPress", element: element)
+            == .notSent(element, action: "AXPress")
+    )
+    // Every other error before the action keeps its usual reading.
+    for error in [AXError.invalidUIElement, .actionUnsupported, .apiDisabled, .failure, .illegalArgument] {
+        #expect(AccessibilityActionAnswer.notSent(after: error, action: "AXPress", element: element) == nil)
+    }
+    // After the action was sent, the doubt is real and stays on the safe side.
+    #expect(
+        AccessibilityActionAnswer.error(after: .cannotComplete, action: "AXPress", element: element)
+            as? VersaillesError == .timeout
+    )
+}
+
+// N7: the focused element is compared with the approved one before text goes in.
+
+private func approvedField(frame: Rect = Rect(x: 100, y: 220, width: 120, height: 24), title: String = "Assunto") -> ScreenElement {
+    ScreenElement(
+        id: ElementID(rawValue: "e3"),
+        role: .textField,
+        rawRole: "AXTextField",
+        title: title,
+        frame: frame,
+        app: AppRef(bundleID: "test.app", name: "Test", pid: 42)
+    )
+}
+
+@Test func theFocusedElementThatIsTheApprovedOneMatches() {
+    var live = approvedField()
+    live.id = ElementID(rawValue: "other-id")
+    live.value = "texto que já estava lá"
+    live.isFocused = true
+    #expect(AXTextInsertionPolicy.focusMismatch(approved: approvedField(), live: live, livePID: 42) == nil)
+}
+
+@Test func aDifferentFocusedElementIsNotTheApprovedOne() {
+    #expect(AXTextInsertionPolicy.focusMismatch(
+        approved: approvedField(), live: approvedField(title: "Senha"), livePID: 42
+    ) == "title")
+    #expect(AXTextInsertionPolicy.focusMismatch(
+        approved: approvedField(),
+        live: approvedField(frame: Rect(x: 100, y: 500, width: 120, height: 24)),
+        livePID: 42
+    ) == "position")
+    // Same look, another process.
+    #expect(AXTextInsertionPolicy.focusMismatch(approved: approvedField(), live: approvedField(), livePID: 43) == "application")
+}
+
+@Test func anApprovedFieldWithoutAnApplicationNeverMatches() {
+    var field = approvedField()
+    field.app = nil
+    #expect(AXTextInsertionPolicy.focusMismatch(approved: field, live: field, livePID: 42) == "application")
 }

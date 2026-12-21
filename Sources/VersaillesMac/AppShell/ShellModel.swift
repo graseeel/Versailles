@@ -82,7 +82,10 @@ public final class ShellModel {
     }
 
     public func load() async {
-        guard !busy else { return }
+        guard !busy else {
+            ShortcutTrace.log("load skipped: busy", level: .warning)
+            return
+        }
         busy = true
         defer { busy = false }
         do {
@@ -99,12 +102,19 @@ public final class ShellModel {
             shortcutDraft = state.globalShortcut
             ready = true
             notice = nil
+            ShortcutTrace.log("load: step=\(state.currentStep.rawValue) shortcut=\(state.globalShortcut)")
             if state.currentStep.order >= OnboardingStep.shortcutAndDemo.order {
                 do { try shortcut.register(state.globalShortcut) }
-                catch { notice = "Atalho indisponível. Escolha outra combinação." }
+                catch {
+                    ShortcutTrace.log("load: shortcut not registered: \(ShortcutTrace.describe(error))", level: .error)
+                    notice = "Atalho indisponível. Escolha outra combinação."
+                }
+            } else {
+                ShortcutTrace.log("load: shortcut not registered: onboarding before the shortcut step", level: .warning)
             }
             if state.currentStep.order >= OnboardingStep.providers.order { await inspectProviders() }
         } catch {
+            ShortcutTrace.log("load failed: \(ShortcutTrace.describe(error))", level: .error)
             ready = false
             notice = "Não foi possível ler os ajustes. Confira os arquivos de configuração e tente novamente."
         }
@@ -121,11 +131,16 @@ public final class ShellModel {
     }
 
     public func hasAccess(voice: Bool) async -> Bool {
+        await missingPermission(voice: voice) == nil
+    }
+
+    /// The first permission that is off, in the order the person is asked for them, or nil when all needed are on.
+    public func missingPermission(voice: Bool) async -> Permission? {
         await refreshPermissions()
-        guard await flow.hasMinimumPermissions() else { return false }
-        if !voice { return true }
-        guard state.permissionStatuses[.microphone] == .granted else { return false }
-        return state.selectedSpeechEngine != .appleSpeech || state.permissionStatuses[.speechRecognition] == .granted
+        let needed: [Permission] = [.accessibility, .screenRecording, .inputMonitoring]
+            + (voice ? [.microphone] : [])
+            + (voice && state.selectedSpeechEngine == .appleSpeech ? [.speechRecognition] : [])
+        return needed.first { state.permissionStatuses[$0] != .granted }
     }
 
     func request(_ permission: Permission) async {

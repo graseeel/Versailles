@@ -60,6 +60,10 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         var handles: [ElementID: AXUIElement] = [:]
         var latestSnapshot: AccessibilitySnapshot?
         var nextHitIndex: UInt64 = 0
+        /// Handles bound by `pin`, oldest first. Kept apart from `handles` so a later snapshot cannot
+        /// make a pinned id name another control.
+        var pinned: [(recorded: ScreenElement, handle: AXUIElement)] = []
+        var nextPinIndex: UInt64 = 0
         var measurements: [SnapshotMeasurement] = []
         var changeCenter: AccessibilityChangeCenter?
     }
@@ -70,6 +74,12 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         var scannedNodes: Int
         var truncated: Bool
         var elapsedMilliseconds: Double
+        var focusedID: ElementID?
+    }
+
+    private struct FocusedElement {
+        var handle: AXUIElement
+        var draft: AccessibilityDraftElement
     }
 
     private struct StackItem {
@@ -82,10 +92,15 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
     private let snapshotCriticalSection = SynchronousCriticalSection()
     private let snapshotTimeBudgetNanos: UInt64
     private let axMessagingTimeout: Float
+    /// How long `perform` waits for the app to answer the action itself. Longer than reads: a timeout is never
+    /// repeated and is reported as "may have worked", so a slow button ("Nova nota") would otherwise look
+    /// like a failure (orchestrator, 20/12/2026). Reads before the action keep `axMessagingTimeout`.
+    private static let actionMessagingTimeout: Float = 0.4
     private let maximumScanNodes: Int
     private let logSink: any LogSink
     private let nowNanoseconds: @Sendable () -> UInt64
     private let environment: AccessibilityProcessEnvironment
+    private let webEngines: WebEngineAccessibility
     private let ownProcessID = OwnProcessAccessibility.processID
 
     var testingSnapshotTimeBudgetMilliseconds: Double {
@@ -99,6 +114,18 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
     var testingUsesDefaultStderrLogSink: Bool {
         logSink is StderrLogSink
     }
+
+    /// Records a reading as `snapshot` does, so `pin` can be tested without the Accessibility permission.
+    func testingRecord(_ snapshot: AccessibilitySnapshot, handles: [ElementID: AXUIElement]) {
+        state.withValue { value in
+            value.latestSnapshot = snapshot
+            value.handles = handles
+        }
+    }
+
+    var testingMessagingTimeout: Float { axMessagingTimeout }
+
+    var testingActionMessagingTimeout: Float { Self.actionMessagingTimeout }
 
     var testingHasChangeCenter: Bool {
         state.read { $0.changeCenter != nil }
@@ -136,7 +163,8 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         maximumScanNodes: Int = 2_000,
         logSink: any LogSink = StderrLogSink(),
         nowNanoseconds: @escaping @Sendable () -> UInt64,
-        environment: AccessibilityProcessEnvironment = .live
+        environment: AccessibilityProcessEnvironment = .live,
+        webEngines: WebEngineAccessibility = WebEngineAccessibility()
     ) {
         let budgetMilliseconds = AccessibilitySnapshotLimits.clampedTimeBudgetMilliseconds(snapshotTimeBudgetMilliseconds)
         self.snapshotTimeBudgetNanos = UInt64(budgetMilliseconds * 1_000_000)
@@ -145,6 +173,7 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         self.logSink = logSink
         self.nowNanoseconds = nowNanoseconds
         self.environment = environment
+        self.webEngines = webEngines
     }
 
     deinit {
@@ -213,7 +242,41 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         }
         try validate(query)
 
-        return try await withSnapshotBudget(resolve: {
+        // Chromium and Electron build their tree only when asked (`WebEngineAccessibility`). Once per process,
+        // before the time budget of the reading starts: the first reading of such an app may wait for it.
+        if let target = try await webEngineTarget(query.app) {
+            _ = await webEngines.prepare(target)
+        }
+        let snapshot = try await readTree(query)
+        // Not recognised from its bundle, but its window came back nearly empty: one try, then read again.
+        let app = snapshot.app
+        if app.pid != ownProcessID,
+           await webEngines.retryIfSparse(
+               app,
+               elementCount: snapshot.elements.count,
+               hasWindow: snapshot.windowTitle != nil || snapshot.elements.contains { $0.rawRole == "AXWindow" }
+           ) {
+            var again = query
+            again.app = app
+            return try await readTree(again)
+        }
+        return snapshot
+    }
+
+    /// The external application a reading is about to target, nil for the own process or when unknown.
+    private func webEngineTarget(_ requested: AppRef?) async throws -> AppRef? {
+        if let requested { return requested.pid == ownProcessID ? nil : requested }
+        guard case let .external(app) = await resolveFrontmost() else { return nil }
+        return app
+    }
+
+    /// What was set to switch on the tree of `pid`, nil when that process was not read yet.
+    func webEngineActivation(for pid: pid_t) -> WebEngineAccessibility.Activation? {
+        webEngines.activation(for: pid)
+    }
+
+    private func readTree(_ query: AccessibilityQuery) async throws -> AccessibilitySnapshot {
+        try await withSnapshotBudget(resolve: {
             try await resolveApplication(query.app)
         }) { app, budget, snapshotStartedNanos in
             guard app.pid != ownProcessID else {
@@ -235,7 +298,10 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
                 }
             }
 
-            guard let rootWindow else {
+            // Read before the tree, which may use up the whole time budget.
+            let focused = readFocusedElement(applicationElement: applicationElement, attributes: attributes)
+            // An application without a window can still have a focused element (the Finder desktop).
+            guard let root = rootWindow ?? focused?.handle else {
                 let empty = AccessibilitySnapshot(
                     app: app,
                     windowTitle: nil,
@@ -259,14 +325,16 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
 
             let capturedAt = Date()
             let traversal = traverse(
-                root: rootWindow,
+                root: root,
                 query: query,
+                focused: focused,
                 attributes: attributes
             )
             let pruneResult = AccessibilityTreePruner.prune(
                 drafts: traversal.drafts,
                 query: query,
-                app: app
+                app: app,
+                focusedID: traversal.focusedID
             )
 
             var truncated = traversal.truncated || pruneResult.truncated
@@ -274,7 +342,7 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
             if budget.isExhausted() {
                 truncated = true
             } else {
-                windowTitle = attributes.string(rootWindow, "AXTitle")
+                windowTitle = rootWindow.flatMap { attributes.string($0, "AXTitle") }
                 if budget.isExhausted() {
                     truncated = true
                 }
@@ -347,7 +415,8 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         }
     }
 
-    private func hitTest(_ root: AXUIElement, at point: Point) async throws -> ScreenElement? {
+    /// The raw element at `point` below `root`, which must not be the own process.
+    private func copyHit(_ root: AXUIElement, at point: Point) throws -> AXUIElement? {
         applyMessagingTimeout(to: root)
         var hit: AXUIElement?
         let error = AXUIElementCopyElementAtPosition(
@@ -362,7 +431,11 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         guard error == .success else {
             throw axError(error, operation: "hit test", element: nil)
         }
-        guard let hit else { return nil }
+        return hit
+    }
+
+    private func hitTest(_ root: AXUIElement, at point: Point) async throws -> ScreenElement? {
+        guard let hit = try copyHit(root, at: point) else { return nil }
         if OwnProcessAccessibility.isOwnProcess(hit, ownPID: ownProcessID) {
             // Only the documented race of `element(at:)` gets here: an own window appeared at the point
             // after the window list was read. The hit test already ran; never read the element.
@@ -393,27 +466,135 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         }
         let attributes = AXAttributeReader(messagingTimeout: axMessagingTimeout)
         let draft = attributes.draft(element: hit, id: id, parent: nil, depth: 0)
-        let element = ScreenElement(
-            id: draft.id,
-            role: AccessibilityRoleMapper.role(rawRole: draft.rawRole),
-            rawRole: draft.rawRole,
-            subrole: draft.subrole,
-            title: draft.title,
-            label: draft.label,
-            value: draft.value,
-            placeholder: draft.placeholder,
-            help: draft.help,
-            frame: draft.frame,
-            isEnabled: draft.isEnabled,
-            isFocused: draft.isFocused,
-            isSelected: draft.isSelected,
-            actions: draft.actions,
-            parent: nil,
-            depth: 0,
-            app: app
-        )
+        let element = ScreenElement(draft: draft, app: app)
         state.withValue { $0.handles[id] = hit }
         return element
+    }
+
+    /// Pinned handles kept at once; the executor acts on one at a time.
+    private static let maximumPinnedHandles = 8
+
+    /// Binds an approved element to the handle recorded with it and re-reads that element only.
+    ///
+    /// Two checks: the latest snapshot must still record the approved element under its id (a newer
+    /// snapshot may have recycled the id), and the live attributes must match what was recorded. An id that
+    /// came from an earlier pin skips the snapshot: it keeps naming its own handle.
+    public func pin(_ approved: ScreenElement) async throws -> ScreenElement {
+        guard environment.isProcessTrusted() else {
+            throw VersaillesError.permissionDenied(.accessibility)
+        }
+        let entry = state.read { value -> (recorded: ScreenElement, handle: AXUIElement, isPinned: Bool)? in
+            if let pinned = value.pinned.first(where: { $0.recorded.id == approved.id }) {
+                return (pinned.recorded, pinned.handle, true)
+            }
+            guard let recorded = value.latestSnapshot?.elements.first(where: { $0.id == approved.id }),
+                  let handle = value.handles[approved.id] else { return nil }
+            return (recorded, handle, false)
+        }
+        guard let entry else { throw ApprovedElementError.vanished(approved.id) }
+        // The approved copy went through the observer, which redacts values.
+        if let attribute = ElementIdentity.mismatch(
+            approved: approved,
+            live: entry.recorded,
+            approvedValueIsRedacted: true
+        ) {
+            throw ApprovedElementError.changed(approved.id, attribute: attribute)
+        }
+        try requireExternal(entry.handle, operation: "re-read approved element", element: approved.id)
+        try requireAlive(entry.handle, approvedID: approved.id)
+
+        let attributes = AXAttributeReader(
+            messagingTimeout: axMessagingTimeout,
+            timeBudget: makeSnapshotBudget(startedNanoseconds: nowNanoseconds())
+        )
+        let read = attributes.draftRead(element: entry.handle, id: approved.id, parent: nil, depth: entry.recorded.depth)
+        guard !read.incomplete else { throw VersaillesError.timeout }
+        var live = ScreenElement(draft: read.draft, app: entry.recorded.app)
+        // Same rule as the snapshot: some elements have the focus without saying so themselves.
+        if !live.isFocused, let app = live.app, app.pid != ownProcessID,
+           let focused = attributes.element(AXUIElementCreateApplication(app.pid), "AXFocusedUIElement") {
+            live.isFocused = CFEqual(focused, entry.handle)
+        }
+        if let attribute = ElementIdentity.mismatch(approved: entry.recorded, live: live) {
+            throw ApprovedElementError.changed(approved.id, attribute: attribute)
+        }
+
+        return state.withValue { value -> ScreenElement in
+            var pinned = live
+            if entry.isPinned {
+                if let index = value.pinned.firstIndex(where: { $0.recorded.id == approved.id }) {
+                    value.pinned[index].recorded = pinned
+                }
+                return pinned
+            }
+            value.nextPinIndex += 1
+            pinned.id = ElementID(rawValue: "pin-\(value.nextPinIndex)")
+            value.pinned.append((pinned, entry.handle))
+            if value.pinned.count > Self.maximumPinnedHandles { value.pinned.removeFirst() }
+            return pinned
+        }
+    }
+
+    /// A dead handle answers every attribute with nothing, which must not be read as an element that has
+    /// none of them.
+    private func requireAlive(_ handle: AXUIElement, approvedID: ElementID) throws {
+        applyMessagingTimeout(to: handle)
+        var role: CFTypeRef?
+        let error = AXUIElementCopyAttributeValue(handle, "AXRole" as CFString, &role)
+        if error == .invalidUIElement { throw ApprovedElementError.vanished(approvedID) }
+        guard error == .success else {
+            throw axError(error, operation: "re-read approved element", element: approvedID)
+        }
+    }
+
+    /// `pin`, plus a hit test at `point`.
+    ///
+    /// The system-wide hit test is the one that sees windows of other applications in front, but over an own
+    /// window it would be answered in this process (see `element(at:)`). The highlight and the drawn cursor
+    /// are own windows too, and the mouse goes through them, so there the request goes to the application of
+    /// the element instead: that still finds its dialogs and popovers, but not another application's window.
+    /// An own window that takes the mouse always counts as covering. So does a window of another
+    /// application that the window list puts first at the point, which the request to the element's
+    /// application alone would miss; a list that cannot be read counts as covering too.
+    public func pin(_ approved: ScreenElement, at point: Point) async throws -> ScreenElement {
+        try validateHitTestPoint(point)
+        let live = try await pin(approved)
+        let covered = ApprovedElementError.covered(approved.id)
+        guard !(await environment.clickableOwnWindows()).contains(where: { $0.frame.contains(point) }) else {
+            throw covered
+        }
+        guard let app = live.app, let windows = await environment.windowsFrontToBack(),
+              OwnProcessAccessibility.foreignWindowTakingTheMouse(
+                  at: point,
+                  approvedPID: app.pid,
+                  in: windows,
+                  screens: await environment.displayFrames(),
+                  ownPID: ownProcessID
+              ) == nil else {
+            throw covered
+        }
+        let root: AXUIElement
+        if OwnProcessAccessibility.ownWindow(at: point, in: await environment.windows(), ownPID: ownProcessID) == nil {
+            root = AXUIElementCreateSystemWide()
+        } else if let app = live.app, app.pid != ownProcessID {
+            root = AXUIElementCreateApplication(app.pid)
+        } else {
+            throw covered
+        }
+        guard let hit = try copyHit(root, at: point),
+              !OwnProcessAccessibility.isOwnProcess(hit, ownPID: ownProcessID) else {
+            throw covered
+        }
+
+        let handle = try handle(for: live.id)
+        if CFEqual(hit, handle) { return live }
+        let attributes = AXAttributeReader(messagingTimeout: axMessagingTimeout)
+        let isInside = AccessibilityAncestry.contains(
+            handle, descendant: hit, parent: { attributes.element($0, "AXParent") }, isSame: { CFEqual($0, $1) }
+        )
+        // A password field inside the approved element is not what was approved.
+        guard isInside, attributes.string(hit, "AXSubrole") != "AXSecureTextField" else { throw covered }
+        return live
     }
 
     public func perform(_ actionName: String, on element: ElementID) async throws {
@@ -430,16 +611,24 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         var names: CFArray?
         let copyError = AXUIElementCopyActionNames(handle, &names)
         guard copyError == .success else {
+            if let notSent = AccessibilityActionAnswer.notSent(after: copyError, action: actionName, element: element) {
+                throw notSent
+            }
             throw axError(copyError, operation: "copy action names", element: element)
         }
         let actions = names as? [String] ?? []
         guard actions.contains(actionName) else {
-            throw VersaillesError.invalidInput("Element \(element.rawValue) does not offer action \(actionName)")
+            // A refusal, known before anything was sent (`VersaillesError.unsupported`, as the executor reads it).
+            throw VersaillesError.unsupported("Element \(element.rawValue) does not offer action \(actionName)")
         }
 
+        // Everything above runs before the action is sent; from here on, an error may follow an action that
+        // happened (`AccessibilityActionAnswer`).
+        _ = AXUIElementSetMessagingTimeout(handle, Self.actionMessagingTimeout)
+        defer { applyMessagingTimeout(to: handle) }
         let error = AXUIElementPerformAction(handle, actionName as CFString)
         guard error == .success else {
-            throw axError(error, operation: "perform action \(actionName)", element: element)
+            throw AccessibilityActionAnswer.error(after: error, action: actionName, element: element)
         }
     }
 
@@ -561,8 +750,8 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         }
     }
 
-    /// The empty snapshot reported for the own process. Old handles are dropped so no element id from
-    /// a previous snapshot can be acted on while Versailles is the target.
+    /// The empty snapshot reported for the own process. Old handles, pinned ones included, are dropped so no
+    /// element id from a previous snapshot can be acted on while Versailles is the target.
     private func ownProcessSnapshot(for app: AppRef) -> AccessibilitySnapshot {
         let empty = AccessibilitySnapshot(
             app: app,
@@ -574,6 +763,7 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         )
         state.withValue { value in
             value.handles.removeAll()
+            value.pinned.removeAll()
             value.latestSnapshot = empty
         }
         return empty
@@ -616,9 +806,24 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         return attributes.elements(applicationElement, "AXWindows").first
     }
 
+    /// The element the application itself names as having the keyboard focus.
+    private func readFocusedElement(
+        applicationElement: AXUIElement,
+        attributes: AXAttributeReader
+    ) -> FocusedElement? {
+        guard let handle = attributes.element(applicationElement, "AXFocusedUIElement"),
+              !CFEqual(handle, applicationElement),
+              !OwnProcessAccessibility.isOwnProcess(handle, ownPID: ownProcessID) else { return nil }
+        let read = attributes.draftRead(element: handle, id: ElementID(rawValue: "focused"), parent: nil, depth: 0)
+        return read.incomplete ? nil : FocusedElement(handle: handle, draft: read.draft)
+    }
+
+    /// Reads the tree below `root`. When the walk ends without meeting `focused` (limits, time, another
+    /// window of the application), it is added at the end under the next id.
     private func traverse(
         root: AXUIElement,
         query: AccessibilityQuery,
+        focused: FocusedElement?,
         attributes: AXAttributeReader
     ) -> TraversalResult {
         let startedNanos = DispatchTime.now().uptimeNanoseconds
@@ -684,13 +889,27 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
             truncated = true
         }
 
+        var focusedID: ElementID?
+        if let focused {
+            if let met = handles.first(where: { CFEqual($0.value, focused.handle) }) {
+                focusedID = met.key
+            } else {
+                var draft = focused.draft
+                draft.id = ElementID(rawValue: "e\(ordinal + 1)")
+                drafts.append(draft)
+                handles[draft.id] = focused.handle
+                focusedID = draft.id
+            }
+        }
+
         let elapsedNanos = DispatchTime.now().uptimeNanoseconds - startedNanos
         return TraversalResult(
             drafts: drafts,
             handles: handles,
             scannedNodes: scannedNodes,
             truncated: truncated,
-            elapsedMilliseconds: Double(elapsedNanos) / 1_000_000
+            elapsedMilliseconds: Double(elapsedNanos) / 1_000_000,
+            focusedID: focusedID
         )
     }
 
@@ -710,7 +929,9 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
     }
 
     private func handle(for element: ElementID) throws -> AXUIElement {
-        guard let handle = state.read({ $0.handles[element] }) else {
+        guard let handle = state.read({ value in
+            value.pinned.first { $0.recorded.id == element }?.handle ?? value.handles[element]
+        }) else {
             throw VersaillesError.elementNotFound(element)
         }
         return handle
@@ -781,6 +1002,31 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         default:
             return .invalidInput("AX \(operation) failed with error \(error.rawValue)")
         }
+    }
+}
+
+extension ScreenElement {
+    /// A parentless element built from one live read.
+    init(draft: AccessibilityDraftElement, app: AppRef?) {
+        self.init(
+            id: draft.id,
+            role: AccessibilityRoleMapper.role(rawRole: draft.rawRole),
+            rawRole: draft.rawRole,
+            subrole: draft.subrole,
+            title: draft.title,
+            label: draft.label,
+            value: draft.value,
+            placeholder: draft.placeholder,
+            help: draft.help,
+            frame: draft.frame,
+            isEnabled: draft.isEnabled,
+            isFocused: draft.isFocused,
+            isSelected: draft.isSelected,
+            actions: draft.actions,
+            parent: nil,
+            depth: draft.depth,
+            app: app
+        )
     }
 }
 

@@ -13,7 +13,9 @@ import VersaillesTestSupport
 /// Only a throwaway app of the test's own is ever opened or ended (`TemporaryApp`); the person's apps never are.
 @Suite("SameNameApplicationLaunch")
 struct SameNameApplicationLaunchTests {
-    @Test(.timeLimit(.minutes(2))) func theAppNamedOpensAndNotTheCopyWhoseFileNameMatches() async throws {
+    /// Launches a real app (`TemporaryApp`).
+    @Test(.timeLimit(.minutes(2)), .enabled(if: TestEnvironment.realDesktop, TestEnvironment.realDesktopOnly))
+    func theAppNamedOpensAndNotTheCopyWhoseFileNameMatches() async throws {
         let app = try TemporaryApp(name: "Lavolier")
         defer { app.remove() }
         // Nothing of the person's may answer to this name or identifier: the controller would pick it first.

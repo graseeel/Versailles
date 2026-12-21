@@ -115,6 +115,12 @@ public actor ProviderRegistry {
         bestProvider(requiring: capabilities, as: (any GeneratorProvider).self)
     }
 
+    /// Every enabled generator provider with the required capabilities, highest priority first, so a caller can
+    /// fall back to the next one when the first cannot answer (a stale key, an expired session).
+    public func generatorProviders(requiring capabilities: Set<Capability> = []) -> [any GeneratorProvider] {
+        rankedProviders(requiring: capabilities, as: (any GeneratorProvider).self)
+    }
+
     /// Returns the highest-priority enabled speech-to-text provider with every required capability.
     public func speechToTextProvider(requiring capabilities: Set<Capability> = []) -> (any SpeechToTextProvider)? {
         bestProvider(requiring: capabilities, as: (any SpeechToTextProvider).self)
@@ -136,6 +142,10 @@ public actor ProviderRegistry {
     }
 
     private func bestProvider<Routed>(requiring capabilities: Set<Capability>, as type: Routed.Type) -> Routed? {
+        rankedProviders(requiring: capabilities, as: type).first
+    }
+
+    private func rankedProviders<Routed>(requiring capabilities: Set<Capability>, as type: Routed.Type) -> [Routed] {
         let candidates = registrations.values
             .filter { registration in
                 registration.enabled && capabilities.isSubset(of: registration.provider.capabilities)
@@ -145,12 +155,7 @@ public actor ProviderRegistry {
                 return lhs.order < rhs.order
             }
 
-        for registration in candidates {
-            if let routed = registration.provider as? Routed {
-                return routed
-            }
-        }
-        return nil
+        return candidates.compactMap { $0.provider as? Routed }
     }
 
     private func registrationKey(id: ProviderID, kind: ProviderKind) -> String {

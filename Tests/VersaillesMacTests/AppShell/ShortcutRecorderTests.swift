@@ -2,7 +2,7 @@ import AppKit
 import Testing
 @testable import VersaillesMac
 
-private let rigaudAqua: Bool = {
+private let aquaSessionAvailable: Bool = {
     let manager = Process()
     let output = Pipe()
     manager.executableURL = URL(fileURLWithPath: "/bin/launchctl")
@@ -462,7 +462,7 @@ struct AppShellShortcutRecorderTests {
         #expect(h.recorder.phase == .idle)
     }
 
-    /// Le Brun's note: a refused chord belongs to the attempt. Cancelling after it hides the warning
+    /// The note: a refused chord belongs to the attempt. Cancelling after it hides the warning
     /// (`editorWarning`), so VoiceOver must not hear the refusal a second time either.
     @Test func cancelAfterARefusalDoesNotRepeatTheHiddenWarning() throws {
         let h = Harness()
@@ -543,7 +543,7 @@ struct AppShellShortcutRecorderTests {
 }
 
 @Suite("AppShell global shortcut suspension", .serialized, .tags(.requiresAqua),
-       .enabled(if: rigaudAqua, "Run via VersaillesTestHost in Aqua."))
+       .enabled(if: aquaSessionAvailable, "Run via VersaillesTestHost in Aqua."), .enabled(if: TestEnvironment.realDesktop, TestEnvironment.realDesktopOnly))
 @MainActor
 struct AppShellGlobalShortcutSuspensionTests {
     init() { _ = NSApplication.shared }

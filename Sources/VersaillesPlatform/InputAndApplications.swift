@@ -41,4 +41,76 @@ public protocol ApplicationController: Sendable {
     func activate(_ app: AppRef) async throws
     /// Returns running applications visible to the agent.
     func runningApplications() async throws -> [AppRef]
+    /// Opens a URL with one application (the browser the request just opened), or in the URL's default
+    /// handler when that application does not open such URLs.
+    func open(url: URL, with application: AppRef) async throws
+}
+
+public extension ApplicationController {
+    /// Controllers that cannot choose the application open the URL in its default handler.
+    func open(url: URL, with application: AppRef) async throws {
+        _ = application
+        try await open(url: url)
+    }
+}
+
+/// Why a ``TextInserter`` did nothing.
+public enum TextInsertionError: Error, Hashable, Sendable {
+    /// Nothing was inserted and nothing changed on screen, so the caller may write the text another way
+    /// without risking it appearing twice. Any other error leaves that unknown.
+    case notApplied(String)
+    /// The element holding the keyboard focus is not the one that was approved.
+    /// Nothing was inserted, but unlike ``notApplied(_:)`` this is no reason to write the text another way:
+    /// keystrokes would follow the same focus to the wrong field.
+    case focusChanged
+}
+
+/// Inserts a whole piece of text at the keyboard focus in one step, without keystrokes and without
+/// touching the pasteboard (on the Mac: the accessibility selected-text attribute).
+///
+/// Callers have already confirmed, through the safety check, that the focused element is the approved one;
+/// an implementation still refuses secure fields on its own, and compares the element it finds focused with
+/// the approved one, since the focus may have moved in between.
+public protocol TextInserter: Sendable {
+    /// Inserts `text` at the focused element of `app`, replacing the current selection like a paste would.
+    ///
+    /// `app` is the application the approved element belongs to, so the text goes there even when another
+    /// application is in front; nil means the application in front.
+    ///
+    /// `field` is the approved element, read live just before. The implementation compares it with the
+    /// element it finds focused and inserts nothing when they differ.
+    ///
+    /// - Throws: ``TextInsertionError/notApplied(_:)`` when the focused element cannot take the text this
+    ///   way and nothing was changed; ``TextInsertionError/focusChanged`` when the focus is on another
+    ///   element and nothing was changed; any other error when the outcome is unknown.
+    func insert(_ text: String, in app: AppRef?, into field: ScreenElement) async throws
+}
+
+/// The visible cursor that shows where the agent is about to act.
+///
+/// It is a picture only: it never moves the real cursor and never receives clicks. Implementations must
+/// remove it in ``finish()`` so that no window of ours stays over the screen once the step is over (the
+/// safety check treats a point covered by one of our windows as our own interface).
+public protocol PointerGuide: Sendable {
+    /// Shows the cursor travelling to `point` and returns once it has arrived, after `PointerTravel`'s time.
+    func travel(to point: Point) async
+    /// Shows the click pulse at the current position. Does not wait for the animation.
+    func click() async
+    /// Shows the typing mark, first moving the cursor to `point` when it is not on screen yet.
+    func beginTyping(near point: Point?) async
+    /// Removes the cursor from the screen.
+    func finish() async
+}
+
+/// How long the visible cursor takes to arrive.
+public enum PointerTravel {
+    public static let minimum = Duration.milliseconds(90)
+    public static let maximum = Duration.milliseconds(200)
+
+    /// 90 ms for a hop, growing with the distance in points and capped at 200 ms.
+    public static func duration(distance: Double) -> Duration {
+        guard distance.isFinite, distance > 0 else { return minimum }
+        let milliseconds = 90 + distance * 0.12
+        return .milliseconds(min(200, Int(milliseconds.rounded())))
+    }
 }

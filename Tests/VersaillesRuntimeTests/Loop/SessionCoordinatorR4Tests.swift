@@ -2,7 +2,7 @@ import Foundation
 import Testing
 import VersaillesCore
 import VersaillesPlatform
-import VersaillesRuntime
+@testable import VersaillesRuntime
 import VersaillesTestSupport
 
 // MARK: - R4 doubles
@@ -42,9 +42,10 @@ private func makeR4Coordinator(
     configuration: SessionCoordinatorConfiguration = SessionCoordinatorConfiguration(
         interruptedDisplayDuration: .milliseconds(80)
     )
-) -> (coordinator: SessionCoordinator, journal: ActionJournal, eventBus: EventBus, voice: FakeVoiceIO) {
+) -> (coordinator: SessionCoordinator, journal: ActionJournal, eventBus: EventBus, voice: FakeVoiceIO, time: ManualTimeSource) {
     let journal = ActionJournal()
     let eventBus = EventBus()
+    let time = ManualTimeSource()
     let coordinator = SessionCoordinator(
         dependencies: SessionCoordinator.Dependencies(
             router: router,
@@ -56,12 +57,13 @@ private func makeR4Coordinator(
             journal: journal,
             eventBus: eventBus
         ),
-        configuration: configuration
+        configuration: configuration,
+        timeSource: time.source
     )
-    return (coordinator, journal, eventBus, voice)
+    return (coordinator, journal, eventBus, voice, time)
 }
 
-@Suite("SessionCoordinator R4 (Saint-Simon re-review)", .serialized)
+@Suite("SessionCoordinator R4", .serialized)
 struct SessionCoordinatorR4Tests {
     // MARK: Item 1 — bounded replanning (probe S5 as a test)
 
@@ -143,7 +145,7 @@ struct SessionCoordinatorR4Tests {
         await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("planeja"))
 
         #expect(await router.continuationContexts.count <= 3)
-        #expect(await harness.voice.spokenTexts.contains("Não fiz nada dessa vez."))
+        #expect(await harness.voice.spokenTexts.contains(SpokenMessages.plannerGaveNoAction()))
         #expect(await harness.coordinator.state == .idle)
         await harness.coordinator.stop()
     }
@@ -300,7 +302,12 @@ struct SessionCoordinatorR4Tests {
 
         await harness.coordinator.handleTranscript(LoopTestFixtures.transcript("sim, mas apaga tudo primeiro"))
         await turn.value
-        try? await Task.sleep(for: .milliseconds(200))
+        // Awaited, not guessed at with a sleep: the declined record is written a tick after the turn ends.
+        _ = await waitUntil {
+            let declined = await harness.journal.entries().map(\.outcome).contains(.skipped(reason: "confirmation declined"))
+            let executed = await executor.executedSteps
+            return declined && !executed.isEmpty
+        }
 
         let outcomes = await harness.journal.entries().map(\.outcome)
         #expect(outcomes.contains(.skipped(reason: "confirmation declined")))
@@ -328,6 +335,7 @@ struct SessionCoordinatorR4Tests {
 
         let turn = Task { await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("devagar")) }
         #expect(await gate.latch.waitUntilEntered())
+        await harness.time.expireWatchdog()
         await turn.value
         // Order proof: the turn concluded while the gate latch was still held.
         #expect(await executor.executedSteps.isEmpty)

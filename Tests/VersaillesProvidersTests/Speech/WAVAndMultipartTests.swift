@@ -51,7 +51,7 @@ struct WAVEncoderTests {
     }
 }
 
-// Dangeau residual A3 (probe M2): byteRate and RIFF/data sizes overflowed
+// residual A3 (probe M2): byteRate and RIFF/data sizes overflowed
 // UInt32 (and blockAlign overflowed UInt16), trapping with SIGTRAP on
 // inputs the header validation accepted. Unrepresentable sizes must come
 // back as empty Data / nil, never a trap. Restoring the unchecked

@@ -3,15 +3,16 @@ import VersaillesCore
 import VersaillesRuntime
 
 private enum SettingsTab: Hashable {
-    case providers, voice, shortcut, appearance, permissions
+    case providers, voice, shortcut, confirmations, appearance, permissions
 
     var pageIndex: Int {
         switch self {
         case .providers: 10
         case .voice: 11
         case .shortcut: 12
-        case .appearance: 13
-        case .permissions: 14
+        case .confirmations: 13
+        case .appearance: 14
+        case .permissions: 15
         }
     }
 }
@@ -33,7 +34,7 @@ struct ShellView: View {
         switch tab {
         case .providers: return .providers
         case .voice: return .voice
-        case .shortcut, .appearance: return .shortcutAndDemo
+        case .shortcut, .confirmations, .appearance: return .shortcutAndDemo
         case .permissions: return .permissions
         }
     }
@@ -142,9 +143,15 @@ struct ShellView: View {
         .background(WindowDragArea())
     }
 
+    private var confirmationLocale: OnboardingLocale {
+        Locale.preferredLanguages.first?.hasPrefix("pt") == true ? .ptBR : .en
+    }
+
     private var settingsTabs: some View {
         SetupTabs(options: [(.providers, "Provedores"), (.voice, "Voz"),
-                            (.shortcut, "Atalho"), (.appearance, "Aparência"), (.permissions, "Permissões")],
+                            (.shortcut, "Atalho"),
+                            (.confirmations, ConfirmationPreferencesStrings.tabTitle(locale: confirmationLocale)),
+                            (.appearance, "Aparência"), (.permissions, "Permissões")],
                   selection: $tab).padding(20)
             .disabled(model.busy).onChange(of: tab) { model.notice = nil }
     }
@@ -193,7 +200,9 @@ struct ShellView: View {
             } else if step == .providers && model.state.locale == .ptBR {
                 storyBody("Use uma chave do Jev ou do Gemini Decision para decidir, ou siga no modo local. Texto e voz são opcionais.")
             } else if shortcut {
-                storyBody("Experimente o atalho para chamar e parar o Versailles. Para trocá-lo, clique no gravador e pressione a nova combinação.")
+                storyBody(model.state.locale == .ptBR
+                    ? "Segure o atalho e fale: soltar envia o pedido. Um toque rápido abre o campo para digitar, e Esc cancela. Para trocá-lo, clique no gravador e pressione a nova combinação."
+                    : "Hold the shortcut and speak: releasing sends the request. A quick tap opens the field to type, and Esc cancels. To change it, click the recorder and press the new combination.")
             } else {
                 storyBody(descriptor.body)
             }
@@ -219,7 +228,9 @@ struct ShellView: View {
 
     private var controls: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if !onboarding && tab == .appearance {
+            if !onboarding && tab == .confirmations {
+                ConfirmationSettingsView(locale: confirmationLocale)
+            } else if !onboarding && tab == .appearance {
                 PillThemePicker()
             } else {
                 switch step {

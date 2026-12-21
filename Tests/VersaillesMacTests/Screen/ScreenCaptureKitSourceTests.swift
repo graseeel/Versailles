@@ -111,7 +111,8 @@ import VersaillesPlatform
 
 @Test(
     .tags(.requiresTCC),
-    .enabled(if: CGPreflightScreenCaptureAccess(), "Screen Recording permission is required")
+    .enabled(if: CGPreflightScreenCaptureAccess(), "Screen Recording permission is required"),
+    .enabled(if: TestEnvironment.realDesktop, TestEnvironment.realDesktopOnly)
 )
 func screenCaptureKitListsDisplaysInGlobalPoints() async throws {
     let source = ScreenCaptureKitSource()
@@ -130,7 +131,8 @@ func screenCaptureKitListsDisplaysInGlobalPoints() async throws {
 
 @Test(
     .tags(.requiresTCC),
-    .enabled(if: CGPreflightScreenCaptureAccess(), "Screen Recording permission is required")
+    .enabled(if: CGPreflightScreenCaptureAccess(), "Screen Recording permission is required"),
+    .enabled(if: TestEnvironment.realDesktop, TestEnvironment.realDesktopOnly)
 )
 func screenCaptureKitCapturesOneJPEGFrameWithinPixelBudget() async throws {
     let source = ScreenCaptureKitSource()
@@ -148,7 +150,8 @@ func screenCaptureKitCapturesOneJPEGFrameWithinPixelBudget() async throws {
 
 @Test(
     .tags(.requiresTCC),
-    .enabled(if: CGPreflightScreenCaptureAccess(), "Screen Recording permission is required")
+    .enabled(if: CGPreflightScreenCaptureAccess(), "Screen Recording permission is required"),
+    .enabled(if: TestEnvironment.realDesktop, TestEnvironment.realDesktopOnly)
 )
 func screenCaptureKitStreamsFirstFrameThenHonorsCancellation() async throws {
     let source = ScreenCaptureKitSource()

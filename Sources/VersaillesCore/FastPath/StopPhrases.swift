@@ -2,7 +2,7 @@ import Foundation
 
 /// Stop/pause detection (fastpath.md §2): pre-grammar, verb position only.
 ///
-/// Saint-Simon review (F1): politeness lead-ins before the stop verb must
+/// Review item F1: politeness lead-ins before the stop verb must
 /// count (`por favor para`, `please stop` — the exact cases where a user
 /// tries to halt something politely), while `para` followed by a pronoun
 /// or article + noun is the preposition, not the verb (`para mim abre o

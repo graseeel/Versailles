@@ -7,9 +7,9 @@ import VersaillesTestSupport
 @testable import VersaillesMac
 
 // Each guard that keeps accessibility requests away from Versailles' own process, checked on its own
-// (Saint-Simon, A4): every test below fails when its guard alone is removed, because the other layers are
+//: every test below fails when its guard alone is removed, because the other layers are
 // replaced by fakes or bypassed. No TCC, no window server, no Aqua. The mutation record is in
-// `docs/arquitetura/notas-2/lenotre.md`, "Revisão e correções (Vauban)".
+//, "Revisão e correções".
 
 private let ownPID = ProcessInfo.processInfo.processIdentifier
 private let ownApp = AppRef(bundleID: "dev.versailles.testhost", name: "Versailles", pid: ownPID)

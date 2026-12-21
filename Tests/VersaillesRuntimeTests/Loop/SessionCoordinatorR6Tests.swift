@@ -2,7 +2,7 @@ import Foundation
 import Testing
 import VersaillesCore
 import VersaillesPlatform
-import VersaillesRuntime
+@testable import VersaillesRuntime
 import VersaillesTestSupport
 
 // MARK: - R6 doubles
@@ -80,9 +80,10 @@ private func makeR6Coordinator(
         turnTimeLimit: .milliseconds(120),
         interruptedDisplayDuration: .milliseconds(60)
     )
-) -> (coordinator: SessionCoordinator, journal: ActionJournal, eventBus: EventBus) {
+) -> (coordinator: SessionCoordinator, journal: ActionJournal, eventBus: EventBus, time: ManualTimeSource) {
     let journal = ActionJournal()
     let bus = EventBus()
+    let time = ManualTimeSource()
     return (SessionCoordinator(
         dependencies: .init(
             router: router,
@@ -94,8 +95,9 @@ private func makeR6Coordinator(
             journal: journal,
             eventBus: bus
         ),
-        configuration: configuration
-    ), journal, bus)
+        configuration: configuration,
+        timeSource: time.source
+    ), journal, bus, time)
 }
 
 /// Detail-bearing observation factory for the frame-mixing probes: every field
@@ -114,7 +116,7 @@ private func frameObservation(generation: UInt64) -> ObservationUpdate {
     )
 }
 
-@Suite("SessionCoordinator R6 (Sévigné re-review 3)", .serialized)
+@Suite("SessionCoordinator R6 (re-review 3)", .serialized)
 struct SessionCoordinatorR6Tests {
     // MARK: L-R5-1 -- speculation context comes from a single captured observation
 
@@ -162,6 +164,7 @@ struct SessionCoordinatorR6Tests {
 
         let turn = Task { await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("devagar")) }
         #expect(await gateLatch.waitUntilEntered())
+        await harness.time.expireWatchdog()
         await turn.value
 
         // Order proof: the teardown latch is entered and still held when the notice
@@ -187,7 +190,7 @@ struct SessionCoordinatorR6Tests {
         // is the barrier, the recording happens only after release — and the
         // voice is COOPERATIVE about cancellation, so a fenced-off cleanup
         // never records. Before the latch the cleanup spoke before the barrier
-        // in 20/20 trials (Sévigné PROBE 3) and mutation M6 (no
+        // in 20/20 trials and mutation M6 (no
         // `invalidateTerminalCleanups()` in `beginListening`) survived.
         let speakParkLatch = LoopLatch()
         let voice = ParkBeforeRecordVoice(parkLatch: speakParkLatch)
@@ -204,6 +207,7 @@ struct SessionCoordinatorR6Tests {
         // OURS — both entered, neither recorded/effective yet.
         let turn = Task { await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("devagar")) }
         #expect(await gateLatch.waitUntilEntered())
+        await harness.time.expireWatchdog()
         await turn.value
         #expect(await harness.coordinator.state == .idle)
         #expect(await observer.teardownLatch.waitUntilEntered())
@@ -260,7 +264,7 @@ struct SessionCoordinatorR6Tests {
         // has already returned, proving the terminal path launched the
         // detached teardown instead of awaiting it.
         let turn = Task { await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("executa lote")) }
-        // Generous deadline with an explicit failure (Sévigné A1, R8): with the
+        // Generous deadline with an explicit failure: with the
         // synchronous-teardown mutation M8 this await would hang forever on the
         // parked latch and only die by the external 15 s watchdog. The latch
         // above still proves the ordering; the deadline only reports it clearly.

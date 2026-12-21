@@ -70,6 +70,12 @@ private final class ManualDecisionClock: @unchecked Sendable {
         return currentTime
     }
 
+    func pendingSleeperCount() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return sleepers.count
+    }
+
     func waitUntilSleeping() async -> Duration {
         await withCheckedContinuation { continuation in
             lock.lock()
@@ -151,6 +157,52 @@ private final class ManualDecisionClock: @unchecked Sendable {
     }
 }
 
+/// Controllable decision fake that waits on an explicit gate and returns a
+/// scripted response when released (zero wall-clock sleeps).
+private actor GatedDecisionProvider: DecisionProvider {
+    nonisolated let id = ProviderID(rawValue: "gated-decision")
+    nonisolated let kind = ProviderKind.decision
+    nonisolated let displayName = "Gated Decision"
+    nonisolated let capabilities: Set<Capability> = [.decisionNoul, .decisionChoice, .decisionBox, .imageInput]
+    nonisolated let limits = DecisionLimits(maxQuestions: 16, contextTokens: 128_000)
+
+    private let response: DecisionResponse
+    private var entered = false
+    private var released = false
+    private var enteredWaiters: [CheckedContinuation<Void, Never>] = []
+    private var releaseWaiters: [CheckedContinuation<Void, Never>] = []
+
+    init(response: DecisionResponse) {
+        self.response = response
+    }
+
+    func warmUp() async {}
+
+    func waitUntilEntered() async {
+        if entered { return }
+        await withCheckedContinuation { enteredWaiters.append($0) }
+    }
+
+    func release() {
+        released = true
+        let pending = releaseWaiters
+        releaseWaiters.removeAll()
+        for waiter in pending { waiter.resume() }
+    }
+
+    func decide(_ request: DecisionRequest) async throws -> DecisionResponse {
+        entered = true
+        let pendingEntered = enteredWaiters
+        enteredWaiters.removeAll()
+        for waiter in pendingEntered { waiter.resume() }
+
+        if !released {
+            await withCheckedContinuation { releaseWaiters.append($0) }
+        }
+        return response
+    }
+}
+
 /// Stubborn decision fake that ignores Task cancellation and stays blocked
 /// until the test explicitly releases it after asserting abandonment (RT2).
 private actor StubbornDecisionProvider: DecisionProvider {
@@ -212,6 +264,24 @@ private actor StubbornDecisionProvider: DecisionProvider {
     }
 }
 
+/// Thread-safe collector for `DecisionCallReport` callbacks in tests.
+private final class DecisionReportLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var entries: [DecisionCallReport] = []
+
+    func append(_ report: DecisionCallReport) {
+        lock.lock()
+        entries.append(report)
+        lock.unlock()
+    }
+
+    func all() -> [DecisionCallReport] {
+        lock.lock()
+        defer { lock.unlock() }
+        return entries
+    }
+}
+
 /// Decision batch, fallback, local-only, timeout, port, and cancellation tests.
 @Suite("TurnRouterDecision")
 struct TurnRouterDecisionTests {
@@ -256,7 +326,7 @@ struct TurnRouterDecisionTests {
         #expect(steps.count == 1)
         if let first = steps.first {
             #expect(try first.action.line.hasPrefix("click"))
-            #expect(first.origin == .fastPath)
+            #expect(first.origin == .planner)   // Review item E1: the model chose the target from the screen
         }
         #expect(metrics.decisionDuration >= .zero)
 
@@ -272,7 +342,7 @@ struct TurnRouterDecisionTests {
     }
 
     @Test func normalizedBoxConvertsToGlobalPointOnOffsetSecondaryDisplay() async throws {
-        // Urgent Le Brun: frame (-1920, 0, 1920, 1080) — center (0.5, 0.5) must
+        // Urgent: frame (-1920, 0, 1920, 1080) — center (0.5, 0.5) must
         // land at (-960, 540), never at the normalized point (0.5, 0.5).
         let provider = FaithfulDecisionProvider(answers: [
             "addressed": .noul(0.99),
@@ -300,7 +370,7 @@ struct TurnRouterDecisionTests {
     }
 
     @Test func normalizedBoxConvertsAt2xScale() async throws {
-        // Urgent Le Brun, scale 2x: 2880×1800 px frame in 1440×900 points.
+        // Urgent, scale 2x: 2880×1800 px frame in 1440×900 points.
         // Normalized center (0.25, 0.5) -> (360, 450) points, not pixels.
         let provider = FaithfulDecisionProvider(answers: [
             "addressed": .noul(0.99),
@@ -326,7 +396,7 @@ struct TurnRouterDecisionTests {
     }
 
     @Test func localCommandWithoutFrameNeverClicksAndFallsBackToPlanner() async throws {
-        // Urgent Le Brun: frame nil + located box -> planner, never a blind click.
+        // Urgent: frame nil + located box -> planner, never a blind click.
         let provider = FaithfulDecisionProvider(answers: [
             "addressed": .noul(0.99),
             "route": .choice(key: "local_command", scores: ["local_command": 0.9]),
@@ -417,7 +487,7 @@ struct TurnRouterDecisionTests {
     }
 
     @Test func plannerReceivesScreenImageOnlyWhenGeneratorSupportsImageInput() async throws {
-        // Le Brun extra: planner prompt carries the screen image iff the
+        // image extra: planner prompt carries the screen image iff the
         // generator advertises `.imageInput`, on the final route.
         let snapshot = snapshotWithButton()
         let generator = FakeGeneratorProvider(events: [
@@ -489,7 +559,7 @@ struct TurnRouterDecisionTests {
     }
 
     @Test func plannedStepsCarryContextSnapshotGeneration() async throws {
-        // Le Brun extra (1): makePlanned forwards context.snapshotGeneration
+        // image extra (1): makePlanned forwards context.snapshotGeneration
         // to the parser; every planned step carries it. Absent generation
         // (nil context) stays the explicit generation-unaware marker 0 —
         // coordinator freshness validation rejects/skips it fail-closed.
@@ -544,7 +614,7 @@ struct TurnRouterDecisionTests {
     }
 
     @Test func imageFilteredByCapabilityInDecisionButKeptInPlannerFallback() async throws {
-        // Le Brun extra (2): a decision provider without `.imageInput` never
+        // image extra (2): a decision provider without `.imageInput` never
         // receives the screen image nor a box question; the planner fallback
         // still gets it (image-capable generator).
         let textOnlyDecision = FakeDecisionProvider(
@@ -585,7 +655,7 @@ struct TurnRouterDecisionTests {
     }
 
     @Test func localStepsCarrySnapshotProvenance() async throws {
-        // Le Vau: FastPath steps derived from a snapshot carry provenance.
+        // FastPath steps derived from a snapshot carry provenance.
         let router = TurnRouterEngine()
         guard let snapshot = RoutingFixtures.snapshot(named: "notes-editor") else {
             Issue.record("fixture notes-editor ausente")
@@ -701,6 +771,128 @@ struct TurnRouterDecisionTests {
             }
         }
         #expect(kinds == ["action", "done"])
+    }
+
+    @Test func defaultDecisionTimeoutIsOneSecond() {
+        // Raised from 600 ms so real Jev screenshot calls (max 825 ms
+        // observed historically, p95 ~459 ms) do not prematurely fall back.
+        #expect(TurnRouterConfiguration.default.decisionTimeout == .milliseconds(1000))
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func defaultDecisionTimeoutAllowsSlowImageDecisionAboveLegacy600ms() async throws {
+        // Zero-network, injectable-clock proof that a screenshot decision taking
+        // 825 ms (above the legacy 600 ms cap, inside the new 1000 ms budget)
+        // succeeds without falling back to the planner.
+        let manualClock = ManualDecisionClock()
+        let gated = GatedDecisionProvider(response: DecisionResponse(
+            answers: [
+                "addressed": .noul(0.99),
+                "route": .choice(key: "local_command", scores: ["local_command": 0.9]),
+                "target_box": .box(Rect(x: 0.4, y: 0.4, width: 0.2, height: 0.2), confidence: 0.9),
+            ],
+            usage: DecisionUsage(model: "gated", latency: .zero)
+        ))
+        let generator = FakeGeneratorProvider(events: [
+            .textDelta("done\n"),
+            .finished(GenerationUsage(model: "fake", total: .zero)),
+        ])
+        var router = TurnRouterEngine(
+            configuration: .default,
+            decisionProvider: gated,
+            generator: generator
+        )
+        router.decisionClock = manualClock.routerClock
+
+        let snapshot = snapshotWithButton()
+        let image = sampleScreenImage()
+        let routeTask = Task {
+            try await router.route(
+                transcript: RoutingFixtures.transcript("acha o botão de enviar"),
+                snapshot: snapshot,
+                screenImage: image,
+                screenImageFrameInPoints: Rect(x: 0, y: 0, width: 1280, height: 800),
+                context: RouterSessionContext(sessionOpen: true),
+                speculated: nil
+            )
+        }
+
+        await gated.waitUntilEntered()
+        let requestedBudget = await manualClock.waitUntilSleeping()
+        #expect(requestedBudget == .milliseconds(1000))
+
+        // Advance past the old 600 ms budget and up to the historical max (825 ms).
+        manualClock.advance(by: .milliseconds(825))
+        #expect(manualClock.pendingSleeperCount() == 1)
+        await gated.release()
+
+        let decision = try await routeTask.value
+        guard case let .steps(steps, metrics, route) = decision else {
+            Issue.record("esperado steps de decisão aos 825 ms, veio \(decision.turnRoute.rawValue)")
+            return
+        }
+        #expect(route == .decision)
+        #expect(steps.count == 1)
+        #expect(metrics.decisionDuration == .milliseconds(825))
+        #expect(!metrics.decisionTimedOut)
+        #expect(!metrics.usedPlannerFallback)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func defaultDecisionTimeoutExpiresAtExactlyOneSecondWithInjectedClock() async throws {
+        // Zero-network, injectable-clock proof that the default budget stays
+        // armed at 999 ms and abandons a stubborn provider at exactly 1000 ms.
+        let manualClock = ManualDecisionClock()
+        let stubborn = StubbornDecisionProvider()
+        let generator = FakeGeneratorProvider(events: [
+            .textDelta("done\n"),
+            .finished(GenerationUsage(model: "fake", total: .zero)),
+        ])
+        var router = TurnRouterEngine(
+            configuration: .default,
+            decisionProvider: stubborn,
+            generator: generator
+        )
+        router.decisionClock = manualClock.routerClock
+
+        let snapshot = snapshotWithButton()
+        let routeTask = Task {
+            try await router.route(
+                transcript: RoutingFixtures.transcript("acha o botão de enviar"),
+                snapshot: snapshot,
+                context: RouterSessionContext(sessionOpen: true)
+            )
+        }
+
+        await stubborn.waitUntilEntered()
+        let requestedBudget = await manualClock.waitUntilSleeping()
+        #expect(requestedBudget == .milliseconds(1000))
+
+        manualClock.advance(by: .milliseconds(999))
+        #expect(manualClock.pendingSleeperCount() == 1)
+        #expect(!(await stubborn.hasFinished()))
+
+        manualClock.advance(by: .milliseconds(1))
+        let decision: RouteDecision
+        do {
+            decision = try await routeTask.value
+        } catch {
+            await stubborn.release()
+            await stubborn.waitUntilFinished()
+            throw error
+        }
+        let providerFinishedAtReturn = await stubborn.hasFinished()
+        await stubborn.release()
+        await stubborn.waitUntilFinished()
+
+        guard case let .planned(_, metrics) = decision else {
+            Issue.record("esperado fallback planner aos 1000 ms, veio \(decision.turnRoute.rawValue)")
+            return
+        }
+        #expect(!providerFinishedAtReturn)
+        #expect(metrics.decisionDuration == .milliseconds(1000))
+        #expect(metrics.decisionTimedOut)
+        #expect(metrics.usedPlannerFallback)
     }
 
     @Test(.timeLimit(.minutes(1)))
@@ -860,7 +1052,7 @@ struct TurnRouterDecisionTests {
     }
 
     @Test func loopPortForwardsScreenImageAndAsksTargetBox() async throws {
-        // RT1 via Bontemps's TurnRouter port. Context without
+        // RT1 via the loop's TurnRouter port. Context without
         // `screenImageFrameInPoints`: the located box cannot become a global
         // click, so the route falls back to the planner (never a blind
         // normalized click) — but the port still forwards the image and asks
@@ -923,6 +1115,129 @@ struct TurnRouterDecisionTests {
         let recorded = await provider.recordedRequests()
         #expect(recorded.first?.questions["target_box"] != nil)
         #expect(recorded.first?.evidence.contains { $0.key == "screen_img" } == true)
+    }
+
+    @Test func decisionCallReportLogsImageMetadataAndRedactsContent() async throws {
+        let log = DecisionReportLog()
+        let manualClock = ManualDecisionClock()
+        let image = ImagePayload(
+            data: Data(repeating: 0xAB, count: 1234),
+            mimeType: "image/jpeg",
+            pixelWidth: 768,
+            pixelHeight: 480
+        )
+        let gated = GatedDecisionProvider(response: DecisionResponse(
+            answers: [
+                "addressed": .noul(0.99),
+                "route": .choice(key: "local_command", scores: ["local_command": 0.9]),
+                "target_box": .box(Rect(x: 0.4, y: 0.4, width: 0.2, height: 0.2), confidence: 0.9),
+            ],
+            usage: DecisionUsage(model: "jev-1.16.0", latency: .zero)
+        ))
+        var router = TurnRouterEngine(configuration: .default, decisionProvider: gated)
+        router.decisionClock = manualClock.routerClock
+        router.onDecisionCall = { log.append($0) }
+
+        let utterance = "acha o botão SEGREDO_PEDIDO"
+        let snapshot = snapshotWithButton()
+        let routeTask = Task {
+            try await router.route(
+                transcript: RoutingFixtures.transcript(utterance),
+                snapshot: snapshot,
+                screenImage: image,
+                screenImageFrameInPoints: Rect(x: 0, y: 0, width: 768, height: 480),
+                context: RouterSessionContext(sessionOpen: true),
+                speculated: nil
+            )
+        }
+        await gated.waitUntilEntered()
+        _ = await manualClock.waitUntilSleeping()
+        manualClock.advance(by: .milliseconds(261))
+        await gated.release()
+        _ = try await routeTask.value
+
+        let reports = log.all()
+        #expect(reports.count == 1)
+        let report = try #require(reports.first)
+        #expect(report.hasImage)
+        #expect(report.imageBytes == 1234)
+        #expect(report.imageWidth == 768)
+        #expect(report.imageHeight == 480)
+        #expect(report.duration == .milliseconds(261))
+        #expect(report.outcome == .ok)
+        let line = report.logLine
+        #expect(line.contains("ms=261"))
+        #expect(line.contains("hasImage=true"))
+        #expect(line.contains("imageBytes=1234"))
+        #expect(line.contains("imageSize=768x480"))
+        #expect(line.contains("outcome=ok"))
+        #expect(!line.contains("SEGREDO_PEDIDO"))
+        #expect(!line.contains(snapshot.app.name))
+    }
+
+    @Test func decisionCallReportLogsWithoutImageTimeoutAndFailureWithoutLeakingText() async throws {
+        // 1. No image, ok
+        let okLog = DecisionReportLog()
+        let okProvider = FakeDecisionProvider(answers: [
+            "addressed": .noul(0.99),
+            "route": .choice(key: "agent_task", scores: ["agent_task": 0.9]),
+        ])
+        var okRouter = TurnRouterEngine(configuration: .default, decisionProvider: okProvider)
+        okRouter.onDecisionCall = { okLog.append($0) }
+        _ = try await okRouter.route(
+            transcript: RoutingFixtures.transcript("acha o botão de enviar"),
+            snapshot: snapshotWithButton(),
+            context: RouterSessionContext(sessionOpen: true)
+        )
+        let okReport = try #require(okLog.all().first)
+        #expect(!okReport.hasImage)
+        #expect(okReport.imageBytes == 0)
+        #expect(okReport.logLine.contains("hasImage=false"))
+        #expect(okReport.logLine.contains("imageBytes=0"))
+        #expect(okReport.logLine.contains("imageSize=none"))
+        #expect(okReport.logLine.contains("outcome=ok"))
+
+        // 2. Timeout
+        let timeoutLog = DecisionReportLog()
+        let manualClock = ManualDecisionClock()
+        let stubborn = StubbornDecisionProvider()
+        var timeoutRouter = TurnRouterEngine(configuration: .default, decisionProvider: stubborn)
+        timeoutRouter.decisionClock = manualClock.routerClock
+        timeoutRouter.onDecisionCall = { timeoutLog.append($0) }
+        let snapshot = snapshotWithButton()
+        let timeoutTask = Task {
+            try await timeoutRouter.route(
+                transcript: RoutingFixtures.transcript("acha o botão de enviar"),
+                snapshot: snapshot,
+                context: RouterSessionContext(sessionOpen: true)
+            )
+        }
+        await stubborn.waitUntilEntered()
+        _ = await manualClock.waitUntilSleeping()
+        manualClock.advance(by: .milliseconds(1000))
+        _ = try await timeoutTask.value
+        await stubborn.release()
+        await stubborn.waitUntilFinished()
+
+        let timeoutReport = try #require(timeoutLog.all().first)
+        #expect(timeoutReport.outcome == .timedOut)
+        #expect(timeoutReport.logLine.contains("ms=1000"))
+        #expect(timeoutReport.logLine.contains("outcome=timeout"))
+
+        // 3. Error (server message never appears in logLine)
+        let failLog = DecisionReportLog()
+        let failing = FakeDecisionProvider(failure: .network("CORPO_SECRETO_DO_SERVIDOR"))
+        var failRouter = TurnRouterEngine(configuration: .default, decisionProvider: failing)
+        failRouter.onDecisionCall = { failLog.append($0) }
+        _ = try await failRouter.route(
+            transcript: RoutingFixtures.transcript("acha o botão de enviar"),
+            snapshot: snapshot,
+            context: RouterSessionContext(sessionOpen: true)
+        )
+        let failReport = try #require(failLog.all().first)
+        #expect(failReport.outcome == .failed("network"))
+        #expect(failReport.logLine.contains("outcome=error-network"))
+        #expect(!failReport.logLine.contains("CORPO_SECRETO_DO_SERVIDOR"))
     }
 
     @Test func routeCancellationPropagatesToDecision() async throws {

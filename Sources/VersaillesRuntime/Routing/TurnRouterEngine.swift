@@ -53,7 +53,7 @@ import VersaillesProviders
 /// keeps only text-independent hints (the probable route kind is recomputed
 /// from the final anyway) and rebuilds every payload from the final
 /// transcript — a payload derived from partial text never executes.
-public struct TurnRouterEngine: ColbertTurnRouter, Sendable {
+public struct TurnRouterEngine: TurnRouting, Sendable {
     public var configuration: TurnRouterConfiguration
     public var fastPath: FastPathEngine
     public var decisionProvider: (any DecisionProvider)?
@@ -61,8 +61,16 @@ public struct TurnRouterEngine: ColbertTurnRouter, Sendable {
     public var plannerPromptBuilder: PlannerPromptBuilder
     public var planParser: StreamingPlanParser
     public var decisionBatchBuilder: DecisionBatchBuilder
+    /// How long each planner call may wait for the text model before the turn ends with the reason.
+    public var textModelWait: TextModelWaitLimits = .default
+    /// Told how each planner call went (ids, times, outcome tag), for the log; never the prompt or the answer.
+    public var onPlannerCall: (@Sendable (TextModelCallReport) -> Void)?
+    /// Told how each decision call went (ids, ms, image metadata, outcome tag), for the log; never the utterance or screen content.
+    public var onDecisionCall: (@Sendable (DecisionCallReport) -> Void)?
     /// Internal clock seam for deterministic timeout tests (no public API change).
     var decisionClock: RouterClock = .continuous
+    /// Internal clock seam for the wait on the text model, like `decisionClock` (no public API change).
+    var textModelWaitClock: TextModelWaitClock = .continuous
 
     public init(
         configuration: TurnRouterConfiguration = .default,
@@ -122,6 +130,24 @@ public struct TurnRouterEngine: ColbertTurnRouter, Sendable {
         )
         metrics.fastPathDuration = fastPathStarted.duration(to: clock.now)
 
+        // A name that sounds like an installed app but is none for sure is answered with a question. It never
+        // goes to the screen, where something carrying a similar name (a tab, a contact) could be clicked.
+        if let clarification = fast.clarification {
+            metrics.totalDuration = started.duration(to: clock.now)
+            switch clarification {
+            case let .confirmApplication(_, application):
+                // The clarification marker makes the safety gate ask "did you mean this app?".
+                let action = Action.openApplication(name: application.displayName)
+                let step = ActionStep(
+                    id: UUID(), action: action, rationale: ApplicationClarification.rationale, origin: .planner,
+                    provenance: Self.provenance(for: action, snapshot: snapshot, snapshotGeneration: context.snapshotGeneration)
+                )
+                return .steps([step], metrics: metrics, route: .local)
+            case let .chooseApplication(_, options):
+                return .unableToDecide(message: SpokenMessages.chooseApplication(options: options), metrics: metrics)
+            }
+        }
+
         let hasScreenImage = screenImage != nil
         switch fast.route {
         case .ignore:
@@ -152,6 +178,26 @@ public struct TurnRouterEngine: ColbertTurnRouter, Sendable {
             }
             metrics.totalDuration = started.duration(to: clock.now)
             return .steps(steps, metrics: metrics, route: .local)
+
+        case .planner where !fast.actions.isEmpty:
+            // Compound request: the FastPath closed its first step (opening an app). It runs now; the
+            // model plans the rest from the screen that step leaves, never from the stale one.
+            let steps = fast.actions.map {
+                ActionStep(
+                    id: UUID(), action: $0, origin: .fastPath,
+                    provenance: Self.provenance(for: $0, snapshot: snapshot, snapshotGeneration: context.snapshotGeneration)
+                )
+            }
+            metrics.totalDuration = started.duration(to: clock.now)
+            var planned: [PlannedStep] = steps.map { .action($0) }
+            if generator == nil {
+                // Without a text model nobody can plan the rest: do the first step, then say so plainly.
+                planned.append(.control(.cannot(SpokenMessages.restNeedsTextModel(
+                    firstStep: fast.actions[0], remainder: fast.remainder
+                ))))
+            }
+            // No terminal control otherwise: the coordinator observes again and calls the planner.
+            return .planned(Self.stream(of: planned), metrics: metrics)
 
         case .planner:
             let prefetchedPlanner: GenerationRequest?
@@ -286,7 +332,7 @@ public struct TurnRouterEngine: ColbertTurnRouter, Sendable {
                 )
             )
         case .decision:
-            // Le Brun extra (2): the image leaves this module only for a
+            // image extra (2): the image leaves this module only for a
             // provider that advertises `.imageInput`; the box question only
             // when it also advertises `.decisionBox`. Filtering here (and in
             // `decisionDecision`) never drops the image from the planner
@@ -351,11 +397,11 @@ public struct TurnRouterEngine: ColbertTurnRouter, Sendable {
             return try await plannerOrUnable(
                 transcript: transcript, snapshot: snapshot, screenImage: screenImage, context: context,
                 metrics: &metrics, started: started, clock: clock,
-                reason: "no decision provider configured"
+                reason: .notConfigured
             )
         }
 
-        // Le Brun extra (2): attach the image only when this decision
+        // image extra (2): attach the image only when this decision
         // provider advertises `.imageInput` (box question additionally needs
         // `.decisionBox`). The unfiltered `screenImage` still flows to
         // `plannerOrUnable`/planner fallback below, where
@@ -370,36 +416,55 @@ public struct TurnRouterEngine: ColbertTurnRouter, Sendable {
             needsAddressedCheck: true,
             needsTargetBox: decisionImage != nil && decisionProviderSupportsBox
         )
+        let imageInfo = DecisionCallReport.imageSummary(for: request)
+        func report(_ outcome: DecisionCallReport.Outcome, model: String? = nil, duration: Duration) {
+            onDecisionCall?(DecisionCallReport(
+                providerID: provider.id.rawValue,
+                model: model,
+                duration: duration,
+                hasImage: imageInfo.hasImage,
+                imageBytes: imageInfo.bytes,
+                imageWidth: imageInfo.width,
+                imageHeight: imageInfo.height,
+                outcome: outcome
+            ))
+        }
         let decisionStarted = decisionClock.now()
         let response: DecisionResponse
         do {
             response = try await withDecisionTimeout(provider: provider, request: request)
         } catch is CancellationError {
+            report(.cancelled, duration: decisionClock.now() - decisionStarted)
             throw CancellationError()
         } catch {
+            let elapsed = decisionClock.now() - decisionStarted
+            metrics.decisionDuration = elapsed
             // RT2b: only a caller cancellation propagates. A provider that
             // throws `.cancelled` spontaneously while the caller is alive is
             // an ordinary provider failure and falls back like any other.
             if Task.isCancelled {
+                report(.cancelled, duration: elapsed)
                 throw CancellationError()
             }
             if error is RoutingTimeout {
                 metrics.decisionTimedOut = true
-                metrics.decisionDuration = decisionClock.now() - decisionStarted
+                report(.timedOut, duration: elapsed)
                 return try await plannerOrUnable(
                     transcript: transcript, snapshot: snapshot, screenImage: screenImage, context: context,
                     metrics: &metrics, started: started, clock: clock,
-                    reason: "decision provider exceeded \(configuration.decisionTimeout)"
+                    reason: .timedOut
                 )
             }
-            metrics.decisionDuration = decisionClock.now() - decisionStarted
+            report(.failed(TextModelCallReport.kind(of: error)), duration: elapsed)
             return try await plannerOrUnable(
                 transcript: transcript, snapshot: snapshot, screenImage: screenImage, context: context,
                 metrics: &metrics, started: started, clock: clock,
-                reason: "decision provider failed"
+                reason: .failed
             )
         }
-        metrics.decisionDuration = decisionClock.now() - decisionStarted
+        let elapsed = decisionClock.now() - decisionStarted
+        metrics.decisionDuration = elapsed
+        report(.ok, model: response.usage.model, duration: elapsed)
 
         let outcome = decisionBatchBuilder.steps(
             from: response,
@@ -482,7 +547,7 @@ public struct TurnRouterEngine: ColbertTurnRouter, Sendable {
             metrics.usedPlannerFallback = false
             metrics.totalDuration = started.duration(to: clock.now)
             return .unableToDecide(
-                message: "Sem snapshot para planejar a tarefa.",
+                message: SpokenMessages.noScreenToPlan(),
                 metrics: metrics
             )
         }
@@ -515,15 +580,14 @@ public struct TurnRouterEngine: ColbertTurnRouter, Sendable {
         metrics: inout RoutingMetrics,
         started: ContinuousClock.Instant,
         clock: ContinuousClock,
-        reason: String
+        reason: SpokenMessages.DecisionProblem
     ) async throws -> RouteDecision {
-        _ = reason
         guard generator != nil else {
             // Did not fall back to planner — ended as unableToDecide (RT6).
             metrics.usedPlannerFallback = false
             metrics.totalDuration = started.duration(to: clock.now)
             return .unableToDecide(
-                message: "Não consegui decidir como agir; tente reformular o pedido.",
+                message: SpokenMessages.decisionUnavailable(reason),
                 metrics: metrics
             )
         }
@@ -536,7 +600,7 @@ public struct TurnRouterEngine: ColbertTurnRouter, Sendable {
     }
 
     /// The screen image to attach to a planner prompt: only when the
-    /// configured generator advertises `.imageInput` (Le Brun extra). A
+    /// configured generator advertises `.imageInput`. A
     /// text-only generator never receives an image part.
     private func plannerScreenImage(_ screenImage: ImagePayload?) -> ImagePayload? {
         guard let screenImage, let generator,
@@ -545,7 +609,7 @@ public struct TurnRouterEngine: ColbertTurnRouter, Sendable {
     }
 
     /// The screen image to attach to a decision batch: only when the
-    /// configured decision provider advertises `.imageInput` (Le Brun extra
+    /// configured decision provider advertises `.imageInput` (image extra
     /// 2). Filtering here never drops the image from the planner fallback.
     private func decisionScreenImage(_ screenImage: ImagePayload?) -> ImagePayload? {
         guard let screenImage, let decisionProvider,
@@ -554,7 +618,7 @@ public struct TurnRouterEngine: ColbertTurnRouter, Sendable {
     }
 
     /// Whether the configured decision provider advertises `.decisionBox`;
-    /// the box question is asked only then (Le Brun extra 2).
+    /// the box question is asked only then.
     private var decisionProviderSupportsBox: Bool {
         decisionProvider?.capabilities.contains(.decisionBox) ?? false
     }
@@ -579,23 +643,41 @@ public struct TurnRouterEngine: ColbertTurnRouter, Sendable {
         guard let generator else {
             metrics.totalDuration = started.duration(to: clock.now)
             return .unableToDecide(
-                message: "Não consegui decidir como agir; nenhum gerador disponível.",
+                message: SpokenMessages.needsTextModel(),
                 metrics: metrics
             )
         }
-        // Le Brun extra (1): pass the snapshot generation into every planned
+        // image extra (1): pass the snapshot generation into every planned
         // step's provenance. Absent generation is NOT silently upgraded to a
         // real one: we pass the explicit generation-unaware marker `0`, and
         // the coordinator's element-reference validation treats
         // generation-0 provenance as cannot-freshness-check (fail-closed in
         // the gate), never as clean evidence.
         let stream = planParser.parse(
-            generator.generate(generationRequest),
+            guardedGeneration(generator, generationRequest, round: 0),
             snapshot: snapshot,
             snapshotGeneration: snapshotGeneration ?? 0
         )
         metrics.totalDuration = started.duration(to: clock.now)
         return .planned(stream, metrics: metrics)
+    }
+
+    /// The text model's answer with `textModelWait` on it: a model that does not write in time ends the
+    /// stream with `TextModelTimedOut` instead of keeping the turn on "thinking".
+    func guardedGeneration(
+        _ generator: any GeneratorProvider,
+        _ request: GenerationRequest,
+        round: Int
+    ) -> AsyncThrowingStream<GenerationEvent, Error> {
+        TextModelWait.guarding(
+            generator.generate(request),
+            limits: textModelWait,
+            providerID: generator.id.rawValue,
+            providerName: generator.displayName,
+            round: round,
+            report: onPlannerCall,
+            clock: textModelWaitClock
+        )
     }
 
     // MARK: - Speculation helpers
@@ -619,6 +701,9 @@ public struct TurnRouterEngine: ColbertTurnRouter, Sendable {
         guard speculated.route == expectedRoute, speculated.stop == stop else {
             return false
         }
+        guard finalTranscript.mentionedApplications.isEmpty else {
+            return false
+        }
         if expectedRoute == .decision || expectedRoute == .planner, speculated.includesScreenImage != hasScreenImage {
             return false
         }
@@ -628,9 +713,17 @@ public struct TurnRouterEngine: ColbertTurnRouter, Sendable {
         return partialNorm == finalNorm
     }
 
+    /// A finished stream of already-decided planner steps.
+    static func stream(of steps: [PlannedStep]) -> AsyncThrowingStream<PlannedStep, Error> {
+        AsyncThrowingStream { continuation in
+            for step in steps { continuation.yield(step) }
+            continuation.finish()
+        }
+    }
+
     /// Snapshot evidence for a router-generated local step: every element the
     /// action cites, whether typed text matches screen text, and the
-    /// snapshot generation the step was derived against (Le Vau's
+    /// snapshot generation the step was derived against (Core's
     /// `StepProvenance`, filled at this single point for FastPath steps;
     /// decision steps fill it in `DecisionBatchBuilder`).
     static func provenance(
@@ -800,9 +893,9 @@ private final class DecisionRaceGate: @unchecked Sendable {
     }
 }
 
-// MARK: - LoopPorts conformance (Bontemps)
+// MARK: - LoopPorts conformance
 
-/// Conformance to Bontemps's `TurnRouter` port (`Loop/LoopPorts.swift`), so
+/// Conformance to the loop's `TurnRouter` port (`Loop/LoopPorts.swift`), so
 /// the `SessionCoordinator` can consume this engine directly.
 ///
 /// `RoutingContext.sessionOpen` is forwarded faithfully (RT4b): follow-ups
@@ -811,12 +904,12 @@ private final class DecisionRaceGate: @unchecked Sendable {
 /// `route(preparedRoute:)` (RT3). `unableToDecide` maps to `.ignore` — the
 /// coordinator has no spoken-failure case for routing yet.
 ///
-/// `RoutingContext.observationMetadata` (Bontemps, rodada 5) is forwarded
+/// `RoutingContext.observationMetadata` is forwarded
 /// faithfully (L-R5-2): the metadata of the same observation that produced
 /// the snapshot/image classifies secure/hidden fields for decision-evidence
 /// redaction. `nil` stays `nil` — never borrowed from another observation.
 ///
-/// `RoutingContext.screenImageFrameInPoints` (Bontemps) is forwarded
+/// `RoutingContext.screenImageFrameInPoints` is forwarded
 /// faithfully; when it is `nil` the single conversion point in
 /// `DecisionBatchBuilder` refuses to click, falling back to the planner
 /// (never a blind normalized click).
@@ -830,13 +923,45 @@ extension TurnRouterEngine: TurnRouter {
             snapshotGeneration: context.snapshotGeneration,
             screenImageFrameInPoints: context.screenImageFrameInPoints,
             observationMetadata: context.observationMetadata
-            // `RoutingContext.observationMetadata` (Bontemps, rodada 5) is
+            // `RoutingContext.observationMetadata` is
             // forwarded as-is: secure/hidden element ids of THIS observation,
             // used by `DecisionBatchBuilder` to omit placeholder text of
             // secure/hidden fields from decision evidence (R6). The builder
             // additionally re-derives the same sets locally via
             // `ObservationValuePolicy.classify(snapshot)` — defense in depth,
             // never a substitute for the forwarded metadata.
+        )
+    }
+
+    /// Plans the next round of a multi-step request from the screen as it is now.
+    ///
+    /// The same request and the steps already done (in `context.history`) go to the planner with the new
+    /// snapshot, so a compound request keeps going after each step that changes the screen. Without a text
+    /// model, the rest of a compound request that had a local first step is answered with a plain reason
+    /// instead of silence; after a failed step it is nil, and the coordinator says what failed.
+    public func continuePlanner(
+        transcript: Transcript,
+        context: RoutingContext
+    ) async throws -> AsyncThrowingStream<PlannedStep, Error>? {
+        guard let generator else {
+            guard context.replanReason == nil else { return nil }
+            let fast = fastPath.evaluate(
+                transcript: transcript, sessionOpen: true, snapshot: context.snapshot,
+                lastActionLine: nil
+            )
+            guard fast.route == .planner, let first = fast.actions.first else { return nil }
+            return Self.stream(of: [.control(.cannot(
+                SpokenMessages.restNeedsTextModel(firstStep: first, remainder: fast.remainder)
+            ))])
+        }
+        guard let snapshot = context.snapshot else { return nil }
+        let image = generator.capabilities.contains(.imageInput) ? context.screenImage : nil
+        let request = plannerPromptBuilder.makeRequest(
+            transcript: transcript, snapshot: snapshot, screenImage: image, actionHistory: context.history
+        )
+        return planParser.parse(
+            guardedGeneration(generator, request, round: context.iteration),
+            snapshot: snapshot, snapshotGeneration: context.snapshotGeneration ?? 0
         )
     }
 

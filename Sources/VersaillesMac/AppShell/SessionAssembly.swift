@@ -22,9 +22,19 @@ public struct RoutingServices: Sendable {
 
     public func makeRouter() async -> any TurnRouter {
         let decision = await registry.decisionProvider(requiring: [.decisionChoice, .decisionNoul])
-        let generator = await registry.generatorProvider(requiring: [.textGeneration, .streamingOutput])
-        return InvokedRouter(engine: TurnRouterEngine(fastPath: fastPath,
-            decisionProvider: decision, generator: generator, plannerPromptBuilder: prompt, planParser: parser))
+        // Every connected text model in priority order: one that cannot answer (an old key, an expired
+        // session) hands the turn to the next instead of ending it.
+        let generators = await registry.generatorProviders(requiring: [.textGeneration, .streamingOutput])
+        let generator = GeneratorFallback.make(generators)
+        ShortcutTrace.log("router: decision=\(decision?.id.rawValue ?? "none") "
+            + "planner=[\(generators.map(\.id.rawValue).joined(separator: ", "))]", category: "router")
+        var engine = TurnRouterEngine(fastPath: fastPath,
+            decisionProvider: decision, generator: generator, plannerPromptBuilder: prompt, planParser: parser)
+        // One line per text-model call: who answered, how fast, how it ended. Ids, times and tags only.
+        engine.onPlannerCall = { report in ShortcutTrace.log(report.logLine, category: "router") }
+        // One line per decision call: provider, model, ms, image metadata and outcome. No utterance or screen text.
+        engine.onDecisionCall = { report in ShortcutTrace.log(report.logLine, category: "router") }
+        return InvokedRouter(engine: engine)
     }
 }
 
@@ -39,11 +49,34 @@ private enum ShellIdentity {
     static let agent = AgentProcessIdentity(pids: [pid], bundleIDPrefixes: bundles.sorted())
 }
 
+public protocol InvocationFastPathProviding {
+    var invocationFastPath: FastPathEngine { get }
+}
+
 /// Preserve the invocation's privacy boundary during speculation and final routing.
-struct InvokedRouter: TurnRouter {
+struct InvokedRouter: TurnRouter, InvocationFastPathProviding, DirectTextWriting {
     let engine: TurnRouterEngine
 
-    func warmUp() async { await engine.decisionProvider?.warmUp() }
+    var invocationFastPath: FastPathEngine { engine.fastPath }
+
+    /// Direct writing uses the planner's own split and text model, fallback and limits included.
+    private var writer: DirectTextWriter {
+        DirectTextWriter(fastPath: engine.fastPath, generator: engine.generator,
+                         limits: engine.textModelWait, onCall: engine.onPlannerCall)
+    }
+
+    func directWritingInstruction(for transcript: Transcript, snapshot: AccessibilitySnapshot?) -> String? {
+        writer.directWritingInstruction(for: transcript, snapshot: nil)
+    }
+
+    func directTextStream(instruction: String, locale: String) -> AsyncThrowingStream<String, Error>? {
+        writer.directTextStream(instruction: instruction, locale: locale)
+    }
+
+    func warmUp() async {
+        await engine.decisionProvider?.warmUp()
+        await engine.generator?.warmUp()
+    }
 
     // Keep the original observation available to the safety gate. Only the outbound
     // tree is pruned, including descendants whose AX owner was not populated.
@@ -129,23 +162,50 @@ struct InvokedRouter: TurnRouter {
         switch try await engine.route(transcript: transcript, snapshot: snapshot,
             screenImage: context.screenImage, context: session,
             speculated: reusable(preparedRoute, image: context.screenImage)) {
+        case let .steps(steps, _, .local) where steps.isEmpty:
+            return .local(steps: [], spokenReply: setAsideReply(transcript, context: context, snapshot: snapshot))
         case let .steps(steps, _, .local): return .local(steps: steps)
         case let .steps(steps, _, .decision): return .decision(steps: steps)
         case let .planned(stream, _): return .planner(stream: stream)
         case let .unableToDecide(message, _): return .local(steps: [], spokenReply: message)
-        case .ignored, .steps: return .ignore
+        // The person pressed the shortcut on purpose: a request set aside is answered on the pill, never with
+        // silence ("thinking" then idle in 60 ms, nothing done and nothing said).
+        case .ignored: return .local(steps: [], spokenReply: setAsideReply(transcript, context: context, snapshot: snapshot))
+        case .steps: return .ignore
+        }
+    }
+
+    /// Why the FastPath set the request aside, in the person's words, and one log line with the reason tag
+    /// and the word count (never the words). Nil for a stop phrase: stopping needs no answer.
+    func setAsideReply(_ transcript: Transcript, context: RoutingContext,
+                       snapshot: AccessibilitySnapshot?) -> String? {
+        let fast = engine.fastPath.evaluate(transcript: transcript, sessionOpen: context.sessionOpen,
+                                            snapshot: snapshot, lastActionLine: context.history.last?.redactedLine)
+        let words = TextNormalizer.words(TextNormalizer.normalize(transcript.text)).count
+        ShortcutTrace.log("router: set aside reason=\(fast.reason?.rawValue ?? "none") words=\(words) "
+            + "input=\(transcript.providerID == FastPathEngine.typedProviderID ? "typed" : "voice")", category: "router")
+        if fast.stop { return nil }
+        switch fast.reason {
+        case .volumeUp, .volumeDown, .volumeMute:
+            return SpokenMessages.volumeNotSupported()
+        case .incompleteUtterance:
+            return SpokenMessages.notARequest(.incomplete)
+        case .trivialFragment:
+            return SpokenMessages.notARequest(.nothingHeard)
+        case .notAddressed where words <= 2:
+            // A sound or a word or two ("hum", "tá bom"): nothing that reads as a request was heard.
+            return SpokenMessages.notARequest(.nothingHeard)
+        default:
+            return SpokenMessages.notARequest(.notACommand)
         }
     }
 
     func continuePlanner(transcript: Transcript, context: RoutingContext) async throws
         -> AsyncThrowingStream<PlannedStep, Error>? {
-        guard let snapshot = Self.externalSnapshot(context.snapshot, metadata: context.observationMetadata),
-              let generator = engine.generator else { return nil }
-        let image = generator.capabilities.contains(.imageInput) ? context.screenImage : nil
-        let request = engine.plannerPromptBuilder.makeRequest(transcript: transcript, snapshot: snapshot,
-                                                             screenImage: image, actionHistory: context.history)
-        return engine.planParser.parse(generator.generate(request), snapshot: snapshot,
-                                       snapshotGeneration: context.snapshotGeneration ?? 0)
+        // The planner sees only the outbound tree; without a text model the engine says what is missing.
+        var outbound = context
+        outbound.snapshot = Self.externalSnapshot(context.snapshot, metadata: context.observationMetadata)
+        return try await engine.continuePlanner(transcript: transcript, context: outbound)
     }
 }
 
@@ -165,6 +225,9 @@ public struct SessionAssembly: Sendable {
     public let gateEnrichment: any StepGateContextEnrichmentProvider
     public let installedApplications: (any FastPathApplicationResolving)?
     let acceptsInput: @MainActor @Sendable (UserInputEvent, Point?) -> Bool
+    /// The confirmation preferences the gate reads at every step: the app's defaults in production, an
+    /// in-memory store in tests (so no test reads the machine's settings).
+    let confirmationPreferences: any ConfirmationPreferencesStore
 
     public init(screen: any ScreenSource, accessibility: any AccessibilityReader,
                 input: any InputDriver, applications: any ApplicationController,
@@ -172,7 +235,9 @@ public struct SessionAssembly: Sendable {
                 observer: (any Observer)? = nil,
                 gateEnrichment: any StepGateContextEnrichmentProvider = SessionGateEnrichment(),
                 installedApplications: (any FastPathApplicationResolving)? = nil,
-                acceptsInput: @escaping @MainActor @Sendable (UserInputEvent, Point?) -> Bool = { _, _ in true }) {
+                acceptsInput: @escaping @MainActor @Sendable (UserInputEvent, Point?) -> Bool = { _, _ in true },
+                confirmationPreferences: any ConfirmationPreferencesStore = UserDefaultsConfirmationPreferencesStore()) {
+        self.confirmationPreferences = confirmationPreferences
         let selected = observer ?? ScreenObserver(accessibilityReader: accessibility, screenSource: screen,
             configuration: .init(ownProcessID: ShellIdentity.pid, ownBundleIdentifiers: ShellIdentity.bundles))
         self.observer = selected
@@ -190,7 +255,8 @@ public struct SessionAssembly: Sendable {
 
     // Keep the tracker scoped to one invocation, even when the assembly is reused.
     private func makeGate() -> SafetyStepGate {
-        SafetyStepGate(taintTracker: TaintTracker(), ownProcessIdentity: ShellIdentity.agent)
+        SafetyStepGate(taintTracker: TaintTracker(), ownProcessIdentity: ShellIdentity.agent,
+                       preferencesStore: confirmationPreferences)
     }
 
     /// Create a fresh stream subscription only for an explicitly invoked, authorized session.
@@ -201,12 +267,17 @@ public struct SessionAssembly: Sendable {
         let filtered = try filteredActivity()
         let executor = ActionExecutor(input: input, applications: applications,
                                       accessibility: accessibility, eventBus: events,
-                                      applicationResolver: installedApplications)
+                                      applicationResolver: installedApplications,
+                                      textInserter: AXTextInserter(),
+                                      pointerGuide: AzougueCursorGuide(),
+                                      logSink: StderrLogSink())
         let voice = VoicePipeline(dependencies: .init(audioInput: microphone, speechToText: speech,
                                                       textToSpeech: synthesis, audioOutput: speakers))
         return SessionCoordinator(dependencies: .init(router: router, gate: makeGate(), executor: executor,
             observer: observer, voice: voice, overlay: overlay, journal: journal, eventBus: events,
-            userActivity: filtered, gateContextEnrichmentProvider: gateEnrichment), configuration: .init(silentMode: silent, reopenListeningOnAsk: reopenListeningOnAsk),
+            userActivity: filtered, gateContextEnrichmentProvider: gateEnrichment,
+            diagnostics: { ShortcutTrace.log($0) }, frontWaiter: WorkspaceFrontApplicationWaiter()),
+            configuration: .init(silentMode: silent, reopenListeningOnAsk: reopenListeningOnAsk),
             applicationResolver: installedApplications)
     }
 

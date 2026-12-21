@@ -389,7 +389,7 @@ struct ParakeetPathGuardTests {
 private struct TestSignalTimeout: Error {}
 
 private func waitForParakeetSignal(_ description: String, condition: @Sendable () async -> Bool) async throws {
-    let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+    let deadline = ContinuousClock.now.advanced(by: TestEnvironment.signalWaitLimit)
     while await !condition() {
         if ContinuousClock.now >= deadline {
             Issue.record("timed out waiting for \(description)")

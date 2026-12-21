@@ -1,0 +1,274 @@
+import Foundation
+import VersaillesCore
+import VersaillesPlatform
+import VersaillesProviders
+
+// Each part of a multi-step request runs as soon as something local can do it, and text that
+// only needs to be composed ("escreve uma lista de compras") is written straight into the note the same
+// request just created, without planning the screen. Every typed piece still goes through the normal
+// typing action and the `SafetyGate`.
+
+/// Writes new text for a request whose rest only asks for text, without planning the screen.
+///
+/// Discovered on the turn router (`router as? any DirectTextWriting`), which already owns the request's
+/// local split and the text model with its fallback, so no second copy of either exists.
+public protocol DirectTextWriting: Sendable {
+    /// What to write, in the person's own words, when the request's local steps leave only "write …";
+    /// nil when the rest is anything else or there is no rest.
+    func directWritingInstruction(for transcript: Transcript, snapshot: AccessibilitySnapshot?) -> String?
+    /// The text, piece by piece as the model writes it; nil without a text model.
+    func directTextStream(instruction: String, locale: String) -> AsyncThrowingStream<String, Error>?
+}
+
+/// The production `DirectTextWriting`: the router's FastPath for the split, its text model for the words.
+public struct DirectTextWriter: DirectTextWriting {
+    public let fastPath: FastPathEngine
+    /// The planner's own generator (`GeneratorFallback` when several are connected).
+    public let generator: (any GeneratorProvider)?
+    public var limits: TextModelWaitLimits
+    /// One log line per call, same format as the planner's (`planner call … round=write`).
+    public var onCall: (@Sendable (TextModelCallReport) -> Void)?
+
+    /// Upper bound for one written piece of text; a shopping list or a short note fits well within it.
+    public static let maxOutputTokens = 600
+
+    public init(
+        fastPath: FastPathEngine,
+        generator: (any GeneratorProvider)?,
+        limits: TextModelWaitLimits = .default,
+        onCall: (@Sendable (TextModelCallReport) -> Void)? = nil
+    ) {
+        self.fastPath = fastPath
+        self.generator = generator
+        self.limits = limits
+        self.onCall = onCall
+    }
+
+    public func directWritingInstruction(for transcript: Transcript, snapshot: AccessibilitySnapshot?) -> String? {
+        let decision = fastPath.evaluate(transcript: transcript, sessionOpen: true, snapshot: snapshot, lastActionLine: nil)
+        guard decision.route == .planner, !decision.actions.isEmpty else { return nil }
+        return DirectWriteRequest.instruction(fromRemainder: decision.remainder)
+    }
+
+    public func directTextStream(instruction: String, locale: String) -> AsyncThrowingStream<String, Error>? {
+        guard let generator else { return nil }
+        let upstream = TextModelWait.guarding(
+            generator.generate(Self.request(instruction: instruction, locale: locale)),
+            limits: limits,
+            providerID: generator.id.rawValue,
+            providerName: generator.displayName,
+            round: -1,
+            report: onCall
+        )
+        return AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    for try await event in upstream {
+                        if case let .textDelta(text) = event, !text.isEmpty { continuation.yield(text) }
+                    }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    /// The short request: the text only, in the system's language, no comments. No screen, no image.
+    public static func request(instruction: String, locale: String) -> GenerationRequest {
+        let portuguese = locale.lowercased().hasPrefix("pt")
+        let system = portuguese
+            ? "Escreva só o texto pedido, no idioma do sistema (\(locale)), sem comentários, sem introdução e sem "
+                + "Markdown. Em listas, um item por linha, sem marcadores."
+            : "Write only the requested text, in the system language (\(locale)), with no comments, no preamble "
+                + "and no Markdown. For lists, one item per line, without bullets."
+        return GenerationRequest(
+            messages: [
+                ChatMessage(role: .system, content: [.text(system)]),
+                ChatMessage(role: .user, content: [.text(instruction)]),
+            ],
+            maxOutputTokens: maxOutputTokens
+        )
+    }
+}
+
+/// Waits, by event, until an application is the one in front.
+public protocol FrontApplicationWaiting: Sendable {
+    /// True as soon as `app` is in front (at once when it already is); false after `timeout`.
+    func waitUntilFront(_ app: AppRef, timeout: Duration) async -> Bool
+}
+
+/// Pieces of streamed text waiting to be typed. The typing loop takes everything that arrived while the
+/// previous piece was being typed, so a fast model never queues hundreds of one-word steps.
+actor DirectWriteBuffer {
+    private var pending = ""
+    private var finished = false
+    private var failure: Error?
+    private var waiter: CheckedContinuation<Void, Never>?
+
+    func append(_ text: String) {
+        pending += text
+        resume()
+    }
+
+    func finish(_ error: Error?) {
+        finished = true
+        failure = error
+        resume()
+    }
+
+    /// The text that arrived since the last call; nil once the stream ended and everything was taken.
+    func next() async throws -> String? {
+        while pending.isEmpty, !finished {
+            await withCheckedContinuation { continuation in
+                waiter = continuation
+            }
+        }
+        if !pending.isEmpty {
+            let text = pending
+            pending = ""
+            return text
+        }
+        if let failure { throw failure }
+        return nil
+    }
+
+    private func resume() {
+        let continuation = waiter
+        waiter = nil
+        continuation?.resume()
+    }
+}
+
+/// Text from the model as it may be typed: no control characters but line breaks and tabs, no leading
+/// blank lines, no Markdown bullets at line starts.
+enum DirectWriteText {
+    static func cleaned(_ text: String, atStart: Bool) -> String {
+        var scalars = String.UnicodeScalarView()
+        for scalar in text.unicodeScalars {
+            switch scalar.value {
+            case 0x09, 0x0A: scalars.append(scalar)
+            case 0x0D: continue
+            case 0x00...0x1F, 0x7F, 0xF700...0xF8FF: continue
+            default: scalars.append(scalar)
+            }
+        }
+        var result = String(scalars)
+        if atStart {
+            result = String(result.drop(while: { $0 == "\n" || $0 == " " || $0 == "\t" }))
+        }
+        return result
+    }
+}
+
+/// Short codes for the log: why a step was blocked or a turn interrupted, never the person's words.
+enum LoopDiagnostics {
+    /// Maps the gate's user-facing block message (`SafetyBlockMessage`) to a stable code.
+    static func blockCode(forMessage message: String) -> String {
+        if message == ControlCharacterPolicy.refusal { return "controlCharacter" }
+        if message.contains("do próprio Versailles") { return "selfApproval" }
+        if message.contains("pedido de permissão do sistema") { return "permissionDialog" }
+        if message == SafetyBlockMessage.paymentOrIdentityDataRefusal { return "paymentOrIdentityData" }
+        if message == SuspiciousScreenTextPolicy.refusal { return "suspiciousScreenText" }
+        if message.contains("campos de senha") { return "secureField" }
+        if message.contains("esse tipo de link") { return "dangerousURL" }
+        if message.contains("danificar o computador") { return "destructive" }
+        if message.contains("em que app essa ação ia acontecer") { return "unknownTarget" }
+        if message.contains("a segurança do Versailles bloqueou") { return "blocked" }
+        return "other"
+    }
+
+    /// The verb of an action line ("press", "type", "open"…), never its text.
+    static func verb(of action: Action) -> String {
+        (try? action.line)?.split(separator: " ").first.map(String.init) ?? "?"
+    }
+
+    static func plannerReplyLine(round: Int, verbs: [String], characters: Int) -> String {
+        "planner reply round=\(round) actions=[\(verbs.joined(separator: ","))] chars=\(characters)"
+    }
+}
+
+/// What Versailles itself typed, this turn, into fields the planner sees only as `<hidden len=N>` (an editable
+/// field without a label: the observer sends the planner only its length).
+///
+/// Without it the planner cannot tell its own text already landed in such a field and types it again (teste do
+/// Field feedback, 20/12/2026 22h20). Local only: the planner hears back exactly the text Versailles typed there, which
+/// came from the request or from the model itself, never what the field held before nor anything else on screen.
+/// Password fields are never remembered.
+struct HiddenFieldTyping: Sendable {
+    private struct Field: Sendable {
+        var element: ScreenElement
+        var text: String
+    }
+
+    private var fields: [Field] = []
+
+    mutating func reset() { fields.removeAll() }
+
+    /// Remembers that `action` put text into `element`, when the planner sees that field only by its length.
+    mutating func record(_ action: Action, into element: ScreenElement?, metadata: ObservationMetadata?) {
+        let text: String
+        let replaces: Bool
+        switch action {
+        case let .typeText(typed, _): (text, replaces) = (typed, false)
+        case let .setValue(_, value): (text, replaces) = (value, true)
+        default: return
+        }
+        guard let element, let metadata, metadata.hiddenValueElementIDs.contains(element.id),
+              !metadata.secureElementIDs.contains(element.id), !SurfaceClassifier.isSecureTextField(element) else { return }
+        if let index = fields.firstIndex(where: { Self.isSame($0.element, element) }) {
+            fields[index].text = replaces ? text : fields[index].text + text
+            fields[index].element = element
+        } else if !text.isEmpty {
+            fields.append(Field(element: element, text: text))
+        }
+    }
+
+    /// `snapshot` where each hidden field Versailles typed into this turn also says what it typed:
+    /// `<hidden len=N; you typed M chars here: "…">`, the beginning of that text when it is long.
+    func annotating(_ snapshot: AccessibilitySnapshot?) -> AccessibilitySnapshot? {
+        guard var snapshot, !fields.isEmpty else { return snapshot }
+        for index in snapshot.elements.indices {
+            let element = snapshot.elements[index]
+            guard let value = element.value, let length = Self.hiddenLength(value),
+                  let field = fields.first(where: { Self.isSame($0.element, element) }) else { continue }
+            snapshot.elements[index].value = Self.marker(length: length, typed: field.text)
+        }
+        return snapshot
+    }
+
+    static func marker(length: Int, typed: String) -> String {
+        let head = "<hidden len=\(length); you typed \(typed.count) chars here: \""
+        // The planner shows at most this many characters of a value; the marker never runs past it.
+        let room = max(8, PlannerPromptConfiguration().maxElementTextLength - head.count - 2)
+        let excerpt = typed.count > room ? typed.prefix(room - 1) + "…" : Substring(typed)
+        return head + excerpt + "\">"
+    }
+
+    /// N in `<hidden len=N>`, the observer's form for a value the planner may not see.
+    private static func hiddenLength(_ value: String) -> Int? {
+        guard value.hasPrefix("<hidden len="), value.hasSuffix(">") else { return nil }
+        let digits = value.dropFirst("<hidden len=".count).dropLast()
+        guard let length = Int(digits), value == ObservationValuePolicy.hiddenValueMarker(for: String(repeating: " ", count: length)) else {
+            return nil
+        }
+        return length
+    }
+
+    /// Element ids are only one snapshot's reading order: the same field is the same app, role and place.
+    private static func isSame(_ remembered: ScreenElement, _ live: ScreenElement) -> Bool {
+        ElementIdentity.mismatch(approved: remembered, live: live, approvedValueIsRedacted: true) == nil
+    }
+}
+
+extension ActionStep {
+    /// The rationale that marks a piece of a direct write.
+    static let directWriteRationale = "directWrite"
+
+    /// The origin the logs name: `directWrite` for a piece of a direct write, else `origin`. Safety still sees
+    /// `.planner` for those pieces (their words come from a text model), so every rule for model text applies.
+    public var loggedOrigin: String {
+        rationale == Self.directWriteRationale ? Self.directWriteRationale : origin.rawValue
+    }
+}

@@ -35,6 +35,7 @@ public final class FakeApplicationController: ApplicationController, @unchecked 
         var nextPID: Int32
         var openedApplications: [String] = []
         var openedURLs: [URL] = []
+        var openedURLsWithApplication: [(url: URL, application: AppRef)] = []
         var activatedApplications: [AppRef] = []
     }
 
@@ -80,6 +81,15 @@ public final class FakeApplicationController: ApplicationController, @unchecked 
 
     public func open(url: URL) async throws {
         state.withValue { $0.openedURLs.append(url) }
+    }
+
+    /// Returns URLs passed to `open(url:with:)`, with the application asked for.
+    public func recordedOpenedURLsWithApplication() -> [(url: URL, application: AppRef)] {
+        state.withValue { $0.openedURLsWithApplication }
+    }
+
+    public func open(url: URL, with application: AppRef) async throws {
+        state.withValue { $0.openedURLsWithApplication.append((url, application)) }
     }
 
     public func activate(_ app: AppRef) async throws {

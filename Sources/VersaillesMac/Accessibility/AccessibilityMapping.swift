@@ -1,3 +1,4 @@
+import ApplicationServices
 import Foundation
 import VersaillesCore
 import VersaillesPlatform
@@ -51,6 +52,28 @@ enum AccessibilityRoleMapper {
     static func isInteractive(rawRole: String?, actions: [String]) -> Bool {
         interactiveRoles.contains(role(rawRole: rawRole)) ||
         !Set(actions).isDisjoint(with: meaningfulActions)
+    }
+}
+
+/// Pure containment check over the accessibility tree.
+enum AccessibilityAncestry {
+    /// Parents followed before giving up, so a malformed tree with a cycle still ends.
+    static let maximumDepth = 64
+
+    /// Whether `descendant` is strictly inside `element`, walking up from it.
+    static func contains<Node>(
+        _ element: Node,
+        descendant: Node,
+        parent: (Node) -> Node?,
+        isSame: (Node, Node) -> Bool
+    ) -> Bool {
+        var current = descendant
+        for _ in 0..<maximumDepth {
+            guard let next = parent(current) else { return false }
+            if isSame(next, element) { return true }
+            current = next
+        }
+        return false
     }
 }
 
@@ -116,17 +139,21 @@ struct AccessibilityPruneResult: Equatable, Sendable {
 
 /// Pure filtering and pruning rules for accessibility snapshots.
 enum AccessibilityTreePruner {
+    /// - Parameter focusedID: the draft the application itself names as focused. Without it, the first draft
+    ///   that says it is focused counts. The focused draft is kept whatever the query filters or limits.
     static func prune(
         drafts: [AccessibilityDraftElement],
         query: AccessibilityQuery,
-        app: AppRef
+        app: AppRef,
+        focusedID: ElementID? = nil
     ) -> AccessibilityPruneResult {
         let elementCap = max(0, query.maxElements)
         var selected: [AccessibilityDraftElement] = []
         var truncated = false
 
-        for draft in drafts where draft.depth <= max(0, query.maxDepth) {
-            guard includes(draft, in: query) else { continue }
+        let focused = drafts.first { $0.id == focusedID } ?? drafts.first(where: \.isFocused)
+        for draft in drafts {
+            guard draft.id == focused?.id || includes(draft, in: query) else { continue }
 
             if selected.count < elementCap {
                 selected.append(draft)
@@ -136,13 +163,13 @@ enum AccessibilityTreePruner {
             }
         }
 
+        if let focused, elementCap > 0, !selected.contains(where: { $0.id == focused.id }) {
+            selected[selected.count - 1] = focused
+        }
+
         let includedIDs = Set(selected.map(\.id))
-        var focusedElement: ElementID?
         let elements = selected.map { draft -> ScreenElement in
-            if focusedElement == nil, draft.isFocused {
-                focusedElement = draft.id
-            }
-            return ScreenElement(
+            ScreenElement(
                 id: draft.id,
                 role: AccessibilityRoleMapper.role(rawRole: draft.rawRole),
                 rawRole: draft.rawRole,
@@ -154,7 +181,7 @@ enum AccessibilityTreePruner {
                 help: draft.help,
                 frame: draft.frame,
                 isEnabled: draft.isEnabled,
-                isFocused: draft.isFocused,
+                isFocused: draft.isFocused || draft.id == focused?.id,
                 isSelected: draft.isSelected,
                 actions: draft.actions,
                 parent: draft.parent.flatMap { includedIDs.contains($0) ? $0 : nil },
@@ -166,7 +193,7 @@ enum AccessibilityTreePruner {
         return AccessibilityPruneResult(
             elements: elements,
             truncated: truncated,
-            focusedElement: focusedElement
+            focusedElement: focused.flatMap { includedIDs.contains($0.id) ? $0.id : nil }
         )
     }
 
@@ -195,5 +222,39 @@ enum AccessibilityTreePruner {
             return false
         }
         return true
+    }
+}
+
+/// How `AXAccessibilityReader.perform` reads an error answer of `AXUIElementPerformAction`, once the action
+/// was sent.
+///
+/// Only "action unsupported" proves the app refused, so only it lets the caller try another way (a real
+/// click). No answer in time is `VersaillesError.timeout`. Anything else, including "invalid element" (the
+/// control left while acting, maybe because the press worked) and the generic failure (-25200), may have
+/// acted: `AccessibilityActionError.unconfirmed`.
+enum AccessibilityActionAnswer {
+    /// What an error answer means when it comes from the question asked *before* the action (which actions
+    /// the element offers), when nothing has been sent yet.
+    ///
+    /// "Cannot complete" there only says the app did not answer the question: the action was never sent, so
+    /// it is a plain failure and must not read as "may have worked", as the same error after the action does.
+    /// Any other error keeps its usual reading (nil here).
+    static func notSent(after error: AXError, action: String, element: ElementID) -> AccessibilityActionError? {
+        error == .cannotComplete ? .notSent(element, action: action) : nil
+    }
+
+    static func error(after error: AXError, action: String, element: ElementID) -> any Error {
+        switch error {
+        case .actionUnsupported:
+            // The one answer that proves the app refused: the executor may click for real in its place.
+            VersaillesError.unsupported("AX perform action \(action) is unsupported")
+        case .cannotComplete:
+            VersaillesError.timeout
+        case .apiDisabled:
+            // Accessibility is off, so the request never reached the app.
+            VersaillesError.permissionDenied(.accessibility)
+        default:
+            AccessibilityActionError.unconfirmed(element, action: action)
+        }
     }
 }

@@ -36,6 +36,9 @@ public struct SessionCoordinatorConfiguration: Hashable, Sendable {
     /// watchdog has already published the final state. Cleanup that ignores cancellation is
     /// abandoned after this budget instead of delaying the next utterance (L-R4-2).
     public var terminalCleanupTimeout: Duration
+    /// Longest wait, by event, for an application the turn just opened to come to the front before one of
+    /// the turn's own shortcuts (Cmd+N) is sent to it. Past it, the shortcut is not sent.
+    public var openedApplicationFrontTimeout: Duration
 
     public init(
         maxStepsPerTurn: Int = 12,
@@ -56,7 +59,8 @@ public struct SessionCoordinatorConfiguration: Hashable, Sendable {
         speakReplies: Bool = true,
         reopenListeningOnAsk: Bool = true,
         highlightStyle: HighlightStyle = .outline,
-        terminalCleanupTimeout: Duration = .milliseconds(100)
+        terminalCleanupTimeout: Duration = .milliseconds(100),
+        openedApplicationFrontTimeout: Duration = .seconds(3)
     ) {
         self.maxStepsPerTurn = max(1, maxStepsPerTurn)
         self.turnTimeLimit = turnTimeLimit
@@ -73,6 +77,7 @@ public struct SessionCoordinatorConfiguration: Hashable, Sendable {
         self.reopenListeningOnAsk = reopenListeningOnAsk
         self.highlightStyle = highlightStyle
         self.terminalCleanupTimeout = min(max(terminalCleanupTimeout, .zero), .milliseconds(100))
+        self.openedApplicationFrontTimeout = max(openedApplicationFrontTimeout, .zero)
     }
 }
 
@@ -110,6 +115,11 @@ public actor SessionCoordinator {
         public var userActivity: AsyncStream<UserInputEvent>?
         /// Optional source of session-scoped safety facts (clipboard, injection score and related hints).
         public var gateContextEnrichmentProvider: (any StepGateContextEnrichmentProvider)?
+        /// One log line per diagnostic (`planner reply …`, `step blocked …`, `interrupted …`, timings):
+        /// verbs, codes and numbers only, never the person's words nor the screen.
+        public var diagnostics: (@Sendable (String) -> Void)?
+        /// Event-driven wait for an application the turn opened to be in front (no fixed sleep).
+        public var frontWaiter: (any FrontApplicationWaiting)?
 
         public init(
             router: any TurnRouter,
@@ -121,7 +131,9 @@ public actor SessionCoordinator {
             journal: ActionJournal,
             eventBus: EventBus,
             userActivity: AsyncStream<UserInputEvent>? = nil,
-            gateContextEnrichmentProvider: (any StepGateContextEnrichmentProvider)? = nil
+            gateContextEnrichmentProvider: (any StepGateContextEnrichmentProvider)? = nil,
+            diagnostics: (@Sendable (String) -> Void)? = nil,
+            frontWaiter: (any FrontApplicationWaiting)? = nil
         ) {
             self.router = router
             self.gate = gate
@@ -133,6 +145,8 @@ public actor SessionCoordinator {
             self.eventBus = eventBus
             self.userActivity = userActivity
             self.gateContextEnrichmentProvider = gateContextEnrichmentProvider
+            self.diagnostics = diagnostics
+            self.frontWaiter = frontWaiter
         }
     }
 
@@ -162,7 +176,10 @@ public actor SessionCoordinator {
         case stopTurnCleanly
         case stopTurnInterrupted
         case stopTurnLimitReached
-        case failure(reason: String, userMessage: String)
+        /// `targetChanged`: nothing was done because the approved element is no longer there, so the
+        /// request can be decided again from the new observation.
+        /// `refused`: the step was turned down before anyone was asked, and the person must hear why.
+        case failure(reason: String, userMessage: String, targetChanged: Bool = false, refused: Bool = false)
 
         var isStopTurnLimitReached: Bool {
             if case .stopTurnLimitReached = self { return true }
@@ -211,6 +228,8 @@ public actor SessionCoordinator {
     private var activeTurnID: UUID?
     private var activeTurnGeneration: UInt64 = 0
     private var activeTurnTask: Task<Void, Never>?
+    /// Finals received so far. A held partial still being speculated when one arrives is dropped.
+    private var finalTranscriptsReceived = 0
     private var activeTurnClock: TurnClock?
     private var currentObservation: ObservationUpdate?
     private var pendingConfirmation: PendingConfirmation?
@@ -228,6 +247,10 @@ public actor SessionCoordinator {
     /// (L-R5-3), so a late cleanup from the previous turn drops its remaining steps instead of
     /// reaching the shared observer/voice ports.
     private var terminalCleanupToken: UInt64 = 0
+    /// What every limit of the loop (turn time limit, interrupted display, confirmation timeout, cleanup
+    /// budget) reads and sleeps on. Internal: tests move it by hand, so a limit passes when the test says
+    /// so and not when a loaded machine happens to get there. Continuous by default.
+    var timeSource: TextModelWaitClock = .continuous
     /// Detached terminal-cleanup tasks currently in flight. Kept so a new turn / interrupt can
     /// cancel them: abandoning the race only fires after their budget expires, so without this
     /// handle the delayed `voice.speak` would still run ~600 ms later (L-R5-3).
@@ -243,13 +266,47 @@ public actor SessionCoordinator {
     /// Typed refusal from a `start()` call after `stop()` (L-R7-3); `nil` while unused.
     public private(set) var startError: SessionCoordinatorStartError?
     private var latestPartialText: String?
+    /// Final text of the request being handled: the person's own words, used by the open-application rule.
+    private var currentRequestText: String?
+    /// Applications explicitly tagged with `@` in the current turn (only the tagged ones, never the catalog).
+    private var currentMentionedApplications: [MentionedApplication] = []
+    /// The highest score of instructions aimed at the agent found in the screen text read during this
+    /// turn (`ScreenInstructionDetector`). Reset when a new turn starts; filled lazily, once per observation.
+    private var turnScreenInstructionScore: Double = 0
+    /// The observation already scored this turn, so the same screen is never scanned twice.
+    private var scoredObservationKey: ScoredObservationKey?
     private var pendingPreparedRoute: PendingPreparedRoute?
+    /// The application the current turn opened locally, for the turn's own shortcuts that follow it.
+    private var turnOpenedApplication: AppRef?
+    /// The application in which the current turn's own "new item" shortcut (Cmd+N) just ran.
+    private var turnCreatedItemApplication: AppRef?
+    /// What this turn typed into fields the planner sees only by their length; the planner is told.
+    private var typedIntoHiddenFields = HiddenFieldTyping()
+    /// The last journal entry when the current turn began; nil when the journal was empty. What the planner is
+    /// shown as done is only what came after it (`currentTurnHistory`).
+    private var turnJournalBaseline: UUID?
 
     public init(
         dependencies: Dependencies,
         configuration: SessionCoordinatorConfiguration = SessionCoordinatorConfiguration(),
         applicationResolver: (any FastPathApplicationResolving)? = nil
     ) {
+        self.init(
+            dependencies: dependencies,
+            configuration: configuration,
+            applicationResolver: applicationResolver,
+            timeSource: .continuous
+        )
+    }
+
+    /// Internal: the same coordinator with every limit of the loop on `timeSource` from the start (tests).
+    init(
+        dependencies: Dependencies,
+        configuration: SessionCoordinatorConfiguration = SessionCoordinatorConfiguration(),
+        applicationResolver: (any FastPathApplicationResolving)? = nil,
+        timeSource: TextModelWaitClock
+    ) {
+        self.timeSource = timeSource
         self.dependencies = dependencies
         self.configuration = configuration
         self.applicationResolver = applicationResolver
@@ -428,9 +485,11 @@ public actor SessionCoordinator {
 
     /// Runs a finalized transcript to completion as a managed root turn task.
     ///
-    /// Convenient for text triggers and deterministic tests.
-    public func runTurn(transcript: Transcript) async {
-        await processIncomingTranscript(transcript, awaitCompletion: true)
+    /// Convenient for text triggers and deterministic tests. `createdItemApplication`: the app in which a new
+    /// note, window or tab of this same request was already created while the person spoke (live speech). The
+    /// rest of the request may then be written straight into it, as when the turn's own Cmd+N ran.
+    public func runTurn(transcript: Transcript, createdItemApplication: AppRef? = nil) async {
+        await processIncomingTranscript(transcript, awaitCompletion: true, createdItemApplication: createdItemApplication)
     }
 
     /// Immediately cancels the active turn root task, transitions to `.interrupted`,
@@ -477,6 +536,7 @@ public actor SessionCoordinator {
             await emitTiming(stage: .turnFinished, turnID: capturedTurnID, detail: "interrupted:\(source.rawValue)")
         }
 
+        diagnose("interrupted source=\(source.rawValue) reason=\(wasActive ? "duringTurn" : "idle")")
         // Publish interruption and switch state before awaiting slow teardown so UI reflects it immediately.
         await dependencies.eventBus.publish(.interrupted(source))
         await transition(to: .interrupted, detail: Self.interruptDetail(for: source))
@@ -580,12 +640,16 @@ public actor SessionCoordinator {
         currentObservation = observation
     }
 
-    private func processIncomingTranscript(_ transcript: Transcript, awaitCompletion: Bool) async {
+    private func processIncomingTranscript(
+        _ transcript: Transcript, awaitCompletion: Bool, createdItemApplication: AppRef? = nil
+    ) async {
         if !transcript.isFinal {
             await handlePartialTranscript(transcript)
             return
         }
 
+        finalTranscriptsReceived += 1
+        currentMentionedApplications = transcript.mentionedApplications
         let pendingSpeculation = self.pendingPreparedRoute
         self.pendingPreparedRoute = nil
 
@@ -654,6 +718,14 @@ public actor SessionCoordinator {
             return
         }
 
+        // Only a new turn replaces the person's request: a "sim"/"não" to a confirmation, or a stop, is not a
+        // request, and the turn's next steps keep being judged with the original words (rodada 4).
+        currentRequestText = transcript.text
+        // A new request starts a new reading: the previous turn's page score does not carry over here (the
+        // gate's taint tracker keeps the session-wide record).
+        turnScreenInstructionScore = 0
+        scoredObservationKey = nil
+
         // 4. Barge-in/new turn. Register `activeTurnTask` before the first await in this path.
         // The new root task itself cancels and waits for the previous root, preserving strict
         // serial execution without reopening the startup race. Opening the new turn fences off
@@ -696,7 +768,8 @@ public actor SessionCoordinator {
                 generation: generation,
                 previousTurnTask: previousTurnTask,
                 publishesBargeInInterruption: publishesBargeInInterruption,
-                preparedRoute: preparedRoute
+                preparedRoute: preparedRoute,
+                createdItemApplication: createdItemApplication
             )
         }
         activeTurnTask = turnTask
@@ -716,9 +789,20 @@ public actor SessionCoordinator {
         return final == partial
     }
 
-    private func handlePartialTranscript(_ transcript: Transcript) async {
+    /// Live speech (hold to talk) keeps its partials in the panel; this hands them over for speculation only
+    /// (router payload and planner draft), without publishing them again. Never executes anything.
+    ///
+    /// Nothing is speculated while a turn runs (an early clause, or the final): the words would be drafted over a
+    /// screen that turn is changing, and paid for in vain.
+    public func speculate(partial transcript: Transcript) async {
+        guard !transcript.isFinal, activeTurnTask == nil else { return }
+        await handlePartialTranscript(transcript, publishes: false)
+    }
+
+    private func handlePartialTranscript(_ transcript: Transcript, publishes: Bool = true) async {
+        let finalsAtStart = finalTranscriptsReceived
         latestPartialText = transcript.text
-        await dependencies.eventBus.publish(.transcript(transcript))
+        if publishes { await dependencies.eventBus.publish(.transcript(transcript)) }
 
         if activeTurnClock == nil {
             let turnID = UUID()
@@ -732,16 +816,20 @@ public actor SessionCoordinator {
             await emitTiming(stage: .firstPartial, detail: "len:\(transcript.text.count)")
         }
 
+        // Held partials only: a final or a turn that came in during the waits above makes this one stale, and a draft
+        // started from it now would outlive the routing that should have used or dropped it.
+        if !publishes, activeTurnTask != nil || finalTranscriptsReceived != finalsAtStart { return }
+
         // Speculation never executes actions and never barges in during a pending confirmation.
-        // Capture the observation ONCE, before the `journal.entries()` await (L-R5-1): snapshot,
-        // image, frame, metadata and generation all come from this same capture, so an update
-        // landing during the suspension can never mix one frame's pixels with another's geometry.
+        // Capture the observation ONCE, before any await (L-R5-1): snapshot, image, frame, metadata and
+        // generation all come from this same capture, so an update landing during a suspension can never mix
+        // one frame's pixels with another's geometry.
         let observation = currentObservation
-        let history = await dependencies.journal.entries()
         let context = RoutingContext(
             snapshot: observation?.snapshot,
             screenImage: observation?.image,
-            history: history,
+            // The request being said has not done anything yet, and what earlier ones did is not "done" here.
+            history: [],
             iteration: 0,
             remainingSteps: configuration.maxStepsPerTurn,
             remainingTime: configuration.turnTimeLimit,
@@ -799,7 +887,8 @@ public actor SessionCoordinator {
         generation: UInt64,
         previousTurnTask: Task<Void, Never>?,
         publishesBargeInInterruption: Bool,
-        preparedRoute: PreparedRoute?
+        preparedRoute: PreparedRoute?,
+        createdItemApplication: AppRef? = nil
     ) async {
         defer {
             if activeTurnGeneration == generation {
@@ -821,6 +910,7 @@ public actor SessionCoordinator {
         if let previousTurnTask {
             previousTurnTask.cancel()
             if publishesBargeInInterruption {
+                diagnose("interrupted source=voice reason=newRequest")
                 await dependencies.eventBus.publish(.interrupted(.voice))
             }
             await previousTurnTask.value
@@ -845,13 +935,16 @@ public actor SessionCoordinator {
                 transcript: transcript,
                 turnID: turnID,
                 generation: generation,
-                preparedRoute: preparedRoute
+                preparedRoute: preparedRoute,
+                createdItemApplication: createdItemApplication
             )
             raceContinuation.yield(false)
         }
+        let watchdogClock = timeSource
+        let watchdogDeadline = watchdogClock.now().advanced(by: configuration.turnTimeLimit)
         let deadlineTask = Task { [weak self] in
             do {
-                try await Task.sleep(for: self?.configuration.turnTimeLimit ?? .seconds(90))
+                try await watchdogClock.sleep(watchdogDeadline)
                 await self?.expireTurnForTimeLimit(turnID: turnID, generation: generation)
                 raceContinuation.yield(true)
             } catch {
@@ -931,10 +1024,15 @@ public actor SessionCoordinator {
         transcript: Transcript,
         turnID: UUID,
         generation: UInt64,
-        preparedRoute: PreparedRoute?
+        preparedRoute: PreparedRoute?,
+        createdItemApplication: AppRef? = nil
     ) async {
-        let turnDeadline = ContinuousClock().now.advanced(by: configuration.turnTimeLimit)
+        let turnDeadline = timeSource.now().advanced(by: configuration.turnTimeLimit)
         var executedSteps = 0
+        turnOpenedApplication = nil
+        turnCreatedItemApplication = createdItemApplication
+        turnJournalBaseline = await dependencies.journal.entries().last?.id
+        typedIntoHiddenFields.reset()
 
         await transition(to: .thinking, detail: nil, expectedGeneration: generation)
 
@@ -947,68 +1045,45 @@ public actor SessionCoordinator {
             currentObservation = initialObservation
             await emitTiming(stage: .snapshotUpdated, detail: "initial")
 
-            let history = await dependencies.journal.entries()
-            let remainingTime = Self.remainingDuration(until: turnDeadline)
-            let routingContext = RoutingContext(
-                snapshot: initialObservation.snapshot,
-                screenImage: initialObservation.image,
-                history: history,
-                iteration: 0,
-                remainingSteps: configuration.maxStepsPerTurn,
-                remainingTime: remainingTime,
-                isConfirmationPending: false,
-                sessionOpen: state == .listening || state == .thinking || state == .acting || state == .awaitingConfirmation,
-                snapshotGeneration: initialObservation.generation,
-                // Geometry and metadata travel with the image/snapshot from the same observation.
-                screenImageFrameInPoints: initialObservation.imageFrameInPoints,
-                observationMetadata: initialObservation.metadata
-            )
+            // Live speech already created the note this request writes into: the rest is written
+            // straight into it, before any routing, when that app is still in front with an empty editable
+            // field in focus. Otherwise the request is routed as usual.
+            if createdItemApplication != nil,
+               let outcome = await directWriteIfReady(
+                   transcript: transcript, turnDeadline: turnDeadline,
+                   executedSteps: &executedSteps, generation: generation, afterLiveSpeech: true
+               ) {
+                switch outcome {
+                case .stopped:
+                    return
+                case .finished:
+                    guard canContinueGeneration(generation) else { return }
+                    launchDetachedTeardownIfActive(generation: generation)
+                    await emitTiming(stage: .turnFinished, turnID: turnID, detail: "done")
+                    await transition(to: .idle, detail: nil, expectedGeneration: generation)
+                    return
+                }
+            }
 
-            let route = try await dependencies.router.route(
+            // A single-use second decision: when the first action of a batch was refused because its target
+            // changed, nothing has been done yet, so the request is routed again from the new screen.
+            let redecisionReason = try await routeAndExecute(
                 transcript: transcript,
-                context: routingContext,
-                preparedRoute: preparedRoute
+                turnID: turnID,
+                observation: initialObservation,
+                preparedRoute: preparedRoute,
+                turnDeadline: turnDeadline,
+                executedSteps: &executedSteps,
+                generation: generation
             )
-            try Task.checkCancellation()
-
-            switch route {
-            case .ignore:
-                await emitTiming(stage: .routeDecided, detail: "ignore")
-                // L-R7-2: recheck generation/expiry after the await before any effect.
-                guard canContinueGeneration(generation) else { return }
-                launchDetachedTeardownIfActive(generation: generation)
-                await emitTiming(stage: .turnFinished, turnID: turnID, detail: "ignored")
-                await transition(to: .idle, detail: nil, expectedGeneration: generation)
-
-            case let .local(steps, spokenReply):
-                await emitTiming(stage: .routeDecided, detail: "local")
-                await executeBatchRoute(
-                    steps: steps,
-                    spokenReply: spokenReply,
-                    turnDeadline: turnDeadline,
-                    executedSteps: &executedSteps,
-                    generation: generation
-                )
-
-            case let .decision(steps, spokenReply):
-                await emitTiming(stage: .routeDecided, detail: "decision")
-                await executeBatchRoute(
-                    steps: steps,
-                    spokenReply: spokenReply,
-                    turnDeadline: turnDeadline,
-                    executedSteps: &executedSteps,
-                    generation: generation,
-                    // Decision batch: the model chose the target from screen content, so the
-                    // gate must see screen text/image in the prompt exactly like planner steps.
-                    screenTextInPrompt: observationCarriesScreenText(initialObservation)
-                )
-
-            case let .planner(stream):
-                await emitTiming(stage: .routeDecided, detail: "planner")
-                await executePlannerLoop(
+            if let redecisionReason, let newObservation = currentObservation {
+                await transition(to: .thinking, detail: nil, expectedGeneration: generation)
+                _ = try await routeAndExecute(
                     transcript: transcript,
-                    initialStream: stream,
-                    initialScreenTextInPrompt: observationCarriesScreenText(initialObservation),
+                    turnID: turnID,
+                    observation: newObservation,
+                    preparedRoute: nil,
+                    redecisionReason: redecisionReason,
                     turnDeadline: turnDeadline,
                     executedSteps: &executedSteps,
                     generation: generation
@@ -1028,16 +1103,120 @@ public actor SessionCoordinator {
         }
     }
 
+    /// Routes the request from `observation` and runs the chosen route.
+    ///
+    /// Returns a reason when the caller should route once more: the first action of the batch was refused
+    /// because its approved target changed. Later actions never ask for it, because routing the whole
+    /// request again would repeat the ones already done.
+    private func routeAndExecute(
+        transcript: Transcript,
+        turnID: UUID,
+        observation: ObservationUpdate,
+        preparedRoute: PreparedRoute?,
+        redecisionReason: String? = nil,
+        turnDeadline: ContinuousClock.Instant,
+        executedSteps: inout Int,
+        generation: UInt64
+    ) async throws -> String? {
+        try Task.checkCancellation()
+        let history = await currentTurnHistory()
+        let remainingTime = remainingDuration(until: turnDeadline)
+        let routingContext = RoutingContext(
+            snapshot: typedIntoHiddenFields.annotating(observation.snapshot),
+            screenImage: observation.image,
+            history: history,
+            iteration: 0,
+            remainingSteps: max(0, configuration.maxStepsPerTurn - executedSteps),
+            remainingTime: remainingTime,
+            isConfirmationPending: false,
+            sessionOpen: state == .listening || state == .thinking || state == .acting || state == .awaitingConfirmation,
+            snapshotGeneration: observation.generation,
+            replanReason: redecisionReason,
+            // Geometry and metadata travel with the image/snapshot from the same observation.
+            screenImageFrameInPoints: observation.imageFrameInPoints,
+            observationMetadata: observation.metadata
+        )
+
+        let route = try await dependencies.router.route(
+            transcript: transcript,
+            context: routingContext,
+            preparedRoute: preparedRoute
+        )
+        try Task.checkCancellation()
+
+        switch route {
+        case .ignore:
+            await emitTiming(stage: .routeDecided, detail: "ignore")
+            // L-R7-2: recheck generation/expiry after the await before any effect.
+            guard canContinueGeneration(generation) else { return nil }
+            launchDetachedTeardownIfActive(generation: generation)
+            await emitTiming(stage: .turnFinished, turnID: turnID, detail: "ignored")
+            await transition(to: .idle, detail: nil, expectedGeneration: generation)
+
+        case let .local(steps, spokenReply):
+            await emitTiming(stage: .routeDecided, detail: "local")
+            return await executeBatchRoute(
+                steps: steps,
+                spokenReply: spokenReply,
+                turnDeadline: turnDeadline,
+                executedSteps: &executedSteps,
+                mayRedecide: redecisionReason == nil,
+                generation: generation
+            )
+
+        case let .decision(steps, spokenReply):
+            await emitTiming(stage: .routeDecided, detail: "decision")
+            return await executeBatchRoute(
+                steps: steps,
+                spokenReply: spokenReply,
+                turnDeadline: turnDeadline,
+                executedSteps: &executedSteps,
+                mayRedecide: redecisionReason == nil,
+                generation: generation,
+                // Decision batch: the model chose the target from screen content, so the
+                // gate must see screen text/image in the prompt exactly like planner steps.
+                screenTextInPrompt: observationCarriesScreenText(observation)
+            )
+
+        case let .planner(stream):
+            await emitTiming(stage: .routeDecided, detail: "planner")
+            await executePlannerLoop(
+                transcript: transcript,
+                initialStream: stream,
+                initialScreenTextInPrompt: observationCarriesScreenText(observation),
+                turnDeadline: turnDeadline,
+                executedSteps: &executedSteps,
+                // A second decision is the turn's one new attempt, whichever route it lands on.
+                mayReplanAfterFailure: redecisionReason == nil,
+                generation: generation
+            )
+        }
+        return nil
+    }
+
+    /// Returns a reason when the request should be decided again (see `routeAndExecute`).
     private func executeBatchRoute(
         steps: [ActionStep],
         spokenReply: String?,
         turnDeadline: ContinuousClock.Instant,
         executedSteps: inout Int,
+        mayRedecide: Bool,
         generation: UInt64,
         screenTextInPrompt: Bool = false
-    ) async {
-        for step in steps {
-            guard !Task.isCancelled, activeTurnGeneration == generation else { return }
+    ) async -> String? {
+        // No step and a reply: the router has something to tell the person instead of an action (a question
+        // about which app was meant). It goes on the pill, not only to the speaker, which may be off.
+        if steps.isEmpty, let reply = spokenReply?.trimmingCharacters(in: .whitespacesAndNewlines), !reply.isEmpty {
+            guard !Task.isCancelled, activeTurnGeneration == generation else { return nil }
+            launchDetachedTeardownIfActive(generation: generation)
+            await presentFailure(reply, generation: generation)
+            guard canContinueGeneration(generation) else { return nil }
+            await emitTiming(stage: .turnFinished, detail: "replied")
+            await transition(to: .idle, detail: nil, expectedGeneration: generation)
+            return nil
+        }
+        for (index, step) in steps.enumerated() {
+            guard !Task.isCancelled, activeTurnGeneration == generation else { return nil }
             let result = await runSingleStep(
                 step,
                 turnDeadline: turnDeadline,
@@ -1052,30 +1231,33 @@ public actor SessionCoordinator {
                 launchDetachedTeardownIfActive(generation: generation)
                 await emitTiming(stage: .turnFinished, detail: result.isStopTurnLimitReached ? "limit" : "stopped")
                 await transition(to: .idle, detail: nil, expectedGeneration: generation)
-                return
+                return nil
             case .stopTurnInterrupted:
                 launchDetachedTeardownIfActive(generation: generation)
-                return
-            case let .failure(_, userMessage):
+                return nil
+            case let .failure(reason, _, true, _) where mayRedecide && index == 0:
+                return reason
+            case let .failure(_, userMessage, _, _):
                 launchDetachedTeardownIfActive(generation: generation)
                 await presentFailure(userMessage, generation: generation)
-                guard canContinueGeneration(generation) else { return }
+                guard canContinueGeneration(generation) else { return nil }
                 await emitTiming(stage: .turnFinished, detail: "failed")
                 await transition(to: .idle, detail: nil, expectedGeneration: generation)
-                return
+                return nil
             }
         }
 
-        guard !Task.isCancelled, activeTurnGeneration == generation else { return }
+        guard !Task.isCancelled, activeTurnGeneration == generation else { return nil }
         if let spokenReply, !spokenReply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             await speakReply(spokenReply, generation: generation)
         }
         // L-R7-2 (PROBE 2): `speakReply` above is a suspension point — a watchdog-expired
         // or superseded turn must not launch teardown nor drop the next turn's state.
-        guard canContinueGeneration(generation) else { return }
+        guard canContinueGeneration(generation) else { return nil }
         launchDetachedTeardownIfActive(generation: generation)
         await emitTiming(stage: .turnFinished, detail: "done")
         await transition(to: .idle, detail: nil, expectedGeneration: generation)
+        return nil
     }
 
     private func executePlannerLoop(
@@ -1084,13 +1266,20 @@ public actor SessionCoordinator {
         initialScreenTextInPrompt: Bool,
         turnDeadline: ContinuousClock.Instant,
         executedSteps: inout Int,
+        mayReplanAfterFailure: Bool,
         generation: UInt64
     ) async {
         var iteration = 0
         var currentStream: AsyncThrowingStream<PlannedStep, Error>? = initialStream
         var streamScreenTextInPrompt = initialScreenTextInPrompt
-        var failureReplanUsed = false
+        var failureReplanUsed = !mayReplanAfterFailure
         var pendingFailureReplanReason: String?
+        // Why a step was refused, until another step works or the person has been told.
+        var untoldRefusal: String?
+        // What the person was last told a failed step meant, for when no new plan follows.
+        var lastFailureMessage: String?
+        // Why the planner said the request cannot be done; shown on the pill.
+        var cannotReason: String?
         // Hard ceiling on `continuePlanner` calls per turn (brief R4): at most `maxSteps + 1`.
         // The clock alone is not a bound — an empty immediate stream spins the loop until the
         // deadline (probe S5: 277,826 calls in ~700 ms).
@@ -1102,7 +1291,7 @@ public actor SessionCoordinator {
         var consecutiveNoProgress = 0
 
         while let stream = currentStream, !Task.isCancelled, activeTurnGeneration == generation {
-            if ContinuousClock().now >= turnDeadline {
+            if timeSource.now() >= turnDeadline {
                 await handleTurnLimitReached(message: "Atingi o limite de tempo deste turno.", generation: generation)
                 return
             }
@@ -1114,6 +1303,16 @@ public actor SessionCoordinator {
             var sawTerminal = false
             var shouldAskAndListen = false
             var shouldReplan = false
+            // What the model answered in this round, for the log: verbs and a size, never the text.
+            var replyVerbs: [String] = []
+            var replyCharacters = 0
+            var replyFromModel = false
+            let replyRound = iteration
+            defer {
+                if replyFromModel {
+                    diagnose(LoopDiagnostics.plannerReplyLine(round: replyRound, verbs: replyVerbs, characters: replyCharacters))
+                }
+            }
 
             do {
                 for try await plannedStep in stream {
@@ -1123,6 +1322,28 @@ public actor SessionCoordinator {
                     if activeTurnClock?.sawFirstPlannerLine == false {
                         activeTurnClock?.sawFirstPlannerLine = true
                         await emitTiming(stage: .firstPlannerLine, detail: "iter:\(iteration)")
+                    }
+
+                    switch plannedStep {
+                    case let .action(step) where step.origin == .planner:
+                        replyFromModel = true
+                        replyVerbs.append(LoopDiagnostics.verb(of: step.action))
+                        replyCharacters += ((try? step.action.line)?.count ?? 0) + 1
+                    case .control(.done):
+                        replyFromModel = true
+                        replyVerbs.append("done")
+                        replyCharacters += 5
+                    case .control(.ask):
+                        replyFromModel = true
+                        replyVerbs.append("ask")
+                    case .control(.cannot):
+                        replyFromModel = true
+                        replyVerbs.append("cannot")
+                    case .lineError:
+                        replyFromModel = true
+                        replyVerbs.append("invalid")
+                    case .action:
+                        break
                     }
 
                     switch plannedStep {
@@ -1136,22 +1357,32 @@ public actor SessionCoordinator {
                         await speakReply(question, generation: generation)
                         break
 
+                    case let .control(.cannot(reason)):
+                        sawTerminal = true
+                        cannotReason = Self.visiblePlannerReason(reason)
+                        break
+
                     case .lineError:
                         // Recoverable line error: ignore and keep consuming valid lines.
                         continue
 
                     case let .action(step):
                         streamExecutableActions += 1
+                        // A local step of a compound request came from no prompt at all: no screen text
+                        // went into it, exactly as for the same step on the `.local` route.
                         let flow = await runSingleStep(
                             step,
                             turnDeadline: turnDeadline,
                             executedSteps: &executedSteps,
                             generation: generation,
-                            screenTextInPrompt: streamScreenTextInPrompt
+                            screenTextInPrompt: step.origin == .fastPath ? false : streamScreenTextInPrompt
                         )
                         switch flow {
                         case .continueTurn:
-                            if currentObservation?.elementsInvalidated == true {
+                            untoldRefusal = nil
+                            // The request's own local steps cite no element, so a new screen does not
+                            // make the ones after them stale: they run in order (open, then Cmd+N).
+                            if currentObservation?.elementsInvalidated == true, step.origin != .fastPath {
                                 shouldReplan = true
                             }
                         case .stopTurnCleanly, .stopTurnLimitReached:
@@ -1165,7 +1396,7 @@ public actor SessionCoordinator {
                         case .stopTurnInterrupted:
                             launchDetachedTeardownIfActive(generation: generation)
                             return
-                        case let .failure(reason, userMessage):
+                        case let .failure(reason, userMessage, _, refused):
                             guard !failureReplanUsed else {
                                 launchDetachedTeardownIfActive(generation: generation)
                                 await presentFailure(userMessage, generation: generation)
@@ -1175,6 +1406,8 @@ public actor SessionCoordinator {
                                 return
                             }
                             failureReplanUsed = true
+                            if refused { untoldRefusal = userMessage }
+                            lastFailureMessage = userMessage
                             pendingFailureReplanReason = reason
                             shouldReplan = true
                         }
@@ -1195,13 +1428,38 @@ public actor SessionCoordinator {
             } catch {
                 guard !Task.isCancelled, activeTurnGeneration == generation else { return }
                 launchDetachedTeardownIfActive(generation: generation)
-                await publishFailure(error, detail: "Não consegui preparar as ações.", expectedGeneration: generation)
+                // The text model's own reason (too slow, down, refused key, unreadable answer), never "thinking"
+                // without end nor a generic sentence.
+                await publishFailure(
+                    error, detail: "Não consegui preparar as ações.",
+                    message: SpokenMessages.textModelFailure(error), expectedGeneration: generation
+                )
                 await emitTiming(stage: .turnFinished, detail: "error")
                 return
             }
 
             // Release the consumed stream promptly before starting the next iteration.
             currentStream = nil
+
+            // The request's own local steps are done and only "write …" is left: write it straight into
+            // the note they created instead of planning the screen.
+            if !sawTerminal, !shouldReplan, iteration == 0, streamExecutableActions > 0,
+               pendingFailureReplanReason == nil,
+               let outcome = await directWriteIfReady(
+                   transcript: transcript, turnDeadline: turnDeadline,
+                   executedSteps: &executedSteps, generation: generation
+               ) {
+                switch outcome {
+                case .stopped:
+                    return
+                case .finished:
+                    guard canContinueGeneration(generation) else { return }
+                    launchDetachedTeardownIfActive(generation: generation)
+                    await emitTiming(stage: .turnFinished, detail: "done")
+                    await transition(to: .idle, detail: nil, expectedGeneration: generation)
+                    return
+                }
+            }
 
             if !sawTerminal {
                 // No-progress detection: a stream that produced no executable action and
@@ -1215,7 +1473,8 @@ public actor SessionCoordinator {
                 streamExecutableActions = 0
                 if consecutiveNoProgress >= 2 {
                     launchDetachedTeardownIfActive(generation: generation)
-                    await speakReply("Não fiz nada dessa vez.", generation: generation)
+                    // On the pill too: a spoken-only reply is lost in silent mode.
+                    await presentFailure(SpokenMessages.plannerGaveNoAction(), generation: generation)
                     guard canContinueGeneration(generation) else { return }
                     await emitTiming(stage: .turnFinished, detail: "nothing-done")
                     await transition(to: .idle, detail: nil, expectedGeneration: generation)
@@ -1249,9 +1508,29 @@ public actor SessionCoordinator {
                 return
             }
 
+            if sawTerminal, let cannotReason {
+                launchDetachedTeardownIfActive(generation: generation)
+                // A step refused on the way is the more specific reason.
+                await presentFailure(untoldRefusal ?? cannotReason, generation: generation)
+                guard canContinueGeneration(generation) else { return }
+                await emitTiming(stage: .turnFinished, detail: "cannot")
+                await transition(to: .idle, detail: nil, expectedGeneration: generation)
+                return
+            }
+
             if sawTerminal {
                 launchDetachedTeardownIfActive(generation: generation)
-                await emitTiming(stage: .turnFinished, detail: "done")
+                if let untoldRefusal {
+                    await presentFailure(untoldRefusal, generation: generation)
+                    guard canContinueGeneration(generation) else { return }
+                } else if executedSteps == 0 {
+                    // `done` before a single step was tried: the request is not served, and the pill never
+                    // closes in silence over that (the field log, 20/12/2026).
+                    await presentFailure(SpokenMessages.plannerDoneWithoutActing(), generation: generation)
+                    guard canContinueGeneration(generation) else { return }
+                }
+                let finished = untoldRefusal != nil ? "failed" : executedSteps == 0 ? "nothing-done" : "done"
+                await emitTiming(stage: .turnFinished, detail: finished)
                 await transition(to: .idle, detail: nil, expectedGeneration: generation)
                 return
             }
@@ -1262,7 +1541,7 @@ public actor SessionCoordinator {
                 await handleTurnLimitReached(message: "Atingi o limite de passos deste turno.", generation: generation)
                 return
             }
-            if ContinuousClock().now >= turnDeadline {
+            if timeSource.now() >= turnDeadline {
                 await handleTurnLimitReached(message: "Atingi o limite de tempo deste turno.", generation: generation)
                 return
             }
@@ -1272,7 +1551,7 @@ public actor SessionCoordinator {
                 await presentFailure(
                     pendingFailureReplanReason != nil
                         ? "Não consegui recuperar o plano depois dessa falha."
-                        : "Não fiz nada dessa vez.",
+                        : SpokenMessages.plannerGaveNoAction(),
                     generation: generation
                 )
                 guard canContinueGeneration(generation) else { return }
@@ -1288,16 +1567,16 @@ public actor SessionCoordinator {
             // metadata all come from this same capture.
             let observation = currentObservation
             let nextStreamScreenTextInPrompt = observation.map(observationCarriesScreenText) ?? false
-            let history = await dependencies.journal.entries()
+            let history = await currentTurnHistory()
             let replanReason = pendingFailureReplanReason
             pendingFailureReplanReason = nil
             let nextContext = RoutingContext(
-                snapshot: observation?.snapshot,
+                snapshot: typedIntoHiddenFields.annotating(observation?.snapshot),
                 screenImage: observation?.image,
                 history: history,
                 iteration: nextIteration,
                 remainingSteps: max(0, configuration.maxStepsPerTurn - executedSteps),
-                remainingTime: Self.remainingDuration(until: turnDeadline),
+                remainingTime: remainingDuration(until: turnDeadline),
                 isConfirmationPending: false,
                 sessionOpen: state == .listening || state == .thinking || state == .acting || state == .awaitingConfirmation,
                 snapshotGeneration: observation?.generation,
@@ -1314,7 +1593,11 @@ public actor SessionCoordinator {
                 ) else {
                     if replanReason != nil {
                         launchDetachedTeardownIfActive(generation: generation)
-                        await presentFailure("Não consegui recuperar o plano depois dessa falha.", generation: generation)
+                        // No model to plan again: the failed step's own message says what went wrong.
+                        await presentFailure(
+                            lastFailureMessage ?? "Não consegui recuperar o plano depois dessa falha.",
+                            generation: generation
+                        )
                         guard canContinueGeneration(generation) else { return }
                         await emitTiming(stage: .turnFinished, detail: "failed")
                         await transition(to: .idle, detail: nil, expectedGeneration: generation)
@@ -1336,7 +1619,10 @@ public actor SessionCoordinator {
                     await presentFailure("Não consegui recuperar o plano depois dessa falha.", generation: generation)
                 }
                 guard canContinueGeneration(generation) else { return }
-                await publishFailure(error, detail: "Não consegui continuar o pedido.", expectedGeneration: generation)
+                await publishFailure(
+                    error, detail: "Não consegui continuar o pedido.",
+                    message: SpokenMessages.textModelFailure(error), expectedGeneration: generation
+                )
                 await emitTiming(stage: .turnFinished, detail: "error")
                 return
             }
@@ -1361,6 +1647,16 @@ public actor SessionCoordinator {
     // overlap heuristic. Steps whose producer predates that contract carry nil provenance
     // and are treated as unknown evidence by the gate (fail-closed), never as clean.
 
+    /// The planner's `cannot` reason as the pill shows it: one line, no control characters, bounded.
+    static func visiblePlannerReason(_ reason: String) -> String {
+        let flattened = String(String.UnicodeScalarView(reason.unicodeScalars.map { scalar in
+            CharacterSet.controlCharacters.contains(scalar) || CharacterSet.newlines.contains(scalar) ? " " : scalar
+        }))
+        let collapsed = flattened.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        guard collapsed.count > 240 else { return collapsed }
+        return String(collapsed.prefix(239)) + "…"
+    }
+
     private func handleTurnLimitReached(message: String, generation: UInt64) async {
         await presentFailure(message, generation: generation)
         // L-R7-2: `speakReply` is a suspension point; never teardown/transition for a
@@ -1378,13 +1674,14 @@ public actor SessionCoordinator {
         turnDeadline: ContinuousClock.Instant,
         executedSteps: inout Int,
         generation: UInt64,
-        screenTextInPrompt: Bool = false
+        screenTextInPrompt: Bool = false,
+        reobserveAfter: Bool = true
     ) async -> StepFlowResult {
         guard !Task.isCancelled, activeTurnGeneration == generation else {
             return .stopTurnInterrupted
         }
 
-        if ContinuousClock().now >= turnDeadline {
+        if timeSource.now() >= turnDeadline {
             await presentFailure("Atingi o limite de tempo deste turno.", generation: generation)
             return .stopTurnLimitReached
         }
@@ -1392,6 +1689,12 @@ public actor SessionCoordinator {
         if executedSteps >= configuration.maxStepsPerTurn {
             await presentFailure("Atingi o limite de passos deste turno.", generation: generation)
             return .stopTurnLimitReached
+        }
+
+        // 0. The turn's own shortcut right after the turn's own opening goes only to the app it opened, once
+        // that app is in front (waited for by event, never a fixed sleep).
+        if let refusal = await ensureOpenedApplicationInFront(before: step, generation: generation) {
+            return refusal
         }
 
         // 1. Validate action and @eN references against the current snapshot.
@@ -1411,6 +1714,8 @@ public actor SessionCoordinator {
         }
 
         let resolvedElement: ScreenElement?
+        // What the observer said about that element (hidden value, password field), read with it.
+        let resolvedMetadata: ObservationMetadata?
         do {
             let directlyResolved = try resolveAndValidateElementReferences(
                 in: step.action,
@@ -1435,6 +1740,7 @@ public actor SessionCoordinator {
                 for: step.action,
                 observation: currentObservation
             )
+            resolvedMetadata = currentObservation?.metadata
         } catch {
             guard activeTurnGeneration == generation else { return .stopTurnInterrupted }
             let reason = Self.describeValidationError(error)
@@ -1453,7 +1759,11 @@ public actor SessionCoordinator {
         // Point actions (click .point, drag endpoints) first resolve the raw-tree hit so the
         // gate can block clicks on Versailles' own confirmation UI or secure fields in mixed
         // trees (item A, rodada 5). No hit surface / no hit: behaviour unchanged, nothing relaxed.
-        let pointHits = await pointHits(for: step.action)
+        let endpointHits = await endpointHits(for: step.action)
+        let pointHits = endpointHits.compactMap { $0 }
+        // What the executor must still find under each point when it acts.
+        let approvedTarget = resolvedElement ?? pointHitElement(endpointHits.first ?? nil)
+        let approvedDropTarget = endpointHits.count > 1 ? pointHitElement(endpointHits[1]) : nil
         let gateContext = await makeGateContext(
             for: step,
             resolvedElement: resolvedElement ?? pointHitElement(Self.preferredPointHit(in: pointHits)),
@@ -1465,6 +1775,20 @@ public actor SessionCoordinator {
 
         guard !Task.isCancelled, activeTurnGeneration == generation else {
             return .stopTurnInterrupted
+        }
+
+        // What the executor would refuse anyway is refused now, never after the person said yes.
+        // A blocked step keeps the gate's own answer. An element seen at a point but cut from the reading
+        // (N6) is refused first, with its own message; an own-UI hit is the gate's to judge.
+        let seenButCut = pointHits.contains { hit in
+            !hit.isOwnVersaillesUI && pointHitElement(hit) == nil
+        }
+        if !Self.isBlock(decision), let refusal = (seenButCut ? StepRefusal.unseenElement(at: step.action) : nil)
+            ?? StepRefusal.check(step.action, target: approvedTarget, application: gateContext.focusedApp) {
+            let outcome: ActionOutcome = .failed(reason: refusal.reason)
+            await dependencies.journal.record(step: step, outcome: outcome, duration: .zero, effectApplied: false)
+            await dependencies.eventBus.publish(.stepFinished(step, outcome))
+            return .failure(reason: refusal.reason, userMessage: refusal.userMessage, refused: true)
         }
 
         switch decision {
@@ -1512,6 +1836,9 @@ public actor SessionCoordinator {
             }
 
         case let .block(reason):
+            let code = LoopDiagnostics.blockCode(forMessage: reason)
+            diagnose("step blocked action=\(LoopDiagnostics.verb(of: step.action)) origin=\(step.loggedOrigin) reason=\(code)")
+            diagnose("interrupted source=safety reason=\(code)")
             let skipped: ActionOutcome = .skipped(reason: reason)
             await dependencies.journal.record(
                 step: step,
@@ -1533,7 +1860,14 @@ public actor SessionCoordinator {
         }
 
         // 3. Serial execution in .acting state.
-        let detail = ActionJournal.sanitizedActionLine(for: step.action)
+        let detail: String?
+        if case .openApplication = step.action,
+           let displayName = gateContext.resolvedApplicationDisplayName,
+           !displayName.isEmpty {
+            detail = ActionJournal.sanitizedActionLine(for: .openApplication(name: displayName))
+        } else {
+            detail = ActionJournal.sanitizedActionLine(for: step.action)
+        }
         await transition(to: .acting, detail: detail, expectedGeneration: generation)
 
         if let frame = resolvedElement?.frame {
@@ -1553,13 +1887,24 @@ public actor SessionCoordinator {
             isExecutingStep = false
             return .stopTurnInterrupted
         }
-        let executionResult = await dependencies.executor.executeStep(step)
+        // Hand over the very element the gate evaluated; the executor acts on it or refuses.
+        let executionResult = await dependencies.executor.executeStep(
+            step,
+            approvedTarget: approvedTarget,
+            approvedDropTarget: approvedDropTarget,
+            approvedApplication: gateContext.focusedApp,
+            openURLWith: urlApplication(for: step)
+        )
         isExecutingStep = false
         await emitTiming(stage: .actionFinished, detail: Self.outcomeDetail(for: executionResult.outcome))
 
         // 4. Record in journal regardless of outcome.
         await dependencies.journal.record(executionResult)
         executedSteps += 1
+        noteTurnLocalProgress(step: step, result: executionResult, frontApplication: gateContext.focusedApp)
+        if executionResult.outcome == .success {
+            typedIntoHiddenFields.record(step.action, into: resolvedElement, metadata: resolvedMetadata)
+        }
 
         if Task.isCancelled || activeTurnGeneration != generation {
             return .stopTurnInterrupted
@@ -1574,7 +1919,14 @@ public actor SessionCoordinator {
             return .stopTurnInterrupted
         }
 
-        // 5. Re-observe screen after action.
+        // 5. Re-observe screen after action. Pieces of one direct write skip it: the focused field is the
+        // same, the executor checks it again before every key, and the writer observes once at the end.
+        guard reobserveAfter else {
+            if case let .failed(reason) = executionResult.outcome {
+                return .failure(reason: reason, userMessage: "Não consegui concluir essa ação.")
+            }
+            return .continueTurn
+        }
         do {
             let updated = try await reobserveForLoop(after: step.action)
             currentObservation = updated
@@ -1597,7 +1949,19 @@ public actor SessionCoordinator {
         }
 
         if case let .failed(reason) = executionResult.outcome {
-            return .failure(reason: reason, userMessage: "Não consegui concluir essa ação.")
+            guard executionResult.targetChanged else {
+                var message = "Não consegui concluir essa ação."
+                if case let .openApplication(name) = step.action,
+                   let specific = ApplicationOpenFailure.userMessage(appName: name, reason: reason) {
+                    message = specific
+                }
+                return .failure(reason: reason, userMessage: message)
+            }
+            return .failure(
+                reason: reason,
+                userMessage: SpokenMessages.targetChanged(),
+                targetChanged: true
+            )
         }
 
         return .continueTurn
@@ -1614,8 +1978,24 @@ public actor SessionCoordinator {
         let observation = currentObservation
         let snapshot = observation?.snapshot
         var resolvedBundleID: String?
+        var resolvedDisplayName: String?
+        var nameFromRequest = false
         if case let .openApplication(name) = step.action {
-            resolvedBundleID = applicationResolver?.resolveExactApplication(named: name)?.bundleID
+            if let application = applicationResolver?.resolveExactApplication(named: name) {
+                resolvedBundleID = application.bundleID
+                resolvedDisplayName = application.displayName
+                nameFromRequest = Self.applicationNamed(in: currentRequestText, names: [application.displayName, name])
+                    || currentMentionedApplications.contains {
+                        $0.bundleID.caseInsensitiveCompare(application.bundleID) == .orderedSame
+                    }
+            } else if let mentioned = currentMentionedApplications.first(where: {
+                $0.bundleID.caseInsensitiveCompare(name) == .orderedSame
+                    || $0.displayName.caseInsensitiveCompare(name) == .orderedSame
+            }) {
+                resolvedBundleID = mentioned.bundleID
+                resolvedDisplayName = mentioned.displayName
+                nameFromRequest = true
+            }
         }
         let enrichment = await dependencies.gateContextEnrichmentProvider?.enrichment(
             for: step,
@@ -1635,7 +2015,10 @@ public actor SessionCoordinator {
             screenTextSource: metadata?.screenTextSource,
             screenTextInPrompt: screenTextInPrompt,
             now: Date(),
-            injectionProbability: enrichment?.injectionProbability,
+            injectionProbability: Self.higherScore(
+                enrichment?.injectionProbability,
+                screenTextInPrompt ? screenInstructionScore(for: observation) : nil
+            ),
             clipboard: enrichment?.clipboard,
             resolvedElement: resolvedElement,
             pointHitIsSecure: pointHits.contains(where: \.isSecure),
@@ -1645,8 +2028,51 @@ public actor SessionCoordinator {
             sensitiveFlows: enrichment?.sensitiveFlows ?? [],
             expectedConfirmationTerms: enrichment?.expectedConfirmationTerms ?? [],
             stepProvenance: step.provenance,
-            resolvedApplicationBundleID: resolvedBundleID
+            resolvedApplicationBundleID: resolvedBundleID,
+            resolvedApplicationDisplayName: resolvedDisplayName,
+            applicationNameFromUserRequest: nameFromRequest,
+            userRequestText: currentRequestText,
+            isWebPage: enrichment?.isWebPage ?? false
         )
+    }
+
+    /// The score of instructions aimed at the agent in the screen text this turn sent to the model.
+    ///
+    /// The step being judged comes after that reading, so the highest score seen in the turn applies, even
+    /// when the page changed since (a click scrolled the injected text away). Each observation is scanned
+    /// once; the scan is local and deterministic (no model, no network).
+    private func screenInstructionScore(for observation: ObservationUpdate?) -> Double {
+        if let observation {
+            let key = ScoredObservationKey(observation)
+            if key != scoredObservationKey {
+                scoredObservationKey = key
+                let assessment = ScreenInstructionDetector.assess(snapshot: observation.snapshot)
+                turnScreenInstructionScore = max(turnScreenInstructionScore, assessment.probability)
+            }
+        }
+        return turnScreenInstructionScore
+    }
+
+    private static func higherScore(_ first: Double?, _ second: Double?) -> Double? {
+        switch (first, second) {
+        case let (first?, second?):
+            if first.isNaN || second.isNaN { return .nan }
+            return max(first, second)
+        case let (first?, nil): return first
+        case let (nil, second?): return second
+        case (nil, nil): return nil
+        }
+    }
+
+    /// Whether one of the names appears as whole words in the person's own request. Screen text never
+    /// reaches this check, so a name that only the screen showed does not count.
+    private static func applicationNamed(in requestText: String?, names: [String]) -> Bool {
+        guard let requestText else { return false }
+        let request = " \(TextNormalizer.normalize(requestText)) "
+        return names.contains { name in
+            let candidate = TextNormalizer.normalize(name)
+            return !candidate.isEmpty && request.contains(" \(candidate) ")
+        }
     }
 
     private func elementOwner(
@@ -1688,20 +2114,19 @@ public actor SessionCoordinator {
     }
 
     /// Raw-tree hits for point-carrying actions, gathered before gate evaluation (item A).
+    /// One entry per endpoint, nil where nothing was found.
     /// Clicks/drags by point hit-test both endpoints (drag origin and destination) against the
-    /// observer's unfiltered raw snapshot via `DetailedObserver.hitTest(_:)` (Le Nôtre), so own
+    /// observer's unfiltered raw snapshot via `DetailedObserver.hitTest(_:)`, so own
     /// Versailles UI and system dialogs pruned from the planner snapshot still reach the gate.
     /// Without a `DetailedObserver` or without hits, returns `[]` and behaviour is unchanged --
     /// nothing relaxes; the hit facts only ever add conservative secure/own-UI signals.
-    private func pointHits(for action: Action) async -> [ObservedHit] {
+    private func endpointHits(for action: Action) async -> [ObservedHit?] {
         guard let detailed = dependencies.observer as? any DetailedObserver else { return [] }
         let points = Self.pointEndpoints(in: action)
         guard !points.isEmpty else { return [] }
-        var hits: [ObservedHit] = []
+        var hits: [ObservedHit?] = []
         for point in points {
-            if let hit = await detailed.hitTest(point) {
-                hits.append(hit)
-            }
+            hits.append(await detailed.hitTest(point))
         }
         return hits
     }
@@ -1732,6 +2157,8 @@ public actor SessionCoordinator {
         case let .click(.point(point), _, _):
             return [point]
         case let .scroll(.point(point), _, _):
+            return [point]
+        case let .typeText(_, .some(.point(point))):
             return [point]
         case let .drag(from, to):
             return [from, to]
@@ -1800,9 +2227,11 @@ public actor SessionCoordinator {
                 break
             }
         }
+        let confirmationClock = timeSource
+        let confirmationDeadline = confirmationClock.now().advanced(by: timeoutDuration)
         let timeoutTask = Task {
             do {
-                try await Task.sleep(for: timeoutDuration)
+                try await confirmationClock.sleep(confirmationDeadline)
                 outcomeContinuation.yield(.expired)
             } catch {
                 // Cancellation of the loser needs no outcome.
@@ -1875,6 +2304,281 @@ public actor SessionCoordinator {
         pendingConfirmation = nil
     }
 
+    // MARK: - Local Steps In Order & Direct Writing
+
+    private func diagnose(_ line: String) {
+        dependencies.diagnostics?(line)
+    }
+
+    /// What the current turn did, for the planner. The planner's prompt calls the history "steps done: never
+    /// repeat them", so showing it what an earlier turn did made a repeated request look done already, and
+    /// the planner answered `done` with nothing done (the field log, 20/12/2026). The journal itself keeps
+    /// everything; only what the planner is shown is scoped.
+    private func currentTurnHistory() async -> [JournalEntry] {
+        let entries = await dependencies.journal.entries()
+        // The baseline entry gone means the journal dropped it for age: everything left is newer.
+        guard let baseline = turnJournalBaseline, let index = entries.lastIndex(where: { $0.id == baseline }) else {
+            return entries
+        }
+        return Array(entries[(index + 1)...])
+    }
+
+    /// Logs how long after the end of speech (or the start of the turn, for typed text) a milestone came.
+    private func diagnoseMark(_ mark: String) {
+        guard let clock = activeTurnClock else { return }
+        let origin = clock.speechEndedAt ?? clock.startedAt
+        diagnose("turn mark=\(mark) ms=\(TextModelCallReport.milliseconds(origin.duration(to: clock.clock.now)))")
+    }
+
+    private static func sameApplication(_ lhs: AppRef?, _ rhs: AppRef) -> Bool {
+        guard let lhs else { return false }
+        if let left = lhs.bundleID, let right = rhs.bundleID {
+            return left.caseInsensitiveCompare(right) == .orderedSame
+        }
+        return lhs.pid == rhs.pid
+    }
+
+    /// The request's own local `open-url` right after its own opening ("open <app>, go to <site>…")
+    /// goes to the app it opened, which the platform uses only when that app opens such URLs (a browser).
+    /// Every other `open-url`, the planner's included, keeps its default handler.
+    private func urlApplication(for step: ActionStep) -> AppRef? {
+        guard step.origin == .fastPath, case .openURL = step.action else { return nil }
+        return turnOpenedApplication
+    }
+
+    private static func isNewItemShortcut(_ action: Action) -> Bool {
+        guard case let .press(combo) = action, combo.modifiers == [.command] else { return false }
+        return combo.key == "n" || combo.key == "t"
+    }
+
+    /// Remembers what the turn's own local steps did: the app it opened, the new item it created there.
+    private func noteTurnLocalProgress(step: ActionStep, result: ActionExecutionResult, frontApplication: AppRef?) {
+        guard result.outcome == .success, step.origin == .fastPath else { return }
+        switch step.action {
+        case .openApplication:
+            turnOpenedApplication = result.openedApplication ?? turnOpenedApplication
+            turnCreatedItemApplication = nil
+        case let action where Self.isNewItemShortcut(action):
+            if let opened = turnOpenedApplication, Self.sameApplication(frontApplication, opened) {
+                turnCreatedItemApplication = opened
+                diagnoseMark("newItem")
+            }
+        default:
+            break
+        }
+    }
+
+    /// Before the turn's own shortcut that follows the turn's own opening: the opened app must be in front.
+    ///
+    /// Waits for it by event (`FrontApplicationWaiting`), then observes again so the gate and the executor
+    /// see that app. If it never comes forward, the shortcut is not sent anywhere. Nil when the step may go on.
+    private func ensureOpenedApplicationInFront(before step: ActionStep, generation: UInt64) async -> StepFlowResult? {
+        guard step.origin == .fastPath, case let .press(combo) = step.action, combo.targetsFrontApplication,
+              let opened = turnOpenedApplication else { return nil }
+        if Self.sameApplication(currentObservation?.metadata?.focusedApp ?? currentObservation?.snapshot.app, opened) {
+            diagnoseMark("front")
+            return nil
+        }
+        let cameForward = await dependencies.frontWaiter?.waitUntilFront(
+            opened, timeout: configuration.openedApplicationFrontTimeout
+        ) ?? false
+        guard !Task.isCancelled, activeTurnGeneration == generation else { return .stopTurnInterrupted }
+        if cameForward, let updated = try? await currentObservationForLoop() {
+            guard !Task.isCancelled, activeTurnGeneration == generation else { return .stopTurnInterrupted }
+            currentObservation = updated
+            if Self.sameApplication(updated.metadata?.focusedApp ?? updated.snapshot.app, opened) {
+                diagnoseMark("front")
+                return nil
+            }
+        }
+        let reason = "Opened application not in front"
+        let outcome: ActionOutcome = .failed(reason: reason)
+        await dependencies.journal.record(step: step, outcome: outcome, duration: .zero, effectApplied: false)
+        await dependencies.eventBus.publish(.stepFinished(step, outcome))
+        diagnose("step refused action=\(LoopDiagnostics.verb(of: step.action)) origin=fastPath reason=openedAppNotInFront")
+        return .failure(
+            reason: reason,
+            userMessage: SpokenMessages.openedApplicationNotInFront(opened.name),
+            refused: true
+        )
+    }
+
+    /// "e preencha uma lista…" → "preencha uma lista…": the final turn after live speech keeps the connector
+    /// the person said, which the local grammar needs to read it as a request. Every connector before the verb
+    /// goes, with the punctuation the recognizer put around it ("E, depois, escreve…", "and then write…").
+    private static let leadingConnectors: Set<String> = ["e", "and", "depois", "entao", "ai", "then"]
+
+    static func droppingLeadingConnector(_ text: String) -> String {
+        var rest = Substring(text)
+        while true {
+            rest = rest.drop { $0.isWhitespace || ",;:.".contains($0) }
+            let word = rest.prefix { $0.isLetter }
+            guard !word.isEmpty, Self.leadingConnectors.contains(TextNormalizer.normalize(String(word))) else {
+                return String(rest)
+            }
+            rest = rest.dropFirst(word.count)
+        }
+    }
+
+    private enum DirectWriteOutcome {
+        /// The text was written; the turn is over.
+        case finished
+        /// The turn already ended (failure shown, interrupted, cancelled).
+        case stopped
+    }
+
+    /// Why the focused field is not an empty editable text field of `application` (fixed words, for the log);
+    /// nil when it is.
+    private func emptyEditableFocusRefusal(in application: AppRef) -> String? {
+        guard let observation = currentObservation else { return "noObservation" }
+        let snapshot = observation.snapshot
+        guard Self.sameApplication(observation.metadata?.focusedApp ?? snapshot.app, application) else {
+            return "appNotInFront"
+        }
+        guard let focusedID = observation.metadata?.focusedElement?.id ?? snapshot.focusedElement
+                ?? snapshot.elements.first(where: \.isFocused)?.id,
+              let element = snapshot.elements.first(where: { $0.id == focusedID }) else { return "noFocusedField" }
+        let editableRole = element.role == .textArea || element.role == .textField
+            || ["axtextarea", "axtextfield"].contains(element.rawRole.lowercased())
+        guard editableRole, element.isEnabled else { return "focusNotText" }
+        let owner = observation.metadata?.elementOwners[element.id] ?? element.app ?? snapshot.app
+        guard Self.sameApplication(owner, application) else { return "focusInOtherApp" }
+        let value = element.value ?? ""
+        guard value.isEmpty || value == ObservationValuePolicy.hiddenValueMarker(for: "") else { return "focusNotEmptyText" }
+        return nil
+    }
+
+    /// The rest of the request is only "write …" and the turn's own Cmd+N left an empty field in focus:
+    /// the text model writes the words directly and each piece is typed as it arrives. Nil when that does
+    /// not apply (or there is no text model), so the planner continues as before.
+    ///
+    /// `afterLiveSpeech`: the note was created while the person spoke, so the whole transcript is the rest
+    /// ("e preencha uma lista…"), with no local step of its own before it.
+    private func directWriteIfReady(
+        transcript: Transcript,
+        turnDeadline: ContinuousClock.Instant,
+        executedSteps: inout Int,
+        generation: UInt64,
+        afterLiveSpeech: Bool = false
+    ) async -> DirectWriteOutcome? {
+        guard let created = turnCreatedItemApplication else { return nil }
+        // Writing into the item this request created never needs the screen; when it does not apply, say why.
+        let skipped = { (reason: String) in self.diagnose("direct write skipped reason=\(reason) app=\(created.bundleID ?? "?")") }
+        guard let writer = dependencies.router as? any DirectTextWriting else {
+            skipped("noWriter")
+            return nil
+        }
+        guard let instruction = afterLiveSpeech
+                ? DirectWriteRequest.instruction(fromRemainder: Self.droppingLeadingConnector(transcript.text))
+                : writer.directWritingInstruction(for: transcript, snapshot: currentObservation?.snapshot) else {
+            skipped("notOnlyWriting")
+            return nil
+        }
+        if let refusal = emptyEditableFocusRefusal(in: created) {
+            skipped(refusal)
+            return nil
+        }
+        guard let stream = writer.directTextStream(instruction: instruction, locale: transcript.locale) else {
+            skipped("noTextModel")
+            return nil
+        }
+        diagnose("direct write start app=\(created.bundleID ?? "?")\(afterLiveSpeech ? " source=liveSpeech" : "")")
+        // From here the pill says the text is being written. The turn is often acting already, for the step that
+        // opened the app, and that step's words ("Abrindo …") would otherwise stay up through the whole writing.
+        await showActing(detail: SpokenMessages.writing(), expectedGeneration: generation)
+        let buffer = DirectWriteBuffer()
+        let pump = Task {
+            do {
+                for try await piece in stream { await buffer.append(piece) }
+                await buffer.finish(nil)
+            } catch {
+                await buffer.finish(error)
+            }
+        }
+        defer { pump.cancel() }
+
+        var typedCharacters = 0
+        var pieces = 0
+        var lastAction: Action?
+        while true {
+            guard !Task.isCancelled, activeTurnGeneration == generation else { return .stopped }
+            let piece: String?
+            do {
+                piece = try await buffer.next()
+            } catch {
+                guard !Task.isCancelled, activeTurnGeneration == generation else { return .stopped }
+                diagnose("direct write failed typed=\(typedCharacters) kind=\(TextModelCallReport.kind(of: error))")
+                launchDetachedTeardownIfActive(generation: generation)
+                if typedCharacters == 0 {
+                    await publishFailure(
+                        error, detail: "Não consegui escrever o texto.",
+                        message: SpokenMessages.textModelFailure(error), expectedGeneration: generation
+                    )
+                } else {
+                    await presentFailure(SpokenMessages.directWriteStopped(), generation: generation)
+                    guard canContinueGeneration(generation) else { return .stopped }
+                    await transition(to: .idle, detail: nil, expectedGeneration: generation)
+                }
+                await emitTiming(stage: .turnFinished, detail: "error")
+                return .stopped
+            }
+            guard let piece else { break }
+            let text = DirectWriteText.cleaned(piece, atStart: typedCharacters == 0)
+            guard !text.isEmpty else { continue }
+            let step = ActionStep(
+                id: UUID(),
+                action: .typeText(text: text, into: .focused),
+                rationale: ActionStep.directWriteRationale,
+                origin: .planner,
+                provenance: StepProvenance(textFromScreen: false, snapshotGeneration: currentObservation?.generation ?? 0)
+            )
+            // The whole write counts as one step of the turn, however many pieces it arrives in.
+            var stepCounter = executedSteps
+            let flow = await runSingleStep(
+                step, turnDeadline: turnDeadline, executedSteps: &stepCounter,
+                generation: generation, reobserveAfter: false
+            )
+            switch flow {
+            case .continueTurn:
+                if typedCharacters == 0 { diagnoseMark("firstChar") }
+                typedCharacters += text.count
+                pieces += 1
+                lastAction = step.action
+            case .stopTurnCleanly, .stopTurnLimitReached:
+                launchDetachedTeardownIfActive(generation: generation)
+                await emitTiming(stage: .turnFinished, detail: flow.isStopTurnLimitReached ? "limit" : "stopped")
+                await transition(to: .idle, detail: nil, expectedGeneration: generation)
+                return .stopped
+            case .stopTurnInterrupted:
+                launchDetachedTeardownIfActive(generation: generation)
+                return .stopped
+            case let .failure(_, userMessage, _, _):
+                launchDetachedTeardownIfActive(generation: generation)
+                await presentFailure(userMessage, generation: generation)
+                guard canContinueGeneration(generation) else { return .stopped }
+                await emitTiming(stage: .turnFinished, detail: "failed")
+                await transition(to: .idle, detail: nil, expectedGeneration: generation)
+                return .stopped
+            }
+        }
+        executedSteps += 1
+        diagnose("direct write done pieces=\(pieces) chars=\(typedCharacters)")
+        diagnoseMark("written")
+        if typedCharacters == 0 {
+            launchDetachedTeardownIfActive(generation: generation)
+            await presentFailure(SpokenMessages.plannerGaveNoAction(), generation: generation)
+            guard canContinueGeneration(generation) else { return .stopped }
+            await emitTiming(stage: .turnFinished, detail: "nothing-done")
+            await transition(to: .idle, detail: nil, expectedGeneration: generation)
+            return .stopped
+        }
+        if let lastAction, let updated = try? await reobserveForLoop(after: lastAction),
+           activeTurnGeneration == generation {
+            currentObservation = updated
+        }
+        return .finished
+    }
+
     // MARK: - State, Timing & Helpers
 
     private func transition(
@@ -1889,6 +2593,8 @@ public actor SessionCoordinator {
             return
         }
         state = newState
+        // The person's words of a finished turn are not the request of whatever runs next.
+        if newState == .idle { currentRequestText = nil }
         stateSequence &+= 1
         let sequence = stateSequence
         await dependencies.eventBus.publish(.stateChanged(newState))
@@ -1898,11 +2604,25 @@ public actor SessionCoordinator {
         }
     }
 
+    /// Acting, with `detail` in the pill. `transition` reaches the pill only on a change of state, so while the
+    /// turn is already acting this replaces the words of the step that started it.
+    private func showActing(detail: String, expectedGeneration: UInt64) async {
+        guard activeTurnGeneration == expectedGeneration else { return }
+        guard state == .acting else {
+            await transition(to: .acting, detail: detail, expectedGeneration: expectedGeneration)
+            return
+        }
+        // A transition still in flight must not put its older words back over these.
+        stateSequence &+= 1
+        await dependencies.overlay.show(state: .acting, detail: detail)
+    }
+
     private func triggerPostExecutionInterrupt(source: InterruptSource, generation: UInt64) async {
         guard activeTurnGeneration == generation else { return }
         activeTurnGeneration &+= 1
         interruptedResetTask?.cancel()
         interruptedResetTask = nil
+        diagnose("interrupted source=\(source.rawValue) reason=duringAction")
         await dependencies.eventBus.publish(.interrupted(source))
         await transition(to: .interrupted, detail: Self.interruptDetail(for: source))
         await dependencies.voice.stopSpeaking()
@@ -1911,11 +2631,12 @@ public actor SessionCoordinator {
 
     private func scheduleInterruptedReset() {
         interruptedResetTask?.cancel()
-        let resetDuration = configuration.interruptedDisplayDuration
+        let resetClock = timeSource
+        let resetDeadline = resetClock.now().advanced(by: configuration.interruptedDisplayDuration)
         let expectedSequence = stateSequence
         interruptedResetTask = Task { [weak self] in
             do {
-                try await Task.sleep(for: resetDuration)
+                try await resetClock.sleep(resetDeadline)
             } catch {
                 return
             }
@@ -2031,6 +2752,8 @@ public actor SessionCoordinator {
         // The operation itself only touches the injected observer/voice ports, never state.
         guard terminalCleanupToken == token, !Task.isCancelled else { return }
         let (stream, continuation) = AsyncStream.makeStream(of: Bool.self)
+        let cleanupClock = timeSource
+        let cleanupDeadline = cleanupClock.now().advanced(by: budget)
         let work = Task.detached(priority: .userInitiated) {
             // Teardown and terminal notice run CONCURRENTLY in a task group, never
             // sequentially: a slow, non-cooperative teardown must not delay (or, once the
@@ -2053,7 +2776,7 @@ public actor SessionCoordinator {
         }
         let timer = Task.detached(priority: .userInitiated) {
             do {
-                try await Task.sleep(for: budget)
+                try await cleanupClock.sleep(cleanupDeadline)
                 continuation.yield(false)
             } catch {
                 // Cancelled because cleanup finished first; nothing to abandon.
@@ -2084,17 +2807,20 @@ public actor SessionCoordinator {
     private func publishFailure(
         _ error: Error,
         detail: String,
+        message specificMessage: String? = nil,
         expectedGeneration: UInt64? = nil
     ) async {
         let wrapped: VersaillesError
         if let existing = error as? VersaillesError {
             wrapped = existing
+        } else if error is TextModelTimedOut {
+            wrapped = .timeout
         } else {
             wrapped = .providerUnavailable(String(describing: error))
         }
         await dependencies.eventBus.publish(.failure(wrapped))
         // Associated values can contain provider responses or system diagnostics.
-        let message = switch wrapped {
+        let genericMessage = switch wrapped {
         case .network: "Confira sua conexão com a internet."
         case .timeout: "A resposta demorou demais."
         case .http(401, _), .http(403, _): "Confira seu acesso ao serviço."
@@ -2106,6 +2832,7 @@ public actor SessionCoordinator {
         case .elementNotFound: "Não encontrei esse item na tela."
         default: detail
         }
+        let message = specificMessage ?? genericMessage
         await transition(to: .error, detail: message, expectedGeneration: expectedGeneration)
     }
 
@@ -2154,7 +2881,7 @@ public actor SessionCoordinator {
 
     /// Resolves the accessibility-focus target for type/press actions that carry no explicit
     /// target. If the planner-facing snapshot pruned the focused element, synthesize a minimal
-    /// element from Le Nôtre's raw metadata; raw role and owner are enough for fail-closed
+    /// element from the observation layer's raw metadata; raw role and owner are enough for fail-closed
     /// secure-field and own-UI classification in the gate.
     private func implicitFocusedElement(
         for action: Action,
@@ -2256,6 +2983,11 @@ public actor SessionCoordinator {
         }
     }
 
+    private static func isBlock(_ decision: StepGateDecision) -> Bool {
+        if case .block = decision { return true }
+        return false
+    }
+
     private static func directPoint(for action: Action) -> Point? {
         switch action {
         case let .click(.point(point), _, _): return point
@@ -2266,8 +2998,8 @@ public actor SessionCoordinator {
         }
     }
 
-    private static func remainingDuration(until deadline: ContinuousClock.Instant) -> Duration {
-        let now = ContinuousClock().now
+    private func remainingDuration(until deadline: ContinuousClock.Instant) -> Duration {
+        let now = timeSource.now()
         guard now < deadline else { return .zero }
         return now.duration(to: deadline)
     }
@@ -2327,5 +3059,21 @@ public actor SessionCoordinator {
             return "Element not found: \(id.rawValue)"
         }
         return String(describing: error)
+    }
+}
+
+/// Identifies one observation for the screen-instruction scan: its generation when the observer gives one,
+/// otherwise the snapshot's capture time and size.
+private struct ScoredObservationKey: Equatable {
+    var generation: UInt64?
+    var capturedAt: Date
+    var elementCount: Int
+    var windowTitle: String?
+
+    init(_ observation: ObservationUpdate) {
+        generation = observation.generation.flatMap { $0 == 0 ? nil : $0 }
+        capturedAt = observation.snapshot.capturedAt
+        elementCount = observation.snapshot.elements.count
+        windowTitle = observation.snapshot.windowTitle
     }
 }

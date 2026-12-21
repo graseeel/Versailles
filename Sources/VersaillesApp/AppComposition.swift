@@ -185,6 +185,9 @@ final class AppComposition {
 
     func startInstalledApplications() async {
         await applicationsMonitor.start()
+        installedApplications.setMissHandler { [applicationsMonitor] in
+            Task { await applicationsMonitor.refresh() }
+        }
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: .seconds(2))
         while installedApplications.snapshot().isEmpty && clock.now < deadline {

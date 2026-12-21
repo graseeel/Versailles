@@ -115,7 +115,7 @@ struct DobraPanelTests {
     }
 
     @Test func panelCountsAndMotionFollowTheState() async throws {
-        let overlay = NotchOverlay(reduceMotion: { false })
+        let overlay = NotchOverlay(targetWindow: { frame, _ in frame.insetBy(dx: -40, dy: -40) }, reduceMotion: { false })
         for state in AgentState.allCases where state != .awaitingConfirmation {
             await overlay.show(state: state, detail: "token=example")
             try await waitFor { pill?.signals.settled == true }

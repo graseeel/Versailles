@@ -23,6 +23,8 @@ enum OwnProcessAccessibility {
         var ownerPID: pid_t
         var frame: Rect
         var alpha: Double
+        /// Window level; 0 for ordinary windows.
+        var layer: Int = 0
     }
 
     /// Returns an own window that contains `point`, if any.
@@ -85,7 +87,8 @@ enum OwnProcessAccessibility {
                 return nil
             }
             let alpha = (entry[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1
-            return WindowInfo(ownerPID: owner, frame: frame, alpha: alpha)
+            let layer = (entry[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0
+            return WindowInfo(ownerPID: owner, frame: frame, alpha: alpha, layer: layer)
         }
     }
 

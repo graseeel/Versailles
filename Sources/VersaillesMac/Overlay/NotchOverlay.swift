@@ -20,6 +20,7 @@ public final class NotchOverlay: Overlay {
     private let pointer = OverlayPanel()
     private let gate = ConfirmationGate()
     private let signals = PillSignals()
+    private let targetWindow: @MainActor (CGRect, CGFloat) -> CGRect?
     private let reduceMotion: @MainActor () -> Bool
     private let actionHoldDuration: Duration
     private let onStop: (@MainActor () -> Void)?
@@ -49,7 +50,9 @@ public final class NotchOverlay: Overlay {
     init(audioLevels: AsyncStream<Float>? = nil,
          onStop: (@MainActor () -> Void)? = nil, onRetry: (@MainActor () -> Void)? = nil,
          actionHoldDuration: Duration = NotchOverlay.actionMinimumReadableDuration,
+         targetWindow: @escaping @MainActor (CGRect, CGFloat) -> CGRect? = TargetClip.frontWindow,
          reduceMotion: @escaping @MainActor () -> Bool) {
+        self.targetWindow = targetWindow
         self.reduceMotion = reduceMotion
         self.actionHoldDuration = actionHoldDuration
         self.onStop = onStop
@@ -344,10 +347,10 @@ public final class NotchOverlay: Overlay {
         target.dismiss()
         guard let top = NSScreen.screens.first?.frame.maxY,
               let frame = DobraLayout.convert(rect, primaryTop: top) else { return }
-        let desktop = NSScreen.screens.reduce(CGRect.null) { $0.union($1.frame) }
-        let visible = desktop.intersection(frame)
-        guard !visible.isNull, !visible.isEmpty else { return }
-        target.display(TargetMark(style: style, reduced: reduceMotion()), in: visible.insetBy(dx: -8, dy: -8))
+        guard let window = targetWindow(frame, top),
+              let panel = TargetClip.panel(frame, window: window, screens: NSScreen.screens.map(\.frame))
+        else { return }
+        target.display(TargetMark(style: style, reduced: reduceMotion()), in: panel)
     }
 
     public func showPointerIntent(at point: Point) async {
@@ -384,5 +387,32 @@ public final class NotchOverlay: Overlay {
         signals.pointing = false
         target.dismiss()
         pointer.dismiss()
+    }
+}
+
+enum TargetClip {
+    // Highlight receives only geometry. Use the first overlapping normal window
+    // of the active app, never a larger window behind it from another app.
+    @MainActor static func frontWindow(_ frame: CGRect, top: CGFloat) -> CGRect? {
+        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+              let windows = OwnProcessAccessibility.onScreenWindowsFrontToBack() else { return nil }
+        for window in windows where window.ownerPID == pid && window.layer == 0 && window.alpha > 0 {
+            if let bounds = DobraLayout.convert(window.frame, primaryTop: top), bounds.intersects(frame) {
+                return bounds
+            }
+        }
+        return nil
+    }
+
+    static func panel(_ frame: CGRect, window: CGRect, screens: [CGRect]) -> CGRect? {
+        func area(_ rect: CGRect) -> CGFloat { rect.isEmpty ? 0 : rect.width * rect.height }
+        let regions = screens.map { window.intersection($0) }
+        guard let region = regions.max(by: { area(frame.intersection($0)) < area(frame.intersection($1)) }),
+              region.width > 20, region.height > 20,
+              area(frame.intersection(region)) >= area(frame) * 0.1 else { return nil }
+        // Reserve eight points for the existing shadows and two for the outer gap.
+        let stroke = frame.intersection(region.insetBy(dx: 10, dy: 10))
+        guard stroke.width >= 4, stroke.height >= 4 else { return nil }
+        return stroke.insetBy(dx: -8, dy: -8)
     }
 }

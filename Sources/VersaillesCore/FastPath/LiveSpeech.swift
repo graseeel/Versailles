@@ -494,7 +494,8 @@ public struct LiveSpeechCoordinator: Sendable {
         case .openURL: return (.search, action)
         case let .press(combo) where combo.modifiers == [.command] && combo.key == "t": return (.newTab, action)
         case let .press(combo) where combo.modifiers == [.command] && combo.key == "n":
-            let words = LiveSpeechTokens(Self.canonical(text)).words
+            let normalized = TextNormalizer.normalize(Self.canonical(text))
+            let words = TextNormalizer.words(FastPathEngine.stripRequestLeadIns(normalized))
             switch NewItemRequest.match(ArraySlice(words))?.item {
             case .note?: return (.newNote, action)
             case .window?: return (.newWindow, action)

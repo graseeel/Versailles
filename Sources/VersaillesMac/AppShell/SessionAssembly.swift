@@ -71,8 +71,16 @@ struct InvokedRouter: TurnRouter, InvocationFastPathProviding, DirectTextWriting
         writer.directWritingInstruction(for: transcript, snapshot: nil)
     }
 
+    func directWritingPlan(for transcript: Transcript, snapshot: AccessibilitySnapshot?) -> DirectWritePlan? {
+        writer.directWritingPlan(for: transcript, snapshot: nil)
+    }
+
     func directTextStream(instruction: String, locale: String) -> AsyncThrowingStream<String, Error>? {
         writer.directTextStream(instruction: instruction, locale: locale)
+    }
+
+    func directTextStream(instruction: String, locale: String, hasTitle: Bool) -> AsyncThrowingStream<String, Error>? {
+        writer.directTextStream(instruction: instruction, locale: locale, hasTitle: hasTitle)
     }
 
     func warmUp() async {
@@ -283,7 +291,8 @@ public struct SessionAssembly: Sendable {
         return SessionCoordinator(dependencies: .init(router: router, gate: makeGate(), executor: executor,
             observer: observer, voice: voice, overlay: overlay, journal: journal, eventBus: events,
             userActivity: filtered, gateContextEnrichmentProvider: gateEnrichment,
-            diagnostics: { ShortcutTrace.log($0) }, frontWaiter: WorkspaceFrontApplicationWaiter()),
+            diagnostics: { ShortcutTrace.log($0) }, frontWaiter: WorkspaceFrontApplicationWaiter(),
+            newItemMenuProbe: AXNewItemMenuProbe()),
             configuration: .init(silentMode: silent, reopenListeningOnAsk: reopenListeningOnAsk),
             applicationResolver: installedApplications)
     }

@@ -63,15 +63,22 @@ public struct FastPathEngine: Sendable {
         // 2) Addressing (§1): wake word, or open session + command-shaped.
         let afterWake = stripped.words
         let joinedAfter = afterWake.joined(separator: " ")
-        let commandShaped = Addressing.isCommandShaped(words: afterWake)
-            || NewItemRequest.match(ArraySlice(afterWake)) != nil
+        let matchedNewItem = NewItemRequest.match(ArraySlice(afterWake))
+        // Text typed into the assistant's own panel is for the assistant, whatever its first word: the
+        // side-conversation filter exists for the microphone only.
+        let typed = transcript.providerID == Self.typedProviderID
+        // In an open voice session without a wake word, a bare non-tab new-item phrase without a verb
+        // (such as "nova mensagem" or "another window") may be side conversation and must not press Cmd+N.
+        let bareSpokenNewItem = !stripped.hasWakeWord && !typed
+            && matchedNewItem.map { !$0.hasVerb && $0.kind != .tab } == true
+        let commandShaped = !bareSpokenNewItem && (
+            Addressing.isCommandShaped(words: afterWake)
+            || matchedNewItem?.hasVerb == true
             || isPlannerShaped(joinedAfter)
             || isAddressedQuestion(joinedAfter)
             || isQuestionShaped(joinedAfter)
             || joinedAfter.hasPrefix("e ") || joinedAfter.hasPrefix("and ")
-        // Text typed into the assistant's own panel is for the assistant, whatever its first word: the
-        // side-conversation filter exists for the microphone only.
-        let typed = transcript.providerID == Self.typedProviderID
+        )
         let addressed = stripped.hasWakeWord || typed || (sessionOpen && commandShaped)
         // A bare wake word followed by a long declarative is not a command to
         // the assistant (corpus #169 "Versailles is really crowded today").
@@ -109,13 +116,24 @@ public struct FastPathEngine: Sendable {
         }
 
         // 3) Grammar (§3). Composite -> planner (multiple dependent steps).
-        let bodyNormalized = stripRequestLeadIns(joinedAfter)
+        let bodyNormalized = Self.stripRequestLeadIns(joinedAfter)
         // "cria uma nota", "nota nova", "nova aba", "create a document": one new, empty item in the app in front.
         // With a title the request also writes, which is not this instant step.
         if let item = NewItemRequest.match(ArraySlice(TextNormalizer.words(bodyNormalized))), item.title == nil,
            let combo = item.shortcut {
             let reason = stripped.hasWakeWord ? FastPathReason.wakeWord : FastPathReason.openSessionCommand
-            return FastPathDecision(addressed: true, stop: false, route: .local, actions: [.press(combo)], reason: reason)
+            return FastPathDecision(addressed: true, stop: false, route: .local, actions: [.press(combo)],
+                                    reason: reason, actionItemKinds: [item.kind])
+        }
+        // "cria uma nota chamada Tarefas para mim": the shortcut at once, then the title written straight into the
+        // new item, whole, as after an opening (`CompoundRequest.titledNewItem`).
+        if let titled = CompoundRequest.titledNewItem(
+            words: TextNormalizer.words(bodyNormalized),
+            original: originalRemainderAfterWake(original: original, stripped: stripped, bodyNormalized: bodyNormalized)
+        ) {
+            return FastPathDecision(addressed: true, stop: false, route: .planner, actions: [titled.action],
+                                    reason: .compositeCommand, remainder: titled.remainder,
+                                    directWriteTitle: titled.directWriteTitle, actionItemKinds: [titled.kind])
         }
         // Explicit @-mentioned application on a simple open/go command resolves directly
         // by bundle ID without relying on fuzzy app-name recognition.
@@ -160,12 +178,15 @@ public struct FastPathEngine: Sendable {
                 guard let remainder = split.remainder else {
                     return FastPathDecision(
                         addressed: true, stop: false, route: .local,
-                        actions: split.actions, reason: .compositeCommand
+                        actions: split.actions, reason: .compositeCommand,
+                        actionItemKinds: split.itemKinds
                     )
                 }
                 return FastPathDecision(
                     addressed: true, stop: false, route: .planner,
-                    actions: split.actions, reason: .compositeCommand, remainder: remainder
+                    actions: split.actions, reason: .compositeCommand, remainder: remainder,
+                    directWriteTitle: split.directWriteTitle,
+                    actionItemKinds: split.itemKinds
                 )
             }
             // "entra no <site> e coloca X", "pesquisa X no <site>" with no browser named: the page opens locally
@@ -258,7 +279,7 @@ public struct FastPathEngine: Sendable {
     /// Strips polite/request lead-ins so the grammar sees the command verb:
     /// "por favor abre o terminal", "pode abrir o Safari",
     /// "voce consegue abrir o terminal", "please scroll down", "can you open...".
-    private func stripRequestLeadIns(_ joined: String) -> String {
+    static func stripRequestLeadIns(_ joined: String) -> String {
         var words = TextNormalizer.words(joined)
         func drop(prefix: [String]) {
             if Array(words.prefix(prefix.count)) == prefix { words.removeFirst(prefix.count) }

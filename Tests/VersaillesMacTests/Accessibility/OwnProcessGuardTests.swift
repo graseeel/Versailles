@@ -33,12 +33,16 @@ private final class RecordingObserver: AccessibilityApplicationObserving, @unche
 
 private func recordingCenter(
     installed: MacLockedState<[pid_t]>,
-    runningApplications: @escaping @Sendable () async -> [AppRef]
+    runningApplications: @escaping @Sendable () async -> [AppRef],
+    lifecycleEvents: @escaping @Sendable () -> AsyncStream<AccessibilityChangeCenter.ApplicationLifecycleEvent> = {
+        AsyncStream { _ in }
+    }
 ) -> AccessibilityChangeCenter {
     AccessibilityChangeCenter(
         logSink: FakeLogSink(),
         excludedProcessID: ownPID,
         runningApplications: runningApplications,
+        applicationLifecycleEvents: lifecycleEvents,
         makeObserver: { app, _ in RecordingObserver(pid: app.pid, installed: installed) }
     )
 }
@@ -103,23 +107,25 @@ struct OwnProcessGuardTests {
         #expect(installed.read { $0 } == [mail.pid])
     }
 
-    /// M7: the filter of the 3 s refresh. The subscription sees only Mail; the refresh then sees the own
+    /// M7: the filter of the lifecycle refresh. The subscription sees only Mail; the refresh then sees the own
     /// process ahead of Notes, so when Notes is installed the own pid would already have been.
     @Test func changeCenterRefreshNeverInstallsAnObserverForTheOwnProcess() async throws {
         let installed = MacLockedState<[pid_t]>([])
         let calls = MacLockedState(0)
+        let events = AsyncStream<AccessibilityChangeCenter.ApplicationLifecycleEvent>.makeStream()
         let center = recordingCenter(installed: installed, runningApplications: {
             let call = calls.withValue { value -> Int in
                 value += 1
                 return value
             }
             return call == 1 ? [mail] : [ownApp, notes]
-        })
+        }, lifecycleEvents: { events.stream })
         defer { center.stop() }
         let (stream, continuation) = AsyncStream<AccessibilityChange>.makeStream()
         _ = stream
 
         await center.addSubscriber(id: UUID(), app: nil, continuation: continuation)
+        events.continuation.yield(.terminated)
         let deadline = ContinuousClock.now + .seconds(5)
         while !installed.read({ $0.contains(notes.pid) }), ContinuousClock.now < deadline {
             await center.testingDrainObserverRunLoop()
@@ -127,6 +133,39 @@ struct OwnProcessGuardTests {
         }
 
         #expect(installed.read { $0 } == [mail.pid, notes.pid])
+    }
+
+    /// Without a lifecycle event the all-applications observer never looks at the process list
+    /// again: no polling. A launch event installs the new application's observer.
+    @Test func changeCenterRescansOnlyWhenAnApplicationLifecycleEventArrives() async throws {
+        let installed = MacLockedState<[pid_t]>([])
+        let calls = MacLockedState(0)
+        let events = AsyncStream<AccessibilityChangeCenter.ApplicationLifecycleEvent>.makeStream()
+        let center = recordingCenter(installed: installed, runningApplications: {
+            let call = calls.withValue { value -> Int in
+                value += 1
+                return value
+            }
+            // Calls 1 and 2 are the subscription and its closing rescan; Notes appears afterwards.
+            return call <= 2 ? [mail] : [mail, notes]
+        }, lifecycleEvents: { events.stream })
+        defer { center.stop() }
+        let (stream, continuation) = AsyncStream<AccessibilityChange>.makeStream()
+        _ = stream
+
+        await center.addSubscriber(id: UUID(), app: nil, continuation: continuation)
+        try await Task.sleep(for: .seconds(4))
+        await center.testingDrainObserverRunLoop()
+        // The old poll would have rescanned (and installed Notes) within 3 s.
+        #expect(!installed.read { $0.contains(notes.pid) })
+
+        events.continuation.yield(.launched)
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !installed.read({ $0.contains(notes.pid) }), ContinuousClock.now < deadline {
+            await center.testingDrainObserverRunLoop()
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(installed.read { $0.contains(notes.pid) })
     }
 
     /// M8: `AccessibilityObservedApplication.install()` refuses the own pid before `AXObserverCreate`.

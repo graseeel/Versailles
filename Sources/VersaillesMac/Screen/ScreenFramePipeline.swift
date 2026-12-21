@@ -19,6 +19,23 @@ final class ScreenFrameIDAllocator: @unchecked Sendable {
     }
 }
 
+/// The privately owned pixels of one streamed frame, waiting to be turned into image bytes.
+/// The pixel buffer is a copy that nothing mutates, and `CIContext` is documented as thread safe,
+/// so crossing threads is sound.
+private struct DeferredFrameEncoding: @unchecked Sendable {
+    let pixels: CVPixelBuffer
+    let context: CIContext
+    let format: CaptureFormat
+
+    func encode() -> Data {
+        guard let image = ScreenImageProcessing.cgImage(from: pixels, context: context),
+              let payload = ScreenImageProcessing.encode(image, format: format) else {
+            return Data()
+        }
+        return payload.data
+    }
+}
+
 /// Converts captured images and video frames into portable `ScreenFrame` values.
 ///
 /// One processor owns one frame-to-frame diff history. Streaming sessions therefore get their own
@@ -55,7 +72,6 @@ final class ScreenFrameProcessor: @unchecked Sendable {
         }
         let ratio = updateChangeHistory(display: display, reduced: reduced)
         return makeFrame(
-            image: outputImage,
             payload: payload,
             display: display,
             frameInPoints: frameInPoints,
@@ -85,13 +101,20 @@ final class ScreenFrameProcessor: @unchecked Sendable {
         )
         guard evaluation.shouldEmit else { return nil }
 
-        guard let image = ScreenImageProcessing.cgImage(from: pixelBuffer, context: ciContext),
-              let payload = ScreenImageProcessing.encode(image, format: format) else {
-            throw VersaillesError.unsupported("Unable to convert or encode a streamed screen frame")
+        // Only the cheap 96 px diff above runs for every frame. The CGImage conversion and the
+        // JPEG encode are deferred until someone reads the payload (the planner, a report).
+        guard let snapshot = ScreenImageProcessing.copyPixelBuffer(pixelBuffer) else {
+            throw VersaillesError.unsupported("Unable to copy a streamed screen frame")
+        }
+        let width = CVPixelBufferGetWidth(snapshot)
+        let height = CVPixelBufferGetHeight(snapshot)
+        let job = DeferredFrameEncoding(pixels: snapshot, context: ciContext, format: format)
+        let mimeType = ScreenImageProcessing.mimeType(for: format)
+        let payload = ImagePayload(mimeType: mimeType, pixelWidth: width, pixelHeight: height) {
+            job.encode()
         }
 
         return makeFrame(
-            image: image,
             payload: payload,
             display: display,
             frameInPoints: frameInPoints,
@@ -101,7 +124,6 @@ final class ScreenFrameProcessor: @unchecked Sendable {
     }
 
     private func makeFrame(
-        image: CGImage,
         payload: ImagePayload,
         display: DisplayID,
         frameInPoints: Rect,
@@ -114,7 +136,7 @@ final class ScreenFrameProcessor: @unchecked Sendable {
             capturedAt: capturedAt,
             frameInPoints: frameInPoints,
             scale: ScreenImageProcessing.outputScale(
-                imagePixelWidth: image.width,
+                imagePixelWidth: payload.pixelWidth,
                 framePointWidth: frameInPoints.size.width
             ),
             image: payload,

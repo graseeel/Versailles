@@ -5,6 +5,17 @@ import Foundation
 import VersaillesCore
 import VersaillesPlatform
 
+/// Observer tokens of one notification center, removed together. `NSWorkspace`'s center and its
+/// tokens are only touched through `removeObserver`, which is thread safe.
+private struct NotificationTokens: @unchecked Sendable {
+    let center: NotificationCenter
+    let tokens: [any NSObjectProtocol]
+
+    func removeAll() {
+        for token in tokens { center.removeObserver(token) }
+    }
+}
+
 /// A run loop dedicated to accessibility observer sources.
 ///
 /// AX observers only deliver notifications through a CoreFoundation run loop. A dedicated thread keeps
@@ -244,16 +255,35 @@ final class AccessibilityChangeCenter: @unchecked Sendable {
     private let logSink: any LogSink
     private let excludedProcessID: pid_t
     private let runningApplications: @Sendable () async -> [AppRef]
+    private let applicationLifecycleEvents: @Sendable () -> AsyncStream<ApplicationLifecycleEvent>
     private let makeObserver: @Sendable (AppRef, AccessibilityChangeCenter) -> any AccessibilityApplicationObserving
+
+    /// Why the all-applications observer set is re-examined.
+    enum ApplicationLifecycleEvent: Sendable {
+        case launched
+        case terminated
+        /// A rare backstop for an application that started or exited without a notification.
+        case safetyRescan
+    }
+
+    /// How long to wait after a launch before looking once more: a freshly launched application
+    /// can refuse an `AXObserver` until it finishes starting.
+    static let launchFollowUpDelay: Duration = .milliseconds(1_500)
+    /// Interval of the safety rescan. Rare on purpose; notifications do the real work.
+    static let safetyRescanInterval: Duration = .seconds(60)
 
     /// - Parameters:
     ///   - excludedProcessID: a process that is never observed; Versailles' own pid.
     ///   - runningApplications: the applications an all-applications stream observes.
+    ///   - applicationLifecycleEvents: signals that the set of running applications may have changed.
     ///   - makeObserver: builds the observer for one application; the live one installs an `AXObserver`.
     init(
         logSink: any LogSink = StderrLogSink(),
         excludedProcessID: pid_t = OwnProcessAccessibility.processID,
         runningApplications: @escaping @Sendable () async -> [AppRef] = AccessibilityChangeCenter.liveRunningApplications,
+        applicationLifecycleEvents: @escaping @Sendable () -> AsyncStream<ApplicationLifecycleEvent> = {
+            AccessibilityChangeCenter.liveApplicationLifecycleEvents()
+        },
         makeObserver: @escaping @Sendable (AppRef, AccessibilityChangeCenter) -> any AccessibilityApplicationObserving = {
             AccessibilityObservedApplication(pid: $0.pid, app: $0, center: $1)
         }
@@ -261,6 +291,7 @@ final class AccessibilityChangeCenter: @unchecked Sendable {
         self.logSink = logSink
         self.excludedProcessID = excludedProcessID
         self.runningApplications = runningApplications
+        self.applicationLifecycleEvents = applicationLifecycleEvents
         self.makeObserver = makeObserver
     }
 
@@ -399,21 +430,21 @@ final class AccessibilityChangeCenter: @unchecked Sendable {
         }
         guard needsRefresh else { return }
 
+        // Subscribe before the first refresh so a launch in between is not missed.
+        let events = applicationLifecycleEvents()
         let task = Task { [weak self] in
-            while !Task.isCancelled {
-                guard let self else { return }
-                let applications = Self.observableApplications(
-                    await self.runningApplications(),
-                    excluding: self.excludedProcessID
-                )
-                guard !Task.isCancelled else { return }
-                self.removeObserversForProcesses(notIn: Set(applications.map(\.pid)))
-                self.installObservers(for: applications)
+            await self?.refreshObservedApplications()
+            for await event in events {
+                guard !Task.isCancelled, let self else { return }
+                await self.refreshObservedApplications()
+                guard event == .launched else { continue }
+                // One follow-up for a launch whose accessibility was not ready the first time.
                 do {
-                    try await Task.sleep(for: .seconds(3))
+                    try await Task.sleep(for: Self.launchFollowUpDelay)
                 } catch {
                     return
                 }
+                await self.refreshObservedApplications()
             }
         }
 
@@ -428,6 +459,16 @@ final class AccessibilityChangeCenter: @unchecked Sendable {
         if cancelTask {
             task.cancel()
         }
+    }
+
+    private func refreshObservedApplications() async {
+        let applications = Self.observableApplications(
+            await runningApplications(),
+            excluding: excludedProcessID
+        )
+        guard !Task.isCancelled else { return }
+        removeObserversForProcesses(notIn: Set(applications.map(\.pid)))
+        installObservers(for: applications)
     }
 
     private func removeObserversForProcesses(notIn activePIDs: Set<pid_t>) {
@@ -475,6 +516,35 @@ final class AccessibilityChangeCenter: @unchecked Sendable {
     func testingDrainObserverRunLoop() async {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             runLoop.perform { continuation.resume() }
+        }
+    }
+
+    /// Launch and terminate notifications from `NSWorkspace`, plus a slow safety rescan. Nothing
+    /// runs between events, so an idle app takes no wakeups for this.
+    @Sendable static func liveApplicationLifecycleEvents() -> AsyncStream<ApplicationLifecycleEvent> {
+        AsyncStream(bufferingPolicy: .bufferingNewest(8)) { continuation in
+            let center = NSWorkspace.shared.notificationCenter
+            let launch = center.addObserver(
+                forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: nil
+            ) { _ in continuation.yield(.launched) }
+            let terminate = center.addObserver(
+                forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: nil
+            ) { _ in continuation.yield(.terminated) }
+            let safety = Task {
+                while !Task.isCancelled {
+                    do {
+                        try await Task.sleep(for: safetyRescanInterval)
+                    } catch {
+                        return
+                    }
+                    continuation.yield(.safetyRescan)
+                }
+            }
+            let tokens = NotificationTokens(center: center, tokens: [launch, terminate])
+            continuation.onTermination = { _ in
+                tokens.removeAll()
+                safety.cancel()
+            }
         }
     }
 

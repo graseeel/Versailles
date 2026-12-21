@@ -1,6 +1,6 @@
 # Lógica do onboarding (portátil)
 
-**Autor:** Racine · **Alvo:** `VersaillesRuntime/Onboarding/` · **Data:** 19/12/2026
+**Alvo:** `VersaillesRuntime/Onboarding/` · **Data:** 19/12/2026
 
 Este documento descreve a máquina de estados portátil (`OnboardingFlow`), a recomendação de voz no estilo Soto (`SpeechRecommendation`), o catálogo de textos (`OnboardingStrings`, em `pt-BR` e `en`) e a persistência do progresso (`OnboardingStateStore`). A tela do Le Brun apenas lê os descritores e dispara as ações.
 

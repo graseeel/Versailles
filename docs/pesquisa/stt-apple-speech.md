@@ -1,6 +1,6 @@
 # Apple Speech (SpeechAnalyzer) — spike de latência e qualidade
 
-**Data:** 19/12/2026 · **Agente:** Lully (voz) · **Código:** `spikes/SpeechSpike/` (pacote separado, executável `speech-spike`) · **Máquina:** iMac, Apple M1 (arm64), macOS 27.3 (build 26C62), Swift 6.4, SDK macOS 27.0
+**Data:** 19/12/2026 · **Código:** `spikes/SpeechSpike/` (pacote separado, executável `speech-spike`) · **Máquina:** iMac, Apple M1 (arm64), macOS 27.3 (build 26C62), Swift 6.4, SDK macOS 27.0
 
 Contexto: a meta do Versailles é reagir em ~300 ms do fim da fala até a ação. O orçamento do Colbert (`latencia-jev.md`, "Orçamento") supõe **STT final em ≤80 ms** depois do fim da fala, com STT local. Este spike mede se o padrão sem chave — Apple Speech (`SpeechAnalyzer` + `SpeechTranscriber`, macOS 26+) — cabe nesse orçamento, sem microfone (arquivos gerados com `say`).
 

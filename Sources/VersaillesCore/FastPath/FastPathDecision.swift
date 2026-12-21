@@ -25,7 +25,7 @@ public enum FastPathReason: String, Sendable, Hashable, Codable, CaseIterable {
     case notAddressed
     case openEndedTask
     /// Volume intent that the current `KeyName` enum cannot yet serialize
-    /// (no volume keys exist — corpus drift, see notas-1b). Routed `.local`
+    /// (no volume keys exist — corpus drift, a known contract gap). Routed `.local`
     /// with no canonical action until the contract gains volume keys.
     case volumeUp
     case volumeDown

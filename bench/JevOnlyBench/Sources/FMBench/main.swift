@@ -1,7 +1,7 @@
 // fm-bench: on-device Apple model latency on this Mac (no network, no keys).
 //
-//   swift build --package-path bench/JevOnlyBench --scratch-path ~/.versailles-build/bench -c release --product fm-bench
-//   ~/.versailles-build/bench/release/fm-bench > ~/versailles-data/bench/fm-bench.jsonl
+//   swift build --package-path bench/JevOnlyBench --scratch-path ~/.versailles-build/jev-only-bench -c release --product fm-bench
+//   ~/.versailles-build/jev-only-bench/release/fm-bench > ~/versailles-data/jev-only-bench/fm-bench.jsonl
 //
 // Measures: availability, first token (cold process / prewarmed), a 10-item list (pt-BR), a one-sentence
 // summary, and guided choice among N options (constrained decoding through a dynamic schema), which is what

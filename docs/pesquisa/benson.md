@@ -1,4 +1,4 @@
-# Benson — estudo de arquitetura (Perrault, 19/12/2026)
+# Benson — estudo de arquitetura (19/12/2026)
 
 Referência clonada em `~/scratch/benson` (github.com/kenveroworks/benson, MIT, Copyright © 2026 Kenvero).
 Convenções: **[FATO]** = verificado no código com `arquivo:linha`; **[INFERÊNCIA]** = leitura minha, sem fonte direta.

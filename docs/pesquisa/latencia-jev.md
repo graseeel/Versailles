@@ -1,6 +1,6 @@
 # Latência do Jev 1.16 — medição no `DecisionBench`
 
-**Data:** 19/12/2026 · **Agente:** Colbert · **Código:** `bench/DecisionBench/` (modo novo `latency`, pacote separado; o pacote raiz não foi tocado) · **Provedor:** Jev 1.16 (`jev-1.16.0`, `POST https://api.typesafe.ai/v1/systemone`), HTTP/2
+**Data:** 19/12/2026 · **Código:** `bench/DecisionBench/` (modo novo `latency`, pacote separado; o pacote raiz não foi tocado) · **Provedor:** Jev 1.16 (`jev-1.16.0`, `POST https://api.typesafe.ai/v1/systemone`), HTTP/2
 
 Contexto: o Jev 1.16 é o provedor de decisão padrão por enquanto e a meta é o Versailles responder quase instantaneamente, como o Skydive. Medição anterior (curl, HTTP/2, Mac do Gabriel): ping ~5 ms, TLS 15–20 ms, reutilizar conexão economiza só 20–40 ms, TTFB 175–225 ms; `api.us.typesafe.ai` pior (370 ms em conexão nova). Este documento separa esse tempo e testa as alavancas: agrupar perguntas, tamanho da lista AX, conexão reaproveitada, hedging, decisão especulativa e o piso do servidor.
 

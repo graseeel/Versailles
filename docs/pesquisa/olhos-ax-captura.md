@@ -1,4 +1,4 @@
-# Olhos do Versailles — permissões, AX e captura (Le Nôtre, 19/12/2026)
+# Olhos do Versailles — permissões, AX e captura (19/12/2026)
 
 Spike executado no macmini remoto (`laboratorios-mac-mini.local`) a partir do terminal remoto do Elyra/Devin.
 Convenções: **[FATO]** = observado localmente neste spike; **[EXTERNO]** = corroboração documentada fora do Versailles; **[INFERÊNCIA]** = conclusão ou recomendação minha. O spike é somente leitura: não clica, não digita, não modifica TCC.db, não usa `tccutil`, não desativa SIP e não persiste capturas de tela.

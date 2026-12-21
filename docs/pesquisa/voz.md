@@ -1,4 +1,4 @@
-# Voz — pilha, modelos locais e tempo real (Perrault, 19/12/2026)
+# Voz — pilha, modelos locais e tempo real (19/12/2026)
 
 Convenções: **[FATO]** = fonte citada (código Benson, docs oficiais ou medição publicada);
 **[INFERÊNCIA]** = minha avaliação. Preços em USD; datas de verificação ao lado das fontes.

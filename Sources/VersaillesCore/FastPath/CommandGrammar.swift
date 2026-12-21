@@ -71,7 +71,7 @@ public struct CommandGrammar: Sendable {
         if isComposite(words) { return .noMatch(.compositeCommand) }
 
         // Volume phrases map to the corpus's legacy tokens; KeyName has no
-        // volume keys yet (contract drift, tracked in notas-1b). Emit the
+        // volume keys yet (contract drift, a known contract gap). Emit the
         // canonical Action when a volume key exists; otherwise the harness
         // compares against the legacy token — route stays local either way
         // by returning a press the codec can serialize if available.
@@ -176,7 +176,7 @@ public struct CommandGrammar: Sendable {
     /// canonical `press` line can be emitted yet. Route stays `.local` with a
     /// volume reason and no action; the corpus harness maps the legacy
     /// `volup`/`voldn`/`volumute` line from the reason (documented drift,
-    /// pedidos de contrato em notas-1b). Never emits a key the codec rejects.
+    /// contract requests). Never emits a key the codec rejects.
     private func volumeAction(joined: String, words: [String]) -> CommandMatch? {
         _ = words
         let up = ["aumenta o volume", "turn the volume up"]

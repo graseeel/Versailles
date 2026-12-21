@@ -1,6 +1,6 @@
 # VersaillesTestHost — app de testes na sessão gráfica (`Aqua`)
 
-**Data:** 19/12/2026 · **Autor:** Bontemps · **Código:** `tools/VersaillesTestHost/` (pacote SwiftPM separado; o pacote raiz não foi tocado) · **Bundle ID:** `dev.versailles.testhost`
+**Data:** 19/12/2026 · **Código:** `tools/VersaillesTestHost/` (pacote SwiftPM separado; o pacote raiz não foi tocado) · **Bundle ID:** `dev.versailles.testhost`
 
 ## Por que existe
 
@@ -222,7 +222,7 @@ launchctl kickstart -k "gui/$(id -u)/dev.versailles.testhost"
 
 ---
 
-## 7. Atualização — Rodada 2 (Couperin, 19/12/2026): Microfone no TestHost
+## 7. Atualização — Rodada 2 (19/12/2026): Microfone no TestHost
 
 O teste de microfone real (`RequiresTCCTests.liveCapture`) só executa com Microfone concedido ao processo do TestHost, e ninguém pedia essa permissão. Nesta rodada:
 

@@ -1,6 +1,6 @@
 # Benchmark de modelos de decisão — Jev 1.16 × Gemini Decision 2
 
-**Data:** 19/12/2026 · **Agente:** Colbert (Fase 0) · **Código:** `bench/DecisionBench/` (pacote Swift separado, com `Package.swift` próprio; o pacote raiz não foi tocado)
+**Data:** 19/12/2026 · **Código:** `bench/DecisionBench/` (pacote Swift separado, com `Package.swift` próprio; o pacote raiz não foi tocado)
 
 ## Como reproduzir
 

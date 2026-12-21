@@ -13,7 +13,7 @@ final class PaidCounter: @unchecked Sendable {
 
     init(cap: Int) {
         self.cap = cap
-        path = NSString(string: "~/versailles-data/bench/jev-calls.count").expandingTildeInPath
+        path = NSString(string: "~/versailles-data/jev-only-bench/jev-calls.count").expandingTildeInPath
         try? FileManager.default.createDirectory(
             atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true
         )
@@ -58,7 +58,7 @@ actor CountingDecision: DecisionProvider {
     private let counter: PaidCounter
     private(set) var records: [CallRecord] = []
     private var warmed = false
-    private let logPath = NSString(string: "~/versailles-data/bench/jev-calls.jsonl").expandingTildeInPath
+    private let logPath = NSString(string: "~/versailles-data/jev-only-bench/jev-calls.jsonl").expandingTildeInPath
     var label = ""
 
     init(inner: any DecisionProvider, counter: PaidCounter) {

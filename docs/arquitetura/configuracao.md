@@ -1,6 +1,6 @@
 # Configuração de provedores (BYOK)
 
-**Autor:** Racine · **Alvo:** `VersaillesRuntime/Configuration/` · **Data:** 19/12/2026
+**Alvo:** `VersaillesRuntime/Configuration/` · **Data:** 19/12/2026
 
 Este documento descreve o modelo persistido, a validação e a fábrica que montam o `ProviderRegistry` (ver `docs/arquitetura/contratos.md` §5 e `docs/arquitetura/ciclo.md`) a partir das escolhas do usuário, sem gravar nenhuma chave em texto claro no disco.
 
@@ -82,7 +82,7 @@ Na leitura (`load` / `decode`) e antes de gravar (`save`):
 - **Degradação graciosa:** entradas desabilitadas vão para `skippedDisabledIDs`; entradas sem chave (`missingSecret`), sem fábrica (`missingFactory`), inválidas (`invalidConfiguration`), com erro de `SecretStore` (`secretStoreError`) ou falha na inicialização (`initializationFailed`) ficam fora do registro e aparecem em `issues` sem abortar os demais provedores.
 - Mensagens de erro em `ProviderBuildIssue` passam pelo `Redactor` (truncadas em 300 caracteres) e removem o valor literal da chave caso conhecido.
 
-## 6. Como o app (Le Brun) usa
+## 6. Como o app usa
 
 1. Carregar `try ConfigurationStore().loadIfPresent() ?? .defaults`.
 2. Instanciar `ProviderFactory(secretStore: keychain, transport: transport, platformFactories: ...)`.

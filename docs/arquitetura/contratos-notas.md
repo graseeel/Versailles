@@ -1,6 +1,6 @@
 # Notas de implementação dos contratos (Fase 1a)
 
-Autor: Le Vau, 19/12/2026. Estas notas registram decisões conservadoras tomadas onde a especificação tinha lacunas, sem alterar o desenho principal.
+Data: 19/12/2026. Estas notas registram decisões conservadoras tomadas onde a especificação tinha lacunas, sem alterar o desenho principal.
 
 ## Decisões registradas
 
@@ -16,7 +16,7 @@ Autor: Le Vau, 19/12/2026. Estas notas registram decisões conservadoras tomadas
 10. **Codificação de identificadores**: `DisplayID`, `ElementID`, `ProviderID` e `SecretRef` codificam como um único valor JSON (`string` ou número), não como objeto com campo `rawValue`, para fixtures e MCP ficarem legíveis.
 11. **`FakeScreenSource`**: quadros com `changeRatio == nil` são emitidos no stream, porque `nil` significa que o produtor não calculou mudança; quando há razão calculada, o limiar do `CaptureConfiguration` é aplicado.
 
-## Proposta de CI para o Mansart
+## Proposta de CI
 
 Substituir o workflow atual por dois jobs neste formato (a imagem `swift:6.4` é a preferida; se não existir no Docker Hub, usar a tag estável mais nova da série 6):
 
@@ -76,7 +76,7 @@ swift build --target versailles-mcp
 
 No Linux, o `#if os(macOS)` do `Package.swift` já exclui `VersaillesMac`, `VersaillesApp` e `VersaillesMacTests`; por isso o `swift test` daquele job exercita somente os alvos portáteis.
 
-## Atualização pós-revisão do Saint-Simon (correções da Fase 1a)
+## Atualização pós-revisão (correções da Fase 1a)
 
 Esta seção registra o destino de cada achado de `revisao-contratos.md`.
 
@@ -94,7 +94,7 @@ Esta seção registra o destino de cada achado de `revisao-contratos.md`.
 12. **`EnvironmentSecretStore` — corrigido.** O comportamento conservador foi mantido, mas foi acrescentado `status(for:)`, que distingue `unmapped`, `missing(variable:)` e `present(variable:)` sem expor segredo; `environmentVariable(for:)` permanece disponível. Novos provedores precisam de entrada explícita no mapa.
 13. **`Rect.contains` — documentado.** A semântica inclusiva das bordas máximas foi preservada e agora está explícita no tipo, pois os testes e fixtures AX já dependiam dela. Le Nôtre deve usar essa documentação no hit-testing em vez de assumir a convenção max-exclusiva de `CGRect`.
 
-## Atualização da re-revisão do Saint-Simon (N1–N3 e VersaillesRuntime)
+## Atualização da re-revisão (N1–N3 e VersaillesRuntime)
 
 Esta seção registra as decisões aplicadas depois do veredito de re-revisão. Ela substitui a parte de fronteira do item 4 anterior: a validação continua explícita, mas deixou de usar traps porque ações também são entrada externa do planejador, de JSON e do MCP.
 

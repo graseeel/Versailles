@@ -1,6 +1,6 @@
 # Mãos e input no macOS — sondagem de permissões, `CGEvent` e kill switch
 
-**Data:** 19/12/2026 · **Agente:** Bontemps · **Máquina:** `imac` (macOS 27.3 build `26C62`, `arm64`) · **Swift:** 6.4 (`swiftlang-6.4.0.34.1`, modo Swift 6) · **Código:** `spikes/HandsSpike/` (pacote SwiftPM separado; o pacote raiz não foi tocado) · **Dados brutos:** `~/versailles-data/bontemps/hands-spike-results.json`
+**Data:** 19/12/2026 · **Máquina:** `imac` (macOS 27.3 build `26C62`, `arm64`) · **Swift:** 6.4 (`swiftlang-6.4.0.34.1`, modo Swift 6) · **Código:** `spikes/HandsSpike/` (pacote SwiftPM separado; o pacote raiz não foi tocado) · **Dados brutos:** guardados fora do repositório (`hands-spike-results.json`)
 
 ## Resumo executivo e veredito
 

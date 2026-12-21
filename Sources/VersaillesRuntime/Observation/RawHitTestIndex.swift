@@ -103,7 +103,8 @@ struct RawHitTestIndex: Sendable {
                 ownProcessID: ownProcessID,
                 ownBundleIdentifiers: ownBundleIdentifiers
             )
-            let isSecure = valueClassification.hiddenElementIDs.contains(element.id)
+            // Secure, not merely hidden: an unlabeled body keeps its value hidden but is no password field.
+            let isSecure = valueClassification.secureElementIDs.contains(element.id)
             built.append(
                 Entry(
                     id: element.id,

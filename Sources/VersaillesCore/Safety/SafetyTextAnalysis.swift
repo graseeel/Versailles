@@ -361,17 +361,44 @@ enum SafetyTextAnalysis {
             || roleEvidence.contains("axtextfield")
             || roleEvidence.contains("axtextarea")
         guard isTextInputRole else { return false }
-        let labelEvidence = normalized([
-            element.title,
-            element.label,
-            element.placeholder,
-            element.help,
-        ].compactMap { $0 }.joined(separator: " "))
-        return containsAnyTerm(labelEvidence, [
-            "password", "passcode", "pincode", "senha", "otp", "2fa",
-            "verification code", "codigo de verificacao", "one time code",
-            "security code", "codigo de seguranca",
-        ])
+        let hints = [element.title, element.label, element.placeholder, element.help]
+        // A masked value (`••••••`) or a mask-only hint is the look of a password field, with no word.
+        if hints.contains(where: isMaskOnly) || isMaskOnly(element.value) {
+            return true
+        }
+        let labelEvidence = normalized(hints.compactMap { $0 }.joined(separator: " "))
+        return containsAnyTerm(labelEvidence, secureFieldLabelTerms)
+    }
+
+    /// Password-field label terms, matched as whole words after normalization (case and accents folded),
+    /// so `PIN` matches while `Pineapple` or `Shipping` do not. Kept to unambiguous credential words in the
+    /// languages the project covers; the observer's `ObservationValuePolicy` adds a much broader list.
+    static let secureFieldLabelTerms: [String] = [
+        "password", "passcode", "pincode", "senha", "otp", "2fa",
+        "verification code", "codigo de verificacao", "one time code",
+        "security code", "codigo de seguranca",
+        "pin", "cvv", "cvc", "passphrase", "palavra passe", "contrasena", "mot de passe",
+        "passwort", "kennwort", "wachtwoord", "one time password", "nova senha", "senha atual",
+    ]
+
+    /// Characters password fields use to mask their content or hint at it.
+    private static let maskScalars: Set<Unicode.Scalar> = [
+        "*", "\u{2022}", "\u{25CF}", "\u{2219}", "\u{00B7}", "\u{2981}", "\u{26AB}",
+        "\u{204E}", "\u{2055}", "\u{2731}", "\u{FF0A}", "\u{2B24}", "\u{25E6}", "\u{2027}",
+    ]
+
+    /// True for text made only of mask characters (at least two) and whitespace.
+    static func isMaskOnly(_ text: String?) -> Bool {
+        guard let text else { return false }
+        var masks = 0
+        for scalar in text.unicodeScalars {
+            if maskScalars.contains(scalar) {
+                masks += 1
+            } else if !scalar.properties.isWhitespace {
+                return false
+            }
+        }
+        return masks >= 2
     }
 
     /// Returns the best available final field or shell line, or nil when it cannot be reconstructed.

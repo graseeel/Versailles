@@ -119,8 +119,10 @@ public struct ObservationMetadata: Hashable, Sendable {
     /// Best known owning application for each element. The concrete AX tree belongs to `snapshot.app`,
     /// so an element without a more specific owner inherits that factual root owner.
     public var elementOwners: [ElementID: AppRef]
-    /// Elements with accessibility secure-text evidence OR whose editable value was hidden by the
-    /// fail-safe allowlist policy. This is a conservative hint for the gate in addition to raw roles.
+    /// Elements with password evidence: secure role/subrole, a secret signal on the element, its
+    /// ancestors or siblings, a mask-only hint or value, or an unknown/custom editable role. A subset
+    /// of `hiddenValueElementIDs`: an editable field hidden only for lacking a label is not here.
+    /// This is a conservative hint for the gate in addition to raw roles.
     public var secureElementIDs: Set<ElementID>
     /// Elements whose `value` was replaced with `<hidden len=N>` in the planner-facing snapshot
     /// (secure fields, secret-labeled fields, unlabeled/emoji-only editable fields, and unknown roles).
@@ -201,7 +203,8 @@ public struct ObservedHit: Hashable, Sendable {
     public var owner: AppRef
     /// Whether `owner` matches this Versailles process or configured Versailles bundle identifiers.
     public var isOwnVersaillesUI: Bool
-    /// Whether the element is classified as secure/hidden by `ObservationValuePolicy` (round 4).
+    /// Whether `ObservationValuePolicy` classifies the element as secure (a password-like field; an
+    /// unlabeled editable whose value is only hidden is not secure).
     public var isSecure: Bool
     /// Normalized accessibility role.
     public var role: ElementRole
@@ -327,11 +330,12 @@ enum ObservationMetadataExtractor {
             }
         }
 
-        // Hidden-value elements (secret role/label, unlabeled/emoji-only editable fields, unknown
-        // roles) are also placed in `secureElementIDs` so the gate fails closed without changing
-        // its contract.
+        // Hiding a value (privacy) and treating a field as secure (the gate blocks typing and keys)
+        // are separate decisions. Secure is a subset of hidden: an editable field hidden only because
+        // it has no textual label (a new note body) is not secure; secret role/label/context, mask-only
+        // hints and unknown roles are.
         let hiddenValueElementIDs = classification.hiddenElementIDs
-        let secureElementIDs = hiddenValueElementIDs
+        let secureElementIDs = classification.secureElementIDs
 
         let focusedID = snapshot.focusedElement ?? snapshot.elements.first(where: { $0.isFocused })?.id
         let focusedModel = focusedID.flatMap { id in snapshot.elements.first(where: { $0.id == id }) }

@@ -6,6 +6,13 @@ struct ObservationValueClassification: Sendable {
     /// Elements whose `value` must be hidden as `<hidden len=N>` in planner-facing snapshots
     /// and flagged as secret/hidden in `ObservationMetadata` for the safety gate.
     var hiddenElementIDs: Set<ElementID>
+    /// Elements the safety gate must treat as secure (password-like) fields. Always a subset of
+    /// `hiddenElementIDs`: hiding a value is privacy, treating a field as secure blocks typing and keys
+    /// (rule N1). An allowlisted editable field whose ONLY reason to be hidden is the lack of a textual
+    /// label (the body of a new note, a TextEdit document) is hidden but NOT secure: missing a label is
+    /// not evidence of a password. Secure role/subrole, secret signals on the element, its ancestors or
+    /// siblings, mask-only hints or values, and unknown/custom editable roles stay secure.
+    var secureElementIDs: Set<ElementID>
     /// Elements treated as non-editable known roles whose `value` remains exposed after
     /// passing through `PrivacyRedactor`.
     var nonEditableElementIDs: Set<ElementID>
@@ -26,6 +33,8 @@ struct ObservationValueClassification: Sendable {
 ///      `parent == nil` snapshots, both preceding and following neighbors up to and including
 ///      the adjacent editable elements so e.g. `[Password, Confirm]` hides `Confirm`).
 /// - Unknown/custom roles fail closed (value hidden as `<hidden len=N>`).
+/// - Hidden is not the same as secure: `secureElementIDs` drops the editable
+///   fields hidden only because they have no textual label. Everything else that is hidden stays secure.
 /// - Known non-editable roles (such as `AXStaticText`) keep `value`, passed through `PrivacyRedactor`.
 /// - Label matching is defense in depth: the strong guarantee comes from role, subrole, and the
 ///   editable-role allowlist. Before both Latin and non-Latin matching, text goes through one
@@ -229,7 +238,7 @@ enum ObservationValuePolicy {
         let elements = snapshot.elements
         let count = elements.count
         guard count > 0 else {
-            return ObservationValueClassification(hiddenElementIDs: [], nonEditableElementIDs: [])
+            return ObservationValueClassification(hiddenElementIDs: [], secureElementIDs: [], nonEditableElementIDs: [])
         }
 
         // Per-snapshot string cache so repeated labels/roles/values are analyzed once (OBS6b).
@@ -290,11 +299,13 @@ enum ObservationValuePolicy {
                 || cachedContainsSecret(element.label)
                 || cachedContainsSecret(element.placeholder)
                 || cachedContainsSecret(element.help)
+                || hasMaskOnlyHint(element)
+                || (editable && isMaskOnly(element.value))
             hasOwnSecret[index] = ownSecret
 
             // For parent/sibling context, include `value` because AXStaticText often stores its
             // visible label in `value` instead of `title`/`label`.
-            let labelSecret = ownSecret || cachedContainsSecret(element.value)
+            let labelSecret = ownSecret || cachedContainsSecret(element.value) || isMaskOnly(element.value)
             hasLabelSecret[index] = labelSecret
 
             if editable {
@@ -384,14 +395,17 @@ enum ObservationValuePolicy {
         }
 
         var hiddenIDs: Set<ElementID> = []
+        var secureIDs: Set<ElementID> = []
         var nonEditableIDs: Set<ElementID> = []
         hiddenIDs.reserveCapacity(count / 4 + 4)
+        secureIDs.reserveCapacity(count / 4 + 4)
         nonEditableIDs.reserveCapacity(count / 2 + 4)
 
         for index in 0..<count {
             let element = elements[index]
             if isSecureRole[index] {
                 hiddenIDs.insert(element.id)
+                secureIDs.insert(element.id)
                 continue
             }
 
@@ -405,11 +419,15 @@ enum ObservationValuePolicy {
                     siblingSecret = flatSecretNeighbor[index]
                 }
 
-                if !hasLabelText[index]
-                    || hasOwnSecret[index]
+                let secretEvidence = hasOwnSecret[index]
                     || siblingSecret
                     || hasSecretAncestor(at: index)
-                {
+                if secretEvidence {
+                    hiddenIDs.insert(element.id)
+                    secureIDs.insert(element.id)
+                } else if !hasLabelText[index] {
+                    // Privacy only: an unlabeled editable keeps its value hidden, but a missing label is
+                    // not password evidence, so the gate may type into it (note body, document body).
                     hiddenIDs.insert(element.id)
                 }
                 continue
@@ -420,22 +438,28 @@ enum ObservationValuePolicy {
                 continue
             }
 
-            // Unknown or custom roles fail closed.
+            // Unknown or custom roles fail closed, for privacy and for the gate.
             hiddenIDs.insert(element.id)
+            secureIDs.insert(element.id)
         }
 
         return ObservationValueClassification(
             hiddenElementIDs: hiddenIDs,
+            secureElementIDs: secureIDs,
             nonEditableElementIDs: nonEditableIDs
         )
     }
 
+    /// Single-element (no context) secure decision, with the same split as `classify`: an allowlisted
+    /// editable without a textual label is hidden for privacy but is not, by that alone, secure.
     static func isSecureSingleElement(_ element: ScreenElement) -> Bool {
         if isSecureRoleOrSubrole(rawRole: element.rawRole, subrole: element.subrole) {
             return true
         }
         if isAllowlistedEditable(element) {
-            return !hasTextualLabel(element) || hasOwnSecretSignal(element, includeValue: false)
+            return hasOwnSecretSignal(element, includeValue: false)
+                || hasMaskOnlyHint(element)
+                || isMaskOnly(element.value)
         }
         if isKnownNonEditable(element) {
             return false
@@ -567,6 +591,33 @@ enum ObservationValuePolicy {
         let latinSource: String
         /// `latinSource` folded for case and diacritics and lowercased.
         let latinFolded: String
+    }
+
+    /// Characters password fields use to mask their content or hint at it (`••••••`, `******`).
+    static let maskScalars: Set<Unicode.Scalar> = [
+        "*", "\u{2022}", "\u{25CF}", "\u{2219}", "\u{00B7}", "\u{2981}", "\u{26AB}",
+        "\u{204E}", "\u{2055}", "\u{2731}", "\u{FF0A}", "\u{2B24}", "\u{25E6}", "\u{2027}",
+    ]
+
+    /// True for text made only of mask characters (at least two) and whitespace: the look of a masked
+    /// password value or of a password placeholder, with no word to match.
+    static func isMaskOnly(_ text: String?) -> Bool {
+        guard let text else { return false }
+        var masks = 0
+        for scalar in text.unicodeScalars {
+            if maskScalars.contains(scalar) {
+                masks += 1
+            } else if !scalar.properties.isWhitespace {
+                return false
+            }
+        }
+        return masks >= 2
+    }
+
+    /// A title, label, placeholder or help made only of mask characters.
+    static func hasMaskOnlyHint(_ element: ScreenElement) -> Bool {
+        isMaskOnly(element.title) || isMaskOnly(element.label)
+            || isMaskOnly(element.placeholder) || isMaskOnly(element.help)
     }
 
     private static func containsAlphabeticScalar(_ text: String) -> Bool {

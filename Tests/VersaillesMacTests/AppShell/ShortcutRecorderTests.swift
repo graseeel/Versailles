@@ -515,7 +515,7 @@ struct AppShellShortcutRecorderTests {
         window.isReleasedWhenClosed = false
         h.recorder.start(window: window, held: [])
         NotificationCenter.default.post(name: NSWindow.willCloseNotification, object: window)
-        for _ in 0..<20 where h.recorder.isRecording { await Task.yield() }
+        await pollWhile(every: .milliseconds(1)) { h.recorder.isRecording }
         #expect(h.recorder.phase == .idle)
         #expect(h.log == ["suspend", "resume"])
     }
@@ -527,7 +527,7 @@ struct AppShellShortcutRecorderTests {
         window.isReleasedWhenClosed = false
         h.recorder.start(window: window, held: [])
         NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
-        for _ in 0..<20 where h.recorder.isRecording { await Task.yield() }
+        await pollWhile(every: .milliseconds(1)) { h.recorder.isRecording }
         #expect(h.log == ["suspend", "resume"])
     }
 

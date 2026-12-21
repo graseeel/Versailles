@@ -178,7 +178,7 @@ final class PlannerCallLog: @unchecked Sendable {
 }
 
 /// Every wait for the text model has a limit, and the limit names the reason.
-@Suite("TextModelWait")
+@Suite("TextModelWait", .timeLimit(.minutes(2)))
 struct TextModelWaitTests {
     private func drain(
         _ model: ScriptedTextModel,

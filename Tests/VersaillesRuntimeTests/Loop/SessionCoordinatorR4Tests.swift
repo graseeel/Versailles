@@ -341,7 +341,7 @@ struct SessionCoordinatorR4Tests {
         #expect(await executor.executedSteps.isEmpty)
         // The terminal notice is spoken by the detached bounded cleanup, so it may land a
         // tick after `runTurn` returns; poll instead of racing it (L-R5-6).
-        let spokeLimit = await waitUntil(timeout: .seconds(5)) {
+        let spokeLimit = await waitUntil(timeout: .seconds(5).ceilingOnCI) {
             await harness.voice.spokenTexts.contains("Atingi o limite de tempo deste turno.")
         }
         #expect(spokeLimit)

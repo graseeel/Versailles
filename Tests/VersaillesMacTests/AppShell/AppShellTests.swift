@@ -195,7 +195,7 @@ private actor StalledWarmup {
     }
 }
 
-@Suite @MainActor
+@Suite(.timeLimit(.minutes(2))) @MainActor
 struct AppShellTests {
     @Test func localTurnUsesGateExecutorJournalAndOverlayWithoutMicrophone() async throws {
         let fixture = try Fixture()
@@ -1301,17 +1301,17 @@ struct AppShellTests {
         await #expect(throws: VersaillesError.self) { try await control.prepare() }
         control.download()
         #expect(control.status == .downloading(nil))
-        for _ in 0..<50 where await calls.downloads == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        await pollWhile(every: .milliseconds(10)) { await calls.downloads == 0 }
         #expect(await calls.downloads == 1)
         control.cancel()
-        for _ in 0..<40 where control.status != .missing { try await Task.sleep(for: .milliseconds(25)) }
+        await pollWhile(every: .milliseconds(25)) { control.status != .missing }
         #expect(control.status == .missing)
-        for _ in 0..<50 where await calls.cancels == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        await pollWhile(every: .milliseconds(10)) { await calls.cancels == 0 }
         #expect(await calls.cancels == 1)
         control.download()
         #expect(control.status == .downloading(nil))
         control.cancel()
-        for _ in 0..<40 where control.status != .missing { try await Task.sleep(for: .milliseconds(25)) }
+        await pollWhile(every: .milliseconds(25)) { control.status != .missing }
         #expect(control.status == .missing)
     }
 
@@ -1319,7 +1319,7 @@ struct AppShellTests {
         let feedback = GlobalShortcut.Feedback()
         feedback.update(true, lifetime: .milliseconds(20))
         #expect(feedback.pressed)
-        for _ in 0..<50 where feedback.pressed { try await Task.sleep(for: .milliseconds(10)) }
+        await pollWhile(every: .milliseconds(10)) { feedback.pressed }
         #expect(!feedback.pressed)
     }
 
@@ -1334,7 +1334,7 @@ struct AppShellTests {
             draft.submit(operation, model: fixture.model) { closed = true }
             // Check before dismissal, even when the editor stays open.
             #expect(draft.key.isEmpty)
-            for _ in 0..<100 where fixture.model.busy { try await Task.sleep(for: .milliseconds(10)) }
+            await pollWhile(every: .milliseconds(10)) { fixture.model.busy }
             #expect(closed == (operation == .save))
             #expect(draft.key.isEmpty)
             #expect(fixture.transport.recordedRequests().isEmpty)
@@ -1358,15 +1358,15 @@ struct AppShellTests {
                 }
                 try await control.prepare(timeout: timeout)
             }
-            for _ in 0..<100 where await !speech.waiting { try await Task.sleep(for: .milliseconds(5)) }
+            await pollWhile(every: .milliseconds(5)) { await !speech.waiting }
             #expect(await speech.waiting)
             if byUser {
                 #expect(control.preparing)
                 control.cancelPreparation()
             }
-            for _ in 0..<100 where control.preparing { try await Task.sleep(for: .milliseconds(10)) }
+            await pollWhile(every: .milliseconds(10)) { control.preparing }
             #expect(!control.preparing)
-            for _ in 0..<50 where await !speech.cancelled { try await Task.sleep(for: .milliseconds(5)) }
+            await pollWhile(every: .milliseconds(5)) { await !speech.cancelled }
             #expect(await speech.cancelled)
             await speech.release()
             if byUser {
@@ -1679,9 +1679,9 @@ struct AppShellTests {
         fixture.transport.addResponse(.init(statusCode: 200, body: Data()), for: ChatGPTEndpoints().revoke)
         account.signOut()
         await account.settle()
-        for _ in 0..<100 where model.connectionStatuses[entry.id]?.state != .keySaved ||
-            !model.issues.contains(where: { $0.providerID == entry.id && $0.kind == .missingSecret }) {
-            try await Task.sleep(for: .milliseconds(10))
+        await pollWhile(every: .milliseconds(10)) {
+            model.connectionStatuses[entry.id]?.state != .keySaved ||
+                !model.issues.contains(where: { $0.providerID == entry.id && $0.kind == .missingSecret })
         }
         #expect(badge.label == "Entre com o ChatGPT")
         #expect(model.connectionStatuses[entry.id]?.state == .keySaved)
@@ -1751,7 +1751,7 @@ struct AppShellTests {
         draft.key = UUID().uuidString
         draft.entry.model = "zeta"
         draft.submit(.save, model: model) {}
-        for _ in 0..<100 where model.busy { try await Task.sleep(for: .milliseconds(10)) }
+        await pollWhile(every: .milliseconds(10)) { model.busy }
         #expect(model.configuration.providers.first { $0.id == entry.id }?.model == "zeta")
         #expect(try await fixture.secrets.secret(for: sessionRef) == original)
         #expect(await model.availableModels(draft.entry, key: nil) == ["zeta", "alpha"])
@@ -1772,7 +1772,7 @@ struct AppShellTests {
             listing.load(model: model) { (entry, key) }
             #expect(listing.loading)
             listing.load(model: model) { Issue.record("Duplicate request"); return (entry, key) }
-            for _ in 0..<100 where listing.loading { try await Task.sleep(for: .milliseconds(10)) }
+            await pollWhile(every: .milliseconds(10)) { listing.loading }
             #expect(!listing.loading && !model.busy)
         }
         try await load(key: key)
@@ -1915,10 +1915,7 @@ struct AppShellPanelTests {
             #expect(driver.isMonitoringActive)
             session = nil
         }
-        for _ in 0..<100 {
-            if !driver.isMonitoringActive { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await pollWhile(every: .milliseconds(10)) { driver.isMonitoringActive }
         #expect(!driver.isMonitoringActive)
 
         // Sequential sessions must cleanly start and stop the tap each time.
@@ -1929,10 +1926,7 @@ struct AppShellPanelTests {
             await session.start()
             #expect(driver.isMonitoringActive)
             await session.stop()
-            for _ in 0..<100 {
-                if !driver.isMonitoringActive { break }
-                try await Task.sleep(for: .milliseconds(10))
-            }
+            await pollWhile(every: .milliseconds(10)) { driver.isMonitoringActive }
             #expect(!driver.isMonitoringActive)
         }
     }
@@ -2132,7 +2126,7 @@ struct AppShellPanelTests {
                 func popover() -> NSWindow? {
                     NSApp.windows.first { $0.isVisible && !previous.contains($0) && $0.firstResponder is NSTextView }
                 }
-                for _ in 0..<100 where popover() == nil { try await Task.sleep(for: .milliseconds(25)) }
+                await pollWhile(every: .milliseconds(25)) { popover() == nil }
                 let pop = try #require(popover())
                 let root = try #require(pop.contentView)
                 let search = try #require(pop.firstResponder as? NSTextView)
@@ -2147,9 +2141,7 @@ struct AppShellPanelTests {
                     try sendKey(pop, code: 126, characters: "\u{f700}", modifiers: [.function, .numericPad])
                 } else {
                     search.insertText("sem-correspondencia", replacementRange: search.selectedRange())
-                    for _ in 0..<60 where scroll.documentView?.frame.height != 0 {
-                        try await Task.sleep(for: .milliseconds(16))
-                    }
+                    await pollWhile(every: .milliseconds(16)) { scroll.documentView?.frame.height != 0 }
                     #expect(scroll.documentView?.frame.height == 0)
                     try sendKey(pop, code: 36, characters: "\r")
                     #expect(draft.entry.model == names[1])
@@ -2163,16 +2155,12 @@ struct AppShellPanelTests {
                             context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
                         pop.sendEvent(click)
                     }
-                    for _ in 0..<60 where scroll.documentView?.frame.height != 32 * CGFloat(count) {
-                        try await Task.sleep(for: .milliseconds(16))
-                    }
+                    await pollWhile(every: .milliseconds(16)) { scroll.documentView?.frame.height != 32 * CGFloat(count) }
                     #expect(scroll.documentView?.frame.height == 32 * CGFloat(count))
                     let refocused = try #require(pop.firstResponder as? NSTextView)
                     #expect(refocused.string.isEmpty)
                     refocused.insertText(last.uppercased(), replacementRange: refocused.selectedRange())
-                    for _ in 0..<60 where scroll.documentView?.frame.height != 32 {
-                        try await Task.sleep(for: .milliseconds(16))
-                    }
+                    await pollWhile(every: .milliseconds(16)) { scroll.documentView?.frame.height != 32 }
                     #expect(scroll.documentView?.frame.height == 32)
                 }
                 try sendKey(pop, code: 36, characters: "\r")
@@ -2334,7 +2322,7 @@ struct AppShellPanelTests {
                 #expect(window.isVisible)
             }
             try sendKey(window, code: 53, characters: "\u{1b}")
-            for _ in 0..<80 where window.isVisible { try await Task.sleep(for: .milliseconds(25)) }
+            await pollWhile(every: .milliseconds(25)) { window.isVisible }
             #expect(!window.isVisible)
         }
     }
@@ -2500,10 +2488,9 @@ struct AppShellPanelTests {
         for opening in 0..<2 {
             panel.show()
             let host = try #require(panel.window.contentView)
-            for _ in 0..<50 {
+            await pollWhile(every: .milliseconds(10)) {
                 host.layoutSubtreeIfNeeded()
-                if secureField(in: host) != nil { break }
-                try await Task.sleep(for: .milliseconds(10))
+                return secureField(in: host) == nil
             }
             let field = try #require(secureField(in: host))
             #expect(field.stringValue.isEmpty)

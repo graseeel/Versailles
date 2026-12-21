@@ -21,7 +21,7 @@ struct SessionCoordinatorTests {
 
         await harness.coordinator.beginListening()
         await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("enviar"))
-        _ = await waitUntil(timeout: .seconds(10)) {
+        _ = await waitUntil(timeout: .seconds(10).ceilingOnCI) {
             let states = await collector.stateChanges()
             let stages = await timing.stages()
             return states == [.listening, .thinking, .acting, .idle] && stages.contains(.turnFinished)
@@ -63,7 +63,7 @@ struct SessionCoordinatorTests {
 
         await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("escreve Relatório Q4 no assunto"))
         // The collector reads the bus a tick after the turn: wait for the sequence itself, not for a pause.
-        _ = await waitUntil(timeout: .seconds(10)) { await collector.stateChanges() == [.thinking, .acting, .idle] }
+        _ = await waitUntil(timeout: .seconds(10).ceilingOnCI) { await collector.stateChanges() == [.thinking, .acting, .idle] }
 
         let executed = await harness.executor.executedSteps
         let stateChanges = await collector.stateChanges()
@@ -87,7 +87,7 @@ struct SessionCoordinatorTests {
 
         await harness.coordinator.handleTranscript(LoopTestFixtures.transcript("abre o", isFinal: false))
         await harness.coordinator.handleTranscript(LoopTestFixtures.transcript("abre o Safari", isFinal: false))
-        _ = await waitUntil(timeout: .seconds(10)) { await router.speculatedTexts == ["abre o", "abre o Safari"] }
+        _ = await waitUntil(timeout: .seconds(10).ceilingOnCI) { await router.speculatedTexts == ["abre o", "abre o Safari"] }
 
         #expect(await router.speculatedTexts == ["abre o", "abre o Safari"])
         #expect(await router.routedTranscripts.isEmpty)
@@ -158,7 +158,7 @@ struct SessionCoordinatorTests {
         let timing = await TimingCollector(coordinator: harness.coordinator)
 
         await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("manda um oi"))
-        _ = await waitUntil(timeout: .seconds(10)) { await timing.stages().contains(.firstPlannerLine) }
+        _ = await waitUntil(timeout: .seconds(10).ceilingOnCI) { await timing.stages().contains(.firstPlannerLine) }
 
         let executed = await harness.executor.executedSteps
         let continuations = await router.continuationContexts
@@ -186,7 +186,7 @@ struct SessionCoordinatorTests {
         let collector = await EventCollector(bus: harness.eventBus)
 
         await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("reserva um voo"))
-        _ = await waitUntil(timeout: .seconds(10)) { await collector.stateChanges() == [.thinking, .listening] }
+        _ = await waitUntil(timeout: .seconds(10).ceilingOnCI) { await collector.stateChanges() == [.thinking, .listening] }
 
         #expect(await harness.voice.spokenTexts == ["Para qual data devo pesquisar?"])
         #expect(await harness.voice.startListeningCount == 1)
@@ -248,7 +248,7 @@ struct SessionCoordinatorTests {
         #expect(executed >= 1 && executed < 10)
         // The terminal notice now speaks from a bounded detached cleanup (L-R4-2, rodada 5):
         // wait for it instead of requiring it to have landed before `runTurn` returned.
-        let spokeLimit = await waitUntil(timeout: .seconds(2)) {
+        let spokeLimit = await waitUntil(timeout: .seconds(2).ceilingOnCI) {
             await harness.voice.spokenTexts.contains { $0.contains("limite de tempo") }
         }
         #expect(spokeLimit)
@@ -278,7 +278,7 @@ struct SessionCoordinatorTests {
         let collector = await EventCollector(bus: harness.eventBus)
 
         await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("apaga esse email"))
-        _ = await waitUntil(timeout: .seconds(10)) {
+        _ = await waitUntil(timeout: .seconds(10).ceilingOnCI) {
             await collector.stateChanges() == [.thinking, .awaitingConfirmation, .acting, .idle]
         }
 
@@ -319,7 +319,7 @@ struct SessionCoordinatorTests {
 
         await harness.coordinator.handleTranscript(LoopTestFixtures.transcript("sim"))
         await turnTask.value
-        _ = await waitUntil(timeout: .seconds(10)) {
+        _ = await waitUntil(timeout: .seconds(10).ceilingOnCI) {
             await collector.stateChanges() == [.thinking, .awaitingConfirmation, .acting, .idle]
         }
 
@@ -359,7 +359,7 @@ struct SessionCoordinatorTests {
 
         await harness.coordinator.handleTranscript(LoopTestFixtures.transcript("não"))
         await turnTask.value
-        _ = await waitUntil(timeout: .seconds(10)) {
+        _ = await waitUntil(timeout: .seconds(10).ceilingOnCI) {
             await collector.stateChanges() == [.thinking, .awaitingConfirmation, .idle]
         }
 
@@ -483,7 +483,7 @@ struct SessionCoordinatorTests {
         #expect(await voice.spokenTexts.count == 1)
         // The collector may lag the synchronous state by a tick; poll for the event
         // exactly like the state (same cause stabilized for Esc in R6/L-R5-6).
-        let sawSafetyInterrupt = await waitUntil(timeout: .seconds(2)) {
+        let sawSafetyInterrupt = await waitUntil(timeout: .seconds(2).ceilingOnCI) {
             await collector.interrupts() == [.safety]
         }
         #expect(sawSafetyInterrupt)
@@ -491,7 +491,7 @@ struct SessionCoordinatorTests {
         let becameIdle = await waitUntil { await coordinator.state == .idle }
         #expect(becameIdle)
         // The .idle reset happens on a timer; the collector may lag a tick behind the state.
-        let collected = await waitUntil(timeout: .seconds(2)) {
+        let collected = await waitUntil(timeout: .seconds(2).ceilingOnCI) {
             await collector.stateChanges() == [.thinking, .interrupted, .idle]
         }
         #expect(collected)
@@ -521,14 +521,14 @@ struct SessionCoordinatorTests {
         #expect(interrupted)
         // The collector may lag the state transition by a tick after the timer reset;
         // poll for the interrupt event exactly like the state (same cause as `gateBlockFlow`).
-        let sawInterrupt = await waitUntil(timeout: .seconds(2)) {
+        let sawInterrupt = await waitUntil(timeout: .seconds(2).ceilingOnCI) {
             await collector.interrupts() == [.escapeKey]
         }
         #expect(sawInterrupt)
 
         let idle = await harness.time.advanceUntil { await harness.coordinator.state == .idle }
         #expect(idle)
-        let collected = await waitUntil(timeout: .seconds(2)) {
+        let collected = await waitUntil(timeout: .seconds(2).ceilingOnCI) {
             await collector.stateChanges() == [.listening, .interrupted, .idle]
         }
         #expect(collected)
@@ -702,7 +702,7 @@ struct SessionCoordinatorTests {
         // load it can lag the assertion by a scheduling slice (the 1/10 flake
         // of the R8 parallel proof). Wait for the event by order, still an
         // exact-equality check, never a clock deadline of correctness.
-        let sawInterrupt = await collector.waitFor(timeout: .seconds(2)) { $0.contains(.interrupted(.ui)) }
+        let sawInterrupt = await collector.waitFor(timeout: .seconds(2).ceilingOnCI) { $0.contains(.interrupted(.ui)) }
         #expect(sawInterrupt)
         #expect(await collector.interrupts() == [.ui])
 

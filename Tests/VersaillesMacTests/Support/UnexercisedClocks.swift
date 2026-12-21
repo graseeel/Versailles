@@ -15,4 +15,8 @@ enum UnexercisedClocks {
 
     /// For `idleTimeout`: a timer that is armed (tests may check that) but never runs out during a test.
     static let idleTimeout: Duration = .seconds(86_400)
+
+    /// For `frontmostLimit`: how long the panel waits for an app to come to the front. A test that does not check
+    /// the expiry gives it a day, so a stalled machine cannot make the wait give up before the test moves the app.
+    static let frontmostLimit: Duration = .seconds(86_400)
 }

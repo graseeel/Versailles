@@ -65,12 +65,10 @@ struct InvocationPanelControllerTests {
         let controller = InvocationPanelController(
             model: model, voice: await InvocationVoiceAdapter(pipeline: pipeline),
             coordinator: InvocationCoordinatorAdapter(session: session),
+            idleTimeout: UnexercisedClocks.idleTimeout, watchdogSleep: UnexercisedClocks.watchdogSleep,
             present: {}, dismiss: {}, announce: { _ in })
         controller.open()
-        for _ in 0..<100 {
-            if await pipeline.isListeningNow { break }
-            await Task.yield()
-        }
+        await pollWhile(every: .milliseconds(1)) { await !pipeline.isListeningNow }
         #expect(await pipeline.isListeningNow)
         #expect(microphone.recordedConfigurations().count == 1)
         model.draft = "abre o Finder"
@@ -112,22 +110,20 @@ struct InvocationPanelControllerTests {
         let controller = InvocationPanelController(
             model: model, voice: await InvocationVoiceAdapter(pipeline: pipeline),
             coordinator: InvocationCoordinatorAdapter(session: session),
+            idleTimeout: UnexercisedClocks.idleTimeout, watchdogSleep: UnexercisedClocks.watchdogSleep,
             present: {}, dismiss: {}, announce: { _ in })
         await controller.prepareVoice()
         controller.open()
         await pipeline.emitForInvocationTest(.userSpeechStarted)
-        for _ in 0..<100 where model.phase != .listening { await Task.yield() }
+        await pollWhile(every: .milliseconds(1)) { model.phase != .listening }
         #expect(model.phase == .listening)
         await pipeline.emitForInvocationTest(.transcript(transcript()))
         await pipeline.emitForInvocationTest(.endpointReached)
-        for _ in 0..<200 {
+        await pollWhile(every: .milliseconds(10)) {
             let state = await session.state
-            if state == .idle || state == .error { break }
-            try? await Task.sleep(for: .milliseconds(10))
+            return state != .idle && state != .error
         }
-        for _ in 0..<100 where model.phase != .hidden {
-            try? await Task.sleep(for: .milliseconds(5))
-        }
+        await pollWhile(every: .milliseconds(5)) { model.phase != .hidden }
         let finalState = await session.state
         failures.cancel()
         let failureDescriptions = await failures.value
@@ -162,26 +158,22 @@ struct InvocationPanelControllerTests {
         let controller = InvocationPanelController(
             model: model, voice: await InvocationVoiceAdapter(pipeline: pipeline),
             coordinator: InvocationCoordinatorAdapter(session: session),
+            idleTimeout: UnexercisedClocks.idleTimeout, watchdogSleep: UnexercisedClocks.watchdogSleep,
             present: {}, dismiss: {}, announce: { _ in })
         controller.configureLiveSpeech(fastPath: RoutingServices(registry: ProviderRegistry(), applications: catalog).fastPath)
         controller.open(hold: true)
         await pipeline.emitForInvocationTest(.transcript(transcript("abre o Notas e cria uma nova nota", final: false)))
-        for _ in 0..<500 where apps.recordedOpenedApplications().isEmpty {
-            try? await Task.sleep(for: .milliseconds(5))
-        }
+        await pollWhile(every: .milliseconds(5)) { apps.recordedOpenedApplications().isEmpty }
         #expect(controller.isHolding)
         #expect(apps.recordedOpenedApplications() == ["com.apple.Notes"])
-        // While it runs the pill says "Abrindo Notas"; once done, what was done (the keys are still down).
-        for _ in 0..<500 where model.announcement != "Abri Notas" {
-            try? await Task.sleep(for: .milliseconds(5))
-        }
-        #expect(model.announcement == "Abri Notas")
+        // The pill's line while the keys are down ("Abrindo Notas", then "Abri Notas") is checked in HeldPillTests
+        // (`thePillStaysListeningThroughEveryActionUntilTheRelease`). Here it is not: the controller times its
+        // clauses on the real clock, and on a stalled machine "open" and "new note" become ready together, so
+        // the second line replaces the first before any test can read it.
         controller.endHold(.talk)
         await pipeline.emitForInvocationTest(.transcript(transcript("abre o Notas e cria uma nova nota")))
         await pipeline.emitForInvocationTest(.endpointReached)
-        for _ in 0..<500 where await session.state != .idle {
-            try? await Task.sleep(for: .milliseconds(5))
-        }
+        await pollWhile(every: .milliseconds(5)) { await session.state != .idle }
         #expect(apps.recordedOpenedApplications() == ["com.apple.Notes"], "the final must not reopen the app")
         await controller.shutdown()
         await session.stop()
@@ -199,6 +191,7 @@ struct InvocationPanelControllerTests {
         let front = FrontmostFake()
         let controller = InvocationPanelController(
             model: InvocationPanelModel(), voice: voice, coordinator: coordinator,
+            idleTimeout: UnexercisedClocks.idleTimeout, watchdogSleep: UnexercisedClocks.watchdogSleep,
             present: {}, dismiss: {}, announce: { _ in },
             frontmostApplication: { front.bundleID }, frontmostLimit: frontmostLimit)
         let catalog = InstalledAppsCatalog(initialApps: [
@@ -210,16 +203,14 @@ struct InvocationPanelControllerTests {
     }
 
     private func waitForTurns(_ count: Int, in coordinator: InvocationCoordinatorFake) async {
-        for _ in 0..<600 where await coordinator.transcripts.count < count {
-            try? await Task.sleep(for: .milliseconds(5))
-        }
+        await pollWhile { await coordinator.transcripts.count < count }
     }
 
     /// The person's request with Apple's real partials (see `LiveSpeechAppleFormatTests`): no comma between the
     /// commands. Notes opens while the keys are still down, the new note follows once Notes is in front, and
     /// the final carries only the list.
     @Test func heldRealApplePartialsOpenNotesAndCreateTheNoteBeforeRelease() async {
-        let (controller, voice, coordinator, front) = liveFixture(frontmostLimit: .seconds(3))
+        let (controller, voice, coordinator, front) = liveFixture(frontmostLimit: UnexercisedClocks.frontmostLimit)
         controller.open(hold: true)
         for partial in ["Abre", "Abre as", "Abre as notas"] { voice.emit(.transcript(transcript(partial, final: false))) }
         await waitForTurns(1, in: coordinator)
@@ -246,7 +237,7 @@ struct InvocationPanelControllerTests {
 
     /// A new note with no text after it runs while the person speaks, but only once Notes is in front.
     @Test func aNewNoteSaidWhileHoldingWaitsForItsAppInFront() async {
-        let (controller, voice, coordinator, front) = liveFixture(frontmostLimit: .seconds(3))
+        let (controller, voice, coordinator, front) = liveFixture(frontmostLimit: UnexercisedClocks.frontmostLimit)
         controller.open(hold: true)
         voice.emit(.transcript(transcript("Abre as notas cria uma nova nota e pesquisa", final: false)))
         await waitForTurns(1, in: coordinator)
@@ -307,9 +298,7 @@ struct InvocationPanelControllerTests {
         voice.emit(.transcript(transcript("abre o Notas e cria uma nova nota")))
         voice.emit(.endpointReached)
         controller.endHold(.talk)
-        for _ in 0..<500 where await coordinator.transcripts.count != 1 {
-            try? await Task.sleep(for: .milliseconds(2))
-        }
+        await pollWhile(every: .milliseconds(2)) { await coordinator.transcripts.count != 1 }
         try? await Task.sleep(for: .milliseconds(30))
         #expect(await coordinator.transcripts.map(\.text) == ["abre o Notas e cria uma nova nota"])
         await controller.shutdown()
@@ -361,7 +350,8 @@ struct InvocationPanelControllerTests {
         let coordinator = InvocationCoordinatorFake()
         let controller = InvocationPanelController(
             model: model, voice: voice, coordinator: coordinator,
-            idleTimeout: idleTimeout, failureHold: failureHold, present: {}, dismiss: {}, announce: { _ in })
+            idleTimeout: idleTimeout, failureHold: failureHold, watchdogSleep: UnexercisedClocks.watchdogSleep,
+            present: {}, dismiss: {}, announce: { _ in })
         return (controller, model, voice, coordinator)
     }
 
@@ -371,7 +361,7 @@ struct InvocationPanelControllerTests {
 
     private func waitUntil(
         _ description: String,
-        timeout: Duration = .seconds(10),
+        timeout: Duration = TestEnvironment.signalWaitLimit,
         condition: () async -> Bool
     ) async {
         let deadline = ContinuousClock.now.advanced(by: timeout)
@@ -455,14 +445,10 @@ struct InvocationPanelControllerTests {
         let (controller, model, voice, coordinator) = fixture(idleTimeout: .milliseconds(1),
                                                               failureHold: .milliseconds(1))
         controller.open()
-        for _ in 0..<100 where model.phase != .hidden {
-            try? await Task.sleep(for: .milliseconds(2))
-        }
+        await pollWhile(every: .milliseconds(2)) { model.phase != .hidden }
         #expect(model.phase == .hidden)
         #expect(!controller.hasIdleTimer)
-        for _ in 0..<100 where await voice.stops != 1 {
-            try? await Task.sleep(for: .milliseconds(2))
-        }
+        await pollWhile(every: .milliseconds(2)) { await voice.stops != 1 }
         #expect(await voice.stops == 1)
         #expect(await coordinator.transcripts.isEmpty)
     }
@@ -483,7 +469,9 @@ struct InvocationPanelControllerTests {
         var message: String?
         let controller = InvocationPanelController(
             model: model, voice: FailingInvocationVoice(), coordinator: InvocationCoordinatorFake(),
-            failureHold: .milliseconds(1), present: {}, dismiss: {}, announce: { _ in }, onFailure: { message = $0 })
+            idleTimeout: UnexercisedClocks.idleTimeout, failureHold: .milliseconds(1),
+            watchdogSleep: UnexercisedClocks.watchdogSleep,
+            present: {}, dismiss: {}, announce: { _ in }, onFailure: { message = $0 })
         controller.open()
         await waitUntil("microphone failure report") { message != nil }
         #expect(message == "Não foi possível abrir o microfone.")

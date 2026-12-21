@@ -55,9 +55,10 @@ struct HeldSpeculationQueueTests {
         let voice = Voice(), coordinator = Coordinator()
         let controller = InvocationPanelController(
             model: InvocationPanelModel(), voice: voice, coordinator: coordinator,
-            audioLimit: .seconds(60),
+            idleTimeout: UnexercisedClocks.idleTimeout,
+            audioLimit: .seconds(60), watchdogSleep: UnexercisedClocks.watchdogSleep,
             present: {}, dismiss: {}, announce: { _ in }, releaseFocus: {},
-            frontmostApplication: { "com.apple.Notes" }, frontmostLimit: .seconds(3))
+            frontmostApplication: { "com.apple.Notes" }, frontmostLimit: UnexercisedClocks.frontmostLimit)
         let catalog = InstalledAppsCatalog(initialApps: [
             InstalledApp(displayName: "Notas", bundleID: "com.apple.Notes", path: "/System/Applications/Notes.app")
         ])
@@ -73,9 +74,7 @@ struct HeldSpeculationQueueTests {
     }
 
     private func waitFor(_ condition: @MainActor () async -> Bool) async {
-        for _ in 0..<600 where await !condition() {
-            try? await Task.sleep(for: .milliseconds(5))
-        }
+        await pollWhile { await !condition() }
     }
 
     @Test func heldPartialsReachTheSessionOneAtATimeInOrderNewestLast() async {

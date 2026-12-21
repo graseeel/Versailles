@@ -121,7 +121,36 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
         guard width > 0, height > 0 else {
             throw VersaillesError.system(operation: "capture.emptyDisplay", code: 0)
         }
+        return try captureRawRect(originX: monitor.left, originY: monitor.top, width32: monitor.width, height32: monitor.height, displayIndex: index)
+    }
 
+    /// Captures only one window's rectangle. Scoped (--app-pid) runs use
+    /// this so a provider never receives the rest of the monitor.
+    public func captureWindow(pid: Int32, maxDimension: Int) throws -> ScreenFrame {
+        guard let window = largestVisibleWindow(pid: pid), window.frame.size.width > 0, window.frame.size.height > 0 else {
+            throw VersaillesError.system(operation: "capture.window", code: 0)
+        }
+        let monitors = collectDisplays()
+        let center = window.frame.center
+        let displayIndex = monitors.firstIndex(where: { monitor in
+            center.x >= Double(monitor.left) && center.x < Double(monitor.left + monitor.width)
+                && center.y >= Double(monitor.top) && center.y < Double(monitor.top + monitor.height)
+        }) ?? 0
+        let raw = try captureRawRect(
+            originX: Int32(window.frame.origin.x.rounded()),
+            originY: Int32(window.frame.origin.y.rounded()),
+            width32: Int32(window.frame.size.width.rounded()),
+            height32: Int32(window.frame.size.height.rounded()),
+            displayIndex: displayIndex,
+            window: window.handle
+        )
+        let config = CaptureConfiguration(display: nil, maxDimension: maxDimension, format: .png, idleFPS: 1, activeFPS: 2, changeThreshold: 0, excludeOwnWindows: false, showsCursor: false)
+        return makeFrame(raw, config: config, changeRatio: nil)
+    }
+
+    private func captureRawRect(originX: Int32, originY: Int32, width32: Int32, height32: Int32, displayIndex: Int, window: HWND? = nil) throws -> RawCapture {
+        let width = Int(width32)
+        let height = Int(height32)
         guard let screenDC = GetDC(nil) else {
             throw VersaillesError.system(operation: "capture.getDC", code: lastWin32Error())
         }
@@ -135,8 +164,18 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
         }
         defer { _ = DeleteObject(bitmap) }
         _ = SelectObject(memoryDC, bitmap)
-        guard BitBlt(memoryDC, 0, 0, Int32(width), Int32(height), screenDC, monitor.left, monitor.top, DWORD(SRCCOPY)) else {
-            throw VersaillesError.system(operation: "capture.bitBlt", code: lastWin32Error())
+        if let window {
+            // Render only this window's own content (PW_RENDERFULLCONTENT):
+            // windows overlapping it on screen must never reach the
+            // provider. Refuse on failure instead of falling back to
+            // visible-screen pixels.
+            guard PrintWindow(window, memoryDC, 0x2) else {
+                throw VersaillesError.system(operation: "capture.printWindow", code: lastWin32Error())
+            }
+        } else {
+            guard BitBlt(memoryDC, 0, 0, Int32(width), Int32(height), screenDC, originX, originY, DWORD(SRCCOPY)) else {
+                throw VersaillesError.system(operation: "capture.bitBlt", code: lastWin32Error())
+            }
         }
 
         var info = BITMAPINFO()
@@ -169,8 +208,8 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
             }
         }
         return RawCapture(
-            rgba: rgba, width: width, height: height, displayIndex: index,
-            originX: monitor.left, originY: monitor.top, fullWidth: monitor.width, fullHeight: monitor.height
+            rgba: rgba, width: width, height: height, displayIndex: displayIndex,
+            originX: originX, originY: originY, fullWidth: width32, fullHeight: height32
         )
     }
 

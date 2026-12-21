@@ -72,8 +72,8 @@ bypassing it; observation can be scoped per process with `--app-pid` so no focus
 and real-user input interruption are not wired yet (those streams stay
 silent): Esc/mouse do not stop the agent, only Ctrl+C between steps does.
 The screenshot is sent to the provider **unmasked** — only the UIA text
-tree is redacted, there is no OCR masking on Windows yet, and `--app-pid`
-scopes observation, not the picture. Config-file ownership is not verified
+tree is redacted, there is no OCR masking on Windows yet; with `--app-pid`
+the capture is cropped to that window only (otherwise the whole monitor). Config-file ownership is not verified
 on Windows (no POSIX mode/owner model); the agent-test keys file is only
 accepted inside the user profile directory instead. Known difference: a
 wrong-port connection may be reported as a timeout instead of unreachable

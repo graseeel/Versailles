@@ -247,7 +247,15 @@ func runAgent(_ arguments: [String]) async throws -> Int {
     var generation: UInt64 = 0
     var observationFailures = 0
     for step in 1...maxSteps {
-        let frame = try await screen.capture(config)
+        // Scoped runs capture only the target window: a provider must
+        // never receive the rest of the monitor (other apps, terminals).
+        // Failure here aborts before any provider call (no full-screen fallback).
+        let frame: ScreenFrame
+        if let scopedApp {
+            frame = try screen.captureWindow(pid: scopedApp.pid, maxDimension: config.maxDimension)
+        } else {
+            frame = try await screen.capture(config)
+        }
         if let framesDir = flagValue("--save-frames", in: flags) {
             let path = (framesDir as NSString).appendingPathComponent(String(format: "step-%02d.png", step))
             try? frame.image.data.write(to: URL(fileURLWithPath: path))

@@ -489,6 +489,14 @@ public struct ActionStep: Hashable, Codable, Sendable {
     /// Snapshot evidence for this step, when the producer derived it from an observation.
     /// Optional and defaulting to nil so JSON written before this field existed still decodes.
     public var provenance: StepProvenance?
+    /// For a `set-value` on a multi-line field that already has text: whether the person's own request asked
+    /// to replace or erase that text. Set by the loop from the request, never decoded: a planner or a stored
+    /// journal cannot grant it. Without it the executor keeps the existing text (`ExistingTextProtection`).
+    public var userAskedToReplaceText: Bool = false
+
+    private enum CodingKeys: String, CodingKey {
+        case id, action, rationale, risk, origin, provenance
+    }
 
     public init(
         id: UUID,

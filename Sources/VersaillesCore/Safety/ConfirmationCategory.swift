@@ -76,6 +76,11 @@ public enum ConfirmationCategoryPolicy {
         }
         if own == [.install], isClickLike(action) { return .passwordManagersAndInstallers }
         if own == [.possibleDataLoss] {
+            if case let .press(combo) = action, combo.modifiers.isEmpty,
+               combo.key == "delete" || combo.key == "forward-delete" {
+                // Delete on a list item: Notes and Mail keep what it removes ("Apagadas Recentemente", Lixo).
+                return .deleteRecoverably
+            }
             if case let .press(combo) = action, combo.modifiers == [.command] {
                 switch combo.key {
                 case "w", "q", "d": return .closeOrQuit   // Cmd+D is "Don't Save" in a save sheet.

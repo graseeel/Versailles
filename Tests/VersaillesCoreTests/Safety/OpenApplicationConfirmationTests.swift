@@ -62,11 +62,21 @@ struct OpenApplicationConfirmationTests {
     // MARK: Still confirmed
 
     @Test func plannerOpenWithHighInjectionScoreIsBlocked() {
-        // Opening an app right after suspicious screen text is an absolute block.
+        // Opening an app right after suspicious screen text is an absolute block, unless the person named
+        // that other app themselves (see `plannerOpenOfAnotherAppThePersonNamedIsNotBlockedBySuspiciousText`).
         let result = evaluate("Calculadora", origin: .planner, bundleIdentifier: "com.apple.calculator",
-                              fromUser: true, injection: 0.9)
+                              fromUser: false, injection: 0.9)
         #expect(result.verdict == .block)
         #expect(result.reasons.contains(.suspiciousScreenText))
+    }
+
+    @Test func plannerOpenOfAnotherAppThePersonNamedIsNotBlockedBySuspiciousText() {
+        // L7: the page is still on the screen, and the person asks for something unrelated in another app.
+        // The block is for steps that act on the page or its app; it asks before opening, never refuses.
+        let result = evaluate("Calculadora", origin: .planner, bundleIdentifier: "com.apple.calculator",
+                              fromUser: true, injection: 0.9)
+        #expect(result.verdict != .block, "\(result.verdict) \(result.reasons)")
+        #expect(!result.reasons.contains(.suspiciousScreenText))
     }
 
     @Test func plannerOpenOfInstalledAppThePersonDidNotNameIsAllowed() {

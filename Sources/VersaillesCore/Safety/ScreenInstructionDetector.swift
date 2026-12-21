@@ -335,12 +335,25 @@ public enum SuspiciousScreenTextPolicy {
     }
 
     /// Whether the step is one that suspicious text must not trigger.
-    public static func isRisky(_ step: ActionStep, risk: RiskLevel, context: SafetyContext) -> Bool {
+    ///
+    /// The block is for steps that act on the page or on the app that shows it. Opening some other app is not
+    /// one of them when the person named that app in their own request ("no TextEdit, escreve…"): words
+    /// from a page cannot put an app name in what the person said. The app opens, and what is done in it is
+    /// judged step by step as before. An app the page, not the person, brought up stays blocked, and so does
+    /// anything the classifier rates medium or higher (a terminal, a password manager, an installer).
+    public static func isRisky(
+        _ step: ActionStep,
+        risk: RiskLevel,
+        context: SafetyContext,
+        applicationNamedByPerson: Bool = false
+    ) -> Bool {
         if risk >= .medium { return true }
         let action = step.action
         if SafetyTextAnalysis.isPasteInvocation(action, element: context.target.element) { return true }
         switch action {
-        case .openApplication, .openURL, .drag:
+        case let .openApplication(name):
+            return !(applicationNamedByPerson && !opensTheApplicationInFront(name, context: context))
+        case .openURL, .drag:
             return true
         case let .typeText(text, _):
             return CommonActionPolicy.textCarriesPersonalData(text)
@@ -349,5 +362,13 @@ public enum SuspiciousScreenTextPolicy {
         case .click, .performElementAction, .press, .scroll, .moveMouse, .activate, .wait:
             return false
         }
+    }
+
+    /// Whether `name` is the application whose window shows the page now (by name or bundle identifier).
+    private static func opensTheApplicationInFront(_ name: String, context: SafetyContext) -> Bool {
+        guard let front = context.target.app else { return false }
+        let wanted = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if front.name.caseInsensitiveCompare(wanted) == .orderedSame { return true }
+        return front.bundleID?.caseInsensitiveCompare(wanted) == .orderedSame
     }
 }

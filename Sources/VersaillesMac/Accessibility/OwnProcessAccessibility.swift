@@ -27,35 +27,71 @@ enum OwnProcessAccessibility {
         var layer: Int = 0
         /// The process name of the owner (`kCGWindowOwnerName`), readable without Screen Recording.
         var ownerName: String? = nil
+        /// The window server's number for the window (`kCGWindowNumber`); nil when unknown.
+        var windowNumber: Int? = nil
     }
 
-    /// The window of another application that a real click at `point` would reach instead of the approved
-    /// application, or nil when there is none.
+    /// The window that a real click at `point` would reach instead of the approved application, or nil when
+    /// there is none.
     ///
-    /// The first window at the point, front to back, decides, leaving out:
+    /// `mouseTarget` is the window that the window server's own hit test gives for a mouse-down at the point
+    /// (`windowNumberTakingTheMouse(at:)`). The windows in front of it let the mouse through there and are
+    /// left out, whatever their alpha or layer: on 21/12/2026 a full-screen window of `screencaptureui`
+    /// (layer 24, alpha 1) stayed in front of every app and let every click through, and counting it refused
+    /// every click by coordinates. The window list has no flag for this, and neither alpha nor layer tells it.
+    /// The window server is the one that routes the click.
+    ///
+    /// From the mouse target on (or from the front, when there is no target or the list does not have it),
+    /// the first window at the point decides, leaving out:
     /// - own windows (the drawn cursor, the highlight, the pill), which `AXAccessibilityReader.pin(_:at:)`
-    ///   handles before this;
+    ///   handles before this, unless the window server says one of them takes the click;
     /// - the window server's menu bar, which hands the click to the application in front;
     /// - the Dock's full-screen click-through window, recognized by covering a whole screen.
     ///   The Dock strip itself is a smaller window and counts.
     ///
-    /// Everything else counts, a transparent window too: the list cannot tell whether a window lets the
-    /// mouse through, and a refused click is the safe mistake. Nothing at the point leaves the decision to
-    /// the accessibility hit test.
+    /// Without the window server's answer everything else counts, a transparent window too: a refused click
+    /// is the safe mistake. Nothing at the point leaves the decision to the accessibility hit test.
     static func foreignWindowTakingTheMouse(
         at point: Point,
         approvedPID: pid_t,
         in windowsFrontToBack: [WindowInfo],
         screens: [Rect],
+        mouseTarget: Int? = nil,
         ownPID: pid_t = processID
     ) -> WindowInfo? {
-        for window in windowsFrontToBack where window.frame.contains(point) {
+        var atPoint = windowsFrontToBack.filter { $0.frame.contains(point) }
+        if let mouseTarget, let hit = atPoint.firstIndex(where: { $0.windowNumber == mouseTarget }) {
+            atPoint.removeFirst(hit)
+        }
+        for window in atPoint {
             if window.ownerPID == approvedPID { return nil }
-            if window.ownerPID == ownPID || window.ownerName == "Window Server" { continue }
+            if window.ownerPID == ownPID {
+                if let mouseTarget, window.windowNumber == mouseTarget { return window }
+                continue
+            }
+            if window.ownerName == "Window Server" { continue }
             if window.ownerName == "Dock", screens.contains(window.frame) { continue }
             return window
         }
         return nil
+    }
+
+    /// The number of the window that a mouse-down at `point` (global top-left points) would hit, from the
+    /// window server's hit test, which skips the windows that let the mouse through. Nil when nothing is
+    /// there or there is no screen.
+    @MainActor
+    static func windowNumberTakingTheMouse(at point: Point) -> Int? {
+        guard let primaryHeight = NSScreen.screens.first?.frame.height else { return nil }
+        let number = NSWindow.windowNumber(
+            at: appKitScreenPoint(for: point, primaryScreenHeight: primaryHeight),
+            belowWindowWithWindowNumber: 0
+        )
+        return number > 0 ? number : nil
+    }
+
+    /// `point` in AppKit's screen coordinates: the origin at the bottom left of the primary screen, y upward.
+    static func appKitScreenPoint(for point: Point, primaryScreenHeight: Double) -> NSPoint {
+        NSPoint(x: point.x, y: primaryScreenHeight - point.y)
     }
 
     /// Returns an own window that contains `point`, if any.
@@ -120,7 +156,10 @@ enum OwnProcessAccessibility {
             let alpha = (entry[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1
             let layer = (entry[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0
             let ownerName = entry[kCGWindowOwnerName as String] as? String
-            return WindowInfo(ownerPID: owner, frame: frame, alpha: alpha, layer: layer, ownerName: ownerName)
+            let number = (entry[kCGWindowNumber as String] as? NSNumber)?.intValue
+            return WindowInfo(
+                ownerPID: owner, frame: frame, alpha: alpha, layer: layer, ownerName: ownerName, windowNumber: number
+            )
         }
     }
 
@@ -177,6 +216,9 @@ struct AccessibilityProcessEnvironment: Sendable {
     var windowsFrontToBack: @Sendable () async -> [OwnProcessAccessibility.WindowInfo]? = { [] }
     /// The frames of the active displays, in global top-left points.
     var displayFrames: @Sendable () async -> [Rect] = { [] }
+    /// The number of the window a mouse-down at a point would hit, by the window server's hit test; nil when
+    /// it cannot tell.
+    var windowTakingTheMouse: @Sendable (Point) async -> Int? = { _ in nil }
 
     static let live = AccessibilityProcessEnvironment(
         isProcessTrusted: { AXIsProcessTrusted() },
@@ -199,7 +241,10 @@ struct AccessibilityProcessEnvironment: Sendable {
             await MainActor.run { OwnProcessAccessibility.ownWindowsFromAppKit(clickableOnly: true) }
         },
         windowsFrontToBack: { OwnProcessAccessibility.onScreenWindowsFrontToBack() },
-        displayFrames: { OwnProcessAccessibility.displayFrames() }
+        displayFrames: { OwnProcessAccessibility.displayFrames() },
+        windowTakingTheMouse: { point in
+            await MainActor.run { OwnProcessAccessibility.windowNumberTakingTheMouse(at: point) }
+        }
     )
 }
 

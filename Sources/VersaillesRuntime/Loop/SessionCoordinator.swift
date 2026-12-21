@@ -276,6 +276,9 @@ public actor SessionCoordinator {
     private var pendingTerminalCleanups: [Task<Void, Never>] = []
 
     private var interruptedResetTask: Task<Void, Never>?
+    /// The words the pill shows now, so the first-Esc hint can put them back when its window closes.
+    private var lastOverlayDetail: String?
+    private var escapeHintTask: Task<Void, Never>?
     private var voiceMonitorTask: Task<Void, Never>?
     private var voiceErrorMonitorTask: Task<Void, Never>?
     private var activityMonitorTask: Task<Void, Never>?
@@ -297,6 +300,9 @@ public actor SessionCoordinator {
     private var pendingPreparedRoute: PendingPreparedRoute?
     /// The application the current turn opened locally, for the turn's own shortcuts that follow it.
     private var turnOpenedApplication: AppRef?
+    /// The item this turn's last step chose (clicked, typed into, filled, pressed by accessibility): the only one a
+    /// deleting key may land on (`DeletingKeyGuard`).
+    private var turnSubject: ScreenElement?
     /// The application in which the current turn's own "new item" shortcut (Cmd+N) just ran.
     private var turnCreatedItemApplication: AppRef?
     /// What the planner is told when the app has no item of the requested kind (see `shouldHandOffCommandNToPlanner`).
@@ -420,6 +426,8 @@ public actor SessionCoordinator {
         activityMonitorTask = nil
         interruptedResetTask?.cancel()
         interruptedResetTask = nil
+        escapeHintTask?.cancel()
+        escapeHintTask = nil
         warmUpTask?.cancel()
         warmUpTask = nil
 
@@ -587,7 +595,10 @@ public actor SessionCoordinator {
     public func handleUserInputEvent(_ event: UserInputEvent) async {
         // Always track Escape presses so Esc×2 stays accurate across rapid transitions.
         if case .escapePressed = event {
-            guard let source = interruptDetector.consume(event) else { return }
+            guard let source = interruptDetector.consume(event) else {
+                await showEscapeAgainHint()
+                return
+            }
             guard isInterruptibleState else { return }
             await interrupt(source: source)
             return
@@ -648,6 +659,30 @@ public actor SessionCoordinator {
     }
 
     // MARK: - Turn Dispatch
+
+    /// The first Esc while a request runs (thinking or acting): the pill says, for the Esc×2 window, that a second
+    /// Esc stops it, then gets its own words back unless the state moved on meanwhile.
+    private func showEscapeAgainHint() async {
+        guard activeTurnTask != nil, state == .thinking || state == .acting else { return }
+        let hintState = state
+        let sequence = stateSequence
+        let previous = lastOverlayDetail
+        diagnose("escape hint shown state=\(hintState.rawValue)")
+        await dependencies.overlay.show(state: hintState, detail: SpokenMessages.pressEscapeAgainToStop())
+        escapeHintTask?.cancel()
+        let clock = timeSource
+        let deadline = clock.now().advanced(by: configuration.doubleEscapeWindow)
+        escapeHintTask = Task { [weak self] in
+            do { try await clock.sleep(deadline) } catch { return }
+            guard !Task.isCancelled else { return }
+            await self?.endEscapeAgainHint(state: hintState, sequence: sequence, previous: previous)
+        }
+    }
+
+    private func endEscapeAgainHint(state hintState: AgentState, sequence: UInt64, previous: String?) async {
+        guard state == hintState, stateSequence == sequence else { return }
+        await dependencies.overlay.show(state: hintState, detail: previous)
+    }
 
     private var isInterruptibleState: Bool {
         switch state {
@@ -1053,6 +1088,7 @@ public actor SessionCoordinator {
         let turnDeadline = timeSource.now().advanced(by: configuration.turnTimeLimit)
         var executedSteps = 0
         turnOpenedApplication = nil
+        turnSubject = nil
         turnCreatedItemApplication = createdItemApplication
         turnJournalBaseline = await dependencies.journal.entries().last?.id
         typedIntoHiddenFields.reset()
@@ -2011,6 +2047,25 @@ public actor SessionCoordinator {
             return .failure(reason: reason, userMessage: "Não encontrei esse elemento na tela.")
         }
 
+        // 1b. A deleting key lands only on the item this request chose, focused or selected there (G4). A key the
+        // person named themselves ("aperta delete") with nothing chosen before it is for the focus they left, which
+        // the executor checks like any other key.
+        var deletingKeyLanding: DeletingKeyGuard.Landing?
+        if case let .press(combo) = step.action, DeletingKeyGuard.deletes(combo),
+           turnSubject != nil || DeletingKeyGuard.needsSubject(step.origin) {
+            guard let landing = turnSubject.flatMap({ subject in
+                      currentObservation.flatMap { DeletingKeyGuard.landing(for: subject, in: $0.snapshot) }
+                  }) else {
+                diagnose("step refused action=press reason=deletingKeyOffSubject subject="
+                    + (turnSubject == nil ? "none" : "notFocusedOrSelected"))
+                let outcome: ActionOutcome = .failed(reason: DeletingKeyGuard.reason)
+                await dependencies.journal.record(step: step, outcome: outcome, duration: .zero, effectApplied: false)
+                await dependencies.eventBus.publish(.stepFinished(step, outcome))
+                return .failure(reason: DeletingKeyGuard.reason, userMessage: DeletingKeyGuard.userMessage, refused: true)
+            }
+            deletingKeyLanding = landing
+        }
+
         // 2. SafetyGate evaluation with the complete raw-facts context available to the loop.
         // Point actions (click .point, drag endpoints) first resolve the raw-tree hit so the
         // gate can block clicks on Versailles' own confirmation UI or secure fields in mixed
@@ -2018,11 +2073,12 @@ public actor SessionCoordinator {
         let endpointHits = await endpointHits(for: step.action)
         let pointHits = endpointHits.compactMap { $0 }
         // What the executor must still find under each point when it acts.
-        let approvedTarget = resolvedElement ?? pointHitElement(endpointHits.first ?? nil)
+        let approvedTarget = deletingKeyLanding?.holder ?? resolvedElement ?? pointHitElement(endpointHits.first ?? nil)
         let approvedDropTarget = endpointHits.count > 1 ? pointHitElement(endpointHits[1]) : nil
         let gateContext = await makeGateContext(
             for: step,
-            resolvedElement: resolvedElement ?? pointHitElement(Self.preferredPointHit(in: pointHits)),
+            resolvedElement: (deletingKeyLanding?.item ?? resolvedElement ?? pointHitElement(Self.preferredPointHit(in: pointHits)))
+                .map { ListItemName.named($0, in: currentObservation?.snapshot) },
             screenTextInPrompt: screenTextInPrompt,
             pointHits: pointHits
         )
@@ -2146,7 +2202,7 @@ public actor SessionCoordinator {
         }
         // Hand over the very element the gate evaluated; the executor acts on it or refuses.
         let executionResult = await dependencies.executor.executeStep(
-            step,
+            ExistingTextProtection.marked(step, request: currentRequestText),
             approvedTarget: approvedTarget,
             approvedDropTarget: approvedDropTarget,
             approvedApplication: gateContext.focusedApp,
@@ -2161,6 +2217,7 @@ public actor SessionCoordinator {
         noteTurnLocalProgress(step: step, result: executionResult, frontApplication: gateContext.focusedApp)
         if executionResult.outcome == .success {
             typedIntoHiddenFields.record(step.action, into: resolvedElement, metadata: resolvedMetadata)
+            if DeletingKeyGuard.choosesItem(step.action), let approvedTarget { turnSubject = approvedTarget }
         }
 
         if Task.isCancelled || activeTurnGeneration != generation {
@@ -3026,6 +3083,7 @@ public actor SessionCoordinator {
         await dependencies.eventBus.publish(.stateChanged(newState))
         // Only push overlay update if a newer state transition did not supersede this one.
         if stateSequence == sequence {
+            lastOverlayDetail = detail
             await dependencies.overlay.show(state: newState, detail: detail)
         }
     }
@@ -3040,6 +3098,7 @@ public actor SessionCoordinator {
         }
         // A transition still in flight must not put its older words back over these.
         stateSequence &+= 1
+        lastOverlayDetail = detail
         await dependencies.overlay.show(state: .acting, detail: detail)
     }
 

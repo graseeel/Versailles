@@ -44,18 +44,24 @@ struct SpeculationCostTests {
 
     @Test func wordsThatKeepChangingNeverPayForADraft() async throws {
         let generator = CountingGenerator()
-        let router = router(generator)
+        // The debounce clock moves only when the test fires it: nothing here depends on how fast the machine is.
+        let clock = ManualSpeculationClock()
+        var router = router(generator)
+        router.speculationClock = clock.speculationClock
         let words = ["agenda", "reunião", "semana", "projeto", "cliente", "relatório", "equipe", "prazo"]
         for count in 1...words.count {
             let text = Self.request + " " + words.prefix(count).joined(separator: " ")
             _ = await router.speculate(transcript: partial(text), context: context())
-            try await Task.sleep(for: .milliseconds(220))
+            // Each new partial re-arms the wait and cancels the previous one: only the latest is ever pending.
+            #expect(await SignalWait.poll { clock.armedCount == count && clock.sleepingCount == 1 })
+            #expect(clock.lastRequestedDuration == SpeculativePlannerCoordinator.debounce)
+            #expect(generator.starts == 0, "a partial that keeps changing never stays still for the debounce")
         }
-        // 220 ms: long enough for the old 190 ms debounce to pay for drafts (4 on the old code, its cap), never for 300 ms.
-        #expect(generator.starts == 0, "a partial that changes every 220 ms never stays still for 300 ms")
 
-        // The person stops talking: the last words hold still and one draft starts.
+        // The person stops talking: the debounce ends for the last words only, and one draft starts.
+        clock.fire()
         #expect(await generator.waitForStarts(1))
+        #expect(clock.sleepingCount == 0, "the earlier waits were cancelled, none is left to start another draft")
         #expect(generator.starts == 1)
     }
 

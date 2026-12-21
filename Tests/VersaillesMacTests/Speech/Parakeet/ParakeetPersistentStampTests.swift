@@ -123,22 +123,17 @@ struct ParakeetPersistentStampTests {
         #expect(ParakeetVerificationStamps.load(from: url) == stamps)
     }
 
-    @Test func hashingKeepsTheFootprintFlat() throws {
-        let f = try makeFixture(size: 64 * 1024 * 1024)
+    /// The footprint stays flat because the file is read through one reusable block, never loaded whole. That is
+    /// checked on the reads themselves; measuring the process's memory also counted every test running beside it.
+    @Test func hashingReadsInFixedSizeBlocks() throws {
+        let size = 64 * 1024 * 1024
+        let f = try makeFixture(size: size)
         defer { try? FileManager.default.removeItem(at: f.root) }
-        let before = Self.residentBytes()
-        try ParakeetIntegrity.verify(file: f.entry, at: f.file)
-        let growth = Self.residentBytes() - before
-        print("verify 64 MiB: resident growth \(growth / 1024) KiB")
-        #expect(growth < 24 * 1024 * 1024)
-    }
-
-    private static func residentBytes() -> Int {
-        var info = task_vm_info_data_t()
-        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
-        _ = withUnsafeMutablePointer(to: &info) {
-            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count) }
-        }
-        return Int(info.phys_footprint)
+        var blocks: [Int] = []
+        try ParakeetIntegrity.verify(file: f.entry, at: f.file) { blocks.append($0) }
+        #expect(ParakeetIntegrity.blockSize <= 4 * 1024 * 1024)
+        #expect(blocks.reduce(0, +) == size, "every byte is hashed")
+        #expect(blocks.max() == ParakeetIntegrity.blockSize, "no read is larger than the block")
+        #expect(blocks.count == size / ParakeetIntegrity.blockSize, "the file goes through in many blocks, not one")
     }
 }

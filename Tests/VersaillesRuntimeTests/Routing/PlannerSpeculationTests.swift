@@ -7,7 +7,7 @@ import VersaillesTestSupport
 
 /// A debounce clock that moves only when the test fires it. Cancellation is tracked even when it wins the race
 /// against installing the sleeper, so a superseded revision can never fire later and create a second draft.
-private final class ManualSpeculationClock: @unchecked Sendable {
+final class ManualSpeculationClock: @unchecked Sendable {
     private struct Sleeper {
         let id: Int
         let continuation: CheckedContinuation<Void, Error>

@@ -194,7 +194,7 @@ struct DobraPill: View {
             mark(time: time, palette: palette)
                 .shadow(color: palette.markShadowColor, radius: palette.markShadowRadius)
                 .accessibilityHidden(true)
-                .padding(.trailing, 12)
+                .padding(.trailing, state == .awaitingConfirmation ? 8 : 12)
             if case .confirmation = controls {
                 // The summary scrolls with the interactive controls on a separate, inset panel.
                 Spacer(minLength: 0)
@@ -217,7 +217,7 @@ struct DobraPill: View {
                 Spacer(minLength: 0)
             }
         }
-        .padding(.leading, 14)
+        .padding(.leading, state == .awaitingConfirmation ? 18 : 14)
         .padding(.trailing, controls.width + 10)
     }
 

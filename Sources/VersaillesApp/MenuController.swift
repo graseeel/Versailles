@@ -8,6 +8,7 @@ import VersaillesRuntime
 
 @MainActor
 final class MenuController: NSObject, NSApplicationDelegate {
+    private let reports = FailureReportWindow(endpoint: nil)
     private let idleDemo = CommandLine.arguments.contains("--demo-idle")
     private var once: Bool { idleDemo || CommandLine.arguments.contains("--demo") }
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -40,6 +41,8 @@ final class MenuController: NSObject, NSApplicationDelegate {
         menu.addItem(withTitle: "Digitar comando…", action: #selector(typeCommand), keyEquivalent: "").target = self
         menu.addItem(.separator())
         menu.addItem(withTitle: "Ajustes…", action: #selector(preferences), keyEquivalent: ",").target = self
+        menu.addItem(withTitle: FailureReportStrings.reportAction() + "…",
+                     action: #selector(reportFailure), keyEquivalent: "").target = self
         menu.addItem(activate)
         menu.addItem(withTitle: "Teste local · abrir Calculadora", action: #selector(calculator), keyEquivalent: "").target = self
         menu.addItem(.separator())
@@ -139,6 +142,8 @@ final class MenuController: NSObject, NSApplicationDelegate {
         demo?.cancel()
         app.stop()
     }
+
+    @objc private func reportFailure() { reports.show() }
 
     @objc private func preferences() {
         guard demo == nil else { return }

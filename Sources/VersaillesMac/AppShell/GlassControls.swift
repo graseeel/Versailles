@@ -27,7 +27,7 @@ struct SetupButtonStyle: ButtonStyle {
 struct ControlGlass: View {
     @Environment(\.accessibilityReduceTransparency) private var opaque
     var selected = false
-    private let graphite = Color(dobra: 0x373431)
+    private let graphite = Color(dobra: 0x142449)
 
     var body: some View {
         Capsule().fill(selected ? graphite : .primary.opacity(0.055))
@@ -158,7 +158,7 @@ struct SetupWarning: View {
     var body: some View {
         let amber = Color(dobra: scheme == .dark ? 0xffbd7a : 0x963d00)
         HStack(alignment: .firstTextBaseline, spacing: 6) {
-            AzougueIcon(systemName: "exclamationmark.triangle.fill")
+            DobraIcon(systemName: "exclamationmark.triangle.fill")
                 .foregroundStyle(amber).accessibilityHidden(true)
             if compact {
                 Text(verbatim: message).lineLimit(1).help(message)
@@ -175,7 +175,7 @@ struct SetupWarning: View {
     }
 }
 
-struct AzougueIcon: View {
+struct DobraIcon: View {
     let systemName: String
 
     var body: some View {
@@ -183,16 +183,16 @@ struct AzougueIcon: View {
             .symbolRenderingMode(.hierarchical)
             .foregroundStyle(LinearGradient(colors: [.white, .action], startPoint: .top, endPoint: .bottom))
             .padding(3)
-            .background(Color(dobra: 0x191a1d), in: Circle())
-            .overlay(Circle().strokeBorder(Color.mercury, lineWidth: 0.8))
+            .background(Color(dobra: 0x060b1c), in: Circle())
+            .overlay(Circle().strokeBorder(prism, lineWidth: 0.8))
     }
 }
 
-struct AzougueLabel: LabelStyle {
+struct DobraLabel: LabelStyle {
     func makeBody(configuration: Configuration) -> some View {
         HStack(spacing: 6) {
             configuration.icon.foregroundStyle(Color.reflection).padding(4)
-                .background(Color(dobra: 0x191a1d), in: Circle())
+                .background(Color(dobra: 0x060b1c), in: Circle())
             configuration.title
         }
     }

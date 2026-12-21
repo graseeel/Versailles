@@ -39,7 +39,7 @@ struct ChatGPTSignInControl: View {
                 }
             case let .connected(email):
                 HStack(spacing: 9) {
-                    AzougueIcon(systemName: "checkmark.circle.fill").font(.title2)
+                    DobraIcon(systemName: "checkmark.circle.fill").font(.title2)
                         .foregroundStyle(Color(dobra: scheme == .dark ? 0x63e4a4 : 0x087542))
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {

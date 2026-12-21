@@ -68,12 +68,16 @@ narrower than the macOS bundle-id lists), and steps the gate marks for
 confirmation ask `y/N` on the terminal. Input is refused while the agent's
 own console is in front. Screenshots are PNG (no JPEG encoder yet).
 `activate` surfaces Windows' foreground denial as an error instead of
-bypassing it; observation can be scoped per process with `--app-pid` so no
-focus change is needed. UIA change events and real-user input interruption
-are not wired yet (those streams stay silent), so interruption is Ctrl+C
-between steps. Known difference: a wrong-port connection may be reported
-as a timeout instead of unreachable on Windows (corelibs URLSession
-surfaces refusal very slowly).
+bypassing it; observation can be scoped per process with `--app-pid` so no focus change is needed. UIA change events
+and real-user input interruption are not wired yet (those streams stay
+silent): Esc/mouse do not stop the agent, only Ctrl+C between steps does.
+The screenshot is sent to the provider **unmasked** — only the UIA text
+tree is redacted, there is no OCR masking on Windows yet, and `--app-pid`
+scopes observation, not the picture. Config-file ownership is not verified
+on Windows (no POSIX mode/owner model); the agent-test keys file is only
+accepted inside the user profile directory instead. Known difference: a
+wrong-port connection may be reported as a timeout instead of unreachable
+on Windows (corelibs URLSession surfaces refusal very slowly).
 
 ## Status
 

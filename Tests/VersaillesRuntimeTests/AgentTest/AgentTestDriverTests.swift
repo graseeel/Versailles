@@ -446,4 +446,27 @@ struct AgentTestDriverTests {
         #expect(result.exitCode == 1)
         #expect(await host.terminatedExitCodes == [1])
     }
+
+    @Test func defaultConfirmationDelayWaitsPastOverlayAnimationAndClickProtection() async {
+        // Opening drop / 850 ms click protection + 160 ms button fade-in = 1010 ms minimum.
+        let defaultConfig = AgentTestHostConfig()
+        #expect(defaultConfig.confirmationDisplayDelay >= .milliseconds(1100))
+
+        let host = FakeAgentTestHost()
+        let step = ActionStep(id: UUID(), action: .openApplication(name: "com.apple.calculator"), origin: .planner)
+        let request = ConfirmationRequest(id: UUID(), summary: "Abrir Calculadora?", risk: .low,
+                                          step: step, expiresAt: Date().addingTimeInterval(30))
+        await host.setTurn(events: [.stateChanged(.awaitingConfirmation), .confirmationRequested(request)],
+                           outcome: .init(succeeded: false, notice: nil))
+        let clock = InstantTimeoutAgentTestClock()
+        let driver = AgentTestDriver(
+            options: options(timeout: .seconds(30)),
+            host: host,
+            clock: clock,
+            config: defaultConfig)
+        let result = await driver.run()
+
+        #expect(result.report.outcome == .awaitingConfirmation)
+        #expect(clock.requestedDurations.contains(defaultConfig.confirmationDisplayDelay))
+    }
 }

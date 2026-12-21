@@ -159,6 +159,12 @@ struct DobraPanelTests {
         let result = Task { await overlay.requestConfirmation(prompt(after: 0.6)) }
         try await waitFor { pill?.signals.settled == true }
         checkPanels(1, interactive: 0)
+        #expect(pill?.signals.confirmationControlsInstalled == false)
+        if case .confirmation(let summary) = pill?.controls {
+            #expect(summary == "Simular envio? token=<redacted>")
+        } else {
+            Issue.record("Expected confirmation summary on DobraPill before interactive controls install")
+        }
         #expect(await result.value == false)
         try await waitFor { panels.isEmpty }
     }
@@ -168,8 +174,11 @@ struct DobraPanelTests {
         let began = ContinuousClock.now
         let result = Task { await overlay.requestConfirmation(prompt(after: 2)) }
         defer { result.cancel() }
+        try await waitFor { pill?.signals.settled == true }
+        #expect(pill?.signals.confirmationControlsInstalled == false)
         try await waitFor { interactive != nil }
         #expect(ContinuousClock.now - began >= .milliseconds(850))
+        #expect(pill?.signals.confirmationControlsInstalled == true)
         checkPanels(2, interactive: 1)
         let panel = try #require(interactive)
         let host = try #require(panel.contentView as? NSHostingView<DobraButtons>)

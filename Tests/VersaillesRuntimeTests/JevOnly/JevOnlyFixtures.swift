@@ -23,7 +23,9 @@ enum JevOnlyFixtures {
     }
 
     /// A YouTube-like results page: address bar, search field, then videos in reading order.
-    static func resultsPage(videos: Int = 12, withDistractors: Bool = true) -> AccessibilitySnapshot {
+    /// With `adAbove`, a sponsored item sits first, with its "Patrocinado" mark over it, so "o primeiro vídeo" is not
+    /// settled locally and the Jev chooses (among the list's items, without the ad).
+    static func resultsPage(videos: Int = 12, withDistractors: Bool = true, adAbove: Bool = false) -> AccessibilitySnapshot {
         var elements: [ScreenElement] = [
             element("e1", .textField, "Endereço", y: 10, focused: false, placeholder: "Pesquisar ou digitar endereço"),
             element("e2", .textField, "Pesquisar", y: 60, placeholder: "Pesquisar"),
@@ -35,8 +37,14 @@ enum JevOnlyFixtures {
             "Chill lo-fi mix 2026", "Lo-fi hip hop para dormir", "Beats suaves para trabalhar", "Lo-fi cafe jazz",
             "Rain and lo-fi", "Synthwave lo-fi", "Lo-fi piano", "Deep focus lo-fi", "Sunday morning lo-fi",
         ]
+        // With `adAbove`, a sponsored item sits first, its "Patrocinado" mark over it, and the videos follow.
+        let listTop = adAbove ? 240.0 : 150.0
         for index in 0..<videos {
-            elements.append(element("e\(10 + index)", .link, titles[index % titles.count], y: 150 + Double(index) * 90))
+            elements.append(element("e\(10 + index)", .link, titles[index % titles.count], y: listTop + Double(index) * 90))
+        }
+        if adAbove {
+            elements.append(element("e8", .staticText, "Patrocinado", y: 130, actions: []))
+            elements.append(element("e7", .link, "Oferta de fones de ouvido com desconto", y: 150))
         }
         if withDistractors {
             elements.append(element("e90", .button, "Entrar", y: 5, x: 900))

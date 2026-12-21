@@ -304,7 +304,56 @@ public struct CommandGrammar: Sendable {
         if upPhrases.contains(where: { fuzzyContains(joined, $0) }) {
             return .scroll(target: .focused, dx: 0, dy: 400)
         }
-        return nil
+        return Self.spokenScroll(words)
+    }
+
+    /// Verbs of a spoken scroll, by the way they go ("rola"/"role" need a direction).
+    static let scrollEitherWayVerbs: Set<String> = ["rola", "role", "rolar", "scroll", "scrowl"]
+    static let scrollDownVerbs: Set<String> = ["desce", "desca", "descer"]
+    static let scrollUpVerbs: Set<String> = ["sobe", "suba", "subir"]
+    /// What is scrolled, after an article ("a página", "o feed", "the page"): kinds of place, never a site.
+    static let scrollPlaces: Set<String> = [
+        "pagina", "tela", "site", "feed", "lista", "janela", "timeline", "documento", "conversa", "texto",
+        "page", "screen", "list", "window", "document", "conversation",
+    ]
+    static let scrollPlaceArticles: Set<String> = ["a", "o", "essa", "esse", "esta", "este", "the", "this"]
+
+    /// A scroll said whole in any of the usual shapes: "Role a página para baixo", "desça a tela", "suba",
+    /// "scroll the page up". A scroll verb, at most an article and a kind of place, then the way (needed after
+    /// "rola"/"role"; "desce" and "sobe" carry it). Courtesy around it is allowed; any other word makes it
+    /// something else, so "rola a página até o comentário" is never scrolled blindly. Voice test, 21/12/2026:
+    /// "Role a página para baixo" matched no fixed phrase.
+    static func spokenScroll(_ input: [String]) -> Action? {
+        var words = ArraySlice(input)
+        let courtesy: Set<String> = ["por", "favor", "please", "agora", "now", "rapido", "ai", "so", "ok", "entao"]
+        while let first = words.first, courtesy.contains(first) { words = words.dropFirst() }
+        while let last = words.last, courtesy.contains(last) { words = words.dropLast() }
+        guard let verb = words.first else { return nil }
+        words = words.dropFirst()
+        if words.count >= 2, let article = words.first, scrollPlaceArticles.contains(article),
+           scrollPlaces.contains(words[words.startIndex + 1]) {
+            words = words.dropFirst(2)
+        }
+        let down: Bool?
+        switch Array(words) {
+        case [], ["mais"], ["um", "pouco"], ["mais", "um", "pouco"]: down = nil
+        case ["pra", "baixo"], ["para", "baixo"], ["pro", "baixo"], ["abaixo"], ["down"]: down = true
+        case ["pra", "cima"], ["para", "cima"], ["pro", "alto"], ["acima"], ["up"]: down = false
+        default: return nil
+        }
+        let goesDown: Bool
+        if scrollDownVerbs.contains(verb) {
+            guard down != false else { return nil }
+            goesDown = true
+        } else if scrollUpVerbs.contains(verb) {
+            guard down != true else { return nil }
+            goesDown = false
+        } else if scrollEitherWayVerbs.contains(verb), let down {
+            goesDown = down
+        } else {
+            return nil
+        }
+        return .scroll(target: .focused, dx: 0, dy: goesDown ? -400 : 400)
     }
 
     private func fuzzyContains(_ text: String, _ phrase: String) -> Bool {
@@ -521,6 +570,16 @@ public struct CommandGrammar: Sendable {
                     return .local([.openApplication(name: app.displayName)])
                 }
             }
+            // No installed app, but a site of the table by its name ("abre o YouTube"): its home page, locally.
+            if let site = SearchSites.site(named: rest) { return .local([.openURL(site.home)]) }
+            // No installed app, but a short name the browser's history knows as a site ("Abre o X para mim",
+            // voice test 21/12/2026): that site's home page, locally. Never a kind of thing ("abre a nota X") or a
+            // position ("abre o primeiro"); an installed app of that name has already opened above.
+            if isOpen, rest.count <= 2, !Self.positionWords.contains(object),
+               !rest.contains(where: Self.nonApplicationHeads.contains),
+               let site = appResolver.knownSite(named: object), ["http", "https"].contains(site.scheme?.lowercased()) {
+                return .local([.openURL(site)])
+            }
             // The name matches no installed app, not even by ear (issue #90): say so, with the name as it was
             // given, and neither click the screen nor ask a model about it.
             if isOpen, let name = missingApplicationName(rest: rest, original: originalObject) {
@@ -536,6 +595,10 @@ public struct CommandGrammar: Sendable {
         if let canonical = fuzzyAlias(object) {
             return .local([.openApplication(name: canonical)])
         }
+
+        // A site of the table by its name ("abre o YouTube"): its home page, locally. Opening a site never
+        // depends on reading the window in front.
+        if let site = SearchSites.site(named: rest) { return .local([.openURL(site.home)]) }
 
         // Single-token unknown app name: decision (do not guess installed apps, §3.1).
         if rest.count == 1 {

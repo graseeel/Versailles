@@ -59,9 +59,14 @@ public struct JevOnlyOptionBuilder: Sendable {
     ) -> [JevOnlyOption] {
         let (secure, hiddenValue) = sensitiveIDs(snapshot: snapshot, metadata: metadata)
         let terms = lexicalTerms(clause)
+        // "o primeiro resultado" the screen could not settle (an ad, a grid, two lists): only the list's items.
+        let ordinalCandidates = typedText == nil && !fieldsOnly
+            ? LocalScreenTargets.ordinalCandidates(for: clause, on: snapshot).map(Set.init)
+            : nil
         var scored: [(index: Int, element: ScreenElement, text: String, score: Int)] = []
         for (index, element) in snapshot.elements.enumerated() {
             guard element.isEnabled else { continue }
+            if let ordinalCandidates, !ordinalCandidates.contains(element.id) { continue }
             let isInput = Self.inputRoles.contains(element.role)
             // Dictated text is never typed into a secure field by this path; the gate would stop it anyway.
             if isInput, typedText != nil, secure.contains(element.id) { continue }
@@ -97,14 +102,11 @@ public struct JevOnlyOptionBuilder: Sendable {
             scored.append((index, element, text ?? "", score))
         }
         // Keep the best, then restore reading order (offscreen elements last).
-        let kept = scored
+        let best = scored
             .sorted { $0.score != $1.score ? $0.score > $1.score : $0.index < $1.index }
             .prefix(maxOptions)
-            .sorted { lhs, rhs in
-                let l = (lhs.element.frame?.minY ?? .infinity, lhs.element.frame?.minX ?? .infinity, Double(lhs.index))
-                let r = (rhs.element.frame?.minY ?? .infinity, rhs.element.frame?.minX ?? .infinity, Double(rhs.index))
-                return l < r
-            }
+        // Rows from the top, left to right inside a row: a card one point higher is still in its row.
+        let kept = ReadingOrder.sorted(Array(best), frame: { $0.element.frame }, index: { $0.index })
         return kept.enumerated().map { offset, item in
             let role = item.element.role.rawValue
             // Redact the whole text first, then shorten: cutting first could leave half of a secret behind.

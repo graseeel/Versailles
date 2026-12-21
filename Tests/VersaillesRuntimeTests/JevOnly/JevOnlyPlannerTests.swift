@@ -69,7 +69,8 @@ struct JevOnlyPlannerTests {
         let jev = JevOnlyFixtures.jev(picks: "lofi hip hop radio")
         let planner = JevOnlyFixtures.planner(jev)
         let transcript = JevOnlyFixtures.transcript("clica no primeiro vídeo")
-        let planned = await round(planner, transcript, JevOnlyFixtures.resultsPage())
+        // An ad over the list: the screen alone does not settle "o primeiro", so the Jev chooses.
+        let planned = await round(planner, transcript, JevOnlyFixtures.resultsPage(adAbove: true))
         let steps = JevOnlyFixtures.steps(planned)
         #expect(steps.count == 1)
         guard case let .click(target, .left, 1) = steps[0].action, case let .element(id) = target else {
@@ -100,7 +101,7 @@ struct JevOnlyPlannerTests {
             "element": .choice(key: "id_999", scores: ["id_999": 0.99]), "exists": .noul(0.99),
         ])
         let planner = JevOnlyFixtures.planner(jev)
-        let planned = await round(planner, JevOnlyFixtures.transcript("clica no primeiro vídeo"), JevOnlyFixtures.resultsPage())
+        let planned = await round(planner, JevOnlyFixtures.transcript("clica no primeiro vídeo"), JevOnlyFixtures.resultsPage(adAbove: true))
         #expect(JevOnlyFixtures.steps(planned).isEmpty)
         guard case let .cannot(reason)? = JevOnlyFixtures.controls(planned).first else {
             Issue.record("an invented key must end the turn with a reason")
@@ -280,7 +281,7 @@ struct JevOnlyPlannerTests {
         let first = await round(planner, transcript, JevOnlyFixtures.resultsPage())
         #expect(JevOnlyFixtures.steps(first).count == 1)
         #expect(JevOnlyFixtures.controls(first).isEmpty)
-        let second = await round(planner, transcript, JevOnlyFixtures.resultsPage(), starts: false)
+        let second = await round(planner, transcript, JevOnlyFixtures.resultsPage(adAbove: true), starts: false)
         #expect(JevOnlyFixtures.steps(second).count == 1)
         #expect(JevOnlyFixtures.controls(second) == [.done])
         #expect(await jev.recordedRequests().count == 1)
@@ -326,7 +327,7 @@ struct JevOnlyPlannerTests {
     @Test func anUnavailableJevEndsTheTurnWithTheDecisionReason() async throws {
         let broken = FakeDecisionProvider(rules: [], failure: .timeout)
         let planner = JevOnlyFixtures.planner(broken)
-        let planned = await round(planner, JevOnlyFixtures.transcript("clica no primeiro vídeo"), JevOnlyFixtures.resultsPage())
+        let planned = await round(planner, JevOnlyFixtures.transcript("clica no primeiro vídeo"), JevOnlyFixtures.resultsPage(adAbove: true))
         #expect(JevOnlyFixtures.steps(planned).isEmpty)
         guard case let .cannot(reason)? = JevOnlyFixtures.controls(planned).first else {
             Issue.record("expected the timeout reason")

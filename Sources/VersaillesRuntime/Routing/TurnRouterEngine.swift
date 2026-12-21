@@ -191,6 +191,12 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
             }
         }
 
+        // "continua rolando pra baixo até eu falar pare": the loop repeats the step; no model is asked.
+        if let intent = fast.intent, let request = ContinuousActionRequest(intent: intent) {
+            metrics.totalDuration = started.duration(to: clock.now)
+            return .continuous(request, metrics: metrics)
+        }
+
         let hasScreenImage = screenImage != nil
         switch fast.route {
         case .ignore:
@@ -262,6 +268,14 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
             return .planned(Self.stream(of: planned), metrics: metrics)
 
         case .planner:
+            // An ordinal the screen settles ("clica no segundo resultado") or a search in the page's own field
+            // ("pesquisa X") closes here, without a model. Anything less than clear goes on as before.
+            if let local = decisionBatchBuilder.localSteps(
+                transcript: transcript, snapshot: snapshot, snapshotGeneration: context.snapshotGeneration
+            ) {
+                metrics.totalDuration = started.duration(to: clock.now)
+                return .steps(local, metrics: metrics, route: .local)
+            }
             var prefetchedPlanner: GenerationRequest?
             var prefetchedStream: SpeculativePlannerStream?
             if let speculated,
@@ -296,6 +310,14 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
             )
 
         case .decision:
+            // An ordinal the screen settles ("clica no segundo resultado") or a search in the page's own field
+            // ("pesquisa X") closes here, without a model. Anything less than clear goes on as before.
+            if let local = decisionBatchBuilder.localSteps(
+                transcript: transcript, snapshot: snapshot, snapshotGeneration: context.snapshotGeneration
+            ) {
+                metrics.totalDuration = started.duration(to: clock.now)
+                return .steps(local, metrics: metrics, route: .local)
+            }
             let prefetchedDecision: DecisionRequest?
             if let speculated,
                Self.isCompatible(
@@ -1016,7 +1038,7 @@ extension TurnRouterEngine: TurnRouter {
     private func sessionContext(from context: RoutingContext) -> RouterSessionContext {
         RouterSessionContext(
             sessionOpen: context.sessionOpen,
-            lastActionLine: context.history.last?.redactedLine,
+            lastActionLine: context.history.last?.redactedLine ?? context.recentScrollLine,
             actionHistory: context.history,
             snapshotGeneration: context.snapshotGeneration,
             screenImageFrameInPoints: context.screenImageFrameInPoints,
@@ -1160,6 +1182,8 @@ extension TurnRouterEngine: TurnRouter {
             return .planner(stream: stream)
         case .ignored, .unableToDecide:
             return .ignore
+        case let .continuous(request, _):
+            return .continuous(request)
         }
     }
 }

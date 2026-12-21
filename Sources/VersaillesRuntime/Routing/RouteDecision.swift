@@ -230,6 +230,9 @@ public enum RouteDecision: Sendable {
     /// generator is available (ciclo.md §2 step 3 fallback, "fala que não
     /// conseguiu decidir"). The coordinator speaks `message` and stops.
     case unableToDecide(message: String, metrics: RoutingMetrics)
+    /// A step repeated until the person stops it, closed by the FastPath (`ScreenIntent.scrollContinuously`).
+    /// No model is asked; the coordinator runs it with `ContinuousActionRunner`.
+    case continuous(ContinuousActionRequest, metrics: RoutingMetrics)
 
     /// The route this decision took.
     public var turnRoute: RouterRouteKind {
@@ -238,6 +241,7 @@ public enum RouteDecision: Sendable {
         case .planned: return .planner
         case .ignored: return .ignore
         case .unableToDecide: return .ignore
+        case .continuous: return .local
         }
     }
 
@@ -248,7 +252,29 @@ public enum RouteDecision: Sendable {
         case let .planned(_, metrics): return metrics
         case let .ignored(metrics): return metrics
         case let .unableToDecide(_, metrics): return metrics
+        case let .continuous(_, metrics): return metrics
         }
+    }
+}
+
+/// How long after a scroll a short follow-up ("mais", "mais um pouco", "more") still means "scroll again".
+///
+/// A new turn starts with no history of its own, so the coordinator hands the router the last scroll of an
+/// earlier turn (`RoutingContext.recentScrollLine`) only inside this window. "desce" and "sobe" need no window:
+/// they say their direction.
+public enum ScrollFollowUp {
+    /// 10 s, as decided by the owner.
+    public static let window: Duration = .seconds(10)
+
+    /// `line` while `window` has not passed since `scrolledAt`; nil otherwise, or for a line that is no scroll.
+    public static func line(
+        _ line: String?,
+        scrolledAt: ContinuousClock.Instant?,
+        now: ContinuousClock.Instant
+    ) -> String? {
+        guard let line, line.hasPrefix("scroll "), let scrolledAt else { return nil }
+        let elapsed = scrolledAt.duration(to: now)
+        return elapsed >= .zero && elapsed <= window ? line : nil
     }
 }
 

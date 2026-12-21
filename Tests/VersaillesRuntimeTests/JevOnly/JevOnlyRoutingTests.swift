@@ -77,8 +77,12 @@ struct JevOnlyRoutingTests {
         #expect(url.host == "www.youtube.com")
         #expect(await jev.recordedRequests().isEmpty)
 
-        // Round 2: the results page is there; one grouped call picks the first video, then done.
-        let third = try await collect(try #require(try await router.continuePlanner(transcript: transcript, context: context)))
+        // Round 2: the results page is there, with an ad over the list; one grouped call picks the first video,
+        // then done.
+        let resultsWithAd = RoutingContext(
+            snapshot: JevOnlyFixtures.resultsPage(adAbove: true), iteration: 2, sessionOpen: true, snapshotGeneration: 4
+        )
+        let third = try await collect(try #require(try await router.continuePlanner(transcript: transcript, context: resultsWithAd)))
         guard case let .click(target, _, _)? = JevOnlyFixtures.steps(third).first?.action, case let .element(id) = target else {
             Issue.record("expected a click, got \(third)")
             return

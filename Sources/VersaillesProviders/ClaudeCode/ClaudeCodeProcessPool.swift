@@ -76,7 +76,10 @@ public actor ClaudeCodeProcessPool {
             return (try launcher.launch(launch), false)
         } catch {
             busy -= 1
-            throw ClaudeCodeError.notInstalled
+            // The program can be there and still not start for a moment: being replaced by its own update, or the
+            // system out of processes. Saying "not installed" then would send the person to install it again.
+            let present = FileManager.default.isExecutableFile(atPath: launch.executable.path)
+            throw present ? ClaudeCodeError.temporarilyUnavailable : ClaudeCodeError.notInstalled
         }
     }
 

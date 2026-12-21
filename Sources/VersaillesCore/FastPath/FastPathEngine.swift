@@ -158,6 +158,13 @@ public struct FastPathEngine: Sendable {
         case let .local(actions):
             let reason = stripped.hasWakeWord ? FastPathReason.wakeWord : FastPathReason.openSessionCommand
             return FastPathDecision(addressed: true, stop: false, route: .local, actions: actions, reason: reason)
+        case let .clarify(clarification):
+            // Answered with a sentence: route stays `.local` with no actions, so nothing downstream clicks or
+            // asks a model.
+            return FastPathDecision(
+                addressed: true, stop: false, route: .local, actions: [], reason: .unresolvedTarget,
+                clarification: clarification
+            )
         case let .decision(reason):
             return FastPathDecision(addressed: true, stop: false, route: .decision, actions: [], reason: reason)
         case let .noMatch(reason):

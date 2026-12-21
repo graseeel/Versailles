@@ -28,19 +28,53 @@ public enum SpokenMessages: Sendable {
         isPortuguese(preferredLanguages) ? "Parei o arraste no meio." : "I stopped the drag halfway."
     }
 
-    /// Several installed apps sound like the name heard: nothing opens until the person says which.
+    /// Several installed apps answer to the name equally well: nothing opens until the person says which.
     public static func chooseApplication(
         options: [FastPathApplication],
         preferredLanguages: [String] = Locale.preferredLanguages
     ) -> String {
         let names = options.map(\.displayName)
-        let list: String
-        if isPortuguese(preferredLanguages) {
-            list = joined(names, last: "ou")
-            return "Não tenho certeza de qual app você quis dizer: \(list). Diga o nome de novo."
+        if isPortuguese(preferredLanguages) { return "Qual: \(joined(names, last: "ou"))?" }
+        return "Which one: \(joined(names, last: "or"))?"
+    }
+
+    /// The name asked for matches no installed app: nothing is clicked and no model is asked.
+    public static func applicationNotFound(
+        name: String,
+        preferredLanguages: [String] = Locale.preferredLanguages
+    ) -> String {
+        let shown = shortened(name, maxCharacters: 60)
+        return isPortuguese(preferredLanguages)
+            ? "Não achei o app “\(shown)”."
+            : "I could not find the app “\(shown)”."
+    }
+
+    /// An address with a scheme other than http and https is never opened.
+    public static func unsupportedAddress(
+        scheme: String,
+        preferredLanguages: [String] = Locale.preferredLanguages
+    ) -> String {
+        _ = scheme
+        return isPortuguese(preferredLanguages)
+            ? "Só abro endereços de site (http e https)."
+            : "I only open web addresses (http and https)."
+    }
+
+    /// The sentence that answers an open request the FastPath settled without an action.
+    public static func clarification(
+        _ clarification: FastPathClarification,
+        preferredLanguages: [String] = Locale.preferredLanguages
+    ) -> String {
+        switch clarification {
+        case let .chooseApplication(_, options):
+            return chooseApplication(options: options, preferredLanguages: preferredLanguages)
+        case let .applicationNotFound(name):
+            return applicationNotFound(name: name, preferredLanguages: preferredLanguages)
+        case let .unsupportedAddress(scheme):
+            return unsupportedAddress(scheme: scheme, preferredLanguages: preferredLanguages)
+        case let .confirmApplication(_, application):
+            return chooseApplication(options: [application], preferredLanguages: preferredLanguages)
         }
-        list = joined(names, last: "or")
-        return "I'm not sure which app you meant: \(list). Say the name again."
     }
 
     /// Why the decision model gave no answer for a request only it or a text model could route.

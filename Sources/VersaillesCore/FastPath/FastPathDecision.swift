@@ -88,16 +88,22 @@ public struct FastPathDecision: Sendable, Hashable {
     }
 }
 
-/// An open-application request whose name matches no installed app for sure, but sounds like one.
+/// An open request that is answered with a sentence instead of an action: nothing is clicked and no model is
+/// asked, so nothing on the screen can be taken for what the person named.
 ///
-/// The grammar no longer produces this: since 20/12/2026 an installed app opens without confirmation, so a
-/// name that only sounds like one opens the closest app (`FastPathApplicationResolving.similarApplications`).
-/// The type stays because the router still reads it.
+/// Since 20/12/2026 an installed app opens without confirmation, so a name that only sounds like one opens the
+/// closest app (`FastPathApplicationResolving.similarApplications`), and `confirmApplication` is no longer
+/// produced (the router still reads it).
 public enum FastPathClarification: Sendable, Hashable {
     /// One installed app sounds like the name heard. It opens only after the person confirms.
     case confirmApplication(heard: String, FastPathApplication)
-    /// Several installed apps sound like it. Nothing happens until the person says which.
+    /// Several installed apps answer to the name equally well. Nothing happens until the person says which.
     case chooseApplication(heard: String, [FastPathApplication])
+    /// The name asked for matches no installed app, not even by ear (issue #90). The name is as the person
+    /// wrote or said it.
+    case applicationNotFound(name: String)
+    /// An address with a scheme other than http and https ("javascript:", "file:", "data:"): never opened.
+    case unsupportedAddress(scheme: String)
 }
 
 /// Tunables for the local FastPath (docs/arquitetura/fastpath.md §1.2, §4, §7).

@@ -125,7 +125,8 @@ public struct SafetyGate: Sendable {
             // the screen was read (voice test of 21/12/2026, 15h25).
             if verdict == .confirm,
                EverydayActionPolicy.runsWithoutQuestion(step, risk: risk, reasons: reasons, context: context,
-                                                        strongContamination: strongContamination) {
+                                                        strongContamination: strongContamination,
+                                                        requestText: requestText) {
                 verdict = .allow
                 preferenceChanged = true
             }

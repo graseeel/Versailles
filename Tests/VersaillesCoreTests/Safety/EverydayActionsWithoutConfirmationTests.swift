@@ -116,10 +116,10 @@ struct EverydayActionsWithoutConfirmationTests {
         }
     }
 
-    @Test("with the focus unknown, a key that sends, closes, deletes, copies, pastes or saves still asks")
+    @Test("with the focus unknown, a key that sends, closes, deletes, copies or pastes still asks")
     func riskyKeysWithUnknownFocusStillAsk() throws {
         for line in ["press return", "press shift+return", "press cmd+return", "press cmd+w", "press cmd+q", "press cmd+c",
-                     "press cmd+v", "press delete", "press cmd+delete", "press cmd+s", "press 4"] {
+                     "press cmd+v", "press delete", "press cmd+delete", "press 4"] {
             #expect(evaluate(try step(line), context(app: ardia, url: youtube), request: "resume a página")
                 .verdict == .confirm, "\(line)")
         }

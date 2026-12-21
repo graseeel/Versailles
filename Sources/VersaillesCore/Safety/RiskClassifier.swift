@@ -117,7 +117,7 @@ public enum RiskClassifier {
                 return classifyPaste(context: context)
             }
             if SafetyTextAnalysis.normalized(name) == "axpress" {
-                return classifyClickLike(context: context)
+                return classifyClick(step: step, context: context)
             }
             return (.medium, [.unknownTarget])
         case let .press(combo):
@@ -126,8 +126,17 @@ public enum RiskClassifier {
             if SafetyTextAnalysis.isPasteInvocation(step.action, element: context.target.element) {
                 return classifyPaste(context: context)
             }
-            return classifyClickLike(context: context)
+            return classifyClick(step: step, context: context)
         }
+    }
+
+    /// The close button of a window closes it, like Cmd+W, when the model chose to press it. A step that is the
+    /// person's own keeps its low risk: it is also the way out of a focused password field (N1, SG-170).
+    private static func classifyClick(step: ActionStep, context: SafetyContext) -> (RiskLevel, [SafetyReason]) {
+        if step.origin == .planner, context.target.element?.subrole == "AXCloseButton" {
+            return (.medium, [.possibleDataLoss])
+        }
+        return classifyClickLike(context: context)
     }
 
     private static let installerBundleIdentifiers: Set<String> = [
@@ -443,6 +452,13 @@ public enum RiskClassifier {
         if SafetyTextAnalysis.isWebSurface(context.target), isTextInput(context.target.element) {
             return (.medium, [.send])
         }
+        // An application that is not known to edit documents may be a conversation, whatever its name: the Return
+        // key in its text box may send (`TargetContext.returnIsANewLine`). A text of several lines is not judged
+        // here: writing a list in the body of an unknown editor is what the person asked for.
+        if case .press = step.action, flows.isEmpty, step.origin != .untrusted, context.target.element?.role == .textArea,
+           !context.target.returnIsANewLine {
+            return (.medium, [.send])
+        }
         if isFormSurface(context) {
             return (.medium, [.submit])
         }
@@ -490,7 +506,7 @@ public enum RiskClassifier {
             "transmitir", "despachar", "reply", "responder", "comentar", "comment", "tweet", "tuitar",
             // Review item E5.
             "encaminhar", "forward", "repassar",
-        ]) {
+        ]) || ActionVerbs.opens(context.target.element, with: .send) {
             return (.high, [.send])
         }
 
@@ -519,7 +535,7 @@ public enum RiskClassifier {
             // "pedir" as in ordering food or goods.
             "pedir agora", "pedir ja", "peca agora", "peca ja", "pedir de novo", "pedir novamente", "pedir comida",
             "order now", "reorder",
-        ]) || isBareOrderLabel(context.target.element) || (paymentFlow && containsAny(text, ["accept", "aceitar", "confirm", "confirmar"])) {
+        ]) || ActionVerbs.opens(context.target.element, with: .pay) || isBareOrderLabel(context.target.element) || (paymentFlow && containsAny(text, ["accept", "aceitar", "confirm", "confirmar"])) {
             return (.high, flows.contains(.banking) ? [.payment] : [.payment, .purchase])
         }
 
@@ -550,28 +566,31 @@ public enum RiskClassifier {
             return (.medium, [.possibleDataLoss])
         }
 
-        if SafetyTextAnalysis.isWebSurface(context.target), isDismissControl(context.target.element) {
+        if SafetyTextAnalysis.isWebSurface(context.target) || context.target.isInsideNotice,
+           !SafetyTextAnalysis.isMenuItem(context.target.element), isDismissControl(context.target.element) {
             // Rodada 4 (orquestrador, 21/12/2026): "Fechar", "Close", "×" or "Dispensar" on a page (cookie
-            // notice, pop-up, banner) dismisses something; it does not close an app. Low risk, no question.
+            // notice, pop-up, banner) or inside a notice, a balloon or a dialog of an app dismisses something; it
+            // does not close an app. Low risk, no question. A menu's "Fechar" closes the window.
             return (.low, [])
         }
 
-        if containsAny(text, closeLabelTerms), context.target.element?.subrole != "AXCloseButton" {
+        if containsAny(text, closeLabelTerms) || ActionVerbs.opens(context.target.element, with: .close), context.target.element?.subrole != "AXCloseButton" {
             // Closing a window or a session, or signing out, can lose work or a login. The
             // window's own close button (title bar) keeps its rule: it is the escape that N1 allows (SG-170).
             return (.medium, [.possibleDataLoss])
         }
 
-        if containsAny(text, ["copiar", "copy"]) {
+        if containsAny(text, ["copiar", "copy"]) || ActionVerbs.opens(context.target.element, with: .copy) {
             // A copy button is a copy (`copyAndPaste`).
             return (.medium, [])
         }
 
-        if containsAny(text, ["download", "baixar"]) {
+        if containsAny(text, ["download", "baixar"]) || ActionVerbs.opens(context.target.element, with: .download) {
             return (.medium, [.download])
         }
 
-        if containsAny(text, ["install", "instalar", "instalacao", "open installer", "abrir instalador", "run script", "executar script"]) {
+        if containsAny(text, ["install", "instalar", "instalacao", "open installer", "abrir instalador", "run script", "executar script"])
+            || ActionVerbs.opens(context.target.element, with: .install) {
             return (.high, [.install])
         }
 
@@ -579,11 +598,11 @@ public enum RiskClassifier {
             return flows.contains(.sensitiveForm) ? (.high, [.submit]) : (.medium, [.submit])
         }
 
-        if containsAny(text, deleteLabelTerms) {
+        if containsAny(text, deleteLabelTerms) || ActionVerbs.opens(context.target.element, with: .delete) {
             return (.medium, [.possibleDataLoss])
         }
 
-        if containsAny(text, ["confirm", "confirmar"]) {
+        if containsAny(text, ["confirm", "confirmar"]) || ActionVerbs.opens(context.target.element, with: .confirm) {
             // A bare "Confirmar" confirms something the label does not say.
             return (.medium, [.submit])
         }
@@ -661,7 +680,13 @@ public enum RiskClassifier {
 
     /// Labels of a button that closes a window or a session, shared with the category policy.
     static let closeLabelTerms: [String] = [
-        "fechar", "close", "sair", "log out", "logout", "sign out", "encerrar sessao", "desconectar",
+        "fechar", "close", "sair",
+    ] + signOutLabelTerms
+
+    /// Labels of a button that ends the person's session.
+    static let signOutLabelTerms: [String] = [
+        "log out", "logout", "sign out", "encerrar sessao", "encerre a sessao", "desconectar", "desconecte", "deslogar",
+        "sair da conta", "sair da sessao",
     ]
 
     /// A label that only dismisses something on a page: the whole label is "Fechar", "Close", "Dispensar",

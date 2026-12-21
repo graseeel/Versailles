@@ -2774,6 +2774,7 @@ public actor SessionCoordinator {
             resolvedApplicationDisplayName: resolvedDisplayName,
             applicationNameFromUserRequest: nameFromRequest,
             userRequestText: currentRequestText,
+            turnID: activeTurnID,
             isWebPage: enrichment?.isWebPage ?? false
         )
     }

@@ -43,6 +43,8 @@ public struct SafetyStepGateInput: Sendable {
     public var applicationNameFromUserRequest: Bool
     /// The person's own words for this turn, for the confirmation preferences.
     public var userRequestText: String?
+    /// The turn of those words (`StepGateContext.turnID`).
+    public var turnID: UUID?
     /// The enrichment's web-page signal: fields there count as connected even without an address.
     public var isWebPage: Bool
 
@@ -68,10 +70,12 @@ public struct SafetyStepGateInput: Sendable {
         resolvedApplicationDisplayName: String? = nil,
         applicationNameFromUserRequest: Bool = false,
         userRequestText: String? = nil,
+        turnID: UUID? = nil,
         isWebPage: Bool = false
     ) {
         self.isWebPage = isWebPage
         self.userRequestText = userRequestText
+        self.turnID = turnID
         self.snapshot = snapshot
         self.observationMetadata = observationMetadata
         self.focusedApp = focusedApp
@@ -132,6 +136,7 @@ public struct SafetyStepGate: StepGate {
     /// The confirmation tab of Ajustes, read at every evaluation so a change applies to the next step.
     public let preferencesStore: any ConfirmationPreferencesStore
     private let requestFactory: ConfirmationRequestFactory
+    private let requestLedger = RequestLedger()
     private let redactor: PrivacyRedactor
 
     public init(
@@ -185,6 +190,7 @@ public struct SafetyStepGate: StepGate {
             resolvedApplicationDisplayName: context.resolvedApplicationDisplayName,
             applicationNameFromUserRequest: context.applicationNameFromUserRequest,
             userRequestText: context.userRequestText,
+            turnID: context.turnID,
             isWebPage: context.isWebPage
         )
         return await evaluate(step: step, input: input)
@@ -329,12 +335,25 @@ public struct SafetyStepGate: StepGate {
             now: input.now
         )
 
-        let evaluation = safetyGate.evaluate(step: step, context: safetyContext, taint: taint,
-            bundleIdentifier: input.resolvedApplicationBundleID,
-            applicationDisplayName: input.resolvedApplicationDisplayName,
-            applicationNameFromUserRequest: input.applicationNameFromUserRequest,
-            asksBefore: preferencesStore.load().asksBefore,
-            requestText: input.userRequestText)
+        let asksBefore = preferencesStore.load().asksBefore
+        let evaluate = { (requestText: String?) in
+            safetyGate.evaluate(step: step, context: safetyContext, taint: taint,
+                bundleIdentifier: input.resolvedApplicationBundleID,
+                applicationDisplayName: input.resolvedApplicationDisplayName,
+                applicationNameFromUserRequest: input.applicationNameFromUserRequest,
+                asksBefore: asksBefore,
+                requestText: requestText)
+        }
+        var evaluation = evaluate(input.userRequestText)
+        if evaluation.verdict == .allow, step.origin == .planner, let turnID = input.turnID {
+            // Allowed only because the person asked: the words release one action of the kind, not several.
+            let unasked = evaluate(nil)
+            if unasked.verdict == .confirm,
+               await !requestLedger.covers(step, context: safetyContext, unasked: unasked, turnID: turnID,
+                                           requestText: input.userRequestText) {
+                evaluation = unasked
+            }
+        }
         switch evaluation.verdict {
         case .allow:
             return .allow

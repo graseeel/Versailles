@@ -260,6 +260,9 @@ public struct StepGateContext: Sendable {
     /// The person's own words for this turn (never screen text). The safety gate applies the confirmation
     /// preferences of Ajustes to a planner step only when these words ask for that kind of action.
     public var userRequestText: String?
+    /// The turn those words belong to: one request releases one action of its kind (`RequestLedger`). Without it
+    /// nothing is counted.
+    public var turnID: UUID?
     /// The enrichment's web-page signal (`StepGateContextEnrichment.isWebPage`).
     public var isWebPage: Bool
     /// Legacy surface hints (default `false`). The coordinator never sets them; the official
@@ -305,10 +308,12 @@ public struct StepGateContext: Sendable {
         resolvedApplicationDisplayName: String? = nil,
         applicationNameFromUserRequest: Bool = false,
         userRequestText: String? = nil,
+        turnID: UUID? = nil,
         isWebPage: Bool = false
     ) {
         self.isWebPage = isWebPage
         self.userRequestText = userRequestText
+        self.turnID = turnID
         self.snapshot = snapshot
         self.focusedApp = focusedApp
         self.elementOwner = elementOwner

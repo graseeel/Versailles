@@ -6,6 +6,18 @@ import VersaillesCore
 @testable import VersaillesMac
 import VersaillesPlatform
 
+private let clickPacingInAqua: Bool = {
+    let manager = Process()
+    let output = Pipe()
+    manager.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+    manager.arguments = ["managername"]
+    manager.standardOutput = output
+    do { try manager.run() } catch { return false }
+    manager.waitUntilExit()
+    let name = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    return manager.terminationStatus == 0 && name.trimmingCharacters(in: .whitespacesAndNewlines) == "Aqua"
+}()
+
 /// Hulot (21/12/2026): a press is held ~28 ms before its release, the clicks of a double click are ~80 ms
 /// apart, and a move with the button held goes out as a drag event. Nothing reaches the system: the events
 /// are collected, and the waits recorded instead of spent.
@@ -87,8 +99,11 @@ struct ClickPacingAndDragEventTests {
         #expect(ClickPacing.total(count: 2) < .milliseconds(500))
     }
 
-    /// The real wait, measured with the system clock, so a regression to a long sleep shows.
-    @Test func aRealClickTakesAboutTheHoldTime() async throws {
+    /// The real wait, measured with the system clock, so a regression to a long sleep shows. Its events are
+    /// built by a real `CGEventSource`, which needs the WindowServer: without an Aqua session (the CI runner)
+    /// building them alone took over 7 s, so the measure only means something in Aqua.
+    @Test(.tags(.requiresAqua), .enabled(if: clickPacingInAqua, "Run via VersaillesTestHost in Aqua."))
+    func aRealClickTakesAboutTheHoldTime() async throws {
         let sink = Recorder()
         let real = CGEventInputDriver(canPost: { true }, modifierState: { [] }, sink: { sink.post($0) })
         let clock = ContinuousClock()

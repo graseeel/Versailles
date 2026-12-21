@@ -158,8 +158,11 @@ struct InvocationPanelControllerTests {
                           startedAt: now, updatedAt: now, providerID: "test")
     }
 
+    /// The idle timer runs on the real clock. Its default here is far past any test, so a test that does not
+    /// pass its own never races it: on a stalled CI runner the 10 s used before fired mid-test and closed the
+    /// panel (phase `.hidden`, no timer). `timeoutClosesAndStopsEverything` passes its own 1 ms.
     private func fixture(
-        idleTimeout: Duration = .seconds(10)
+        idleTimeout: Duration = .seconds(3_600)
     ) -> (InvocationPanelController, InvocationPanelModel, InvocationVoiceFake, InvocationCoordinatorFake) {
         let model = InvocationPanelModel()
         let voice = InvocationVoiceFake()

@@ -5,6 +5,18 @@ import Testing
 import VersaillesCore
 import VersaillesPlatform
 
+private let axReaderInAqua: Bool = {
+    let manager = Process()
+    let output = Pipe()
+    manager.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+    manager.arguments = ["managername"]
+    manager.standardOutput = output
+    do { try manager.run() } catch { return false }
+    manager.waitUntilExit()
+    let name = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    return manager.terminationStatus == 0 && name.trimmingCharacters(in: .whitespacesAndNewlines) == "Aqua"
+}()
+
 @Test(
     .tags(.requiresTCC),
     .enabled(if: AXIsProcessTrusted(), "Accessibility control permission is required")
@@ -167,8 +179,9 @@ func accessibilityReaderValidatesActionsAndMissingElementsBeforePerformingEffect
 }
 
 @Test(
-    .tags(.requiresTCC),
-    .enabled(if: AXIsProcessTrusted(), "Accessibility control permission is required")
+    .tags(.requiresTCC, .requiresAqua),
+    .enabled(if: AXIsProcessTrusted(), "Accessibility control permission is required"),
+    .enabled(if: axReaderInAqua, "Run via VersaillesTestHost in Aqua: without a session the frontmost app has no elements.")
 )
 func pinReturnsALivePrivateHandleAndRefusesAnotherIdentity() async throws {
     let reader = AXAccessibilityReader()
@@ -237,8 +250,9 @@ func pinReturnsALivePrivateHandleAndRefusesAnotherIdentity() async throws {
 }
 
 @Test(
-    .tags(.requiresTCC),
-    .enabled(if: AXIsProcessTrusted(), "Accessibility control permission is required")
+    .tags(.requiresTCC, .requiresAqua),
+    .enabled(if: AXIsProcessTrusted(), "Accessibility control permission is required"),
+    .enabled(if: axReaderInAqua, "Run via VersaillesTestHost in Aqua: without a session the frontmost app has no elements.")
 )
 func pinningAgainKeepsTheHandleAfterANewSnapshot() async throws {
     let reader = AXAccessibilityReader()

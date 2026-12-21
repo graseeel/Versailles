@@ -3,10 +3,12 @@
 # with a stable identity, so macOS TCC grants belong to the app (not to the
 # terminal that launched it) and survive rebuilds.
 #
-# Signing reuses the dedicated local identity created by
+# Set VERSAILLES_SIGN_IDENTITY, directly or in ~/.config/versailles/signing.env,
+# to use an Apple Development or Developer ID Application identity. Without it,
+# signing reuses the dedicated local identity created by
 # tools/VersaillesTestHost/setup-signing.sh (its own keychain). This script
-# never uses personal signing identities or the login keychain, never touches
-# TCC (no tccutil, no TCC.db, no sudo): only the user grants permissions.
+# never touches TCC (no tccutil, no TCC.db, no sudo): only the user grants
+# permissions.
 #
 # Usage:
 #   scripts/package-app.sh             build + sign, leave bundle in the scratch path
@@ -19,7 +21,7 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 
 BUNDLE_ID="dev.versailles.app"
 APP_NAME="Versailles.app"
-SCRATCH_PATH="${HOME}/.versailles-build/app-local"
+SCRATCH_PATH="${VERSAILLES_SCRATCH_PATH:-${HOME}/.versailles-build/app-local}"
 APP_DEST="${SCRATCH_PATH}/${APP_NAME}"
 INSTALL_DIR="${HOME}/Applications"
 INSTALL_DEST="${INSTALL_DIR}/${APP_NAME}"
@@ -28,6 +30,21 @@ INSTALL_DEST="${INSTALL_DIR}/${APP_NAME}"
 CERT_NAME="Versailles Local TestHost Signing"
 KEYCHAIN_PATH="${HOME}/Library/Keychains/versailles-signing.keychain-db"
 PASS_FILE="${HOME}/.config/versailles/testhost-keychain.password"
+SIGNING_ENV="${HOME}/.config/versailles/signing.env"
+
+SIGN_IDENTITY="${VERSAILLES_SIGN_IDENTITY:-}"
+if [ -z "$SIGN_IDENTITY" ] && [ -f "$SIGNING_ENV" ]; then
+    . "$SIGNING_ENV"
+    SIGN_IDENTITY="${VERSAILLES_SIGN_IDENTITY:-}"
+fi
+SCRATCH_PATH="${VERSAILLES_SCRATCH_PATH:-${HOME}/.versailles-build/app-local}"
+APP_DEST="${SCRATCH_PATH}/${APP_NAME}"
+SIGN_ENTITLEMENTS="${VERSAILLES_SIGN_ENTITLEMENTS:-${ROOT}/Resources/Versailles.entitlements}"
+PROVISION_PROFILE="${VERSAILLES_PROVISION_PROFILE:-}"
+DEVELOPER_ID=0
+case "$SIGN_IDENTITY" in
+    "Developer ID Application"*) DEVELOPER_ID=1 ;;
+esac
 
 INSTALL=0
 for arg in "$@"; do
@@ -64,28 +81,41 @@ if [ -z "$BIN" ] || [ ! -x "$BIN" ]; then
     exit 1
 fi
 
-# 2. Ensure the dedicated local signing identity exists (idempotent; reuses
-#    the TestHost keychain and certificate, never creates a second one here).
-echo "[package-app] Ensuring local signing identity via setup-signing.sh..."
-"$ROOT/tools/VersaillesTestHost/setup-signing.sh"
+# 2. Prepare signing. No configured identity preserves the local TestHost path.
+CERT_PEM=""
+if [ -z "$SIGN_IDENTITY" ]; then
+    # Idempotent: reuse the TestHost keychain and certificate, never create a second one here.
+    echo "[package-app] Ensuring local signing identity via setup-signing.sh..."
+    "$ROOT/tools/VersaillesTestHost/setup-signing.sh"
 
-if [ ! -f "$PASS_FILE" ]; then
-    echo "[package-app] ERROR: keychain password file missing: $PASS_FILE" >&2
-    exit 1
-fi
-KEYCHAIN_PASS=$(cat "$PASS_FILE")
-security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+    if [ ! -f "$PASS_FILE" ]; then
+        echo "[package-app] ERROR: keychain password file missing: $PASS_FILE" >&2
+        exit 1
+    fi
+    KEYCHAIN_PASS=$(cat "$PASS_FILE")
+    security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
 
-# Stable designated requirement: bundle identifier + certificate leaf hash.
-# (Based on the certificate, not the cdhash, so rebuilds keep the same DR.)
-CERT_PEM=$(mktemp)
-trap 'rm -f "$CERT_PEM"' EXIT
-if ! security find-certificate -c "$CERT_NAME" -p "$KEYCHAIN_PATH" > "$CERT_PEM" 2>/dev/null; then
-    echo "[package-app] ERROR: signing certificate not found in $KEYCHAIN_PATH" >&2
-    exit 1
+    # Stable designated requirement: bundle identifier + certificate leaf hash.
+    # (Based on the certificate, not the cdhash, so rebuilds keep the same DR.)
+    CERT_PEM=$(mktemp)
+    trap 'rm -f "$CERT_PEM"' EXIT
+    if ! security find-certificate -c "$CERT_NAME" -p "$KEYCHAIN_PATH" > "$CERT_PEM" 2>/dev/null; then
+        echo "[package-app] ERROR: signing certificate not found in $KEYCHAIN_PATH" >&2
+        exit 1
+    fi
+    CERT_SHA1=$(openssl x509 -in "$CERT_PEM" -noout -fingerprint -sha1 | cut -d= -f2 | tr -d ':' | tr '[:upper:]' '[:lower:]')
+    REQ_STRING="=designated => identifier \"${BUNDLE_ID}\" and certificate leaf = H\"${CERT_SHA1}\""
+else
+    if ! security find-identity -v -p codesigning | grep -F -- "$SIGN_IDENTITY" >/dev/null; then
+        echo "[package-app] ERROR: VERSAILLES_SIGN_IDENTITY is not a valid codesigning identity." >&2
+        exit 1
+    fi
+    if [ ! -f "$SIGN_ENTITLEMENTS" ]; then
+        echo "[package-app] ERROR: entitlements file not found: $SIGN_ENTITLEMENTS" >&2
+        exit 1
+    fi
+    plutil -lint "$SIGN_ENTITLEMENTS"
 fi
-CERT_SHA1=$(openssl x509 -in "$CERT_PEM" -noout -fingerprint -sha1 | cut -d= -f2 | tr -d ':' | tr '[:upper:]' '[:lower:]')
-REQ_STRING="=designated => identifier \"${BUNDLE_ID}\" and certificate leaf = H\"${CERT_SHA1}\""
 
 # 3. Assemble the .app bundle. LSMinimumSystemVersion matches Package.swift
 #    (.macOS(.v14)); the two usage descriptions match main.swift exactly.
@@ -160,16 +190,40 @@ if [ "$PLIST_ID" != "$BUNDLE_ID" ]; then
     exit 1
 fi
 
-# 4. Sign with the local identity. No hardened runtime and no entitlements
-#    in this phase, so no entitlement file is needed.
-echo "[package-app] Signing ${APP_NAME} (certificate sha1=${CERT_SHA1})..."
-codesign --force \
-    --sign "$CERT_NAME" \
-    --keychain "$KEYCHAIN_PATH" \
-    --timestamp=none \
-    --identifier "$BUNDLE_ID" \
-    --requirements "$REQ_STRING" \
-    "$APP_DEST"
+# A restricted entitlement, such as keychain-access-groups, must be authorized
+# by a distribution profile embedded before signing. Its entitlements file stays
+# outside the public repository because it contains the team's identifiers.
+if [ -n "$PROVISION_PROFILE" ]; then
+    if [ -z "$SIGN_IDENTITY" ] || [ ! -f "$PROVISION_PROFILE" ]; then
+        echo "[package-app] ERROR: a configured identity and a valid VERSAILLES_PROVISION_PROFILE are required." >&2
+        exit 1
+    fi
+    cp "$PROVISION_PROFILE" "$APP_DEST/Contents/embedded.provisionprofile"
+fi
+
+# 4. Configured identities use the hardened runtime and the minimal microphone
+#    entitlement. Developer ID also gets a secure timestamp. The unconfigured
+#    path intentionally keeps the original local signing behavior.
+if [ -n "$SIGN_IDENTITY" ]; then
+    echo "[package-app] Signing ${APP_NAME} with VERSAILLES_SIGN_IDENTITY..."
+    set -- --force --sign "$SIGN_IDENTITY" --options runtime \
+        --entitlements "$SIGN_ENTITLEMENTS" --identifier "$BUNDLE_ID"
+    if [ "$DEVELOPER_ID" -eq 1 ]; then
+        set -- "$@" --timestamp
+    else
+        set -- "$@" --timestamp=none
+    fi
+    codesign "$@" "$APP_DEST"
+else
+    echo "[package-app] Signing ${APP_NAME} (certificate sha1=${CERT_SHA1})..."
+    codesign --force \
+        --sign "$CERT_NAME" \
+        --keychain "$KEYCHAIN_PATH" \
+        --timestamp=none \
+        --identifier "$BUNDLE_ID" \
+        --requirements "$REQ_STRING" \
+        "$APP_DEST"
+fi
 
 echo "[package-app] Verifying signature..."
 codesign --verify --deep --strict "$APP_DEST"
@@ -184,6 +238,11 @@ case "$DR_LINE" in
         exit 1
         ;;
 esac
+
+if ! spctl --assess --type execute --verbose=4 "$APP_DEST"; then
+    echo "[package-app] NOTE: Gatekeeper rejected this local, non-notarized build; this is expected." >&2
+    echo "[package-app] The codesign verification above passed. Notarize before external distribution." >&2
+fi
 
 # 5. Optional install to ~/Applications, replacing the previous copy.
 if [ "$INSTALL" -eq 1 ]; then

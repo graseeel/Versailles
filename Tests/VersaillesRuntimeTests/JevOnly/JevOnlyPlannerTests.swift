@@ -19,6 +19,23 @@ struct JevOnlyPlannerTests {
         )
     }
 
+    // MARK: an app that is not installed is said so, never clicked for (issue #90)
+
+    @Test func aClauseNamingAnAppThatDoesNotExistSaysSoAndMakesNoCall() async throws {
+        let jev = JevOnlyFixtures.jev(picks: "Lofi Girl")
+        let planner = JevOnlyFixtures.planner(jev, apps: [
+            InstalledApp(displayName: "Notas", bundleID: "com.apple.Notes", path: "/System/Applications/Notes.app"),
+        ])
+        let planned = await round(planner, JevOnlyFixtures.transcript("abre o Photoshop Mágico"), JevOnlyFixtures.resultsPage())
+        #expect(JevOnlyFixtures.steps(planned).isEmpty)
+        guard case let .cannot(reason)? = JevOnlyFixtures.controls(planned).first else {
+            Issue.record("the missing app must end the turn with a reason")
+            return
+        }
+        #expect(reason == "Não achei o app “Photoshop Mágico”.")
+        #expect(await jev.recordedRequests().isEmpty)
+    }
+
     // MARK: a clause the local grammar closes costs no Jev call
 
     @Test func aSearchThatNamesTheSiteIsLocalAndMakesNoCall() async throws {

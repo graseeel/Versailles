@@ -269,6 +269,7 @@ public final class NotchOverlay: Overlay {
     private func render(closing: Bool = false) {
         transition?.cancel()
         buttons.dismiss()
+        signals.confirmationControlsInstalled = false
         guard let layout = DobraLayout.current, layout.availableWidth >= 320 else {
             gate.cancel()
             pill.dismiss()
@@ -334,6 +335,9 @@ public final class NotchOverlay: Overlay {
             }
         }
         buttons.display(view, in: frame)
+        if case .confirmation = controls {
+            signals.confirmationControlsInstalled = true
+        }
     }
 
     public func highlight(_ rect: Rect, style: HighlightStyle) async {

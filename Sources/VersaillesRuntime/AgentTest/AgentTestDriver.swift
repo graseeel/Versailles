@@ -80,7 +80,11 @@ public struct AgentTestHostConfig: Hashable, Sendable {
     public var captureTimeout: Duration
     public var journalTimeout: Duration
 
-    public init(confirmationDisplayDelay: Duration = .milliseconds(600),
+    /// Waits for the Dobra confirmation pill opening animation, 850 ms click-protection window,
+    /// and 160 ms button fade-in to finish before capturing `after.png`.
+    public static let defaultConfirmationDisplayDelay: Duration = .milliseconds(1250)
+
+    public init(confirmationDisplayDelay: Duration = AgentTestHostConfig.defaultConfirmationDisplayDelay,
                 postTimeoutStopGrace: Duration = .seconds(10),
                 captureTimeout: Duration = .seconds(5),
                 journalTimeout: Duration = .seconds(5)) {

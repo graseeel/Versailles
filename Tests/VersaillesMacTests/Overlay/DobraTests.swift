@@ -1,9 +1,12 @@
+import AppKit
 import CoreGraphics
 import Foundation
+import SwiftUI
 import Testing
 import VersaillesCore
 @testable import VersaillesMac
 import VersaillesPlatform
+import VersaillesRuntime
 import VersaillesTestSupport
 
 @Suite
@@ -193,5 +196,67 @@ struct DobraInputTests {
             click.setIntegerValueField(.eventSourceUserData, value: 0x5645_5253_0000_0001)
             #expect(!ConfirmationClick.isUserInput(click))
         }
+    }
+}
+
+@Suite("Dobra confirmation prompt visibility")
+@MainActor
+struct DobraConfirmationPromptVisibilityTests {
+    private func renderPill(
+        theme: PillTheme,
+        controlsInstalled: Bool,
+        summary: String = "Permissão"
+    ) throws -> NSBitmapImageRep {
+        let signals = PillSignals()
+        signals.settled = true
+        signals.confirmationControlsInstalled = controlsInstalled
+        let motion = DobraMotion(start: 0, fromWidth: 363, toWidth: 363,
+                                 opening: false, closing: false, reduced: true)
+        let view = DobraPill(state: .awaitingConfirmation, detail: nil,
+                             controls: .confirmation(summary), motion: motion, signals: signals)
+            .environment(\.pillThemeOverride, theme)
+            .environment(\.pillReduceTransparencyOverride, true)
+            .environment(\.colorScheme, theme == .light ? .light : .dark)
+            .frame(width: 460, height: 148)
+        let host = NSHostingView(rootView: view)
+        host.frame = CGRect(x: 0, y: 0, width: 460, height: 148)
+        host.appearance = NSAppearance(named: theme == .light ? .aqua : .darkAqua)
+        host.layoutSubtreeIfNeeded()
+        let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: rep)
+        return rep
+    }
+
+    /// Compares the prompt text band (`x = 58 ..< width - 220`) between the pre-handoff pill
+    /// (`confirmationControlsInstalled == false`) and the post-handoff pill (`true`).
+    @Test(arguments: PillTheme.allCases)
+    func confirmationPillDrawsPromptBeforeControlsInstallAndHandsOffCleanly(theme: PillTheme) throws {
+        let withFallbackText = try renderPill(theme: theme, controlsInstalled: false)
+        let afterHandoff = try renderPill(theme: theme, controlsInstalled: true)
+
+        // Pill is horizontally centered in 460 pt with width 363 pt -> left edge at x = 48.5.
+        // Summary text begins at pillLeft + 58 (~107) and spans width - 278 (~85 pt -> x = 107...190).
+        // Pill top is at y = 36 (in top-down coordinates), height 56 -> text band y = 46...82.
+        var differingPixels = 0
+        let scale = withFallbackText.pixelsWide / 460
+        let minX = 108 * scale
+        let maxX = 185 * scale
+        let minY = 48 * scale
+        let maxY = 80 * scale
+        for y in minY..<maxY {
+            for x in minX..<maxX {
+                let c1 = withFallbackText.colorAt(x: x, y: y)?.usingColorSpace(.sRGB)
+                let c2 = afterHandoff.colorAt(x: x, y: y)?.usingColorSpace(.sRGB)
+                if let c1, let c2 {
+                    let delta = abs(c1.redComponent - c2.redComponent)
+                        + abs(c1.greenComponent - c2.greenComponent)
+                        + abs(c1.blueComponent - c2.blueComponent)
+                    if delta > 0.15 { differingPixels += 1 }
+                }
+            }
+        }
+        // Before handoff, the prompt glyphs produce clear contrast pixels against the empty band.
+        #expect(differingPixels > 40 * scale * scale,
+                "Expected visible prompt glyphs in \(theme), got \(differingPixels) differing pixels")
     }
 }

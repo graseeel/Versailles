@@ -7,6 +7,7 @@ final class PillSignals {
     var level = 0.0
     var pointing = false
     var settled = false
+    var confirmationControlsInstalled = false
 }
 
 enum PillControls {
@@ -195,9 +196,21 @@ struct DobraPill: View {
                 .shadow(color: palette.markShadowColor, radius: palette.markShadowRadius)
                 .accessibilityHidden(true)
                 .padding(.trailing, state == .awaitingConfirmation ? 8 : 12)
-            if case .confirmation = controls {
-                // The summary scrolls with the interactive controls on a separate, inset panel.
-                Spacer(minLength: 0)
+            if case .confirmation(let summary) = controls {
+                // Keep the confirmation prompt visible while accidental-click protection delays
+                // the interactive scrolling panel, then hand off to DobraButtons without overlap.
+                if !signals.confirmationControlsInstalled {
+                    Text(verbatim: summary)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(palette.primaryText)
+                        .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, minHeight: 36, maxHeight: 36, alignment: .topLeading)
+                        .clipped()
+                        .padding(.trailing, 10)
+                } else {
+                    Spacer(minLength: 0)
+                }
             } else if state == .error, let detail {
                 Text(verbatim: detail)
                     .font(.system(size: 15, weight: .semibold))
@@ -265,7 +278,7 @@ struct DobraPill: View {
 struct DobraButtons: View {
     let controls: PillControls
     let respond: (Bool) -> Void
-    @State private var visible = false
+    @State private var visible: Bool
     @AppStorage(PillThemeSettings.themeKey) private var storedTheme = PillThemeSettings.defaultTheme.rawValue
     @Environment(\.pillThemeOverride) private var themeOverride
     @Environment(\.colorScheme) private var colorScheme
@@ -273,6 +286,12 @@ struct DobraButtons: View {
     @Environment(\.pillReduceTransparencyOverride) private var opaqueOverride
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.pillIncreasedContrastOverride) private var contrastOverride
+
+    init(controls: PillControls, initiallyVisible: Bool = false, respond: @escaping (Bool) -> Void) {
+        self.controls = controls
+        self.respond = respond
+        _visible = State(initialValue: initiallyVisible)
+    }
 
     private var palette: DobraPalette {
         let theme = themeOverride ?? PillThemeSettings.resolve(storedRawValue: storedTheme)
@@ -290,19 +309,26 @@ struct DobraButtons: View {
             case .stop:
                 Button { respond(false) } label: {
                     RoundedRectangle(cornerRadius: 3).frame(width: 12, height: 12).frame(width: 36)
-                }.accessibilityLabel("Parar")
+                }
+                .accessibilityLabel("Parar")
+                .opacity(visible ? 1 : 0)
             case .dismiss:
                 Button { respond(false) } label: {
                     Image(systemName: "xmark").frame(width: 36)
-                }.accessibilityLabel("Fechar")
-            case .retry:
-                Button("Tentar de novo") { respond(true) }
-                    .buttonStyle(PillButton(width: 124, palette: palette))
-                Button { respond(false) } label: {
-                    Image(systemName: "xmark").frame(width: 36)
                 }
-                .buttonStyle(PillButton(width: 36, palette: palette))
                 .accessibilityLabel("Fechar")
+                .opacity(visible ? 1 : 0)
+            case .retry:
+                Group {
+                    Button("Tentar de novo") { respond(true) }
+                        .buttonStyle(PillButton(width: 124, palette: palette))
+                    Button { respond(false) } label: {
+                        Image(systemName: "xmark").frame(width: 36)
+                    }
+                    .buttonStyle(PillButton(width: 36, palette: palette))
+                    .accessibilityLabel("Fechar")
+                }
+                .opacity(visible ? 1 : 0)
             case .confirmation(let summary):
                 ScrollView {
                     Text(verbatim: summary)
@@ -311,17 +337,19 @@ struct DobraButtons: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .scrollBounceBehavior(.basedOnSize)
-                Text("Cancelar")
-                    .modifier(PillLabel(width: 90, palette: palette))
-                    .overlay { ConfirmationClick { respond(false) } }
-                Text("Confirmar")
-                    .modifier(PillLabel(width: 100, primary: true, palette: palette))
-                    .overlay { ConfirmationClick { respond(true) } }
+                Group {
+                    Text("Cancelar")
+                        .modifier(PillLabel(width: 90, palette: palette))
+                        .overlay { ConfirmationClick { respond(false) } }
+                    Text("Confirmar")
+                        .modifier(PillLabel(width: 100, primary: true, palette: palette))
+                        .overlay { ConfirmationClick { respond(true) } }
+                }
+                .opacity(visible ? 1 : 0)
             }
         }
         .foregroundStyle(palette.primaryText)
         .buttonStyle(PillButton(width: controls.width, palette: palette))
-        .opacity(visible ? 1 : 0)
         .onAppear { withAnimation(.easeOut(duration: 0.16)) { visible = true } }
     }
 }
@@ -351,7 +379,10 @@ private struct PillLabel: ViewModifier {
             .foregroundStyle(primary ? palette.primaryButtonForeground : palette.secondaryButtonForeground)
             .frame(width: width, height: 36)
             .background(fill, in: Capsule())
-            .overlay(Capsule().strokeBorder(border, lineWidth: palette.buttonBorderWidth))
+            .overlay {
+                Capsule().strokeBorder(border, lineWidth: palette.buttonBorderWidth)
+                    .clipShape(Capsule())
+            }
             .contentShape(Capsule())
             .onHover { hover = $0 }
     }

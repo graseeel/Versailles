@@ -5,6 +5,67 @@ import VersaillesProviders
 import VersaillesTestSupport
 @testable import VersaillesRuntime
 
+/// A debounce clock that moves only when the test fires it. Cancellation is tracked even when it wins the race
+/// against installing the sleeper, so a superseded revision can never fire later and create a second draft.
+private final class ManualSpeculationClock: @unchecked Sendable {
+    private struct Sleeper {
+        let id: Int
+        let continuation: CheckedContinuation<Void, Error>
+    }
+
+    private let lock = NSLock()
+    private var sleepers: [Sleeper] = []
+    private var cancelledBeforeInstall: Set<Int> = []
+    private var nextID = 0
+    private var armed = 0
+    private var requestedDurations: [Duration] = []
+
+    var speculationClock: SpeculationClock {
+        SpeculationClock(sleep: { [self] duration in try await sleep(for: duration) })
+    }
+
+    var armedCount: Int { lock.withLock { armed } }
+    var sleepingCount: Int { lock.withLock { sleepers.count } }
+    var lastRequestedDuration: Duration? { lock.withLock { requestedDurations.last } }
+
+    private func sleep(for duration: Duration) async throws {
+        let id = lock.withLock { () -> Int in
+            nextID += 1
+            return nextID
+        }
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                let cancelNow = lock.withLock { () -> Bool in
+                    armed += 1
+                    requestedDurations.append(duration)
+                    if cancelledBeforeInstall.remove(id) != nil { return true }
+                    sleepers.append(Sleeper(id: id, continuation: continuation))
+                    return false
+                }
+                if cancelNow { continuation.resume(throwing: CancellationError()) }
+            }
+        } onCancel: {
+            let cancelled = lock.withLock { () -> CheckedContinuation<Void, Error>? in
+                if let index = sleepers.firstIndex(where: { $0.id == id }) {
+                    return sleepers.remove(at: index).continuation
+                }
+                cancelledBeforeInstall.insert(id)
+                return nil
+            }
+            cancelled?.resume(throwing: CancellationError())
+        }
+    }
+
+    func fire() {
+        let due = lock.withLock { () -> [Sleeper] in
+            let due = sleepers
+            sleepers.removeAll()
+            return due
+        }
+        for sleeper in due { sleeper.continuation.resume() }
+    }
+}
+
 @Suite("PlannerSpeculation")
 struct PlannerSpeculationTests {
     private let transcript = RoutingFixtures.transcript("Versailles, organiza os próximos compromissos")
@@ -101,13 +162,20 @@ struct PlannerSpeculationTests {
             .textDelta("done\n"),
             .finished(GenerationUsage(model: "fake", total: .zero)),
         ])
-        let router = TurnRouterEngine(generator: generator, plannerSpeculationEnabled: true)
+        let clock = ManualSpeculationClock()
+        var router = TurnRouterEngine(generator: generator, plannerSpeculationEnabled: true)
+        router.speculationClock = clock.speculationClock
         let snapshot = RoutingFixtures.snapshot(named: "mail-compose-pt")!
         _ = try #require(await router.speculate(transcript: partial, context: context(snapshot: snapshot)))
+        #expect(await waitUntil(timeout: .seconds(5)) { clock.armedCount == 1 })
+        #expect(clock.lastRequestedDuration == SpeculativePlannerCoordinator.debounce)
         let corrected = RoutingFixtures.transcript("Versailles, organiza os compromissos da próxima semana", final: false)
         _ = try #require(await router.speculate(transcript: corrected, context: context(snapshot: snapshot)))
-        // Waits are tied to the debounce (300 ms since round 2), not to a fixed number.
-        try await Task.sleep(for: SpeculativePlannerCoordinator.debounce + .milliseconds(70))
+        // The first revision is cancelled; only the second sleeper remains to be fired by the test.
+        #expect(await waitUntil(timeout: .seconds(5)) { clock.armedCount == 2 && clock.sleepingCount == 1 })
+        clock.fire()
+        #expect(await waitForRequests(generator, count: 1))
+        #expect(clock.sleepingCount == 0)
         #expect(generator.recordedRequests().count == 1)
     }
 

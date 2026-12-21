@@ -33,6 +33,16 @@ public enum PlannerSpeculationSettings: Sendable {
     }
 }
 
+/// Internal clock seam for deterministic planner-speculation tests.
+struct SpeculationClock: Sendable {
+    var sleep: @Sendable (Duration) async throws -> Void
+
+    static let continuous: SpeculationClock = {
+        let clock = ContinuousClock()
+        return SpeculationClock(sleep: { try await clock.sleep(for: $0) })
+    }()
+}
+
 /// A planner answer already in flight for a partial transcript.
 ///
 /// Its steps are parsed as they stream but never executed here: the stream is handed to the loop only after
@@ -206,6 +216,7 @@ actor SpeculativePlannerCoordinator {
     func update(
         prepared: PreparedRoute,
         report: (@Sendable (PlannerSpeculationEvent) -> Void)? = nil,
+        clock: SpeculationClock = .continuous,
         makeStream: @escaping @Sendable (GenerationRequest, String) -> SpeculativePlannerStream?
     ) {
         self.report = report
@@ -226,7 +237,7 @@ actor SpeculativePlannerCoordinator {
         pendingText = text
         let revision = revision
         startTask = Task {
-            try? await Task.sleep(for: Self.debounce)
+            try? await clock.sleep(Self.debounce)
             guard !Task.isCancelled else { return }
             self.start(request: request, text: text, revision: revision, makeStream: makeStream)
         }

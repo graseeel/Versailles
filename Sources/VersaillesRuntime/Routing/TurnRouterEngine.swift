@@ -77,6 +77,8 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
     static let speculativeRound = -2
     /// Internal clock seam for deterministic timeout tests (no public API change).
     var decisionClock: RouterClock = .continuous
+    /// Internal clock seam for deterministic planner-speculation tests (no public API change).
+    var speculationClock: SpeculationClock = .continuous
     /// Internal clock seam for the wait on the text model, like `decisionClock` (no public API change).
     var textModelWaitClock: TextModelWaitClock = .continuous
 
@@ -1030,7 +1032,7 @@ extension TurnRouterEngine: TurnRouter {
                 await plannerSpeculation.cancel(report: onSpeculation)
                 return prepared
             }
-            await plannerSpeculation.update(prepared: prepared, report: onSpeculation) { [generator, planParser, textModelWait, onPlannerCall, textModelWaitClock] request, text in
+            await plannerSpeculation.update(prepared: prepared, report: onSpeculation, clock: speculationClock) { [generator, planParser, textModelWait, onPlannerCall, textModelWaitClock] request, text in
                 guard let generator, let snapshot = context.snapshot else { return nil }
                 let events = TextModelWait.guarding(
                     generator.generate(request),

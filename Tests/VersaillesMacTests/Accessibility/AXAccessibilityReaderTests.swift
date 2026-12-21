@@ -5,21 +5,10 @@ import Testing
 import VersaillesCore
 import VersaillesPlatform
 
-private let axReaderInAqua: Bool = {
-    let manager = Process()
-    let output = Pipe()
-    manager.executableURL = URL(fileURLWithPath: "/bin/launchctl")
-    manager.arguments = ["managername"]
-    manager.standardOutput = output
-    do { try manager.run() } catch { return false }
-    manager.waitUntilExit()
-    let name = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-    return manager.terminationStatus == 0 && name.trimmingCharacters(in: .whitespacesAndNewlines) == "Aqua"
-}()
-
 @Test(
     .tags(.requiresTCC),
-    .enabled(if: AXIsProcessTrusted(), "Accessibility control permission is required")
+    .enabled(if: AXIsProcessTrusted(), "Accessibility control permission is required"),
+    .enabled(if: TestEnvironment.realDesktop, TestEnvironment.realDesktopOnly)
 )
 func accessibilityReaderSnapshotsFrontmostApplicationWithStructuralInvariants() async throws {
     let reader = AXAccessibilityReader()
@@ -50,7 +39,8 @@ func accessibilityReaderSnapshotsFrontmostApplicationWithStructuralInvariants() 
 
 @Test(
     .tags(.requiresTCC),
-    .enabled(if: AXIsProcessTrusted(), "Accessibility control permission is required")
+    .enabled(if: AXIsProcessTrusted(), "Accessibility control permission is required"),
+    .enabled(if: TestEnvironment.realDesktop, TestEnvironment.realDesktopOnly)
 )
 func accessibilityReaderRecordsSnapshotLatencyMeasurements() async throws {
     let reader = AXAccessibilityReader()
@@ -96,7 +86,8 @@ func accessibilityReaderRecordsSnapshotLatencyMeasurements() async throws {
 
 @Test(
     .tags(.requiresTCC),
-    .enabled(if: AXIsProcessTrusted(), "Accessibility control permission is required")
+    .enabled(if: AXIsProcessTrusted(), "Accessibility control permission is required"),
+    .enabled(if: TestEnvironment.realDesktop, TestEnvironment.realDesktopOnly)
 )
 func accessibilityReaderHitTestsTopLeftGlobalPoints() async throws {
     let reader = AXAccessibilityReader()
@@ -129,7 +120,8 @@ func accessibilityReaderHitTestsTopLeftGlobalPoints() async throws {
 
 @Test(
     .tags(.requiresTCC),
-    .enabled(if: AXIsProcessTrusted(), "Accessibility control permission is required")
+    .enabled(if: AXIsProcessTrusted(), "Accessibility control permission is required"),
+    .enabled(if: TestEnvironment.realDesktop, TestEnvironment.realDesktopOnly)
 )
 func accessibilityReaderValidatesActionsAndMissingElementsBeforePerformingEffects() async throws {
     let reader = AXAccessibilityReader()
@@ -179,9 +171,9 @@ func accessibilityReaderValidatesActionsAndMissingElementsBeforePerformingEffect
 }
 
 @Test(
-    .tags(.requiresTCC, .requiresAqua),
+    .tags(.requiresTCC),
     .enabled(if: AXIsProcessTrusted(), "Accessibility control permission is required"),
-    .enabled(if: axReaderInAqua, "Run via VersaillesTestHost in Aqua: without a session the frontmost app has no elements.")
+    .enabled(if: TestEnvironment.realDesktop, TestEnvironment.realDesktopOnly)
 )
 func pinReturnsALivePrivateHandleAndRefusesAnotherIdentity() async throws {
     let reader = AXAccessibilityReader()
@@ -250,9 +242,9 @@ func pinReturnsALivePrivateHandleAndRefusesAnotherIdentity() async throws {
 }
 
 @Test(
-    .tags(.requiresTCC, .requiresAqua),
+    .tags(.requiresTCC),
     .enabled(if: AXIsProcessTrusted(), "Accessibility control permission is required"),
-    .enabled(if: axReaderInAqua, "Run via VersaillesTestHost in Aqua: without a session the frontmost app has no elements.")
+    .enabled(if: TestEnvironment.realDesktop, TestEnvironment.realDesktopOnly)
 )
 func pinningAgainKeepsTheHandleAfterANewSnapshot() async throws {
     let reader = AXAccessibilityReader()

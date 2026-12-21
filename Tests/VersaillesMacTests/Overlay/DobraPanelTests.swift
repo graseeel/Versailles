@@ -20,7 +20,8 @@ private let inAqua: Bool = {
     return manager.terminationStatus == 0 && name.trimmingCharacters(in: .whitespacesAndNewlines) == "Aqua"
 }()
 
-@Suite(.serialized, .tags(.requiresAqua), .enabled(if: inAqua, "Run via VersaillesTestHost in Aqua."))
+@Suite(.serialized, .tags(.requiresAqua), .enabled(if: inAqua, "Run via VersaillesTestHost in Aqua."),
+       .enabled(if: TestEnvironment.realDesktop, TestEnvironment.realDesktopOnly))
 @MainActor
 struct DobraPanelTests {
     init() {

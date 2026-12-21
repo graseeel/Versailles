@@ -13,7 +13,9 @@ import VersaillesRuntime
 struct OpenUnregisteredApplicationTests {
     /// Only a throwaway app of the test's own is ever opened or ended (`TemporaryApp`): its random name and bundle
     /// identifier belong to nothing of the person's, and only the process it launched is ended, by its pid.
-    @Test(.timeLimit(.minutes(2))) func scannedAppOpensThroughTheWholePath() async throws {
+    /// Launches a real app (`TemporaryApp`).
+    @Test(.timeLimit(.minutes(2)), .enabled(if: TestEnvironment.realDesktop, TestEnvironment.realDesktopOnly))
+    func scannedAppOpensThroughTheWholePath() async throws {
         let app = try TemporaryApp(name: "Tavelo")
         defer { app.remove() }
         // Nothing of the person's may answer to this name or identifier: the controller would pick it first.
@@ -46,7 +48,9 @@ struct OpenUnregisteredApplicationTests {
     /// What happened on the test Mac: by name, the controller looks among the running apps before any folder,
     /// so the old test got his own running Ardia and force-quit it by pid. A test now ends a process only when it
     /// launched it from its own throwaway bundle: here a stand-in for the person's app is left running.
-    @Test(.timeLimit(.minutes(2))) func aTestNeverEndsAProcessItDidNotLaunch() async throws {
+    /// Launches a real app (`TemporaryApp`).
+    @Test(.timeLimit(.minutes(2)), .enabled(if: TestEnvironment.realDesktop, TestEnvironment.realDesktopOnly))
+    func aTestNeverEndsAProcessItDidNotLaunch() async throws {
         let persons = try TemporaryApp(name: "Morvane")
         defer { persons.remove() }
         let theirs = try await persons.launch()

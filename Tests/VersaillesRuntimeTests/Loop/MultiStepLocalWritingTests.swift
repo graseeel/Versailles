@@ -281,6 +281,7 @@ struct MultiStepLocalWritingTests {
     // only hides the value now; the same interruption still happens, exactly as logged, with a real secure field.
     @Test func aRealSecureFieldInFocusMakesTheGateBlockThePlannersFirstKeyAndTheTurnIsInterrupted() async throws {
         let h = try await reproduce(bodyLabel: nil, secureBody: true)
+        #expect(await h.events.interruptionArrived(.safety))
         let states = await h.events.stateChanges()
         // Exactly the log: acting for the opening, thinking for the planner, then interrupted, no acting.
         let tail = Array(states.drop(while: { $0 != .thinking }))
@@ -341,6 +342,7 @@ struct MultiStepLocalWritingTests {
             }
         )
         await h.coordinator.runTurn(transcript: typed("abre o Notas e escreve uma lista de compras"))
+        #expect(await h.events.interruptionArrived(.safety))
         #expect(await h.events.interrupts() == [.safety])
         #expect(h.diagnostics.all.contains("step blocked action=press origin=planner reason=selfApproval"))
     }
@@ -415,6 +417,7 @@ struct MultiStepLocalWritingTests {
         let parts = requests.first?.messages.flatMap(\.content) ?? []
         #expect(!parts.contains { if case .image = $0 { true } else { false } })
         #expect(parts.contains(.text("escreve uma lista de compras")))
+        #expect(await h.events.endedIdle())
         #expect(await h.events.stateChanges().last == .idle)
         #expect(await h.events.interrupts().isEmpty)
         // Milestones for the note: in front, new note, first character, written; in this order.
@@ -467,6 +470,7 @@ struct MultiStepLocalWritingTests {
         let executed = await h.executor.executedSteps.map(\.action)
         #expect(executed.count == 2, "\(executed)")
         #expect(h.diagnostics.all.contains("step blocked action=type origin=directWrite reason=secureField"), "\(h.diagnostics.all)")
+        #expect(await h.events.interruptionArrived(.safety))
         #expect(await h.events.interrupts() == [.safety])
     }
 
@@ -650,5 +654,20 @@ struct YouTubeInOpenedBrowserTests {
         // The model saw the screen, so its step may wait for a confirmation (unchanged rule); whatever of it
         // runs never carries the browser.
         #expect(fromModel.allSatisfy { $0.openURLWith == nil })
+    }
+}
+
+/// The bus hands events to the collector on its own task, so `runTurn` can return before the last ones got there
+/// (under load the checks read the events one step short). These wait for the event itself, the deadline being
+/// only a ceiling; the exact checks follow them.
+private extension EventCollector {
+    func interruptionArrived(_ source: InterruptSource) async -> Bool {
+        await waitFor { $0.contains(.interrupted(source)) && $0.contains(.stateChanged(.interrupted)) }
+    }
+
+    func endedIdle() async -> Bool {
+        await waitFor { events in
+            events.last { if case .stateChanged = $0 { true } else { false } } == .stateChanged(.idle)
+        }
     }
 }

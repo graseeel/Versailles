@@ -543,7 +543,7 @@ struct AppShellShortcutRecorderTests {
 }
 
 @Suite("AppShell global shortcut suspension", .serialized, .tags(.requiresAqua),
-       .enabled(if: aquaSessionAvailable, "Run via VersaillesTestHost in Aqua."))
+       .enabled(if: aquaSessionAvailable, "Run via VersaillesTestHost in Aqua."), .enabled(if: TestEnvironment.realDesktop, TestEnvironment.realDesktopOnly))
 @MainActor
 struct AppShellGlobalShortcutSuspensionTests {
     init() { _ = NSApplication.shared }

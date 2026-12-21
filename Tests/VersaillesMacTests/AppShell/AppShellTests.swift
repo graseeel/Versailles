@@ -134,7 +134,7 @@ private final class SessionTestInput: InputDriver, @unchecked Sendable {
     }
 
     func waitUntilSubscribed(_ count: Int) async throws {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        let deadline = ContinuousClock.now.advanced(by: TestEnvironment.signalWaitLimit)
         while lock.withLock({ subscriptionCount }) < count {
             if ContinuousClock.now >= deadline {
                 Issue.record("timed out waiting for input subscription \(count)")
@@ -414,7 +414,7 @@ struct AppShellTests {
     }
 
     private func waitForSessionSignal(_ condition: @Sendable () async -> Bool) async throws {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        let deadline = ContinuousClock.now.advanced(by: TestEnvironment.signalWaitLimit)
         while await !condition() {
             if ContinuousClock.now >= deadline {
                 Issue.record("timed out waiting for session signal")
@@ -1753,7 +1753,8 @@ private let aqua: Bool = {
     return manager.terminationStatus == 0 && name.trimmingCharacters(in: .whitespacesAndNewlines) == "Aqua"
 }()
 
-@Suite(.serialized, .tags(.requiresAqua), .enabled(if: aqua, "Run via VersaillesTestHost in Aqua."))
+@Suite(.serialized, .tags(.requiresAqua), .enabled(if: aqua, "Run via VersaillesTestHost in Aqua."),
+       .enabled(if: TestEnvironment.realDesktop, TestEnvironment.realDesktopOnly))
 @MainActor
 struct AppShellPanelTests {
     init() { _ = NSApplication.shared }

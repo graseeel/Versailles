@@ -268,6 +268,7 @@ struct CGEventInputDriverTests {
 
     @Test(
         .enabled(if: CGPreflightListenEventAccess(), "Requires Input Monitoring TCC; run via VersaillesTestHost."),
+        .enabled(if: TestEnvironment.realDesktop, TestEnvironment.realDesktopOnly),
         .tags(.requiresTCC)
     )
     func eventTapStartsAndStopsWhenInputMonitoringGranted() {
@@ -279,7 +280,9 @@ struct CGEventInputDriverTests {
         #expect(!driver.isMonitoringActive)
     }
 
-    @Test func mouseUpBypassesCancellationCheckWhileOtherPrimitivesCheckCancellation() async {
+    /// The real driver posts the move and the release when the process may post events.
+    @Test(.enabled(if: TestEnvironment.realDesktop, TestEnvironment.realDesktopOnly))
+    func mouseUpBypassesCancellationCheckWhileOtherPrimitivesCheckCancellation() async {
         #expect(!CGEventInputDriver.shouldCheckCancellation(for: .mouseUp(button: .left, at: Point(x: 1, y: 2))))
         #expect(CGEventInputDriver.shouldCheckCancellation(for: .moveMouse(to: Point(x: 1, y: 2))))
         #expect(CGEventInputDriver.shouldCheckCancellation(for: .mouseDown(button: .left, at: Point(x: 1, y: 2))))
@@ -316,7 +319,9 @@ struct CGEventInputDriverTests {
         #expect(await cancelledMouseUp.value)
     }
 
-    @Test func concurrentStartAndStopMonitoringAreIdempotentAndSafe() async {
+    /// Starts the real event tap when Input Monitoring allows it.
+    @Test(.enabled(if: TestEnvironment.realDesktop, TestEnvironment.realDesktopOnly))
+    func concurrentStartAndStopMonitoringAreIdempotentAndSafe() async {
         let driver = CGEventInputDriver()
         await withTaskGroup(of: Void.self) { group in
             for index in 0..<12 {
@@ -338,6 +343,7 @@ struct CGEventInputDriverTests {
 
     @Test(
         .enabled(if: CGPreflightListenEventAccess(), "Requires Input Monitoring TCC; run via VersaillesTestHost."),
+        .enabled(if: TestEnvironment.realDesktop, TestEnvironment.realDesktopOnly),
         .tags(.requiresTCC)
     )
     func droppingDriverWhileMonitoringDoesNotLeak() {

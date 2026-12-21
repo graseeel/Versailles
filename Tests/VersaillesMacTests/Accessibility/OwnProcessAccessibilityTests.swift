@@ -411,7 +411,8 @@ private func withVersaillesActivationPolicy<T>(_ body: () async throws -> T) asy
     return try await body()
 }
 
-@Suite(.serialized, .tags(.requiresAqua), .enabled(if: inAqua, "Run via VersaillesTestHost in Aqua."))
+@Suite(.serialized, .tags(.requiresAqua), .enabled(if: inAqua, "Run via VersaillesTestHost in Aqua."),
+       .enabled(if: TestEnvironment.realDesktop, TestEnvironment.realDesktopOnly))
 @MainActor
 struct OwnProcessAccessibilityAquaTests {
     init() {

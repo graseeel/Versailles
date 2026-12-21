@@ -94,17 +94,23 @@ public struct ProviderFactory: Sendable {
     private let transport: any HTTPTransport
     private let chatGPTGate: ChatGPTSessionGate
     private let platformFactories: PlatformProviderFactories
+    private let claudeCodeConsent: ClaudeCodeRiskConsent
+    private let claudeCodePool: ClaudeCodeProcessPool
 
     public init(
         secretStore: any SecretStore,
         transport: any HTTPTransport,
         platformFactories: PlatformProviderFactories = PlatformProviderFactories(),
-        chatGPTGate: ChatGPTSessionGate = .shared
+        chatGPTGate: ChatGPTSessionGate = .shared,
+        claudeCodeConsent: ClaudeCodeRiskConsent = ClaudeCodeRiskConsent(),
+        claudeCodePool: ClaudeCodeProcessPool = .shared
     ) {
         self.secretStore = secretStore
         self.transport = transport
         self.chatGPTGate = chatGPTGate
         self.platformFactories = platformFactories
+        self.claudeCodeConsent = claudeCodeConsent
+        self.claudeCodePool = claudeCodePool
     }
 
     /// Validates configuration version upfront, then iterates entries resolving secrets.
@@ -242,7 +248,7 @@ public struct ProviderFactory: Sendable {
 
     private func requiresSecret(_ entry: ConfiguredProvider) -> Bool {
         switch entry.type {
-        case .apple:
+        case .apple, .claudeCodeSubscription:
             return false
         case .openAICompatible, .openAISpeech:
             if entry.secretRef != nil {
@@ -371,6 +377,22 @@ public struct ProviderFactory: Sendable {
                 configuration: config,
                 tokens: ChatGPTSession(secretStore: secretStore, transport: transport, gate: chatGPTGate),
                 transport: transport
+            )
+
+        case .claudeCodeSubscription:
+            // No key and no address: the login stays inside the person's Claude Code. The acceptance of the risk
+            // notice is read on every request, so accepting or withdrawing it applies without a rebuild.
+            let consent = claudeCodeConsent
+            return ClaudeCodeGenerator(
+                configuration: ClaudeCodeGenerator.Configuration(
+                    id: entry.id,
+                    displayName: displayName,
+                    model: entry.model,
+                    timeout: timeout,
+                    capabilities: entry.capabilities
+                ),
+                isRiskAccepted: { consent.isAccepted },
+                pool: claudeCodePool
             )
 
         case .openAISpeech:

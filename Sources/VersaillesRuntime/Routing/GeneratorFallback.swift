@@ -72,6 +72,9 @@ public struct GeneratorFallback: GeneratorProvider, Sendable {
 
     /// Failures that say this generator cannot answer at all, so the next one may.
     static func movesOn(after error: Error) -> Bool {
+        // The person's Claude Code could not answer (no acceptance, not installed, signed out, plan limit, process
+        // ended): the next text model in the list may.
+        if let error = error as? ClaudeCodeError { return error.movesToNextProvider }
         guard let error = error as? VersaillesError else { return false }
         switch error {
         case let .http(status, _):

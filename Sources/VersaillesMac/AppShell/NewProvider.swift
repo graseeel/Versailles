@@ -5,14 +5,20 @@ import VersaillesRuntime
 
 enum NewProvider: String, CaseIterable {
     case chatGPT = "ChatGPT (seu plano)"
+    case claudeCode = "Claude (sua assinatura)"
     case quebraGalho = "QuebraGalho"
     case quebraGalhoAnthropic = "QuebraGalho (formato Anthropic)"
     case openAI = "Compatível com OpenAI"
     case anthropic = "Compatível com Anthropic"
 
+    var title: String {
+        self == .claudeCode && !SpokenMessages.isPortuguese() ? "Claude (your subscription)" : rawValue
+    }
+
     var preset: ConfiguredProvider? {
         switch self {
         case .chatGPT: .chatGPTSubscription()
+        case .claudeCode: .claudeCodeSubscription()
         case .quebraGalho: .quebraGalho()
         case .quebraGalhoAnthropic: .quebraGalhoAnthropic()
         default: nil
@@ -30,6 +36,14 @@ struct NewProviderEditor: View {
     @State private var selected = ""
 
     var body: some View {
+        if kind == .claudeCode {
+            ClaudeCodeEditor(model: model, entry: nil, done: done)
+        } else {
+            standardEditor
+        }
+    }
+
+    private var standardEditor: some View {
         VStack(alignment: .leading, spacing: 11) {
             HStack {
                 Text(kind.rawValue).font(.headline)

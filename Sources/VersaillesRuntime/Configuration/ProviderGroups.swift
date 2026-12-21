@@ -297,6 +297,19 @@ public extension ProvidersConfiguration {
         ))
     }
 
+    /// Adds the person's own Claude plan, through their Claude Code (Texto group), as the last reserve. There is
+    /// one Claude Code per Mac, so a second entry is refused. It only runs after the risk notice is accepted
+    /// (`ClaudeCodeRiskConsent`).
+    @discardableResult
+    mutating func addClaudeCodeSubscription(
+        model: String = ConfiguredProvider.defaultClaudeCodeModel
+    ) throws -> ConfiguredProvider {
+        try add(.claudeCodeSubscription(
+            model: model,
+            priority: Self.nextReservePriority(in: .text, configuration: self)
+        ))
+    }
+
     /// Lowest priority of a group minus ten (the new entry becomes the last reserve),
     /// or a sane default when the group is empty.
     static func nextReservePriority(in group: ProviderFunctionGroup, configuration: ProvidersConfiguration) -> Int {

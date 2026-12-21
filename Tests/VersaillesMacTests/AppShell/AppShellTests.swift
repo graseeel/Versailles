@@ -1323,6 +1323,78 @@ struct AppShellTests {
         #expect(!feedback.pressed)
     }
 
+    @Test func claudeRequiresConsentKeepsOneReserveAndRevokesOnDisable() async throws {
+        let fixture = try Fixture()
+        defer { fixture.clean() }
+        try await fixture.reachProviders()
+        let model = fixture.model
+        let kind = try #require(model.newProviderChoices.first { $0 == .claudeCode })
+        let name = try #require(kind.preset?.model)
+        let draft = try model.newProvider(kind, title: "", address: "", name: name)
+        #expect(draft.functionGroup == .text)
+        #expect(draft.secretRef == nil && draft.baseURL == nil)
+        #expect(ClaudeCodeSubscriptionModel.suggestedModels.map(ClaudeCodeLabels.model)
+                == ["Haiku 5.5", "Sonnet 5.5", "Opus 5.5"])
+        #expect(ClaudeCodeLabels.model(name) == "Haiku 5.5")
+        #expect(model.claudeState == .riskNotAccepted)
+        await #expect(throws: VersaillesError.self) { try await model.saveClaude(model: name, enabled: true) }
+        #expect(model.claudeEntry == nil)
+        try await model.saveClaude(model: name, enabled: true, acceptingRisk: true)
+        #expect(model.claudeCode.consent.isAccepted)
+        #expect(!model.newProviderChoices.contains(kind))
+        #expect(model.providerSections.first { $0.group == .text }?.entries.last?.provider == draft)
+        try await model.saveClaude(model: "sonnet", enabled: true)
+        #expect(model.claudeEntry?.model == "sonnet")
+        #expect(model.claudeEntry?.priority == draft.priority)
+        try await model.saveClaude(model: "sonnet", enabled: false)
+        #expect(model.claudeEntry?.enabled == false)
+        #expect(!model.claudeCode.consent.isAccepted)
+        await #expect(throws: VersaillesError.self) { try await model.saveClaude(model: "opus", enabled: true) }
+        try await model.saveClaude(model: "opus", enabled: true, acceptingRisk: true)
+        #expect(model.configuration.providers.filter { $0.type == .claudeCodeSubscription }.count == 1)
+        #expect(model.claudeEntry?.model == "opus")
+        #expect(fixture.transport.recordedRequests().isEmpty)
+    }
+
+    @Test func claudeSettingsRenderAtNarrowWidth() async throws {
+        let fixture = try Fixture()
+        defer { fixture.clean() }
+        try await fixture.reachProviders()
+        let model = fixture.model
+        try await model.saveClaude(model: ConfiguredProvider.defaultClaudeCodeModel, enabled: true, acceptingRisk: true)
+        let selection = ProviderSelection()
+        selection.open(try #require(model.claudeEntry))
+        func render(_ content: some View, name: String, width: Int) throws {
+            for scheme in [ColorScheme.light, .dark] {
+                let view = content.buttonStyle(SetupButtonStyle()).toggleStyle(SetupSwitch())
+                    .padding(16).background(scheme == .dark ? Color(dobra: 0x222328) : Color(dobra: 0xfbf9f5))
+                    .environment(\.colorScheme, scheme)
+                let renderer = ImageRenderer(content: view)
+                renderer.scale = 2
+                let bitmap = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
+                #expect(bitmap.pixelsWide == 2 * (width + 32))
+                if let path = ProcessInfo.processInfo.environment["VERSAILLES_SETTINGS_SNAPSHOTS"] {
+                    let url = URL(fileURLWithPath: path).appendingPathComponent("\(name)-\(scheme).png")
+                    try #require(bitmap.representation(using: .png, properties: [:])).write(to: url)
+                }
+            }
+        }
+        try render(ClaudeCodeNoticeSheet(cancel: {}, accept: {}), name: "aviso", width: 464)
+        let states: [ClaudeCodeSubscriptionModel.State] = [.riskNotAccepted, .notInstalled, .notSignedIn, .ready]
+        for state in states {
+            model.claudeState = state
+            let content = VStack(alignment: .leading, spacing: 10) {
+                ProviderList(model: model, selection: selection, onboarding: false, refreshClaude: {})
+            }.frame(width: 427)
+            try render(content, name: String(describing: state), width: 427)
+        }
+        selection.editing = nil
+        try render(VStack(alignment: .leading, spacing: 10) {
+            ProviderList(model: model, selection: selection, onboarding: false, refreshClaude: {})
+        }.frame(width: 427), name: "lista", width: 427)
+        #expect(fixture.transport.recordedRequests().isEmpty)
+    }
+
     @Test func providerDraftClearsTheKeyImmediatelyOnSaveAndLocalTest() async throws {
         let fixture = try Fixture()
         defer { fixture.clean() }
@@ -2049,6 +2121,36 @@ struct AppShellPanelTests {
         try checkPressed(4)
         try send(.keyDown, all, 0x31)
         try checkPressed(5)
+    }
+
+    @Test func cancellingClaudeNoticeLeavesTheSubscriptionOff() async throws {
+        let fixture = try Fixture()
+        defer { fixture.clean() }
+        try await fixture.reachProviders()
+        let selection = ProviderSelection()
+        selection.group = .text
+        selection.custom = .claudeCode
+        let host = NSHostingView(rootView: VStack {
+            ProviderList(model: fixture.model, selection: selection, onboarding: false)
+        }.frame(width: 520, height: 480))
+        let window = NSWindow(contentRect: CGRect(x: 100, y: 100, width: 520, height: 480),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = host
+        window.makeKeyAndOrderFront(nil)
+        for _ in 0..<60 where window.attachedSheet == nil {
+            try await Task.sleep(for: .milliseconds(16))
+        }
+        let sheet = try #require(window.attachedSheet)
+        try sendKey(sheet, code: 53, characters: "\u{1b}")
+        for _ in 0..<60 where window.attachedSheet != nil {
+            try await Task.sleep(for: .milliseconds(16))
+        }
+        #expect(window.attachedSheet == nil)
+        #expect(selection.custom == nil)
+        #expect(fixture.model.claudeEntry == nil)
+        #expect(!fixture.model.claudeCode.consent.isAccepted)
     }
 
     @Test func chatGPTAddMenuAndBothEditorsUseTheAccountInsteadOfAKey() async throws {

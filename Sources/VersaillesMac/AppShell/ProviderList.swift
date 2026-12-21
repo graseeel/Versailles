@@ -396,38 +396,67 @@ final class ProviderReorderCoordinator {
     }
 }
 
+private extension ProviderGroupSection {
+    var localizedTitle: String {
+        if SpokenMessages.isPortuguese() { return title }
+        switch group {
+        case .decision: return "Decision"
+        case .text: return "Text"
+        case .voice: return "Voice"
+        }
+    }
+
+    var localizedExplanation: String {
+        if SpokenMessages.isPortuguese() { return explanation }
+        switch group {
+        case .decision: return "Understands your request, looks at the screen and decides what to do next."
+        case .text: return "Generates text for multi-step requests, such as writing and replying."
+        case .voice: return "Converts speech to text and text to speech."
+        }
+    }
+}
+
 struct ProviderList: View {
     let model: ShellModel
     @Bindable var selection: ProviderSelection
     let onboarding: Bool
     @State private var reorder: ProviderReorderCoordinator
     @State private var adding = false
+    private let refreshClaude: @MainActor () async -> Void
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     init(
         model: ShellModel,
         selection: ProviderSelection,
         onboarding: Bool,
-        reorder: ProviderReorderCoordinator = ProviderReorderCoordinator()
+        reorder: ProviderReorderCoordinator = ProviderReorderCoordinator(),
+        refreshClaude: (@MainActor () async -> Void)? = nil
     ) {
         self.model = model
         self.selection = selection
         self.onboarding = onboarding
         _reorder = State(initialValue: reorder)
+        self.refreshClaude = refreshClaude ?? model.refreshClaudeState
+    }
+
+    private var checkClaude: Bool {
+        selection.group == .text && model.claudeEntry?.enabled == true && model.claudeState != .riskNotAccepted
     }
 
     private var sections: [ProviderGroupSection] { model.providerSections }
 
     var body: some View {
+        let pt = SpokenMessages.isPortuguese()
+        let addTitle = pt ? "Adicionar provedor" : "Add provider"
         HStack {
-            SetupTabs(options: sections.map { ($0.group, $0.title) }, selection: $selection.group)
+            SetupTabs(options: sections.map { ($0.group, $0.localizedTitle) }, selection: $selection.group)
             Spacer()
             Button { adding = true } label: {
                 DobraIcon(systemName: "plus").font(.system(size: 17)).frame(height: 36)
-            }.accessibilityLabel("Adicionar provedor").help("Adicionar provedor").fixedSize().popover(isPresented: $adding) {
+            }.accessibilityLabel(addTitle).help(addTitle).fixedSize().popover(isPresented: $adding) {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(model.newProviderChoices, id: \.self) { kind in
-                        Button(kind.rawValue) {
+                        Button(kind.title) {
                             adding = false
                             selection.group = .text
                             selection.editing = nil
@@ -446,6 +475,9 @@ struct ProviderList: View {
                 }.padding().buttonStyle(SetupButtonStyle())
             }
         }
+        .task(id: checkClaude) {
+            if checkClaude { await refreshClaude() }
+        }
         .onChange(of: selection.group) { _, new in
             reorder.resetVisualState()
             if new != .text { selection.custom = nil }
@@ -458,7 +490,7 @@ struct ProviderList: View {
         }
         .onDisappear { reorder.resetVisualState() }
         if let section = sections.first(where: { $0.group == selection.group }) {
-            Text(section.explanation).font(.callout).foregroundStyle(.secondary)
+            Text(section.localizedExplanation).font(.callout).foregroundStyle(.secondary)
             if model.state.currentStep == .completed && selection.group == .decision {
                 Toggle("Usar apenas o FastPath para decidir", isOn: Binding(
                     get: { model.state.fastPathOnlyMode },
@@ -472,9 +504,13 @@ struct ProviderList: View {
                     selection.editing = id
                 }.id(custom)
             } else if let editing = selection.editing, let entry = section.entries.first(where: { $0.provider.id == editing }) {
-                ProviderEditor(model: model, draft: ProviderDraft(entry.provider)) {
-                    selection.editing = nil
-                }.id(entry.provider)
+                if entry.provider.type == .claudeCodeSubscription {
+                    ClaudeCodeEditor(model: model, entry: entry.provider) { _ in selection.editing = nil }
+                } else {
+                    ProviderEditor(model: model, draft: ProviderDraft(entry.provider)) {
+                        selection.editing = nil
+                    }.id(entry.provider)
+                }
             } else {
                 let entries = reorder.displayedEntries(for: section)
                 VStack(spacing: 0) {
@@ -499,12 +535,14 @@ struct ProviderList: View {
                     value: entries.map(\.provider.id)
                 )
                 if section.entries.count > 1 {
-                    Text("Arraste pela alça ou use as setas para ordenar as reservas.")
+                    Text(pt ? "Arraste pela alça ou use as setas para ordenar as reservas."
+                         : "Drag the handle or use the arrow keys to reorder backups.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
             if !onboarding {
-                Text("Provedores de decisão e geração podem receber seu comando, textos e imagens da tela.")
+                Text(pt ? "Provedores de decisão e geração podem receber seu comando, textos e imagens da tela."
+                     : "Decision and text providers may receive your command, text and images from your screen.")
                     .font(.callout).foregroundStyle(.secondary)
             }
         }
@@ -521,6 +559,11 @@ struct ProviderBadge: View {
     }
 
     private var placeholder: String? {
+        if entry.type == .claudeCodeSubscription {
+            let pt = SpokenMessages.isPortuguese()
+            guard entry.enabled else { return pt ? "Desativado" : "Disabled" }
+            return ClaudeCodeLabels.status(model.claudeState, portuguese: pt)
+        }
         guard entry.enabled else { return "Desativado" }
         let subscription = entry.type == .chatGPTSubscription
         if subscription, model.chatGPT.phase == .waiting { return "Aguardando login…" }
@@ -601,8 +644,14 @@ private struct ProviderRow: View {
     @Environment(\.accessibilityReduceTransparency) private var opaque
     @Environment(\.colorScheme) private var scheme
 
+    private var providerName: String {
+        let entry = item.provider
+        return entry.type == .claudeCodeSubscription ? NewProvider.claudeCode.title
+            : entry.displayName ?? entry.type.defaultDisplayName
+    }
+
     private func move(_ distance: Int) {
-        let name = item.provider.displayName ?? item.provider.type.defaultDisplayName
+        let name = providerName
         reorder.moveAccessible(
             providerID: item.provider.id,
             name: name,
@@ -616,7 +665,11 @@ private struct ProviderRow: View {
 
     var body: some View {
         let entry = item.provider
-        let name = entry.displayName ?? entry.type.defaultDisplayName
+        let name = providerName
+        let claude = entry.type == .claudeCodeSubscription
+        let english = !SpokenMessages.isPortuguese()
+        let configure = english ? "Configure" : "Configurar"
+        let modelName = claude ? ClaudeCodeLabels.model(entry.model) : entry.model
         let listingError = model.modelListErrors[entry.id]
         let connectionError = entry.enabled ? model.connectionError(for: entry.id) : nil
         let showAccountBelow = entry.type == .chatGPTSubscription && listingError == nil && connectionError == nil
@@ -636,14 +689,16 @@ private struct ProviderRow: View {
                     HStack(spacing: 12) {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(name).font(.headline).lineLimit(1).help(name)
-                            Text((visualIndex == 0 ? "Principal" : "Reserva \(visualIndex)") + " · " + entry.model)
+                            let role = visualIndex == 0 ? (english ? "Primary" : "Principal")
+                                : (english ? "Backup \(visualIndex)" : "Reserva \(visualIndex)")
+                            Text(role + " · " + modelName)
                                 .font(.callout).foregroundStyle(.secondary).lineLimit(1)
                         }.frame(maxWidth: .infinity, alignment: .leading)
                         if !showAccountBelow {
                             ProviderBadge(model: model, entry: entry)
                                 .frame(maxWidth: entry.type == .chatGPTSubscription ? 135 : nil, alignment: .trailing)
                         }
-                        Button("Configurar", action: edit).fixedSize().accessibilityLabel("Configurar " + name)
+                        Button(configure, action: edit).fixedSize().accessibilityLabel(configure + " " + name)
                     }
                     if showAccountBelow {
                         ProviderBadge(model: model, entry: entry)

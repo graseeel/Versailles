@@ -13,13 +13,15 @@ public enum ConfiguredProviderType: String, CaseIterable, Hashable, Codable, Sen
     case apple
     /// The person's own ChatGPT plan, through "Sign in with ChatGPT".
     case chatGPTSubscription
+    /// The person's own Claude plan, through the Claude Code they installed (opt-in, after a risk notice).
+    case claudeCodeSubscription
 
     /// Default provider kind when capabilities alone do not disambiguate it.
     public var defaultKind: ProviderKind {
         switch self {
         case .jev, .geminiDecision:
             return .decision
-        case .openAICompatible, .gemini, .anthropic, .chatGPTSubscription:
+        case .openAICompatible, .gemini, .anthropic, .chatGPTSubscription, .claudeCodeSubscription:
             return .generator
         case .openAISpeech, .apple:
             return .speechToText
@@ -37,6 +39,7 @@ public enum ConfiguredProviderType: String, CaseIterable, Hashable, Codable, Sen
         case .openAISpeech: return "OpenAI Speech"
         case .apple: return "Apple Speech"
         case .chatGPTSubscription: return ChatGPTSubscriptionGenerator.Configuration.defaultDisplayName
+        case .claudeCodeSubscription: return ClaudeCodeGenerator.Configuration.defaultDisplayName
         }
     }
 }
@@ -164,7 +167,7 @@ public struct ConfiguredProvider: Hashable, Codable, Sendable {
         switch type {
         case .jev, .geminiDecision:
             return .decision
-        case .openAICompatible, .gemini, .anthropic, .chatGPTSubscription:
+        case .openAICompatible, .gemini, .anthropic, .chatGPTSubscription, .claudeCodeSubscription:
             return .generator
         case .openAISpeech, .apple:
             if capabilities.contains(.textToSpeech),

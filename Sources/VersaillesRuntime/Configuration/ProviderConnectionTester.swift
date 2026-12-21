@@ -118,13 +118,19 @@ public struct ProviderConnectionTester: Sendable {
     private let transport: any HTTPTransport
     private let chatGPTGate: ChatGPTSessionGate
     private let timeout: Duration
+    private let claudeCodeConsent: ClaudeCodeRiskConsent
+    private let claudeCodeDiscovery: ClaudeCodeDiscovery
 
     public init(
         secretStore: any SecretStore,
         transport: any HTTPTransport,
         timeout: Duration = ProviderConnectionTester.defaultTimeout,
-        chatGPTGate: ChatGPTSessionGate = .shared
+        chatGPTGate: ChatGPTSessionGate = .shared,
+        claudeCodeConsent: ClaudeCodeRiskConsent = ClaudeCodeRiskConsent(),
+        claudeCodeDiscovery: ClaudeCodeDiscovery = ClaudeCodeDiscovery()
     ) {
+        self.claudeCodeConsent = claudeCodeConsent
+        self.claudeCodeDiscovery = claudeCodeDiscovery
         self.chatGPTGate = chatGPTGate
         self.secretStore = secretStore
         self.transport = transport
@@ -151,6 +157,9 @@ public struct ProviderConnectionTester: Sendable {
                 providerID: entry.id, isSuccess: true,
                 message: "Este provedor roda no próprio Mac: não precisa de conexão nem de chave."
             )
+        }
+        if entry.type == .claudeCodeSubscription {
+            return await ClaudeCodeSubscriptionSupport.test(entry, consent: claudeCodeConsent, discovery: claudeCodeDiscovery)
         }
         if entry.type == .jev {
             return Self.report(
@@ -298,6 +307,10 @@ public struct ProviderConnectionTester: Sendable {
         }
         if entry.type == .apple {
             return .loaded([ProviderModelInfo(id: entry.model, displayName: entry.displayName ?? "Apple Speech")])
+        }
+        if entry.type == .claudeCodeSubscription {
+            // Claude Code has no model list command: the default (fast) model and the two larger ones by alias.
+            return .loaded(ClaudeCodeGenerator.Configuration.suggestedModels.map { ProviderModelInfo(id: $0) })
         }
         if entry.type == .jev {
             return .unavailable(Self.report(
@@ -479,7 +492,7 @@ public struct ProviderConnectionTester: Sendable {
             return Self.appendingPath(["v1beta", "models"], to: baseURL, deduplicatingPrefix: ["v1beta"])
         case .jev:
             return Self.appendingPath(["systemone"], to: baseURL)
-        case .apple:
+        case .apple, .claudeCodeSubscription:
             return nil
         }
     }
@@ -636,7 +649,7 @@ public struct ProviderConnectionTester: Sendable {
             return true
         case .openAICompatible, .openAISpeech:
             return !entry.isLoopbackBaseURL
-        case .apple:
+        case .apple, .claudeCodeSubscription:
             return false
         }
     }

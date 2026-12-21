@@ -140,6 +140,7 @@ private struct InvocationEditor: View {
     }
 
     private var title: String {
+        if model.phase == .typing, let question = model.question { return question }
         if model.phase == .typing || model.mode == .textOnly { return MentionPanelStrings.typingTitle() }
         if let announcement = model.announcement { return announcement }
         if model.phase == .listening { return MentionPanelStrings.listeningTitle() }
@@ -204,7 +205,10 @@ private struct InvocationEditor: View {
         VStack(spacing: 10) {
             HStack(spacing: 10) {
                 DobraRibbon().accessibilityHidden(true)
+                // A question asked back can be long: it wraps instead of being cut.
                 Text(title).font(.system(size: 15, weight: .semibold))
+                    .lineLimit(4)
+                    .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
                 if model.phase == .listening && model.mode != .textOnly {
                     levelMeter(palette: palette)

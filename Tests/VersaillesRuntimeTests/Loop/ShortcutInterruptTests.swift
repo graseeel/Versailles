@@ -1,0 +1,45 @@
+import Foundation
+import Testing
+import VersaillesCore
+import VersaillesPlatform
+@testable import VersaillesRuntime
+import VersaillesTestSupport
+
+/// Field report, 21/12/2026: a tap on the shortcut during a request was logged as
+/// `interrupted source=escapeKey`. The shortcut is its own source, in the event and in the pill.
+@Suite("Interrupt from the shortcut", .serialized)
+struct ShortcutInterruptTests {
+    @Test("The shortcut pressed during a turn is reported as the shortcut, not as Escape")
+    func theShortcutIsItsOwnInterruptSource() async {
+        let router = FakeTurnRouter { _, _ in .local(steps: [LoopTestFixtures.step(.wait(milliseconds: 20))]) }
+        let overlay = FakeOverlay()
+        let eventBus = EventBus()
+        let coordinator = SessionCoordinator(
+            dependencies: SessionCoordinator.Dependencies(
+                router: router,
+                gate: FakeStepGate(),
+                executor: FakeStepExecutor(stepDelay: .milliseconds(500)),
+                observer: FakeObserver(),
+                voice: FakeVoiceIO(),
+                overlay: overlay,
+                journal: ActionJournal(),
+                eventBus: eventBus
+            ),
+            configuration: SessionCoordinatorConfiguration(interruptedDisplayDuration: .milliseconds(80)),
+            timeSource: ManualTimeSource().source
+        )
+        let collector = await EventCollector(bus: eventBus)
+
+        await coordinator.handleTranscript(LoopTestFixtures.transcript("devagar"))
+        #expect(await waitUntil { await coordinator.state == .acting })
+
+        await coordinator.interrupt(source: .shortcut)
+        try? await Task.sleep(for: .milliseconds(50))
+
+        #expect(await collector.interrupts() == [.shortcut])
+        #expect(overlay.recordedStates().contains(OverlayStateRecord(state: .interrupted, detail: "Interrompido (atalho)")))
+        #expect(!overlay.recordedStates().contains { $0.detail == "Interrompido (Esc×2)" })
+        await collector.stop()
+        await coordinator.stop()
+    }
+}

@@ -61,6 +61,12 @@ public final class ParakeetSpeechToTextProvider: SpeechToTextProvider, SpeechPre
         try? await inference.prepareForListening()
     }
 
+    /// The press that prepared listening did not become speech (a tap that types, or no microphone): gives back
+    /// what that press loaded, at once, and stops its preparation. Returns whether it released anything.
+    public func listeningNotNeeded() async -> Bool {
+        await inference.listeningAbandoned()
+    }
+
     public func makeSession(locale: String, format: AudioFormat) async throws -> any SpeechToTextSession {
         guard await modelManager.state == .ready else {
             throw VersaillesError.providerUnavailable("Download Parakeet Ultra explicitly before using it")

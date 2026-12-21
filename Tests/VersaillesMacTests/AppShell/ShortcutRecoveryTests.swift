@@ -118,21 +118,54 @@ struct ShortcutRecoveryTests {
         #expect(dismissed == 1)
     }
 
-    @Test func theShortcutClosesAShownErrorAtOnce() async {
+    @Test func theShortcutTurnsAShownErrorIntoTheTypingField() async {
         let model = InvocationPanelModel()
         var dismissed = 0
+        var focused = 0
+        let controller = InvocationPanelController(
+            model: model, voice: RecoveryFailingVoice(), coordinator: RecoveryCoordinatorFake(),
+            idleTimeout: UnexercisedClocks.idleTimeout, failureHold: .milliseconds(80),
+            watchdogSleep: UnexercisedClocks.watchdogSleep,
+            present: {}, dismiss: { dismissed += 1 }, announce: { _ in },
+            focusForTyping: { focused += 1 })
+        controller.open(hold: true)
+        await waitUntil { model.phase == .failed }
+        controller.shortcutPressed()
+        #expect(model.phase == .typing)
+        #expect(model.mode == .textOnly)
+        // What a tap while held says (`endHold(.tap)`), not the error.
+        #expect(model.announcement == InvocationConfiguration.Announcements.textOnlyReady)
+        #expect(controller.isActive)
+        #expect(!controller.isShowingFailure)
+        #expect(focused == 1)
+        // The error's own close (after `failureHold`) does not come later.
+        try? await Task.sleep(for: .milliseconds(200))
+        #expect(model.phase == .typing)
+        #expect(dismissed == 0)
+        controller.cancel()
+        #expect(model.phase == .hidden)
+        #expect(dismissed == 1)
+    }
+
+    @Test func theShortcutClosesAShownErrorWhenTheSessionBehindItStopped() async {
+        let model = InvocationPanelModel()
+        var dismissed = 0
+        var focused = 0
         let controller = InvocationPanelController(
             model: model, voice: RecoveryFailingVoice(), coordinator: RecoveryCoordinatorFake(),
             idleTimeout: UnexercisedClocks.idleTimeout, failureHold: .seconds(30),
             watchdogSleep: UnexercisedClocks.watchdogSleep,
-            present: {}, dismiss: { dismissed += 1 }, announce: { _ in })
-        controller.open()
+            present: {}, dismiss: { dismissed += 1 }, announce: { _ in },
+            focusForTyping: { focused += 1 })
+        controller.open(hold: true)
         await waitUntil { model.phase == .failed }
+        controller.sessionStopped()
         controller.shortcutPressed()
         #expect(model.phase == .hidden)
         #expect(!controller.isActive)
         #expect(dismissed == 1)
-        // Reopening works and the error is gone.
+        #expect(focused == 0)
+        // Reopening works, the error is gone, and a new opening forgets the stopped session.
         controller.open(voiceSkippedInOnboarding: true)
         #expect(model.phase == .typing)
         #expect(model.announcement != "Não foi possível abrir o microfone.")
@@ -206,6 +239,8 @@ struct ShortcutRecoveryTests {
         #expect(model.phase == .failed)
         #expect(model.announcement == "A transcrição não respondeu. Tente de novo.")
         controller.shortcutPressed()
+        #expect(model.phase == .typing)
+        controller.cancel()
         #expect(model.phase == .hidden)
     }
 
@@ -225,6 +260,8 @@ struct ShortcutRecoveryTests {
         await waitUntil { model.phase == .failed }
         #expect(model.announcement == "O microfone não respondeu. Tente de novo.")
         controller.shortcutPressed()
+        #expect(model.phase == .typing)
+        controller.cancel()
         #expect(model.phase == .hidden)
     }
 

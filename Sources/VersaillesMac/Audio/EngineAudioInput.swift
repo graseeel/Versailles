@@ -185,6 +185,9 @@ public final class EngineAudioInput: AudioInput, @unchecked Sendable {
         /// It stops, and is kept, when the last reply ends. Set on the engine queue; cleared there or by a
         /// configuration change.
         var draining: PreparedEngine?
+        /// The voice processing the latest `start` or `prepare` asked for. An engine of the other kind built ahead
+        /// would only be dropped by the next start.
+        var wantedVoiceProcessing: Bool?
         /// Diagnostics of the capture in progress: the first buffer, and the first one with sound.
         var loggedFirstBuffer = false
         var loggedFirstSound = false
@@ -288,6 +291,7 @@ public final class EngineAudioInput: AudioInput, @unchecked Sendable {
             ShortcutTrace.log("prepare skipped: no microphone permission yet", category: "audio")
             return
         }
+        withState { $0.wantedVoiceProcessing = voiceProcessing }
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             engineQueue.async { [self] in
                 defer { continuation.resume() }
@@ -296,17 +300,27 @@ public final class EngineAudioInput: AudioInput, @unchecked Sendable {
         }
     }
 
-    /// Builds an engine and keeps it for the next start, unless one is kept already or a capture is running (or,
-    /// with `waitsForStarts`, starting). The engine is not started: the microphone stays closed. Engine queue only.
+    /// Builds an engine and keeps it for the next start, unless `reasonNotToBuild` finds one is not needed. The
+    /// engine is not started: the microphone stays closed. Engine queue only.
     ///
     /// A replacement does not wait for starts: the start that dropped the engine may still hold its slot for a
     /// moment, and a new start waits on this queue and then reuses what was built.
     private func keepFreshEngine(voiceProcessing: Bool, purpose: String, waitsForStarts: Bool) {
-        let ready = withState { state in
-            state.engine != nil || (waitsForStarts && state.startingGeneration != nil)
-                || state.idle?.voiceProcessing == voiceProcessing
+        // Building an engine without the permission could make the system ask for it: `prepare` never asks.
+        let authorized = permissionProbe.authorizationStatus() == .authorized
+        let reason = withState { state in
+            Self.reasonNotToBuild(
+                voiceProcessing: voiceProcessing, waitsForStarts: waitsForStarts, authorized: authorized,
+                capturing: state.engine != nil, starting: state.startingGeneration != nil,
+                kept: state.idle?.voiceProcessing, draining: state.draining?.voiceProcessing,
+                wanted: state.wantedVoiceProcessing)
         }
-        guard !ready else { return }
+        if let reason {
+            if purpose != "prepare" {
+                ShortcutTrace.log("\(purpose) skipped: \(reason)", category: "audio")
+            }
+            return
+        }
         let began = ContinuousClock.now
         do {
             park(try makeEngine(voiceProcessing: voiceProcessing, began: began, purpose: purpose))
@@ -316,6 +330,33 @@ public final class EngineAudioInput: AudioInput, @unchecked Sendable {
             ShortcutTrace.log("prepare failed: \(ShortcutTrace.describe(error))", level: .warning,
                               category: "audio")
         }
+    }
+
+    /// Why no engine is built ahead now, or nil to build one. `kept` and `draining` are the voice processing of the
+    /// kept engine and of the one still playing a reply (it is kept when the reply ends); `wanted` is what the latest
+    /// `start` or `prepare` asked for.
+    static func reasonNotToBuild(
+        voiceProcessing: Bool, waitsForStarts: Bool, authorized: Bool, capturing: Bool, starting: Bool,
+        kept: Bool?, draining: Bool?, wanted: Bool?
+    ) -> String? {
+        if !authorized { return "no microphone permission" }
+        if capturing { return "a capture is running" }
+        if waitsForStarts, starting { return "a start is in flight" }
+        if kept == voiceProcessing { return "a matching engine is kept" }
+        if draining == voiceProcessing { return "the engine playing a reply will be kept" }
+        if let wanted, wanted != voiceProcessing { return "the latest start asked for voiceProcessing=\(wanted)" }
+        return nil
+    }
+
+    /// The error of a start whose engine did not start. `earlier`: the OSStatus of the kept engine that failed
+    /// first, when this was the one more try with a new engine.
+    static func startFailureMessage(_ description: String, status: Int, earlier: Int?) -> String {
+        "Audio engine failed to start: \(description) (OSStatus \(earlier.map { "\($0), then " } ?? "")\(status))"
+    }
+
+    /// The error of a start that found no input format. `earlier` as in `startFailureMessage`.
+    static func noInputFormatMessage(earlier: Int?) -> String {
+        "No audio input device available" + (earlier.map { " (after OSStatus \($0))" } ?? "")
     }
 
     private func withState<T>(_ body: (inout State) throws -> T) rethrows -> T {
@@ -454,8 +495,9 @@ public final class EngineAudioInput: AudioInput, @unchecked Sendable {
     ///
     /// Never one a capture was set up on that then did not start (a start given up after its tap was put in): reused,
     /// such an engine failed to start every time, in the same millisecond (app-0146.log, 21/12/2026: 8 of 8, each
-    /// right after a tap on the shortcut). It is dropped, and a fresh one is built for the next start. An engine
-    /// nobody set up yet, as `prepare` leaves it, is kept: it starts when reused (app-0005.log: in 0.1 s).
+    /// right after a tap on the shortcut). It is dropped, and a fresh one is built for the next start unless none is
+    /// needed (`reasonNotToBuild`). An engine nobody set up yet, as `prepare` leaves it, is kept: it starts when
+    /// reused (app-0005.log: in 0.1 s).
     private func park(_ prepared: PreparedEngine) {
         if prepared.setUpWithoutStarting {
             let first = !prepared.retired
@@ -483,6 +525,36 @@ public final class EngineAudioInput: AudioInput, @unchecked Sendable {
         if let observer = prepared.observer { NotificationCenter.default.removeObserver(observer) }
         prepared.observer = nil
         prepared.retired = true
+    }
+
+    /// An engine a start gives up on for good. It may be the one still playing a reply (`takeDraining` let go of it):
+    /// its replies end and it stops now, or nothing would ever stop it. Engine queue only.
+    private func discard(_ prepared: PreparedEngine) {
+        dropPlaybacks(of: prepared)
+        if prepared.engine.isRunning { prepared.engine.stop() }
+        retire(prepared)
+        releaseAfterReturning(prepared)
+    }
+
+    /// Holds an engine a start gave up on until the start has returned, then lets it go on this queue: the error
+    /// reaches the pill without waiting for the engine to be torn down. With the lid closed (21/12/2026) the error
+    /// came 0.21 s after one failed engine and 0.53 s after two, with nothing else in the log in between: about
+    /// a quarter of a second per engine with voice processing. It still goes away on the engine queue, never on its
+    /// notification queue (see `configurationChanged`); the log line says how long letting it go took. Engine queue
+    /// only.
+    private func releaseAfterReturning(_ prepared: PreparedEngine) {
+        let held = HeldEngine(prepared)
+        engineQueue.async {
+            let began = ContinuousClock.now
+            held.prepared = nil
+            ShortcutTrace.log("start: failed engine let go in \(ContinuousClock.now - began)", category: "audio")
+        }
+    }
+
+    /// The last reference to a failed engine, for `releaseAfterReturning`. Engine queue only.
+    private final class HeldEngine: @unchecked Sendable {
+        var prepared: PreparedEngine?
+        init(_ prepared: PreparedEngine) { self.prepared = prepared }
     }
 
     /// A capture's engine whose capture is over (stopped, or a start that gave up): it keeps running while a reply
@@ -677,6 +749,7 @@ public final class EngineAudioInput: AudioInput, @unchecked Sendable {
             }
             state.generation += 1
             state.startingGeneration = state.generation
+            state.wantedVoiceProcessing = config.voiceProcessing
             return state.generation
         }
         defer {
@@ -761,11 +834,12 @@ public final class EngineAudioInput: AudioInput, @unchecked Sendable {
 
     /// Engine queue only.
     ///
-    /// `reuse` false: a new engine, after a kept one failed to start (one more try only).
+    /// `reuse` false: a new engine, after a kept one failed to start (one more try only), whose OSStatus is
+    /// `earlierStatus`.
     private func startEngine(
         config: AudioInputConfiguration, desired: AudioFormat, targetFormat: AVAudioFormat,
         claimedGeneration: UInt64, began: ContinuousClock.Instant, cancellation: StartCancellation,
-        reuse: Bool = true
+        reuse: Bool = true, earlierStatus: Int? = nil
     ) throws -> AsyncThrowingStream<AudioChunk, Error> {
         func generationIsCurrent() -> Bool {
             withState { $0.generation == claimedGeneration }
@@ -805,8 +879,8 @@ public final class EngineAudioInput: AudioInput, @unchecked Sendable {
 
         guard hardwareFormat.sampleRate > 0, hardwareFormat.channelCount > 0 else {
             ShortcutTrace.log("start failed: no input device format", level: .error, category: "audio")
-            retire(prepared)
-            throw VersaillesError.providerUnavailable("No audio input device available")
+            discard(prepared)
+            throw VersaillesError.providerUnavailable(Self.noInputFormatMessage(earlier: earlierStatus))
         }
 
         let converter = Self.makeConverter(from: hardwareFormat, to: targetFormat)
@@ -827,9 +901,14 @@ public final class EngineAudioInput: AudioInput, @unchecked Sendable {
 
         // Publish under the claimed generation; if stop() raced us, the
         // generation no longer matches and the engine is never started.
+        // An engine retired by an audio configuration change since it was taken is not set up either: once
+        // published, such a change ends the stream itself (`configurationChanged`), so this closes the gap.
         var superseded = false
+        var inputChanged = false
         lock.lock()
-        if state.generation == claimedGeneration {
+        if state.generation == claimedGeneration, prepared.invalidated {
+            inputChanged = true
+        } else if state.generation == claimedGeneration {
             state.engine = engine
             state.prepared = prepared
             state.converter = converter
@@ -846,6 +925,13 @@ public final class EngineAudioInput: AudioInput, @unchecked Sendable {
             streamContinuation.finish()
             settle(prepared)
             throw VersaillesError.cancelled
+        }
+        guard !inputChanged else {
+            streamContinuation.finish()
+            discard(prepared)
+            ShortcutTrace.log("start failed: the audio input changed before the tap reused=\(reused)",
+                              level: .error, category: "audio")
+            throw VersaillesError.providerUnavailable("The audio input changed while the microphone was opening")
         }
         let generation = claimedGeneration
 
@@ -949,14 +1035,15 @@ public final class EngineAudioInput: AudioInput, @unchecked Sendable {
             // An engine that failed to start is not kept for the next try.
             retire(prepared)
             dropPlaybacks(of: prepared)
+            releaseAfterReturning(prepared)
             if retry {
                 ShortcutTrace.log("start: trying once more with a new engine", level: .warning, category: "audio")
                 return try startEngine(config: config, desired: desired, targetFormat: targetFormat,
                                        claimedGeneration: claimedGeneration, began: began, cancellation: cancellation,
-                                       reuse: false)
+                                       reuse: false, earlierStatus: status)
             }
             throw VersaillesError.providerUnavailable(
-                "Audio engine failed to start: \(error.localizedDescription) (OSStatus \(status))")
+                Self.startFailureMessage(error.localizedDescription, status: status, earlier: earlierStatus))
         }
 
         // A cancel that landed while the engine was starting: a tap on the shortcut comes during the ~50 ms of

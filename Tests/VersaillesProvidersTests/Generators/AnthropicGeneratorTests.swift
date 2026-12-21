@@ -221,10 +221,16 @@ struct AnthropicGeneratorTests {
             transport: transport
         )
 
+        // Cancel only once the stream is open. A fixed sleep raced the generator: under load the cancel came
+        // before the transport stream was opened, nothing was ever cancelled and waitForCancellation() never returned.
+        let (firstEvent, firstEventSeen) = AsyncStream.makeStream(of: Void.self)
         let consumer = Task {
+            defer { firstEventSeen.finish() }
             var caught: VersaillesError?
             do {
-                for try await _ in generator.generate(GenerationRequest(messages: [ChatMessage(role: .user, content: [.text("hi")])])) {}
+                for try await _ in generator.generate(GenerationRequest(messages: [ChatMessage(role: .user, content: [.text("hi")])])) {
+                    firstEventSeen.yield()
+                }
             } catch let error as VersaillesError {
                 caught = error
             } catch {
@@ -233,7 +239,11 @@ struct AnthropicGeneratorTests {
             return caught
         }
 
-        try? await Task.sleep(for: .milliseconds(30))
+        var firstEvents = firstEvent.makeAsyncIterator()
+        guard await firstEvents.next() != nil else {
+            Issue.record("The generator ended before its first event")
+            return
+        }
         consumer.cancel()
         await transport.waitForCancellation()
         let caught = await consumer.value

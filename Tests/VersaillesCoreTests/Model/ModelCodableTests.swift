@@ -109,6 +109,7 @@ import Testing
     try assertRoundTrip(confirmation)
     try assertRoundTrip(AgentState.awaitingConfirmation)
     try assertRoundTrip(InterruptSource.escapeKey)
+    try assertRoundTrip(InterruptSource.shortcut)
     try assertRoundTrip(Permission.inputMonitoring)
     for status in PermissionStatus.allCases {
         try assertRoundTrip(status)

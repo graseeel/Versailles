@@ -44,6 +44,13 @@ final class AppComposition {
     /// leaves `idle` (the panel closed before any turn) publishes nothing, and awaiting it held the
     /// shortcut forever.
     private var invocationWatcher: Task<Void, Never>?
+    /// The session `finishInvocation` is stopping now. The panel's close and the watcher (which sees that stop's own
+    /// `idle`) both finish an invocation: a second stop beside the first sent the pill a second `hide`, which dropped
+    /// the refusal it was holding, or drew "Pronto" over it (field test 7.1, 21/12/2026).
+    private var stoppingSession: SessionCoordinator?
+    /// The recognizer's preparation started by the last press. Cancelled when that press does not become speech, so
+    /// the load it started is given back at once (`voiceNotNeeded`).
+    private var voicePrewarm: Task<Void, Never>?
     private var failureDismissal: Task<Void, Never>?
     private let installedApplications = InstalledAppsCatalog()
     private lazy var applicationsMonitor = InstalledApplicationsMonitor(
@@ -161,7 +168,7 @@ final class AppComposition {
         let voiceSkipped = textOnly || model.state.selectedSpeechEngine == nil || model.state.skippedSteps.contains(.voice)
         ShortcutTrace.log("invocation preparing voice=\(!voiceSkipped) hold=\(holdToTalk)")
         // Load the recognizer in parallel with the checks below and the person speaking.
-        if !voiceSkipped { Task { [model] in await model.prewarmVoice() } }
+        if !voiceSkipped { voicePrewarm = Task { [model] in await model.prewarmVoice() } }
         Task { [self] in
             var currentToStop: SessionCoordinator?
             defer {
@@ -175,6 +182,7 @@ final class AppComposition {
             if let missing = await model.missingPermission(voice: !voiceSkipped) {
                 ShortcutTrace.log("invocation stopped: permissions missing permission=\(missing.rawValue)", level: .warning)
                 if holdToTalk { hold.closed() }
+                if !voiceSkipped { voiceNotNeeded("permission") }
                 showFailure(VoiceProblem.permissionMissing(missing).message(), ticket: ticket)
                 return
             }
@@ -227,7 +235,10 @@ final class AppComposition {
                             onKey: { self?.invocation?.keyPressed() },
                             onCancel: { self?.invocation?.cancel() })
                     },
-                    focusForTyping: { [weak self] in self?.invocationWindow.focusForTyping() })
+                    focusForTyping: { [weak self] in self?.invocationWindow.focusForTyping() },
+                    sessionPillYields: { [weak self] in self?.overlay.yieldToTypingField() },
+                    voiceNotNeeded: { [weak self] reason in self?.voiceNotNeeded(reason) },
+                    microphoneCircumstances: { MicrophoneCircumstances.current() })
                 if let invoked = router as? InvocationFastPathProviding {
                     controller.configureLiveSpeech(fastPath: invoked.invocationFastPath, applicationNames: { [installedApplications] in
                         installedApplications.snapshot().map(\.displayName)
@@ -283,6 +294,14 @@ final class AppComposition {
                 showFailure(VoiceProblem.describing(error).message(), ticket: ticket)
             }
         }
+    }
+
+    /// The press will not become speech (a tap that types, a microphone that is not there, a missing permission):
+    /// its recognizer preparation stops and Parakeet gives back what it loaded, instead of keeping it for 60 s.
+    private func voiceNotNeeded(_ reason: String) {
+        voicePrewarm?.cancel()
+        voicePrewarm = nil
+        Task { [model] in await model.voiceNotNeeded(reason: reason) }
     }
 
     /// Writes an error in the pill for a moment when no invocation could be opened, and keeps it for Settings.
@@ -442,11 +461,17 @@ final class AppComposition {
     }
 
     private func finishInvocation(_ current: SessionCoordinator) async {
-        guard session === current else { return }
+        guard session === current, stoppingSession !== current else { return }
+        stoppingSession = current
+        defer { if stoppingSession === current { stoppingSession = nil } }
         await current.stop()
         guard session === current else { return }
-        // The pill keeps the error on screen; its own close calls back here.
-        if invocation?.isShowingFailure == true { return }
+        // The pill keeps the error on screen; its own close calls back here. The shortcut then only closes it:
+        // nothing typed could reach a stopped session.
+        if invocation?.isShowingFailure == true {
+            invocation?.sessionStopped()
+            return
+        }
         invocationWatcher?.cancel()
         invocationWatcher = nil
         session = nil

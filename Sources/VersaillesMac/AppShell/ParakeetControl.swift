@@ -192,6 +192,8 @@ struct ParakeetService: Sendable {
     let warmUp: @Sendable () async throws -> Void
     let readyProvider: @Sendable () async -> (any SpeechToTextProvider)?
     let voiceResidencyChanged: @Sendable () async -> Void
+    /// The press that prepared listening did not become speech: true when what it loaded was given back.
+    let listeningNotNeeded: @Sendable () async -> Bool
 
     init(
         attribution: String,
@@ -203,7 +205,8 @@ struct ParakeetService: Sendable {
         remove: @escaping @Sendable () async throws -> Void,
         warmUp: @escaping @Sendable () async throws -> Void,
         readyProvider: @escaping @Sendable () async -> (any SpeechToTextProvider)?,
-        voiceResidencyChanged: @escaping @Sendable () async -> Void = {}
+        voiceResidencyChanged: @escaping @Sendable () async -> Void = {},
+        listeningNotNeeded: @escaping @Sendable () async -> Bool = { false }
     ) {
         self.attribution = attribution
         self.size = size
@@ -215,6 +218,7 @@ struct ParakeetService: Sendable {
         self.warmUp = warmUp
         self.readyProvider = readyProvider
         self.voiceResidencyChanged = voiceResidencyChanged
+        self.listeningNotNeeded = listeningNotNeeded
     }
 }
 

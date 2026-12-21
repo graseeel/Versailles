@@ -466,8 +466,17 @@ public final class ShellModel {
     /// shortcut is pressed so it overlaps with permission checks and the person speaking.
     public func prewarmVoice(locale: String = "pt-BR") async {
         guard let providers = try? await resolveVoiceProviders(),
-              let speech = providers.0 as? any SpeechPrewarming else { return }
+              let speech = providers.0 as? any SpeechPrewarming, !Task.isCancelled else { return }
         await speech.prepareForListening(locale: locale)
+    }
+
+    /// The press that prepared the recognizer did not become speech (a tap that types, or a microphone that is not
+    /// there): Parakeet gives back what that press loaded, now instead of after its idle time, and stops that
+    /// press's preparation. A model loaded before the press stays. Fixed words only in the log.
+    public func voiceNotNeeded(reason: String) async {
+        guard state.selectedSpeechEngine == .parakeetLocal, !state.skippedSteps.contains(.voice) else { return }
+        let released = await parakeet.service.listeningNotNeeded()
+        ShortcutTrace.log("voice model not needed reason=\(reason) action=\(released ? "released" : "kept")")
     }
 
     /// The speech providers for the voice the person chose, which is the source of truth: choosing Apple uses

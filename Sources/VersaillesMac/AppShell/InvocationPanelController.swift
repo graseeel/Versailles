@@ -60,12 +60,25 @@ public struct InvocationVoiceAdapter: InvocationVoiceControlling {
     }
 }
 
+/// How a submitted request ended, as far as the panel is concerned.
+public enum InvocationTurnEnding: Hashable, Sendable {
+    /// Done, failed, refused or stopped: the panel closes, as always.
+    case finished
+    /// The assistant asked the person something (the planner's `ask`): the question waits for the answer.
+    case asked
+}
+
 public protocol InvocationTurnCoordinating: Sendable {
     func runTurn(transcript: Transcript) async
+    /// Runs a request typed or spoken in the panel and says how it ended. By default it runs `runTurn` and the turn
+    /// counts as finished.
+    func runSubmittedTurn(transcript: Transcript) async -> InvocationTurnEnding
     /// The final turn after live speech: `createdItemApplication` is the app in which a new note, window or
     /// tab was already created while the person spoke (nil when none was).
     func runTurn(transcript: Transcript, createdItemApplication: AppRef?) async
     func interrupt() async
+    /// Stops the running request, saying what stopped it: the shortcut pressed again, or Escape.
+    func interrupt(source: InterruptSource) async
     /// A partial of the speech still being held, for speculation only; never executes anything.
     func speculate(partial: Transcript) async
 }
@@ -73,8 +86,17 @@ public protocol InvocationTurnCoordinating: Sendable {
 extension InvocationTurnCoordinating {
     public func speculate(partial: Transcript) async {}
 
+    public func runSubmittedTurn(transcript: Transcript) async -> InvocationTurnEnding {
+        await runTurn(transcript: transcript)
+        return .finished
+    }
+
     public func runTurn(transcript: Transcript, createdItemApplication: AppRef?) async {
         await runTurn(transcript: transcript)
+    }
+
+    public func interrupt(source: InterruptSource) async {
+        await interrupt()
     }
 }
 
@@ -87,12 +109,23 @@ public struct InvocationCoordinatorAdapter: InvocationTurnCoordinating {
         await session.runTurn(transcript: transcript)
     }
 
+    /// The session marks the end of a turn that asked with `turnFinished` "ask", buffered before `runTurn` returns.
+    public func runSubmittedTurn(transcript: Transcript) async -> InvocationTurnEnding {
+        let completion = await TurnCompletion(session: session)
+        await session.runTurn(transcript: transcript)
+        return await completion.endedAsking() ? .asked : .finished
+    }
+
     public func runTurn(transcript: Transcript, createdItemApplication: AppRef?) async {
         await session.runTurn(transcript: transcript, createdItemApplication: createdItemApplication)
     }
 
     public func interrupt() async {
         await session.interrupt(source: .escapeKey)
+    }
+
+    public func interrupt(source: InterruptSource) async {
+        await session.interrupt(source: source)
     }
 
     public func speculate(partial: Transcript) async {
@@ -118,6 +151,11 @@ public final class InvocationPanelController {
     private let presentForVoice: (() -> Void)?
     /// The pill became the typing field: it takes the keyboard, with the caret in the field.
     private let focusForTyping: () -> Void
+    /// The session's own pill steps aside when the typing field takes its words over (a question asked back).
+    private let sessionPillYields: () -> Void
+    /// This opening will not use the voice after all (a tap that types, or a microphone that is not there): the
+    /// recognizer the press started loading gives back what it loaded. Called at most once per opening.
+    private let voiceNotNeeded: (String) -> Void
 
     private var session: InvocationSession?
     private var idleTimer: Task<Void, Never>?
@@ -166,11 +204,23 @@ public final class InvocationPanelController {
     private var liveSpeechActionFailed = false
     /// Why the listening ended was written for this opening.
     private var listeningEndLogged = false
+    /// The session behind the pill stopped while an error showed: the shortcut then only closes the error.
+    private var sessionStoppedBehindFailure = false
+    /// The assistant's question written over the typing field, waiting for the answer: no idle timeout meanwhile.
+    private var pendingQuestion: String?
+    /// The last words the session wrote on its pill as an error while a typed request ran. A question asked back
+    /// comes that way (`.error` with the question), and the end of the turn says whether it was one.
+    private var submissionMessage: String?
+    /// `voiceNotNeeded` already ran for this opening.
+    private var voiceReleased = false
     /// The app in front right now (bundle identifier). A new note/window/tab said while holding runs only
     /// once the app this request opened is the one in front.
     private let frontmostApplication: @MainActor () -> String?
     /// How long a new note/window/tab waits for that app to come to the front before going to the final turn.
     private let frontmostLimit: Duration
+    /// Read only after the microphone failed to open, to say why when the Mac can tell (a closed lid). The
+    /// default reads nothing, so a test never depends on the machine it runs on; the app passes the real one.
+    private let microphoneCircumstances: @Sendable () -> MicrophoneCircumstances
 
     public var isActive: Bool { isOpen }
     /// Open in hold mode with the keys still down.
@@ -184,6 +234,8 @@ public final class InvocationPanelController {
     var microphoneListeningForTesting: Bool { microphoneListening }
     /// The task that releases the focus and runs the turn of the last submission.
     var submissionTaskForTesting: Task<Void, Never>? { submissionTask }
+    /// The question waiting in the typing field for its answer (read by tests).
+    var pendingQuestionForTesting: String? { pendingQuestion }
 
     public init(
         model: InvocationPanelModel,
@@ -202,10 +254,13 @@ public final class InvocationPanelController {
         releaseFocus: @escaping @MainActor () async -> Void = {},
         presentForVoice: (() -> Void)? = nil,
         focusForTyping: @escaping () -> Void = {},
+        sessionPillYields: @escaping () -> Void = {},
+        voiceNotNeeded: @escaping (String) -> Void = { _ in },
         frontmostApplication: @escaping @MainActor () -> String? = {
             NSWorkspace.shared.frontmostApplication?.bundleIdentifier
         },
-        frontmostLimit: Duration = .seconds(2)
+        frontmostLimit: Duration = .seconds(2),
+        microphoneCircumstances: @escaping @Sendable () -> MicrophoneCircumstances = { .unread }
     ) {
         self.model = model
         self.voice = voice
@@ -223,8 +278,11 @@ public final class InvocationPanelController {
         self.releaseFocus = releaseFocus
         self.presentForVoice = presentForVoice
         self.focusForTyping = focusForTyping
+        self.sessionPillYields = sessionPillYields
+        self.voiceNotNeeded = voiceNotNeeded
         self.frontmostApplication = frontmostApplication
         self.frontmostLimit = frontmostLimit
+        self.microphoneCircumstances = microphoneCircumstances
         model.configure(
             draftChanged: { [weak self] in self?.textChanged($0) },
             submit: { [weak self] in self?.handle(.submitPressed) },
@@ -258,7 +316,9 @@ public final class InvocationPanelController {
         liveSpeechFinalHandled = false
         liveSpeechCreatedItem = nil
         liveSpeechActionFailed = false
+        sessionStoppedBehindFailure = false
         listeningEndLogged = false
+        voiceReleased = false
         model.resetComposer()
         let mode = holding ? InvocationMode.voiceOnly : mode
         model.update(phase: .ready, mode: mode, announcement: nil, audioLevel: 0)
@@ -288,6 +348,7 @@ public final class InvocationPanelController {
             finalVoiceTranscript = nil
             resetLiveSpeech()
             stopMicrophone()
+            releaseVoice("tap")
             var typing = InvocationSession(configuration: .init(mode: .textOnly, idleTimeout: idleTimeout))
             let effects = typing.start()
             session = typing
@@ -314,11 +375,40 @@ public final class InvocationPanelController {
         }
     }
 
+    /// A press of the shortcut while open. On a shown error it opens the typing field at once (decided on 21/12/2026:
+    /// with the lid closed the pill says "Toque no atalho para digitar"), unless the session behind it stopped.
     public func shortcutPressed() {
         guard isOpen else { return }
-        if failureTask != nil { close(); return }
+        if failureTask != nil {
+            if sessionStoppedBehindFailure { close() } else { typeAfterFailure() }
+            return
+        }
         logListeningEnd("shortcut")
         handle(.shortcutPressed)
+    }
+
+    /// The app stopped the session while the pill shows an error (it keeps the error on screen until it closes):
+    /// nothing typed could be sent, so the shortcut closes the error instead of opening the typing field.
+    public func sessionStopped() {
+        guard isOpen else { return }
+        sessionStoppedBehindFailure = true
+    }
+
+    /// From a shown error to the typing field, as a tap does while held (`endHold(.tap)`). The microphone stays
+    /// closed; the error leaves the pill and does not close it later.
+    private func typeAfterFailure() {
+        failureTask?.cancel()
+        failureTask = nil
+        holding = false
+        holdReleased = false
+        finishWhenListening = false
+        ShortcutTrace.log("shortcut on a shown error: typing")
+        model.update(phase: model.phase, mode: model.mode, announcement: nil, audioLevel: 0)
+        var typing = InvocationSession(configuration: .init(mode: .textOnly, idleTimeout: idleTimeout))
+        let effects = typing.start()
+        session = typing
+        execute(effects)
+        focusForTyping()
     }
 
     public func prepareVoice() async {
@@ -357,6 +447,30 @@ public final class InvocationPanelController {
         liveSpeechQueueTask?.cancel()
         await liveSpeechQueueTask?.value
         await submissionTask?.value
+    }
+
+    /// What stopped the request when the panel closed during it: the shortcut pressed again closes it as
+    /// `interrupted`; Escape and the close button stay Escape, as before (Field report, 21/12/2026: a tap on the
+    /// shortcut was logged as `source=escapeKey`).
+    /// Where the time between the Enter and the turn goes, before the coordinator's own `turn mark=thinking`:
+    /// the submission task's start (the main thread) and the screen given back (`releaseFocus`, at most 600 ms).
+    /// Field test 1.6, 21/12/2026: 3.0 s from the Enter to "thinking" once, 11 to 49 ms in 32 other sends.
+    nonisolated static func submitTimingLine(
+        entered: ContinuousClock.Instant, started: ContinuousClock.Instant, released: ContinuousClock.Instant,
+        front: String?
+    ) -> String {
+        func milliseconds(_ from: ContinuousClock.Instant, _ to: ContinuousClock.Instant) -> Int64 {
+            let parts = from.duration(to: to).components
+            return parts.seconds * 1000 + parts.attoseconds / 1_000_000_000_000_000
+        }
+        return "submit: screen given back after=\(milliseconds(entered, released)) ms "
+            + "(task start \(milliseconds(entered, started)) ms, release \(milliseconds(started, released)) ms) "
+            + "front=\(front ?? "?")"
+    }
+
+    nonisolated static func interruptSource(closing state: InvocationState?) -> InterruptSource {
+        if case .closed(.interrupted) = state { return .shortcut }
+        return .escapeKey
     }
 
     private func textChanged(_ text: String) {
@@ -400,7 +514,8 @@ public final class InvocationPanelController {
                 }
             case .cancelSubmission:
                 submissionTask?.cancel()
-                Task { [coordinator] in await coordinator.interrupt() }
+                let source = Self.interruptSource(closing: session?.state)
+                Task { [coordinator] in await coordinator.interrupt(source: source) }
             case let .announce(text):
                 model.update(phase: model.phase, mode: model.mode, announcement: text, audioLevel: 0)
                 announce(text)
@@ -417,13 +532,13 @@ public final class InvocationPanelController {
         let began = ContinuousClock.now
         let manualEndpointing = holding
         ShortcutTrace.log("microphone starting")
-        microphoneTask = Task { [weak self, voice, microphoneLimit, audioLimit, watchdogSleep] in
+        microphoneTask = Task { [weak self, voice, microphoneLimit, audioLimit, watchdogSleep, microphoneCircumstances] in
             // `startListening` runs the audio engine setup on a background queue and cannot be cancelled.
             // If it never returns, the pill says so instead of waiting in "Pronto" with no microphone.
             let watchdog = Task { [weak self] in
                 do { try await watchdogSleep(microphoneLimit) } catch { return }
                 ShortcutTrace.log("microphone start did not return within \(microphoneLimit)", level: .error)
-                self?.fail("O microfone não respondeu. Tente de novo.")
+                self?.failWithoutMicrophone("O microfone não respondeu. Tente de novo.")
             }
             defer { watchdog.cancel() }
             await voice.setManualEndpointing(manualEndpointing)
@@ -438,7 +553,12 @@ public final class InvocationPanelController {
                 return
             } catch {
                 ShortcutTrace.log("microphone start failed: \(ShortcutTrace.describe(error))", level: .error)
-                self?.fail("Não foi possível abrir o microfone.")
+                // Only here, after the failure: whether the Mac can say why, off the main thread.
+                let circumstances = await Task.detached { microphoneCircumstances() }.value
+                ShortcutTrace.log(circumstances.logLine, level: .warning)
+                // A tap during the reading turned the pill into the typing field: leave it.
+                guard !Task.isCancelled else { return }
+                self?.failWithoutMicrophone(circumstances.message())
                 return
             }
             guard let self, !Task.isCancelled, isOpen, failureTask == nil else {
@@ -448,7 +568,7 @@ public final class InvocationPanelController {
             let elapsed = ContinuousClock.now - began
             guard await voice.isListeningNow else {
                 ShortcutTrace.log("microphone start returned without listening", level: .error)
-                fail("O microfone não abriu. Tente de novo.")
+                failWithoutMicrophone("O microfone não abriu. Tente de novo.")
                 return
             }
             ShortcutTrace.log("microphone started in \(elapsed)")
@@ -464,7 +584,7 @@ public final class InvocationPanelController {
                 do { try await watchdogSleep(audioLimit) } catch { return }
                 guard let self, isOpen, !heardAudio, !holdReleased, microphoneTask != nil else { return }
                 ShortcutTrace.log("no audio level within \(audioLimit) of the microphone opening", level: .error)
-                fail("O microfone não está mandando som. Confira a entrada de áudio.")
+                failWithoutMicrophone("O microfone não está mandando som. Confira a entrada de áudio.")
             }
         }
     }
@@ -772,16 +892,56 @@ public final class InvocationPanelController {
         finalVoiceTranscript = nil
         resetLiveSpeech()
         stopMicrophone()
+        submissionMessage = nil
+        if pendingQuestion != nil {
+            pendingQuestion = nil
+            model.showQuestion(nil)
+        }
+        let entered = ContinuousClock.now
         submissionTask = Task { [weak self, coordinator, releaseFocus] in
+            let started = ContinuousClock.now
             await releaseFocus()
+            ShortcutTrace.log(Self.submitTimingLine(
+                entered: entered, started: started, released: .now,
+                front: NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+            ))
             guard !Task.isCancelled else { return }
-            await coordinator.runTurn(transcript: transcript)
+            let ending = await coordinator.runSubmittedTurn(transcript: transcript)
             guard !Task.isCancelled else { return }
-            self?.handle(.submissionFinished)
+            self?.submissionFinished(ending, kind: kind)
         }
         model.update(phase: .submitting, mode: model.mode,
                      announcement: model.announcement, audioLevel: 0)
-        _ = kind
+    }
+
+    /// A typed request that ended asking the person something keeps the question on screen until the answer;
+    /// any other end closes the panel, as before.
+    private func submissionFinished(_ ending: InvocationTurnEnding, kind: InvocationInputKind) {
+        let message = submissionMessage
+        submissionMessage = nil
+        guard ending == .asked, kind == .text, let question = message, isOpen, failureTask == nil,
+              case .submitting = session?.state else {
+            handle(.submissionFinished)
+            return
+        }
+        waitForAnswer(question)
+    }
+
+    /// The typing field opens again under the question, with no idle timeout: the answer goes to the same session
+    /// as a new request, and Escape or the close button end the invocation (field test M5, 21/12/2026: the question
+    /// went away with the pill about 6 s later, before anyone could answer it).
+    private func waitForAnswer(_ question: String) {
+        ShortcutTrace.log("turn ended asking: the question waits in the typing field")
+        pendingQuestion = question
+        sessionPillYields()
+        model.resetComposer()
+        model.showQuestion(question)
+        var typing = InvocationSession(configuration: .init(mode: .textOnly, idleTimeout: idleTimeout))
+        _ = typing.start()
+        session = typing
+        present()
+        synchronize()
+        focusForTyping()
     }
 
     private func synchronize() {
@@ -824,7 +984,7 @@ public final class InvocationPanelController {
     private func rescheduleTimer() {
         idleTimer?.cancel()
         idleTimer = nil
-        guard isOpen, let remaining = session?.remainingTimeout else { return }
+        guard isOpen, pendingQuestion == nil, let remaining = session?.remainingTimeout else { return }
         idleTimer = Task { [weak self] in
             do { try await Task.sleep(for: remaining) } catch { return }
             guard let self, var invocation = session else { return }
@@ -867,8 +1027,11 @@ public final class InvocationPanelController {
         levelTask = nil
         errorTask = nil
         finalVoiceTranscript = nil
+        pendingQuestion = nil
+        submissionMessage = nil
         resetLiveSpeech()
         model.resetComposer()
+        model.showQuestion(nil)
         model.update(phase: .hidden, mode: model.mode, announcement: nil, audioLevel: 0)
         dismiss()
     }
@@ -878,6 +1041,10 @@ public final class InvocationPanelController {
     /// interruption is written in it as information; the hold goes on, and only the release ends it. A confirmation
     /// is never taken: it must be seen.
     public func absorbSessionState(_ state: AgentState, detail: String?) -> Bool {
+        if isOpen, case .submitting(.text) = session?.state, state == .error,
+           let detail, !detail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            submissionMessage = detail
+        }
         guard isOpen, holding, failureTask == nil else { return false }
         switch state {
         case .awaitingConfirmation:
@@ -904,6 +1071,21 @@ public final class InvocationPanelController {
         guard isOpen, !listeningEndLogged, let session, session.configuration.mode != .textOnly else { return }
         listeningEndLogged = true
         ShortcutTrace.log("listening ended reason=\(reason)")
+    }
+
+    /// The microphone is not there for this opening (it did not open, answer or send sound; a closed lid): the
+    /// error is written as any other, and the recognizer the press started loading gives back what it loaded.
+    private func failWithoutMicrophone(_ message: String) {
+        guard isOpen, failureTask == nil else { return }
+        releaseVoice("microphone")
+        fail(message)
+    }
+
+    /// Once per opening: this opening will not use the voice, so the press's recognizer load is not kept for it.
+    private func releaseVoice(_ reason: String) {
+        guard !voiceReleased else { return }
+        voiceReleased = true
+        voiceNotNeeded(reason)
     }
 
     /// Writes the error in the pill for `failureHold`, then closes. The panel never vanishes without saying why.

@@ -34,6 +34,7 @@ private actor InvocationCoordinatorFake: InvocationTurnCoordinating {
     /// Per turn: the app a live-speech new note was created in, as passed to the final turn.
     private(set) var createdItems: [String?] = []
     private(set) var interruptions = 0
+    private(set) var interruptSources: [InterruptSource] = []
 
     func runTurn(transcript: Transcript) async {
         transcripts.append(transcript)
@@ -45,6 +46,10 @@ private actor InvocationCoordinatorFake: InvocationTurnCoordinating {
         createdItems.append(createdItemApplication?.bundleID)
     }
     func interrupt() async { interruptions += 1 }
+    func interrupt(source: InterruptSource) async {
+        interruptions += 1
+        interruptSources.append(source)
+    }
 }
 
 @Suite @MainActor
@@ -499,9 +504,54 @@ struct InvocationPanelControllerTests {
         model.submit()
         controller.cancel()
         await waitUntil("coordinator interruption") { await coordinator.interruptions == 1 }
+        #expect(await coordinator.interruptSources == [.escapeKey])
         #expect(model.phase == .hidden)
         #expect(!controller.hasIdleTimer)
         _ = voice
+    }
+
+    /// Field report, 21/12/2026: a tap on the shortcut during a request was logged as `source=escapeKey`.
+    @Test func theShortcutDuringASubmissionInterruptsAsTheShortcut() async {
+        let (controller, model, _, coordinator) = fixture()
+        controller.open(voiceSkippedInOnboarding: true)
+        model.draft = "abre o Finder"
+        model.submit()
+        controller.shortcutPressed()
+        await waitUntil("coordinator interruption") { await coordinator.interruptions == 1 }
+        #expect(await coordinator.interruptSources == [.shortcut])
+        #expect(model.phase == .hidden)
+    }
+
+    @Test func escapeDuringASubmissionStillInterruptsAsEscape() async {
+        let (controller, model, _, coordinator) = fixture()
+        controller.open(voiceSkippedInOnboarding: true)
+        model.draft = "abre o Finder"
+        model.submit()
+        controller.escapePressed()
+        await waitUntil("coordinator interruption") { await coordinator.interruptions == 1 }
+        #expect(await coordinator.interruptSources == [.escapeKey])
+    }
+
+    /// Field test 1.6, 21/12/2026: 3.0 s from the Enter to "thinking" once. The send now says how long the task
+    /// took to start (the main thread) and how long the screen took to be given back.
+    @Test func theSendSaysWhereItsTimeWent() {
+        let entered = ContinuousClock.now
+        let line = InvocationPanelController.submitTimingLine(
+            entered: entered, started: entered.advanced(by: .milliseconds(3)),
+            released: entered.advanced(by: .milliseconds(612)), front: "com.apple.Notes"
+        )
+        #expect(line == "submit: screen given back after=612 ms (task start 3 ms, release 609 ms) front=com.apple.Notes")
+        let unknown = InvocationPanelController.submitTimingLine(
+            entered: entered, started: entered, released: entered, front: nil
+        )
+        #expect(unknown == "submit: screen given back after=0 ms (task start 0 ms, release 0 ms) front=?")
+    }
+
+    @Test func onlyTheShortcutsOwnCloseReasonMapsToTheShortcut() {
+        #expect(InvocationPanelController.interruptSource(closing: .closed(.interrupted)) == .shortcut)
+        #expect(InvocationPanelController.interruptSource(closing: .closed(.escaped)) == .escapeKey)
+        #expect(InvocationPanelController.interruptSource(closing: .closed(.timedOut)) == .escapeKey)
+        #expect(InvocationPanelController.interruptSource(closing: nil) == .escapeKey)
     }
 }
 

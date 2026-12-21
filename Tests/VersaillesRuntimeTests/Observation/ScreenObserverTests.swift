@@ -1744,7 +1744,9 @@ struct ScreenObserverTests {
         let secret = "s3cr3t-value"
         let expected = "<hidden len=\(secret.count)>"
 
-        // N2: flat following staticText("Password") sibling hides the preceding field.
+        // N2: flat following staticText("Password") sibling hides the preceding field. Hidden, not secure: the
+        // field has its own label and the password text comes after it, so it labels the next field (a "Nome" before
+        // "Senha" must take a set-value; test 7.1, 21/12/2026).
         do {
             let app = makeApp("FlatNext", pid: 601)
             let field = makeElement("n2-field", role: .textField, rawRole: "AXTextField", label: "Value", value: secret)
@@ -1756,7 +1758,7 @@ struct ScreenObserverTests {
             )
             let obs = try await observer.currentDetailedObservation()
             #expect(obs.update.snapshot.elements.first { $0.id == field.id }?.value == expected)
-            #expect(obs.metadata.secureElementIDs.contains(field.id))
+            #expect(!obs.metadata.secureElementIDs.contains(field.id))
             #expect(obs.metadata.hiddenValueElementIDs.contains(field.id))
             await observer.stop()
         }
@@ -1797,8 +1799,14 @@ struct ScreenObserverTests {
             let obs = try await observer.currentDetailedObservation()
             for id in ["n4-before", "n3b-pw", "n3b-confirm"] {
                 #expect(obs.update.snapshot.elements.first { $0.id == ElementID(rawValue: id) }?.value == expected)
+            }
+            // Secure: the password field and the field right after it. "Before" (labeled, ahead of the password
+            // field) stays hidden but is not a password field (21/12/2026).
+            for id in ["n3b-pw", "n3b-confirm"] {
                 #expect(obs.metadata.secureElementIDs.contains(ElementID(rawValue: id)))
             }
+            #expect(!obs.metadata.secureElementIDs.contains(ElementID(rawValue: "n4-before")))
+            #expect(obs.metadata.hiddenValueElementIDs.contains(ElementID(rawValue: "n4-before")))
             await observer.stop()
         }
 

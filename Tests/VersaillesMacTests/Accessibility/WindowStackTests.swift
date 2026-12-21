@@ -15,9 +15,12 @@ private let screen = Rect(x: 0, y: 0, width: 1_440, height: 900)
 private let point = Point(x: 300, y: 300)
 private let targetWindow = Window(ownerPID: target, frame: Rect(x: 100, y: 100, width: 800, height: 600), alpha: 1, ownerName: "Mail")
 
-private func covering(_ windows: [Window], approved: pid_t = target) -> Window? {
+private func covering(
+    _ windows: [Window], approved: pid_t = target, at clickPoint: Point = point, mouseTarget: Int? = nil
+) -> Window? {
     OwnProcessAccessibility.foreignWindowTakingTheMouse(
-        at: point, approvedPID: approved, in: windows, screens: [screen], ownPID: ownPID
+        at: clickPoint, approvedPID: approved, in: windows, screens: [screen], mouseTarget: mouseTarget,
+        ownPID: ownPID
     )
 }
 
@@ -63,4 +66,64 @@ private func covering(_ windows: [Window], approved: pid_t = target) -> Window? 
 @Test func aTransparentWindowOfAnotherAppStillCountsBecauseTheListCannotTellItLetsTheMouseThrough() {
     let invisible = Window(ownerPID: 77, frame: screen, alpha: 0, ownerName: "Helper")
     #expect(covering([invisible, targetWindow]) == invisible)
+}
+
+// Round 6 (21/12/2026): the window server's own hit test says which window takes the mouse at the point. A
+// full-screen window of screencaptureui (layer 24, alpha 1) stayed in front of every app for 28 hours and let
+// every click through, while the list alone made it cover every click by coordinates.
+
+private let captureOverlay = Window(
+    ownerPID: 59_530, frame: screen, alpha: 1, layer: 24, ownerName: "screencaptureui", windowNumber: 10_908
+)
+private let numberedTarget = Window(
+    ownerPID: target, frame: Rect(x: 100, y: 100, width: 800, height: 600), alpha: 1, ownerName: "Mail",
+    windowNumber: 31_613
+)
+
+@Test func aFullScreenWindowTheMousePassesThroughDoesNotCoverTheApp() {
+    #expect(covering([captureOverlay, numberedTarget], mouseTarget: 31_613) == nil)
+    // Without the window server's answer it still counts: a refused click is the safe mistake.
+    #expect(covering([captureOverlay, numberedTarget]) == captureOverlay)
+}
+
+@Test func theSameWindowCoversWhenTheWindowServerSaysItTakesTheClick() {
+    #expect(covering([captureOverlay, numberedTarget], mouseTarget: 10_908) == captureOverlay)
+}
+
+@Test func aWindowBehindAPassThroughOverlayThatTakesTheClickStillCovers() {
+    let panel = Window(
+        ownerPID: 77, frame: Rect(x: 250, y: 250, width: 200, height: 120), alpha: 1, layer: 3,
+        ownerName: "Atualizador", windowNumber: 500
+    )
+    #expect(covering([captureOverlay, panel, numberedTarget], mouseTarget: 500) == panel)
+}
+
+@Test func aMouseTargetTheListDoesNotHaveLeavesEveryWindowCounting() {
+    // The desktop, say, which the list leaves out: nothing tells whether the overlay lets the mouse through.
+    #expect(covering([captureOverlay, numberedTarget], mouseTarget: 4_242) == captureOverlay)
+}
+
+@Test func theMenuBarAsTheMouseTargetStillHandsTheClickToTheApp() {
+    let menuBar = Window(
+        ownerPID: 410, frame: Rect(x: 0, y: 0, width: 1_440, height: 33), alpha: 1, layer: 24,
+        ownerName: "Window Server", windowNumber: 6
+    )
+    let inTheMenuBar = Point(x: 700, y: 15)
+    #expect(covering([captureOverlay, menuBar, numberedTarget], at: inTheMenuBar, mouseTarget: 6) == nil)
+}
+
+@Test func anOwnWindowTheWindowServerSaysTakesTheClickCovers() {
+    let pill = Window(
+        ownerPID: ownPID, frame: Rect(x: 250, y: 250, width: 400, height: 150), alpha: 1, layer: 1_000,
+        windowNumber: 35_459
+    )
+    #expect(covering([pill, numberedTarget], mouseTarget: 35_459) == pill)
+    // Our own windows the mouse passes through (the drawn cursor, the highlight) stay out.
+    #expect(covering([pill, numberedTarget], mouseTarget: 31_613) == nil)
+}
+
+@Test func theHitTestPointIsFlippedIntoAppKitScreenCoordinates() {
+    let flipped = OwnProcessAccessibility.appKitScreenPoint(for: Point(x: 100, y: 33), primaryScreenHeight: 982)
+    #expect(flipped.x == 100)
+    #expect(flipped.y == 949)
 }

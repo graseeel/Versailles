@@ -17,6 +17,12 @@ public enum SpokenMessages: Sendable {
             : "The window changed while I was about to click. Try again."
     }
 
+    /// The first Esc while a request runs: stopping takes a second Esc within the window (Esc is not taken from
+    /// other apps on one press), and the pill says so while that window is open (test 5.1, 21/12/2026).
+    public static func pressEscapeAgainToStop(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages) ? "Aperte Esc de novo para parar" : "Press Esc again to stop"
+    }
+
     /// A drag was interrupted halfway and given up (Esc, pointer back to where it began, then released).
     public static func dragStopped(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
         isPortuguese(preferredLanguages) ? "Parei o arraste no meio." : "I stopped the drag halfway."

@@ -63,7 +63,7 @@ private func evaluate(_ action: Action, origin: ActionOrigin, flows: Set<Sensiti
 
     let thrice = evaluate(.typeText(text: "a\nb\r\nc\r", into: .element(field)), origin: .planner)
     #expect(thrice.summary.contains("apertar Return 3 vezes"))
-    // The text itself never reaches the summary.
+    // The text is shown on one line, never with its line breaks.
     #expect(!thrice.summary.contains("a\nb"))
 }
 

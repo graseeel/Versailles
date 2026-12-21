@@ -376,6 +376,10 @@ public enum RiskClassifier {
                 return (.medium, [.possibleDataLoss])
             }
             return (.low, [])
+        case "delete" where combo.modifiers.isEmpty && isListItem(context.target.element),
+             "forward-delete" where combo.modifiers.isEmpty && isListItem(context.target.element):
+            // On a selected note, message or reminder the key deletes the item, not a letter (G4, 21/12/2026).
+            return (.medium, [.possibleDataLoss])
         case "q" where combo.modifiers == [.command]:
             return (.medium, [.possibleDataLoss])
         case "escape" where combo.modifiers.contains(.command) && combo.modifiers.contains(.option):
@@ -620,6 +624,10 @@ public enum RiskClassifier {
         }
 
         return (.low, [])
+    }
+
+    private static func isListItem(_ element: ScreenElement?) -> Bool {
+        element?.role == .row || element?.role == .cell
     }
 
     private static func isTextInput(_ element: ScreenElement?) -> Bool {

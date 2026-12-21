@@ -41,7 +41,8 @@ public struct SafetyGate: Sendable {
         // paste, open an app or an address, type personal data, any medium or high risk) is refused with no
         // confirmation. Common steps (scroll, read, click a link, search) go on.
         if risk != .blocked, SuspiciousScreenTextPolicy.isSuspicious(injectionProbability, policy: policy),
-           SuspiciousScreenTextPolicy.isRisky(step, risk: classification.risk, context: context) {
+           SuspiciousScreenTextPolicy.isRisky(step, risk: classification.risk, context: context,
+                                              applicationNamedByPerson: applicationNameFromUserRequest) {
             risk = .blocked
             reasons = [.suspiciousScreenText] + classification.reasons
         }
@@ -287,6 +288,10 @@ public struct SafetyGate: Sendable {
             case .block:
                 return "Bloquear \(action)"
             }
+        }
+        if verdict == .confirm {
+            // A question the person answers with a yes or no, in their words (M10).
+            return ConfirmationQuestion.text(for: step.action, context: context)
         }
         let target: String
         if verdict != .block,

@@ -554,8 +554,9 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
     /// are own windows too, and the mouse goes through them, so there the request goes to the application of
     /// the element instead: that still finds its dialogs and popovers, but not another application's window.
     /// An own window that takes the mouse always counts as covering. So does a window of another
-    /// application that the window list puts first at the point, which the request to the element's
-    /// application alone would miss; a list that cannot be read counts as covering too.
+    /// application that takes the mouse at the point, which the request to the element's application alone
+    /// would miss: the window server's hit test says which window that is, and without it the first one the
+    /// window list has there counts. A list that cannot be read counts as covering too.
     public func pin(_ approved: ScreenElement, at point: Point) async throws -> ScreenElement {
         try validateHitTestPoint(point)
         let live = try await pin(approved)
@@ -569,6 +570,7 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
                   approvedPID: app.pid,
                   in: windows,
                   screens: await environment.displayFrames(),
+                  mouseTarget: await environment.windowTakingTheMouse(point),
                   ownPID: ownProcessID
               ) == nil else {
             throw covered

@@ -480,6 +480,7 @@ public struct ActionExecutor: Sendable {
                     approvedDropTarget: approvedDropTarget,
                     approvedApplication: approvedApplication,
                     openURLWith: openURLWith,
+                    replacingAllowed: step.userAskedToReplaceText,
                     style: style,
                     tracker: tracker,
                     pointer: pointer
@@ -608,6 +609,7 @@ public struct ActionExecutor: Sendable {
         approvedDropTarget: ScreenElement?,
         approvedApplication: AppRef?,
         openURLWith: AppRef?,
+        replacingAllowed: Bool,
         style: ActionStyle,
         tracker: StepMetadataTracker,
         pointer: StepPointer
@@ -733,8 +735,23 @@ public struct ActionExecutor: Sendable {
             let element = try await pinElement(elementID, approvedTarget: approvedTarget)
             await tracker.setPreviousValue(element.value)
             try Task.checkCancellation()
+            let written: String
+            switch ExistingTextProtection.decide(
+                newValue: value, element: element, replacingAllowed: replacingAllowed
+            ) {
+            case .replace:
+                written = value
+            case let .append(whole):
+                logSink?.log(.info, category: "ActionExecutor",
+                             "set-value converted to append: kept existing text element=\(elementID.rawValue)")
+                written = whole
+            case .refuse:
+                logSink?.log(.info, category: "ActionExecutor",
+                             "set-value refused: existing text unreadable element=\(elementID.rawValue)")
+                throw VersaillesError.invalidInput(ExistingTextProtection.refusalReason)
+            }
             await tracker.use(.accessibility)
-            try await accessibility.setValue(value, on: element.id)
+            try await accessibility.setValue(written, on: element.id)
             await tracker.markEffectApplied()
 
         case let .wait(milliseconds):

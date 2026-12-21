@@ -59,7 +59,7 @@ struct SetupGlass: View {
     }
 
     private var highlights: some View {
-        let frost = scheme == .dark ? Color(dobra: 0x19191b) : Color(dobra: 0xfbf9f5)
+        let frost = scheme == .dark ? Color(dobra: 0x111c22) : Color(dobra: 0xf6fcff)
         return Canvas { context, size in
             context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(frost.opacity(0.18)))
             let w = size.width, h = size.height
@@ -74,7 +74,7 @@ struct SetupGlass: View {
                     p.addLine(to: CGPoint(x: 0, y: h))
                     p.closeSubpath()
                 }
-                context.fill(fold, with: .linearGradient(Gradient(colors: [Color(dobra: 0xb18a50).opacity(0.09),
+                context.fill(fold, with: .linearGradient(Gradient(colors: [Color(dobra: 0x599298).opacity(0.09),
                     .clear, .white.opacity(0.055)]), startPoint: CGPoint(x: 0, y: y),
                     endPoint: CGPoint(x: w, y: y)))
             }

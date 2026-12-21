@@ -8,6 +8,7 @@ final class PillSignals {
     var pointing = false
     var settled = false
     var confirmationControlsInstalled = false
+    var topExtension: CGFloat = 0
 }
 
 enum PillControls {
@@ -152,7 +153,7 @@ struct DobraPill: View {
 
     var body: some View {
         if needsTimeline {
-            TimelineView(.animation(minimumInterval: signals.settled ? 1 / 30 : 1 / 60)) { _ in
+            TimelineView(.animation(minimumInterval: 1 / 120)) { _ in
                 pill(at: CACurrentMediaTime())
             }
         } else {
@@ -161,16 +162,33 @@ struct DobraPill: View {
         }
     }
 
+    // SubmittedPill already morphs the editor into a capsule. A simultaneous HUD
+    // entrance would draw the 56 pt notch drop over its label in another window.
+    private let editorVisible = NSApp?.windows.contains {
+        $0.isVisible && $0.contentView is NSHostingView<InvocationPanel>
+    } ?? false
+
     var needsTimeline: Bool {
-        !signals.settled || (state == .thinking && !motion.reduced)
+        !signals.settled
+    }
+
+    func presentationFrame(at now: TimeInterval) -> DobraMotion.Frame {
+        guard !motion.reduced, motion.opening || motion.closing,
+              editorVisible || state == .thinking || state == .interrupted else {
+            return motion.frame(at: now)
+        }
+        let fade = DobraMotion.ease((now - motion.start) / 0.16)
+        return DobraMotion.Frame(width: motion.closing ? motion.fromWidth : motion.toWidth,
+                                 dropTime: nil, opacity: motion.closing ? 1 - fade : fade,
+                                 contentOpacity: 1)
     }
 
     private func pill(at now: TimeInterval) -> some View {
-        let frame = motion.frame(at: now)
+        let frame = presentationFrame(at: now)
         let palette = palette
         return ZStack(alignment: .top) {
             if let t = frame.dropTime {
-                GlassDrop(time: t, theme: theme)
+                GlassDrop(time: t, theme: theme).padding(.top, signals.topExtension)
                     .opacity((1 - frame.opacity) * DobraMotion.ease(t / 0.09))
             }
             ZStack {
@@ -185,7 +203,8 @@ struct DobraPill: View {
             .shadow(color: palette.primaryShadowColor, radius: 16, y: 12)
             .shadow(color: palette.secondaryShadowColor, radius: 4, y: 4)
             .opacity(frame.opacity)
-            .padding(.top, 36)
+            .offset(y: frame.verticalOffset)
+            .padding(.top, 36 + signals.topExtension)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
@@ -193,6 +212,8 @@ struct DobraPill: View {
     private func face(time: Double, palette: DobraPalette) -> some View {
         HStack(spacing: 0) {
             mark(time: time, palette: palette)
+                .frame(width: state == .listening ? 77 : 32, height: 32)
+                .clipped()
                 .shadow(color: palette.markShadowColor, radius: palette.markShadowRadius)
                 .accessibilityHidden(true)
                 .padding(.trailing, state == .awaitingConfirmation ? 8 : 12)
@@ -244,7 +265,8 @@ struct DobraPill: View {
                 DobraRibbon().scaleEffect(x: 1 - 0.09 * pulse, y: 1 + 0.14 * pulse, anchor: .bottom)
                 HStack(spacing: 3) {
                     ForEach(0..<7, id: \.self) { i in
-                        Capsule().fill(palette.meterGradient)
+                        Capsule().fill(LinearGradient(colors: [.white, .reflection, Color(dobra: 0x7096ff)],
+                                                      startPoint: .top, endPoint: .bottom))
                             .frame(width: 3, height: VoiceMeter.height(bar: i, level: signals.level,
                                                                       time: time, reduced: motion.reduced))
                     }
@@ -252,14 +274,25 @@ struct DobraPill: View {
                 .opacity(motion.reduced ? 0.25 + 0.75 * signals.level : 1)
             }
         case .thinking:
-            Circle()
-                .stroke(palette.spinnerGradient, lineWidth: 5)
+            let ring = Circle()
+                .stroke(AngularGradient(colors: [.action, Color(dobra: 0x228bff), .clear,
+                        Color(dobra: 0xb7b6ff), Color(dobra: 0x6760ff), .clear, .action], center: .center),
+                        lineWidth: 5)
                 .frame(width: 23, height: 23)
-                .rotationEffect(.degrees(motion.reduced ? 30 : time * 360 / 1.45 + 30))
+                .rotationEffect(.degrees(30))
                 .frame(width: 32, height: 32)
+            if motion.reduced {
+                ring
+            } else {
+                MovingMark(content: ring, spinning: true)
+            }
         case .acting:
-            DobraRibbon(showTip: motion.reduced || !signals.pointing)
-                .animation(.easeInOut(duration: 0.135), value: signals.pointing)
+            if motion.reduced {
+                DobraRibbon()
+            } else {
+                MovingMark(content: DobraRibbon(showTip: !signals.pointing), spinning: false)
+                    .id(signals.pointing)
+            }
         case .awaitingConfirmation:
             symbol("checkmark.shield", color: palette.confirmationIcon)
         case .interrupted:
@@ -272,6 +305,40 @@ struct DobraPill: View {
     private func symbol(_ name: String, color: Color) -> some View {
         Image(systemName: name).font(.system(size: 24, weight: .medium))
             .foregroundStyle(color).frame(width: 32, height: 32)
+    }
+}
+
+/// Animate a single cached mark without re-rendering the glass or text.
+private struct MovingMark<Content: View>: NSViewRepresentable {
+    let content: Content
+    let spinning: Bool
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView(frame: CGRect(x: 0, y: 0, width: 32, height: 32))
+        view.wantsLayer = true
+        let mark = CALayer()
+        mark.frame = view.bounds
+        let renderer = ImageRenderer(content: content)
+        renderer.scale = 2
+        mark.contentsScale = renderer.scale
+        mark.contents = renderer.cgImage
+        view.layer?.addSublayer(mark)
+        let animation = CAKeyframeAnimation(keyPath: spinning ? "transform.rotation.z" : "transform.translation.y")
+        animation.duration = spinning ? 1.45 : 2 * .pi / 5
+        animation.values = (0...90).map { step -> Double in
+            let phase = 2 * Double.pi * Double(step) / 90
+            return spinning ? -phase : 1.5 * sin(phase)
+        }
+        animation.repeatCount = .infinity
+        animation.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 60, preferred: 60)
+        mark.add(animation, forKey: "motion")
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {}
+
+    static func dismantleNSView(_ view: NSView, coordinator: ()) {
+        view.layer?.sublayers?.first?.removeAllAnimations()
     }
 }
 

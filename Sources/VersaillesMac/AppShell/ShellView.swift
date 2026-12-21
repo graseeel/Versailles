@@ -3,16 +3,18 @@ import VersaillesCore
 import VersaillesRuntime
 
 private enum SettingsTab: Hashable {
-    case providers, voice, shortcut, confirmations, appearance, permissions
+    case providers, voice, shortcut, actions, confirmations, appearance, permissions, privacy
 
     var pageIndex: Int {
         switch self {
         case .providers: 10
         case .voice: 11
         case .shortcut: 12
-        case .confirmations: 13
-        case .appearance: 14
-        case .permissions: 15
+        case .actions: 13
+        case .confirmations: 14
+        case .appearance: 15
+        case .permissions: 16
+        case .privacy: 17
         }
     }
 }
@@ -34,7 +36,7 @@ struct ShellView: View {
         switch tab {
         case .providers: return .providers
         case .voice: return .voice
-        case .shortcut, .confirmations, .appearance: return .shortcutAndDemo
+        case .shortcut, .actions, .confirmations, .appearance, .privacy: return .shortcutAndDemo
         case .permissions: return .permissions
         }
     }
@@ -119,12 +121,12 @@ struct ShellView: View {
     private var header: some View {
         HStack(spacing: 12) {
             Button(action: close) {
-                AzougueIcon(systemName: "xmark").font(.system(size: 12, weight: .medium))
+                DobraIcon(systemName: "xmark").font(.system(size: 12, weight: .medium))
                     .frame(width: 28, height: 28).background(.primary.opacity(0.07), in: Circle())
             }
             .buttonStyle(.plain).accessibilityLabel("Fechar").keyboardShortcut("w", modifiers: .command)
             HStack(spacing: 7) {
-                AzougueMark().accessibilityHidden(true)
+                DobraRibbon().accessibilityHidden(true)
                 Text("Versailles").font(.system(size: 17, weight: .semibold)).tracking(-0.6)
             }
             Spacer()
@@ -149,9 +151,10 @@ struct ShellView: View {
 
     private var settingsTabs: some View {
         SetupTabs(options: [(.providers, "Provedores"), (.voice, "Voz"),
-                            (.shortcut, "Atalho"),
+                            (.shortcut, "Atalho"), (.actions, "Ações"),
                             (.confirmations, ConfirmationPreferencesStrings.tabTitle(locale: confirmationLocale)),
-                            (.appearance, "Aparência"), (.permissions, "Permissões")],
+                            (.appearance, "Aparência"), (.permissions, "Permissões"),
+                            (.privacy, FailureCopy().text("Privacidade", "Privacy"))],
                   selection: $tab).padding(20)
             .disabled(model.busy).onChange(of: tab) { model.notice = nil }
     }
@@ -228,8 +231,12 @@ struct ShellView: View {
 
     private var controls: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if !onboarding && tab == .confirmations {
+            if !onboarding && tab == .actions {
+                ActionStyleSettingsView()
+            } else if !onboarding && tab == .confirmations {
                 ConfirmationSettingsView(locale: confirmationLocale)
+            } else if !onboarding && tab == .privacy {
+                FailureSettingsView(model: .shared)
             } else if !onboarding && tab == .appearance {
                 PillThemePicker()
             } else {
@@ -244,6 +251,12 @@ struct ShellView: View {
                         CalculatorDemo(success: model.state.demoCompleted, playing: active)
                     } else {
                         ShortcutEditor(model: model, scene: scene)
+                        if !onboarding {
+                            Button("Testar abertura da Calculadora") {
+                                model.perform { try await model.testDemo() }
+                            }
+                            .disabled(!model.shortcutRegistered || model.shortcutDraft != model.state.globalShortcut)
+                        }
                     }
                 case .completed:
                     CompletionDemo(playing: active).frame(maxWidth: .infinity)
@@ -264,7 +277,7 @@ struct ShellView: View {
                         if demo { scene.showingDemo = false; model.notice = nil }
                         else { model.perform { try await model.back() } }
                     } label: {
-                        AzougueIcon(systemName: "arrow.left").font(.system(size: 17)).frame(width: 18, height: 46)
+                        DobraIcon(systemName: "arrow.left").font(.system(size: 17)).frame(width: 18, height: 46)
                     }.accessibilityLabel("Voltar").help("Voltar").keyboardShortcut("[", modifiers: .command)
                 } else if onboarding && step == .welcome {
                     HStack(spacing: 5) {
@@ -278,8 +291,10 @@ struct ShellView: View {
                 if model.busy && !model.parakeet.preparing { MareProgress() }
                 Spacer()
                 if onboarding && model.ready && step != .completed {
-                    if let skip = model.descriptor?.skipActionLabel {
-                        Button(skip) { model.perform { try await model.next(skip: true) } }
+                    if let skip = model.descriptor?.skipActionLabel, step != .shortcutAndDemo || demo {
+                        Button(skip) {
+                            model.perform { demo ? try await model.skipDemo() : try await model.next(skip: true) }
+                        }
                             .buttonStyle(SetupButtonStyle())
                     }
                     primary
@@ -299,7 +314,7 @@ struct ShellView: View {
         } label: {
             HStack(spacing: 13) {
                 Text(label)
-                AzougueIcon(systemName: "arrow.right").accessibilityHidden(true)
+                DobraIcon(systemName: "arrow.right").accessibilityHidden(true)
             }.font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
                 .padding(.horizontal, 24).frame(minWidth: 144, minHeight: 48)
                 .background(LinearGradient(colors: [Color(dobra: 0x585756), Color(dobra: 0x292a2d),
@@ -308,13 +323,13 @@ struct ShellView: View {
                 .background {
                     if #available(macOS 26, *), !opaque {
                         GlassEffectContainer {
-                            Capsule().fill(Color(dobra: 0x373431))
-                                .glassEffect(.regular.tint(Color(dobra: 0x373431)).interactive(), in: .capsule)
+                            Capsule().fill(Color(dobra: 0x142449))
+                                .glassEffect(.regular.tint(Color(dobra: 0x142449)).interactive(), in: .capsule)
                                 .glassEffectID("primary", in: shared)
                                 .id(step)
                         }
                     } else {
-                        Capsule().fill(Color(dobra: 0x373431))
+                        Capsule().fill(Color(dobra: 0x142449))
                     }
                 }
                 .contentShape(Capsule())
@@ -345,8 +360,8 @@ private struct WindowDragArea: NSViewRepresentable {
 extension Color {
     static let setupAccent = Color(nsColor: NSColor(name: nil) { appearance in
         appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            ? NSColor(red: 0.95, green: 0.83, blue: 0.64, alpha: 1)
-            : NSColor(red: 0.39, green: 0.28, blue: 0.15, alpha: 1)
+            ? NSColor(red: 0.66, green: 0.93, blue: 1, alpha: 1)
+            : NSColor(red: 0.08, green: 0.27, blue: 0.55, alpha: 1)
     })
 }
 

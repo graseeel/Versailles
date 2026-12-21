@@ -21,7 +21,7 @@ public final class ShellModel {
     )
     private let defaults: UserDefaults
     private let shortcut: GlobalShortcut
-    private let runDemo: @MainActor (String) async -> Bool
+    private let runDemo: @MainActor (String) async -> CalculatorDemoResult
     private let onMute: @MainActor (Bool) -> Void
     private let appleSpeechAssets: AppleSpeechAssets
     /// Set once the Apple model for the voice language was seen installed, so the shortcut does not ask the system every time.
@@ -49,7 +49,7 @@ public final class ShellModel {
         switch state.currentStep {
         case .welcome: return true
         case .shortcutAndDemo:
-            return state.demoCompleted && shortcutRegistered && shortcutDraft == state.globalShortcut
+            return (state.demoCompleted || state.demoSkipped) && shortcutRegistered && shortcutDraft == state.globalShortcut
         default: return descriptor?.isComplete == true
         }
     }
@@ -68,7 +68,7 @@ public final class ShellModel {
                 store: ConfigurationStore = .init(), progress: OnboardingStateStore? = .init(),
                 defaults: UserDefaults = .standard, parakeetManager: ParakeetModelManager = .init(),
                 appleSpeechAssets: AppleSpeechAssets = .system,
-                runDemo: @escaping @MainActor (String) async -> Bool,
+                runDemo: @escaping @MainActor (String) async -> CalculatorDemoResult,
                 onMute: @escaping @MainActor (Bool) -> Void) {
         parakeet = ParakeetControl(service: .using(parakeetManager), defaults: defaults)
         self.permissions = permissions
@@ -124,6 +124,7 @@ public final class ShellModel {
         } catch {
             ShortcutTrace.log("load failed: \(ShortcutTrace.describe(error))", level: .error)
             ready = false
+            await FailureReportingModel.shared.recordSettingsFailure(code: "settings.load")
             notice = "Não foi possível ler os ajustes. Confira os arquivos de configuração e tente novamente."
         }
     }
@@ -188,6 +189,7 @@ public final class ShellModel {
             } catch is GlobalShortcut.ShortcutError {
                 notice = "Atalho inválido ou em uso. Tente outra combinação."
             } catch {
+                await FailureReportingModel.shared.recordSettingsFailure(code: "settings.save")
                 notice = "Não foi possível salvar. Confira os dados, as permissões e o acesso às Chaves."
             }
             await update()
@@ -196,7 +198,11 @@ public final class ShellModel {
 
     func next(skip: Bool = false) async throws {
         if skip {
-            try await flow.skipCurrentStep()
+            if state.currentStep == .shortcutAndDemo {
+                try await skipDemo()
+            } else {
+                try await flow.skipCurrentStep()
+            }
         } else {
             guard canContinue else { throw VersaillesError.invalidInput("incomplete step") }
             if state.currentStep == .welcome { await flow.acknowledgeWelcome() }
@@ -296,14 +302,31 @@ public final class ShellModel {
     }
 
     func testDemo() async throws {
-        guard shortcutRegistered, shortcutDraft == state.globalShortcut,
-              await hasAccess(voice: false), await runDemo(flow.demoCommand()) else {
-            notice = "Teste interrompido ou indisponível. Confira as permissões e tente de novo."
+        guard shortcutRegistered, shortcutDraft == state.globalShortcut else {
+            notice = DemoFailurePresentation.missingShortcut
+            return
+        }
+        guard await hasAccess(voice: false) else {
+            notice = DemoFailurePresentation.missingPermissions
+            return
+        }
+        let result = await runDemo(flow.demoCommand())
+        if let message = DemoFailurePresentation.message(for: result) {
+            notice = message
             return
         }
         try await flow.markDemoCompleted()
         await update()
         notice = "A Calculadora foi aberta pelo Versailles."
+    }
+
+    func skipDemo() async throws {
+        guard shortcutRegistered, shortcutDraft == state.globalShortcut else {
+            throw VersaillesError.invalidInput("shortcut is not registered")
+        }
+        try await flow.skipDemo()
+        await update()
+        notice = "Teste pulado. Você pode refazê-lo em Ajustes, na aba Atalho."
     }
 
     private func chatGPTAccountChanged() async {
@@ -372,6 +395,10 @@ public final class ShellModel {
         issues = await factory.build(configuration: configuration).issues
         _ = await flow.refreshDecisionKeyStatus(configuration: configuration)
         await update()
+        // A saved key that cannot be read is never shown as a missing key: say why.
+        if !state.configuredDecisionKeyPresent, let problem = await flow.decisionKeyReadProblem() {
+            notice = problem.messagePtBR
+        }
     }
 
     func moveProvider(_ id: ProviderID, to index: Int) async throws {

@@ -40,14 +40,14 @@ struct ShortcutEditor: View {
                 if model.shortcutRegistered {
                     Label(current.components(separatedBy: "+").map(keyLegend).joined(separator: " "),
                           systemImage: live ? "pause.circle" : "checkmark.circle.fill")
-                        .labelStyle(AzougueLabel())
+                        .labelStyle(DobraLabel())
                         .font(.callout.weight(.medium)).fixedSize()
                         .accessibilityLabel((live ? "Atalho anterior " : "Atalho ativo ") + ShortcutRules.spoken(current))
                 }
             }
             Button(action: toggleRecording) {
                 HStack(spacing: 9) {
-                    AzougueIcon(systemName: live ? "record.circle" : "keyboard").font(.system(size: 17))
+                    DobraIcon(systemName: live ? "record.circle" : "keyboard").font(.system(size: 17))
                     Text(buttonTitle)
                     Spacer(minLength: 4)
                     if recorder.phase == .recording {
@@ -112,7 +112,7 @@ private struct RecorderButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         let shape = RoundedRectangle(cornerRadius: 12)
-        let accent = Color(dobra: scheme == .dark ? 0xffe0ad : 0x644524)
+        let accent = Color(dobra: scheme == .dark ? 0xa9edff : 0x15468c)
         let border = Color.primary.opacity(contrast == .increased ? 0.65 : 0.18)
         configuration.label
             .font(.system(size: 13, weight: .semibold))
@@ -120,7 +120,7 @@ private struct RecorderButtonStyle: ButtonStyle {
             .padding(.horizontal, 13).frame(minHeight: 44)
             .background {
                 if recording {
-                    shape.fill(Color(dobra: 0x504638))
+                    shape.fill(Color(dobra: 0x2559b1))
                 } else {
                     shape.fill(Color(nsColor: .controlBackgroundColor).gradient)
                     shape.fill(accent.opacity(hovered && enabled ? 0.12 : 0.025))
@@ -146,7 +146,7 @@ struct ShortcutKeyRow: View {
         let compact = parts.count >= 4 || (parts.count == 3 && parts.last == "Espaço")
         HStack(spacing: compact ? 8 : 14) {
             if parts.isEmpty {
-                AzougueIcon(systemName: "keyboard").font(.system(size: 36, weight: .light))
+                DobraIcon(systemName: "keyboard").font(.system(size: 36, weight: .light))
                     .frame(width: 118, height: 84)
                     .overlay(RoundedRectangle(cornerRadius: 18)
                         .strokeBorder(style: StrokeStyle(lineWidth: 2, dash: [5, 5])))
@@ -199,8 +199,8 @@ private struct ShortcutKeycap: View {
         let space = legend == "Espaço"
         let width: CGFloat = space ? (compact ? 100 : 210) : (compact ? 51 : 88)
         let depressed = down && (landed || reduced)
-        let top = Color(dobra: down ? 0x504638 : dark ? 0x373f50 : 0xfafcff)
-        let base = Color(dobra: down ? 0x201e1b : dark ? 0x1a1f2a : 0xa9b5c8)
+        let top = Color(dobra: down ? 0x2559b1 : dark ? 0x373f50 : 0xfafcff)
+        let base = Color(dobra: down ? 0x142449 : dark ? 0x1a1f2a : 0xa9b5c8)
         Text(legend)
             .font(.system(size: legend.count == 1 ? (compact ? 27 : 34) : (compact ? 16 : 20), weight: .medium))
             .lineLimit(1).minimumScaleFactor(0.65)

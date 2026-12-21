@@ -3,7 +3,7 @@ import Foundation
 /// Download state of the local Parakeet speech model, as reported by the injected port.
 ///
 /// The app layer adapts `ParakeetModelManager` (`VersaillesMac/Speech/Parakeet/`, see
-/// `docs/arquitetura/notas-2/lully-parakeet.md`) to this port: manager `.notDownloaded`
+///) to this port: manager `.notDownloaded`
 /// -> `.notDownloaded`, `.downloading(progress:)` -> `.downloading` (progress is a UI
 /// concern, dropped here), `.ready` -> `.ready`, `.error(_)` -> `.error`. The Runtime
 /// only asks "is the model ready?", it never downloads anything and never imports CoreML.
@@ -16,7 +16,7 @@ public enum ParakeetModelState: String, Hashable, Codable, Sendable {
 
 /// Injectable source of truth for the local Parakeet model state.
 ///
-/// The app layer (Lully's provider, once wired) implements this by inspecting the
+/// The app layer implements this by inspecting the
 /// model directory; tests use the static provider below. The Runtime treats a
 /// missing provider (nil) exactly like `.notDownloaded`.
 public protocol ParakeetModelAvailabilityProvider: Sendable {

@@ -154,6 +154,7 @@ struct InvocationMentionTests {
             model: model,
             voice: MentionVoiceStub(),
             coordinator: coordinator,
+            idleTimeout: UnexercisedClocks.idleTimeout, watchdogSleep: UnexercisedClocks.watchdogSleep,
             present: {},
             dismiss: {},
             announce: { _ in }
@@ -187,6 +188,7 @@ struct InvocationMentionTests {
             model: model,
             voice: MentionVoiceStub(),
             coordinator: coordinator,
+            idleTimeout: UnexercisedClocks.idleTimeout, watchdogSleep: UnexercisedClocks.watchdogSleep,
             present: {},
             dismiss: {},
             announce: { _ in }

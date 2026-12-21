@@ -123,6 +123,9 @@ actor ParakeetSpeechSession: SpeechToTextSession {
     private var utteranceID = UUID()
     private var startedAt = Date()
     private let partials: ParakeetPartialPolicy?
+    /// Measures how long a partial took, which stretches the interval to the next one. Real time in the app; a test
+    /// passes a clock its fake transcriber advances, so the outcome never depends on how loaded the machine is.
+    private let clock: any Clock<Duration>
     private var partialTask: Task<Void, Never>?
     /// Samples already covered by the last partial (or found silent).
     private var samplesAtLastPartial = 0
@@ -132,7 +135,8 @@ actor ParakeetSpeechSession: SpeechToTextSession {
     nonisolated var transcripts: AsyncThrowingStream<Transcript, Error> { pair.stream }
 
     init(locale: String, format: AudioFormat, providerID: String, inference: any ParakeetTranscribing,
-         partials: ParakeetPartialPolicy? = nil) {
+         partials: ParakeetPartialPolicy? = nil, clock: any Clock<Duration> = ContinuousClock()) {
+        self.clock = clock
         self.locale = locale
         self.format = format
         self.providerID = providerID
@@ -163,10 +167,10 @@ actor ParakeetSpeechSession: SpeechToTextSession {
         let snapshot = samples
         let id = utteranceID
         let started = startedAt
-        partialTask = Task { [inference] in
-            let began = ContinuousClock.now
-            let result = try? await inference.transcribe(snapshot)
-            self.partialFinished(result, id: id, started: started, took: began.duration(to: .now))
+        partialTask = Task { [inference, clock] in
+            var result: (text: String, confidence: Double?)?
+            let took = await clock.measure { result = try? await inference.transcribe(snapshot) }
+            self.partialFinished(result, id: id, started: started, took: took)
         }
     }
 

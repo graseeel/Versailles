@@ -25,23 +25,19 @@ private actor PlannerCancellationProbe {
     // only bounds failure detection for a broken parser. A short deadline
     // would flake under parallel load, when task scheduling can stall.
     func waitForOutput() async -> Bool {
-        for _ in 0..<2_000 {
-            if outputReceived { return true }
-            try? await Task.sleep(for: .milliseconds(5))
-        }
-        return false
+        let deadline = ContinuousClock.now.advanced(by: SignalWait.limit)
+        while !outputReceived, ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(5)) }
+        return outputReceived
     }
 
     func waitForUpstreamTermination() async -> Bool {
-        for _ in 0..<2_000 {
-            if upstreamTerminated { return true }
-            try? await Task.sleep(for: .milliseconds(5))
-        }
-        return false
+        let deadline = ContinuousClock.now.advanced(by: SignalWait.limit)
+        while !upstreamTerminated, ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(5)) }
+        return upstreamTerminated
     }
 }
 
-@Suite("StreamingPlanParser")
+@Suite("StreamingPlanParser", .timeLimit(.minutes(2)))
 struct StreamingPlanParserTests {
     @Test func fragmentedDeltasParseLinesQuotesAndElementIDsCorrectly() async throws {
         let events: [GenerationEvent] = [

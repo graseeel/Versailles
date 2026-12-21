@@ -19,7 +19,7 @@ private final class Tracked: @unchecked Sendable {
     deinit { released.increment() }
 }
 
-@Suite("Parakeet model loading policy")
+@Suite("Parakeet model loading policy", .timeLimit(.minutes(2)))
 struct ParakeetLoadingTests {
     @Test func cancellationBetweenLoadsStopsAndReleasesLoadedModels() async throws {
         let calls = Counter()
@@ -85,7 +85,7 @@ private actor FakeRuntime: ParakeetRuntime {
     }
 }
 
-@Suite("Parakeet inference lifecycle")
+@Suite("Parakeet inference lifecycle", .timeLimit(.minutes(2)))
 struct ParakeetInferenceTests {
     /// A cancelled caller on an already loaded runtime cancels the pending idle timer on entry;
     /// it must re-arm it on the way out, or the models stay resident indefinitely.
@@ -241,7 +241,7 @@ private final class StubbornLoad: @unchecked Sendable {
     }
 }
 
-@Suite("Parakeet cancellation of an uninterruptible load")
+@Suite("Parakeet cancellation of an uninterruptible load", .timeLimit(.minutes(2)))
 struct ParakeetStubbornLoadTests {
     @Test(.timeLimit(.minutes(1))) func cancelledCallerReturnsAtOnceAndNextCallDoesNotDoubleLoad() async throws {
         let stub = StubbornLoad()
@@ -515,7 +515,7 @@ private func settle() async {
     for _ in 0..<200 { await Task.yield() }
 }
 
-private func waitUntil(_ description: String, timeout: Duration = .seconds(5),
+private func waitUntil(_ description: String, timeout: Duration = TestEnvironment.signalWaitLimit,
                        condition: () async -> Bool) async {
     let deadline = ContinuousClock.now.advanced(by: timeout)
     while await !condition() {
@@ -559,7 +559,7 @@ private final class VirtualSleeper: @unchecked Sendable {
     }
 
     /// Returns once `count` timers are waiting (cancelled ones are not counted).
-    func waitUntilArmed(_ count: Int, timeout: Duration = .seconds(5)) async {
+    func waitUntilArmed(_ count: Int, timeout: Duration = TestEnvironment.signalWaitLimit) async {
         let deadline = ContinuousClock.now.advanced(by: timeout)
         while lock.withLock({ waiters.count }) < count {
             #expect(ContinuousClock.now < deadline, "timed out waiting for \(count) armed timers")

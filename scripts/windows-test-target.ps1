@@ -3,7 +3,7 @@
 # Two boxes: "testbox" (plain) and "passwordbox" (system password char).
 Add-Type -AssemblyName System.Windows.Forms
 $form = New-Object System.Windows.Forms.Form
-$form.Text = "versailles-uia-test"
+$form.Text = "versailles-uia-test (pid $PID)"
 $form.Width = 640
 $form.Height = 260
 $tb = New-Object System.Windows.Forms.TextBox

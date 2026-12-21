@@ -53,9 +53,9 @@ Windows 11 SDK, and Swift 6.4+ (`winget install --id Swift.Toolchain`).
 scripts\build-windows.cmd build --build-system native --product versailles-win
 scripts\build-windows.cmd run --build-system native versailles-win probe
 scripts\build-windows.cmd run --build-system native versailles-win screenshot --output shot.png
-powershell -STA -File scripts\windows-test-target.ps1
-rem ^ open the disposable test target, note its PID: (Get-Process powershell | Where-Object MainWindowTitle -eq "versailles-uia-test").Id
-rem ^ press Enter on the line below, then click the test window during the start delay (the gate blocks typing while this terminal is in front)
+start "" powershell -STA -File scripts\windows-test-target.ps1
+rem ^ open the disposable test target and note the PID shown in its title, press Enter on the line below,
+rem ^ then click the test window during the start delay (the gate blocks typing while this terminal is in front)
 scripts\build-windows.cmd run --build-system native versailles-win run "set the text box content to hello from versailles" --model <vision-model> --app-pid <pid> --start-delay 8
 ```
 
@@ -78,7 +78,9 @@ The screenshot is sent to the provider **unmasked** — only the UIA text
 tree is redacted, there is no OCR masking on Windows yet; with `--app-pid`
 the capture is cropped to that window only (otherwise the whole monitor). Config-file ownership is not verified
 on Windows (no POSIX mode/owner model); the agent-test keys file is only
-accepted inside the user profile directory instead. Known difference: a
+accepted inside the user profile directory instead. The test target runs
+inside PowerShell, so the gate treats its window as a shell surface and
+asks high-risk confirmation for edits to it. Known difference: a
 wrong-port connection may be reported as a timeout instead of unreachable
 on Windows (corelibs URLSession surfaces refusal very slowly).
 

@@ -203,7 +203,7 @@ struct InvokedRouter: TurnRouter, InvocationFastPathProviding, DirectTextWriting
         let session = RouterSessionContext(sessionOpen: context.sessionOpen,
             lastActionLine: context.history.last?.redactedLine ?? context.recentScrollLine, actionHistory: context.history,
             snapshotGeneration: context.snapshotGeneration, screenImageFrameInPoints: context.screenImageFrameInPoints,
-            observationMetadata: context.observationMetadata)
+            observationMetadata: context.observationMetadata, pictureCheck: context.pictureCheck)
         // Keep the spoken explanation for an unavailable route.
         switch try await engine.route(transcript: transcript, snapshot: snapshot,
             screenImage: context.screenImage, context: session,

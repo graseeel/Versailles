@@ -579,6 +579,22 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         return Self.writtenFieldReading(draft: read.draft, focusedInApplication: focusedInApplication)
     }
 
+    public func focusedElementNow(in app: AppRef) async throws -> ScreenElement? {
+        guard app.pid != ownProcessID, environment.isProcessTrusted() else { return nil }
+        let application = AXUIElementCreateApplication(app.pid)
+        applyMessagingTimeout(to: application)
+        // A short reading of its own, like the one after writing: a request to the text model waits for it.
+        let attributes = AXAttributeReader(
+            messagingTimeout: axMessagingTimeout,
+            timeBudget: AccessibilityTimeBudget(
+                limitNanoseconds: Self.writtenFieldReadNanoseconds, nowNanoseconds: nowNanoseconds
+            )
+        )
+        return readFocusedElement(applicationElement: application, attributes: attributes).map {
+            ScreenElement(draft: $0.draft, app: app)
+        }
+    }
+
     /// This reader reads a field again after writing (N3).
     public var readsWrittenFields: Bool { true }
 

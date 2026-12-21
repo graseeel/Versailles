@@ -55,11 +55,30 @@ public protocol Observer: Sendable {
     func currentObservation() async throws -> ObservationUpdate
     /// Re-observes the screen after executing an action.
     func reobserve(after action: Action) async throws -> ObservationUpdate
+    /// Asked right before the picture of `update` leaves the Mac: false when another application came to the front
+    /// or the focus went into a secure field since. The tree is sent either way, only without the picture.
+    func mayStillSendPicture(of update: ObservationUpdate) async -> Bool
 }
 
 public extension Observer {
     func beginActiveObservation() async {}
     func endActiveObservation() async {}
+    /// Default for observers that take no picture of the real screen.
+    func mayStillSendPicture(of update: ObservationUpdate) async -> Bool { true }
+}
+
+/// The question a picture of the screen carries with it to the point where it is sent (`Observer.mayStillSendPicture`).
+/// Two are equal when they are about the same routing of the same reading.
+public struct ScreenPictureCheck: Hashable, Sendable {
+    private let id = UUID()
+    private let ask: @Sendable () async -> Bool
+
+    public init(_ ask: @escaping @Sendable () async -> Bool) { self.ask = ask }
+
+    public func maySend() async -> Bool { await ask() }
+
+    public static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
+    public func hash(into hasher: inout Hasher) { hasher.combine(id) }
 }
 
 /// Context passed to `TurnRouter` when speculating, routing, or continuing a planner loop.
@@ -94,6 +113,8 @@ public struct RoutingContext: Sendable {
     /// The canonical line of the last scroll of an earlier turn, only while `ScrollFollowUp.window` has not
     /// passed since it ran: "mais", "more" then scroll again. Nil otherwise, and on every round after the first.
     public var recentScrollLine: String? = nil
+    /// Asked before `screenImage` is sent anywhere; nil when there is nothing to ask.
+    public var pictureCheck: ScreenPictureCheck? = nil
 
     public init(
         snapshot: AccessibilitySnapshot? = nil,

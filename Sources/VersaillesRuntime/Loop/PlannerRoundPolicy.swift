@@ -56,9 +56,10 @@ enum PlannerRoundPolicy {
     /// when it did, and the answer is cut there as before.
     ///
     /// Every element the step names, or the element under the point it clicks, must still be on `now`: same
-    /// role, same name (title, label, placeholder), same place, still enabled, in the same app. Its value does
-    /// not count: a calculator's display, a counter or a field the step before typed into changes value, not
-    /// role or place. The element is found again by those traits, never by its `@eN` (the reader numbers
+    /// role, same name (title, label, placeholder), same place, still enabled, in the same app and in the same item:
+    /// one "Archive" per row is told apart by the row's texts (`TargetIdentity`). The value of a control with a
+    /// name does not count: a calculator's display, a counter or a field the step before typed into changes value,
+    /// not role or place. A text, a link or a cell without a name is its value. The element is found again by those traits, never by its `@eN` (the reader numbers
     /// elements in order, so one element more or less shifts every number after it). Two candidates are as bad
     /// as none. A move, a drag and a `set-value` are never carried: they depend on the screen as a whole, and
     /// a `set-value` writes over what the steps before may have changed.
@@ -73,7 +74,7 @@ enum PlannerRoundPolicy {
         func element(_ id: ElementID) -> ElementID? {
             if let known = mapped[id] { return known }
             guard let before = earlier.elements.first(where: { $0.id == id }),
-                  let after = sameElement(as: before, in: now) else { return nil }
+                  let after = sameElement(as: before, on: earlier, in: now) else { return nil }
             mapped[id] = after.id
             return after.id
         }
@@ -122,8 +123,11 @@ enum PlannerRoundPolicy {
         return carried
     }
 
-    /// The one element of `snapshot` with the role, name and place of `element`, still enabled.
-    static func sameElement(as element: ScreenElement, in snapshot: AccessibilitySnapshot) -> ScreenElement? {
+    /// The one element of `snapshot` with the role, name and place of `element`, still enabled, and still of the same
+    /// item: the row that holds it says the same things (`TargetIdentity`).
+    static func sameElement(
+        as element: ScreenElement, on earlier: AccessibilitySnapshot, in snapshot: AccessibilitySnapshot
+    ) -> ScreenElement? {
         guard let frame = element.frame else { return nil }
         let matches = snapshot.elements.filter { candidate in
             candidate.isEnabled
@@ -135,14 +139,17 @@ enum PlannerRoundPolicy {
                 && candidate.placeholder == element.placeholder
                 && candidate.frame.map { samePlace($0, frame) } == true
         }
-        return matches.count == 1 ? matches[0] : nil
+        guard matches.count == 1, TargetIdentity.isSameItem(element, on: earlier, matches[0], on: snapshot) else {
+            return nil
+        }
+        return matches[0]
     }
 
     /// Whether the element under `point` is the same before and after: found again, and still the one on top.
     private static func pointStillHits(_ point: Point, earlier: AccessibilitySnapshot, now: AccessibilitySnapshot) -> Bool {
         guard let before = topElement(at: point, in: earlier),
               let after = topElement(at: point, in: now),
-              let again = sameElement(as: before, in: now) else { return false }
+              let again = sameElement(as: before, on: earlier, in: now) else { return false }
         return again.id == after.id
     }
 

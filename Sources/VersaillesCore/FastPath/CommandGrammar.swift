@@ -9,6 +9,9 @@ public enum CommandMatch: Sendable, Equatable {
     case localVolume(FastPathReason)
     /// Grammar matched but the target is ambiguous/unresolved.
     case decision(FastPathReason)
+    /// Grammar matched and the answer is a sentence, not an action: nothing is clicked and no model is asked
+    /// (an application that is not installed, two applications for one name, an address that is not web).
+    case clarify(FastPathClarification)
     /// Grammar did not close; the caller decides planner vs ignore.
     case noMatch(FastPathReason)
 }
@@ -106,7 +109,7 @@ public struct CommandGrammar: Sendable {
         }
 
         // --- open / go to
-        if let result = openAction(words: words, joined: joined) { return result }
+        if let result = openAction(words: words, joined: joined, originalRemainder: originalRemainder) { return result }
 
         // --- close everything / close all windows (`planner`: multi-step, §5)
         if joined == "fecha tudo" || joined == "close everything" || joined == "close all" {
@@ -348,7 +351,7 @@ public struct CommandGrammar: Sendable {
 
     // MARK: - open / go to
 
-    private func openAction(words: [String], joined: String) -> CommandMatch? {
+    private func openAction(words: [String], joined: String, originalRemainder: String?) -> CommandMatch? {
         let openVerbs: Set<String> = ["abre", "abra", "abrir", "open"]
         let goVerbs: Set<String> = ["vai", "go"]
 
@@ -366,11 +369,23 @@ public struct CommandGrammar: Sendable {
         if isOpen {
             rest = TextNormalizer.words(TextNormalizer.stripLeadingArticle(rest.joined(separator: " ")))
         }
+        // `rest` is a tail of `words` here; the politeness tail then cuts it from the end. Where the object
+        // sits in `words` tells which of the original's own words it is.
+        let objectStart = words.count - rest.count
         // Trailing politeness: "abre o terminal, por favor" -> strip "por favor"/"please".
         rest = stripPolitenessTail(rest)
 
         guard !rest.isEmpty else { return .noMatch(.incompleteUtterance) }
         let object = rest.joined(separator: " ")
+        // The object as it was written or said, with its own spelling, punctuation and dots; nil when the
+        // original cannot be cut cleanly.
+        let originalObject = OriginalAlignment(words: words, original: originalRemainder)
+            .originalText(wordRange: objectStart..<(objectStart + rest.count))
+            .map(Self.trimmedObject)
+
+        // An address: "abre o site example.com", "abre example.com". Only the web opens; a scheme that is
+        // not http or https is refused with a sentence.
+        if isOpen, let address = addressMatch(rest: rest, original: originalObject) { return address }
 
         // "abre uma aba nova" / "abre o site do banco" / quantified tabs.
         if object == "aba nova" || object == "nova aba" || object == "uma aba nova" || object == "new tab" {
@@ -408,6 +423,11 @@ public struct CommandGrammar: Sendable {
             return .local([action])
         }
 
+        // "abre o navegador": the system's default browser, never one picked by name (L8).
+        if Self.browserObjects.contains(object), let browser = appResolver?.defaultBrowser() {
+            return .local([.openApplication(name: browser.displayName)])
+        }
+
         // An injected installed-app catalog resolves locally. The display name
         // stays in the action so RiskClassifier sees installers/password managers.
         if let appResolver {
@@ -417,6 +437,13 @@ public struct CommandGrammar: Sendable {
             // A legacy alias is only a fallback for spellings absent from the
             // catalog's own alias table; an explicit catalog rejection is final.
             if !appResolver.hasApplicationAlias(object) {
+                // Two or more apps answer to the name equally well ("System" for System Settings and System
+                // Information): ask which, never pick one for the person. A name that is clearly closer to one
+                // app has already opened it above.
+                if !Self.positionWords.contains(object) {
+                    let tied = appResolver.tiedApplications(for: object)
+                    if tied.count > 1 { return .clarify(.chooseApplication(heard: object, tied)) }
+                }
                 let canonical = config.appAliases[object] ?? fuzzyAlias(object)
                 if let canonical, let app = appResolver.resolveApplication(named: canonical) {
                     return .local([.openApplication(name: app.displayName)])
@@ -429,6 +456,11 @@ public struct CommandGrammar: Sendable {
                 if let app = similarApplication(to: object) {
                     return .local([.openApplication(name: app.displayName)])
                 }
+            }
+            // The name matches no installed app, not even by ear (issue #90): say so, with the name as it was
+            // given, and neither click the screen nor ask a model about it.
+            if isOpen, let name = missingApplicationName(rest: rest, original: originalObject) {
+                return .clarify(.applicationNotFound(name: name))
             }
             return .decision(.unresolvedTarget)
         }
@@ -486,6 +518,144 @@ public struct CommandGrammar: Sendable {
             }
         }
         return rest
+    }
+
+
+    // MARK: - an application that is not installed
+
+    /// Nouns that name a kind of thing to open, or a kind of app, and never one app: with one of them first,
+    /// the request is not "open the app called X" and goes on as before ("abre a nota Compras", "abre o site do
+    /// banco", "abre o arquivo relatório", "abre o navegador").
+    static let nonApplicationHeads: Set<String> = [
+        // Things inside apps or on disk.
+        "nota", "notas", "arquivo", "arquivos", "pasta", "pastas", "documento", "documentos", "doc", "docs",
+        "aba", "abas", "janela", "janelas", "guia", "guias", "link", "links", "pagina", "paginas", "url", "endereco",
+        "mensagem", "mensagens", "email", "emails", "e", "conversa", "conversas", "chat", "contato", "contatos",
+        "evento", "eventos", "lembrete", "lembretes", "foto", "fotos", "imagem", "imagens", "video", "videos",
+        "musica", "musicas", "playlist", "menu", "painel", "resultado", "resultados", "atalho", "projeto",
+        "planilha", "apresentacao", "slide", "relatorio", "download", "downloads", "lixeira", "area",
+        "site", "sites", "website", "web",
+        "note", "notes", "file", "files", "folder", "folders", "document", "documents", "tab", "tabs", "window",
+        "windows", "page", "pages", "message", "messages", "conversation", "contact", "contacts", "event",
+        "events", "reminder", "reminders", "photo", "photos", "image", "images", "song", "songs", "result",
+        "results", "shortcut", "project", "spreadsheet", "presentation", "report", "trash",
+        // A kind of app, not its name.
+        "navegador", "browser", "internet", "editor", "leitor", "reader", "player", "tocador", "gerenciador",
+        "manager", "cliente", "client", "visualizador", "viewer", "calendario", "calendar", "aplicativos",
+        "apps", "applications", "programas",
+        // Words that point at something said or shown, or ask a question: never a name.
+        "isso", "isto", "aquilo", "esse", "essa", "este", "esta", "aquele", "aquela", "meu", "minha", "seu",
+        "sua", "que", "qual", "quais", "quem", "onde", "como", "this", "that", "my", "your", "what", "which",
+    ]
+
+    /// What "the browser" is called after "abre", normalized and without the article.
+    static let browserObjects: Set<String> = [
+        "navegador", "navegador padrao", "navegador de internet", "navegador da internet", "navegador web",
+        "meu navegador", "browser", "web browser", "default browser", "internet browser", "my browser",
+        "the browser",
+    ]
+
+    /// Words that say "app" before the name: "abre o app Photoshop Mágico".
+    private static let applicationNouns: Set<String> = [
+        "app", "aplicativo", "aplicacao", "programa", "application", "program",
+    ]
+
+    /// Words that mean the object is a whole sentence, not a name.
+    private static let sentenceWords: Set<String> = [
+        "que", "eu", "voce", "uso", "usar", "quero", "preciso", "para", "pra", "com", "e", "depois", "then", "and",
+        "quando", "onde", "como", "porque",
+    ]
+
+    /// The name of the app asked for when the request reads as "open the app called X" and X is none, as the
+    /// person gave it (spelling, accents and capitals kept); nil for every other kind of request.
+    private func missingApplicationName(rest: [String], original: String?) -> String? {
+        var words = rest
+        var name = original
+        if let first = words.first, Self.applicationNouns.contains(first), words.count > 1 {
+            words.removeFirst()
+            name = name.flatMap { Self.droppingFirstToken($0) }
+        }
+        guard let head = words.first, (1...4).contains(words.count) else { return nil }
+        if Self.nonApplicationHeads.contains(head) || Self.positionWords.contains(head) { return nil }
+        if words.contains(where: Self.sentenceWords.contains) { return nil }
+        // A site the table knows by name ("abre o YouTube") is not an app request either.
+        if SearchSites.isKnownSite(words: words) { return nil }
+        // Digits alone, or a name that has a dot, a slash or a tilde, is a number, a file or an address.
+        if words.allSatisfy({ $0.allSatisfy(\.isNumber) }) { return nil }
+        let shown = name ?? words.joined(separator: " ")
+        if shown.contains("/") || shown.contains("~") || shown.contains("@") || shown.contains("\\") { return nil }
+        if Self.hasInnerDot(shown) { return nil }
+        let cleaned = shown.trimmingCharacters(in: Self.objectEdges)
+        guard !cleaned.isEmpty, cleaned.count <= 60 else { return nil }
+        return cleaned
+    }
+
+    private static let objectEdges = CharacterSet(charactersIn: " ,;.!?\"'“”‘’()").union(.whitespacesAndNewlines)
+
+    /// The object with the punctuation of the sentence taken off both ends.
+    static func trimmedObject(_ text: String) -> String {
+        text.trimmingCharacters(in: objectEdges)
+    }
+
+    private static func droppingFirstToken(_ text: String) -> String? {
+        let tokens = text.split(whereSeparator: \.isWhitespace)
+        guard tokens.count > 1 else { return nil }
+        return tokens.dropFirst().joined(separator: " ")
+    }
+
+    /// A dot with a letter or a digit on each side ("example.com", "relatorio.pdf", "1.5").
+    private static func hasInnerDot(_ text: String) -> Bool {
+        let chars = Array(text)
+        guard chars.count >= 3 else { return false }
+        for index in 1..<(chars.count - 1) where chars[index] == "." {
+            if (chars[index - 1].isLetter || chars[index - 1].isNumber)
+                && (chars[index + 1].isLetter || chars[index + 1].isNumber) { return true }
+        }
+        return false
+    }
+
+    // MARK: - a web address
+
+    /// Words that say "site" before an address: "abre o site example.com".
+    private static let siteWords: Set<String> = ["site", "website", "pagina", "page"]
+
+    /// "abre o site example.com", "abre example.com", "abre https://example.com/a": the page opens in the
+    /// default browser, through the same `open-url` as a search, and the step passes the safety gate as any
+    /// other. Needs the word "site" or something shaped like a domain (a dot and a valid top-level domain).
+    /// Only http and https: "javascript:", "file:", "data:" and any other scheme are refused with a sentence.
+    private func addressMatch(rest: [String], original: String?) -> CommandMatch? {
+        var words = rest
+        var text = original
+        var saidSite = false
+        if let first = words.first, Self.siteWords.contains(first), words.count > 1 {
+            saidSite = true
+            words.removeFirst()
+            text = text.flatMap { Self.droppingFirstToken($0) }
+        }
+        // The address is one word in the original; "site do banco" is not one.
+        if let text, !text.contains(where: \.isWhitespace) {
+            if let scheme = Self.unsupportedScheme(of: text) { return .clarify(.unsupportedAddress(scheme: scheme)) }
+            if let url = WebAddress.url(from: text, saidSite: saidSite) { return .local([.openURL(url)]) }
+            return nil
+        }
+        // No original to read (a test, a recognizer): "example com" after the normalizer took the dot.
+        if text == nil, words.count == 2, let url = WebAddress.url(host: words[0] + "." + words[1], saidSite: saidSite) {
+            return .local([.openURL(url)])
+        }
+        return nil
+    }
+
+    /// The scheme of "scheme:rest" when it is not http or https: letters, digits, "+" or "-" before the colon,
+    /// and something after it that is not just a port number ("localhost:3000").
+    static func unsupportedScheme(of text: String) -> String? {
+        guard let colon = text.firstIndex(of: ":") else { return nil }
+        let scheme = String(text[..<colon])
+        let after = text[text.index(after: colon)...]
+        guard let first = scheme.first, first.isLetter, first.isASCII,
+              scheme.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "+" || $0 == "-") }),
+              !after.isEmpty, !after.allSatisfy(\.isNumber) else { return nil }
+        let lowered = scheme.lowercased()
+        return lowered == "http" || lowered == "https" ? nil : lowered
     }
 
     private func openURLAction(host: String) -> Action? {

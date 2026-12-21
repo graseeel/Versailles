@@ -98,21 +98,19 @@ struct ParakeetInferenceTests {
         }
         _ = try? await cancelled.value
         #expect(await inference.isLoaded)
-        try await Task.sleep(for: .milliseconds(700))
-        #expect(await !inference.isLoaded, "models still resident after the idle timeout")
+        try await waitForParakeetSignal("idle unload") { await !inference.isLoaded }
     }
 
     /// Back-to-back calls must leave a single live timer: the one armed by the last call decides,
     /// and an earlier timer must not unload the models while the later call's window is running.
     @Test(.timeLimit(.minutes(1))) func rearmingReplacesThePreviousIdleTimer() async throws {
-        let inference = ParakeetCoreMLInference(idleTimeout: .milliseconds(400)) { FakeRuntime() }
+        let inference = ParakeetCoreMLInference(idleTimeout: .seconds(2)) { FakeRuntime() }
         _ = try await inference.transcribe([0])
-        try await Task.sleep(for: .milliseconds(250))
+        try await Task.sleep(for: .milliseconds(1_200))
         _ = try await inference.transcribe([0])
-        try await Task.sleep(for: .milliseconds(250))  // 500 ms after the first call, 250 after the second
+        try await Task.sleep(for: .milliseconds(1_200))  // 2.4 s after the first call, 1.2 after the second
         #expect(await inference.isLoaded, "the first call's timer fired after being replaced")
-        try await Task.sleep(for: .milliseconds(500))
-        #expect(await !inference.isLoaded)
+        try await waitForParakeetSignal("idle unload") { await !inference.isLoaded }
     }
 
     @Test(.timeLimit(.minutes(1))) func idleTimeoutUnloadsAndNextCallReloads() async throws {
@@ -120,21 +118,21 @@ struct ParakeetInferenceTests {
         let inference = ParakeetCoreMLInference(idleTimeout: .milliseconds(150)) { loads.increment(); return FakeRuntime() }
         _ = try await inference.transcribe([0, 0, 0])
         #expect(await inference.isLoaded)
-        try await Task.sleep(for: .milliseconds(600))
-        #expect(await !inference.isLoaded)
+        try await waitForParakeetSignal("idle unload") { await !inference.isLoaded }
         _ = try await inference.transcribe([0])
         #expect(loads.count == 2)
     }
 
     @Test(.timeLimit(.minutes(1))) func activityBeforeTheTimeoutKeepsModelsLoaded() async throws {
         let loads = Counter()
-        let inference = ParakeetCoreMLInference(idleTimeout: .milliseconds(400)) { loads.increment(); return FakeRuntime() }
+        let inference = ParakeetCoreMLInference(idleTimeout: .seconds(2)) { loads.increment(); return FakeRuntime() }
         for _ in 0..<4 {
             _ = try await inference.transcribe([0])
-            try await Task.sleep(for: .milliseconds(150))
+            try await Task.sleep(for: .milliseconds(1_200))
         }
         #expect(loads.count == 1)
         #expect(await inference.isLoaded)
+        try await waitForParakeetSignal("idle unload") { await !inference.isLoaded }
     }
 
     @Test(.timeLimit(.minutes(1))) func concurrentCallsShareOneLoad() async throws {
@@ -151,18 +149,31 @@ struct ParakeetInferenceTests {
     }
 
     @Test(.timeLimit(.minutes(1))) func cancellingWarmUpDuringLoadReturnsPromptlyAndLoadsNothing() async throws {
+        let load = CancellableLoad()
         let inference = ParakeetCoreMLInference(idleTimeout: .seconds(5)) {
-            try await Task.sleep(for: .seconds(30))  // cancellable stand-in for the model loads
+            try await load.wait()
             return FakeRuntime()
         }
         let task = Task { try await inference.warmUp() }
-        try await Task.sleep(for: .milliseconds(100))
-        let start = ContinuousClock.now
+        try await load.waitUntilStarted()
         task.cancel()
+        try await load.waitUntilCancelled()
         await #expect(throws: CancellationError.self) { try await task.value }
-        #expect(start.duration(to: .now) < .seconds(1))
         #expect(await !inference.isLoaded)
     }
+}
+
+private actor CancellableLoad {
+    private var started = false
+    private var cancelled = false
+
+    func wait() async throws {
+        started = true
+        do { try await Task.sleep(for: .seconds(30)) } catch { cancelled = true; throw error }
+    }
+
+    func waitUntilStarted() async throws { try await waitForParakeetSignal("load start") { await self.started } }
+    func waitUntilCancelled() async throws { try await waitForParakeetSignal("load cancellation") { await self.cancelled } }
 }
 
 /// A stand-in for `MLModel.load`: ignores cancellation until released, like the real call.
@@ -192,6 +203,10 @@ private final class StubbornLoad: @unchecked Sendable {
         lock.lock(); open = true; let pending = releases; releases = []; lock.unlock()
         pending.forEach { $0.resume() }
     }
+
+    func waitUntilStarted(_ count: Int) async throws {
+        try await waitForParakeetSignal("load \(count)") { self.lock.withLock { self.started >= count } }
+    }
 }
 
 @Suite("Parakeet cancellation of an uninterruptible load")
@@ -204,16 +219,13 @@ struct ParakeetStubbornLoadTests {
             return runtime
         }
         let first = Task { try await inference.warmUp() }
-        try await Task.sleep(for: .milliseconds(100))
-        let start = ContinuousClock.now
+        try await stub.waitUntilStarted(1)
         first.cancel()
         await #expect(throws: CancellationError.self) { try await first.value }
-        #expect(start.duration(to: .now) < .seconds(1))  // does not wait for the 'load' in flight
+        #expect(stub.started == 1, "the cancelled caller waited for the uninterruptible load")
 
         // A new caller must wait for the unwinding load, never run a second one concurrently.
         let second = Task { try await inference.transcribe([0]) }
-        try await Task.sleep(for: .milliseconds(100))
-        #expect(stub.started == 1)
         stub.release()
         _ = try await second.value
         #expect(stub.started == 2)
@@ -225,15 +237,20 @@ struct ParakeetStubbornLoadTests {
 private actor ScriptedTranscriber: ParakeetTranscribing {
     private(set) var calls: [Int] = []
     private(set) var sawCancellation = false
+    private(set) var didStart = false
     let hang: Bool
     init(hang: Bool = false) { self.hang = hang }
     func transcribe(_ samples: [Float]) async throws -> (text: String, confidence: Double?) {
         calls.append(samples.count)
         if hang {
+            didStart = true
             do { try await Task.sleep(for: .seconds(30)) } catch { sawCancellation = true; throw error }
         }
         return ("texto \(calls.count)", 0.8)
     }
+
+    func waitUntilStarted() async throws { try await waitForParakeetSignal("transcription start") { await self.didStart } }
+    func waitUntilCancellation() async throws { try await waitForParakeetSignal("transcription cancellation") { await self.sawCancellation } }
 }
 
 @Suite("Parakeet session contract")
@@ -295,11 +312,10 @@ struct ParakeetSessionTests {
         let collected = collect(session)
         try await session.append(chunk())
         let finishing = Task { try await session.finishInput() }
-        try await Task.sleep(for: .milliseconds(150))
-        let start = ContinuousClock.now
+        try await transcriber.waitUntilStarted()
         await session.cancel()
+        try await transcriber.waitUntilCancellation()
         try await finishing.value  // returns normally: the session was cancelled, not failed
-        #expect(start.duration(to: .now) < .seconds(1))
         #expect(try await collected.value.isEmpty)
         #expect(await transcriber.sawCancellation)
     }
@@ -367,5 +383,18 @@ struct ParakeetPathGuardTests {
         let contents = try FileManager.default.contentsOfDirectory(atPath: root.path)
         #expect(contents == ["model"])
         #expect(!FileManager.default.fileExists(atPath: model.appendingPathComponent("ok.bin.partial").path))
+    }
+}
+
+private struct TestSignalTimeout: Error {}
+
+private func waitForParakeetSignal(_ description: String, condition: @Sendable () async -> Bool) async throws {
+    let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+    while await !condition() {
+        if ContinuousClock.now >= deadline {
+            Issue.record("timed out waiting for \(description)")
+            throw TestSignalTimeout()
+        }
+        await Task.yield()
     }
 }

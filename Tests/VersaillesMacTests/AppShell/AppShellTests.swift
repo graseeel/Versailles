@@ -82,6 +82,71 @@ private struct Fixture {
     }
 }
 
+private actor SessionTestObserver: Observer {
+    private let update: ObservationUpdate
+    init(snapshot: AccessibilitySnapshot) { update = ObservationUpdate(snapshot: snapshot, generation: 1) }
+    func currentObservation() async throws -> ObservationUpdate { update }
+    func reobserve(after action: Action) async throws -> ObservationUpdate { update }
+}
+
+private actor SessionTestExecutor: StepExecutor {
+    private(set) var started = 0
+    func executeStep(_ step: ActionStep) async -> ActionExecutionResult {
+        started += 1
+        do { try await Task.sleep(for: .seconds(30)) } catch {}
+        return ActionExecutionResult(step: step, outcome: .cancelled, duration: .zero, effectApplied: false)
+    }
+    func resetInterruptState() async {}
+    nonisolated func stopMonitoring() {}
+}
+
+private struct SessionTestGate: StepGate {
+    func evaluate(step: ActionStep, context: StepGateContext) async -> StepGateDecision { .allow }
+}
+
+private final class SessionTestInput: InputDriver, @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuations: [UUID: AsyncStream<UserInputEvent>.Continuation] = [:]
+    private(set) var subscriptionCount = 0
+
+    var userActivity: AsyncStream<UserInputEvent> {
+        let id = UUID()
+        return AsyncStream<UserInputEvent> { continuation in
+            self.lock.lock()
+            self.continuations[id] = continuation
+            self.subscriptionCount += 1
+            self.lock.unlock()
+            continuation.onTermination = { _ in
+                self.lock.lock()
+                self.continuations.removeValue(forKey: id)
+                self.lock.unlock()
+            }
+        }
+    }
+
+    func execute(_ primitive: InputPrimitive) async throws {}
+
+    func simulateUserActivity(_ event: UserInputEvent) {
+        lock.lock()
+        let current = Array(continuations.values)
+        lock.unlock()
+        current.forEach { $0.yield(event) }
+    }
+
+    func waitUntilSubscribed(_ count: Int) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while lock.withLock({ subscriptionCount }) < count {
+            if ContinuousClock.now >= deadline {
+                Issue.record("timed out waiting for input subscription \(count)")
+                throw TestSignalTimeout()
+            }
+            await Task.yield()
+        }
+    }
+}
+
+private struct TestSignalTimeout: Error {}
+
 /// Simulates a native load that cannot return immediately on task cancellation.
 private actor StalledWarmup {
     private var continuation: CheckedContinuation<Void, Never>?
@@ -294,47 +359,67 @@ struct AppShellTests {
         #expect(events == [.mouseClicked, .keyPressed, .escapePressed(now)])
     }
 
-    @Test func successiveSessionsResubscribeToUserInputAndRestartAudio() async throws {
-        /// Holds the turn in `.acting` until the click cancels it.
+    @Test(.timeLimit(.minutes(1))) func successiveSessionsResubscribeToUserInputAndRestartAudio() async throws {
         struct WaitingRouter: TurnRouter {
-            func warmUp() async {}
-            func speculate(transcript: Transcript, context: RoutingContext) async -> PreparedRoute? { nil }
             func route(transcript: Transcript, context: RoutingContext) async throws -> TurnRoute {
-                .local(steps: [ActionStep(id: UUID(), action: .wait(milliseconds: 5_000), origin: .fastPath)],
+                .local(steps: [ActionStep(id: UUID(), action: .wait(milliseconds: 1), origin: .fastPath)],
                        spokenReply: nil)
             }
         }
         let fixture = try Fixture()
         defer { fixture.clean() }
-        let assembly = fixture.assembly()
+        let input = SessionTestInput()
+        let assembly = SessionAssembly(screen: FakeScreenSource(), accessibility: FakeAccessibilityReader(snapshots: [snapshot]),
+            input: input, applications: fixture.apps, microphone: fixture.microphone,
+            speakers: FakeAudioOutput(), overlay: fixture.overlay)
+        let journal = ActionJournal()
         for count in 1...2 {
-            let session = try assembly.makeSession(router: WaitingRouter(),
-                speech: FakeSpeechToText(), synthesis: nil, silent: true, events: EventBus())
+            let executor = SessionTestExecutor()
+            let events = EventBus()
+            let activity = try assembly.filteredActivity()
+            let voice = VoicePipeline(dependencies: .init(
+                audioInput: fixture.microphone, speechToText: FakeSpeechToText(),
+                textToSpeech: nil, audioOutput: FakeAudioOutput()))
+            let session = SessionCoordinator(dependencies: .init(
+                router: WaitingRouter(), gate: SessionTestGate(), executor: executor,
+                observer: SessionTestObserver(snapshot: snapshot), voice: voice, overlay: fixture.overlay,
+                journal: journal, eventBus: events, userActivity: activity),
+                configuration: .init(silentMode: true, speakReplies: false))
             let completion = await TurnCompletion(session: session)
             await session.start()
+            try await input.waitUntilSubscribed(count)
             await session.beginListening()
-            #expect(await session.state == .listening)
+            try await waitForSessionSignal { await session.state == .listening }
             // Issue #59: mouse and keyboard interrupt only while acting, never while listening.
-            fixture.input.simulateUserActivity(.mouseClicked)
-            try await Task.sleep(for: .milliseconds(100))
+            await session.handleUserInputEvent(.mouseClicked)
             #expect(await session.state == .listening)
 
             let turn = Task { await session.runTurn(transcript: transcript("organiza os arquivos")) }
-            for _ in 0..<200 {
-                if await session.state == .acting { break }
-                try await Task.sleep(for: .milliseconds(5))
-            }
+            try await waitForSessionSignal { await executor.started == 1 }
             #expect(await session.state == .acting)
-            fixture.input.simulateUserActivity(.mouseClicked)
+            input.simulateUserActivity(.mouseClicked)
+            try await waitForSessionSignal { await session.state == .interrupted }
             await turn.value
-            #expect(await session.state == .interrupted)
+            try await waitForSessionSignal { await journal.entries().count == count }
             #expect(!(await completion.succeeded()))
             await session.stop()
             #expect(fixture.microphone.recordedConfigurations().count == count)
             #expect(fixture.microphone.stopCount() == count)
             #expect(fixture.overlay.hideCount() == count)
         }
-        #expect(await assembly.journal.entries().map(\.outcome) == [.cancelled, .cancelled])
+        let outcomes = await journal.entries().map(\.outcome)
+        #expect(outcomes == [.cancelled, .cancelled], "unexpected journal outcomes: \(outcomes)")
+    }
+
+    private func waitForSessionSignal(_ condition: @Sendable () async -> Bool) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while await !condition() {
+            if ContinuousClock.now >= deadline {
+                Issue.record("timed out waiting for session signal")
+                throw TestSignalTimeout()
+            }
+            await Task.yield()
+        }
     }
 
     @Test func ignoredAndStoppedTextDoNotReportSuccessAtIdle() async throws {

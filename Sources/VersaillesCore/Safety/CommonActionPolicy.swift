@@ -82,7 +82,7 @@ public enum CommonActionPolicy {
             return !urlCarriesPersonalData(url)
         case let .press(combo):
             if combo.key == "return" && combo.modifiers.isEmpty {
-                return lineBreakIsSafe(target) && (target.element?.role != .textArea || target.returnIsANewLine)
+                return lineBreakIsSafe(target) && (target.returnSendsNothing || target.element?.role != .textArea || target.returnIsANewLine)
             }
             return isCommonShortcut(combo, in: target.app, webPage: target.isWebPage) || isNavigationKey(combo)
         case .drag:
@@ -145,6 +145,7 @@ public enum CommonActionPolicy {
     /// in a multi-line text outside a browser, such as a note. Anywhere else it may send or submit. The Return key
     /// alone, in such a text, also needs an application known to edit documents.
     private static func lineBreakIsSafe(_ target: TargetContext) -> Bool {
+        if target.returnSendsNothing { return true }
         if SafetyTextAnalysis.isSearchField(target.element) { return true }
         guard let element = target.element else { return false }
         return element.role == .textArea && !SafetyTextAnalysis.isWebSurface(target)

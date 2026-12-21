@@ -16,6 +16,9 @@ import Foundation
 /// also needs an object that fits (21/12/2026): "me manda o resumo" talks to the assistant, "fecha a porta" is
 /// about nothing an app closes, "order the list" is no purchase. In doubt the answer is "not asked".
 ///
+/// A refusal without a verb ("não", "deixa pra lá") takes back everything asked before it (`RequestRefusal`); only a
+/// verb said after it asks again.
+///
 /// Screen text never reaches this: the text is the person's transcript (`StepGateContext.userRequestText`).
 struct RequestIntent {
     /// One thing the words ask for. Finer than `ConfirmationCategory`, because one kind of sending or closing
@@ -55,9 +58,16 @@ struct RequestIntent {
         /// Position of the verb in `tokens`.
         var headIndex: Int?
         var negated: Bool
+        /// It takes back what came before it (`RequestRefusal`).
+        var withdraws = false
         var text: String { tokens.joined(separator: " ") }
         var head: String? { headIndex.map { tokens[$0] } }
         var next: String? { headIndex.flatMap { $0 + 1 < tokens.count ? tokens[$0 + 1] : nil } }
+        /// "Comprar esse livro vale a pena?" asks about buying. "Pode comprar?" asks for it.
+        var asksWhether: Bool {
+            guard let head, let headIndex, RequestIntent.isInfinitive(head) else { return false }
+            return Set(tokens[..<headIndex]).isDisjoint(with: ["pode", "poderia", "consegue", "podes", "quero", "queria", "preciso"])
+        }
         var beforeHead: ArraySlice<String> { tokens[..<(headIndex ?? tokens.count)] }
         var afterHead: ArraySlice<String> { headIndex.map { tokens[($0 + 1)...] } ?? [] }
     }
@@ -91,10 +101,17 @@ struct RequestIntent {
             if isConditional || Self.isSaidToSomeoneElse(parsed) {
                 for index in parsed.indices { parsed[index].negated = true }
             }
-            allClauses += parsed
             var here = Asked()
             var denied = Asked()
             for clause in parsed {
+                if clause.withdraws {
+                    allClauses = []
+                    asked = Asked()
+                    here = Asked()
+                    denied = Asked()
+                    continue
+                }
+                allClauses.append(clause)
                 if !clause.negated {
                     let own = Self.asked(by: clause)
                     here.acts.formUnion(own.acts)
@@ -120,6 +137,39 @@ struct RequestIntent {
     /// The person asked to open something ("abre o Terminal"), not negated ("não abre o Terminal") and not
     /// just mentioned ("lê sobre atalhos do Mac").
     var asksToOpen: Bool { asksWith(ActionVerbs.open) }
+
+    /// The person asked to open or play the item called `words`, said right after the verb or after what kind of thing it
+    /// is ("abre o evento Pagar aluguel"). "Abre a página e me mostra como comprar agora" names no item.
+    func asksToOpenItem(named words: [String]) -> Bool {
+        clauses.contains { clause in
+            guard !clause.negated, let head = clause.head, Self.openItemVerbs.contains(head) else { return false }
+            let said = Array(clause.afterHead)
+            return said.indices.contains { start in
+                let between = said[..<start].filter { !Self.determiners.contains($0) }
+                return said[start...].starts(with: words) && between.count <= 1 && Self.controlWords.isDisjoint(with: between)
+            }
+        }
+    }
+
+    /// The person asked for something with most of these words in it: "põe no modo escuro", for "Escura".
+    func asksAbout(_ text: String) -> Bool {
+        let named = Self.words(text).filter { !Self.determiners.contains($0) }.map(Self.stem)
+        guard !named.isEmpty else { return false }
+        return clauses.contains { clause in
+            guard !clause.negated, let head = clause.head, Self.settingVerbs.contains(head) else { return false }
+            let said = Set(clause.afterHead.map(Self.stem))
+            return named.filter(said.contains).count * 2 >= named.count
+        }
+    }
+
+    /// Without the ending that agrees with another word: "escuro" and "escura".
+    private static func stem(_ word: String) -> String {
+        guard word.count > 3 else { return word }
+        var stem = Substring(word)
+        if stem.last == "s" { stem = stem.dropLast() }
+        if let last = stem.last, "aeo".contains(last) { stem = stem.dropLast() }
+        return String(stem)
+    }
 
     /// A clause opens with one of `verbs`, and none denies them.
     private func asksWith(_ verbs: Set<String>) -> Bool {
@@ -216,7 +266,7 @@ struct RequestIntent {
     // MARK: What a clause asks
 
     private static func asked(by clause: Clause) -> Asked {
-        guard let head = clause.head else { return Asked() }
+        guard let head = clause.head, !isNoun(head, in: clause) else { return Asked() }
         let tokens = Set(clause.tokens)
         let hasMoney = !tokens.isDisjoint(with: moneyWords)
         // "manda um pix pra Ana", "faz uma TED": money, not a message. Review item N1: also
@@ -257,6 +307,13 @@ struct RequestIntent {
         if ActionVerbs.paste.contains(head) { result.acts.insert(.paste) }
         if ActionVerbs.install.contains(head) { result.acts.insert(.install) }
         return result
+    }
+
+    /// "Compra de ontem", "reserva do hotel", "order history", "message from Bob": the word names a thing.
+    private static func isNoun(_ head: String, in clause: Clause) -> Bool {
+        guard let next = clause.next else { return false }
+        if nounsOfVerbs.contains(head) { return ["de", "do", "da", "dos", "das"].contains(next) }
+        return englishNounsOfVerbs.contains(head) && nounFollowers.contains(next)
     }
 
     /// What a clause says not to do: its own verb when it is negated, and any verb after a "sem"/"não" inside
@@ -324,6 +381,10 @@ struct RequestIntent {
         guard let next = clause.next else { return false }
         if next == "me" { return true }
         if answerVerbs.contains(head) {
+            // "Comenta esse texto comigo", "responde uma dúvida", "responde rápido".
+            if clause.tokens.contains("comigo") || ["duvida", "pergunta", "rapido", "question"].contains(where: {
+                objectWords(of: clause).first == $0 || next == $0
+            }) { return true }
             if questionWords.contains(next) { return true }
             if next == "o", clause.afterHead.dropFirst().first == "que" { return true }
         }
@@ -413,7 +474,12 @@ struct RequestIntent {
     }
 
     private static func normalize(_ text: String) -> String {
-        var normalized = SafetyTextAnalysis.normalized(text)
+        // "É" is a verb; without its accent it would read as the conjunction "e".
+        var accented = text.precomposedStringWithCanonicalMapping.lowercased()
+        if accented.contains("é") {
+            accented = accented.replacingOccurrences(of: #"(?<!\p{L})é(?!\p{L})"#, with: "eh", options: .regularExpression)
+        }
+        var normalized = SafetyTextAnalysis.normalized(accented)
             .replacingOccurrences(of: "e-mail", with: "email")
             .replacingOccurrences(of: "e mail", with: "email")
         // A currency symbol is money ("manda R$ 50" → "manda r money 50").
@@ -444,22 +510,43 @@ struct RequestIntent {
 
     private static func clauses(in text: String) -> [Clause] {
         // Sentence punctuation ends a clause; a dot inside a word (an address, "1.5") does not.
-        var pieces: [String] = []
+        var pieces: [(text: String, end: Character)] = []
         var current = ""
         let characters = Array(text)
         for (index, character) in characters.enumerated() {
             let next = index + 1 < characters.count ? characters[index + 1] : " "
             if ",;!?\n:".contains(character) || (character == "." && next.isWhitespace) {
-                pieces.append(current)
+                pieces.append((current, character))
                 current = ""
             } else {
                 current.append(character)
             }
         }
-        pieces.append(current)
+        pieces.append((current, "."))
 
         var result: [Clause] = []
-        for piece in pieces {
+        /// After a colon come someone's words, or the text of a message: "a Ana falou: manda o contrato".
+        var isQuoted = false
+        /// Where the sentence being read starts in `result`.
+        var sentenceStart = 0
+        for (piece, end) in pieces {
+            defer {
+                if end == "?" {
+                    for index in sentenceStart..<result.count where result[index].asksWhether { result[index].negated = true }
+                }
+                if ".;!?\n".contains(end) {
+                    isQuoted = false
+                    sentenceStart = result.count
+                } else if end == ":", result[sentenceStart...].contains(where: { $0.head != nil }) {
+                    isQuoted = true
+                }
+            }
+            let words = Self.words(piece)
+            if isQuoted || words.isEmpty { continue }
+            if RequestRefusal.withdraws(words) {
+                result.append(Clause(tokens: words, headIndex: nil, negated: true, withdraws: true))
+                continue
+            }
             var tokens: [String] = []
             for word in piece.split(whereSeparator: { !$0.isLetter && !$0.isNumber && $0 != "@" && $0 != "." })
                 .map(String.init) {
@@ -472,7 +559,12 @@ struct RequestIntent {
             }
             result.append(clause(tokens))
         }
-        return result.filter { !$0.tokens.isEmpty }
+        return result.filter { !$0.tokens.isEmpty }.map { clause in
+            var clause = clause
+            clause.withdraws = clause.withdraws || RequestRefusal.withdraws(clause.tokens)
+                || (contentMarkers.isDisjoint(with: clause.tokens) && RequestRefusal.withdrawnTail(clause.tokens) > 0)
+            return clause
+        }
     }
 
     private static func clause(_ tokens: [String]) -> Clause {
@@ -486,6 +578,8 @@ struct RequestIntent {
         for (index, token) in tokens.enumerated() {
             if negations.contains(token) { negated = true; continue }
             if fillers.contains(token) { continue }
+            // "Se inscreve no canal"; any other "se" is an "if".
+            if token == "se", index + 1 < tokens.count, ActionVerbs.forms(["inscrever"]).contains(tokens[index + 1]) { continue }
             return Clause(tokens: tokens, headIndex: index, negated: negated)
         }
         return Clause(tokens: tokens, headIndex: nil, negated: negated)
@@ -546,7 +640,7 @@ struct RequestIntent {
     private static let firstPerson: Set<String> = ["me", "nos"]
 
     /// Verbs that also answer the person who speaks: "avisa se chover", "responde quanto custa".
-    private static let answerVerbs: Set<String> = ActionVerbs.forms(["avisar", "responder"]).union(["reply", "respond"])
+    private static let answerVerbs: Set<String> = ActionVerbs.forms(["avisar", "responder", "comentar"]).union(["reply", "respond"])
     private static let questionWords: Set<String> = [
         "se", "quando", "quanto", "quantos", "quantas", "qual", "quais", "onde", "quem", "como", "porque",
         "when", "whether", "what", "who", "how", "where", "why",
@@ -568,6 +662,33 @@ struct RequestIntent {
         "hello", "thanks",
     ]
 
+    /// Verbs whose third person is also a noun.
+    private static let nounsOfVerbs: Set<String> = ["compra", "reserva", "encomenda", "venda", "copia", "cola", "resposta"]
+    private static let englishNounsOfVerbs: Set<String> = [
+        "order", "book", "message", "email", "text", "post", "comment", "reply", "transfer", "renew", "pay", "purchase", "delete",
+        "copy", "dm", "tweet", "checkout", "close", "exit",
+    ]
+    /// Words that, right after one of those, make it a noun ("order history") or another verb ("pay attention").
+    private static let nounFollowers: Set<String> = [
+        "from", "history", "status", "number", "numbers", "details", "confirmation", "tracking", "club", "clubs", "review",
+        "reviews", "cover", "size", "color", "font", "box", "office", "section", "sections", "thread", "date", "rate", "speed",
+        "attention", "key", "button", "page", "list", "summary", "by", "in", "of", "about", "is", "was", "says", "up",
+    ]
+    private static let openItemVerbs: Set<String> = ActionVerbs.open
+        .union(ActionVerbs.forms(["tocar", "escutar", "ouvir", "assistir"])).union(["play", "watch"])
+    /// "Abre a página comprar agora" points at a control or at where it leads, not at an item of that name.
+    private static let controlWords: Set<String> = [
+        "botao", "button", "pagina", "page", "tela", "screen", "site", "link", "menu", "como", "how", "onde", "where", "opcao", "option",
+    ]
+    /// Verbs that take the name of an item.
+    private static let itemVerbs: Set<String> = ActionVerbs.open
+        .union(ActionVerbs.forms(["tocar", "mostrar", "ver", "ler", "escutar", "ouvir", "selecionar", "escolher", "assistir"]))
+        .union(["play", "show", "read", "watch", "select", "choose"])
+    /// Verbs that change or look for something in the settings.
+    private static let settingVerbs: Set<String> = itemVerbs
+        .union(ActionVerbs.forms(["ligar", "desligar", "ativar", "desativar", "colocar", "mudar", "trocar", "deixar", "clicar",
+                                  "aumentar", "diminuir", "buscar", "procurar", "pesquisar", "botar", "usar"]))
+        .union(["poe", "por", "ponha", "busque", "turn", "set", "enable", "disable", "click", "find", "search", "change", "use"])
     private static let groupWords: Set<String> = ["grupo", "canal", "chat", "conversa", "group", "channel"]
     private static let prepositions: Set<String> = ["pra", "pro", "pras", "pros", "para", "ao", "aos", "to", "em", "por"]
 

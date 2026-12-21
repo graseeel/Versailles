@@ -85,6 +85,7 @@ public enum ConfirmationCategoryPolicy {
             return nil
         }
         if own == [.install], isClickLike(action) { return .passwordManagersAndInstallers }
+        if own == [.systemSettings], isClickLike(action), context.target.isSystemSettingsSurface { return .terminalAndSystemSettings }
         if own == [.possibleDataLoss] {
             if case let .press(combo) = action, combo.modifiers.isEmpty,
                combo.key == "delete" || combo.key == "forward-delete" {
@@ -184,6 +185,13 @@ public enum ConfirmationCategoryPolicy {
             // The person named the app and asked to open it (not "não abre o Terminal", not "lê sobre atalhos").
             return applicationNameFromUserRequest && intent.asksToOpen && !intent.isNegated(name)
         }
+        if isClickLike(step.action) {
+            // The words are the name of the thing to open, not a command.
+            if ItemName.isCited(context.target.element, in: intent) { return true }
+            if category == .terminalAndSystemSettings, context.target.isSystemSettingsSurface {
+                return intent.asksAbout(SafetyTextAnalysis.visibleLabel(context.target.element))
+            }
+        }
         switch category {
         case .sendOrPublish:
             return messageActs(of: step.action, element: context.target.element).isSubset(of: intent.acts)
@@ -223,7 +231,7 @@ public enum ConfirmationCategoryPolicy {
         if SafetyTextAnalysis.containsAnyTerm(label, RiskClassifier.signOutLabelTerms) {
             return intent.acts.contains(.signOut)
         }
-        let words = RequestIntent.words(SafetyTextAnalysis.visibleLabel(target.element))
+        let words = RequestIntent.words(withoutShortcut(SafetyTextAnalysis.visibleLabel(target.element)))
         let object = Set(words.filter { !ActionVerbs.close.contains($0) && !ActionVerbs.quit.contains($0) })
         if words.contains(where: ActionVerbs.quit.contains) {
             // "Sair" quits an app or leaves an account; the words say which, or say just "sai".
@@ -231,6 +239,12 @@ public enum ConfirmationCategoryPolicy {
         }
         // "Fechar conta" is not "Fechar".
         return RequestIntent.isSurface(object) ? intent.asksToClose(app: target.app) : intent.asksToClose(named: object)
+    }
+
+    /// "Fechar (⌘W)" says "Fechar".
+    private static func withoutShortcut(_ label: String) -> String {
+        label.replacingOccurrences(of: #"\(?[⌘⌥⌃⇧]+\s?[\p{L}\p{N}]+\)?|\((ctrl|cmd|command|alt|shift)\s?\+[^)]*\)"#,
+                                   with: " ", options: .regularExpression)
     }
 
     /// Cmd+W or Cmd+Q.

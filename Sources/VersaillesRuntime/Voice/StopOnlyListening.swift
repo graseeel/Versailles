@@ -86,6 +86,7 @@ public enum ContinuousCommandSpotter {
     private static func read(_ sentence: String, isOver: Bool, config: FastPathConfig) -> Reading {
         let words = TextNormalizer.words(TextNormalizer.normalize(sentence))
             .map { StopPhrases.recognizerSpellings[$0] ?? $0 }
+        if StopPhrases.isStopSaidAlone(words) { return .command(.stop) }
         let phrases = config.stopPhrases.map(TextNormalizer.words).filter { $0.count > 1 && $0[0] != "para" }
         var reading = Reading.nothing
         /// The verb of motion whose direction may still come.

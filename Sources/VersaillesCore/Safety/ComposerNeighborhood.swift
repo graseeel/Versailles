@@ -17,6 +17,8 @@ public enum ComposerNeighborhood {
     static let touchingGap = 24.0
     /// Levels climbed to look for the group both belong to.
     static let groupLevels = 4
+    /// Longest label of a button that sends ("Enviar mensagem", "Publicar comentário agora").
+    static let commandWords = 3
     /// Largest side of a clickable image or group that is an icon, and not a video or a card.
     static let iconSide = 64.0
 
@@ -36,8 +38,14 @@ public enum ComposerNeighborhood {
         if RiskClassifier.dismissLabels.contains(label) { return false }
         let ancestors = Ancestors(snapshot)
         return snapshot.elements.contains { box in
-            box.id != element.id && isTextBox(box, ancestors: ancestors) && (!hasWords || isConversation(box))
-                && areNeighbors(element, box, ancestors: ancestors)
+            guard box.id != element.id, textRoles.contains(box.role), areNeighbors(element, box, ancestors: ancestors),
+                  isTextBox(box, ancestors: ancestors) else { return false }
+            let writesToPeople = isConversation(box)
+            if let button = element.frame, let field = box.frame, !isAfter(button, field) {
+                // Before or above the text it is a toolbar, or a player: only right beside a message box may it send.
+                return writesToPeople && gap(button, field) <= nearbyGap
+            }
+            return writesToPeople || !hasWords
         }
     }
 
@@ -48,15 +56,38 @@ public enum ComposerNeighborhood {
         isConversation: (ScreenElement) -> Bool
     ) -> Bool {
         let hit = snapshot.elements
-            .filter { $0.frame?.contains(point) == true && !containerRoles.contains($0.role) }
+            .filter { $0.frame?.contains(point) == true && !isPageOrWindow($0) }
             .min { area($0) < area($1) }
         if let hit { return maySend(hit, in: snapshot, isConversation: isConversation) }
         let ancestors = Ancestors(snapshot)
         let spot = Rect(x: point.x, y: point.y, width: 0, height: 0)
         return snapshot.elements.contains { box in
-            isTextBox(box, ancestors: ancestors) && box.frame.map { gap(spot, $0) <= nearbyGap } == true
+            guard let frame = box.frame, gap(spot, frame) <= nearbyGap, isTextBox(box, ancestors: ancestors) else { return false }
+            return isAfter(spot, frame) || isConversation(box)
         }
     }
+
+    /// Whether a button to send, comment, publish, pay or submit belongs to `field`, so that Return there may do the same.
+    /// It is one that says so in the field's group, or one without words at the end of the field.
+    public static func hasSendButton(for field: ScreenElement, in snapshot: AccessibilitySnapshot) -> Bool {
+        let ancestors = Ancestors(snapshot)
+        return snapshot.elements.contains { element in
+            guard element.id != field.id, element.isEnabled, couldBeSend(element),
+                  areNeighbors(element, field, ancestors: ancestors) else { return false }
+            let label = SafetyTextAnalysis.visibleLabel(element)
+            if label.contains(where: { $0.isLetter || $0.isNumber }) {
+                // "Pagar aluguel, dia inteiro" is an event, not a command.
+                return RequestIntent.words(label).count <= commandWords
+                    && ([.send, .pay, .confirm].contains { ActionVerbs.opens(element, with: $0) } || label == "submit")
+            }
+            guard !RiskClassifier.dismissLabels.contains(label) else { return false }
+            guard let button = element.frame, let box = field.frame else { return true }
+            return isAfter(button, box)
+        }
+    }
+
+    /// Whether the element is an item with a name (an e-mail in a list, a headline), and not a control.
+    public static func isNamedItem(_ element: ScreenElement) -> Bool { ItemName.isName(element) }
 
     /// Whether the field searches instead of writing to someone.
     public static func isSearchField(_ element: ScreenElement) -> Bool { SafetyTextAnalysis.isSearchField(element) }
@@ -86,6 +117,12 @@ public enum ComposerNeighborhood {
         let hints = SafetyTextAnalysis.normalized([element.label, element.title, element.placeholder, element.help]
             .compactMap { $0 }.joined(separator: " "))
         return !SafetyTextAnalysis.containsAnyTerm(hints, addressBarTerms)
+    }
+
+    /// A button that sends comes at the end of the field: past its middle, and not above it. What is before or above a
+    /// text is its toolbar. One drawn over the field belongs to it.
+    private static func isAfter(_ button: Rect, _ field: Rect) -> Bool {
+        gap(button, field) == 0 || button.minX >= (field.minX + field.maxX) / 2 && button.maxY > field.minY
     }
 
     private static func areNeighbors(_ first: ScreenElement, _ second: ScreenElement, ancestors: Ancestors) -> Bool {

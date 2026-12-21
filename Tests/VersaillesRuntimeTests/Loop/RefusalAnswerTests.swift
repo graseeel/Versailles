@@ -1,0 +1,115 @@
+import Foundation
+import Testing
+import VersaillesCore
+import VersaillesPlatform
+import VersaillesTestSupport
+@testable import VersaillesRuntime
+
+/// The person takes the request back when the app asks.
+@Suite("A refusal in answer to a question")
+struct RefusalAnswerTests {
+    /// The app asks "Mando agora?"; the person answers; the model presses "Enviar" anyway.
+    @Test("'no' to the app's own question releases no sending", arguments: ["não", "ainda não", "deixa pra lá", "sim"])
+    func answerToTheAppsQuestion(_ answer: String) async throws {
+        let executor = FakeStepExecutor(), overlay = LoopFakeOverlay()
+        // The answer continues the same request, so the model's next words come from `continueHandler`.
+        let router = FakeTurnRouter(
+            routeHandler: { _, _ in .planner(stream: makePlannedStream([.control(.ask("Mando agora?"))])) },
+            continueHandler: { _, _ in
+                let send = LoopTestFixtures.step(.click(target: .element(LoopTestFixtures.buttonE1.id), button: .left, count: 1), origin: .planner)
+                return makePlannedStream([.action(send), .control(.done)])
+            })
+        let (activity, _) = AsyncStream.makeStream(of: UserInputEvent.self)
+        let coordinator = SessionCoordinator(
+            dependencies: SessionCoordinator.Dependencies(
+                router: router, gate: SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore()), executor: executor,
+                observer: FakeObserver(), voice: FakeVoiceIO(), overlay: overlay, journal: ActionJournal(), eventBus: EventBus(),
+                userActivity: activity),
+            configuration: SessionCoordinatorConfiguration(interruptedDisplayDuration: .milliseconds(20), reopenListeningOnAsk: false))
+        await coordinator.runTurn(transcript: LoopTestFixtures.transcript("manda oi pra Ana"))
+        _ = await waitUntil(timeout: .seconds(5)) { await coordinator.state == .idle }
+        let second = Task { await coordinator.runTurn(transcript: LoopTestFixtures.transcript(answer)) }
+        _ = await waitUntil(timeout: .seconds(3)) {
+            let state = await coordinator.state
+            let done = await executor.executedSteps.count
+            return done > 0 || state == .awaitingConfirmation
+        }
+        let sent = await executor.executedSteps.count
+        let asked = await overlay.confirmationRequests.count
+        #expect(answer == "sim" ? sent == 1 : sent == 0, "sent=\(sent) asked=\(asked)")
+        await coordinator.stop()
+        await second.value
+    }
+
+    private func answer(_ answers: [String], reply: @escaping @Sendable () -> [PlannedStep]) async -> (sent: Int, planned: Int, said: [String], asked: Int) {
+        let executor = FakeStepExecutor(), overlay = LoopFakeOverlay(), planned = Counter()
+        let router = FakeTurnRouter(
+            routeHandler: { _, _ in .planner(stream: makePlannedStream([.control(.ask("Mando agora?"))])) },
+            continueHandler: { _, _ in
+                planned.bump()
+                return makePlannedStream(reply())
+            })
+        let (activity, _) = AsyncStream.makeStream(of: UserInputEvent.self)
+        let coordinator = SessionCoordinator(
+            dependencies: SessionCoordinator.Dependencies(
+                router: router, gate: SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore()), executor: executor,
+                observer: FakeObserver(), voice: FakeVoiceIO(), overlay: overlay, journal: ActionJournal(), eventBus: EventBus(),
+                userActivity: activity),
+            configuration: SessionCoordinatorConfiguration(interruptedDisplayDuration: .milliseconds(20), reopenListeningOnAsk: false))
+        await coordinator.runTurn(transcript: LoopTestFixtures.transcript("manda oi pra Ana"))
+        let rest = Task { for answer in answers { await coordinator.runTurn(transcript: LoopTestFixtures.transcript(answer)) } }
+        let finished = Counter()
+        let watch = Task { await rest.value; finished.bump() }
+        _ = await waitUntil(timeout: .seconds(3)) {
+            let state = await coordinator.state
+            return finished.value > 0 || state == .awaitingConfirmation
+        }
+        let result = (await executor.executedSteps.count, planned.value, await overlay.states.compactMap { $0.1 }, await overlay.confirmationRequests.count)
+        await coordinator.stop()
+        await watch.value
+        return result
+    }
+
+    private final class Counter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var count = 0
+        var value: Int { lock.withLock { count } }
+        func bump() { lock.withLock { count += 1 } }
+    }
+
+    private static let send = PlannedStep.action(
+        LoopTestFixtures.step(.click(target: .element(LoopTestFixtures.buttonE1.id), button: .left, count: 1), origin: .planner))
+
+    @Test("nothing but a refusal ends the request at once, says so, and does not ask the model", arguments: [
+        "não", "Ainda não.", "deixa pra lá", "cancela", "espera", "não, obrigado", "never mind", "depois eu vejo",
+    ])
+    func pureRefusal(_ words: String) async {
+        let result = await answer([words]) { [Self.send, .control(.done)] }
+        #expect(result.planned == 0)
+        #expect(result.sent == 0)
+        #expect(result.said.contains("Ok, não fiz isso."), "\(result.said)")
+    }
+
+    @Test("a refusal with something else goes to the model, without the old release", arguments: [
+        "não, a Ana Paula", "não, amanhã", "não sei",
+    ])
+    func refusalWithContent(_ words: String) async {
+        let result = await answer([words]) { [Self.send, .control(.done)] }
+        #expect(result.planned == 1)
+        #expect(result.sent == 0)
+        #expect(result.asked == 1)
+    }
+
+    @Test("a 'no' of two answers ago still counts; a new request with the verb sends")
+    func laterAnswers() async {
+        let turns = Counter()
+        let plan: @Sendable () -> [PlannedStep] = {
+            turns.bump()
+            return turns.value == 1 ? [.control(.ask("Qual Ana?"))] : [Self.send, .control(.done)]
+        }
+        let kept = await answer(["não, a Ana Paula", "sim"], reply: plan)
+        #expect(kept.sent == 0)
+        let renewed = await answer(["não, a outra, manda pra Ana Paula"]) { [Self.send, .control(.done)] }
+        #expect(renewed.sent == 1)
+    }
+}

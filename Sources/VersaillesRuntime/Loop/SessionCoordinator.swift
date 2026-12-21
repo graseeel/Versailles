@@ -362,6 +362,9 @@ public actor SessionCoordinator {
         var expiresAt: ContinuousClock.Instant
     }
 
+    /// What the person hears after refusing.
+    static let declinedMessage = "Ok, não fiz isso."
+
     /// M17: how long a question waits for its answer; a request after that is a new one.
     static let openQuestionLifetime: Duration = .seconds(180)
 
@@ -835,7 +838,10 @@ public actor SessionCoordinator {
         }
 
         // 3. Remaining stop phrases (e.g. "cancela", "pode parar") interrupt when no confirmation is pending.
-        if StopPhrases.isStop(normalized: normalized, config: .default) {
+        // Said to the model's question, "cancela" and "espera" are a refusal like "não": the turn says so and ends.
+        let continuedQuestion = openQuestion.flatMap { timeSource.now() < $0.expiresAt ? $0 : nil }
+        let refusesQuestion = continuedQuestion != nil && RequestRefusal.isRefusal(transcript.text)
+        if !refusesQuestion, StopPhrases.isStop(normalized: normalized, config: .default) {
             openQuestion = nil
             await dependencies.eventBus.publish(.transcript(transcript))
             if isInterruptibleState || activeTurnTask != nil {
@@ -845,12 +851,14 @@ public actor SessionCoordinator {
         }
 
         // M17: a request right after the model's question is its answer; the turn goes on with what was asked.
-        let continuedQuestion = openQuestion.flatMap { timeSource.now() < $0.expiresAt ? $0 : nil }
         openQuestion = nil
 
         // Only a new turn replaces the person's request: a "sim"/"não" to a confirmation, or a stop, is not a
         // request, and the turn's next steps keep being judged with the original words (rodada 4).
-        currentRequestText = continuedQuestion.map { $0.request + "\n" + transcript.text } ?? transcript.text
+        // Every earlier answer goes with it: a "não" said two questions ago still takes the request back.
+        currentRequestText = continuedQuestion.map { asked in
+            ([asked.request] + asked.exchanges.map(\.answer) + [transcript.text]).joined(separator: "\n")
+        } ?? transcript.text
         // A new request starts a new reading: the previous turn's page score does not carry over here (the
         // gate's taint tracker keeps the session-wide record).
         turnScreenInstructionScore = 0
@@ -1191,6 +1199,18 @@ public actor SessionCoordinator {
         turnWithheldDataNotice = SpokenMessages.withheldData(turnWithheldKinds)
         turnJournalBaseline = await dependencies.journal.entries().last?.id
         typedIntoHiddenFields.reset()
+
+        // Nothing but a refusal to the model's question ends the request here; the model is not asked again.
+        if continuedQuestion != nil, RequestRefusal.isRefusal(transcript.text) {
+            turnConversation = nil
+            diagnose("request refused after a question")
+            launchDetachedTeardownIfActive(generation: generation)
+            await presentNotice(Self.declinedMessage, generation: generation)
+            guard canContinueGeneration(generation) else { return }
+            await emitTiming(stage: .turnFinished, turnID: turnID, detail: "declined")
+            await transition(to: .idle, detail: nil, expectedGeneration: generation)
+            return
+        }
 
         await transition(to: .thinking, detail: nil, expectedGeneration: generation)
         // Logged from here, not from the main thread that logs "session state=thinking": the two apart show a busy
@@ -2361,7 +2381,7 @@ public actor SessionCoordinator {
                     effectApplied: false
                 )
                 await dependencies.eventBus.publish(.stepFinished(step, skipped))
-                await presentNotice("Ok, não fiz isso.", generation: generation)
+                await presentNotice(Self.declinedMessage, generation: generation)
                 return .stopTurnCleanly
             case .expired:
                 let skipped: ActionOutcome = .skipped(reason: "confirmation expired")

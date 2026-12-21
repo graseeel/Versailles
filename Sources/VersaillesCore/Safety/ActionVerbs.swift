@@ -12,7 +12,7 @@ enum ActionVerbs {
     static let forward = forms(["encaminhar", "repassar", "repostar", "reencaminhar"])
         .union(["forward", "repost", "retweet"])
     static let pay = forms(["pagar", "comprar", "assinar", "reservar", "doar", "transferir", "adquirir", "contratar",
-                            "renovar", "encomendar"])
+                            "renovar", "encomendar", "inscrever"])
         .union(["pay", "buy", "purchase", "order", "subscribe", "checkout", "book", "donate", "transfer", "renew"])
     static let delete = forms(["apagar", "excluir", "deletar", "remover", "descartar"])
         .union(["delete", "remove", "erase", "trash", "discard"])
@@ -95,11 +95,12 @@ enum ActionVerbs {
     /// "Mandar mensagem"). Only the first word counts: elsewhere the same letters are often a noun.
     static func opens(_ element: ScreenElement?, with kind: LabelKind) -> Bool {
         guard let element else { return false }
-        let isContent = [.link, .row, .cell, .staticText, .list].contains(element.role)
+        let isContent = [.link, .staticText].contains(element.role)
+        let isItem = [.row, .cell, .list].contains(element.role) && ItemName.isName(element)
         return [element.title, element.label].contains { text in
             guard let text else { return false }
             let words = text.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
-            guard let first = words.first, !isContent || words.count <= commandWordLimit,
+            guard let first = words.first, !isContent || words.count <= commandWordLimit, !isItem,
                   !hasStressMark(first) else { return false }
             return kind.words.contains(SafetyTextAnalysis.normalized(first))
         }

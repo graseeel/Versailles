@@ -299,6 +299,7 @@ enum GeneratorSupport {
         buildRequest: @escaping @Sendable () async throws -> HTTPRequest,
         transport: any HTTPTransport,
         initialModel: String,
+        reasoningEffort: String? = nil,
         httpErrorMapper: (@Sendable (any Error) async -> (any Error)?)? = nil,
         processEvent: @escaping @Sendable (SSEEvent, inout StreamState) throws -> StreamStep<Event>,
         finalize: @escaping @Sendable (inout StreamState) -> [Event]
@@ -314,6 +315,7 @@ enum GeneratorSupport {
                 let clock = ContinuousClock()
                 let startedAt = clock.now
                 var state = StreamState(model: initialModel, startedAt: startedAt, apiKey: apiKey)
+                state.reasoningEffort = reasoningEffort
                 var parser = SSEParser()
 
                 do {
@@ -407,6 +409,68 @@ enum GeneratorSupport {
         }
     }
 
+    /// What one provider's reasoning-effort default turned out to accept, remembered per model.
+    ///
+    /// `EffortLadder` asks for the lowest effort first; the first rung an API refuses (HTTP 400) is skipped from then
+    /// on, so the extra round trip is paid once per model and not on every call.
+    final class EffortMemory: @unchecked Sendable {
+        private let lock = NSLock()
+        private var firstRung: [String: Int] = [:]
+
+        init() {}
+
+        func start(for model: String) -> Int {
+            lock.lock(); defer { lock.unlock() }
+            return firstRung[model] ?? 0
+        }
+
+        func remember(_ rung: Int, for model: String) {
+            lock.lock(); defer { lock.unlock() }
+            firstRung[model] = max(firstRung[model] ?? 0, rung)
+        }
+    }
+
+    /// Runs `stream` with each effort of `ladder` in turn (nil: send none) until one is not refused.
+    ///
+    /// An API that does not take the field, or not that value, answers HTTP 400 before any text; the same request is
+    /// then sent once more with the next rung, so a default can never break a model that does not take it. A refusal
+    /// after the first event, any other error and cancellation end the stream as they are. `ladder` should end with nil.
+    static func withEffortFallback<Event: Sendable>(
+        ladder: [String?],
+        model: String,
+        memory: EffortMemory,
+        isRefusal: @escaping @Sendable (any Error) -> Bool = { error in
+            if case VersaillesError.http(400, _)? = error as? VersaillesError { return true }
+            return false
+        },
+        stream: @escaping @Sendable (String?) -> AsyncThrowingStream<Event, Error>
+    ) -> AsyncThrowingStream<Event, Error> {
+        guard ladder.count > 1 else { return stream(ladder.first ?? nil) }
+        return AsyncThrowingStream { continuation in
+            let task = Task {
+                var rung = min(memory.start(for: model), ladder.count - 1)
+                while true {
+                    var yielded = false
+                    do {
+                        for try await event in stream(ladder[rung]) {
+                            yielded = true
+                            continuation.yield(event)
+                        }
+                        memory.remember(rung, for: model)
+                        continuation.finish()
+                        return
+                    } catch where !yielded && !Task.isCancelled && rung < ladder.count - 1 && isRefusal(error) {
+                        rung += 1
+                    } catch {
+                        continuation.finish(throwing: error)
+                        return
+                    }
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
     /// Mutable accounting state kept during one SSE generation stream.
     struct StreamState: Sendable {
         var model: String
@@ -417,6 +481,8 @@ enum GeneratorSupport {
         var toolCalls = ToolCallAccumulator()
         var apiKey: Secret?
         var sawDataEvent = false
+        /// The effort the request carried, copied into the usage so the log can say what was sent.
+        var reasoningEffort: String?
 
         mutating func recordFirstTokenIfNeeded() {
             if timeToFirstToken == nil {
@@ -430,7 +496,8 @@ enum GeneratorSupport {
                 inputTokens: inputTokens,
                 outputTokens: outputTokens,
                 timeToFirstToken: timeToFirstToken,
-                total: startedAt.duration(to: ContinuousClock.now)
+                total: startedAt.duration(to: ContinuousClock.now),
+                reasoningEffort: reasoningEffort
             )
         }
     }

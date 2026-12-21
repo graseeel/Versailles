@@ -20,6 +20,16 @@ public struct OpenAICompatibleGenerator: GeneratorProvider, Sendable {
         public var includeStreamUsage: Bool
         public var timeout: Duration?
         public var capabilities: Set<Capability>
+        /// Reasoning effort sent when a request sets none (`reasoning_effort`). Nil sends nothing.
+        ///
+        /// The lowest the API takes: `none` (QuebraGalho's `gpt-6-luna`: 1.3 s to the first word, against 2.6 to
+        /// 3.5 s with `minimal` or the default), falling back to `low`, then to no field (see `effortLadder`).
+        ///
+        /// A reasoning model that thinks at length before its first word makes every planner round slow
+        /// (`muse-ember-1.1` took 6.8 s to its first word by default, 1.9 s with `low`). An
+        /// endpoint that refuses the field answers 400 before any text; the request is then sent once
+        /// more without it, so a provider default can never break a model that does not take it.
+        public var reasoningEffort: String?
 
         public init(
             id: ProviderID = ProviderID(rawValue: "openai-compatible"),
@@ -30,7 +40,8 @@ public struct OpenAICompatibleGenerator: GeneratorProvider, Sendable {
             extraHeaders: [String: String] = [:],
             includeStreamUsage: Bool = true,
             timeout: Duration? = nil,
-            capabilities: Set<Capability> = [.textInput, .imageInput, .textGeneration, .streamingOutput]
+            capabilities: Set<Capability> = [.textInput, .imageInput, .textGeneration, .streamingOutput],
+            reasoningEffort: String? = nil
         ) {
             self.id = id
             self.displayName = displayName
@@ -41,6 +52,7 @@ public struct OpenAICompatibleGenerator: GeneratorProvider, Sendable {
             self.includeStreamUsage = includeStreamUsage
             self.timeout = timeout
             self.capabilities = capabilities
+            self.reasoningEffort = reasoningEffort
         }
 
         // Invariant: static compile-time URL literals for built-in presets.
@@ -131,6 +143,7 @@ public struct OpenAICompatibleGenerator: GeneratorProvider, Sendable {
 
     public let configuration: Configuration
     private let transport: any HTTPTransport
+    private let effortMemory = GeneratorSupport.EffortMemory()
 
     public init(configuration: Configuration, transport: any HTTPTransport = URLSessionTransport()) {
         self.configuration = configuration
@@ -139,45 +152,81 @@ public struct OpenAICompatibleGenerator: GeneratorProvider, Sendable {
 
     public func generate(_ request: GenerationRequest) -> AsyncThrowingStream<GenerationEvent, Error> {
         let richRequest = RichGenerationRequest(base: request)
-        let config = configuration
-        let selectedModel = request.modelOverride ?? config.model
-        return GeneratorSupport.runStream(
-            providerName: "OpenAI-compatible",
-            apiKey: config.apiKey,
-            requiredTerminator: "[DONE]",
-            buildRequest: { try Self.makeHTTPRequest(for: richRequest, configuration: config) },
-            transport: transport,
-            initialModel: selectedModel,
-            processEvent: { sseEvent, state in
-                try Self.processSSEEvent(sseEvent, state: &state, includeToolCalls: false)
-                    .mapToGenerationEvents()
-            },
-            finalize: { state in
-                [.finished(state.makeUsage())]
-            }
-        )
+        let transport = transport
+        return withEffortFallback(request: richRequest) { config in
+            GeneratorSupport.runStream(
+                providerName: "OpenAI-compatible",
+                apiKey: config.apiKey,
+                requiredTerminator: "[DONE]",
+                buildRequest: { try Self.makeHTTPRequest(for: richRequest, configuration: config) },
+                transport: transport,
+                initialModel: request.modelOverride ?? config.model,
+                reasoningEffort: request.reasoningEffort ?? config.reasoningEffort,
+                processEvent: { sseEvent, state in
+                    try Self.processSSEEvent(sseEvent, state: &state, includeToolCalls: false)
+                        .mapToGenerationEvents()
+                },
+                finalize: { state in
+                    [.finished(state.makeUsage())]
+                }
+            )
+        }
     }
 
     /// Streams text, tool-call deltas, completed tool calls, and usage accounting.
     public func generateRich(_ request: RichGenerationRequest) -> AsyncThrowingStream<RichGenerationEvent, Error> {
-        let config = configuration
-        let selectedModel = request.base.modelOverride ?? config.model
-        return GeneratorSupport.runStream(
-            providerName: "OpenAI-compatible",
-            apiKey: config.apiKey,
-            requiredTerminator: "[DONE]",
-            buildRequest: { try Self.makeHTTPRequest(for: request, configuration: config) },
-            transport: transport,
-            initialModel: selectedModel,
-            processEvent: { sseEvent, state in
-                try Self.processSSEEvent(sseEvent, state: &state, includeToolCalls: true)
-            },
-            finalize: { state in
-                var events = state.toolCalls.finalizeAll().map { RichGenerationEvent.toolCallCompleted($0) }
-                events.append(.finished(state.makeUsage()))
-                return events
-            }
-        )
+        let transport = transport
+        return withEffortFallback(request: request) { config in
+            GeneratorSupport.runStream(
+                providerName: "OpenAI-compatible",
+                apiKey: config.apiKey,
+                requiredTerminator: "[DONE]",
+                buildRequest: { try Self.makeHTTPRequest(for: request, configuration: config) },
+                transport: transport,
+                initialModel: request.base.modelOverride ?? config.model,
+                reasoningEffort: request.base.reasoningEffort ?? config.reasoningEffort,
+                processEvent: { sseEvent, state in
+                    try Self.processSSEEvent(sseEvent, state: &state, includeToolCalls: true)
+                },
+                finalize: { state in
+                    var events = state.toolCalls.finalizeAll().map { RichGenerationEvent.toolCallCompleted($0) }
+                    events.append(.finished(state.makeUsage()))
+                    return events
+                }
+            )
+        }
+    }
+
+    /// The efforts to try, lowest first, when a request sets none: the configured default, then `low` (every
+    /// reasoning model takes it) when that default was `none` or `minimal` (which depend on the model), then nothing.
+    static func effortLadder(for request: RichGenerationRequest, configuration: Configuration) -> [String?] {
+        if let own = request.base.reasoningEffort, !own.isEmpty { return [own] }
+        guard let effort = configuration.reasoningEffort, !effort.isEmpty else { return [nil] }
+        var ladder: [String?] = [effort]
+        if effort != "low" { ladder.append("low") }
+        ladder.append(nil)
+        return ladder
+    }
+
+    /// Runs `stream` with the configured default reasoning effort; when the endpoint refuses the request
+    /// (HTTP 400) before sending anything, runs it again with the next effort of the ladder, ending with none.
+    ///
+    /// Only the provider default is dropped: an effort the request itself asked for is never removed, and
+    /// without a default this is `stream(configuration)` unchanged. A refusal is remembered per model.
+    func withEffortFallback<Event: Sendable>(
+        request: RichGenerationRequest,
+        stream: @escaping @Sendable (Configuration) -> AsyncThrowingStream<Event, Error>
+    ) -> AsyncThrowingStream<Event, Error> {
+        let configuration = configuration
+        return GeneratorSupport.withEffortFallback(
+            ladder: Self.effortLadder(for: request, configuration: configuration),
+            model: request.base.modelOverride ?? configuration.model,
+            memory: effortMemory
+        ) { effort in
+            var attempt = configuration
+            if request.base.reasoningEffort == nil { attempt.reasoningEffort = effort }
+            return stream(attempt)
+        }
     }
 
     /// Builds the portable `HTTPRequest` for Chat Completions streaming.
@@ -221,7 +270,7 @@ public struct OpenAICompatibleGenerator: GeneratorProvider, Sendable {
         if let temperature = base.temperature {
             payload["temperature"] = temperature
         }
-        if let reasoningEffort = base.reasoningEffort, !reasoningEffort.isEmpty {
+        if let reasoningEffort = base.reasoningEffort ?? configuration.reasoningEffort, !reasoningEffort.isEmpty {
             payload["reasoning_effort"] = reasoningEffort
         }
         if !base.stopSequences.isEmpty {

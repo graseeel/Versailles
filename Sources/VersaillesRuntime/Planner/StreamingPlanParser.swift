@@ -243,6 +243,12 @@ struct PlannerStreamCore {
     private var checkedInitialBOM = false
     private var lineNumber = 0
     private var consecutiveInvalidLines = 0
+    /// Physical lines of a quoted text the model broke with raw line breaks (`type "first paragraph`, ``,
+    /// `second paragraph"`), held until the quote closes. The field log (5.0 and 5.1, 21/12/2026) had a
+    /// ~1,800-character text come back as `[invalid,invalid,invalid,invalid,done]`: nothing was typed, and
+    /// the round that wrote it was paid for nothing.
+    private var openQuotedLines: [String] = []
+    private var openQuotedBytes = 0
     private(set) var isTerminal = false
 
     init(
@@ -315,6 +321,11 @@ struct PlannerStreamCore {
                 return batch
             }
             process(String(decoding: lineBytes, as: UTF8.self), into: &batch)
+        }
+        // The answer ended with the quote still open: it was no broken text after all. Each held line is read
+        // on its own, exactly as before the lines were held, so a `done` or a key after a stray quote still counts.
+        if batch.failure == nil, !batch.isTerminal, !openQuotedLines.isEmpty {
+            releaseOpenQuotedLines(into: &batch)
         }
 
         buffer.removeAll(keepingCapacity: false)
@@ -396,7 +407,71 @@ struct PlannerStreamCore {
     }
 
     private mutating func process(_ rawLine: String, into batch: inout PlannerParseBatch) {
+        if !openQuotedLines.isEmpty {
+            openQuotedLines.append(rawLine)
+            openQuotedBytes += rawLine.utf8.count + 1
+            let joined = openQuotedLines.joined(separator: "\n")
+            if Self.endsInsideQuotedText(joined) {
+                // Same bound as one physical line: past it, the held lines are read one by one as before.
+                if openQuotedBytes > max(1, configuration.maxLineBytes) {
+                    releaseOpenQuotedLines(into: &batch)
+                }
+                return
+            }
+            openQuotedLines.removeAll()
+            openQuotedBytes = 0
+            processLine(joined.trimmingCharacters(in: .whitespacesAndNewlines), into: &batch)
+            return
+        }
         let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+        if Self.opensQuotedTextAcrossLines(line) {
+            openQuotedLines = [line]
+            openQuotedBytes = line.utf8.count
+            return
+        }
+        processLine(line, into: &batch)
+    }
+
+    /// Reads the held lines one by one, as if they had never been held.
+    private mutating func releaseOpenQuotedLines(into batch: inout PlannerParseBatch) {
+        let held = openQuotedLines
+        openQuotedLines.removeAll()
+        openQuotedBytes = 0
+        for line in held {
+            processLine(line.trimmingCharacters(in: .whitespacesAndNewlines), into: &batch)
+            if batch.failure != nil || batch.isTerminal { return }
+        }
+    }
+
+    /// Commands whose quoted text may hold line breaks: what is written, and what is said.
+    private static let multilineTextCommands: Set<String> = ["type", "set-value", "ask", "cannot"]
+
+    /// A `type`, `set-value`, `ask` or `cannot` line whose quoted text is still open at the line's end.
+    static func opensQuotedTextAcrossLines(_ line: String) -> Bool {
+        guard let command = line.split(maxSplits: 1, whereSeparator: \.isWhitespace).first,
+              multilineTextCommands.contains(command.lowercased()) else {
+            return false
+        }
+        return endsInsideQuotedText(line)
+    }
+
+    /// Whether a quote opened in `text` is still open at its end (escapes as in the action grammar).
+    static func endsInsideQuotedText(_ text: String) -> Bool {
+        var inQuotes = false
+        var escaping = false
+        for character in text {
+            if escaping {
+                escaping = false
+            } else if inQuotes, character == "\\" {
+                escaping = true
+            } else if character == "\"" {
+                inQuotes.toggle()
+            }
+        }
+        return inQuotes || escaping
+    }
+
+    private mutating func processLine(_ line: String, into batch: inout PlannerParseBatch) {
         if isIgnoredNoise(line) {
             consecutiveInvalidLines = 0
             return

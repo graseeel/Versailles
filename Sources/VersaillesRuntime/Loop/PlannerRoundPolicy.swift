@@ -1,0 +1,286 @@
+import Foundation
+import VersaillesCore
+
+/// When the planner loop asks the text model for one more round, and when it does not.
+///
+/// Every round is a whole new answer (about 6 s in the field, more with a long text). The field log of
+/// 21/12/2026 paid rounds that changed nothing: a `done` already
+/// written was thrown away with the answer that held it, a long text was written again after a step that
+/// came after it failed, and an answer of unreadable lines was answered with another answer.
+enum PlannerRoundPolicy {
+    /// From this many characters, a planner `type` or `set-value` is the text the request asked for (a
+    /// paragraph, a letter), not a search term or a name. Short writes keep the usual replan after a failure.
+    static let longTextMinimumCharacters = 120
+
+    /// Whether the step writes a long text (see `longTextMinimumCharacters`).
+    static func writesLongText(_ action: Action) -> Bool {
+        switch action {
+        case let .typeText(text, _):
+            return text.count >= longTextMinimumCharacters
+        case let .setValue(_, value):
+            return value.count >= longTextMinimumCharacters
+        default:
+            return false
+        }
+    }
+
+    /// Whether the step was planned against one particular screen: it names an element of that screen's
+    /// snapshot, or a point on it. After the screen changed, such a step belongs to a new round. Keys, typing
+    /// into the focused field, opening an app or an address and waiting do not depend on it.
+    static func pointsAtEarlierScreen(_ action: Action) -> Bool {
+        switch action {
+        case let .click(target, _, _), let .scroll(target, _, _):
+            return pointsAtScreen(target)
+        case let .typeText(_, target):
+            return target.map(pointsAtScreen) ?? false
+        case .performElementAction, .setValue, .moveMouse, .drag:
+            return true
+        case .press, .openApplication, .openURL, .activate, .wait:
+            return false
+        }
+    }
+
+    private static func pointsAtScreen(_ target: ActionTarget) -> Bool {
+        switch target {
+        case .element, .point: return true
+        case .focused: return false
+        }
+    }
+
+    // MARK: - A step for the screen before a change (M11)
+
+    /// Frames this close (in points) are the same place: the reader rounds, a redraw can move a frame by one.
+    static let samePlaceTolerance = 1.0
+
+    /// The step addressed to the screen as it is now, when the change did not touch what it points at; nil
+    /// when it did, and the answer is cut there as before.
+    ///
+    /// Every element the step names, or the element under the point it clicks, must still be on `now`: same
+    /// role, same name (title, label, placeholder), same place, still enabled, in the same app. Its value does
+    /// not count: a calculator's display, a counter or a field the step before typed into changes value, not
+    /// role or place. The element is found again by those traits, never by its `@eN` (the reader numbers
+    /// elements in order, so one element more or less shifts every number after it). Two candidates are as bad
+    /// as none. A move, a drag and a `set-value` are never carried: they depend on the screen as a whole, and
+    /// a `set-value` writes over what the steps before may have changed.
+    static func carriedOver(
+        _ step: ActionStep,
+        plannedOn earlier: AccessibilitySnapshot,
+        now: AccessibilitySnapshot,
+        nowGeneration: UInt64
+    ) -> ActionStep? {
+        guard nowGeneration > 0, earlier.app.pid == now.app.pid else { return nil }
+        var mapped: [ElementID: ElementID] = [:]
+        func element(_ id: ElementID) -> ElementID? {
+            if let known = mapped[id] { return known }
+            guard let before = earlier.elements.first(where: { $0.id == id }),
+                  let after = sameElement(as: before, in: now) else { return nil }
+            mapped[id] = after.id
+            return after.id
+        }
+        func target(_ target: ActionTarget) -> ActionTarget? {
+            switch target {
+            case .focused:
+                return .focused
+            case let .element(id):
+                return element(id).map(ActionTarget.element)
+            case let .point(point):
+                return pointStillHits(point, earlier: earlier, now: now) ? .point(point) : nil
+            }
+        }
+
+        let action: Action
+        switch step.action {
+        case let .click(old, button, count):
+            guard let new = target(old) else { return nil }
+            action = .click(target: new, button: button, count: count)
+        case let .scroll(old, dx, dy):
+            guard let new = target(old) else { return nil }
+            action = .scroll(target: new, dx: dx, dy: dy)
+        case let .typeText(text, old):
+            guard let old else { return step }
+            guard let new = target(old) else { return nil }
+            action = .typeText(text: text, into: new)
+        case let .performElementAction(id, name):
+            guard let new = element(id),
+                  let before = earlier.elements.first(where: { $0.id == id }),
+                  let after = now.elements.first(where: { $0.id == new }),
+                  !before.actions.contains(name) || after.actions.contains(name) else { return nil }
+            action = .performElementAction(new, name: name)
+        case .setValue, .moveMouse, .drag:
+            return nil
+        case .press, .openApplication, .openURL, .activate, .wait:
+            return step
+        }
+
+        var carried = step
+        carried.action = action
+        carried.provenance = StepProvenance(
+            referencedElementIDs: (step.provenance?.referencedElementIDs ?? []).compactMap { mapped[$0] },
+            textFromScreen: step.provenance?.textFromScreen ?? false,
+            snapshotGeneration: nowGeneration
+        )
+        return carried
+    }
+
+    /// The one element of `snapshot` with the role, name and place of `element`, still enabled.
+    static func sameElement(as element: ScreenElement, in snapshot: AccessibilitySnapshot) -> ScreenElement? {
+        guard let frame = element.frame else { return nil }
+        let matches = snapshot.elements.filter { candidate in
+            candidate.isEnabled
+                && candidate.role == element.role
+                && candidate.rawRole == element.rawRole
+                && candidate.subrole == element.subrole
+                && candidate.title == element.title
+                && candidate.label == element.label
+                && candidate.placeholder == element.placeholder
+                && candidate.frame.map { samePlace($0, frame) } == true
+        }
+        return matches.count == 1 ? matches[0] : nil
+    }
+
+    /// Whether the element under `point` is the same before and after: found again, and still the one on top.
+    private static func pointStillHits(_ point: Point, earlier: AccessibilitySnapshot, now: AccessibilitySnapshot) -> Bool {
+        guard let before = topElement(at: point, in: earlier),
+              let after = topElement(at: point, in: now),
+              let again = sameElement(as: before, in: now) else { return false }
+        return again.id == after.id
+    }
+
+    /// The deepest, then smallest, element whose frame holds `point`; nil when none or when two tie.
+    private static func topElement(at point: Point, in snapshot: AccessibilitySnapshot) -> ScreenElement? {
+        let hits = snapshot.elements.filter { $0.frame?.contains(point) == true }
+        func area(_ element: ScreenElement) -> Double {
+            element.frame.map { $0.size.width * $0.size.height } ?? .infinity
+        }
+        let ordered = hits.sorted { lhs, rhs in
+            lhs.depth != rhs.depth ? lhs.depth > rhs.depth : area(lhs) < area(rhs)
+        }
+        guard let first = ordered.first else { return nil }
+        if ordered.count > 1, ordered[1].depth == first.depth, area(ordered[1]) == area(first) { return nil }
+        return first
+    }
+
+    private static func samePlace(_ lhs: Rect, _ rhs: Rect) -> Bool {
+        abs(lhs.origin.x - rhs.origin.x) <= samePlaceTolerance
+            && abs(lhs.origin.y - rhs.origin.y) <= samePlaceTolerance
+            && abs(lhs.size.width - rhs.size.width) <= samePlaceTolerance
+            && abs(lhs.size.height - rhs.size.height) <= samePlaceTolerance
+    }
+
+    // MARK: - An unreadable step in the middle of a plan (M8)
+
+    /// What the next round is told after an answer had a step that could not be read: which line, why, and the
+    /// steps after it the loop kept. Built only from the parser's own words and the kept steps' verbs and sizes,
+    /// never from the person's request nor the kept text (it is not written again: the loop types it).
+    static func unreadableStepNote(lines: [PlannerLineError], kept: [PlannedStep]) -> String {
+        let shown = lines.prefix(3).map { "line \($0.lineNumber) (\($0.linePreview): \($0.reason))" }
+        var note = "Your previous answer had a step that could not be read: \(shown.joined(separator: "; ")). "
+            + "Nothing after it ran."
+        let keptDescriptions = kept.compactMap(keptDescription)
+        if keptDescriptions.isEmpty {
+            note += " Write the step that line was meant to do, from this screen, then the rest of the request."
+        } else {
+            note += " The runtime kept the steps after it and runs them right after your answer, in this order: "
+                + keptDescriptions.joined(separator: ", ") + ". "
+                + "Write only the step(s) that line was meant to do, from this screen, then done. "
+                + "Never write the kept steps again."
+        }
+        return note
+    }
+
+    private static func keptDescription(_ step: PlannedStep) -> String? {
+        switch step {
+        case let .action(action):
+            switch action.action {
+            case let .typeText(text, _):
+                return "type (\(text.count) characters, kept)"
+            case let .setValue(id, value):
+                return "set-value @\(id.rawValue) (\(value.count) characters, kept)"
+            default:
+                return (try? action.action.line) ?? LoopDiagnostics.verb(of: action.action)
+            }
+        case .control(.done):
+            return "done"
+        case .control, .lineError:
+            return nil
+        }
+    }
+
+    /// The next round's answer, then the steps kept from the answer that had the unreadable line.
+    ///
+    /// The new answer's own `done` means "my part is done": it is dropped, and the kept steps run after it (with
+    /// the kept `done`, if the first answer had one). An `ask` or a `cannot` ends the turn as usual, and the kept
+    /// steps are dropped. If the new answer writes a long text itself, a kept long text is dropped, so the text
+    /// is never typed twice.
+    static func answerThenKept(
+        _ answer: AsyncThrowingStream<PlannedStep, Error>,
+        kept: [PlannedStep]
+    ) -> AsyncThrowingStream<PlannedStep, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    var answerWroteLongText = false
+                    reading: for try await step in answer {
+                        switch step {
+                        case .control(.done):
+                            break reading
+                        case .control(.ask), .control(.cannot):
+                            continuation.yield(step)
+                            continuation.finish()
+                            return
+                        case let .action(action):
+                            if writesLongText(action.action) { answerWroteLongText = true }
+                            continuation.yield(step)
+                        case .lineError:
+                            continuation.yield(step)
+                        }
+                    }
+                    try Task.checkCancellation()
+                    for step in kept {
+                        if answerWroteLongText, case let .action(action) = step, writesLongText(action.action) {
+                            continue
+                        }
+                        continuation.yield(step)
+                    }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    /// Said when the one new round asked after an unreadable step had an unreadable step too.
+    static func unreadableAgainMessage(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        SpokenMessages.isPortuguese(preferredLanguages)
+            ? "O modelo de texto mandou de novo um passo que não consegui ler. Parei sem fazer o resto do pedido."
+            : "The text model sent a step I could not read again. I stopped without doing the rest of the request."
+    }
+
+    // MARK: - No first text in time (M1)
+
+    /// Said when the text model wrote nothing in time twice in a row, the second time on a new connection.
+    static func textModelLateTwiceMessage(
+        providerName: String,
+        preferredLanguages: [String] = Locale.preferredLanguages
+    ) -> String {
+        SpokenMessages.isPortuguese(preferredLanguages)
+            ? "O serviço do modelo de texto (\(providerName)) demorou demais para responder, duas vezes seguidas. Tente de novo daqui a pouco."
+            : "The text model service (\(providerName)) took too long to answer, twice in a row. Try again in a moment."
+    }
+
+    /// Said when a step failed after the long text was written: the text is there, the rest is not.
+    static func failedAfterWritingMessage(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        SpokenMessages.isPortuguese(preferredLanguages)
+            ? "Escrevi o texto, mas o passo seguinte não deu certo."
+            : "I wrote the text, but the step after it did not work."
+    }
+
+    /// Said when, after some steps, the model's next answer could not be read at all.
+    static func unreadableAfterStepsMessage(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        SpokenMessages.isPortuguese(preferredLanguages)
+            ? "Fiz uma parte, mas não consegui ler o resto da resposta do modelo de texto."
+            : "I did part of it, but I could not read the rest of the text model's answer."
+    }
+}

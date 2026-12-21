@@ -1,6 +1,7 @@
 import Foundation
 import VersaillesCore
 import VersaillesPlatform
+import VersaillesProviders
 
 /// Configuration knobs for `SessionCoordinator`.
 public struct SessionCoordinatorConfiguration: Hashable, Sendable {
@@ -39,6 +40,10 @@ public struct SessionCoordinatorConfiguration: Hashable, Sendable {
     /// Longest wait, by event, for an application the turn just opened to come to the front before one of
     /// the turn's own shortcuts (Cmd+N) is sent to it. Past it, the shortcut is not sent.
     public var openedApplicationFrontTimeout: Duration
+    /// How long a sentence that explains a stop (a safety refusal) stays on the pill in `.interrupted` before
+    /// the session goes back to `.idle`: as long as the pill keeps an error readable. A plain interruption
+    /// still uses `interruptedDisplayDuration`.
+    public var explanationDisplayDuration: Duration
 
     public init(
         maxStepsPerTurn: Int = 12,
@@ -60,7 +65,8 @@ public struct SessionCoordinatorConfiguration: Hashable, Sendable {
         reopenListeningOnAsk: Bool = true,
         highlightStyle: HighlightStyle = .outline,
         terminalCleanupTimeout: Duration = .milliseconds(100),
-        openedApplicationFrontTimeout: Duration = .seconds(3)
+        openedApplicationFrontTimeout: Duration = .seconds(3),
+        explanationDisplayDuration: Duration = .seconds(3)
     ) {
         self.maxStepsPerTurn = max(1, maxStepsPerTurn)
         self.turnTimeLimit = turnTimeLimit
@@ -78,6 +84,7 @@ public struct SessionCoordinatorConfiguration: Hashable, Sendable {
         self.highlightStyle = highlightStyle
         self.terminalCleanupTimeout = min(max(terminalCleanupTimeout, .zero), .milliseconds(100))
         self.openedApplicationFrontTimeout = max(openedApplicationFrontTimeout, .zero)
+        self.explanationDisplayDuration = max(explanationDisplayDuration, .zero)
     }
 }
 
@@ -231,7 +238,15 @@ public actor SessionCoordinator {
     /// Finals received so far. A held partial still being speculated when one arrives is dropped.
     private var finalTranscriptsReceived = 0
     private var activeTurnClock: TurnClock?
-    private var currentObservation: ObservationUpdate?
+    private var currentObservation: ObservationUpdate? {
+        didSet { rememberPlannedScreen(currentObservation) }
+    }
+    /// The last screens by generation: a planner step names elements of the screen it was planned on, and
+    /// after a change the loop checks them against that screen (`PlannerRoundPolicy.carriedOver`). One answer
+    /// can hold a whole turn of steps, each leaving a new screen, so the screen it was planned on is kept for a
+    /// turn's worth of steps and a few more (the observation before the turn, a settle re-read).
+    private var recentScreens: [(generation: UInt64, snapshot: AccessibilitySnapshot)] = []
+    private var recentScreensKept: Int { configuration.maxStepsPerTurn + 4 }
     private var pendingConfirmation: PendingConfirmation?
     private var isExecutingStep = false
     private var finishedTurnIDs: Set<UUID> = []
@@ -1289,6 +1304,21 @@ public actor SessionCoordinator {
         // used to detect a planner that keeps answering without making any progress.
         var streamExecutableActions = 0
         var consecutiveNoProgress = 0
+        // A planner step of THIS turn already wrote a long text (`PlannerRoundPolicy`): after it, a failed step
+        // ends the turn instead of a new round, which would write the text again (field log 5.0, 21/12/2026).
+        var wroteLongText = false
+        // M8: a step of the plan could not be read. The steps after it in the same answer are kept, not run
+        // blind, and ONE new round is asked for that step; the kept steps run after it (`answerThenKept`).
+        var unreadableRepairUsed = false
+        var pendingPlannerNote: String?
+        var pendingKeptSteps: [PlannedStep]?
+        var keptStepIDs: Set<UUID> = []
+        // M1: one new try, on a new connection, when the first text of a call does not come in time.
+        var firstTextRetryUsed = false
+        // What the round now being read was asked with, to ask it again the same way.
+        var roundReplanReason: String?
+        var roundPlannerNote: String?
+        var roundKeptSteps: [PlannedStep]?
 
         while let stream = currentStream, !Task.isCancelled, activeTurnGeneration == generation {
             if timeSource.now() >= turnDeadline {
@@ -1302,7 +1332,18 @@ public actor SessionCoordinator {
 
             var sawTerminal = false
             var shouldAskAndListen = false
+            // The model's question, for the pill: what is spoken is also written.
+            var askedQuestion: String?
             var shouldReplan = false
+            // A step of this answer changed the screen. The answer goes on (its `done`, the text it is writing,
+            // the keys after a Cmd+N were planned for that new screen); only a step that points at the old
+            // screen (an element or a point) ends it, and the next round plans from the new one.
+            var screenChangedSinceAnswer = false
+            // Lines of this answer that could not be read; with no step at all, no new round is asked for.
+            var streamLineErrors = 0
+            // M8: the unreadable lines of this answer, and what came after the first one (held, not run).
+            var unreadableLines: [PlannerLineError] = []
+            var heldAfterUnreadable: [PlannedStep] = []
             // What the model answered in this round, for the log: verbs and a size, never the text.
             var replyVerbs: [String] = []
             var replyCharacters = 0
@@ -1315,7 +1356,7 @@ public actor SessionCoordinator {
             }
 
             do {
-                for try await plannedStep in stream {
+                reading: for try await plannedStep in stream {
                     try Task.checkCancellation()
                     guard activeTurnGeneration == generation else { return }
 
@@ -1325,6 +1366,9 @@ public actor SessionCoordinator {
                     }
 
                     switch plannedStep {
+                    case let .action(step) where keptStepIDs.contains(step.id):
+                        // Kept from an earlier answer (M8): already counted in that answer's reply line.
+                        break
                     case let .action(step) where step.origin == .planner:
                         replyFromModel = true
                         replyVerbs.append(LoopDiagnostics.verb(of: step.action))
@@ -1346,6 +1390,39 @@ public actor SessionCoordinator {
                         break
                     }
 
+                    if case let .lineError(lineError) = plannedStep {
+                        streamLineErrors += 1
+                        if unreadableRepairUsed {
+                            // The one new round for an unreadable step is spent: stop here, before anything
+                            // after this line runs.
+                            diagnose("planner round=\(iteration) unreadable step again line=\(lineError.lineNumber); turn stopped")
+                            launchDetachedTeardownIfActive(generation: generation)
+                            await presentFailure(PlannerRoundPolicy.unreadableAgainMessage(), generation: generation)
+                            guard canContinueGeneration(generation) else { return }
+                            await emitTiming(stage: .turnFinished, detail: "failed")
+                            await transition(to: .idle, detail: nil, expectedGeneration: generation)
+                            return
+                        }
+                        // M8: the steps after an unreadable one may depend on it (a new document before the text
+                        // written into it): from here on they are kept, not run, and decided at the answer's end.
+                        unreadableLines.append(lineError)
+                        continue
+                    }
+                    if !unreadableLines.isEmpty {
+                        switch plannedStep {
+                        case .action:
+                            heldAfterUnreadable.append(plannedStep)
+                            continue
+                        case .control(.done):
+                            heldAfterUnreadable.append(plannedStep)
+                            break reading
+                        case .control, .lineError:
+                            // `ask` and `cannot` end the turn with words of their own, as before.
+                            heldAfterUnreadable.removeAll()
+                            unreadableLines.removeAll()
+                        }
+                    }
+
                     switch plannedStep {
                     case .control(.done):
                         sawTerminal = true
@@ -1354,6 +1431,7 @@ public actor SessionCoordinator {
                     case let .control(.ask(question)):
                         sawTerminal = true
                         shouldAskAndListen = true
+                        askedQuestion = question
                         await speakReply(question, generation: generation)
                         break
 
@@ -1363,10 +1441,24 @@ public actor SessionCoordinator {
                         break
 
                     case .lineError:
-                        // Recoverable line error: ignore and keep consuming valid lines.
+                        // Handled above (M8); never reached.
                         continue
 
-                    case let .action(step):
+                    case .action(var step):
+                        if screenChangedSinceAnswer || keptStepIDs.contains(step.id), step.origin != .fastPath,
+                           PlannerRoundPolicy.pointsAtEarlierScreen(step.action) {
+                            // M11: cut only when the change touched what the step points at (gone, moved, another
+                            // role). A new value elsewhere (a calculator's display) leaves it as it was planned.
+                            guard let carried = plannerStepCarriedOver(step) else {
+                                diagnose("planner round=\(iteration) cut: step for the screen before the last change")
+                                shouldReplan = true
+                                break
+                            }
+                            if carried.provenance?.snapshotGeneration != step.provenance?.snapshotGeneration {
+                                diagnose("planner round=\(iteration) step kept after the screen change: its target did not change")
+                            }
+                            step = carried
+                        }
                         streamExecutableActions += 1
                         // A local step of a compound request came from no prompt at all: no screen text
                         // went into it, exactly as for the same step on the `.local` route.
@@ -1380,10 +1472,13 @@ public actor SessionCoordinator {
                         switch flow {
                         case .continueTurn:
                             untoldRefusal = nil
+                            if step.origin != .fastPath, PlannerRoundPolicy.writesLongText(step.action) {
+                                wroteLongText = true
+                            }
                             // The request's own local steps cite no element, so a new screen does not
                             // make the ones after them stale: they run in order (open, then Cmd+N).
                             if currentObservation?.elementsInvalidated == true, step.origin != .fastPath {
-                                shouldReplan = true
+                                screenChangedSinceAnswer = true
                             }
                         case .stopTurnCleanly, .stopTurnLimitReached:
                             launchDetachedTeardownIfActive(generation: generation)
@@ -1397,6 +1492,18 @@ public actor SessionCoordinator {
                             launchDetachedTeardownIfActive(generation: generation)
                             return
                         case let .failure(reason, userMessage, _, refused):
+                            if wroteLongText, !refused {
+                                // The text asked for is already on the screen. A new round would plan the
+                                // request again from the start and write it a second time (5.0): end here,
+                                // and say what is done and that the step after it did not work.
+                                diagnose("planner round=\(iteration) failed after the long text; no new round")
+                                launchDetachedTeardownIfActive(generation: generation)
+                                await presentFailure(PlannerRoundPolicy.failedAfterWritingMessage(), generation: generation)
+                                guard canContinueGeneration(generation) else { return }
+                                await emitTiming(stage: .turnFinished, detail: "failed")
+                                await transition(to: .idle, detail: nil, expectedGeneration: generation)
+                                return
+                            }
                             guard !failureReplanUsed else {
                                 launchDetachedTeardownIfActive(generation: generation)
                                 await presentFailure(userMessage, generation: generation)
@@ -1427,12 +1534,43 @@ public actor SessionCoordinator {
                 return
             } catch {
                 guard !Task.isCancelled, activeTurnGeneration == generation else { return }
+                var message = SpokenMessages.textModelFailure(error)
+                if let late = error as? TextModelTimedOut, late.phase == .firstText {
+                    if firstTextRetryUsed {
+                        diagnose("planner round=\(replyRound) first text late attempt=2; no new try")
+                        message = PlannerRoundPolicy.textModelLateTwiceMessage(providerName: late.providerName)
+                    } else if executedSteps == 0, streamExecutableActions == 0 {
+                        // M1: nothing has run yet, so asking the same round again cannot repeat a step. One new
+                        // try, on a connection of its own (the one waited on may be the reason).
+                        firstTextRetryUsed = true
+                        diagnose("planner round=\(replyRound) first text late attempt=1; new try attempt=2 on a new connection")
+                        let (context, textInPrompt) = await plannerRoundContext(
+                            iteration: replyRound, replanReason: roundReplanReason, note: roundPlannerNote,
+                            executedSteps: executedSteps, turnDeadline: turnDeadline
+                        )
+                        guard canContinueGeneration(generation) else { return }
+                        let router = dependencies.router
+                        let retried = try? await HTTPConnectionScope.$requiresFreshConnection.withValue(true) {
+                            try await router.continuePlanner(transcript: transcript, context: context)
+                        }
+                        guard !Task.isCancelled, activeTurnGeneration == generation else { return }
+                        if let retried {
+                            currentStream = roundKeptSteps.map { PlannerRoundPolicy.answerThenKept(retried, kept: $0) }
+                                ?? retried
+                            streamScreenTextInPrompt = textInPrompt
+                            continue
+                        }
+                        diagnose("planner round=\(replyRound) new try attempt=2 not started")
+                    } else {
+                        diagnose("planner round=\(replyRound) first text late attempt=1; steps already done, no new try")
+                    }
+                }
                 launchDetachedTeardownIfActive(generation: generation)
                 // The text model's own reason (too slow, down, refused key, unreadable answer), never "thinking"
                 // without end nor a generic sentence.
                 await publishFailure(
                     error, detail: "Não consegui preparar as ações.",
-                    message: SpokenMessages.textModelFailure(error), expectedGeneration: generation
+                    message: message, expectedGeneration: generation
                 )
                 await emitTiming(stage: .turnFinished, detail: "error")
                 return
@@ -1440,6 +1578,31 @@ public actor SessionCoordinator {
 
             // Release the consumed stream promptly before starting the next iteration.
             currentStream = nil
+
+            if !unreadableLines.isEmpty, !sawTerminal, !shouldReplan {
+                let heldActions = heldAfterUnreadable.filter { if case .action = $0 { true } else { false } }
+                if heldActions.isEmpty, streamExecutableActions == 0 {
+                    // Nothing readable at all in this answer: it ends as before (no new round for unreadable
+                    // lines only, `done` after them is a `done` with nothing done).
+                    if heldAfterUnreadable.contains(.control(.done)) { sawTerminal = true }
+                } else {
+                    unreadableRepairUsed = true
+                    pendingPlannerNote = PlannerRoundPolicy.unreadableStepNote(lines: unreadableLines, kept: heldAfterUnreadable)
+                    pendingKeptSteps = heldAfterUnreadable
+                    shouldReplan = true
+                    let keptVerbs = heldAfterUnreadable.map { step -> String in
+                        switch step {
+                        case let .action(action): LoopDiagnostics.verb(of: action.action)
+                        case .control(.done): "done"
+                        default: "other"
+                        }
+                    }
+                    diagnose(
+                        "planner round=\(iteration) unreadable step line=\(unreadableLines[0].lineNumber); "
+                            + "kept=[\(keptVerbs.joined(separator: ","))]; one new round"
+                    )
+                }
+            }
 
             // The request's own local steps are done and only "write …" is left: write it straight into
             // the note they created instead of planning the screen.
@@ -1459,6 +1622,21 @@ public actor SessionCoordinator {
                     await transition(to: .idle, detail: nil, expectedGeneration: generation)
                     return
                 }
+            }
+
+            if !sawTerminal, !shouldReplan, streamExecutableActions == 0, streamLineErrors > 0 {
+                // An answer of unreadable lines only (`[invalid,invalid,…]`): asking again would pay a whole
+                // new answer, often the same long text broken the same way (5.0, 5.1). End the turn instead.
+                diagnose("planner round=\(iteration) unreadable answer lines=\(streamLineErrors); no new round")
+                launchDetachedTeardownIfActive(generation: generation)
+                await presentFailure(
+                    executedSteps == 0 ? SpokenMessages.plannerGaveNoAction() : PlannerRoundPolicy.unreadableAfterStepsMessage(),
+                    generation: generation
+                )
+                guard canContinueGeneration(generation) else { return }
+                await emitTiming(stage: .turnFinished, detail: "nothing-done")
+                await transition(to: .idle, detail: nil, expectedGeneration: generation)
+                return
             }
 
             if !sawTerminal {
@@ -1490,7 +1668,8 @@ public actor SessionCoordinator {
                 // L-R7-2: recheck after the timing await before reopening listening.
                 guard canContinueGeneration(generation) else { return }
                 if configuration.reopenListeningOnAsk {
-                    await transition(to: .listening, detail: nil, expectedGeneration: generation)
+                    // The question stays in the listening pill until the person answers or closes it.
+                    await transition(to: .listening, detail: askedQuestion, expectedGeneration: generation)
                     guard canContinueGeneration(generation) else { return }
                     do {
                         try await dependencies.voice.startListening(
@@ -1503,6 +1682,13 @@ public actor SessionCoordinator {
                     }
                 } else {
                     launchDetachedTeardownIfActive(generation: generation)
+                    // No microphone to reopen (text mode, voice off): the question is written on the pill like an
+                    // error, which the pill holds readable before it goes back to idle.
+                    // (It was already spoken when it was asked.)
+                    if let askedQuestion {
+                        await presentNotice(askedQuestion, generation: generation, state: .error, speak: false)
+                    }
+                    guard canContinueGeneration(generation) else { return }
                     await transition(to: .idle, detail: nil, expectedGeneration: generation)
                 }
                 return
@@ -1562,28 +1748,15 @@ public actor SessionCoordinator {
             continueCalls += 1
 
             let nextIteration = iteration + 1
-            // Capture the observation ONCE before the suspension (L-R6-3, same
-            // consistency as L-R5-1): snapshot, image, generation, frame and
-            // metadata all come from this same capture.
-            let observation = currentObservation
-            let nextStreamScreenTextInPrompt = observation.map(observationCarriesScreenText) ?? false
-            let history = await currentTurnHistory()
             let replanReason = pendingFailureReplanReason
             pendingFailureReplanReason = nil
-            let nextContext = RoutingContext(
-                snapshot: typedIntoHiddenFields.annotating(observation?.snapshot),
-                screenImage: observation?.image,
-                history: history,
-                iteration: nextIteration,
-                remainingSteps: max(0, configuration.maxStepsPerTurn - executedSteps),
-                remainingTime: remainingDuration(until: turnDeadline),
-                isConfirmationPending: false,
-                sessionOpen: state == .listening || state == .thinking || state == .acting || state == .awaitingConfirmation,
-                snapshotGeneration: observation?.generation,
-                replanReason: replanReason,
-                // Geometry and metadata travel with the image/snapshot from the same observation.
-                screenImageFrameInPoints: observation?.imageFrameInPoints,
-                observationMetadata: observation?.metadata
+            let plannerNote = pendingPlannerNote
+            pendingPlannerNote = nil
+            let keptSteps = pendingKeptSteps
+            pendingKeptSteps = nil
+            let (nextContext, nextStreamScreenTextInPrompt) = await plannerRoundContext(
+                iteration: nextIteration, replanReason: replanReason, note: plannerNote,
+                executedSteps: executedSteps, turnDeadline: turnDeadline
             )
 
             do {
@@ -1591,6 +1764,19 @@ public actor SessionCoordinator {
                     transcript: transcript,
                     context: nextContext
                 ) else {
+                    if keptSteps != nil {
+                        // No model to ask for the unreadable step: the kept steps do not run without it.
+                        launchDetachedTeardownIfActive(generation: generation)
+                        await presentFailure(
+                            executedSteps == 0
+                                ? SpokenMessages.plannerGaveNoAction() : PlannerRoundPolicy.unreadableAfterStepsMessage(),
+                            generation: generation
+                        )
+                        guard canContinueGeneration(generation) else { return }
+                        await emitTiming(stage: .turnFinished, detail: "nothing-done")
+                        await transition(to: .idle, detail: nil, expectedGeneration: generation)
+                        return
+                    }
                     if replanReason != nil {
                         launchDetachedTeardownIfActive(generation: generation)
                         // No model to plan again: the failed step's own message says what went wrong.
@@ -1606,7 +1792,17 @@ public actor SessionCoordinator {
                     break
                 }
                 iteration = nextIteration
-                currentStream = nextStream
+                roundReplanReason = replanReason
+                roundPlannerNote = plannerNote
+                roundKeptSteps = keptSteps
+                if let keptSteps {
+                    keptStepIDs = Set(keptSteps.compactMap { step in
+                        if case let .action(action) = step { action.id } else { nil }
+                    })
+                    currentStream = PlannerRoundPolicy.answerThenKept(nextStream, kept: keptSteps)
+                } else {
+                    currentStream = nextStream
+                }
                 streamScreenTextInPrompt = nextStreamScreenTextInPrompt
                 await transition(to: .thinking, detail: nil, expectedGeneration: generation)
             } catch is CancellationError {
@@ -1632,6 +1828,39 @@ public actor SessionCoordinator {
         launchDetachedTeardownIfActive(generation: generation)
         await emitTiming(stage: .turnFinished, detail: "done")
         await transition(to: .idle, detail: nil, expectedGeneration: generation)
+    }
+
+    /// What a planner round is asked with: the screen as it is now (captured ONCE before the suspension,
+    /// L-R6-3: snapshot, image, generation, frame and metadata all from the same observation), the turn's
+    /// history and limits; and whether screen text went into the prompt.
+    private func plannerRoundContext(
+        iteration: Int,
+        replanReason: String?,
+        note: String?,
+        executedSteps: Int,
+        turnDeadline: ContinuousClock.Instant
+    ) async -> (RoutingContext, Bool) {
+        let observation = currentObservation
+        let screenTextInPrompt = observation.map(observationCarriesScreenText) ?? false
+        let history = await currentTurnHistory()
+        var context = RoutingContext(
+            snapshot: typedIntoHiddenFields.annotating(observation?.snapshot),
+            screenImage: observation?.image,
+            history: history,
+            iteration: iteration,
+            remainingSteps: max(0, configuration.maxStepsPerTurn - executedSteps),
+            remainingTime: remainingDuration(until: turnDeadline),
+            isConfirmationPending: false,
+            sessionOpen: state == .listening || state == .thinking || state == .acting || state == .awaitingConfirmation,
+            snapshotGeneration: observation?.generation,
+            replanReason: replanReason,
+            // Geometry and metadata travel with the image/snapshot from the same observation.
+            screenImageFrameInPoints: observation?.imageFrameInPoints,
+            observationMetadata: observation?.metadata
+        )
+        // The loop's note goes in the `<runtime>` block of the prompt.
+        context.plannerNote = note
+        return (context, screenTextInPrompt)
     }
 
     // Provenance is read from `ActionStep.provenance` (Core `StepProvenance`), filled by the
@@ -1818,7 +2047,7 @@ public actor SessionCoordinator {
                     effectApplied: false
                 )
                 await dependencies.eventBus.publish(.stepFinished(step, skipped))
-                await speakReply("Ok, não fiz isso.", generation: generation)
+                await presentNotice("Ok, não fiz isso.", generation: generation)
                 return .stopTurnCleanly
             case .expired:
                 let skipped: ActionOutcome = .skipped(reason: "confirmation expired")
@@ -1851,7 +2080,8 @@ public actor SessionCoordinator {
             await dependencies.eventBus.publish(.interrupted(.safety))
             await transition(to: .interrupted, detail: reason, expectedGeneration: generation)
             await speakReply(reason, generation: generation)
-            scheduleInterruptedReset()
+            // The sentence says why the step was refused: it stays up as long as an error does.
+            scheduleInterruptedReset(hold: max(configuration.interruptedDisplayDuration, configuration.explanationDisplayDuration))
             return .stopTurnInterrupted
         }
 
@@ -2310,6 +2540,28 @@ public actor SessionCoordinator {
         dependencies.diagnostics?(line)
     }
 
+    private func rememberPlannedScreen(_ observation: ObservationUpdate?) {
+        guard let observation, let generation = observation.generation, generation > 0,
+              recentScreens.last?.generation != generation else { return }
+        recentScreens.removeAll { $0.generation == generation }
+        recentScreens.append((generation, observation.snapshot))
+        if recentScreens.count > recentScreensKept {
+            recentScreens.removeFirst(recentScreens.count - recentScreensKept)
+        }
+    }
+
+    /// The step addressed to the screen as it is now, or nil when the change touched what it points at (or the
+    /// screen it was planned on is no longer known): then the answer is cut there, as before.
+    private func plannerStepCarriedOver(_ step: ActionStep) -> ActionStep? {
+        guard let observation = currentObservation, let nowGeneration = observation.generation else { return nil }
+        guard let planned = step.provenance?.snapshotGeneration, planned > 0 else { return nil }
+        if planned == nowGeneration { return step }
+        guard let earlier = recentScreens.last(where: { $0.generation == planned })?.snapshot else { return nil }
+        return PlannerRoundPolicy.carriedOver(
+            step, plannedOn: earlier, now: observation.snapshot, nowGeneration: nowGeneration
+        )
+    }
+
     /// What the current turn did, for the planner. The planner's prompt calls the history "steps done: never
     /// repeat them", so showing it what an earlier turn did made a repeated request look done already, and
     /// the planner answered `done` with nothing done (the field log, 20/12/2026). The journal itself keeps
@@ -2644,10 +2896,10 @@ public actor SessionCoordinator {
         scheduleInterruptedReset()
     }
 
-    private func scheduleInterruptedReset() {
+    private func scheduleInterruptedReset(hold: Duration? = nil) {
         interruptedResetTask?.cancel()
         let resetClock = timeSource
-        let resetDeadline = resetClock.now().advanced(by: configuration.interruptedDisplayDuration)
+        let resetDeadline = resetClock.now().advanced(by: hold ?? configuration.interruptedDisplayDuration)
         let expectedSequence = stateSequence
         interruptedResetTask = Task { [weak self] in
             do {
@@ -2680,6 +2932,16 @@ public actor SessionCoordinator {
         guard canContinueGeneration(generation) else { return }
         await dependencies.overlay.show(state: .error, detail: message)
         await speakReply(message, generation: generation)
+    }
+
+    /// Words for the person that are not a failure: written on the pill and spoken, so the voice being off
+    /// (or text mode) never hides them. `.interrupted` is read for ~3 s by the pill, `.error` for longer.
+    private func presentNotice(
+        _ message: String, generation: UInt64, state shown: AgentState = .interrupted, speak: Bool = true
+    ) async {
+        guard canContinueGeneration(generation) else { return }
+        await dependencies.overlay.show(state: shown, detail: message)
+        if speak { await speakReply(message, generation: generation) }
     }
 
     private func speakReply(_ text: String, generation: UInt64) async {

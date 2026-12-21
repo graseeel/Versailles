@@ -491,7 +491,7 @@ private func makeConfiguration(
 
 private func waitUntil(
     _ description: String,
-    timeout: Duration = .seconds(5),
+    timeout: Duration = .seconds(60),
     condition: @escaping @Sendable () async -> Bool
 ) async {
     let clock = ContinuousClock()
@@ -1072,7 +1072,7 @@ struct ScreenObserverTests {
         await observer.stop()
     }
 
-    // MARK: - Saint-Simon re-review probes (OBS1-OBS5) and minors (OBS6-OBS10)
+    // MARK: - Review re-review probes (OBS1-OBS5) and minors (OBS6-OBS10)
 
     @Test func staleReferenceIsRejectedDuringTheSettleWindow() async throws {
         let app = makeApp("Editor", pid: 401)
@@ -1921,14 +1921,14 @@ struct ScreenObserverTests {
         )
     }
 
-    // MARK: - Saint-Simon re-review 3 probes (OBS2f: unified Unicode normalization)
+    // MARK: - Review re-review 3 probes (OBS2f: unified Unicode normalization)
 
     @Test func allSixSaintSimonUnicodeBypassVariantsAndVariationsFailClosedEndToEnd() async throws {
         let secret = "unicode-s3cr3t-99"
         let expected = "<hidden len=\(secret.count)>"
 
         let cases: [(name: String, label: String)] = [
-            // Exact 6 Saint-Simon RR3 variants
+            // Exact 6 RR3 variants
             ("ZWSP in Password", "Pass\u{200B}word"),
             ("ZWJ in password", "p\u{200D}assword"),
             ("ZWSP in Senha", "S\u{200B}enha"),
@@ -2049,7 +2049,7 @@ struct ScreenObserverTests {
         await observer.stop()
     }
 
-    // MARK: - Hit-testing raw snapshots for `.point` and `.drag` actions (Sévigné finding 1)
+    // MARK: - Hit-testing raw snapshots for `.point` and `.drag` actions
 
     @Test func hitTestReturnsOwnVersaillesButtonInMixedTreeEvenWhenPrunedFromPlannerSnapshot() async throws {
         let finder = makeApp("Finder", pid: 901, bundleID: "com.apple.finder")

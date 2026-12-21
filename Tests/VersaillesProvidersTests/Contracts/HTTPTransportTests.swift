@@ -250,7 +250,7 @@ import VersaillesTestSupport
     // connection starts on a slow/shared CI runner, in which case the server may
     // never attempt the write that would fail. The timeout is a deadline safety
     // net against a real hang, not an expected wait.
-    let receivedFirstChunk = await httpTransportWaitUntil(timeout: .seconds(5)) {
+    let receivedFirstChunk = await httpTransportWaitUntil(timeout: .seconds(60)) {
         await firstChunk.hasSignaled
     }
     #expect(receivedFirstChunk)
@@ -260,7 +260,7 @@ import VersaillesTestSupport
     // Deadline, not a fixed wait: polling stops as soon as the server observes the
     // closed connection, and the generous bound only guards against a real failure
     // (e.g. a transport that never cancels its network task) hanging forever.
-    let observedClose = await httpTransportWaitUntil(timeout: .seconds(5)) {
+    let observedClose = await httpTransportWaitUntil(timeout: .seconds(60)) {
         server.observedWriteFailures > 0
     }
     #expect(observedClose)
@@ -484,7 +484,7 @@ private actor FirstChunkSignal {
 
 /// Polls `condition` until it holds or `timeout` elapses; returns the final value.
 private func httpTransportWaitUntil(
-    timeout: Duration = .seconds(5),
+    timeout: Duration = .seconds(60),
     _ condition: @Sendable () async -> Bool
 ) async -> Bool {
     let clock = ContinuousClock()

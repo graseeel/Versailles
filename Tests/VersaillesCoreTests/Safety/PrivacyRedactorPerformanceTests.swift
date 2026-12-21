@@ -46,13 +46,22 @@ import Testing
     for _ in 0..<2 {
         _ = redactor.redactAccessibilitySnapshot(snapshot)
     }
+    // Timed with the CPU time of this thread, not the wall clock: a loaded runner that preempts the test in the
+    // middle of a run adds wall time but no CPU time, so the 100 ms bound keeps its meaning without the flake.
     var samples: [Duration] = []
     for _ in 0..<5 {
-        let start = ContinuousClock.now
+        let start = threadCPUTime()
         _ = redactor.redactAccessibilitySnapshot(snapshot)
-        samples.append(start.duration(to: ContinuousClock.now))
+        samples.append(threadCPUTime() - start)
     }
     samples.sort()
     let median = samples[samples.count / 2]
     #expect(median < .milliseconds(100), "median snapshot redaction took \(median)")
+}
+
+/// CPU time used so far by the calling thread.
+private func threadCPUTime() -> Duration {
+    var time = timespec()
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &time)
+    return .seconds(Int64(time.tv_sec)) + .nanoseconds(Int64(time.tv_nsec))
 }

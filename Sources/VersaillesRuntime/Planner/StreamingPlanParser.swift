@@ -223,13 +223,13 @@ public struct StreamingPlanParser: Sendable {
     }
 }
 
-private struct PlannerParseBatch {
+struct PlannerParseBatch {
     var steps: [PlannedStep] = []
     var failure: Error?
     var isTerminal = false
 }
 
-private struct PlannerStreamCore {
+struct PlannerStreamCore {
     let elementsByID: [ElementID: ScreenElement]
     let screenTextValues: Set<String>
     let snapshotGeneration: UInt64

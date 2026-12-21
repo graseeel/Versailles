@@ -64,6 +64,7 @@ public struct FastPathEngine: Sendable {
         let afterWake = stripped.words
         let joinedAfter = afterWake.joined(separator: " ")
         let commandShaped = Addressing.isCommandShaped(words: afterWake)
+            || NewItemRequest.match(ArraySlice(afterWake)) != nil
             || isPlannerShaped(joinedAfter)
             || isAddressedQuestion(joinedAfter)
             || isQuestionShaped(joinedAfter)
@@ -109,10 +110,10 @@ public struct FastPathEngine: Sendable {
 
         // 3) Grammar (§3). Composite -> planner (multiple dependent steps).
         let bodyNormalized = stripRequestLeadIns(joinedAfter)
-        if ["cria nova nota", "crie nova nota", "cria uma nova nota", "crie uma nova nota",
-            "create new note", "create a new note", "cria nova janela", "crie nova janela",
-            "cria uma nova janela", "crie uma nova janela", "create new window", "create a new window"].contains(bodyNormalized),
-           let combo = try? KeyCombo(key: "n", modifiers: [.command]) {
+        // "cria uma nota", "nota nova", "nova aba", "create a document": one new, empty item in the app in front.
+        // With a title the request also writes, which is not this instant step.
+        if let item = NewItemRequest.match(ArraySlice(TextNormalizer.words(bodyNormalized))), item.title == nil,
+           let combo = item.shortcut {
             let reason = stripped.hasWakeWord ? FastPathReason.wakeWord : FastPathReason.openSessionCommand
             return FastPathDecision(addressed: true, stop: false, route: .local, actions: [.press(combo)], reason: reason)
         }

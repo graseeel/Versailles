@@ -666,7 +666,7 @@ public final class InvocationPanelController {
                     }
                     if case .immediate = request.kind {
                         switch request.clause {
-                        case .newNote, .newWindow, .newTab:
+                        case .newNote, .newWindow, .newTab, .newItem:
                             liveSpeechCreatedItem = request.application.map {
                                 AppRef(bundleID: $0.bundleID, name: $0.displayName, pid: 0)
                             }

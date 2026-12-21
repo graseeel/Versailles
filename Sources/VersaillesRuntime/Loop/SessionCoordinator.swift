@@ -2476,18 +2476,35 @@ public actor SessionCoordinator {
             skipped(refusal)
             return nil
         }
-        guard let stream = writer.directTextStream(instruction: instruction, locale: transcript.locale) else {
+        // "… com o título X": the title is typed first, as said, and the text model writes only what follows it
+        // (it still reads the whole request). A title alone needs no model at all.
+        let titled = DirectWriteRequest.titled(instruction)
+        let stream: AsyncThrowingStream<String, Error>?
+        if titled.request == nil {
+            stream = nil
+        } else if let modelStream = writer.directTextStream(instruction: instruction, locale: transcript.locale) {
+            stream = modelStream
+        } else {
             skipped("noTextModel")
             return nil
         }
-        diagnose("direct write start app=\(created.bundleID ?? "?")\(afterLiveSpeech ? " source=liveSpeech" : "")")
+        diagnose("direct write start app=\(created.bundleID ?? "?")\(afterLiveSpeech ? " source=liveSpeech" : "")"
+            + (titled.title == nil ? "" : " title=\(stream == nil ? "only" : "first")"))
         // From here the pill says the text is being written. The turn is often acting already, for the step that
         // opened the app, and that step's words ("Abrindo …") would otherwise stay up through the whole writing.
         await showActing(detail: SpokenMessages.writing(), expectedGeneration: generation)
         let buffer = DirectWriteBuffer()
+        if let title = titled.title { await buffer.append(stream == nil ? title : title + "\n") }
         let pump = Task {
             do {
-                for try await piece in stream { await buffer.append(piece) }
+                // After a title the model's text starts on the next line: blank lines before it are dropped.
+                var started = titled.title == nil
+                for try await piece in stream ?? AsyncThrowingStream(String.self, { $0.finish() }) {
+                    let text = started ? Substring(piece) : piece.drop(while: \.isWhitespace)
+                    guard !text.isEmpty else { continue }
+                    started = true
+                    await buffer.append(String(text))
+                }
                 await buffer.finish(nil)
             } catch {
                 await buffer.finish(error)

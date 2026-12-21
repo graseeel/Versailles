@@ -18,11 +18,15 @@ enum CompoundRequest {
     /// after a token that ends with a comma or a semicolon. The first prefix that the grammar closes as one
     /// application opening wins; a prefix that only sounds like an app (a question to the person) never does.
     ///
-    /// After the opening, each following clause that is one of the instant "new item" shortcuts (a new note,
-    /// window or tab: `newItemShortcut(for:)`) joins the local steps, in order, so "abre o Notas, cria uma
-    /// nova nota e escreve …" runs the opening and Cmd+N without a model. The first clause that is anything
-    /// else starts the remainder; nothing after it is ever made local. The remainder is nil when every clause
-    /// closed locally.
+    /// After the opening, each following clause that only asks for a new item (`NewItemRequest`: a note, a
+    /// document, a window, a tab…) joins the local steps, in order, so "abre o Notas, cria uma nota e escreve …"
+    /// runs the opening and Cmd+N without a model. The first clause that is anything else starts the remainder;
+    /// nothing after it is ever made local. The remainder is nil when every clause closed locally.
+    ///
+    /// A new item with a title ("cria uma nota com o título Compras") is local only when nothing but writing
+    /// follows it: the title then goes on in the remainder ("escreve uma lista com o título Compras", or only
+    /// "com o título Compras"), so the writing starts with it (`DirectWriteRequest.titled(_:)`). Before
+    /// anything else, the clause stays in the remainder whole, and nothing of it is lost.
     static func leadingLocalSteps(
         words: [String],
         original: String?,
@@ -46,10 +50,15 @@ enum CompoundRequest {
             // Instant shortcuts right after the opening, in the order they were asked.
             while restStart < words.count {
                 let clauseEnd = nextBoundary(after: restStart, words: words, alignment: alignment)
-                let clause = words[restStart..<clauseEnd].joined(separator: " ")
-                guard let combo = newItemShortcut(for: clause) else { break }
+                guard let item = NewItemRequest.match(words[restStart..<clauseEnd]), let combo = item.shortcut else { break }
+                let next = skippingConnectors(from: clauseEnd, in: words)
+                if let title = item.title {
+                    guard let remainder = titledRemainder(title: title, english: item.titleInEnglish, restStart: next,
+                                                          words: words, alignment: alignment) else { break }
+                    return (localActions + [.press(combo)], remainder)
+                }
                 localActions.append(.press(combo))
-                restStart = skippingConnectors(from: clauseEnd, in: words)
+                restStart = next
             }
             guard restStart < words.count else { return (localActions, nil) }
             // "entra no <site> e coloca X", "pesquisa X no <site>": the site and its search page open locally, in
@@ -79,8 +88,27 @@ enum CompoundRequest {
     }
 
     /// Whether a step may end before word `index`: a joining word there, or a comma or semicolon just before.
+    /// A joining word that is only part of a token ("e" of "e-mail") joins nothing.
     private static func isBoundary(at index: Int, words: [String], alignment: OriginalAlignment) -> Bool {
-        connectors.contains(words[index]) || alignment.tokenEndsClause(atWord: index - 1)
+        (connectors.contains(words[index]) && !alignment.sharesToken(atWord: index, withWord: index + 1))
+            || alignment.tokenEndsClause(atWord: index - 1)
+    }
+
+    /// The remainder after a new item with a title: the writing that follows, then the title in the person's own
+    /// words behind a fixed introducer. Nil when the title cannot be cut from the original or when anything but
+    /// writing follows: the clause then stays with the rest.
+    private static func titledRemainder(
+        title: Range<Int>, english: Bool, restStart: Int, words: [String], alignment: OriginalAlignment
+    ) -> String? {
+        guard let titleText = alignment.originalText(wordRange: title) else { return nil }
+        let titlePhrase = (english ? DirectWriteRequest.englishTitleIntroducer : DirectWriteRequest.titleIntroducer)
+            + " " + titleText
+        guard restStart < words.count else { return DirectWriteRequest.instruction(fromRemainder: titlePhrase) }
+        guard let rest = alignment.originalText(wordRange: restStart..<words.count),
+              DirectWriteRequest.instruction(fromRemainder: rest) != nil,
+              DirectWriteRequest.titled(rest).title == nil else { return nil }
+        let trimmed = rest.trimmingCharacters(in: CharacterSet(charactersIn: " ,;.").union(.whitespacesAndNewlines))
+        return DirectWriteRequest.instruction(fromRemainder: trimmed + " " + titlePhrase)
     }
 
     /// The end (exclusive) of the clause that starts at `start`: the next boundary, or the end of the request.
@@ -97,28 +125,6 @@ enum CompoundRequest {
         var index = start
         while index < words.count, connectors.contains(words[index]) { index += 1 }
         return index
-    }
-
-    // MARK: - New item shortcuts
-
-    /// Normalized phrases for a new note or window (Cmd+N) and a new tab (Cmd+T).
-    ///
-    /// Only these run as a local step of a compound request: each creates an empty item in the application
-    /// in front and changes nothing that exists. The live-speech list is the same.
-    static let newItemPhrases: [String: String] = [
-        "cria nova nota": "n", "crie nova nota": "n", "cria uma nova nota": "n", "crie uma nova nota": "n",
-        "criar uma nova nota": "n", "faz uma nova nota": "n", "faca uma nova nota": "n", "nova nota": "n",
-        "uma nova nota": "n", "create new note": "n", "create a new note": "n", "new note": "n",
-        "cria nova janela": "n", "crie nova janela": "n", "cria uma nova janela": "n", "crie uma nova janela": "n",
-        "create new window": "n", "create a new window": "n",
-        "abre uma nova aba": "t", "abra uma nova aba": "t", "abre uma aba nova": "t", "abra uma aba nova": "t",
-        "nova aba": "t", "open a new tab": "t", "new tab": "t",
-    ]
-
-    /// The shortcut for one normalized clause that only creates a new note, window or tab; nil otherwise.
-    static func newItemShortcut(for normalizedClause: String) -> KeyCombo? {
-        guard let key = newItemPhrases[normalizedClause] else { return nil }
-        return try? KeyCombo(key: key, modifiers: [.command])
     }
 }
 
@@ -161,6 +167,12 @@ struct OriginalAlignment {
         return token.hasSuffix(",") || token.hasSuffix(";")
     }
 
+    /// Whether words `index` and `other` come from the same original token ("e-mail" gives "e" and "mail").
+    func sharesToken(atWord index: Int, withWord other: Int) -> Bool {
+        guard tokenOfWord.indices.contains(index), tokenOfWord.indices.contains(other) else { return false }
+        return tokenOfWord[index] == tokenOfWord[other]
+    }
+
     /// The original tokens that hold the given words, or nil without an alignment or when a token is shared.
     func originalText(wordRange: Range<Int>) -> String? {
         guard !wordRange.isEmpty, wordRange.lowerBound >= 0, wordRange.upperBound <= tokenOfWord.count else {
@@ -196,15 +208,68 @@ public enum DirectWriteRequest {
         "print", "delete", "open", "click", "press", "submit",
     ]
 
+    /// Words that give the title of what is written: the title runs from after them to the end of the request.
+    /// Only unmistakable ones: "chamada" or "called" in "escreve um email para a pessoa chamada Ana" name no title.
+    static let titleIntroducers: [[String]] = [
+        ["com", "o", "titulo"], ["com", "titulo"], ["intitulada"], ["intitulado"],
+        ["with", "the", "title"], ["with", "title"], ["titled"],
+    ]
+
+    /// How a title said with the new item ("cria uma nota chamada Compras") is handed on in the remainder.
+    static let titleIntroducer = "com o título"
+    static let englishTitleIntroducer = "with the title"
+
     /// What to write, in the person's own words, when `remainder` only asks for new text; nil otherwise.
     ///
-    /// The whole remainder is returned (verb included), so the text model reads the request as said.
+    /// The whole remainder is returned (verb included), so the text model reads the request as said. A title at
+    /// its end ("escreve uma lista com o título Compras") is part of the writing; a remainder that is only a title
+    /// ("com o título Compras") asks for the title alone. The words of another step anywhere, the title's
+    /// included, leave the rest to the planner: the title runs to the end, so in "… com o título Proposta e envia
+    /// para a Ana" the sending would be typed as part of the title and never done.
     public static func instruction(fromRemainder remainder: String?) -> String? {
         guard let remainder else { return nil }
         let words = TextNormalizer.words(TextNormalizer.normalize(remainder))
-        guard let verb = words.first, writeVerbs.contains(verb), words.count >= 2 else { return nil }
-        guard !words.dropFirst().contains(where: followUpWords.contains) else { return nil }
         let trimmed = remainder.trimmingCharacters(in: CharacterSet(charactersIn: " ,;.").union(.whitespacesAndNewlines))
-        return trimmed.isEmpty ? nil : trimmed
+        guard !trimmed.isEmpty, !words.dropFirst().contains(where: followUpWords.contains) else { return nil }
+        let title = firstTitleIntroducer(in: words)
+        if let title, title.start == 0 {
+            return title.count < words.count ? trimmed : nil
+        }
+        let text = words[..<(title?.start ?? words.count)]
+        guard let verb = text.first, writeVerbs.contains(verb), text.count >= 2 || title != nil else { return nil }
+        return trimmed
+    }
+
+    /// The title the person gave what is written, apart from what is left for the text model.
+    ///
+    /// "escreve uma lista de 5 itens com o título Compras" gives "Compras" and "escreve uma lista de 5 itens";
+    /// "com o título Compras" or "escreve com o título Compras" gives the title and no request (nothing else to
+    /// write). The title keeps the person's own words, with a capital first letter and without the quotes or
+    /// the final period around it. Without a title, or when it cannot be cut from the words as said, the
+    /// instruction comes back whole as the request.
+    public static func titled(_ instruction: String) -> (title: String?, request: String?) {
+        let words = TextNormalizer.words(TextNormalizer.normalize(instruction))
+        guard let introducer = firstTitleIntroducer(in: words) else { return (nil, instruction) }
+        let alignment = OriginalAlignment(words: words, original: instruction)
+        let titleWords = (introducer.start + introducer.count)..<words.count
+        let edges = CharacterSet(charactersIn: " .,;:\"'“”‘’«»").union(.whitespacesAndNewlines)
+        guard !titleWords.isEmpty,
+              let said = alignment.originalText(wordRange: titleWords)?.trimmingCharacters(in: edges),
+              let first = said.first else { return (nil, instruction) }
+        let title = first.uppercased() + said.dropFirst()
+        // Only the verb before the title ("escreve com o título X") asks for nothing more.
+        guard introducer.start >= 2 else { return (title, nil) }
+        guard let request = alignment.originalText(wordRange: 0..<introducer.start) else { return (nil, instruction) }
+        return (title, request.trimmingCharacters(in: CharacterSet(charactersIn: " ,;").union(.whitespacesAndNewlines)))
+    }
+
+    /// Where the first title introducer starts, and how many words it has.
+    private static func firstTitleIntroducer(in words: [String]) -> (start: Int, count: Int)? {
+        for start in words.indices {
+            if let phrase = titleIntroducers.first(where: { NewItemRequest.words(words, at: start, are: $0) }) {
+                return (start, phrase.count)
+            }
+        }
+        return nil
     }
 }

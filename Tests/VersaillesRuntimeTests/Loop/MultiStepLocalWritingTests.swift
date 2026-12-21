@@ -368,9 +368,10 @@ struct MultiStepLocalWritingTests {
     /// After the opening the old app is still in front; Notes comes forward by event; Cmd+N leaves an empty
     /// body in focus. `bodyLabel` decides what the gate sees in the new note.
     private func fullFlow(
-        bodyLabel: String?, comesForward: Bool = true, secureBody: Bool = false
+        bodyLabel: String?, comesForward: Bool = true, secureBody: Bool = false,
+        request: String = Self.request, writes: [String]? = nil
     ) async -> (Harness, FakeGeneratorProvider) {
-        let (router, generator) = engineRouter()
+        let (router, generator) = writes.map { engineRouter(writes: $0) } ?? engineRouter()
         let newNote = observation(
             app: notes, front: .external(notes),
             elements: [noteList(), body(label: bodyLabel, secure: secureBody)], generation: 4
@@ -395,8 +396,45 @@ struct MultiStepLocalWritingTests {
                                                    body(label: bodyLabel, value: "Mercado", focused: false, secure: secureBody)],
                                         generation: 3)
         )
-        await h.coordinator.runTurn(transcript: typed(Self.request))
+        await h.coordinator.runTurn(transcript: typed(request))
         return (h, generator)
+    }
+
+    // MARK: 3. A title said with the new item
+
+    @Test func aTitleSaidWithTheNewNoteIsItsFirstLineAndTheModelWritesOnlyTheRest() async throws {
+        let (h, generator) = await fullFlow(
+            bodyLabel: "Corpo da nota",
+            request: "abre o Notas, cria uma nota com o título Compras do mês e escreve uma lista de compras",
+            writes: ["\n\nLeite\n", "Pão\n"]
+        )
+        let executed = await h.executor.executedSteps
+        #expect(executed.prefix(2).map(\.action) == [.openApplication(name: "Notas"),
+                                                     .press(try KeyCombo(key: "n", modifiers: [.command]))])
+        // The title as said, then the model's text from its first visible character.
+        #expect(typedText(executed) == "Compras do mês\nLeite\nPão\n")
+        let requests = generator.recordedRequests()
+        #expect(requests.count == 1)
+        let texts = requests.first?.messages.map { message in
+            message.content.compactMap { part -> String? in
+                if case let .text(text) = part { return text }
+                return nil
+            }.joined()
+        } ?? []
+        // The model reads the whole request, title included, and is told the title is already written.
+        #expect(texts.last == "escreve uma lista de compras com o título Compras do mês")
+        #expect(texts.first?.contains("O título pedido já está escrito na primeira linha") == true)
+        #expect(h.diagnostics.all.contains("direct write start app=com.apple.Notes title=first"), "\(h.diagnostics.all)")
+        #expect(await h.events.stateChanges().last == .idle)
+    }
+
+    @Test func aTitleAloneIsTypedWithoutAnyTextModel() async throws {
+        let (h, generator) = await fullFlow(bodyLabel: "Corpo da nota", request: "abre o Notas e cria uma nota chamada ideias")
+        #expect(typedText(await h.executor.executedSteps) == "Ideias")
+        #expect(generator.recordedRequests().isEmpty)
+        #expect(h.diagnostics.all.contains("direct write start app=com.apple.Notes title=only"), "\(h.diagnostics.all)")
+        #expect(await h.events.stateChanges().last == .idle)
+        #expect(await h.events.interrupts().isEmpty)
     }
 
     @Test func notesOpensThenCmdNGoesToNotesOnlyAfterItComesForwardAndTheListIsWrittenDirectly() async throws {

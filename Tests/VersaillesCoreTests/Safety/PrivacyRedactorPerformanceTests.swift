@@ -1,6 +1,9 @@
 import Foundation
 #if os(Windows)
-import WinSDK
+// Restricted imports: importing all of WinSDK would shadow Foundation types.
+import struct WinSDK.FILETIME
+import func WinSDK.GetCurrentThread
+import func WinSDK.GetThreadTimes
 #endif
 import Testing
 @testable import VersaillesCore

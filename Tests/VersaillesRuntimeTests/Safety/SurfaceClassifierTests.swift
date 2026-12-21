@@ -236,6 +236,21 @@ struct SurfaceClassifierTests {
         #expect(SurfaceClassifier.isPasswordManagerSurface(app: app(nil, name: "Senhas")))
     }
 
+    @Test("Windows shells and system tools classify by executable name and path")
+    func windowsShellsAndSystemTools() {
+        // Snapshot apps carry the exe stem as their name on Windows.
+        #expect(SurfaceClassifier.isShellSurface(app: app(nil, name: "powershell")))
+        #expect(SurfaceClassifier.isShellSurface(app: app(nil, name: "WindowsTerminal")))
+        #expect(SurfaceClassifier.isShellSurface(app: app(nil, name: "cmd")))
+        #expect(KnownApplications.isTerminal("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"))
+        #expect(KnownApplications.runsCommands("C:\\Windows\\System32\\wscript.exe"))
+        #expect(!KnownApplications.isTerminal("com.apple.Notes"))
+        #expect(SurfaceClassifier.isSystemSettingsSurface(app: app(nil, name: "SystemSettings")))
+        #expect(SurfaceClassifier.isSystemSettingsSurface(app: app(nil, name: "regedit")))
+        #expect(SurfaceClassifier.isSystemSettingsSurface(app: app(nil, name: "mmc")))
+        #expect(!SurfaceClassifier.isSystemSettingsSurface(app: app(nil, name: "Notepad")))
+    }
+
     @Test("AXTextArea labeled Password classifies as secure text field")
     func secureTextAreaByLabel() {
         let area = ScreenElement(

@@ -19,9 +19,18 @@ set "SWIFT_BIN="
 for /d %%V in ("%LOCALAPPDATA%\Programs\Swift\Toolchains\*") do if exist "%%V\usr\bin\swift.exe" set "SWIFT_BIN=%%V\usr\bin"
 set "SWIFT_RT="
 for /d %%V in ("%LOCALAPPDATA%\Programs\Swift\Runtimes\*") do if exist "%%V\usr\bin\Foundation.dll" set "SWIFT_RT=%%V\usr\bin"
+set "SDKROOT="
 for /d %%V in ("%LOCALAPPDATA%\Programs\Swift\Platforms\*") do if exist "%%V\Windows.platform\Developer\SDKs\Windows.sdk" set "SDKROOT=%%V\Windows.platform\Developer\SDKs\Windows.sdk\"
 if not defined SWIFT_BIN (
   echo Swift toolchain not found under %LOCALAPPDATA%\Programs\Swift\Toolchains - install it with: winget install --id Swift.Toolchain
+  exit /b 1
+)
+if not defined SWIFT_RT (
+  echo Swift runtimes not found under %LOCALAPPDATA%\Programs\Swift\Runtimes
+  exit /b 1
+)
+if not defined SDKROOT (
+  echo Swift Windows SDK not found under %LOCALAPPDATA%\Programs\Swift\Platforms
   exit /b 1
 )
 set "PATH=%SWIFT_BIN%;%SWIFT_RT%;%PATH%"

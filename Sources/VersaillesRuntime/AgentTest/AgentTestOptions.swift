@@ -123,6 +123,10 @@ public struct AgentTestOptions: Hashable, Sendable {
         guard !components.contains("..") else {
             throw VersaillesError.invalidInput("must not contain '..' components")
         }
+        // Windows drive root ("C:\") is the filesystem root there.
+        if components.count == 1, let only = components.first, only.count == 2, only.hasSuffix(":") {
+            throw VersaillesError.invalidInput("must not be the filesystem root")
+        }
         var trimmed = rawPath
         while trimmed.count > 1 && (trimmed.hasSuffix("/") || trimmed.hasSuffix("\\")) {
             trimmed.removeLast()

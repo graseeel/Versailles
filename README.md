@@ -51,10 +51,16 @@ Windows 11 SDK, and Swift 6.4+ (`winget install --id Swift.Toolchain`).
 
 ```bat
 scripts\build-windows.cmd build --build-system native --product versailles-win
-.build\x86_64-unknown-windows-msvc\debug\versailles-win.exe probe
-.build\x86_64-unknown-windows-msvc\debug\versailles-win.exe screenshot --output shot.png
-.build\x86_64-unknown-windows-msvc\debug\versailles-win.exe run "type hello in the text box" --model <vision-model> --app-pid <pid>
+scripts\build-windows.cmd run --build-system native versailles-win -- probe
+scripts\build-windows.cmd run --build-system native versailles-win -- screenshot --output shot.png
+scripts\build-windows.cmd run --build-system native versailles-win -- run "type hello in the text box" --model <vision-model> --app-pid <pid>
 ```
+
+Run the exe through the script (it puts the Swift runtime DLLs on PATH) or
+add `%LOCALAPPDATA%\Programs\Swift\Runtimes\*\usr\bin` to PATH yourself —
+the bare exe fails with `STATUS_DLL_NOT_FOUND` otherwise. The `run` example
+needs a configured key (`OPENAI_API_KEY` or `--api-key-env`) or a local
+OpenAI-compatible server; it is unverified without one.
 
 Every step passes the same `SafetyGate` as macOS before executing (Windows
 shells and system tools are recognised by executable name; the catalog is

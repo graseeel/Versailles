@@ -55,7 +55,15 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
     public let ownProcessIDs: Set<Int32> = {
         var pids: Set<Int32> = [ProcessInfo.processInfo.processIdentifier]
         if let host = consoleHostPID() { pids.insert(host) }
-        if let parent = parentPID(of: ProcessInfo.processInfo.processIdentifier) { pids.insert(parent) }
+        // Walk the whole ancestor chain (shell -> terminal -> ... -> this
+        // process): a CLI launched from a VS Code integrated terminal has
+        // Code.exe as an ancestor, and its terminal is our own surface too.
+        var current = ProcessInfo.processInfo.processIdentifier
+        for _ in 0..<10 {
+            guard let parent = parentPID(of: current), parent > 0, !pids.contains(parent) else { break }
+            pids.insert(parent)
+            current = parent
+        }
         return pids
     }()
 
@@ -299,9 +307,12 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
         case "RadioButton": return .radio
         case "MenuItem": return .menuItem
         case "Menu": return .menu
+        case "MenuBar": return .menuBar
+        case "ToolBar": return .toolbar
+        case "Tree": return .list
         case "TabItem", "Tab": return .tab
         case "List", "DataGrid": return .list
-        case "ListItem", "DataItem", "HeaderItem": return .row
+        case "ListItem", "DataItem", "HeaderItem", "TreeItem": return .row
         case "Table": return .list
         case "Header": return .cell
         case "Image": return .image

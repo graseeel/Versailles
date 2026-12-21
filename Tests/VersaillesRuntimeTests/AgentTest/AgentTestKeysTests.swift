@@ -112,6 +112,14 @@ struct AgentTestKeysTests {
         #expect(throws: (any Error).self) {
             try AgentTestKeys.loadEnvironment(from: outside)
         }
+
+        // The same file referenced via a `..` hop out of the profile must
+        // also be refused after standardization/resolution.
+        let viaTraversal = URL(fileURLWithPath: FileManager.default.homeDirectoryForCurrentUser.path
+            + "\\..\\Public\\" + outside.lastPathComponent)
+        #expect(throws: (any Error).self) {
+            try AgentTestKeys.loadEnvironment(from: viaTraversal)
+        }
     }
 #else
     @Test

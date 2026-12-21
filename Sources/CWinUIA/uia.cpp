@@ -8,6 +8,7 @@
 #include <UIAutomation.h>
 
 #include <cctype>
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -149,39 +150,51 @@ std::string runtimeIdString(IUIAutomationElement* element) {
     return out;
 }
 
+// Names must match the SDK constants, not hand-copied numbers: several
+// ids sit one slot away from a different control type (50020 is Text,
+// 50027 is Thumb, 50033 is Pane), and a shifted table silently feeds the
+// gate wrong roles.
 std::string controlTypeName(int id) {
     switch (id) {
-        case 50000: return "Button";
-        case 50001: return "Calendar";
-        case 50002: return "CheckBox";
-        case 50003: return "ComboBox";
-        case 50004: return "Edit";
-        case 50005: return "Hyperlink";
-        case 50006: return "Image";
-        case 50007: return "ListItem";
-        case 50008: return "List";
-        case 50009: return "Menu";
-        case 50010: return "MenuItem";
-        case 50011: return "ProgressBar";
-        case 50012: return "RadioButton";
-        case 50013: return "ScrollBar";
-        case 50014: return "Slider";
-        case 50015: return "Spinner";
-        case 50016: return "SplitButton";
-        case 50017: return "Tab";
-        case 50018: return "TabItem";
-        case 50019: return "Table";
-        case 50020: return "Header";
-        case 50021: return "HeaderItem";
-        case 50022: return "DataGrid";
-        case 50023: return "DataItem";
-        case 50024: return "Document";
-        case 50025: return "Custom";
-        case 50026: return "Group";
-        case 50027: return "Text";
-        case 50028: return "Separator";
-        case 50029: return "Pane";
-        case 50032: return "Window";
+        case UIA_ButtonControlTypeId: return "Button";
+        case UIA_CalendarControlTypeId: return "Calendar";
+        case UIA_CheckBoxControlTypeId: return "CheckBox";
+        case UIA_ComboBoxControlTypeId: return "ComboBox";
+        case UIA_EditControlTypeId: return "Edit";
+        case UIA_HyperlinkControlTypeId: return "Hyperlink";
+        case UIA_ImageControlTypeId: return "Image";
+        case UIA_ListItemControlTypeId: return "ListItem";
+        case UIA_ListControlTypeId: return "List";
+        case UIA_MenuControlTypeId: return "Menu";
+        case UIA_MenuBarControlTypeId: return "MenuBar";
+        case UIA_MenuItemControlTypeId: return "MenuItem";
+        case UIA_ProgressBarControlTypeId: return "ProgressBar";
+        case UIA_RadioButtonControlTypeId: return "RadioButton";
+        case UIA_ScrollBarControlTypeId: return "ScrollBar";
+        case UIA_SliderControlTypeId: return "Slider";
+        case UIA_SpinnerControlTypeId: return "Spinner";
+        case UIA_StatusBarControlTypeId: return "StatusBar";
+        case UIA_TabControlTypeId: return "Tab";
+        case UIA_TabItemControlTypeId: return "TabItem";
+        case UIA_TextControlTypeId: return "Text";
+        case UIA_ToolBarControlTypeId: return "ToolBar";
+        case UIA_ToolTipControlTypeId: return "ToolTip";
+        case UIA_TreeControlTypeId: return "Tree";
+        case UIA_TreeItemControlTypeId: return "TreeItem";
+        case UIA_CustomControlTypeId: return "Custom";
+        case UIA_GroupControlTypeId: return "Group";
+        case UIA_ThumbControlTypeId: return "Thumb";
+        case UIA_DataGridControlTypeId: return "DataGrid";
+        case UIA_DataItemControlTypeId: return "DataItem";
+        case UIA_DocumentControlTypeId: return "Document";
+        case UIA_SplitButtonControlTypeId: return "SplitButton";
+        case UIA_WindowControlTypeId: return "Window";
+        case UIA_PaneControlTypeId: return "Pane";
+        case UIA_HeaderControlTypeId: return "Header";
+        case UIA_HeaderItemControlTypeId: return "HeaderItem";
+        case UIA_TableControlTypeId: return "Table";
+        case UIA_TitleBarControlTypeId: return "TitleBar";
+        case UIA_SeparatorControlTypeId: return "Separator";
         default: return "ControlType" + std::to_string(id);
     }
 }
@@ -294,12 +307,20 @@ NodeInfo readNode(IUIAutomationElement* element, IUIAutomationCacheRequest* cach
     cachedBool(cachedSource, UIA_IsEnabledPropertyId, node.enabled);
     cachedBool(cachedSource, UIA_IsKeyboardFocusablePropertyId, node.focusable);
     cachedBool(cachedSource, UIA_IsOffscreenPropertyId, node.offscreen);
-    if (!cachedBool(cachedSource, UIA_IsPasswordPropertyId, node.password)) {
-        // Fail closed: without a live fallback a cache miss would leave
-        // password=false and the gate would treat a secret field as plain.
-        BOOL isPassword = FALSE;
-        if (SUCCEEDED(element->get_CurrentIsPassword(&isPassword))) {
-            node.password = isPassword != FALSE;
+    {
+        bool passwordRead = cachedBool(cachedSource, UIA_IsPasswordPropertyId, node.password);
+        if (!passwordRead) {
+            // Fail closed: without a live fallback a cache miss would leave
+            // password=false and the gate would treat a secret field as plain.
+            BOOL isPassword = FALSE;
+            if (SUCCEEDED(element->get_CurrentIsPassword(&isPassword))) {
+                node.password = isPassword != FALSE;
+                passwordRead = true;
+            }
+        }
+        if (!passwordRead && (node.controlType == UIA_EditControlTypeId || node.controlType == UIA_DocumentControlTypeId || node.focusable)) {
+            // Both reads failed on an editable-looking element: assume secret.
+            node.password = true;
         }
     }
     node.hasRect = cachedRect(cachedSource, node.rect);
@@ -352,9 +373,11 @@ NodeInfo readNode(IUIAutomationElement* element, IUIAutomationCacheRequest* cach
 bool isInteractive(const NodeInfo& node) {
     if (node.focusable) return true;
     switch (node.controlType) {
-        case 50000: case 50002: case 50003: case 50004: case 50005:
-        case 50007: case 50010: case 50012: case 50014: case 50016:
-        case 50018: case 50022: case 50023:
+        case UIA_ButtonControlTypeId: case UIA_CheckBoxControlTypeId: case UIA_ComboBoxControlTypeId:
+        case UIA_EditControlTypeId: case UIA_HyperlinkControlTypeId: case UIA_ListItemControlTypeId:
+        case UIA_MenuItemControlTypeId: case UIA_RadioButtonControlTypeId: case UIA_SliderControlTypeId:
+        case UIA_SplitButtonControlTypeId: case UIA_TabItemControlTypeId: case UIA_DataGridControlTypeId:
+        case UIA_DataItemControlTypeId: case UIA_TreeItemControlTypeId: case UIA_ThumbControlTypeId:
             return true;
         default:
             return false;
@@ -495,6 +518,28 @@ char* snapshotJson(IUIAutomationElement* root, int maxElements, int maxDepth, in
     state.maxDepth = maxDepth > 0 ? maxDepth : 8;
     state.interactiveOnly = interactiveOnly != 0;
     walkNode(state, root, 0, -1);
+    // The focused element must always be present (contract: keyboard input
+    // only goes to a focused element that was seen), even past maxElements
+    // or when the walk pruned/skipped it.
+    if (!state.focusedId.empty() &&
+        !std::any_of(state.nodes.begin(), state.nodes.end(), [&state](const NodeInfo& node) { return node.runtimeId == state.focusedId; })) {
+        ComPtr<IUIAutomationElement> focused;
+        if (SUCCEEDED(uia->GetFocusedElement(focused.out())) && focused) {
+            NodeInfo extra = readNode(focused.get(), state.cache, 0, state.focusedId);
+            extra.parentIndex = -1;
+            // Only append when the focused element belongs to this root's
+            // tree: same-process is not enough (taskbar preview buttons
+            // report the represented app's pid), so require the root's
+            // RuntimeId as prefix. Otherwise it is another app's focus.
+            const std::string rootRuntimeId = state.nodes.empty() ? std::string() : state.nodes.front().runtimeId;
+            bool inRootTree = rootRuntimeId.empty() ||
+                extra.runtimeId == rootRuntimeId ||
+                extra.runtimeId.rfind(rootRuntimeId + ",", 0) == 0;
+            if (extra.runtimeId == state.focusedId && inRootTree) {
+                state.nodes.push_back(extra);
+            }
+        }
+    }
 
     std::string json = "{\"truncated\":";
     json += state.truncated ? "true" : "false";

@@ -26,6 +26,7 @@ public enum KnownApplications {
     public static let terminalNames: Set<String> = [
         "terminal", "iterm2", "iterm", "warp", "alacritty", "kitty", "wezterm", "hyper", "ghostty",
         "windowsterminal", "windowsterminalpreview", "powershell", "pwsh", "cmd", "conhost", "openconsole",
+        "wt", "wsl", "bash", "mintty",
     ]
 
     /// Apps that run scripts or automations: opening one is treated like opening a terminal.

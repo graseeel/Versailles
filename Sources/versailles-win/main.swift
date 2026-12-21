@@ -245,6 +245,7 @@ func runAgent(_ arguments: [String]) async throws -> Int {
     var history: [String] = []
     var stepLines = responses ?? scriptedActions ?? []
     var generation: UInt64 = 0
+    var observationFailures = 0
     for step in 1...maxSteps {
         let frame = try await screen.capture(config)
         if let framesDir = flagValue("--save-frames", in: flags) {
@@ -252,13 +253,30 @@ func runAgent(_ arguments: [String]) async throws -> Int {
             try? frame.image.data.write(to: URL(fileURLWithPath: path))
         }
         generation += 1
-        let snapshot = (try? await reader.snapshot(AccessibilityQuery(app: scopedApp, maxElements: 200, maxDepth: 10, interactiveOnly: true, includeOffscreen: false)))
-            ?? AccessibilitySnapshot(app: AppRef(bundleID: nil, name: "unknown", pid: 0), elements: [], capturedAt: Date())
+        let snapshot: AccessibilitySnapshot
+        do {
+            snapshot = try await reader.snapshot(AccessibilityQuery(app: scopedApp, maxElements: 200, maxDepth: 10, interactiveOnly: true, includeOffscreen: false))
+            observationFailures = 0
+        } catch {
+            // Observation failure is not an empty screen: never build a
+            // prompt or call the gate on a fabricated snapshot.
+            observationFailures += 1
+            let message = "step \(step): observation failed: \(error) (\(observationFailures)/3)"
+            print(message)
+            history.append(message)
+            if observationFailures >= 3 {
+                print("stopped after \(observationFailures) consecutive observation failures")
+                return 1
+            }
+            continue
+        }
 
         let line: String
         if let generator {
             let system = systemPrompt(frame: frame)
-            let elementsText = elementDirectory(snapshot)
+            // The prompt snapshot is redacted (values/titles may carry
+            // secrets); the gate keeps evaluating the raw snapshot.
+            let elementsText = elementDirectory(PrivacyRedactor().redactAccessibilitySnapshot(snapshot).snapshot)
             let userText = history.isEmpty
                 ? "Task: \(task)\n\nUI elements:\n\(elementsText)"
                 : "Task: \(task)\n\nPrevious steps:\n" + history.joined(separator: "\n") + "\n\nUI elements:\n\(elementsText)\n\nReply with the next single action line, or done."
@@ -318,7 +336,7 @@ func runAgent(_ arguments: [String]) async throws -> Int {
         let frontmostApp = (try? await reader.frontmostResolution())?.application
         let context = StepGateContext(
             snapshot: snapshot,
-            focusedApp: frontmostApp ?? snapshot.app,
+            focusedApp: frontmostApp,
             elementOwner: resolved?.app,
             secureElementIDs: secureIDs,
             focusedElementIsSecure: focusedElement?.subrole == "secureTextField",
@@ -354,18 +372,23 @@ func runAgent(_ arguments: [String]) async throws -> Int {
             _ = FlushConsoleInputBuffer(GetStdHandle(DWORD(bitPattern: Int32(-10))))
             print("Execute? [y/N] ", terminator: "")
             let answer = (readLine() ?? "").trimmingCharacters(in: .whitespaces).lowercased()
-            guard ["y", "yes", "sim", "s"].contains(answer) else {
-                let message = "step \(step): skipped by user: \(cleaned)"
+            let expired = Date() > request.expiresAt
+            guard !expired, ["y", "yes", "sim", "s"].contains(answer) else {
+                let message = expired
+                    ? "step \(step): confirmation expired, skipped: \(cleaned)"
+                    : "step \(step): skipped by user: \(cleaned)"
                 print(message)
                 history.append(message)
-                if generator == nil { continue }
                 continue
             }
         case let .block(reason):
             let message = "step \(step): blocked by safety gate: \(reason)"
             print(message)
             history.append(message)
-            if generator == nil { return 1 }
+            // A block ends the task (contract: refuse and end the turn) so
+            // the model cannot route around it with another action. Dry-run
+            // continues only to show the remaining verdicts.
+            if !dryRun { return 1 }
             continue
         }
 
@@ -586,12 +609,18 @@ func execute(
         }
         return element
     }
-    func pinnedCenter(_ id: ElementID) async throws -> Point {
-        let pinned = try await reader.pin(snapshotElement(id))
-        guard let frame = pinned.frame else {
+    func pinnedCenter(_ id: ElementID) async throws -> (center: Point, pid: Int32?) {
+        let approved = try snapshotElement(id)
+        guard let frame = approved.frame else {
             throw CLIError(description: "element \(id) has no frame")
         }
-        return frame.center
+        // pin(at:) re-resolves the element and hit-tests that the approved
+        // element is still the one under the click point (throws .covered).
+        let pinned = try await reader.pin(approved, at: frame.center)
+        guard let liveFrame = pinned.frame else {
+            throw CLIError(description: "element \(id) has no frame")
+        }
+        return (liveFrame.center, pinned.app?.pid)
     }
     func runPrimitives(_ primitives: [InputPrimitive]) async throws {
         for primitive in primitives {
@@ -617,11 +646,15 @@ func execute(
         let expectedPID: Int32?
         switch target {
         case let .element(id):
-            point = try await pinnedCenter(id)
-            expectedPID = nil
+            let pinned = try await pinnedCenter(id)
+            point = pinned.center
+            expectedPID = pinned.pid
         case let .point(value):
             point = value
             expectedPID = snapshot.app.pid
+            if let hit = try? await reader.element(at: value), let hitPID = hit.app?.pid, hitPID != snapshot.app.pid {
+                throw CLIError(description: "point is covered by another app (pid \(hitPID)); refusing click")
+            }
         case .focused: throw CLIError(description: "focused click target is not supported in the vision loop")
         }
         try guardForeground(expectedPID: expectedPID)
@@ -645,11 +678,15 @@ func execute(
         let expectedPID: Int32?
         switch target {
         case let .element(id):
-            point = try await pinnedCenter(id)
-            expectedPID = nil
+            let pinned = try await pinnedCenter(id)
+            point = pinned.center
+            expectedPID = pinned.pid
         case let .point(value):
             point = value
             expectedPID = snapshot.app.pid
+            if let hit = try? await reader.element(at: value), let hitPID = hit.app?.pid, hitPID != snapshot.app.pid {
+                throw CLIError(description: "point is covered by another app (pid \(hitPID)); refusing scroll")
+            }
         case .focused:
             guard let frame = approvedTarget?.frame else {
                 throw CLIError(description: "no focused element frame for scroll")

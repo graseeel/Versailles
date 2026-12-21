@@ -101,7 +101,7 @@ final class LocalHTTPServer: @unchecked Sendable {
     init() throws {
         #if os(Windows)
         var wsaData = WSADATA()
-        _ = WSAStartup(0x0101, &wsaData)
+        guard WSAStartup(0x0202, &wsaData) == 0 else { throw SocketError(description: "WSAStartup() failed") }
         #endif
         let socketFD = socket(AF_INET, Self.streamType, 0)
         guard socketFD != Self.invalidFD else { throw SocketError(description: "socket() failed") }
@@ -239,6 +239,12 @@ final class LocalHTTPServer: @unchecked Sendable {
             let client = accept(listenSocket, &clientAddress, &clientLength)
             guard client != Self.invalidFD else {
                 if isStopping() { break }
+#if os(Windows)
+                // A persistent accept failure must not spin this loop at
+                // 100% CPU; only EINTR/EWOULDBLOCK are transient retries.
+                let wsaError = WSAGetLastError()
+                if wsaError != 10004 && wsaError != 10035 { break }
+#endif
                 continue
             }
             handle(client)

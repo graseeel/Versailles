@@ -1,8 +1,9 @@
 import Foundation
 #if os(Windows)
-import WinSDK
-// WinSDK also exports a `UUID` type; keep Foundation's visible in this file.
-typealias UUID = Foundation.UUID
+// Restricted imports: importing all of WinSDK would shadow Foundation.UUID.
+import struct WinSDK.FILETIME
+import func WinSDK.GetCurrentThread
+import func WinSDK.GetThreadTimes
 #endif
 import Testing
 @testable import VersaillesCore

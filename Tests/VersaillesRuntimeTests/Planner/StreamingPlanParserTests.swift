@@ -4,7 +4,9 @@ import Darwin
 #elseif canImport(Glibc)
 import Glibc
 #elseif os(Windows)
-import WinSDK
+// Restricted imports: importing all of WinSDK would shadow Foundation types.
+import func WinSDK.GetCurrentThread
+import func WinSDK.QueryThreadCycleTime
 #endif
 import Testing
 import VersaillesCore

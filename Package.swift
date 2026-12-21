@@ -44,8 +44,7 @@ targets += [
         name: "CWinUIA",
         dependencies: [],
         path: "Sources/CWinUIA",
-        cxxSettings: [.unsafeFlags(["-std=c++17"])],
-        linkerSettings: [.linkedLibrary("ole32"), .linkedLibrary("uiautomationcore")]
+        linkerSettings: [.linkedLibrary("ole32"), .linkedLibrary("oleaut32"), .linkedLibrary("uiautomationcore")]
     ),
     .target(name: "VersaillesWindows", dependencies: ["VersaillesCore", "VersaillesPlatform", "CWinUIA"], path: "Sources/VersaillesWindows"),
     .executableTarget(name: "versailles-win", dependencies: ["VersaillesCore", "VersaillesPlatform", "VersaillesProviders", "VersaillesRuntime", "VersaillesWindows"], path: "Sources/versailles-win"),
@@ -74,7 +73,8 @@ let package = Package(
         .library(name: "VersaillesPlatform", targets: ["VersaillesPlatform"]),
         .library(name: "VersaillesRuntime", targets: ["VersaillesRuntime"]),
     ],
-    targets: targets
+    targets: targets,
+    cxxLanguageStandard: .cxx17
 )
 
 #if os(macOS)

@@ -4,11 +4,9 @@ import Darwin
 #elseif canImport(Glibc)
 import Glibc
 #elseif os(Windows)
-import WinSDK
-#endif
-#if os(Windows)
-// WinSDK also exports a `UUID` type; keep Foundation's visible in this file.
-typealias UUID = Foundation.UUID
+// Restricted imports: importing all of WinSDK would shadow Foundation.UUID.
+import func WinSDK.GetCurrentThread
+import func WinSDK.QueryThreadCycleTime
 #endif
 import Testing
 @testable import VersaillesRuntime

@@ -36,9 +36,9 @@ public enum AgentTestKeys {
         // not round-trip them). Substitute guard: the resolved file must
         // live inside the current user's profile directory, whose ACLs are
         // per-user by default. A keys file anywhere else is refused.
-        let resolvedPath = url.resolvingSymlinksInPath().path
+        let resolvedPath = url.standardized.resolvingSymlinksInPath().standardized.path
             .replacingOccurrences(of: "\\", with: "/").lowercased()
-        let homePath = fileManager.homeDirectoryForCurrentUser.path
+        let homePath = fileManager.homeDirectoryForCurrentUser.standardized.path
             .replacingOccurrences(of: "\\", with: "/").lowercased()
         guard resolvedPath == homePath || resolvedPath.hasPrefix(homePath + "/") else {
             throw VersaillesError.invalidInput("keys file must be inside the user profile directory")

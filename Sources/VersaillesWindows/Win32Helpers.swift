@@ -12,7 +12,9 @@ struct WindowInfo {
     var isForeground: Bool
 
     var appRef: AppRef {
-        AppRef(bundleID: nil, name: title.isEmpty ? "pid-\(pid)" : title, pid: pid)
+        // AppRef.name is the executable stem everywhere (gate classifiers
+        // key off it); the window title belongs in windowTitle only.
+        AppRef(bundleID: nil, name: processExecutableName(pid: pid) ?? (title.isEmpty ? "pid-\(pid)" : title), pid: pid)
     }
 }
 

@@ -503,6 +503,35 @@ void walkNode(WalkState& state, IUIAutomationElement* element, int depth, int pa
     }
 }
 
+// True when `focused` lives inside `root`'s tree. RuntimeId prefixes do
+// NOT encode ancestry (siblings under one window have unrelated ids), so
+// test real ancestry: same top-level HWND, else climb parents comparing
+// element identity with the root.
+bool isInRootTree(IUIAutomation* uia, IUIAutomationTreeWalker* walker, IUIAutomationElement* focused, IUIAutomationElement* root) {
+    void* focusedRaw = nullptr;
+    void* rootRaw = nullptr;
+    if (SUCCEEDED(focused->get_CurrentNativeWindowHandle(&focusedRaw)) &&
+        SUCCEEDED(root->get_CurrentNativeWindowHandle(&rootRaw)) && focusedRaw && rootRaw) {
+        HWND focusedHwnd = static_cast<HWND>(focusedRaw);
+        HWND rootHwnd = static_cast<HWND>(rootRaw);
+        return GetAncestor(focusedHwnd, GA_ROOT) == rootHwnd;
+    }
+    if (!walker) return false;
+    ComPtr<IUIAutomationElement> current;
+    current.ptr = focused;
+    focused->AddRef();
+    for (int depth = 0; depth < 64 && current; ++depth) {
+        BOOL same = FALSE;
+        if (SUCCEEDED(uia->CompareElements(current.get(), root, &same)) && same) return true;
+        ComPtr<IUIAutomationElement> parent;
+        if (FAILED(walker->GetParentElement(current.get(), parent.out())) || !parent) break;
+        current.reset();
+        current.ptr = parent.ptr;
+        parent.ptr = nullptr;
+    }
+    return false;
+}
+
 char* snapshotJson(IUIAutomationElement* root, int maxElements, int maxDepth, int interactiveOnly) {
     IUIAutomation* uia = sharedUIA();
     if (!uia || !root) return nullptr;
@@ -527,15 +556,10 @@ char* snapshotJson(IUIAutomationElement* root, int maxElements, int maxDepth, in
         if (SUCCEEDED(uia->GetFocusedElement(focused.out())) && focused) {
             NodeInfo extra = readNode(focused.get(), state.cache, 0, state.focusedId);
             extra.parentIndex = -1;
-            // Only append when the focused element belongs to this root's
-            // tree: same-process is not enough (taskbar preview buttons
-            // report the represented app's pid), so require the root's
-            // RuntimeId as prefix. Otherwise it is another app's focus.
-            const std::string rootRuntimeId = state.nodes.empty() ? std::string() : state.nodes.front().runtimeId;
-            bool inRootTree = rootRuntimeId.empty() ||
-                extra.runtimeId == rootRuntimeId ||
-                extra.runtimeId.rfind(rootRuntimeId + ",", 0) == 0;
-            if (extra.runtimeId == state.focusedId && inRootTree) {
+            // Only append when the focused element really lives in this
+            // root's tree (another app's focus must never enter this
+            // snapshot, prompt, or gate evaluation as if it were the target's).
+            if (extra.runtimeId == state.focusedId && isInRootTree(uia, walker.get(), focused.get(), root)) {
                 state.nodes.push_back(extra);
             }
         }

@@ -61,6 +61,13 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
         var current = ProcessInfo.processInfo.processIdentifier
         for _ in 0..<10 {
             guard let parent = parentPID(of: current), parent > 0, !pids.contains(parent) else { break }
+            // Stop at the desktop shell/services: explorer.exe is the usual
+            // ancestor of everything, and counting it (or svchost/services
+            // above it) would make all of Explorer own UI and unusable.
+            if let exe = processExecutableName(pid: parent),
+               ["explorer", "sihost", "svchost", "services"].contains(exe.lowercased()) {
+                break
+            }
             pids.insert(parent)
             current = parent
         }

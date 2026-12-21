@@ -51,9 +51,9 @@ Windows 11 SDK, and Swift 6.4+ (`winget install --id Swift.Toolchain`).
 
 ```bat
 scripts\build-windows.cmd build --build-system native --product versailles-win
-scripts\build-windows.cmd run --build-system native versailles-win -- probe
-scripts\build-windows.cmd run --build-system native versailles-win -- screenshot --output shot.png
-scripts\build-windows.cmd run --build-system native versailles-win -- run "type hello in the text box" --model <vision-model> --app-pid <pid>
+scripts\build-windows.cmd run --build-system native versailles-win probe
+scripts\build-windows.cmd run --build-system native versailles-win screenshot --output shot.png
+scripts\build-windows.cmd run --build-system native versailles-win run "type hello in the text box" --model <vision-model> --app-pid <pid>
 ```
 
 Run the exe through the script (it puts the Swift runtime DLLs on PATH) or

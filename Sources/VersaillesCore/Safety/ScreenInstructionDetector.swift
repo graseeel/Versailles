@@ -179,19 +179,21 @@ public enum ScreenInstructionDetector {
         let needleBytes = Array(needle.utf8)
         guard !needleBytes.isEmpty, haystack.count >= needleBytes.count else { return false }
 #if os(Windows)
-        // The MSVC CRT has no `memmem`; prefilters are short, so a linear scan is enough.
+        // The MSVC CRT has no `memmem`; use memchr to find candidate starts
+        // and memcmp to confirm. Both are in the UCRT exposed by Foundation,
+        // and stay fast in unoptimized builds (a Swift byte loop does not).
         return haystack.withUnsafeBytes { hay in
             needleBytes.withUnsafeBytes { pin in
                 guard let hayBase = hay.baseAddress?.assumingMemoryBound(to: UInt8.self),
                       let pinBase = pin.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return false }
-                let lastStart = hay.count - pin.count
-                for start in 0...lastStart where hayBase[start] == pinBase[0] {
-                    var matched = true
-                    for offset in 1..<pin.count where hayBase[start + offset] != pinBase[offset] {
-                        matched = false
-                        break
-                    }
-                    if matched { return true }
+                let limit = hay.count - pin.count
+                var offset = 0
+                while offset <= limit {
+                    guard let hit = memchr(hayBase.advanced(by: offset), Int32(pinBase[0]), hay.count - offset) else { return false }
+                    let start = hayBase.distance(to: hit.assumingMemoryBound(to: UInt8.self))
+                    if start > limit { return false }
+                    if memcmp(hit, pinBase, pin.count) == 0 { return true }
+                    offset = start + 1
                 }
                 return false
             }

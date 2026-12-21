@@ -91,8 +91,13 @@ public enum SurfaceClassifier {
     /// True for System Settings / System Preferences surfaces.
     public static func isSystemSettingsSurface(app: AppRef?) -> Bool {
         guard let app else { return false }
-        guard let bundleID = app.bundleID?.lowercased() else { return false }
-        return bundleID == "com.apple.systemsettings" || bundleID == "com.apple.systempreferences"
+        if let bundleID = app.bundleID?.lowercased(),
+           bundleID == "com.apple.systemsettings" || bundleID == "com.apple.systempreferences" {
+            return true
+        }
+        // Windows: Settings (SystemSettings.exe), the registry editor, MMC
+        // and the classic Control Panel, by executable name.
+        return ["systemsettings", "regedit", "mmc", "control"].contains(app.name.lowercased())
     }
 
     /// True for dedicated password-manager applications, including Apple Passwords.

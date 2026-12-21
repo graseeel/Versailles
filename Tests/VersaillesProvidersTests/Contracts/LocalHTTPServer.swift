@@ -3,6 +3,32 @@ import Foundation
 import Darwin
 #elseif canImport(Glibc)
 import Glibc
+#elseif os(Windows)
+import WinSDK
+#endif
+
+#if os(Windows)
+private typealias SocketFD = SOCKET
+private typealias socklen_t = Int32
+private typealias sa_family_t = UInt16
+
+private func close(_ fd: SocketFD) {
+    _ = closesocket(fd)
+}
+
+private func recvBytes(_ fd: SocketFD, _ buffer: UnsafeMutablePointer<UInt8>, _ length: Int) -> Int {
+    buffer.withMemoryRebound(to: CChar.self, capacity: length) { pointer in
+        Int(recv(fd, pointer, Int32(length), 0))
+    }
+}
+
+private func sendBytes(_ fd: SocketFD, _ pointer: UnsafeRawPointer, _ length: Int, _ flags: Int32) -> Int {
+    pointer.withMemoryRebound(to: CChar.self, capacity: length) { rebound in
+        Int(send(fd, rebound, Int32(length), flags))
+    }
+}
+#else
+private typealias SocketFD = Int32
 #endif
 
 /// A tiny loopback HTTP server used only by transport tests. It has no TLS, virtual hosts,
@@ -27,14 +53,42 @@ final class LocalHTTPServer: @unchecked Sendable {
     }
 
     private static let streamType: Int32 = {
-        #if canImport(Darwin)
+        #if os(Windows)
+        return SOCK_STREAM
+        #elseif canImport(Darwin)
         return SOCK_STREAM
         #else
         return Int32(SOCK_STREAM.rawValue)
         #endif
     }()
 
-    private let listenSocket: Int32
+    private static let invalidFD: SocketFD = {
+        #if os(Windows)
+        return SocketFD.max
+        #else
+        return -1
+        #endif
+    }()
+
+    /// Loopback address in network byte order; the IN_ADDR layout differs on Windows.
+    private static func loopbackAddress(port: UInt16) -> sockaddr_in {
+        var address = sockaddr_in()
+        #if canImport(Darwin)
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        #endif
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = port
+        #if os(Windows)
+        withUnsafeMutablePointer(to: &address.sin_addr) { pointer in
+            pointer.withMemoryRebound(to: UInt32.self, capacity: 1) { $0.pointee = UInt32(0x7f00_0001).bigEndian }
+        }
+        #else
+        address.sin_addr = in_addr(s_addr: UInt32(0x7f00_0001).bigEndian)
+        #endif
+        return address
+    }
+
+    private let listenSocket: SocketFD
     private let lock = NSLock()
     private var stopping = false
     private var requestLog: [RecordedRequest] = []
@@ -45,20 +99,26 @@ final class LocalHTTPServer: @unchecked Sendable {
     let port: UInt16
 
     init() throws {
+        #if os(Windows)
+        var wsaData = WSADATA()
+        _ = WSAStartup(0x0101, &wsaData)
+        #endif
         let socketFD = socket(AF_INET, Self.streamType, 0)
-        guard socketFD >= 0 else { throw SocketError(description: "socket() failed") }
+        guard socketFD != Self.invalidFD else { throw SocketError(description: "socket() failed") }
         listenSocket = socketFD
 
         var yes: Int32 = 1
+        #if os(Windows)
+        _ = withUnsafePointer(to: &yes) { pointer in
+            pointer.withMemoryRebound(to: CChar.self, capacity: MemoryLayout<Int32>.size) { rebound in
+                setsockopt(socketFD, SOL_SOCKET, SO_REUSEADDR, rebound, socklen_t(MemoryLayout<Int32>.size))
+            }
+        }
+        #else
         _ = setsockopt(socketFD, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
-
-        var address = sockaddr_in()
-        #if canImport(Darwin)
-        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         #endif
-        address.sin_family = sa_family_t(AF_INET)
-        address.sin_port = 0
-        address.sin_addr = in_addr(s_addr: UInt32(0x7f00_0001).bigEndian)
+
+        var address = Self.loopbackAddress(port: 0)
 
         let bindResult = withUnsafePointer(to: &address) { pointer in
             pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { socketAddress in
@@ -148,14 +208,8 @@ final class LocalHTTPServer: @unchecked Sendable {
     /// Connects once to the listener so a portable blocking `accept` can observe `stopping` and exit.
     private func wakeListener() {
         let wakeSocket = socket(AF_INET, Self.streamType, 0)
-        guard wakeSocket >= 0 else { return }
-        var address = sockaddr_in()
-        #if canImport(Darwin)
-        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-        #endif
-        address.sin_family = sa_family_t(AF_INET)
-        address.sin_port = port.bigEndian
-        address.sin_addr = in_addr(s_addr: UInt32(0x7f00_0001).bigEndian)
+        guard wakeSocket != Self.invalidFD else { return }
+        var address = Self.loopbackAddress(port: port.bigEndian)
         _ = withUnsafePointer(to: &address) { pointer in
             pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { socketAddress in
                 connect(wakeSocket, socketAddress, socklen_t(MemoryLayout<sockaddr_in>.size))
@@ -183,7 +237,7 @@ final class LocalHTTPServer: @unchecked Sendable {
             var clientAddress = sockaddr()
             var clientLength = socklen_t(MemoryLayout<sockaddr>.size)
             let client = accept(listenSocket, &clientAddress, &clientLength)
-            guard client >= 0 else {
+            guard client != Self.invalidFD else {
                 if isStopping() { break }
                 continue
             }
@@ -192,7 +246,7 @@ final class LocalHTTPServer: @unchecked Sendable {
         }
     }
 
-    private func handle(_ client: Int32) {
+    private func handle(_ client: SocketFD) {
         #if canImport(Darwin)
         var yes: Int32 = 1
         _ = setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &yes, socklen_t(MemoryLayout<Int32>.size))
@@ -226,11 +280,15 @@ final class LocalHTTPServer: @unchecked Sendable {
         }
     }
 
-    private func receiveRequest(from client: Int32) -> String? {
+    private func receiveRequest(from client: SocketFD) -> String? {
         var data = Data()
         var buffer = [UInt8](repeating: 0, count: 4096)
         while data.count < 65_536 {
+            #if os(Windows)
+            let received = recvBytes(client, &buffer, buffer.count)
+            #else
             let received = recv(client, &buffer, buffer.count, 0)
+            #endif
             guard received > 0 else { return nil }
             data.append(contentsOf: buffer[..<received])
             // Drain the body too: closing with unread bytes resets the connection.
@@ -254,7 +312,7 @@ final class LocalHTTPServer: @unchecked Sendable {
         return headers
     }
 
-    private func sendRedirect(location: String, to client: Int32) {
+    private func sendRedirect(location: String, to client: SocketFD) {
         sendFixedResponse(
             status: 302,
             reason: "Found",
@@ -264,13 +322,13 @@ final class LocalHTTPServer: @unchecked Sendable {
         )
     }
 
-    private func sendFixedResponse(status: Int, reason: String, body: String, contentType: String = "text/plain", headers: [String: String] = [:], to client: Int32) {
+    private func sendFixedResponse(status: Int, reason: String, body: String, contentType: String = "text/plain", headers: [String: String] = [:], to client: SocketFD) {
         let extraHeaders = headers.map { "\($0.key): \($0.value)\r\n" }.joined()
         let response = "HTTP/1.1 \(status) \(reason)\r\nContent-Type: \(contentType)\r\n\(extraHeaders)Content-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
         _ = sendAll(Data(response.utf8), to: client)
     }
 
-    private func sendFiniteStream(to client: Int32) {
+    private func sendFiniteStream(to client: SocketFD) {
         guard sendHeaders(to: client) else { return }
         for text in ["data: one\n\n", "data: two\n\n"] {
             guard sendChunk(text, to: client) else {
@@ -281,7 +339,7 @@ final class LocalHTTPServer: @unchecked Sendable {
         _ = sendAll(Data("0\r\n\r\n".utf8), to: client)
     }
 
-    private func sendEndlessStream(to client: Int32) {
+    private func sendEndlessStream(to client: SocketFD) {
         guard sendHeaders(to: client) else { return }
         while !isStopping() {
             guard sendChunk("data: tick\n\n", to: client) else {
@@ -292,27 +350,31 @@ final class LocalHTTPServer: @unchecked Sendable {
         }
     }
 
-    private func sendHeaders(to client: Int32) -> Bool {
+    private func sendHeaders(to client: SocketFD) -> Bool {
         let headers = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
         return sendAll(Data(headers.utf8), to: client)
     }
 
-    private func sendChunk(_ text: String, to client: Int32) -> Bool {
+    private func sendChunk(_ text: String, to client: SocketFD) -> Bool {
         let chunk = String(text.utf8.count, radix: 16) + "\r\n" + text + "\r\n"
         return sendAll(Data(chunk.utf8), to: client)
     }
 
-    private func sendAll(_ data: Data, to client: Int32) -> Bool {
+    private func sendAll(_ data: Data, to client: SocketFD) -> Bool {
         data.withUnsafeBytes { rawBuffer in
             guard let baseAddress = rawBuffer.baseAddress else { return true }
             var offset = 0
             while offset < rawBuffer.count {
-                #if canImport(Darwin)
+                #if os(Windows) || canImport(Darwin)
                 let flags: Int32 = 0
                 #else
                 let flags = Int32(MSG_NOSIGNAL)
                 #endif
+                #if os(Windows)
+                let sent = sendBytes(client, baseAddress.advanced(by: offset), rawBuffer.count - offset, flags)
+                #else
                 let sent = send(client, baseAddress.advanced(by: offset), rawBuffer.count - offset, flags)
+                #endif
                 guard sent > 0 else { return false }
                 offset += sent
             }

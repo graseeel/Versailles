@@ -89,7 +89,7 @@ public struct AgentTestOptions: Hashable, Sendable {
 
         var script: URL?
         if let path = environment[providerVariable], !path.isEmpty {
-            guard path.hasPrefix("/") else { return .invalid("\(providerVariable) must be an absolute path") }
+            guard Self.isAbsolutePath(path) else { return .invalid("\(providerVariable) must be an absolute path") }
             script = URL(fileURLWithPath: path)
         }
 
@@ -110,13 +110,13 @@ public struct AgentTestOptions: Hashable, Sendable {
     /// Pure syntactic validation for a report directory path.
     /// Rejects relative paths, NUL bytes, `..` traversal components and the filesystem root.
     public static func validateReportPath(_ rawPath: String) throws -> URL {
-        guard rawPath.hasPrefix("/") else {
+        guard isAbsolutePath(rawPath) else {
             throw VersaillesError.invalidInput("must be an absolute path")
         }
         guard !rawPath.contains("\0") else {
             throw VersaillesError.invalidInput("contains a NUL byte")
         }
-        let components = rawPath.split(separator: "/", omittingEmptySubsequences: true)
+        let components = rawPath.split(omittingEmptySubsequences: true, whereSeparator: { $0 == "/" || $0 == "\\" })
         guard !components.isEmpty else {
             throw VersaillesError.invalidInput("must not be the filesystem root")
         }
@@ -124,10 +124,26 @@ public struct AgentTestOptions: Hashable, Sendable {
             throw VersaillesError.invalidInput("must not contain '..' components")
         }
         var trimmed = rawPath
-        while trimmed.count > 1 && trimmed.hasSuffix("/") {
+        while trimmed.count > 1 && (trimmed.hasSuffix("/") || trimmed.hasSuffix("\\")) {
             trimmed.removeLast()
         }
         return URL(fileURLWithPath: trimmed, isDirectory: true)
+    }
+
+    /// POSIX absolute paths start with `/`; Windows absolute paths add a
+    /// drive letter (`C:\` or `C:/`), which `hasPrefix("/")` alone rejects.
+    private static func isAbsolutePath(_ rawPath: String) -> Bool {
+        if rawPath.hasPrefix("/") { return true }
+#if os(Windows)
+        // Windows drive paths (C:\ or C:/) are absolute only on Windows; on
+        // POSIX hosts they would resolve relative to the current directory.
+        let characters = Array(rawPath)
+        guard characters.count >= 3, characters[1] == ":" else { return false }
+        guard characters[0].isLetter, characters[0].isASCII else { return false }
+        return characters[2] == "/" || characters[2] == "\\"
+#else
+        return false
+#endif
     }
 
     /// Validates both syntax and filesystem state for a report destination.
@@ -173,8 +189,12 @@ public struct AgentTestOptions: Hashable, Sendable {
         var current = URL(fileURLWithPath: path)
         var missingTail: [String] = []
         while current.path != "/" && !fileManager.fileExists(atPath: current.path) {
+            // Windows roots ("C:/") never equal "/", and deleteLastPathComponent
+            // at the root is a no-op: bail out when the path stops changing.
+            let parent = current.deletingLastPathComponent()
+            if parent.path == current.path { break }
             missingTail.append(current.lastPathComponent)
-            current.deleteLastPathComponent()
+            current = parent
         }
         var resolved = current.resolvingSymlinksInPath()
         for component in missingTail.reversed() {

@@ -3,6 +3,8 @@ import Foundation
 import Darwin
 #elseif canImport(Glibc)
 import Glibc
+#elseif os(Windows)
+import WinSDK
 #endif
 import Testing
 import VersaillesCore
@@ -737,12 +739,24 @@ struct StreamingPlanParserTests {
             await withCheckedContinuation { continuation in
                 let thread = Thread {
                     func threadCPUTime() -> Duration {
+#if os(Windows)
+                        // GetThreadTimes ticks at ~15.6 ms, too coarse for these workloads (they
+                        // would measure 0 and pass vacuously). Thread cycle counts are
+                        // fine-grained; the scaling check only uses the small/large ratio.
+                        var cycles: UInt64 = 0
+                        precondition(
+                            QueryThreadCycleTime(GetCurrentThread(), &cycles),
+                            "thread CPU clock unavailable"
+                        ) // portable-allow-trap: test helper, must not measure with a dead clock
+                        return .nanoseconds(Int64(cycles))
+#else
                         var spec = timespec()
                         precondition(
                             clock_gettime(CLOCK_THREAD_CPUTIME_ID, &spec) == 0,
                             "thread CPU clock unavailable"
                         ) // portable-allow-trap: test helper, must not measure with a dead clock
                         return .seconds(Int64(spec.tv_sec)) + .nanoseconds(Int64(spec.tv_nsec))
+#endif
                     }
                     let sizes = [10_000, 40_000]
                     for size in sizes { _ = parse(payloadCount: size) }

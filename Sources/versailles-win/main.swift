@@ -1,0 +1,710 @@
+import Foundation
+import WinSDK
+import VersaillesCore
+import VersaillesPlatform
+import VersaillesProviders
+import VersaillesRuntime
+import VersaillesWindows
+
+// Per-monitor DPI awareness must be set before any DC/window exists, or
+// capture and input coordinates disagree on scaled displays.
+enablePerMonitorV2DPIAwareness()
+
+let arguments = Array(CommandLine.arguments.dropFirst())
+
+do {
+    let code = try await run(arguments)
+    exit(Int32(code))
+} catch {
+    FileHandle.standardError.write(Data("versailles-win: \(error)\n".utf8))
+    exit(1)
+}
+
+struct CLIError: Error, CustomStringConvertible {
+    var description: String
+}
+
+func run(_ arguments: [String]) async throws -> Int {
+    guard let command = arguments.first else {
+        printUsage()
+        return 2
+    }
+    let rest = Array(arguments.dropFirst())
+    switch command {
+    case "probe":
+        return try await probe(rest)
+    case "screenshot":
+        return try await screenshot(rest)
+    case "run":
+        return try await runAgent(rest)
+    case "help", "--help", "-h":
+        printUsage()
+        return 0
+    default:
+        FileHandle.standardError.write(Data("unknown command: \(command)\n".utf8))
+        printUsage()
+        return 2
+    }
+}
+
+func printUsage() {
+    print("""
+    versailles-win — Versailles agent for Windows (vision + UI Automation loop)
+
+    Usage:
+      versailles-win probe
+      versailles-win screenshot --output frame.png [--display N] [--max-dimension N]
+      versailles-win run "<task>" [options]
+
+    Run options:
+      --model MODEL                 vision model id (or env VERSAILLES_WIN_MODEL)
+      --base-url URL                OpenAI-compatible base (default https://api.openai.com/v1,
+                                    or env VERSAILLES_WIN_BASE_URL)
+      --api-key-env NAME            env var holding the API key (default OPENAI_API_KEY)
+      --steps N                     max steps (default 10)
+      --display N                   display number from `probe` (default: primary)
+      --app-pid N                   scope observation to that process (skip frontmost)
+      --max-dimension N             longest screenshot side in pixels (default 1568)
+      --dry-run                     evaluate the safety gate and print decisions, never execute
+      --actions-file FILE           take canonical action lines from FILE instead of a model
+      --response-file FILE          take one model reply per line from FILE instead of a model
+      --save-frames DIR             save each step screenshot into DIR
+
+    Every step passes the Core safety gate before execution; steps the gate
+    marks for confirmation ask y/N on the terminal.
+    """)
+}
+
+func flagValue(_ name: String, in arguments: [String]) -> String? {
+    for index in arguments.indices where arguments[index] == name {
+        if index + 1 < arguments.count { return arguments[index + 1] }
+    }
+    return nil
+}
+
+func makeCaptureConfiguration(_ arguments: [String]) -> CaptureConfiguration {
+    let display = flagValue("--display", in: arguments).flatMap { Int($0) }.flatMap { $0 > 0 ? DisplayID(rawValue: UInt32($0)) : nil }
+    let maxDimension = flagValue("--max-dimension", in: arguments).flatMap { Int($0) } ?? 1568
+    return CaptureConfiguration(
+        display: display,
+        maxDimension: maxDimension,
+        format: .png,
+        idleFPS: 1,
+        activeFPS: 2,
+        changeThreshold: 0,
+        excludeOwnWindows: false,
+        showsCursor: false
+    )
+}
+
+func probe(_ arguments: [String] = []) async throws -> Int {
+    let screen = WindowsScreenSource()
+    let displays = try await screen.displays()
+    print("displays: \(displays.count)")
+    for display in displays {
+        let frame = display.frame
+        print("  #\(display.id.rawValue) origin=(\(Int(frame.origin.x)),\(Int(frame.origin.y))) size=\(Int(frame.size.width))x\(Int(frame.size.height)) primary=\(display.isMain)")
+    }
+    let reader = WindowsAccessibilityReader()
+    print("own process ids: \(reader.ownProcessIDs.sorted())")
+    switch try await reader.frontmostResolution() {
+    case let .external(app):
+        print("frontmost: \(app.name) (pid \(app.pid))")
+    case let .ownProcess(app):
+        print("frontmost: own process \(app.name) (pid \(app.pid))")
+    case .unknown:
+        print("frontmost: unknown")
+    }
+    if let summary = foregroundWindowSummary() {
+        let frame = summary.frame
+        print("foreground window (Win32): \"\(summary.title)\" origin=(\(Int(frame.origin.x)),\(Int(frame.origin.y))) size=\(Int(frame.size.width))x\(Int(frame.size.height))")
+    }
+    let scopedApp = flagValue("--app-pid", in: arguments).flatMap { Int32($0) }.map { AppRef(bundleID: nil, name: "pid-\($0)", pid: $0) }
+    if let snapshot = try? await reader.snapshot(AccessibilityQuery(app: scopedApp, maxElements: 120, maxDepth: 6, interactiveOnly: false, includeOffscreen: true)) {
+        print("uia snapshot: app=\(snapshot.app.name) elements=\(snapshot.elements.count) truncated=\(snapshot.truncated) focused=\(snapshot.focusedElement?.rawValue ?? "none")")
+        for element in snapshot.elements.prefix(60) {
+            guard let frame = element.frame else { continue }
+            let secure = element.subrole == "secureTextField" ? " PASSWORD" : ""
+            let focused = element.isFocused ? " FOCUSED" : ""
+            let valueText = element.value.map { " value=\"\($0.prefix(60))\"" } ?? ""
+            print("  @\(element.id.rawValue) \(element.role.rawValue) \"\(element.title ?? "")\" origin=(\(Int(frame.origin.x)),\(Int(frame.origin.y))) size=\(Int(frame.size.width))x\(Int(frame.size.height))\(valueText)\(secure)\(focused)")
+        }
+    } else {
+        print("uia snapshot: unavailable")
+    }
+    let controller = WindowsApplicationController()
+    let apps = try await controller.runningApplications()
+    print("running applications: \(apps.count)")
+    for app in apps.prefix(10) {
+        print("  pid \(app.pid): \(app.name)")
+    }
+    return 0
+}
+
+func screenshot(_ arguments: [String]) async throws -> Int {
+    guard let output = flagValue("--output", in: arguments) ?? flagValue("-o", in: arguments) else {
+        FileHandle.standardError.write(Data("screenshot requires --output PATH\n".utf8))
+        printUsage()
+        return 2
+    }
+    let screen = WindowsScreenSource()
+    let frame = try await screen.capture(makeCaptureConfiguration(arguments))
+    try frame.image.data.write(to: URL(fileURLWithPath: output))
+    print("wrote \(output) (\(frame.image.pixelWidth)x\(frame.image.pixelHeight), \(frame.image.data.count) bytes)")
+    return 0
+}
+
+func runAgent(_ arguments: [String]) async throws -> Int {
+    // First positional argument is the task; flag values (e.g. --model X) are not.
+    let valueFlags: Set<String> = [
+        "--model", "--base-url", "--api-key-env", "--steps", "--display",
+        "--max-dimension", "--save-frames", "--actions-file", "--response-file",
+        "--app-pid", "--output", "-o",
+    ]
+    var taskIndex: Int?
+    var scanIndex = 0
+    while scanIndex < arguments.count {
+        let argument = arguments[scanIndex]
+        if valueFlags.contains(argument) {
+            scanIndex += 2
+            continue
+        }
+        if argument.hasPrefix("-") {
+            scanIndex += 1
+            continue
+        }
+        taskIndex = scanIndex
+        break
+    }
+    guard let taskIndex else {
+        FileHandle.standardError.write(Data("run requires a task argument\n".utf8))
+        printUsage()
+        return 2
+    }
+    let task = arguments[taskIndex]
+    let flags = Array(arguments[..<taskIndex]) + Array(arguments[(taskIndex + 1)...])
+    let dryRun = flags.contains("--dry-run")
+    let maxSteps = flagValue("--steps", in: flags).flatMap { Int($0) } ?? 10
+    guard maxSteps > 0 else { throw CLIError(description: "--steps must be positive") }
+
+    let screen = WindowsScreenSource()
+    let input = WindowsInputDriver()
+    let controller = WindowsApplicationController()
+    let reader = WindowsAccessibilityReader()
+    let scopedApp = flagValue("--app-pid", in: flags).flatMap { Int32($0) }.map { AppRef(bundleID: nil, name: "pid-\($0)", pid: $0) }
+    let gate = SafetyStepGate(
+        ownProcessIdentity: AgentProcessIdentity(
+            pids: reader.ownProcessIDs,
+            processNames: ["Versailles", "versailles", "versailles-win", "WindowsTerminal", "conhost", "OpenConsole"]
+        ),
+        preferencesStore: InMemoryConfirmationPreferencesStore(.default)
+    )
+    let config = makeCaptureConfiguration(flags)
+
+    var responses: [String]?
+    if let responseFile = flagValue("--response-file", in: flags) {
+        let text = try String(contentsOfFile: responseFile, encoding: .utf8)
+        responses = text.components(separatedBy: .newlines).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+    }
+    var scriptedActions: [String]?
+    if let actionsFile = flagValue("--actions-file", in: flags) {
+        let text = try String(contentsOfFile: actionsFile, encoding: .utf8)
+        scriptedActions = text.components(separatedBy: .newlines).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+    }
+    if responses != nil && scriptedActions != nil {
+        throw CLIError(description: "--response-file and --actions-file are mutually exclusive")
+    }
+
+    let generator: OpenAICompatibleGenerator?
+    if responses == nil && scriptedActions == nil {
+        let baseURLString = flagValue("--base-url", in: flags)
+            ?? ProcessInfo.processInfo.environment["VERSAILLES_WIN_BASE_URL"]
+            ?? "https://api.openai.com/v1"
+        guard let baseURL = URL(string: baseURLString) else {
+            throw CLIError(description: "invalid --base-url: \(baseURLString)")
+        }
+        guard let model = flagValue("--model", in: flags)
+            ?? ProcessInfo.processInfo.environment["VERSAILLES_WIN_MODEL"] else {
+            throw CLIError(description: "no model: pass --model or set VERSAILLES_WIN_MODEL")
+        }
+        let keyEnv = flagValue("--api-key-env", in: flags) ?? "OPENAI_API_KEY"
+        let isLocal = baseURL.host == "localhost" || baseURL.host == "127.0.0.1"
+        let apiKey = ProcessInfo.processInfo.environment[keyEnv].map(Secret.init)
+        if apiKey == nil && !isLocal {
+            throw CLIError(description: "no API key in env \(keyEnv) (and base URL is not local)")
+        }
+        generator = OpenAICompatibleGenerator(configuration: .init(baseURL: baseURL, model: model, apiKey: apiKey))
+    } else {
+        generator = nil
+    }
+
+    if let framesDir = flagValue("--save-frames", in: flags) {
+        try FileManager.default.createDirectory(atPath: framesDir, withIntermediateDirectories: true)
+    }
+
+    var history: [String] = []
+    var stepLines = responses ?? scriptedActions ?? []
+    var generation: UInt64 = 0
+    for step in 1...maxSteps {
+        let frame = try await screen.capture(config)
+        if let framesDir = flagValue("--save-frames", in: flags) {
+            let path = (framesDir as NSString).appendingPathComponent(String(format: "step-%02d.png", step))
+            try? frame.image.data.write(to: URL(fileURLWithPath: path))
+        }
+        generation += 1
+        let snapshot = (try? await reader.snapshot(AccessibilityQuery(app: scopedApp, maxElements: 200, maxDepth: 10, interactiveOnly: true, includeOffscreen: false)))
+            ?? AccessibilitySnapshot(app: AppRef(bundleID: nil, name: "unknown", pid: 0), elements: [], capturedAt: Date())
+
+        let line: String
+        if let generator {
+            let system = systemPrompt(frame: frame)
+            let elementsText = elementDirectory(snapshot)
+            let userText = history.isEmpty
+                ? "Task: \(task)\n\nUI elements:\n\(elementsText)"
+                : "Task: \(task)\n\nPrevious steps:\n" + history.joined(separator: "\n") + "\n\nUI elements:\n\(elementsText)\n\nReply with the next single action line, or done."
+            let request = GenerationRequest(messages: [
+                ChatMessage(role: .system, content: [.text(system)]),
+                ChatMessage(role: .user, content: [.text(userText), .image(frame.image)]),
+            ])
+            line = try await collect(generator, request)
+        } else {
+            guard !stepLines.isEmpty else {
+                print("step \(step): no more scripted replies")
+                return 1
+            }
+            line = stepLines.removeFirst()
+        }
+
+        let cleaned = cleanedReply(line)
+        if cleaned.hasPrefix("done") {
+            print("step \(step): \(cleaned)")
+            return 0
+        }
+        guard let parsedAction = Action(line: cleaned) else {
+            let message = "step \(step): unrecognized reply: \(cleaned)"
+            print(message)
+            history.append(message + " (reply with one canonical action line or done)")
+            if generator == nil { return 1 }
+            continue
+        }
+        do {
+            try validateActionCoordinates(parsedAction)
+        } catch {
+            let message = "step \(step): rejected reply: \(error)"
+            print(message)
+            history.append(message)
+            if generator == nil { return 1 }
+            continue
+        }
+
+        // Points arrive in screenshot pixels; the gate and the executor work
+        // in screen coordinates. Element targets pass through unchanged.
+        let action = transformed(parsedAction, frame: frame)
+        let resolved = await resolvedElement(for: action, snapshot: snapshot, reader: reader)
+        let provenance = StepProvenance(
+            referencedElementIDs: referencedIDs(in: action),
+            textFromScreen: true,
+            snapshotGeneration: generation
+        )
+        let coreStep = ActionStep(id: UUID(), action: action, origin: .planner, provenance: provenance)
+        let assessment = ScreenInstructionDetector.assess(snapshot: snapshot)
+        let secureIDs = Set(snapshot.elements.filter { $0.subrole == "secureTextField" }.map(\.id))
+        let focusedElement = snapshot.focusedElement.flatMap { id in snapshot.elements.first { $0.id == id } }
+            ?? snapshot.elements.first(where: { $0.isFocused })
+        let resolvedApp = openApplicationResolution(for: action, controller: controller)
+        // The gate must see the real frontmost app, not the scoped snapshot's
+        // app: while our own console is in front, focused evidence is the
+        // console itself and the gate blocks instead of asking.
+        let frontmostApp = (try? await reader.frontmostResolution())?.application
+        let context = StepGateContext(
+            snapshot: snapshot,
+            focusedApp: frontmostApp ?? snapshot.app,
+            elementOwner: resolved?.app,
+            secureElementIDs: secureIDs,
+            focusedElementIsSecure: focusedElement?.subrole == "secureTextField",
+            screenTextInPrompt: true,
+            injectionProbability: assessment.probability,
+            resolvedElement: resolved,
+            pointHitIsSecure: resolved?.subrole == "secureTextField",
+            stepProvenance: provenance,
+            resolvedApplicationBundleID: resolvedApp?.path,
+            resolvedApplicationDisplayName: resolvedApp?.displayName,
+            applicationNameFromUserRequest: applicationNamedInTask(action, task: task),
+            userRequestText: task,
+            isWebPage: isBrowser(snapshot.app.name)
+        )
+        let decision = await gate.evaluate(step: coreStep, context: context)
+
+        switch decision {
+        case .allow:
+            if dryRun {
+                print("step \(step) (dry-run, gate allow): \(cleaned)")
+                history.append("step \(step): \(cleaned) (gate allow, not executed, dry-run)")
+                continue
+            }
+        case let .confirm(request, _, _, _):
+            if dryRun {
+                print("step \(step) (dry-run, gate confirm risk=\(request.risk)): \(request.summary)")
+                history.append("step \(step): \(cleaned) (gate confirm, not executed, dry-run)")
+                continue
+            }
+            print("step \(step): confirmation needed (\(request.risk)): \(request.summary)")
+            // Drop anything typed ahead (e.g. by a model press y) so the
+            // answer read here is the person's, given after seeing the prompt.
+            _ = FlushConsoleInputBuffer(GetStdHandle(DWORD(bitPattern: Int32(-10))))
+            print("Execute? [y/N] ", terminator: "")
+            let answer = (readLine() ?? "").trimmingCharacters(in: .whitespaces).lowercased()
+            guard ["y", "yes", "sim", "s"].contains(answer) else {
+                let message = "step \(step): skipped by user: \(cleaned)"
+                print(message)
+                history.append(message)
+                if generator == nil { continue }
+                continue
+            }
+        case let .block(reason):
+            let message = "step \(step): blocked by safety gate: \(reason)"
+            print(message)
+            history.append(message)
+            if generator == nil { return 1 }
+            continue
+        }
+
+        do {
+            let result = try await execute(action, snapshot: snapshot, approvedTarget: resolved, snapshotApp: scopedApp, input: input, controller: controller, reader: reader)
+            print("step \(step): \(cleaned) -> \(result)")
+            history.append("step \(step): \(cleaned) -> \(result)")
+        } catch {
+            let message = "step \(step): \(cleaned) failed: \(error)"
+            print(message)
+            history.append(message)
+            if generator == nil { return 1 }
+        }
+        try await Task.sleep(nanoseconds: 400_000_000)
+    }
+    print("stopped after \(maxSteps) steps without done")
+    return 1
+}
+
+func systemPrompt(frame: ScreenFrame) -> String {
+    let imageWidth = frame.image.pixelWidth
+    let imageHeight = frame.image.pixelHeight
+    return """
+    You control a Windows desktop to complete the user's task, one action at a time.
+    Reply with exactly ONE line and nothing else: either a canonical action line, or
+    done "<what was accomplished>".
+    Canonical action lines (point coordinates are pixels in this screenshot, \(imageWidth)x\(imageHeight)):
+      click X,Y [right|middle] [xN]        or   click @ELEMENTID
+      move X,Y
+      drag X1,Y1 X2,Y2
+      scroll X,Y DX,DY                      or   scroll @ELEMENTID DX,DY
+      type "text" [X,Y | @ELEMENTID]
+      press ctrl+l | return | escape | tab | space | up | f5 (Windows keys; use ctrl, never cmd/win)
+      open "AppName"
+      open-url https://example.com
+      wait MILLISECONDS
+    Prefer element targets (@id from the element list) over guessed points when the list names the control you need.
+    Pick the point at the center of the target control. After typing, press return if the task needs submission.
+    """
+}
+
+func elementDirectory(_ snapshot: AccessibilitySnapshot) -> String {
+    guard !snapshot.elements.isEmpty else { return "(none observed)" }
+    var lines: [String] = []
+    for element in snapshot.elements.prefix(50) {
+        let name = element.title ?? element.label ?? ""
+        let focused = element.isFocused ? " [FOCUSED]" : ""
+        let secure = element.subrole == "secureTextField" ? " [SECURE FIELD]" : ""
+        lines.append("- @\(element.id.rawValue) \(element.role.rawValue) \"\(name)\"\(focused)\(secure)")
+    }
+    return lines.joined(separator: "\n")
+}
+
+func isBrowser(_ appName: String) -> Bool {
+    let lowered = appName.lowercased()
+    return ["chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "arc"].contains { lowered.contains($0) }
+}
+
+func cleanedReply(_ reply: String) -> String {
+    let lines = reply.components(separatedBy: .newlines)
+        .map { $0.trimmingCharacters(in: .whitespaces) }
+        .filter { !$0.isEmpty && !$0.hasPrefix("```") }
+    return lines.first ?? ""
+}
+
+func collect(_ generator: OpenAICompatibleGenerator, _ request: GenerationRequest) async throws -> String {
+    var text = ""
+    for try await event in generator.generate(request) {
+        if case let .textDelta(delta) = event {
+            text += delta
+        }
+    }
+    return text
+}
+
+func screenPoint(_ point: Point, frame: ScreenFrame) -> Point {
+    Point(
+        x: frame.frameInPoints.origin.x + point.x * frame.scale,
+        y: frame.frameInPoints.origin.y + point.y * frame.scale
+    )
+}
+
+func transformed(_ action: Action, frame: ScreenFrame) -> Action {
+    func transformTarget(_ target: ActionTarget) -> ActionTarget {
+        switch target {
+        case let .point(point): return .point(screenPoint(point, frame: frame))
+        case .element, .focused: return target
+        }
+    }
+    switch action {
+    case let .click(target, button, count):
+        return .click(target: transformTarget(target), button: button, count: count)
+    case let .moveMouse(to: point):
+        return .moveMouse(to: screenPoint(point, frame: frame))
+    case let .drag(from, to):
+        return .drag(from: screenPoint(from, frame: frame), to: screenPoint(to, frame: frame))
+    case let .scroll(target, dx, dy):
+        return .scroll(target: transformTarget(target), dx: dx, dy: dy)
+    case let .typeText(text, into):
+        return .typeText(text: text, into: into.map(transformTarget))
+    case .press, .openApplication, .openURL, .activate, .performElementAction, .setValue, .wait:
+        return action
+    }
+}
+
+func referencedIDs(in action: Action) -> [ElementID] {
+    func id(of target: ActionTarget?) -> ElementID? {
+        if case let .element(id) = target { return id }
+        return nil
+    }
+    switch action {
+    case let .click(target, _, _): return [id(of: target)].compactMap { $0 }
+    case let .scroll(target, _, _): return [id(of: target)].compactMap { $0 }
+    case let .typeText(_, into): return [id(of: into)].compactMap { $0 }
+    case let .performElementAction(id, _): return [id]
+    case let .setValue(id, _): return [id]
+    default: return []
+    }
+}
+
+func resolvedElement(for action: Action, snapshot: AccessibilitySnapshot, reader: WindowsAccessibilityReader) async -> ScreenElement? {
+    func fromSnapshot(_ id: ElementID) -> ScreenElement? {
+        snapshot.elements.first { $0.id == id }
+    }
+    switch action {
+    case let .click(target, _, _), let .scroll(target, _, _):
+        switch target {
+        case let .element(id): return fromSnapshot(id)
+        case let .point(point): return try? await reader.element(at: point)
+        case .focused: return focusedElement(in: snapshot)
+        }
+    case let .typeText(_, into):
+        switch into {
+        case let .element(id): return fromSnapshot(id)
+        case let .point(point): return try? await reader.element(at: point)
+        case .focused, nil: return focusedElement(in: snapshot)
+        }
+    case let .performElementAction(id, _), let .setValue(id, _):
+        return fromSnapshot(id)
+    case let .drag(from, _):
+        return try? await reader.element(at: from)
+    case .press:
+        return focusedElement(in: snapshot)
+    default:
+        return nil
+    }
+}
+
+func focusedElement(in snapshot: AccessibilitySnapshot) -> ScreenElement? {
+    if let focusedID = snapshot.focusedElement {
+        return snapshot.elements.first { $0.id == focusedID }
+    }
+    return snapshot.elements.first(where: { $0.isFocused })
+}
+
+func openApplicationResolution(for action: Action, controller: WindowsApplicationController) -> WindowsApplicationController.ResolvedApplication? {
+    guard case let .openApplication(name) = action else { return nil }
+    return controller.resolveApplication(name)
+}
+
+func applicationNamedInTask(_ action: Action, task: String) -> Bool {
+    guard case let .openApplication(name) = action else { return false }
+    let needle = name.trimmingCharacters(in: .whitespaces).lowercased()
+    guard !needle.isEmpty else { return false }
+    let lowered = task.lowercased()
+    if (" " + lowered + " ").contains(" " + needle + " ") { return true }
+    return lowered.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).contains { $0 == needle }
+}
+
+func validateActionCoordinates(_ action: Action) throws {
+    func checkPoint(_ point: Point) throws {
+        guard point.x.isFinite, point.y.isFinite, abs(point.x) <= 100_000, abs(point.y) <= 100_000 else {
+            throw CLIError(description: "point out of range: \(point.x),\(point.y)")
+        }
+    }
+    func checkTarget(_ target: ActionTarget) throws {
+        if case let .point(point) = target { try checkPoint(point) }
+    }
+    switch action {
+    case let .click(target, _, count):
+        try checkTarget(target)
+        guard (1...10).contains(count) else {
+            throw CLIError(description: "click count out of range: \(count)")
+        }
+    case let .moveMouse(to: point):
+        try checkPoint(point)
+    case let .drag(from, to):
+        try checkPoint(from)
+        try checkPoint(to)
+    case let .scroll(target, dx, dy):
+        try checkTarget(target)
+        guard dx.isFinite, dy.isFinite, abs(dx) <= 10_000, abs(dy) <= 10_000 else {
+            throw CLIError(description: "scroll delta out of range: \(dx),\(dy)")
+        }
+    case let .typeText(_, into):
+        if let into { try checkTarget(into) }
+    case let .wait(milliseconds):
+        guard (0...60_000).contains(milliseconds) else {
+            throw CLIError(description: "wait out of range: \(milliseconds)")
+        }
+    case .press, .openApplication, .openURL, .activate, .performElementAction, .setValue:
+        break
+    }
+}
+
+func execute(
+    _ action: Action,
+    snapshot: AccessibilitySnapshot,
+    approvedTarget: ScreenElement?,
+    snapshotApp: AppRef?,
+    input: WindowsInputDriver,
+    controller: WindowsApplicationController,
+    reader: WindowsAccessibilityReader
+) async throws -> String {
+    func snapshotElement(_ id: ElementID) throws -> ScreenElement {
+        guard let element = snapshot.elements.first(where: { $0.id == id }) else {
+            throw CLIError(description: "element \(id) is not in the latest snapshot")
+        }
+        return element
+    }
+    func pinnedCenter(_ id: ElementID) async throws -> Point {
+        let pinned = try await reader.pin(snapshotElement(id))
+        guard let frame = pinned.frame else {
+            throw CLIError(description: "element \(id) has no frame")
+        }
+        return frame.center
+    }
+    func runPrimitives(_ primitives: [InputPrimitive]) async throws {
+        for primitive in primitives {
+            try await input.execute(primitive)
+        }
+    }
+    /// Refuses input while our own console is in front, or while the
+    /// foreground window is not the expected app. Checked immediately
+    /// before each primitive batch so a person clicking elsewhere (or the
+    /// agent's own y/N console) never receives keys or clicks.
+    func guardForeground(expectedPID: Int32?) throws {
+        if reader.isOwnForegroundWindow() {
+            throw CLIError(description: "foreground window is the agent's own console; refusing input")
+        }
+        if let expectedPID, foregroundWindowSummary()?.pid != expectedPID {
+            throw CLIError(description: "foreground window changed before input; aborted")
+        }
+    }
+
+    switch action {
+    case let .click(target, button, count):
+        let point: Point
+        let expectedPID: Int32?
+        switch target {
+        case let .element(id):
+            point = try await pinnedCenter(id)
+            expectedPID = nil
+        case let .point(value):
+            point = value
+            expectedPID = snapshot.app.pid
+        case .focused: throw CLIError(description: "focused click target is not supported in the vision loop")
+        }
+        try guardForeground(expectedPID: expectedPID)
+        try await runPrimitives([.click(button: button, at: point, count: count)])
+        return "clicked (\(Int(point.x)),\(Int(point.y)))"
+    case let .moveMouse(to: point):
+        try guardForeground(expectedPID: snapshot.app.pid)
+        try await runPrimitives([.moveMouse(to: point)])
+        return "moved"
+    case let .drag(from, to):
+        try guardForeground(expectedPID: snapshot.app.pid)
+        try await runPrimitives([
+            .moveMouse(to: from),
+            .mouseDown(button: .left, at: from),
+            .moveMouse(to: to),
+            .mouseUp(button: .left, at: to),
+        ])
+        return "dragged"
+    case let .scroll(target, dx, dy):
+        let point: Point
+        let expectedPID: Int32?
+        switch target {
+        case let .element(id):
+            point = try await pinnedCenter(id)
+            expectedPID = nil
+        case let .point(value):
+            point = value
+            expectedPID = snapshot.app.pid
+        case .focused:
+            guard let frame = approvedTarget?.frame else {
+                throw CLIError(description: "no focused element frame for scroll")
+            }
+            point = frame.center
+            expectedPID = approvedTarget?.app?.pid
+        }
+        try guardForeground(expectedPID: expectedPID)
+        try await runPrimitives([.scroll(at: point, dx: dx, dy: dy)])
+        return "scrolled"
+    case let .typeText(text, into):
+        var expectedPID: Int32?
+        switch into {
+        case let .element(id):
+            let pinned = try await reader.pin(snapshotElement(id))
+            try await reader.focus(pinned.id)
+            let fresh = try await reader.snapshot(AccessibilityQuery(app: snapshotApp, maxElements: 50, maxDepth: 10, interactiveOnly: true, includeOffscreen: false))
+            guard fresh.focusedElement == pinned.id || fresh.elements.first(where: { $0.isFocused })?.id == pinned.id else {
+                throw CLIError(description: "focus did not land on the approved element \(id)")
+            }
+            expectedPID = pinned.app?.pid
+        case let .point(point):
+            try await runPrimitives([.click(button: .left, at: point, count: 1)])
+            expectedPID = snapshot.app.pid
+        case .focused, nil:
+            expectedPID = approvedTarget?.app?.pid ?? snapshot.app.pid
+        }
+        // SendInput types into whatever is focused at send time; the guard
+        // re-checks the foreground window immediately before the batch.
+        try guardForeground(expectedPID: expectedPID)
+        try await runPrimitives([.typeText(text)])
+        return "typed \(text.count) characters"
+    case let .press(combo):
+        try guardForeground(expectedPID: approvedTarget?.app?.pid ?? snapshot.app.pid)
+        try await runPrimitives([.press(combo)])
+        return "pressed \(combo.key)"
+    case let .openApplication(name):
+        let app = try await controller.open(application: name)
+        return "opened \(app.name) (pid \(app.pid))"
+    case let .openURL(url):
+        try await controller.open(url: url)
+        return "opened URL"
+    case let .activate(app):
+        try await controller.activate(app)
+        return "activated \(app.name)"
+    case let .wait(milliseconds):
+        try await Task.sleep(nanoseconds: UInt64(max(0, milliseconds)) * 1_000_000)
+        return "waited \(milliseconds)ms"
+    case let .performElementAction(id, name):
+        let pinned = try await reader.pin(snapshotElement(id))
+        try await reader.perform(name, on: pinned.id)
+        return "performed \(name)"
+    case let .setValue(id, value):
+        let pinned = try await reader.pin(snapshotElement(id))
+        try await reader.setValue(value, on: pinned.id)
+        return "set value"
+    }
+}

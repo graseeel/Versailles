@@ -2,7 +2,14 @@ import Foundation
 import Testing
 @testable import VersaillesCore
 
-@Test func portableCheckDetectsForbiddenImportsAfterSemicolonsNewlinesAndBlockComments() throws {
+#if os(Windows)
+// The fixture shells out to scripts/check-portable.sh, which needs a POSIX shell;
+// on Windows the check is run manually (sh scripts/check-portable.sh) instead.
+@Test(.disabled("check-portable.sh requires a POSIX shell; run it manually on Windows"))
+#else
+@Test
+#endif
+func portableCheckDetectsForbiddenImportsAfterSemicolonsNewlinesAndBlockComments() throws {
     for source in [
         "import Foundation; import AppKit\n",
         "import\nAppKit\n",
@@ -20,7 +27,12 @@ import Testing
     }
 }
 
-@Test func portableCheckRejectsPortableTrapsWithoutAnExplicitAllowance() throws {
+#if os(Windows)
+@Test(.disabled("check-portable.sh requires a POSIX shell; run it manually on Windows"))
+#else
+@Test
+#endif
+func portableCheckRejectsPortableTrapsWithoutAnExplicitAllowance() throws {
     for trap in ["precondition(", "preconditionFailure(", "fatalError(", "precondition/*c*/("] {
         let source = "func probe() {\n    \(trap)\"bad input\")\n}\n"
         let fixture = try PortableCheckFixture(source: source)
@@ -31,7 +43,12 @@ import Testing
     }
 }
 
-@Test func portableCheckAcceptsOnlyDocumentedTrapAllowances() throws {
+#if os(Windows)
+@Test(.disabled("check-portable.sh requires a POSIX shell; run it manually on Windows"))
+#else
+@Test
+#endif
+func portableCheckAcceptsOnlyDocumentedTrapAllowances() throws {
     let allowed = try PortableCheckFixture(
         source: "func probe() {\n    // portable-allow-trap: the file format parser already rejected external input\n    preconditionFailure(\"unreachable\")\n}\n"
     )

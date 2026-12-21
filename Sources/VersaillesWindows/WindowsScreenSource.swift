@@ -1,0 +1,212 @@
+import Foundation
+import WinSDK
+import VersaillesCore
+import VersaillesPlatform
+
+/// Screen capture on Windows via GDI `BitBlt` + `GetDIBits`.
+///
+/// Points are pixels: the frame size is the encoded image size before any
+/// `maxDimension` downscale, and `scale` is the ratio between the two.
+/// JPEG is not encodable without an imaging library, so frames are always
+/// PNG payloads regardless of the requested `CaptureFormat`.
+public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
+    private struct RawCapture {
+        var rgba: [UInt8]
+        var width: Int
+        var height: Int
+        var displayIndex: Int
+        var originX: Int32
+        var originY: Int32
+        var fullWidth: Int32
+        var fullHeight: Int32
+    }
+
+    private let lock = NSLock()
+    private var activity: CaptureActivity = .idle
+    private var nextFrameID: UInt64 = 1
+
+    public init() {}
+
+    public func displays() async throws -> [DisplayInfo] {
+        let monitors = collectDisplays()
+        return monitors.enumerated().map { index, monitor in
+            DisplayInfo(
+                id: DisplayID(rawValue: UInt32(index + 1)),
+                frame: Rect(x: Double(monitor.left), y: Double(monitor.top), width: Double(monitor.width), height: Double(monitor.height)),
+                scale: 1,
+                isMain: monitor.isPrimary || (index == 0 && !monitors.contains(where: { $0.isPrimary }))
+            )
+        }
+    }
+
+    public func capture(_ config: CaptureConfiguration) async throws -> ScreenFrame {
+        let raw = try captureRaw(config)
+        return makeFrame(raw, config: config, changeRatio: nil)
+    }
+
+    public func frames(_ config: CaptureConfiguration) -> AsyncThrowingStream<ScreenFrame, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                var previous: [UInt8]?
+                do {
+                    while !Task.isCancelled {
+                        let raw = try captureRaw(config)
+                        var ratio: Double?
+                        if let prior = previous {
+                            ratio = Self.sampledChangeRatio(prior, raw.rgba)
+                            if let ratio, ratio < config.changeThreshold {
+                                previous = raw.rgba
+                                try await sleep(for: config)
+                                continue
+                            }
+                        }
+                        previous = raw.rgba
+                        continuation.yield(makeFrame(raw, config: config, changeRatio: ratio))
+                        try await sleep(for: config)
+                    }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    public func setActivity(_ level: CaptureActivity) async {
+        lock.withLock { activity = level }
+    }
+
+    private func currentActivity() -> CaptureActivity {
+        lock.withLock { activity }
+    }
+
+    private func sleep(for config: CaptureConfiguration) async throws {
+        let fps = currentActivity() == .active ? config.activeFPS : config.idleFPS
+        let seconds = fps > 0 ? 1.0 / fps : 0.25
+        try await Task.sleep(nanoseconds: UInt64(min(seconds, 5) * 1_000_000_000))
+    }
+
+    private func makeFrame(_ raw: RawCapture, config: CaptureConfiguration, changeRatio: Double?) -> ScreenFrame {
+        let (rgba, width, height) = Self.downscaled(raw, maxDimension: config.maxDimension)
+        let png = PNGEncoder.encodeRGBA(width: width, height: height, rgba: rgba)
+        let id = lock.withLock { () -> UInt64 in
+            let current = nextFrameID
+            nextFrameID += 1
+            return current
+        }
+        return ScreenFrame(
+            id: id,
+            display: DisplayID(rawValue: UInt32(raw.displayIndex + 1)),
+            capturedAt: Date(),
+            frameInPoints: Rect(x: Double(raw.originX), y: Double(raw.originY), width: Double(raw.fullWidth), height: Double(raw.fullHeight)),
+            scale: width > 0 ? Double(raw.width) / Double(width) : 1,
+            image: ImagePayload(data: png, mimeType: "image/png", pixelWidth: width, pixelHeight: height),
+            changeRatio: changeRatio
+        )
+    }
+
+    private func captureRaw(_ config: CaptureConfiguration) throws -> RawCapture {
+        let monitors = collectDisplays()
+        guard !monitors.isEmpty else {
+            throw VersaillesError.system(operation: "capture.displays", code: lastWin32Error())
+        }
+        var index = monitors.firstIndex(where: { $0.isPrimary }) ?? 0
+        if let display = config.display, display.rawValue >= 1, Int(display.rawValue - 1) < monitors.count {
+            index = Int(display.rawValue - 1)
+        }
+        let monitor = monitors[index]
+        let width = Int(monitor.width)
+        let height = Int(monitor.height)
+        guard width > 0, height > 0 else {
+            throw VersaillesError.system(operation: "capture.emptyDisplay", code: 0)
+        }
+
+        guard let screenDC = GetDC(nil) else {
+            throw VersaillesError.system(operation: "capture.getDC", code: lastWin32Error())
+        }
+        defer { _ = ReleaseDC(nil, screenDC) }
+        guard let memoryDC = CreateCompatibleDC(screenDC) else {
+            throw VersaillesError.system(operation: "capture.createDC", code: lastWin32Error())
+        }
+        defer { _ = DeleteDC(memoryDC) }
+        guard let bitmap = CreateCompatibleBitmap(screenDC, Int32(width), Int32(height)) else {
+            throw VersaillesError.system(operation: "capture.createBitmap", code: lastWin32Error())
+        }
+        defer { _ = DeleteObject(bitmap) }
+        _ = SelectObject(memoryDC, bitmap)
+        guard BitBlt(memoryDC, 0, 0, Int32(width), Int32(height), screenDC, monitor.left, monitor.top, DWORD(SRCCOPY)) else {
+            throw VersaillesError.system(operation: "capture.bitBlt", code: lastWin32Error())
+        }
+
+        var info = BITMAPINFO()
+        info.bmiHeader.biSize = DWORD(MemoryLayout<BITMAPINFOHEADER>.size)
+        info.bmiHeader.biWidth = Int32(width)
+        info.bmiHeader.biHeight = Int32(height) // positive: bottom-up rows
+        info.bmiHeader.biPlanes = 1
+        info.bmiHeader.biBitCount = 32
+        info.bmiHeader.biCompression = DWORD(BI_RGB)
+        var bgra = [UInt8](repeating: 0, count: width * height * 4)
+        let lines = bgra.withUnsafeMutableBufferPointer { buffer in
+            GetDIBits(memoryDC, bitmap, 0, DWORD(height), buffer.baseAddress, &info, DWORD(DIB_RGB_COLORS))
+        }
+        guard lines == UINT(height) else {
+            throw VersaillesError.system(operation: "capture.getDIBits", code: lastWin32Error())
+        }
+
+        // GetDIBits returns BGRA rows bottom-up; flip to top-down RGBA.
+        var rgba = [UInt8](repeating: 0, count: bgra.count)
+        let rowBytes = width * 4
+        for row in 0..<height {
+            let sourceRow = height - 1 - row
+            for column in 0..<width {
+                let source = sourceRow * rowBytes + column * 4
+                let target = row * rowBytes + column * 4
+                rgba[target] = bgra[source + 2]
+                rgba[target + 1] = bgra[source + 1]
+                rgba[target + 2] = bgra[source]
+                rgba[target + 3] = 0xFF // GDI leaves the alpha byte undefined
+            }
+        }
+        return RawCapture(
+            rgba: rgba, width: width, height: height, displayIndex: index,
+            originX: monitor.left, originY: monitor.top, fullWidth: monitor.width, fullHeight: monitor.height
+        )
+    }
+
+    private static func downscaled(_ raw: RawCapture, maxDimension: Int) -> ([UInt8], Int, Int) {
+        guard maxDimension > 0, max(raw.width, raw.height) > maxDimension else {
+            return (raw.rgba, raw.width, raw.height)
+        }
+        let scale = Double(maxDimension) / Double(max(raw.width, raw.height))
+        let width = max(1, Int(Double(raw.width) * scale))
+        let height = max(1, Int(Double(raw.height) * scale))
+        var output = [UInt8](repeating: 0, count: width * height * 4)
+        for y in 0..<height {
+            let sourceY = min(raw.height - 1, Int(Double(y) / scale))
+            for x in 0..<width {
+                let sourceX = min(raw.width - 1, Int(Double(x) / scale))
+                let source = (sourceY * raw.width + sourceX) * 4
+                let target = (y * width + x) * 4
+                output[target] = raw.rgba[source]
+                output[target + 1] = raw.rgba[source + 1]
+                output[target + 2] = raw.rgba[source + 2]
+                output[target + 3] = raw.rgba[source + 3]
+            }
+        }
+        return (output, width, height)
+    }
+
+    private static func sampledChangeRatio(_ previous: [UInt8], _ current: [UInt8]) -> Double {
+        guard previous.count == current.count, !current.isEmpty else { return 1 }
+        var sampled = 0
+        var changed = 0
+        var index = 0
+        while index < current.count {
+            sampled += 1
+            if previous[index] != current[index] { changed += 1 }
+            index += 251
+        }
+        return sampled > 0 ? Double(changed) / Double(sampled) : 0
+    }
+}

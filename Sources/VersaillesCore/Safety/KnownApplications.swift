@@ -21,8 +21,11 @@ public enum KnownApplications {
     ]
 
     /// Display or process names of the same terminals, for an app not resolved to a bundle identifier.
+    /// Windows entries are executable base names (the Windows platform layer
+    /// reports those as app names, e.g. "powershell", "WindowsTerminal").
     public static let terminalNames: Set<String> = [
         "terminal", "iterm2", "iterm", "warp", "alacritty", "kitty", "wezterm", "hyper", "ghostty",
+        "windowsterminal", "windowsterminalpreview", "powershell", "pwsh", "cmd", "conhost", "openconsole",
     ]
 
     /// Apps that run scripts or automations: opening one is treated like opening a terminal.
@@ -30,15 +33,33 @@ public enum KnownApplications {
         "com.apple.scripteditor2", "com.apple.automator", "com.apple.shortcuts",
     ]
 
+    /// Executable base names (Windows) that run scripts or automations.
+    public static let scriptRunnerExecutableNames: Set<String> = [
+        "wscript", "cscript", "mshta", "rundll32",
+    ]
+
     public static func isTerminal(_ bundleIdentifier: String?) -> Bool {
         guard let id = bundleIdentifier?.lowercased() else { return false }
-        return terminalBundleIdentifiers.contains(id)
+        if terminalBundleIdentifiers.contains(id) { return true }
+        // Windows: the identifier reaching the gate is a resolved exe path
+        // (e.g. C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe);
+        // compare its executable stem against the terminal names.
+        return terminalNames.contains(executableStem(ofPathLike: id))
     }
 
     /// A terminal or an app that runs scripts or automations.
     public static func runsCommands(_ bundleIdentifier: String?) -> Bool {
         guard let id = bundleIdentifier?.lowercased() else { return false }
-        return terminalBundleIdentifiers.contains(id) || scriptRunnerBundleIdentifiers.contains(id)
+        return isTerminal(id)
+            || scriptRunnerBundleIdentifiers.contains(id)
+            || scriptRunnerExecutableNames.contains(executableStem(ofPathLike: id))
+    }
+
+    /// Lowercased executable stem of a path-like identifier ("powershell.exe" -> "powershell").
+    private static func executableStem(ofPathLike identifier: String) -> String {
+        let last = identifier.split(separator: "/").last.flatMap { $0.split(separator: "\\").last } ?? ""
+        let stem = last.hasSuffix(".exe") ? last.dropLast(4) : Substring(last)
+        return String(stem)
     }
 
     // MARK: Password managers

@@ -31,11 +31,25 @@ public enum AgentTestKeys {
             throw VersaillesError.invalidInput("keys file must be a regular file (not a symbolic link)")
         }
 
+#if os(Windows)
+        // POSIX mode bits do not exist on Windows filesystems (corelibs does
+        // not round-trip them). Substitute guard: the resolved file must
+        // live inside the current user's profile directory, whose ACLs are
+        // per-user by default. A keys file anywhere else is refused.
+        let resolvedPath = url.resolvingSymlinksInPath().path
+            .replacingOccurrences(of: "\\", with: "/").lowercased()
+        let homePath = fileManager.homeDirectoryForCurrentUser.path
+            .replacingOccurrences(of: "\\", with: "/").lowercased()
+        guard resolvedPath == homePath || resolvedPath.hasPrefix(homePath + "/") else {
+            throw VersaillesError.invalidInput("keys file must be inside the user profile directory")
+        }
+#else
         guard let permissions = (attributes[.posixPermissions] as? NSNumber)?.intValue,
               (permissions & 0o777) == 0o600 else {
             let found = (attributes[.posixPermissions] as? NSNumber).map { String($0.intValue & 0o777, radix: 8) } ?? "unknown"
             throw VersaillesError.invalidInput("keys file must have permission 600 (found \(found))")
         }
+#endif
 
         if let expectedOwnerID {
             guard let ownerID = (attributes[.ownerAccountID] as? NSNumber)?.uint64Value,
@@ -43,10 +57,12 @@ public enum AgentTestKeys {
                 throw VersaillesError.invalidInput("keys file must be owned by the current user")
             }
         } else {
+#if !os(Windows)
             guard let ownerName = attributes[.ownerAccountName] as? String,
                   ownerName == NSUserName() else {
                 throw VersaillesError.invalidInput("keys file must be owned by the current user")
             }
+#endif
         }
 
         let content: String

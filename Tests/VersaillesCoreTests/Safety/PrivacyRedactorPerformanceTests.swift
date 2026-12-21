@@ -1,4 +1,7 @@
 import Foundation
+#if os(Windows)
+import WinSDK
+#endif
 import Testing
 @testable import VersaillesCore
 
@@ -61,7 +64,21 @@ import Testing
 
 /// CPU time used so far by the calling thread.
 private func threadCPUTime() -> Duration {
+#if os(Windows)
+    var creation = FILETIME()
+    var exitTime = FILETIME()
+    var kernel = FILETIME()
+    var user = FILETIME()
+    guard GetThreadTimes(GetCurrentThread(), &creation, &exitTime, &kernel, &user) else { return .zero }
+    func ticks(_ fileTime: FILETIME) -> UInt64 {
+        UInt64(fileTime.dwLowDateTime) | (UInt64(fileTime.dwHighDateTime) << 32)
+    }
+
+    // FILETIME ticks are 100 ns intervals.
+    return .nanoseconds(Int64((ticks(kernel) + ticks(user)) * 100))
+#else
     var time = timespec()
     clock_gettime(CLOCK_THREAD_CPUTIME_ID, &time)
     return .seconds(Int64(time.tv_sec)) + .nanoseconds(Int64(time.tv_nsec))
+#endif
 }

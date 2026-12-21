@@ -37,6 +37,38 @@ On first use macOS asks, and only you can grant:
   Monitoring** — under System Settings &gt; Privacy &amp; Security, when the app
   asks for them; the app can open the right pane for you.
 
+## Windows (port, first slice)
+
+The portable targets (`VersaillesCore`, `VersaillesProviders`,
+`VersaillesPlatform`, `VersaillesRuntime`, `versailles-mcp`) build on
+Windows, plus a CLI agent (`versailles-win`) with a Windows platform layer:
+GDI screenshot, UI Automation tree/actions via a small C++ COM bridge
+(`CWinUIA`), and `SendInput` input. The SwiftUI/AppKit shell, speech, and
+the overlay are not ported yet.
+
+Prerequisites: Visual Studio 2022 Build Tools with the C++ workload and a
+Windows 11 SDK, and Swift 6.4+ (`winget install --id Swift.Toolchain`).
+
+```bat
+scripts\build-windows.cmd build --build-system native --product versailles-win
+.build\x86_64-unknown-windows-msvc\debug\versailles-win.exe probe
+.build\x86_64-unknown-windows-msvc\debug\versailles-win.exe screenshot --output shot.png
+.build\x86_64-unknown-windows-msvc\debug\versailles-win.exe run "type hello in the text box" --model <vision-model> --app-pid <pid>
+```
+
+Every step passes the same `SafetyGate` as macOS before executing (Windows
+shells and system tools are recognised by executable name; the catalog is
+narrower than the macOS bundle-id lists), and steps the gate marks for
+confirmation ask `y/N` on the terminal. Input is refused while the agent's
+own console is in front. Screenshots are PNG (no JPEG encoder yet).
+`activate` surfaces Windows' foreground denial as an error instead of
+bypassing it; observation can be scoped per process with `--app-pid` so no
+focus change is needed. UIA change events and real-user input interruption
+are not wired yet (those streams stay silent), so interruption is Ctrl+C
+between steps. Known difference: a wrong-port connection may be reported
+as a timeout instead of unreachable on Windows (corelibs URLSession
+surfaces refusal very slowly).
+
 ## Status
 
 Pre-alpha. Under active development; APIs and behavior may change.

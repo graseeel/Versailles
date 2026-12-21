@@ -914,7 +914,7 @@ struct OnboardingTests {
         )
         #expect(fallback.path == "/Users/tester/Library/Application Support/Versailles")
 
-        #if !os(Linux)
+        #if os(macOS)
             #expect(
                 OnboardingStateStore.defaultURL.path.hasSuffix(
                     "Library/Application Support/Versailles/onboarding.json"

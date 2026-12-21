@@ -38,6 +38,20 @@ var targets: [Target] = [
     ),
 ]
 
+#if os(Windows)
+targets += [
+    .target(
+        name: "CWinUIA",
+        dependencies: [],
+        path: "Sources/CWinUIA",
+        cxxSettings: [.unsafeFlags(["-std=c++17"])],
+        linkerSettings: [.linkedLibrary("ole32"), .linkedLibrary("uiautomationcore")]
+    ),
+    .target(name: "VersaillesWindows", dependencies: ["VersaillesCore", "VersaillesPlatform", "CWinUIA"], path: "Sources/VersaillesWindows"),
+    .executableTarget(name: "versailles-win", dependencies: ["VersaillesCore", "VersaillesPlatform", "VersaillesProviders", "VersaillesRuntime", "VersaillesWindows"], path: "Sources/versailles-win"),
+]
+#endif
+
 #if os(macOS)
 targets += [
     .target(name: "VersaillesMac", dependencies: ["VersaillesPlatform", "VersaillesCore", "VersaillesProviders", "VersaillesRuntime"], path: "Sources/VersaillesMac", exclude: ["AppShell/Shaders/Mare.metal"]),
@@ -67,5 +81,11 @@ let package = Package(
 package.products += [
     .library(name: "VersaillesMac", targets: ["VersaillesMac"]),
     .executable(name: "VersaillesApp", targets: ["VersaillesApp"]),
+]
+#endif
+
+#if os(Windows)
+package.products += [
+    .executable(name: "versailles-win", targets: ["versailles-win"]),
 ]
 #endif

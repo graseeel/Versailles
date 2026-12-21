@@ -1373,8 +1373,9 @@ public actor SessionCoordinator {
         var pendingPlannerNote: String?
         var pendingKeptSteps: [PlannedStep]?
         var keptStepIDs: Set<UUID> = []
-        // M1: one new try, on a new connection, when the first text of a call does not come in time.
-        var firstTextRetryUsed = false
+        // M1: one new try per round when a call writes nothing in time (`TextModelRetry`: the next text model, or
+        // the same one on a new connection). The round whose new try is spent.
+        var lateRetryRound: Int?
         // What the round now being read was asked with, to ask it again the same way.
         var roundReplanReason: String?
         var roundPlannerNote: String?
@@ -1401,6 +1402,10 @@ public actor SessionCoordinator {
             var screenChangedSinceAnswer = false
             // Lines of this answer that could not be read; with no step at all, no new round is asked for.
             var streamLineErrors = 0
+            // Steps the model wrote in THIS answer that started on the screen (the request's own local steps do not
+            // count: they are in the history the new try is asked with). While it is 0, a late answer can be asked
+            // again without repeating anything that acted.
+            var modelStepsRunThisAnswer = 0
             // M8: the unreadable lines of this answer, and what came after the first one (held, not run).
             var unreadableLines: [PlannerLineError] = []
             var heldAfterUnreadable: [PlannedStep] = []
@@ -1524,6 +1529,7 @@ public actor SessionCoordinator {
                             continue
                         }
                         streamExecutableActions += 1
+                        if step.origin != .fastPath { modelStepsRunThisAnswer += 1 }
                         // A local step of a compound request came from no prompt at all: no screen text
                         // went into it, exactly as for the same step on the `.local` route.
                         let flow = await runSingleStep(
@@ -1599,26 +1605,31 @@ public actor SessionCoordinator {
             } catch {
                 guard !Task.isCancelled, activeTurnGeneration == generation else { return }
                 var message = SpokenMessages.textModelFailure(error)
-                if let late = error as? TextModelTimedOut, late.phase == .firstText {
-                    if firstTextRetryUsed {
+                if TextModelRetry.isLate(error) {
+                    if lateRetryRound == replyRound {
                         diagnose("planner round=\(replyRound) first text late attempt=2; no new try")
-                        message = PlannerRoundPolicy.textModelLateTwiceMessage(providerName: late.providerName)
-                    } else if executedSteps == 0, streamExecutableActions == 0 {
-                        // M1: nothing has run yet, so asking the same round again cannot repeat a step. One new
-                        // try, on a connection of its own (the one waited on may be the reason).
-                        firstTextRetryUsed = true
-                        diagnose("planner round=\(replyRound) first text late attempt=1; new try attempt=2 on a new connection")
+                        message = TextModelRetry.lateAgainMessage()
+                    } else if modelStepsRunThisAnswer == 0 {
+                        // M1, widened: nothing of this answer acted, so asking the same round
+                        // again repeats nothing; the steps done before it are in the history the round is asked
+                        // with. One new try per round, on the next text model in the list, or on the same one on a
+                        // connection of its own (`TextModelRetry`). The pill says so meanwhile; the turn's own time
+                        // limit still bounds the whole.
+                        lateRetryRound = replyRound
                         let (context, textInPrompt) = await plannerRoundContext(
                             iteration: replyRound, replanReason: roundReplanReason, note: roundPlannerNote,
                             executedSteps: executedSteps, turnDeadline: turnDeadline
                         )
                         guard canContinueGeneration(generation) else { return }
+                        await showThinking(detail: TextModelRetry.retryingMessage(), expectedGeneration: generation)
                         let router = dependencies.router
-                        let retried = try? await HTTPConnectionScope.$requiresFreshConnection.withValue(true) {
+                        let retried = try? await TextModelRetry.$isSecondAttempt.withValue(true) {
                             try await router.continuePlanner(transcript: transcript, context: context)
                         }
                         guard !Task.isCancelled, activeTurnGeneration == generation else { return }
                         if let retried {
+                            diagnose("planner round=\(replyRound) first text late attempt=1; new try attempt=2 "
+                                + "kind=\(TextModelRetry.kind(of: error)) steps-before=\(executedSteps)")
                             currentStream = roundKeptSteps.map { PlannerRoundPolicy.answerThenKept(retried, kept: $0) }
                                 ?? retried
                             streamScreenTextInPrompt = textInPrompt
@@ -1626,7 +1637,7 @@ public actor SessionCoordinator {
                         }
                         diagnose("planner round=\(replyRound) new try attempt=2 not started")
                     } else {
-                        diagnose("planner round=\(replyRound) first text late attempt=1; steps already done, no new try")
+                        diagnose("planner round=\(replyRound) late after \(modelStepsRunThisAnswer) step(s) of this answer; no new try")
                     }
                 }
                 launchDetachedTeardownIfActive(generation: generation)
@@ -2964,24 +2975,33 @@ public actor SessionCoordinator {
         // From here the pill says the text is being written. The turn is often acting already, for the step that
         // opened the app, and that step's words ("Abrindo …") would otherwise stay up through the whole writing.
         await showActing(detail: SpokenMessages.writing(), expectedGeneration: generation)
-        let buffer = DirectWriteBuffer()
+        var buffer = DirectWriteBuffer()
         if let title { await buffer.append(stream == nil ? title : title + "\n") }
-        let pump = Task {
-            do {
-                // After a title the model's text starts on the next line: blank lines before it are dropped.
-                var started = title == nil
-                for try await piece in stream ?? AsyncThrowingStream(String.self, { $0.finish() }) {
-                    let text = started ? Substring(piece) : piece.drop(while: \.isWhitespace)
-                    guard !text.isEmpty else { continue }
-                    started = true
-                    await buffer.append(String(text))
+        // Whether the model wrote anything at all (a title typed from the request is not the model's text).
+        let modelWrote = DirectWriteProgress()
+        func startPump(_ source: AsyncThrowingStream<String, Error>?, into buffer: DirectWriteBuffer) -> Task<Void, Never> {
+            Task {
+                do {
+                    // After a title the model's text starts on the next line: blank lines before it are dropped.
+                    var started = title == nil
+                    for try await piece in source ?? AsyncThrowingStream(String.self, { $0.finish() }) {
+                        let text = started ? Substring(piece) : piece.drop(while: \.isWhitespace)
+                        guard !text.isEmpty else { continue }
+                        started = true
+                        await modelWrote.mark()
+                        await buffer.append(String(text))
+                    }
+                    await buffer.finish(nil)
+                } catch {
+                    await buffer.finish(error)
                 }
-                await buffer.finish(nil)
-            } catch {
-                await buffer.finish(error)
             }
         }
+        var pump = startPump(stream, into: buffer)
         defer { pump.cancel() }
+        // One new try when the model wrote nothing in time: nothing of its text is on the screen, so asking
+        // again repeats nothing. The next text model in the list, or the same one on a new connection.
+        var lateRetryUsed = false
 
         var typedCharacters = 0
         var pieces = 0
@@ -2993,9 +3013,34 @@ public actor SessionCoordinator {
                 piece = try await buffer.next()
             } catch {
                 guard !Task.isCancelled, activeTurnGeneration == generation else { return .stopped }
-                diagnose("direct write failed typed=\(typedCharacters) kind=\(TextModelCallReport.kind(of: error))")
+                let wroteAnything = await modelWrote.wrote
+                let lateBeforeAnyText = TextModelRetry.isLate(error) && !wroteAnything
+                if lateBeforeAnyText, !lateRetryUsed {
+                    lateRetryUsed = true
+                    let retried = TextModelRetry.$isSecondAttempt.withValue(true) {
+                        writer.directTextStream(instruction: plan.instruction, locale: transcript.locale, hasTitle: title != nil)
+                    }
+                    if let retried {
+                        diagnose("direct write late attempt=1; new try attempt=2 kind=\(TextModelRetry.kind(of: error))")
+                        await showActing(detail: TextModelRetry.retryingMessage(), expectedGeneration: generation)
+                        pump.cancel()
+                        buffer = DirectWriteBuffer()
+                        pump = startPump(retried, into: buffer)
+                        continue
+                    }
+                }
+                diagnose("direct write failed typed=\(typedCharacters) kind=\(TextModelCallReport.kind(of: error))"
+                    + (lateBeforeAnyText && lateRetryUsed ? " attempt=2" : ""))
                 launchDetachedTeardownIfActive(generation: generation)
-                if typedCharacters == 0 {
+                if lateBeforeAnyText {
+                    // A title typed from the request may be on the screen; the model's text is not. Late twice:
+                    // the plain sentence; late once with no new try possible: the model's own reason.
+                    await publishFailure(
+                        error, detail: "Não consegui escrever o texto.",
+                        message: lateRetryUsed ? TextModelRetry.lateAgainMessage() : SpokenMessages.textModelFailure(error),
+                        expectedGeneration: generation
+                    )
+                } else if typedCharacters == 0 {
                     await publishFailure(
                         error, detail: "Não consegui escrever o texto.",
                         message: SpokenMessages.textModelFailure(error), expectedGeneration: generation
@@ -3093,6 +3138,19 @@ public actor SessionCoordinator {
 
     /// Acting, with `detail` in the pill. `transition` reaches the pill only on a change of state, so while the
     /// turn is already acting this replaces the words of the step that started it.
+    /// Thinking, with `detail` in the pill (the new try after a late answer). Same reason as `showActing`: while the
+    /// turn already thinks, `transition` would not reach the pill.
+    private func showThinking(detail: String, expectedGeneration: UInt64) async {
+        guard activeTurnGeneration == expectedGeneration else { return }
+        guard state == .thinking else {
+            await transition(to: .thinking, detail: detail, expectedGeneration: expectedGeneration)
+            return
+        }
+        stateSequence &+= 1
+        lastOverlayDetail = detail
+        await dependencies.overlay.show(state: .thinking, detail: detail)
+    }
+
     private func showActing(detail: String, expectedGeneration: UInt64) async {
         guard activeTurnGeneration == expectedGeneration else { return }
         guard state == .acting else {

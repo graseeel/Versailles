@@ -49,7 +49,8 @@ struct AnthropicGeneratorTests {
         // The system prompt goes as one text block marked for the prompt cache.
         let system = try #require(json["system"] as? [[String: Any]])
         #expect(system.first?["text"] as? String == "Use canonical lines.")
-        #expect(json["temperature"] as? Double == 0.3)
+        // Haiku 5.5 refuses `temperature` with HTTP 400, so it is left out.
+        #expect(json["temperature"] == nil)
         #expect(json["stop_sequences"] as? [String] == ["DONE"])
 
         let messages = try #require(json["messages"] as? [[String: Any]])
@@ -59,6 +60,21 @@ struct AnthropicGeneratorTests {
         #expect(source["type"] as? String == "base64")
         #expect(source["media_type"] as? String == "image/png")
         #expect(source["data"] as? String == imageBytes.base64EncodedString())
+    }
+
+    @Test func samplingParametersGoOnlyToModelsThatAcceptThem() throws {
+        for model in ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2", "claude-opus-4-6", "claude-sonnet-4-7"] {
+            #expect(!AnthropicGenerator.acceptsSamplingParameters(model: model), "\(model)")
+        }
+        for model in ["claude-sonnet-4-5-20250929", "claude-opus-4-1-20250805", "claude-sonnet-4-20250514", "claude-3-5-haiku-latest", "my-proxy-model"] {
+            #expect(AnthropicGenerator.acceptsSamplingParameters(model: model), "\(model)")
+        }
+        let request = RichGenerationRequest(base: GenerationRequest(
+            messages: [ChatMessage(role: .user, content: [.text("go")])], temperature: 0))
+        let old = try AnthropicGenerator.makeHTTPRequest(for: request, configuration: .init(model: "claude-sonnet-4-5-20250929"))
+        let body = try #require(old.body)
+        let json = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        #expect(json["temperature"] as? Double == 0)
     }
 
     @Test func streamsSplitMessagesSSEWithUsageAndSkipsThinking() async throws {

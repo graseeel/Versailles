@@ -218,7 +218,7 @@ public struct AnthropicGenerator: GeneratorProvider, Sendable {
         if let system = GeneratorSupport.systemText(from: base.messages) {
             payload["system"] = systemPayload(system, configuration: configuration)
         }
-        if let temperature = base.temperature {
+        if let temperature = base.temperature, acceptsSamplingParameters(model: model) {
             payload["temperature"] = temperature
         }
         if let effort = base.reasoningEffort ?? configuration.reasoningEffort, !effort.isEmpty {
@@ -252,6 +252,20 @@ public struct AnthropicGenerator: GeneratorProvider, Sendable {
             body: body,
             timeout: configuration.timeout
         )
+    }
+
+    /// Claude 4.6 and later (4-6, 5-x) refuse `temperature`, `top_p` and `top_k` with HTTP 400
+    /// (`"temperature" is deprecated for this model.`). Older models and names this does not recognize keep them.
+    static func acceptsSamplingParameters(model: String) -> Bool {
+        let lowered = model.lowercased()
+        let numbers = lowered.split(separator: "-").compactMap { part -> Int? in
+            // A date suffix such as 20250514 is not a version number.
+            part.count <= 2 ? Int(part) : nil
+        }
+        guard lowered.hasPrefix("claude"), let major = numbers.first else { return true }
+        let minor = numbers.count > 1 ? numbers[1] : 0
+        if major >= 5 { return false }
+        return !(major == 4 && minor >= 6)
     }
 
     /// The system prompt, marked as the end of a cacheable prefix when `promptCaching` is on: one text block with

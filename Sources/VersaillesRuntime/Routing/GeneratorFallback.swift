@@ -75,9 +75,9 @@ public struct GeneratorFallback: GeneratorProvider, Sendable {
         guard let error = error as? VersaillesError else { return false }
         switch error {
         case let .http(status, _):
-            // Key, session or plan refused (401, 402, 403), model unknown to this account (404),
-            // rate limited (429) or the service is down (5xx).
-            return [401, 402, 403, 404, 429].contains(status) || (500...599).contains(status)
+            // Request refused (400: a parameter this model does not take), key, session or plan refused
+            // (401, 402, 403), model unknown to this account (404), rate limited (429) or the service is down (5xx).
+            return [400, 401, 402, 403, 404, 429].contains(status) || (500...599).contains(status)
         case .network, .providerUnavailable, .missingCapability, .unsupported:
             return true
         case .timeout, .cancelled, .decoding, .invalidInput, .permissionDenied, .system, .elementNotFound:

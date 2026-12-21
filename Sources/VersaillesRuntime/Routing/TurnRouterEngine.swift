@@ -744,11 +744,14 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         _ request: GenerationRequest,
         round: Int
     ) -> AsyncThrowingStream<GenerationEvent, Error> {
-        TextModelWait.guarding(
-            generator.generate(request),
-            limits: textModelWait,
-            providerID: generator.id.rawValue,
-            providerName: generator.displayName,
+        // The new try after a late answer goes to the next text model in the list, or to the same one on a new
+        // connection (`TextModelRetry`); the log line names the one that was asked.
+        let (stream, called) = TextModelRetry.generate(generator, request)
+        return TextModelWait.guarding(
+            stream,
+            limits: textModelWait.forAttempt(newTry: TextModelRetry.isSecondAttempt),
+            providerID: called.id.rawValue,
+            providerName: called.displayName,
             round: round,
             report: onPlannerCall,
             clock: textModelWaitClock
@@ -1076,9 +1079,10 @@ extension TurnRouterEngine: TurnRouter {
             }
             await plannerSpeculation.update(prepared: prepared, report: onSpeculation, clock: speculationClock) { [generator, planParser, textModelWait, onPlannerCall, textModelWaitClock] request, text in
                 guard let generator, let snapshot = context.snapshot else { return nil }
+                // A draft adopted by the turn is its first try: late, it earns the turn's one new try.
                 let events = TextModelWait.guarding(
                     generator.generate(request),
-                    limits: textModelWait,
+                    limits: textModelWait.forAttempt(newTry: false),
                     providerID: generator.id.rawValue,
                     providerName: generator.displayName,
                     round: Self.speculativeRound,

@@ -303,11 +303,9 @@ struct PasteExecutorTests {
 struct VisibilityExecutorTests {
     /// Lets the executor run until the visible cursor is travelling, then reports whether it got there.
     private func waitForTravel(_ guide: FakePointerGuide) async -> Bool {
-        for _ in 0..<100_000 {
-            if guide.recordedCalls().contains(where: { if case .travel = $0 { true } else { false } }) { return true }
-            await Task.yield()
+        await SignalWait.poll(every: .milliseconds(1)) {
+            guide.recordedCalls().contains(where: { if case .travel = $0 { true } else { false } })
         }
-        return false
     }
 
     /// Hulot (21/12/2026): the real click gives the cursor at most `pointerArrivalCap` (40 ms), then goes out
@@ -318,11 +316,7 @@ struct VisibilityExecutorTests {
 
         let running = Task { await harness.run(clickCanvas(), approving: canvas) }
         #expect(await waitForTravel(guide))
-        var clicked = false
-        for _ in 0..<2_000 where !clicked {
-            clicked = !harness.input.recordedPrimitives().isEmpty
-            if !clicked { try? await Task.sleep(for: .milliseconds(5)) }
-        }
+        let clicked = await SignalWait.poll { !harness.input.recordedPrimitives().isEmpty }
         // Still travelling, yet the mouse was used once the cap had passed.
         #expect(clicked)
         #expect(!guide.recordedCalls().contains(.finish))

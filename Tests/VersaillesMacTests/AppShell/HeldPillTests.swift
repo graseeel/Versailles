@@ -62,10 +62,11 @@ struct HeldPillTests {
         let controller = InvocationPanelController(
             model: model, voice: voice, coordinator: coordinator,
             // The fake microphone sends no level: its watchdog must not end the hold during the test.
-            audioLimit: .seconds(60),
+            idleTimeout: UnexercisedClocks.idleTimeout,
+            audioLimit: .seconds(60), watchdogSleep: UnexercisedClocks.watchdogSleep,
             present: {}, dismiss: { screen.dismissals += 1 }, announce: { _ in },
             releaseFocus: { screen.focusReleases += 1 },
-            frontmostApplication: { screen.front }, frontmostLimit: .seconds(3))
+            frontmostApplication: { screen.front }, frontmostLimit: UnexercisedClocks.frontmostLimit)
         let catalog = InstalledAppsCatalog(initialApps: [
             InstalledApp(displayName: "Notas", bundleID: "com.apple.Notes", path: "/System/Applications/Notes.app")
         ])
@@ -81,9 +82,7 @@ struct HeldPillTests {
     }
 
     private func waitFor(_ condition: @MainActor () async -> Bool) async {
-        for _ in 0..<600 where await !condition() {
-            try? await Task.sleep(for: .milliseconds(5))
-        }
+        await pollWhile { await !condition() }
     }
 
     /// The person's request, with Apple's real partials: open, new note, then the list, all while holding.
@@ -192,7 +191,9 @@ struct HeldPillTests {
         let model = InvocationPanelModel()
         let controller = InvocationPanelController(
             model: model, voice: await InvocationVoiceAdapter(pipeline: pipeline),
-            coordinator: InvocationCoordinatorAdapter(session: session), audioLimit: .seconds(60),
+            coordinator: InvocationCoordinatorAdapter(session: session),
+            idleTimeout: UnexercisedClocks.idleTimeout,
+            audioLimit: .seconds(60), watchdogSleep: UnexercisedClocks.watchdogSleep,
             present: {}, dismiss: {}, announce: { _ in })
         box.controller = controller
         controller.configureLiveSpeech(fastPath: RoutingServices(registry: ProviderRegistry(), applications: catalog).fastPath)

@@ -283,7 +283,7 @@ private final class DecisionReportLog: @unchecked Sendable {
 }
 
 /// Decision batch, fallback, local-only, timeout, port, and cancellation tests.
-@Suite("TurnRouterDecision")
+@Suite("TurnRouterDecision", .timeLimit(.minutes(2)))
 struct TurnRouterDecisionTests {
     private func snapshotWithButton() -> AccessibilitySnapshot {
         RoutingFixtures.snapshot(named: "mail-compose-pt") ?? AccessibilitySnapshot(

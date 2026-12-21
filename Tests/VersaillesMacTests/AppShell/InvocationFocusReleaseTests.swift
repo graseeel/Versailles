@@ -43,7 +43,7 @@ private struct LoggingCoordinator: InvocationTurnCoordinating {
 
 /// Bug 1549 (modo texto): the turn ran while Versailles was still the front app, so it read its own window and the
 /// safety gate refused to act on it ("Bloquear clicar em Versailles").
-@Suite @MainActor
+@Suite(.timeLimit(.minutes(2))) @MainActor
 struct InvocationFocusReleaseTests {
     private func settle() async {
         for _ in 0..<30 { await Task.yield() }
@@ -54,6 +54,7 @@ struct InvocationFocusReleaseTests {
         let model = InvocationPanelModel()
         let controller = InvocationPanelController(
             model: model, voice: SilentVoice(), coordinator: LoggingCoordinator(log: log),
+            idleTimeout: UnexercisedClocks.idleTimeout, watchdogSleep: UnexercisedClocks.watchdogSleep,
             present: {}, dismiss: {}, announce: { _ in },
             releaseFocus: { await log.add("release") })
         controller.open(voiceSkippedInOnboarding: true)
@@ -74,6 +75,7 @@ struct InvocationFocusReleaseTests {
         let model = InvocationPanelModel()
         let controller = InvocationPanelController(
             model: model, voice: SilentVoice(), coordinator: LoggingCoordinator(log: log),
+            idleTimeout: UnexercisedClocks.idleTimeout, watchdogSleep: UnexercisedClocks.watchdogSleep,
             present: {}, dismiss: {}, announce: { _ in },
             releaseFocus: {
                 await log.add("release")
@@ -85,7 +87,7 @@ struct InvocationFocusReleaseTests {
         model.draft = "abre o Finder"
         model.submit()
         // Wait until the release has really started, with a ceiling so a bug fails instead of hanging.
-        for _ in 0..<5_000 where await log.entries.isEmpty { try? await Task.sleep(for: .milliseconds(1)) }
+        await pollWhile(every: .milliseconds(1)) { await log.entries.isEmpty }
         #expect(await log.entries == ["release"])
         controller.cancel()
         await gate.open()

@@ -317,11 +317,7 @@ struct PressRound3Tests {
                 approvedTarget: approved
             )
         }
-        var pressed = false
-        for _ in 0..<100_000 where !pressed {
-            pressed = !reader.effects.isEmpty
-            await Task.yield()
-        }
+        let pressed = await SignalWait.poll(every: .milliseconds(1)) { !reader.effects.isEmpty }
         #expect(pressed, "pressed while the cursor is held mid-way")
         #expect(!guide.recordedCalls().contains(.finish), "the drawn cursor is not removed mid-trip")
         guide.releaseTravel()

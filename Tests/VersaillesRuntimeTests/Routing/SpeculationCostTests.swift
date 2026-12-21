@@ -173,11 +173,7 @@ private final class CountingGenerator: GeneratorProvider, @unchecked Sendable {
     }
 
     func waitForStarts(_ count: Int) async -> Bool {
-        for _ in 0..<400 {
-            if starts >= count { return true }
-            try? await Task.sleep(for: .milliseconds(5))
-        }
-        return false
+        await SignalWait.poll { starts >= count }
     }
 }
 
@@ -190,10 +186,6 @@ final class SpeculationEvents: @unchecked Sendable {
     func append(_ event: PlannerSpeculationEvent) { lock.withLock { events.append(event) } }
 
     func waitFor(_ condition: ([PlannerSpeculationEvent]) -> Bool) async -> Bool {
-        for _ in 0..<400 {
-            if condition(all) { return true }
-            try? await Task.sleep(for: .milliseconds(5))
-        }
-        return false
+        await SignalWait.poll { condition(all) }
     }
 }

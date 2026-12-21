@@ -1,15 +1,26 @@
 import Foundation
 import Testing
 import VersaillesCore
+import VersaillesTestSupport
 @testable import VersaillesMac
 
+/// Records each transcription. Call `n` takes `delays[n]` (none past the list): on `clock` when given, which only
+/// advances virtual time, or else in real time, cancellable, for a partial that must still be running when the
+/// final comes.
 private actor CountingTranscriber: ParakeetTranscribing {
     private(set) var calls: [Int] = []
-    let delay: Duration
-    init(delay: Duration = .zero) { self.delay = delay }
+    let delays: [Duration]
+    let clock: RecordingClock?
+    init(delays: [Duration] = [], clock: RecordingClock? = nil) {
+        self.delays = delays
+        self.clock = clock
+    }
     func transcribe(_ samples: [Float]) async throws -> (text: String, confidence: Double?) {
+        let delay = calls.count < delays.count ? delays[calls.count] : .zero
         calls.append(samples.count)
-        if delay > .zero { try? await Task.sleep(for: delay) }
+        if delay > .zero {
+            if let clock { try await clock.sleep(for: delay) } else { try? await Task.sleep(for: delay) }
+        }
         return ("texto de \(samples.count) amostras", 0.9)
     }
 }
@@ -28,9 +39,13 @@ struct ParakeetPartialTests {
         return AudioChunk(format: format, data: data, hostTimeNanos: 0)
     }
 
-    private func session(_ transcriber: CountingTranscriber) -> ParakeetSpeechSession {
+    private func session(_ transcriber: CountingTranscriber, clock: RecordingClock = RecordingClock()) -> ParakeetSpeechSession {
         ParakeetSpeechSession(locale: "pt-BR", format: format, providerID: "parakeet-local",
-                              inference: transcriber, partials: .standard)
+                              inference: transcriber, partials: .standard, clock: clock)
+    }
+
+    private func append(_ count: Int, loud: Bool = true, to session: ParakeetSpeechSession) async throws {
+        for _ in 0..<count { try await session.append(chunk(loud: loud)) }
     }
 
     private func collect(_ session: ParakeetSpeechSession) -> Task<[Transcript], Error> {
@@ -38,21 +53,24 @@ struct ParakeetPartialTests {
     }
 
     private func waitForCalls(_ count: Int, _ transcriber: CountingTranscriber) async {
-        for _ in 0..<400 where await transcriber.calls.count < count { try? await Task.sleep(for: .milliseconds(5)) }
+        await pollWhile(every: .milliseconds(5)) { await transcriber.calls.count < count }
     }
 
+    /// Each wait is for the partial itself, published once its transcription ended: only then is the session free
+    /// to start the next one. Waiting for the call to start raced the end of that transcription.
     @Test(.timeLimit(.minutes(1))) func speechGetsAPartialEverySecondAndTheFinalStillCoversEverything() async throws {
         let transcriber = CountingTranscriber()
         let session = session(transcriber)
-        let collected = collect(session)
-        for _ in 0..<10 { try await session.append(chunk(loud: true)) }
-        await waitForCalls(1, transcriber)
-        for _ in 0..<10 { try await session.append(chunk(loud: true)) }
-        await waitForCalls(2, transcriber)
-        for _ in 0..<5 { try await session.append(chunk(loud: true)) }
+        var published = session.transcripts.makeAsyncIterator()
+        var all: [Transcript] = []
+        try await append(10, to: session)
+        all.append(try #require(try await published.next()))
+        try await append(10, to: session)
+        all.append(try #require(try await published.next()))
+        try await append(5, to: session)
         try await session.finishInput()
+        all.append(try #require(try await published.next()))
         await session.cancel()
-        let all = try await collected.value
         #expect(all.map(\.isFinal) == [false, false, true])
         #expect(all.map(\.text) == ["texto de 16000 amostras", "texto de 32000 amostras", "texto de 40000 amostras"])
         #expect(Set(all.map(\.id)).count == 1, "partials and final belong to one utterance")
@@ -71,28 +89,32 @@ struct ParakeetPartialTests {
         #expect(try await collected.value.map(\.isFinal) == [true])
     }
 
+    /// The first partial takes 0.5 s on the session's clock, exactly: the next one waits for 1.5 s of new audio.
+    /// The clock is virtual, so a loaded machine can neither stretch the measure (CI, 21/12/2026: past 0.8 s the
+    /// interval outgrew all the audio the test sends, and the second partial never came) nor shrink it.
     @Test(.timeLimit(.minutes(1))) func aSlowMachineStretchesTheIntervalBetweenPartials() async throws {
-        let transcriber = CountingTranscriber(delay: .milliseconds(500))
-        let session = session(transcriber)
-        for _ in 0..<10 { try await session.append(chunk(loud: true)) }
-        await waitForCalls(1, transcriber)
-        try await Task.sleep(for: .milliseconds(600))  // the first partial took 0.5 s: the next waits for 1.5 s of audio
-        for _ in 0..<14 { try await session.append(chunk(loud: true)) }
-        try await Task.sleep(for: .milliseconds(50))
+        let clock = RecordingClock()
+        let transcriber = CountingTranscriber(delays: [.milliseconds(500)], clock: clock)
+        let session = session(transcriber, clock: clock)
+        var published = session.transcripts.makeAsyncIterator()
+        try await append(10, to: session)
+        _ = try #require(try await published.next())  // the first partial ended; the interval is set
+        #expect(clock.sleeps == [.milliseconds(500)])
+        try await append(14, to: session)  // 1.4 s of new audio: short of 1.5 s
+        for _ in 0..<50 { await Task.yield() }
         #expect(await transcriber.calls.count == 1)
-        for _ in 0..<10 { try await session.append(chunk(loud: true)) }
-        await waitForCalls(2, transcriber)
-        let calls = await transcriber.calls
-        #expect(calls.count == 2)
-        #expect(calls.first == 16_000 && (calls.last ?? 0) > 38_400, "\(calls)")
+        try await append(10, to: session)  // the 15th chunk of new audio makes 1.5 s: the next partial is due
+        _ = try #require(try await published.next())
+        #expect(await transcriber.calls == [16_000, 40_000], "the second starts at 1.5 s of new audio, not before")
         await session.cancel()
     }
 
     @Test(.timeLimit(.minutes(1))) func aPartialStillRunningAtTheReleaseIsNeverPublished() async throws {
-        let transcriber = CountingTranscriber(delay: .milliseconds(300))
+        // The partial runs until the final cancels it (an hour otherwise): never finished before the release.
+        let transcriber = CountingTranscriber(delays: [.seconds(3_600)])
         let session = session(transcriber)
         let collected = collect(session)
-        for _ in 0..<10 { try await session.append(chunk(loud: true)) }
+        try await append(10, to: session)
         await waitForCalls(1, transcriber)
         try await session.finishInput()  // the partial is in flight
         await session.cancel()

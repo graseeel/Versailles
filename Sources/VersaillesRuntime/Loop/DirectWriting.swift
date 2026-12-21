@@ -94,11 +94,15 @@ public struct DirectTextWriter: DirectTextWriting {
 
     public func directTextStream(instruction: String, locale: String, hasTitle: Bool) -> AsyncThrowingStream<String, Error>? {
         guard let generator else { return nil }
+        // Inside `TextModelRetry.$isSecondAttempt` (the coordinator's one new try) this is the next text model.
+        let (stream, called) = TextModelRetry.generate(
+            generator, Self.request(instruction: instruction, locale: locale, hasTitle: hasTitle)
+        )
         let upstream = TextModelWait.guarding(
-            generator.generate(Self.request(instruction: instruction, locale: locale, hasTitle: hasTitle)),
-            limits: limits,
-            providerID: generator.id.rawValue,
-            providerName: generator.displayName,
+            stream,
+            limits: limits.forAttempt(newTry: TextModelRetry.isSecondAttempt),
+            providerID: called.id.rawValue,
+            providerName: called.displayName,
             round: -1,
             report: onCall
         )
@@ -339,5 +343,15 @@ extension ActionStep {
     /// `.planner` for those pieces (their words come from a text model), so every rule for model text applies.
     public var loggedOrigin: String {
         rationale == Self.directWriteRationale ? Self.directWriteRationale : origin.rawValue
+    }
+}
+
+/// Whether the text model wrote any text in a direct write (the new try after a late answer needs it to have
+/// written nothing).
+actor DirectWriteProgress {
+    private(set) var wrote = false
+
+    func mark() {
+        wrote = true
     }
 }

@@ -52,10 +52,12 @@ struct PlannerWaitLoopTests {
         await harness.overlay.states.filter { $0.0 == .error }.compactMap(\.1)
     }
 
-    @Test("Log 18:41 t=213799: the app opens, the model stays silent, the pill says it took too long")
+    @Test("Log 18:41 t=213799: the app opens, the model stays silent twice, the pill says it did not answer in time")
     func silentModelAfterTheOpeningEndsWithTheReason() async {
         // The limit runs on a clock the test moves: the turn ends when time reaches it, not when a loaded
         // machine happens to. Time moves only while the watchdog and the model are both asleep.
+        // The opening ran, but nothing of the model's answer did, so the round gets its one new try (the
+        // opening is in the history it is asked with, and is not done again). Silent again: the plain sentence.
         let clock = ManualWaitClock()
         let model = ScriptedTextModel(rounds: [[.hang]], sleep: { try await clock.sleep(for: $0) })
         let harness = LoopTestHarness(router: Self.router(Self.engine(model, clock: clock.waitClock)))
@@ -65,16 +67,12 @@ struct PlannerWaitLoopTests {
             #expect(await waitUntil { await harness.coordinator.state == .error })
         }
 
-        // Past the limit by at most one recheck of the watchdog.
-        #expect(clock.elapsed >= Self.limit && clock.elapsed <= Self.limit + TextModelWait.recheck)
+        // Each call past the limit by at most one recheck of the watchdog.
+        #expect(clock.elapsed >= Self.limit * 2 && clock.elapsed <= (Self.limit + TextModelWait.recheck) * 2)
         #expect(await harness.executor.executedSteps.map(\.action) == Self.ardiaLocalSteps)
-        let expected = SpokenMessages.textModelFailure(
-            TextModelTimedOut(phase: .firstText, limit: Self.limit, providerName: "QuebraGalho")
-        )
-        #expect(await errorMessages(harness) == [expected].compactMap { $0 })
-        #expect(expected?.contains("demorou demais para responder") == true
-            || expected?.contains("took too long to answer") == true)
-        #expect(await waitUntil { model.cancelledRequests == 1 })
+        #expect(model.requestCount == 2)
+        #expect(await errorMessages(harness) == [TextModelRetry.lateAgainMessage()])
+        #expect(await waitUntil { model.cancelledRequests == 2 })
         await harness.coordinator.stop()
     }
 

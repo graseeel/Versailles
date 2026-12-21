@@ -258,17 +258,7 @@ enum PlannerRoundPolicy {
             : "The text model sent a step I could not read again. I stopped without doing the rest of the request."
     }
 
-    // MARK: - No first text in time (M1)
-
-    /// Said when the text model wrote nothing in time twice in a row, the second time on a new connection.
-    static func textModelLateTwiceMessage(
-        providerName: String,
-        preferredLanguages: [String] = Locale.preferredLanguages
-    ) -> String {
-        SpokenMessages.isPortuguese(preferredLanguages)
-            ? "O serviço do modelo de texto (\(providerName)) demorou demais para responder, duas vezes seguidas. Tente de novo daqui a pouco."
-            : "The text model service (\(providerName)) took too long to answer, twice in a row. Try again in a moment."
-    }
+    // The messages of the new try after a late answer (M1) are in `TextModelRetry`.
 
     /// Said when a step failed after the long text was written: the text is there, the rest is not.
     static func failedAfterWritingMessage(preferredLanguages: [String] = Locale.preferredLanguages) -> String {

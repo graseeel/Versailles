@@ -9,18 +9,37 @@ import VersaillesProviders
 /// "thinking" with no end. Measured on 20/12/2026 through QuebraGalho: `mistral-5-flash` sent only heartbeats
 /// for 29 s and then an upstream error; `muse-ember-1.1` wrote its first line in 1.9 s (reasoning "low")
 /// to 6.8 s (default reasoning). `firstText` leaves twice the slowest good answer measured.
+///
+/// The first try of a call that earns a new one (`TextModelRetry`) waits less, `firstTextBeforeNewTry`: a call that
+/// wrote nothing by then is the service's slow call, not a long answer, and the new try (on the next text model, or
+/// a new connection) answers sooner than the late one would (voice test, 21/12/2026: two calls to the same model
+/// waited the whole 15 s with nothing written, while its 8 answers that came wrote their first text in 1.3–5.7 s).
+/// The new try keeps `firstText`. Nothing is spent twice: the late call is cancelled before the new try starts.
 public struct TextModelWaitLimits: Hashable, Sendable {
     /// From the request to the first piece of text.
     public var firstText: Duration
     /// Between two pieces of text once the answer started.
     public var betweenText: Duration
+    /// `firstText` for a first try, after which one new try follows; never longer than `firstText`.
+    public var firstTextBeforeNewTry: Duration
 
-    public init(firstText: Duration = .seconds(15), betweenText: Duration = .seconds(10)) {
+    public init(firstText: Duration = .seconds(15), betweenText: Duration = .seconds(10),
+                firstTextBeforeNewTry: Duration = .seconds(8)) {
         self.firstText = firstText
         self.betweenText = betweenText
+        self.firstTextBeforeNewTry = firstTextBeforeNewTry
     }
 
     public static let `default` = TextModelWaitLimits()
+
+    /// The limits for one call: a first try waits `firstTextBeforeNewTry` at most for its first text, the new try
+    /// the whole `firstText`.
+    public func forAttempt(newTry: Bool) -> TextModelWaitLimits {
+        guard !newTry else { return self }
+        var limits = self
+        limits.firstText = min(firstText, firstTextBeforeNewTry)
+        return limits
+    }
 }
 
 /// The text model did not write in time; the turn ends with this reason on the pill.

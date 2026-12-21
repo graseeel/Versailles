@@ -1515,8 +1515,17 @@ struct ScreenObserverTests {
         #expect(byID["e-empty-val"]?.value == "<hidden len=0>")
         #expect(byID["e-nil-val"]?.value == nil)
         for id in ["e-empty-label", "e-no-label", "e-emoji-label", "e-symbol-label", "e-custom-role", "e-empty-val", "e-nil-val"] {
-            #expect(observation.metadata.secureElementIDs.contains(ElementID(rawValue: id)), "missing secure flag for \(id)")
             #expect(observation.metadata.hiddenValueElementIDs.contains(ElementID(rawValue: id)), "missing hidden flag for \(id)")
+        }
+        // Hidden is not secure. Lacking a textual label hides the value (privacy) but is not
+        // password evidence, so the gate may type there. Mask-only labels (`•••`), secret labels and unknown
+        // editable roles stay secure. `e-emoji-label` sits right before the mask-labeled `e-symbol-label` in this
+        // flat list, so the neighbor rule (`[Password, Confirm]` hides and secures `Confirm`) keeps it secure.
+        for id in ["e-emoji-label", "e-symbol-label", "e-custom-role", "e-empty-val", "e-nil-val"] {
+            #expect(observation.metadata.secureElementIDs.contains(ElementID(rawValue: id)), "missing secure flag for \(id)")
+        }
+        for id in ["e-empty-label", "e-no-label"] {
+            #expect(!observation.metadata.secureElementIDs.contains(ElementID(rawValue: id)), "hidden-only field flagged secure: \(id)")
         }
 
         // Non-editable elements keep text, redacted through PrivacyRedactor.

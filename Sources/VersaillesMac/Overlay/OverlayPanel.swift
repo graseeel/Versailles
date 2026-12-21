@@ -62,6 +62,7 @@ struct TargetMark: View {
             .shadow(color: Color(dobra: 0x1162ff), radius: 3)
             .shadow(color: .reflection, radius: 5)
             .padding(8)
+            .clipShape(RoundedRectangle(cornerRadius: 16))
             .opacity(pulse ? 0.45 : 1)
             .task {
                 guard style == .pulse, !reduced else { return }

@@ -11,7 +11,7 @@ struct ModelPicker: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorSchemeContrast) private var contrast
 
-    private var accent: Color { Color(dobra: scheme == .dark ? 0xffe0ad : 0x644524) }
+    private var accent: Color { Color(dobra: scheme == .dark ? 0xa9edff : 0x15468c) }
 
     var body: some View {
         let matches = catalog.matching(search)
@@ -31,7 +31,7 @@ struct ModelPicker: View {
                 }
                 .overlay {
                     if matches.isEmpty {
-                        Label("Nenhum modelo encontrado.", systemImage: "magnifyingglass").labelStyle(AzougueLabel())
+                        Label("Nenhum modelo encontrado.", systemImage: "magnifyingglass").labelStyle(DobraLabel())
                             .font(.callout.weight(.medium))
                     }
                 }
@@ -56,7 +56,7 @@ struct ModelPicker: View {
         let count = matches.count
         let total = catalog.names.count
         return HStack(spacing: 7) {
-            AzougueIcon(systemName: "magnifyingglass").fontWeight(.medium)
+            DobraIcon(systemName: "magnifyingglass").fontWeight(.medium)
                 .foregroundStyle(searching ? accent : ink).accessibilityHidden(true)
             TextField("Buscar modelos", text: $search, prompt: Text("Buscar modelos").foregroundColor(ink.opacity(0.76)))
                 .textFieldStyle(.plain).focused($searching)
@@ -68,7 +68,7 @@ struct ModelPicker: View {
                     search = ""
                     searching = true
                 } label: {
-                    AzougueIcon(systemName: "xmark.circle.fill").frame(width: 22, height: 24)
+                    DobraIcon(systemName: "xmark.circle.fill").frame(width: 22, height: 24)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain).accessibilityLabel("Limpar busca").help("Limpar busca")
@@ -110,10 +110,10 @@ private struct ModelChoiceRow: View {
                     .lineLimit(1).truncationMode(.middle).foregroundStyle(ink)
                 Spacer(minLength: 0)
                 if highlighted {
-                    AzougueIcon(systemName: "return").foregroundStyle(accent).accessibilityHidden(true)
+                    DobraIcon(systemName: "return").foregroundStyle(accent).accessibilityHidden(true)
                 }
                 if selected {
-                    AzougueIcon(systemName: "checkmark.circle.fill").foregroundStyle(accent).accessibilityHidden(true)
+                    DobraIcon(systemName: "checkmark.circle.fill").foregroundStyle(accent).accessibilityHidden(true)
                 }
             }
             .padding(.horizontal, 11).frame(height: 32)

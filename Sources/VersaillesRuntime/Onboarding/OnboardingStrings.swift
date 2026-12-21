@@ -10,7 +10,7 @@ public enum OnboardingLocale: String, CaseIterable, Hashable, Codable, Sendable 
 
 /// Short, jargon-free localized strings for the onboarding flow (consumed by the UI layer).
 public enum OnboardingStrings: Sendable {
-    /// macOS Settings pane name matching the host OS version (per Vauban and Le Nôtre notes).
+    /// macOS Settings pane name matching the host OS version.
     public static func systemProtectionPanelName(for osVersion: OSVersion, locale: OnboardingLocale) -> String {
         if osVersion.major > 27 || (osVersion.major == 27 && osVersion.minor >= 3) {
             switch locale {
@@ -66,13 +66,13 @@ public enum OnboardingStrings: Sendable {
         case (.providers, .en):
             return "Add a key for Jev 1.16 (default decision) or enable local-only mode (FastPath). Text generators are optional."
         case (.shortcutAndDemo, .ptBR):
-            return "Defina o atalho global e faça um teste seguro, como \"abre a Calculadora\"."
+            return "Defina o atalho global e faça um teste seguro, como \"abre a Calculadora\". Segure o atalho para falar; um toque rápido abre o campo para digitar."
         case (.shortcutAndDemo, .en):
-            return "Set your global shortcut and run a safe test, like \"open Calculator\"."
+            return "Set your global shortcut and run a safe test, like \"open Calculator\". Hold the shortcut to speak; a quick tap opens the field to type."
         case (.completed, .ptBR):
-            return "Configuração concluída. Chame o Versailles pelo atalho quando quiser."
+            return "Configuração concluída. Segure o atalho e fale, ou toque nele para digitar."
         case (.completed, .en):
-            return "Setup complete. Invoke Versailles with your shortcut whenever you're ready."
+            return "Setup complete. Hold your shortcut and speak, or tap it to type."
         }
     }
 
@@ -99,6 +99,8 @@ public enum OnboardingStrings: Sendable {
         case (.voice, .en): return "Skip for now"
         case (.providers, .ptBR): return "Usar só modo local"
         case (.providers, .en): return "Use local-only mode"
+        case (.shortcutAndDemo, .ptBR): return "Pular teste"
+        case (.shortcutAndDemo, .en): return "Skip test"
         default: return nil
         }
     }

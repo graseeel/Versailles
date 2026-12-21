@@ -80,12 +80,19 @@ public struct PlannerPromptBuilder: Sendable {
         transcript: Transcript,
         snapshot: AccessibilitySnapshot,
         screenImage: ImagePayload? = nil,
-        actionHistory: [JournalEntry] = []
+        actionHistory: [JournalEntry] = [],
+        note: String? = nil
     ) -> GenerationRequest {
         let systemMessage = ChatMessage(role: .system, content: [.text(systemInstructions)])
         var userContent: [ContentPart] = [
             .text(userPrompt(transcript: transcript, snapshot: snapshot, screenImage: screenImage, actionHistory: actionHistory)),
         ]
+        // The loop's own words about the previous answer (`RoutingContext.plannerNote`): built from the parser's
+        // reasons and the kept steps' verbs, never from screen or request text. Absent on ordinary rounds, so
+        // their prompt is byte for byte what it was.
+        if let note = note?.trimmingCharacters(in: .whitespacesAndNewlines), !note.isEmpty {
+            userContent.append(.text("<runtime>\n\(note)\n</runtime>"))
+        }
         if let screenImage {
             userContent.append(.image(screenImage))
         }
@@ -125,7 +132,7 @@ public struct PlannerPromptBuilder: Sendable {
         guard configuration.promptTokenBudget >= Self.taskHintsMinimumPromptBudget else { return "" }
         return """
 
-        - You can do any multi-step task here; the safety gate checks risky steps. Write every step this screen allows, one per line (each runs on arrival); stop without done when the next needs the screen an action leaves (you get it). <history> lists steps done: never repeat them. Web search: open-url a search page below with TERMS filled in; in a browser, press cmd+l to type an address. If impossible, end with cannot "REASON" (short, specific).\(searchPages)
+        - You can do any multi-step task here; the safety gate checks risky steps. Write every step this screen allows, one per line (each runs on arrival); stop without done when the next needs the screen an action leaves (you get it); else end with done. <history> lists steps done: never repeat them. Web search: open-url a search page below with TERMS filled in; in a browser, press cmd+l to type an address. If impossible, end with cannot "REASON" (short, specific).\(searchPages)
         """
     }
 

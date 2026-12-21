@@ -1035,7 +1035,8 @@ extension TurnRouterEngine: TurnRouter {
         guard let snapshot = context.snapshot else { return nil }
         let image = generator.capabilities.contains(.imageInput) ? context.screenImage : nil
         let request = plannerPromptBuilder.makeRequest(
-            transcript: transcript, snapshot: snapshot, screenImage: image, actionHistory: context.history
+            transcript: transcript, snapshot: snapshot, screenImage: image, actionHistory: context.history,
+            note: context.plannerNote
         )
         return planParser.parse(
             guardedGeneration(generator, request, round: context.iteration),

@@ -591,7 +591,8 @@ struct LoopTestHarness {
         overlay: LoopFakeOverlay = LoopFakeOverlay(),
         configuration: SessionCoordinatorConfiguration = SessionCoordinatorConfiguration(
             interruptedDisplayDuration: .milliseconds(120)
-        )
+        ),
+        diagnostics: (@Sendable (String) -> Void)? = nil
     ) {
         let (activityStream, activityContinuation) = AsyncStream.makeStream(
             of: UserInputEvent.self,
@@ -619,7 +620,8 @@ struct LoopTestHarness {
                 overlay: overlay,
                 journal: journal,
                 eventBus: eventBus,
-                userActivity: activityStream
+                userActivity: activityStream,
+                diagnostics: diagnostics
             ),
             configuration: configuration,
             timeSource: time.source

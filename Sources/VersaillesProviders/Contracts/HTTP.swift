@@ -273,6 +273,9 @@ public final class URLSessionTransport: HTTPTransport, @unchecked Sendable {
 
     public func stream(_ request: HTTPRequest) -> AsyncThrowingStream<Data, Error> {
         noteUse(request.url)
+        if HTTPConnectionScope.requiresFreshConnection {
+            return freshStream(request)
+        }
         return AsyncThrowingStream<Data, Error> { continuation in
             let task = self.session.dataTask(with: self.makeURLRequest(request))
             self.streamDelegate.register(continuation, for: task.taskIdentifier)
@@ -281,6 +284,34 @@ public final class URLSessionTransport: HTTPTransport, @unchecked Sendable {
                 self.streamDelegate.unregister(task.taskIdentifier)
             }
             task.resume()
+        }
+    }
+
+    /// How many requests went out on a session of their own (`HTTPConnectionScope`), for the tests.
+    var freshSessionsOpened: Int { freshSessionsLock.withLock { freshSessions } }
+    private let freshSessionsLock = NSLock()
+    private var freshSessions = 0
+
+    /// One request on a session made for it: a session keeps its own connections, so this one cannot land on
+    /// the warm connection of `session`. Same configuration (proxy, timeouts) and the same redirect rules
+    /// through a delegate of its own (task identifiers are per session). The session is let go once its one
+    /// task ends.
+    private func freshStream(_ request: HTTPRequest) -> AsyncThrowingStream<Data, Error> {
+        freshSessionsLock.withLock { freshSessions += 1 }
+        let configuration: URLSessionConfiguration = session.configuration.copy() as? URLSessionConfiguration
+            ?? .default
+        let delegate = HTTPStreamDelegate()
+        let freshSession = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+        let urlRequest = makeURLRequest(request)
+        return AsyncThrowingStream<Data, Error> { continuation in
+            let task = freshSession.dataTask(with: urlRequest)
+            delegate.register(continuation, for: task.taskIdentifier)
+            continuation.onTermination = { _ in
+                task.cancel()
+                delegate.unregister(task.taskIdentifier)
+            }
+            task.resume()
+            freshSession.finishTasksAndInvalidate()
         }
     }
 

@@ -87,6 +87,10 @@ public struct RoutingContext: Sendable {
     /// builder uses to omit placeholder/help text. `nil` when unknown -- never borrowed from
     /// another observation.
     public var observationMetadata: ObservationMetadata?
+    /// What the loop tells the text model about its previous answer in this round (an unreadable step, and the
+    /// steps after it the loop kept). Written by the loop from the parser's own words, never from screen or
+    /// request text; nil on every ordinary round.
+    public var plannerNote: String? = nil
 
     public init(
         snapshot: AccessibilitySnapshot? = nil,

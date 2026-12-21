@@ -55,6 +55,23 @@ struct ChatGPTSubscriptionGeneratorTests {
         } catch { return error as? ChatGPTSubscriptionError }
     }
 
+    @Test func readsCachedInputTokens() async throws {
+        // The Responses API reports cache hits in `usage.input_tokens_details.cached_tokens`.
+        let stream = """
+        event: response.output_text.delta
+        data: {"type":"response.output_text.delta","delta":"done"}
+
+        event: response.completed
+        data: {"type":"response.completed","response":{"model":"gpt-6.2-sol","usage":{"input_tokens":1200,"input_tokens_details":{"cached_tokens":1024},"output_tokens":1}}}
+
+
+        """
+        let result = try await run(generator(ScriptedSSEHTTPTransport(steps: [.text(stream)])))
+        #expect(result.usage?.cachedInputTokens == 1024)
+        let plain = try await run(generator(ScriptedSSEHTTPTransport(steps: [.text(Self.helloStream)])))
+        #expect(plain.usage?.cachedInputTokens == nil)
+    }
+
     @Test func bodyStaysInsideThePreviewLimits() async throws {
         let transport = ScriptedSSEHTTPTransport(steps: [.text(Self.helloStream)])
         let image = ImagePayload(data: Data([1, 2, 3]), mimeType: "image/png", pixelWidth: 1, pixelHeight: 1)

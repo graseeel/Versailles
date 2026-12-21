@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import VersaillesCore
 @testable import VersaillesRuntime
 
 /// Deterministic manual clock for invocation state machine tests (no real sleeps).
@@ -595,5 +596,87 @@ struct InvocationSessionTests {
         let effects = session.checkTimeout()
         #expect(session.state == .closed(.timedOut))
         #expect(effects == [.discardAudio, .closeMicrophone, .closePanel])
+    }
+
+    // MARK: - A draft is never thrown away by the idle timeout
+
+    @Test("Words in the typing field keep it open however long; erased back to empty, the 10 s count closes it")
+    func draftWithWordsNeverTimesOut() {
+        let clock = ManualInvocationClock()
+        var session = InvocationSession(configuration: InvocationConfiguration(mode: .textOnly), clock: clock)
+        _ = session.start()
+        _ = session.handle(.keyPressed)
+        _ = session.handle(.textChanged("abre o"))
+
+        #expect(session.remainingTimeout == nil)
+        clock.advance(by: .seconds(60))
+        #expect(session.checkTimeout().isEmpty)
+        #expect(session.handle(.timeoutElapsed).isEmpty)
+        #expect(session.state == .text)
+        #expect(session.draftText == "abre o")
+
+        // Another key with the words still there (an arrow, a modifier) starts no count either.
+        _ = session.handle(.keyPressed)
+        #expect(session.remainingTimeout == nil)
+
+        // Erased back to empty: the count starts again and closes after 10 s, as before.
+        _ = session.handle(.textChanged(""))
+        #expect(session.remainingTimeout == .seconds(10))
+        clock.advance(by: .milliseconds(9_999))
+        #expect(session.checkTimeout().isEmpty)
+        clock.advance(by: .milliseconds(1))
+        #expect(session.checkTimeout() == [.closePanel])
+        #expect(session.state == .closed(.timedOut))
+    }
+
+    @Test("A field holding only spaces is empty: it still closes after 10 s")
+    func whitespaceOnlyDraftStillTimesOut() {
+        let clock = ManualInvocationClock()
+        var session = InvocationSession(configuration: InvocationConfiguration(mode: .textOnly), clock: clock)
+        _ = session.start()
+        _ = session.handle(.textChanged("  \n"))
+
+        #expect(session.remainingTimeout == .seconds(10))
+        clock.advance(by: .seconds(10))
+        #expect(session.checkTimeout() == [.closePanel])
+        #expect(session.state == .closed(.timedOut))
+    }
+
+    @Test("Words typed in the unified pill (ready to text) keep it open as well")
+    func wordsTypedInTheUnifiedPillKeepItOpen() {
+        let clock = ManualInvocationClock()
+        var session = InvocationSession(clock: clock)
+        _ = session.start()
+        _ = session.handle(.textChanged("oi"))
+
+        #expect(session.state == .text)
+        #expect(session.remainingTimeout == nil)
+        clock.advance(by: .seconds(30))
+        #expect(session.checkTimeout().isEmpty)
+        #expect(session.state == .text)
+    }
+
+    @Test("The @ list: an @ being filtered or an app tag alone in the field keep it open")
+    func mentionDraftsNeverTimeOut() {
+        let clock = ManualInvocationClock()
+        var session = InvocationSession(configuration: InvocationConfiguration(mode: .textOnly), clock: clock)
+        _ = session.start()
+
+        // The list is open while the person picks an app: the field holds "@" and the filter.
+        _ = session.handle(.textChanged("@Saf"))
+        clock.advance(by: .seconds(30))
+        #expect(session.checkTimeout().isEmpty)
+        #expect(session.state == .text)
+
+        // An app chosen and nothing else: what the field sends is the serialized tag.
+        let tagOnly = AppMentionComposer(
+            rawText: AppMentionComposer.attachmentString,
+            mentions: [MentionedApplication(bundleID: "com.apple.Safari", displayName: "Safari")]
+        ).serializedText
+        _ = session.handle(.textChanged(tagOnly))
+        clock.advance(by: .seconds(30))
+        #expect(session.checkTimeout().isEmpty)
+        #expect(session.state == .text)
+        #expect(session.draftText == tagOnly)
     }
 }

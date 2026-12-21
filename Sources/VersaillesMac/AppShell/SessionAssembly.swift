@@ -34,6 +34,8 @@ public struct RoutingServices: Sendable {
         engine.onPlannerCall = { report in ShortcutTrace.log(report.logLine, category: "router") }
         // One line per decision call: provider, model, ms, image metadata and outcome. No utterance or screen text.
         engine.onDecisionCall = { report in ShortcutTrace.log(report.logLine, category: "router") }
+        // Each paid planner draft: started, reused by the final, or discarded with the reason. Counts only.
+        engine.onSpeculation = { event in ShortcutTrace.log(event.logLine, category: "router") }
         return InvokedRouter(engine: engine)
     }
 }
@@ -141,6 +143,11 @@ struct InvokedRouter: TurnRouter, InvocationFastPathProviding, DirectTextWriting
         case let .planner(request):
             let expected = engine.generator?.capabilities.contains(.imageInput) == true ? image : nil
             for part in request.messages.flatMap(\.content) {
+                if case let .image(embedded) = part, embedded != expected { return nil }
+            }
+        case let .speculativePlanner(stream):
+            let expected = engine.generator?.capabilities.contains(.imageInput) == true ? image : nil
+            for part in stream.request.messages.flatMap(\.content) {
                 if case let .image(embedded) = part, embedded != expected { return nil }
             }
         }

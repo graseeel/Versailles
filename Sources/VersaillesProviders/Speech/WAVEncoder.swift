@@ -6,13 +6,13 @@ public enum WAVEncoder {
     /// Validated WAV header fields derived from a contract format.
     /// `nil` when the format cannot be represented safely (NaN, infinite,
     /// non-positive, or out of `UInt16`/`UInt32` range) — callers must
-    /// never trap on malformed input (Dangeau achado 8 / Q4).
+    /// never trap on malformed input.
     static func validatedHeader(sampleRate: Double, channelCount: Int, encoding: AudioFormat.Encoding) -> (sampleRate: UInt32, channels: UInt16, encoding: AudioFormat.Encoding)? {
         guard sampleRate.isFinite, sampleRate > 0, sampleRate <= Double(UInt32.max) else { return nil }
         guard channelCount > 0, channelCount <= Int(UInt16.max) else { return nil }
         // byteRate and blockAlign must also fit their WAV fields: the
         // products are checked in UInt64 so malformed formats return nil
-        // instead of trapping on UInt32/UInt16 overflow (Dangeau residual
+        // instead of trapping on UInt32/UInt16 overflow (residual
         // A3, probe M2).
         guard checkedBlockAlign(channelCount: channelCount, encoding: encoding) != nil else { return nil }
         guard checkedByteRate(sampleRate: UInt32(sampleRate), channelCount: channelCount, encoding: encoding) != nil else { return nil }

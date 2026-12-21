@@ -200,7 +200,7 @@ public final class OpenAISpeechToTextSession: SpeechToTextSession, @unchecked Se
     /// Uploads the buffered utterance and only returns after yielding the
     /// final transcript to `transcripts` (or returning cleanly with no final
     /// when no audio was buffered or the server returned empty text) —
-    /// contract #2 guarantee (Dangeau B3).
+    /// contract #2 guarantee.
     public func finishInput() async throws {
         let snapshot: (chunks: [AudioChunk], utteranceID: UUID, startedAt: Date) = try withState { state in
             guard !state.cancelled else { throw VersaillesError.invalidInput("Speech session is cancelled") }

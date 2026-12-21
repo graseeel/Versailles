@@ -28,11 +28,11 @@ public final class AppleSpeechSession: SpeechToTextSession, @unchecked Sendable 
         var resultsTask: Task<Void, Never>?
         /// True between the end of utterance N being emitted and the first
         /// `append` of utterance N+1, so a late final result of utterance N
-        /// is never stamped with N+1's ID (Dangeau achado 12).
+        /// is never stamped with N+1's ID.
         var awaitingNextUtterance = false
         /// Monotonic generation for the active `startAnalysis()` pair so an
         /// abandoned `resultsTask`/`analysisTask` can never emit transcripts
-        /// or rotate the identity of a subsequent utterance (Dangeau R3).
+        /// or rotate the identity of a subsequent utterance.
         var analysisEpoch: UInt64 = 0
         /// Current utterance's analyzer/transcriber. A `SpeechAnalyzer`
         /// cannot be restarted after `finalizeAndFinishThroughEndOfInput()`
@@ -40,6 +40,10 @@ public final class AppleSpeechSession: SpeechToTextSession, @unchecked Sendable 
         /// fresh instances — released when replaced.
         var analyzer: SpeechAnalyzer?
         var transcriber: SpeechTranscriber?
+        /// The utterance's text so far: finalized ranges plus the current volatile one.
+        var accumulator = AppleTranscriptAccumulator()
+        /// The last partial published, so a range finalized with the words it already had is not repeated.
+        var lastPublished = ""
     }
 
     private let speechLocale: Locale
@@ -139,20 +143,11 @@ public final class AppleSpeechSession: SpeechToTextSession, @unchecked Sendable 
             guard let self else { return }
             do {
                 for try await result in transcriber.results {
-                    guard let transcript = self.makeTranscript(from: result, epoch: epoch) else { continue }
+                    // A finalized range is not the end of the utterance (the transcriber closes one over a
+                    // pause): every result is a partial of the whole utterance. `finishInput()` emits the final.
+                    guard let transcript = self.makePartial(from: result, epoch: epoch) else { continue }
                     guard self.withState({ $0.analysisEpoch == epoch && !$0.cancelled && !$0.failed }) else { break }
                     self.continuation.yield(transcript)
-                    if transcript.isFinal {
-                        // Rotate the utterance identity NOW, when the final
-                        // is emitted — not lazily on the next append, where
-                        // a late final would be born with the next ID.
-                        self.withState { state in
-                            guard state.analysisEpoch == epoch, !state.cancelled, !state.failed else { return }
-                            state.utteranceID = UUID()
-                            state.startedAt = Date()
-                            state.awaitingNextUtterance = true
-                        }
-                    }
                 }
             } catch {
                 guard self.withState({ $0.analysisEpoch == epoch && !$0.cancelled && !$0.failed }) else { return }
@@ -164,19 +159,45 @@ public final class AppleSpeechSession: SpeechToTextSession, @unchecked Sendable 
         withState { $0.resultsTask = resultsTask }
     }
 
-    private func makeTranscript(from result: SpeechTranscriber.Result, epoch: UInt64) -> Transcript? {
-        let text = String(result.text.characters)
-        guard !text.isEmpty else { return nil }
-        guard let (id, started) = withState({ state -> (UUID, Date)? in
+    private func makePartial(from result: SpeechTranscriber.Result, epoch: UInt64) -> Transcript? {
+        let range = String(result.text.characters)
+        guard let (id, started, text) = withState({ state -> (UUID, Date, String)? in
             guard state.analysisEpoch == epoch, !state.cancelled, !state.failed else { return nil }
-            return (state.utteranceID, state.startedAt)
+            let text = state.accumulator.ingest(range, isFinal: result.isFinal)
+            guard !text.isEmpty, text != state.lastPublished else { return nil }
+            state.lastPublished = text
+            return (state.utteranceID, state.startedAt, text)
         }) else {
             return nil
         }
-        return Transcript(
+        return makeTranscript(id: id, started: started, text: text, isFinal: false)
+    }
+
+    /// Emits the utterance's final (its whole text) and rotates the identity for the next one: NOW, when
+    /// the final is emitted, not lazily on the next append, where a late final would be born with the next ID.
+    private func publishFinal() {
+        guard let (id, started, text) = withState({ state -> (UUID, Date, String)? in
+            guard !state.cancelled, !state.failed else { return nil }
+            let text = state.accumulator.current
+            let snapshot = (state.utteranceID, state.startedAt, text)
+            state.accumulator.reset()
+            state.lastPublished = ""
+            state.utteranceID = UUID()
+            state.startedAt = Date()
+            state.awaitingNextUtterance = true
+            return snapshot
+        }) else {
+            return
+        }
+        guard !text.isEmpty else { return }
+        continuation.yield(makeTranscript(id: id, started: started, text: text, isFinal: true))
+    }
+
+    private func makeTranscript(id: UUID, started: Date, text: String, isFinal: Bool) -> Transcript {
+        Transcript(
             id: id,
             text: text,
-            isFinal: result.isFinal,
+            isFinal: isFinal,
             locale: localeBCP47,
             confidence: nil,
             startedAt: started,
@@ -211,7 +232,7 @@ public final class AppleSpeechSession: SpeechToTextSession, @unchecked Sendable 
     /// Terminally closes the session with `error`: advances `analysisEpoch`,
     /// cancels in-flight tasks, releases analyzer/transcriber, and finishes the
     /// transcript stream throwing `error` so consumers never see a zombie
-    /// session (Dangeau R3b).
+    /// session.
     private func failSession(
         _ error: VersaillesError,
         analysis: Task<Void, any Error>? = nil,
@@ -251,11 +272,11 @@ public final class AppleSpeechSession: SpeechToTextSession, @unchecked Sendable 
 
     /// Finalizes the current utterance; the transcript stream stays open.
     ///
-    /// Contract #2 guarantee (Dangeau B3): `finishInput()` only returns after
+    /// Contract #2 guarantee: `finishInput()` only returns after
     /// the utterance's final transcript has been yielded to `transcripts`
     /// (or the utterance closes without a final).
     ///
-    /// Order matters (Dangeau achado 1): the input stream is finished
+    /// Order matters: the input stream is finished
     /// BEFORE `finalizeAndFinishThroughEndOfInput()`, which only returns
     /// after end-of-input. A fresh analysis is started for the next
     /// utterance, and the whole finalize runs under `finalizeTimeout`.
@@ -314,7 +335,7 @@ public final class AppleSpeechSession: SpeechToTextSession, @unchecked Sendable 
         }
 
         // 3. Drain the finished analysis and results tasks BEFORE returning
-        //    (contract #2 / Dangeau B3): guarantees any final transcript from
+        //    (contract #2 / B3): guarantees any final transcript from
         //    this utterance has been yielded to `continuation` before
         //    `finishInput()` returns. Timeouts/errors close the session
         //    terminally (R3b) and fence stale tasks via `analysisEpoch` (R3).
@@ -345,6 +366,9 @@ public final class AppleSpeechSession: SpeechToTextSession, @unchecked Sendable 
             failSession(err, analysis: snapshot.analysis, results: snapshot.results)
             throw err
         }
+
+        // 3b. Every range is in: the utterance's whole text is its final (contract #2: yielded before return).
+        publishFinal()
 
         // 4. Restart analysis for the next utterance on a new input stream.
         //    A finalized SpeechAnalyzer cannot be restarted (the restart
@@ -500,7 +524,7 @@ private final class TimeoutResumeOnce<Value: Sendable>: @unchecked Sendable {
 
 /// Runs `operation` in an unstructured race against `duration`, throwing
 /// `FinalizeTimeout` promptly when the budget expires even if `operation`
-/// does not cooperate with cancellation (Dangeau residual A2).
+/// does not cooperate with cancellation.
 func withTimeout<T: Sendable>(_ duration: Duration, operation: @escaping @Sendable () async throws -> T) async throws -> T {
     let gate = TimeoutResumeOnce<T>()
     return try await withTaskCancellationHandler {

@@ -3,8 +3,14 @@ import Foundation
 import VersaillesCore
 import VersaillesProviders
 
-/// Offline, batch Parakeet Ultra speech recognition through direct CoreML inference.
-public final class ParakeetSpeechToTextProvider: SpeechToTextProvider {
+/// Offline Parakeet Ultra speech recognition through direct CoreML inference.
+///
+/// The model has no streaming mode. While someone speaks, the session re-transcribes the audio gathered so far
+/// about once a second (only when there is new speech, one at a time) and publishes it as a partial, so the
+/// live-speech path can act before the release; the final is still one transcription of the whole utterance.
+/// Measured 20/12/2026 on an M5 (warm model): 50–80 ms per partial for 1–7 s of audio, 0.34 s of CPU for the
+/// seven partials of a 7 s request, no measurable memory growth.
+public final class ParakeetSpeechToTextProvider: SpeechToTextProvider, SpeechPrewarming {
     public let id = ProviderID(rawValue: "parakeet-local")
     public let kind = ProviderKind.speechToText
     public let displayName = "Parakeet Ultra (local)"
@@ -12,10 +18,17 @@ public final class ParakeetSpeechToTextProvider: SpeechToTextProvider {
     public var rawID: String { id.rawValue }
     private let modelManager: ParakeetModelManager
     private let inference: ParakeetCoreMLInference
+    private let partials: ParakeetPartialPolicy?
 
-    public init(modelManager: ParakeetModelManager = ParakeetModelManager(), idleTimeout: Duration = .seconds(60)) {
+    /// `livePartials`: publish re-transcribed partials while the person speaks (see the type's note).
+    /// `keepLoaded`: read at every use; true keeps the model in memory (see `VoiceModelResidency`, off by default).
+    public init(modelManager: ParakeetModelManager = ParakeetModelManager(), idleTimeout: Duration = .seconds(60),
+                livePartials: Bool = true,
+                keepLoaded: @escaping @Sendable () -> Bool = { VoiceModelResidency.keepVoiceModelLoaded() }) {
         self.modelManager = modelManager
-        inference = ParakeetCoreMLInference(directory: modelManager.modelDirectory, idleTimeout: idleTimeout)
+        inference = ParakeetCoreMLInference(directory: modelManager.modelDirectory, idleTimeout: idleTimeout,
+                                            keepLoaded: keepLoaded)
+        partials = livePartials ? .standard : nil
     }
 
     public func supportedLocales() async -> [String] {
@@ -38,6 +51,16 @@ public final class ParakeetSpeechToTextProvider: SpeechToTextProvider {
         try await inference.warmUp()
     }
 
+    /// Call after `keepVoiceModelLoaded` changes: applies it to a model that is loaded now.
+    public func voiceResidencyChanged() async {
+        await inference.residencyChanged()
+    }
+
+    public func prepareForListening(locale _: String) async {
+        guard await modelManager.state == .ready else { return }
+        try? await inference.prepareForListening()
+    }
+
     public func makeSession(locale: String, format: AudioFormat) async throws -> any SpeechToTextSession {
         guard await modelManager.state == .ready else {
             throw VersaillesError.providerUnavailable("Download Parakeet Ultra explicitly before using it")
@@ -46,7 +69,40 @@ public final class ParakeetSpeechToTextProvider: SpeechToTextProvider {
         guard supported.contains(locale) || supported.contains(where: { $0.prefix(2) == locale.prefix(2) }) else {
             throw VersaillesError.unsupported("Locale \(locale) is not supported by Parakeet Ultra")
         }
-        return ParakeetSpeechSession(locale: locale, format: format, providerID: rawID, inference: inference)
+        return ParakeetSpeechSession(locale: locale, format: format, providerID: rawID, inference: inference,
+                                     partials: partials)
+    }
+}
+
+/// When the session re-transcribes the audio so far to publish a partial.
+struct ParakeetPartialPolicy: Sendable {
+    /// New audio needed before the next partial.
+    var interval: Duration = .seconds(1)
+    /// RMS level of a 100 ms window that counts as speech: silence never costs a transcription.
+    var speechLevel: Float = 0.02
+    /// Past this much audio, no more partials (each would cost more than it gives); the final still comes.
+    var maximumAudio: Duration = .seconds(30)
+    /// A partial that took `t` delays the next one by at least `t × loadFactor`: a slow Mac spends at most about
+    /// a third of the time on partials.
+    var loadFactor: Double = 3
+
+    static let standard = ParakeetPartialPolicy()
+
+    static func samples(_ duration: Duration) -> Int {
+        Int(Double(duration.components.seconds) * 16_000 + Double(duration.components.attoseconds) * 16_000 / 1e18)
+    }
+
+    /// Whether `samples` (16 kHz mono) hold a 100 ms window louder than `speechLevel`.
+    func hasSpeech(_ samples: ArraySlice<Float>) -> Bool {
+        var index = samples.startIndex
+        while index < samples.endIndex {
+            let end = min(samples.endIndex, index + 1_600)
+            var sum: Float = 0
+            for sample in samples[index..<end] { sum += sample * sample }
+            if (sum / Float(end - index)).squareRoot() >= speechLevel { return true }
+            index = end
+        }
+        return false
     }
 }
 
@@ -66,14 +122,23 @@ actor ParakeetSpeechSession: SpeechToTextSession {
     private var transcriptionTask: Task<(text: String, confidence: Double?), Error>?
     private var utteranceID = UUID()
     private var startedAt = Date()
+    private let partials: ParakeetPartialPolicy?
+    private var partialTask: Task<Void, Never>?
+    /// Samples already covered by the last partial (or found silent).
+    private var samplesAtLastPartial = 0
+    private var partialIntervalSamples = 16_000
+    private var lastPartialText = ""
     private let pair = AsyncThrowingStream<Transcript, Error>.makeStream(bufferingPolicy: .bufferingOldest(16))
     nonisolated var transcripts: AsyncThrowingStream<Transcript, Error> { pair.stream }
 
-    init(locale: String, format: AudioFormat, providerID: String, inference: any ParakeetTranscribing) {
+    init(locale: String, format: AudioFormat, providerID: String, inference: any ParakeetTranscribing,
+         partials: ParakeetPartialPolicy? = nil) {
         self.locale = locale
         self.format = format
         self.providerID = providerID
         self.inference = inference
+        self.partials = partials
+        if let partials { partialIntervalSamples = ParakeetPartialPolicy.samples(partials.interval) }
     }
 
     func append(_ chunk: AudioChunk) async throws {
@@ -83,9 +148,47 @@ actor ParakeetSpeechSession: SpeechToTextSession {
             chunk.format.encoding == format.encoding
         else { throw VersaillesError.invalidInput("Parakeet audio chunks must have a consistent format") }
         samples.append(contentsOf: try Self.convert(chunk))
+        startPartialIfDue()
     }
 
-    /// Emits the final transcript before returning; no partial retranscription is performed.
+    /// Re-transcribes the utterance so far when enough new speech arrived and no partial is running.
+    private func startPartialIfDue() {
+        guard let partials, partialTask == nil, !finalizing, !cancelled,
+              samples.count - samplesAtLastPartial >= partialIntervalSamples,
+              samples.count <= ParakeetPartialPolicy.samples(partials.maximumAudio) else { return }
+        let fresh = samples[samplesAtLastPartial...]
+        samplesAtLastPartial = samples.count
+        // Silence or noise only: nothing new to read, nothing spent.
+        guard partials.hasSpeech(fresh) else { return }
+        let snapshot = samples
+        let id = utteranceID
+        let started = startedAt
+        partialTask = Task { [inference] in
+            let began = ContinuousClock.now
+            let result = try? await inference.transcribe(snapshot)
+            self.partialFinished(result, id: id, started: started, took: began.duration(to: .now))
+        }
+    }
+
+    private func partialFinished(_ result: (text: String, confidence: Double?)?, id: UUID, started: Date, took: Duration) {
+        partialTask = nil
+        if let partials {
+            let base = ParakeetPartialPolicy.samples(partials.interval)
+            let stretched = Int(Double(ParakeetPartialPolicy.samples(took)) * partials.loadFactor)
+            partialIntervalSamples = max(base, stretched)
+        }
+        // A partial that finished after the final (or a cancel) is stale: never publish it.
+        guard let result, !cancelled, !finalizing, id == utteranceID else { return }
+        let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, text != lastPartialText else { return }
+        lastPartialText = text
+        pair.continuation.yield(Transcript(
+            id: id, text: text, isFinal: false, locale: locale,
+            confidence: result.confidence, startedAt: started, updatedAt: Date(), providerID: providerID
+        ))
+    }
+
+    /// Emits the final transcript (one transcription of the whole utterance) before returning.
     ///
     /// With no buffered audio the utterance closes explicitly **without a final**: the stream stays
     /// open for the next utterance and nothing is emitted (the contract allows an utterance to
@@ -96,6 +199,13 @@ actor ParakeetSpeechSession: SpeechToTextSession {
         guard !finalizing else { throw VersaillesError.invalidInput("Parakeet finalization is already running") }
         finalizing = true
         defer { finalizing = false }
+        // A partial still running is dropped (it sees `finalizing`); wait so the final never races it.
+        if let partialTask {
+            partialTask.cancel()
+            await partialTask.value
+        }
+        samplesAtLastPartial = 0
+        lastPartialText = ""
         guard !samples.isEmpty else { return }
         let current = samples
         samples.removeAll(keepingCapacity: true)
@@ -126,6 +236,7 @@ actor ParakeetSpeechSession: SpeechToTextSession {
         guard !cancelled else { return }
         cancelled = true
         transcriptionTask?.cancel()
+        partialTask?.cancel()
         samples.removeAll()
         pair.continuation.finish()
     }

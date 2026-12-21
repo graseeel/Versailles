@@ -131,6 +131,63 @@ struct ParakeetHardwareTests {
         #expect(unloaded.resident < loaded.resident)
     }
 
+    /// Latency of the 1st, 2nd and 3rd transcription in a fresh process. `VERSAILLES_PARAKEET_MODE=prepared`
+    /// calls `prepareForListening` and waits 1.5 s (the person speaking) before each utterance ends,
+    /// as the shortcut does; `plain` is the old behaviour. Latency = `finishInput()` until the final.
+    @Test(.timeLimit(.minutes(10))) func firstSecondThirdLatency() async throws {
+        try FileManager.default.createDirectory(at: outputDirectory, withIntermediateDirectories: true)
+        let mode = environment["VERSAILLES_PARAKEET_MODE"] ?? "plain"
+        let label = environment["VERSAILLES_PARAKEET_LABEL"] ?? "unlabeled"
+        let provider = makeProvider()
+        let samples = try wavSamples(audioURL(environment["VERSAILLES_PARAKEET_PHRASE"] ?? "abre-safari"))
+        var latencies: [String] = []
+        for _ in 0..<3 {
+            let started = ContinuousClock.now
+            if mode == "prepared" {
+                async let prepared: Void = provider.prepareForListening(locale: "pt-BR")
+                try await Task.sleep(for: .milliseconds(1500))
+                await prepared
+            }
+            let session = try await provider.makeSession(locale: "pt-BR", format: format16)
+            try await session.append(AudioChunk(format: format16, data: pcm16(samples), hostTimeNanos: 0))
+            let finish = ContinuousClock.now
+            try await session.finishInput()
+            latencies.append("\(finish.duration(to: .now))")
+            await session.cancel()
+            _ = started
+        }
+        let line = "\(label)\tmode=\(mode)\tlatencies=\(latencies.joined(separator: " | "))\n"
+        let url = outputDirectory.appendingPathComponent("latency-bourdon.tsv")
+        let existing = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+        try (existing + line).write(to: url, atomically: true, encoding: .utf8)
+        print(line)
+    }
+
+    /// Apple Speech `makeSession` time (the analyzer prepare) with and without `prepareForListening`.
+    @Test(.timeLimit(.minutes(5))) func appleSessionStartLatency() async throws {
+        guard #available(macOS 26, *) else { return }
+        try FileManager.default.createDirectory(at: outputDirectory, withIntermediateDirectories: true)
+        let mode = environment["VERSAILLES_PARAKEET_MODE"] ?? "plain"
+        let apple = AppleSpeechProvider()
+        var times: [String] = []
+        if mode == "prepared" {
+            let t = ContinuousClock.now
+            await apple.prepareForListening(locale: "pt-BR")
+            times.append("prepare=\(t.duration(to: .now))")
+        }
+        for _ in 0..<3 {
+            let t = ContinuousClock.now
+            let session = try await apple.makeSession(locale: "pt-BR", format: format16)
+            times.append("\(t.duration(to: .now))")
+            await session.cancel()
+        }
+        let line = "apple\tmode=\(mode)\tmakeSession=\(times.joined(separator: " | "))\n"
+        let url = outputDirectory.appendingPathComponent("latency-bourdon.tsv")
+        let existing = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+        try (existing + line).write(to: url, atomically: true, encoding: .utf8)
+        print(line)
+    }
+
     /// Cancels 50 ms after `finishInput()` starts. Cold (new process, empty CoreML cache) the load
     /// in flight cannot be interrupted, so the return time is bounded by one `MLModel.load`.
     @Test(.timeLimit(.minutes(10))) func cancelDuringLoadThenDuringWarmInference() async throws {

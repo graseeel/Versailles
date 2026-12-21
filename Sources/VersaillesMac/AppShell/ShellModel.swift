@@ -23,6 +23,11 @@ public final class ShellModel {
     private let shortcut: GlobalShortcut
     private let runDemo: @MainActor (String) async -> Bool
     private let onMute: @MainActor (Bool) -> Void
+    private let appleSpeechAssets: AppleSpeechAssets
+    /// Set once the Apple model for the voice language was seen installed, so the shortcut does not ask the system every time.
+    private var appleModelVerified = false
+    /// The language the recognizer is asked for today (the same one `prewarmVoice` and the invocation use).
+    private static let voiceLanguage = "pt-BR"
     private(set) var rows: [PermissionItemState] = []
     private(set) var recommendation: SpeechRecommendation?
     private(set) var descriptor: OnboardingStepDescriptor?
@@ -62,9 +67,10 @@ public final class ShellModel {
                 factories: PlatformProviderFactories, shortcut: GlobalShortcut,
                 store: ConfigurationStore = .init(), progress: OnboardingStateStore? = .init(),
                 defaults: UserDefaults = .standard, parakeetManager: ParakeetModelManager = .init(),
+                appleSpeechAssets: AppleSpeechAssets = .system,
                 runDemo: @escaping @MainActor (String) async -> Bool,
                 onMute: @escaping @MainActor (Bool) -> Void) {
-        parakeet = ParakeetControl(service: .using(parakeetManager))
+        parakeet = ParakeetControl(service: .using(parakeetManager), defaults: defaults)
         self.permissions = permissions
         self.secrets = secrets
         modelTransport = transport
@@ -73,6 +79,7 @@ public final class ShellModel {
         self.defaults = defaults
         self.runDemo = runDemo
         self.onMute = onMute
+        self.appleSpeechAssets = appleSpeechAssets
         silent = defaults.bool(forKey: "Versailles.silent")
         factory = ProviderFactory(secretStore: secrets, transport: transport, platformFactories: factories)
         flow = OnboardingFlow(permissions: permissions, hardware: hardware, secretStore: secrets,
@@ -100,6 +107,7 @@ public final class ShellModel {
             recommendation = await flow.evaluateSpeechRecommendation()
             await refreshPermissions()
             shortcutDraft = state.globalShortcut
+            parakeet.refreshVoiceResidency()
             ready = true
             notice = nil
             ShortcutTrace.log("load: step=\(state.currentStep.rawValue) shortcut=\(state.globalShortcut)")
@@ -227,8 +235,38 @@ public final class ShellModel {
             }
         }
         try await flow.selectSpeechEngine(option)
+        appleModelVerified = false
         await refreshSpeechRecommendation()
         await update()
+        if option == .appleSpeech { await prepareAppleModel() }
+    }
+
+    /// The person just picked the Apple voice: if the model for the language is not installed, asks the system
+    /// to download it the normal way. The choice stays either way; the notice says what happened.
+    private func prepareAppleModel() async {
+        let language = Self.voiceLanguage
+        switch await appleSpeechAssets.readiness(language) {
+        case .needsDownload:
+            notice = "Baixando o modelo da Apple para \(language)…"
+            do {
+                let result = try await appleSpeechAssets.install(language)
+                appleModelVerified = result == .ready
+                notice = result == .ready || result == .unknown
+                    ? "Modelo da Apple para \(language) pronto."
+                    : VoiceProblem.appleModelDownloadFailed(language).message()
+            } catch {
+                notice = VoiceProblem.appleModelDownloadFailed(language).message()
+            }
+            ShortcutTrace.log("voice provider selected=apple-speech available=\(appleModelVerified) reason=model-download")
+        case .ready:
+            appleModelVerified = true
+        case .languageUnsupported:
+            notice = VoiceProblem.appleLanguageUnsupported(language).message()
+        case .requiresNewerMacOS:
+            notice = VoiceProblem.appleRequiresNewerMacOS.message()
+        case .unknown:
+            break
+        }
     }
 
     func mute(_ enabled: Bool) {
@@ -394,27 +432,88 @@ public final class ShellModel {
                                applications: applications)
     }
 
-    /// Never fall back to cloud transcription when the user chose local speech.
+    /// After launch (and so after an app update): refills the Core ML compiled cache if needed.
+    public func warmSpeechCacheIfNeeded() async { await parakeet.warmCompiledCacheIfNeeded() }
+
+    /// Starts getting the chosen recognizer ready (model load, assets). Called the moment the
+    /// shortcut is pressed so it overlaps with permission checks and the person speaking.
+    public func prewarmVoice(locale: String = "pt-BR") async {
+        guard let providers = try? await resolveVoiceProviders(),
+              let speech = providers.0 as? any SpeechPrewarming else { return }
+        await speech.prepareForListening(locale: locale)
+    }
+
+    /// The speech providers for the voice the person chose, which is the source of truth: choosing Apple uses
+    /// Apple Speech whatever `enabled` says in `providers.json`. Never falls back to cloud transcription when
+    /// the person chose local speech. A voice that cannot be used throws a ``VoiceProblem`` that names why.
     public func voiceProviders() async throws -> (any SpeechToTextProvider, (any TextToSpeechProvider)?) {
-        guard let selected = state.selectedSpeechEngine, !state.skippedSteps.contains(.voice) else {
-            throw VersaillesError.missingCapability("speech")
+        let selected = state.selectedSpeechEngine.map(\.rawValue) ?? "none"
+        do {
+            let providers = try await resolveVoiceProviders()
+            ShortcutTrace.log("voice provider selected=\(providers.0.id.rawValue) available=true reason=ok")
+            return providers
+        } catch {
+            let problem = VoiceProblem.describing(error)
+            ShortcutTrace.log("voice provider selected=\(selected) available=false reason=\(problem.logReason)",
+                              level: .warning)
+            throw problem
         }
-        let entries = configuration.providers.filter {
+    }
+
+    private func resolveVoiceProviders() async throws -> (any SpeechToTextProvider, (any TextToSpeechProvider)?) {
+        guard let selected = state.selectedSpeechEngine, !state.skippedSteps.contains(.voice) else {
+            throw VoiceProblem.noVoiceChosen
+        }
+        var entries = configuration.providers.filter {
             if $0.effectiveKind == .speechToText {
                 return selected != .parakeetLocal && $0.type == (selected == .appleSpeech ? .apple : .openAISpeech)
             }
             return $0.effectiveKind == .textToSpeech
         }
-        let registry = await factory.build(configuration: .init(providers: entries)).registry
+        if selected == .appleSpeech {
+            try await requireAppleModel()
+            // The choice decides, not a switch kept in a file: turn the entry on here, in memory only.
+            if let index = entries.firstIndex(where: { $0.type == .apple && $0.effectiveKind == .speechToText }) {
+                entries[index].enabled = true
+            } else {
+                entries.append(.appleSpeech())
+            }
+        }
+        let build = await factory.build(configuration: .init(providers: entries))
+        let registry = build.registry
         if selected == .parakeetLocal {
             guard let provider = await parakeet.service.readyProvider() else {
-                throw VersaillesError.missingCapability("speech")
+                throw VoiceProblem.parakeetNotReady
             }
             await registry.register(provider, priority: 100)
         }
         guard let speech = await registry.speechToTextProvider() else {
-            throw VersaillesError.missingCapability("speech")
+            throw cloudProblem(for: selected, entries: entries, build: build)
         }
         return (speech, await registry.textToSpeechProvider())
+    }
+
+    private func requireAppleModel() async throws {
+        guard !appleModelVerified else { return }
+        let language = Self.voiceLanguage
+        switch await appleSpeechAssets.readiness(language) {
+        case .ready: appleModelVerified = true
+        case .unknown: break
+        case .needsDownload: throw VoiceProblem.appleModelNotDownloaded(language)
+        case .languageUnsupported: throw VoiceProblem.appleLanguageUnsupported(language)
+        case .requiresNewerMacOS: throw VoiceProblem.appleRequiresNewerMacOS
+        }
+    }
+
+    /// Why no speech provider came out of the build: the key, the switch, or nothing more specific.
+    private func cloudProblem(for selected: SpeechEngineOption, entries: [ConfiguredProvider],
+                              build: ProviderBuildResult) -> VoiceProblem {
+        let speechEntries = entries.filter { $0.effectiveKind == .speechToText }
+        let name = speechEntries.first?.displayName ?? "OpenAI Speech-to-Text"
+        guard selected == .cloudBYOK else { return .preparationFailed }
+        if speechEntries.isEmpty { return .providerKeyMissing(name) }
+        if build.issues.contains(where: { $0.kind == .missingSecret }) { return .providerKeyMissing(name) }
+        if speechEntries.allSatisfy({ !$0.enabled }) { return .providerDisabled(name) }
+        return .preparationFailed
     }
 }

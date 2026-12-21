@@ -28,6 +28,13 @@ public protocol SpeechToTextProvider: Provider {
     func makeSession(locale: String, format: AudioFormat) async throws -> any SpeechToTextSession
 }
 
+/// A recognizer that can get ready while the person is still pressing the shortcut or speaking,
+/// so the first audio does not wait for model loading. Best effort: never throws, safe to call
+/// repeatedly and concurrently with `makeSession`.
+public protocol SpeechPrewarming: SpeechToTextProvider {
+    func prepareForListening(locale: String) async
+}
+
 /// A provider that synthesizes speech audio from text.
 public protocol TextToSpeechProvider: Provider {
     /// Streams synthesized audio chunks for text, optionally selecting a voice.

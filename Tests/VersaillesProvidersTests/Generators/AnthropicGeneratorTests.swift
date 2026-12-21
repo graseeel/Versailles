@@ -46,7 +46,9 @@ struct AnthropicGeneratorTests {
         let json = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
         #expect(json["stream"] as? Bool == true)
         #expect(json["max_tokens"] as? Int == AnthropicGenerator.defaultMaxOutputTokens)
-        #expect(json["system"] as? String == "Use canonical lines.")
+        // The system prompt goes as one text block marked for the prompt cache.
+        let system = try #require(json["system"] as? [[String: Any]])
+        #expect(system.first?["text"] as? String == "Use canonical lines.")
         #expect(json["temperature"] as? Double == 0.3)
         #expect(json["stop_sequences"] as? [String] == ["DONE"])
 

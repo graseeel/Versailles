@@ -14,21 +14,36 @@ private actor InvocationVoiceFake: InvocationVoiceControlling {
     nonisolated let level = AsyncStream<Float> { _ in }
     private(set) var starts = 0
     private(set) var stops = 0
+    private(set) var eventsTerminated = false
 
     init() {
         (events, continuation) = AsyncStream.makeStream(of: VoiceEvent.self)
+        continuation.onTermination = { [weak self] _ in
+            Task { await self?.markEventsTerminated() }
+        }
     }
 
     func startListening(locale: String, format: AudioFormat) async throws { starts += 1 }
     func stopListening() async { stops += 1 }
     nonisolated func emit(_ event: VoiceEvent) { continuation.yield(event) }
+    private func markEventsTerminated() { eventsTerminated = true }
 }
 
 private actor InvocationCoordinatorFake: InvocationTurnCoordinating {
     private(set) var transcripts: [Transcript] = []
+    /// Per turn: the app a live-speech new note was created in, as passed to the final turn.
+    private(set) var createdItems: [String?] = []
     private(set) var interruptions = 0
 
-    func runTurn(transcript: Transcript) async { transcripts.append(transcript) }
+    func runTurn(transcript: Transcript) async {
+        transcripts.append(transcript)
+        createdItems.append(nil)
+    }
+
+    func runTurn(transcript: Transcript, createdItemApplication: AppRef?) async {
+        transcripts.append(transcript)
+        createdItems.append(createdItemApplication?.bundleID)
+    }
     func interrupt() async { interruptions += 1 }
 }
 
@@ -40,7 +55,7 @@ struct InvocationPanelControllerTests {
         let pipeline = VoicePipeline(dependencies: .init(audioInput: microphone, speechToText: speech))
         let session = SessionCoordinator(dependencies: .init(
             router: await RoutingServices(registry: ProviderRegistry()).makeRouter(),
-            gate: SafetyStepGate(), executor: ActionExecutor(
+            gate: SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore()), executor: ActionExecutor(
                 input: FakeInputDriver(), applications: FakeApplicationController(),
                 accessibility: FakeAccessibilityReader()),
             observer: InvocationObserverFake(), voice: pipeline, overlay: FakeOverlay(),
@@ -84,7 +99,7 @@ struct InvocationPanelControllerTests {
         }
         let session = SessionCoordinator(dependencies: .init(
             router: await RoutingServices(registry: ProviderRegistry(), applications: catalog).makeRouter(),
-            gate: SafetyStepGate(), executor: ActionExecutor(
+            gate: SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore()), executor: ActionExecutor(
                 input: FakeInputDriver(), applications: apps,
                 accessibility: FakeAccessibilityReader(), applicationResolver: catalog),
             observer: ScreenObserver(accessibilityReader: FakeAccessibilityReader(snapshots: [
@@ -123,6 +138,183 @@ struct InvocationPanelControllerTests {
         await session.stop()
     }
 
+    @Test func heldApplePartialsOpenTheAppBeforeReleaseAndQueueTheRest() async throws {
+        let format = AudioFormat(sampleRate: 16_000, channelCount: 1, encoding: .pcmInt16)
+        let pipeline = VoicePipeline(dependencies: .init(
+            audioInput: FakeAudioInput(chunks: [AudioChunk(format: format, data: Data(repeating: 1, count: 320), hostTimeNanos: 1)]),
+            speechToText: FakeSpeechToText()))
+        let apps = FakeApplicationController()
+        let catalog = InstalledAppsCatalog(initialApps: [
+            InstalledApp(displayName: "Notas", bundleID: "com.apple.Notes", path: "/System/Applications/Notes.app")
+        ])
+        let session = SessionCoordinator(dependencies: .init(
+            router: await RoutingServices(registry: ProviderRegistry(), applications: catalog).makeRouter(),
+            gate: SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore()), executor: ActionExecutor(
+                input: FakeInputDriver(), applications: apps,
+                accessibility: FakeAccessibilityReader(), applicationResolver: catalog),
+            observer: ScreenObserver(accessibilityReader: FakeAccessibilityReader(snapshots: [
+                AccessibilitySnapshot(app: AppRef(bundleID: "com.apple.Notes", name: "Notas", pid: 1),
+                                      elements: [], capturedAt: Date())
+            ]), screenSource: FakeScreenSource()),
+            voice: pipeline, overlay: FakeOverlay(), journal: ActionJournal(), eventBus: EventBus()),
+            applicationResolver: catalog)
+        let model = InvocationPanelModel()
+        let controller = InvocationPanelController(
+            model: model, voice: await InvocationVoiceAdapter(pipeline: pipeline),
+            coordinator: InvocationCoordinatorAdapter(session: session),
+            present: {}, dismiss: {}, announce: { _ in })
+        controller.configureLiveSpeech(fastPath: RoutingServices(registry: ProviderRegistry(), applications: catalog).fastPath)
+        controller.open(hold: true)
+        await pipeline.emitForInvocationTest(.transcript(transcript("abre o Notas e cria uma nova nota", final: false)))
+        for _ in 0..<500 where apps.recordedOpenedApplications().isEmpty {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(controller.isHolding)
+        #expect(apps.recordedOpenedApplications() == ["com.apple.Notes"])
+        // While it runs the pill says "Abrindo Notas"; once done, what was done (the keys are still down).
+        for _ in 0..<500 where model.announcement != "Abri Notas" {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(model.announcement == "Abri Notas")
+        controller.endHold(.talk)
+        await pipeline.emitForInvocationTest(.transcript(transcript("abre o Notas e cria uma nova nota")))
+        await pipeline.emitForInvocationTest(.endpointReached)
+        for _ in 0..<500 where await session.state != .idle {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(apps.recordedOpenedApplications() == ["com.apple.Notes"], "the final must not reopen the app")
+        await controller.shutdown()
+        await session.stop()
+    }
+
+    /// The app in front, as the panel sees it (a test stands in for `NSWorkspace`).
+    private final class FrontmostFake {
+        var bundleID: String? = "com.apple.finder"
+    }
+
+    private func liveFixture(frontmostLimit: Duration) -> (InvocationPanelController, InvocationVoiceFake,
+                                                          InvocationCoordinatorFake, FrontmostFake) {
+        let voice = InvocationVoiceFake()
+        let coordinator = InvocationCoordinatorFake()
+        let front = FrontmostFake()
+        let controller = InvocationPanelController(
+            model: InvocationPanelModel(), voice: voice, coordinator: coordinator,
+            present: {}, dismiss: {}, announce: { _ in },
+            frontmostApplication: { front.bundleID }, frontmostLimit: frontmostLimit)
+        let catalog = InstalledAppsCatalog(initialApps: [
+            InstalledApp(displayName: "Notas", bundleID: "com.apple.Notes", path: "/System/Applications/Notes.app")
+        ])
+        controller.configureLiveSpeech(fastPath: RoutingServices(registry: ProviderRegistry(), applications: catalog).fastPath,
+                                       applicationNames: { ["Notas"] })
+        return (controller, voice, coordinator, front)
+    }
+
+    private func waitForTurns(_ count: Int, in coordinator: InvocationCoordinatorFake) async {
+        for _ in 0..<600 where await coordinator.transcripts.count < count {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    /// The person's request with Apple's real partials (see `LiveSpeechAppleFormatTests`): no comma between the
+    /// commands. Notes opens while the keys are still down, the new note follows once Notes is in front, and
+    /// the final carries only the list.
+    @Test func heldRealApplePartialsOpenNotesAndCreateTheNoteBeforeRelease() async {
+        let (controller, voice, coordinator, front) = liveFixture(frontmostLimit: .seconds(3))
+        controller.open(hold: true)
+        for partial in ["Abre", "Abre as", "Abre as notas"] { voice.emit(.transcript(transcript(partial, final: false))) }
+        await waitForTurns(1, in: coordinator)
+        #expect(await coordinator.transcripts.map(\.text) == ["Abre as notas"])
+        #expect(controller.isHolding)
+        voice.emit(.transcript(transcript("Abre as notas cria uma nova nota e preencha", final: false)))
+        try? await Task.sleep(for: .milliseconds(500))
+        #expect(await coordinator.transcripts.count == 1, "Cmd+N must wait for Notes to be in front")
+        front.bundleID = "com.apple.Notes"
+        await waitForTurns(2, in: coordinator)
+        #expect(await coordinator.transcripts.map(\.text) == ["Abre as notas", "cria uma nova nota"])
+        #expect(controller.isHolding)
+        controller.endHold(.talk)
+        voice.emit(.transcript(transcript("Abre as notas, cria uma nova nota e preencha uma lista de compras com pão.")))
+        voice.emit(.endpointReached)
+        await waitForTurns(3, in: coordinator)
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(await coordinator.transcripts.map(\.text)
+                == ["Abre as notas", "cria uma nova nota", "e preencha uma lista de compras com pão."])
+        // The final turn knows where the note was created, for the session's direct writing.
+        #expect(await coordinator.createdItems == [nil, nil, "com.apple.Notes"])
+        await controller.shutdown()
+    }
+
+    /// A new note with no text after it runs while the person speaks, but only once Notes is in front.
+    @Test func aNewNoteSaidWhileHoldingWaitsForItsAppInFront() async {
+        let (controller, voice, coordinator, front) = liveFixture(frontmostLimit: .seconds(3))
+        controller.open(hold: true)
+        voice.emit(.transcript(transcript("Abre as notas cria uma nova nota e pesquisa", final: false)))
+        await waitForTurns(1, in: coordinator)
+        try? await Task.sleep(for: .milliseconds(500))
+        #expect(await coordinator.transcripts.map(\.text) == ["Abre as notas"], "Cmd+N must wait for Notes in front")
+        front.bundleID = "com.apple.Notes"
+        await waitForTurns(2, in: coordinator)
+        #expect(await coordinator.transcripts.map(\.text) == ["Abre as notas", "cria uma nova nota"])
+        #expect(controller.isHolding)
+        controller.endHold(.talk)
+        voice.emit(.transcript(transcript("Abre as notas, cria uma nova nota e pesquisa gatos.")))
+        voice.emit(.endpointReached)
+        await waitForTurns(3, in: coordinator)
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(await coordinator.transcripts.map(\.text) == ["Abre as notas", "cria uma nova nota", "e pesquisa gatos."])
+        await controller.shutdown()
+    }
+
+    @Test func aNewNoteNeverGoesToAnAppThatIsNotInFront() async {
+        let (controller, voice, coordinator, _) = liveFixture(frontmostLimit: .milliseconds(150))
+        controller.open(hold: true)
+        voice.emit(.transcript(transcript("Abre as notas cria uma nova nota e pesquisa", final: false)))
+        await waitForTurns(1, in: coordinator)
+        try? await Task.sleep(for: .milliseconds(400))
+        #expect(await coordinator.transcripts.map(\.text) == ["Abre as notas"])
+        controller.endHold(.talk)
+        voice.emit(.transcript(transcript("Abre as notas cria uma nova nota e pesquisa gatos.")))
+        voice.emit(.endpointReached)
+        await waitForTurns(2, in: coordinator)
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(await coordinator.transcripts.map(\.text)
+                == ["Abre as notas", "cria uma nova nota e pesquisa gatos."])
+        // No note was created while speaking: the final turn says none.
+        #expect(await coordinator.createdItems == [nil, nil])
+        await controller.shutdown()
+    }
+
+    @Test func aReleaseWhileWaitingForTheAppKeepsTheCreationInTheFinalTurn() async {
+        let (controller, voice, coordinator, _) = liveFixture(frontmostLimit: .milliseconds(400))
+        controller.open(hold: true)
+        voice.emit(.transcript(transcript("Abre as notas cria uma nova nota e pesquisa", final: false)))
+        await waitForTurns(1, in: coordinator)
+        // The panel is now waiting for Notes to come to the front; the person lets go meanwhile.
+        controller.endHold(.talk)
+        voice.emit(.transcript(transcript("Abre as notas cria uma nova nota e pesquisa gatos.")))
+        voice.emit(.endpointReached)
+        await waitForTurns(2, in: coordinator)
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(await coordinator.transcripts.map(\.text)
+                == ["Abre as notas", "cria uma nova nota e pesquisa gatos."])
+        await controller.shutdown()
+    }
+
+    @Test func parakeetStyleFinalIsSubmittedExactlyOnce() async {
+        let (controller, _, voice, coordinator) = fixture()
+        controller.configureLiveSpeech(fastPath: FastPathEngine())
+        controller.open(hold: true)
+        voice.emit(.transcript(transcript("abre o Notas e cria uma nova nota")))
+        voice.emit(.endpointReached)
+        controller.endHold(.talk)
+        for _ in 0..<500 where await coordinator.transcripts.count != 1 {
+            try? await Task.sleep(for: .milliseconds(2))
+        }
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(await coordinator.transcripts.map(\.text) == ["abre o Notas e cria uma nova nota"])
+        await controller.shutdown()
+    }
+
     @Test func resolvedCatalogReachesGateAndExecutorWithBundleIdentity() async throws {
         let catalog = InstalledAppsCatalog(initialApps: [
             InstalledApp(displayName: "Calculadora", bundleID: "com.apple.calculator", path: "/Applications/Calculator.app")
@@ -133,7 +325,7 @@ struct InvocationPanelControllerTests {
             screen: FakeScreenSource(), accessibility: FakeAccessibilityReader(),
             input: FakeInputDriver(), applications: apps, microphone: FakeAudioInput(),
             speakers: FakeAudioOutput(), overlay: FakeOverlay(),
-            installedApplications: catalog)
+            installedApplications: catalog, confirmationPreferences: InMemoryConfirmationPreferencesStore())
         let session = SessionCoordinator(dependencies: .init(
             router: await RoutingServices(registry: ProviderRegistry(), applications: catalog).makeRouter(),
             gate: gate,
@@ -152,9 +344,9 @@ struct InvocationPanelControllerTests {
         await session.stop()
     }
 
-    private func transcript(_ text: String = "abre a Calculadora") -> Transcript {
+    private func transcript(_ text: String = "abre a Calculadora", final: Bool = true) -> Transcript {
         let now = Date()
-        return Transcript(id: UUID(), text: text, isFinal: true, locale: "pt-BR",
+        return Transcript(id: UUID(), text: text, isFinal: final, locale: "pt-BR",
                           startedAt: now, updatedAt: now, providerID: "test")
     }
 
@@ -162,14 +354,14 @@ struct InvocationPanelControllerTests {
     /// pass its own never races it: on a stalled CI runner the 10 s used before fired mid-test and closed the
     /// panel (phase `.hidden`, no timer). `timeoutClosesAndStopsEverything` passes its own 1 ms.
     private func fixture(
-        idleTimeout: Duration = .seconds(3_600)
+        idleTimeout: Duration = .seconds(3_600), failureHold: Duration = .seconds(3)
     ) -> (InvocationPanelController, InvocationPanelModel, InvocationVoiceFake, InvocationCoordinatorFake) {
         let model = InvocationPanelModel()
         let voice = InvocationVoiceFake()
         let coordinator = InvocationCoordinatorFake()
         let controller = InvocationPanelController(
             model: model, voice: voice, coordinator: coordinator,
-            idleTimeout: idleTimeout, present: {}, dismiss: {}, announce: { _ in })
+            idleTimeout: idleTimeout, failureHold: failureHold, present: {}, dismiss: {}, announce: { _ in })
         return (controller, model, voice, coordinator)
     }
 
@@ -177,14 +369,26 @@ struct InvocationPanelControllerTests {
         for _ in 0..<20 { await Task.yield() }
     }
 
+    private func waitUntil(
+        _ description: String,
+        timeout: Duration = .seconds(10),
+        condition: () async -> Bool
+    ) async {
+        let deadline = ContinuousClock.now.advanced(by: timeout)
+        while await !condition() {
+            #expect(ContinuousClock.now < deadline, "timed out waiting for \(description)")
+            if ContinuousClock.now >= deadline { return }
+            try? await Task.sleep(for: .milliseconds(1))
+        }
+    }
+
     @Test func shortcutOpensReadyAndStartsVoice() async {
         let (controller, model, voice, _) = fixture()
         controller.open()
-        await settle()
+        await waitUntil("microphone start") { await voice.starts == 1 }
         #expect(model.phase == .ready)
         #expect(model.mode == .unified)
         #expect(model.announcement == "Pronto. Fale ou digite.")
-        #expect(await voice.starts == 1)
         #expect(controller.hasIdleTimer)
         controller.cancel()
     }
@@ -192,20 +396,22 @@ struct InvocationPanelControllerTests {
     @Test func typingWinsAfterVoiceAndFinalTranscript() async {
         let (controller, model, voice, coordinator) = fixture()
         controller.open()
-        await settle()
+        await waitUntil("microphone start") { await voice.starts == 1 }
         voice.emit(.userSpeechStarted)
-        await settle()
-        #expect(model.phase == .listening)
+        await waitUntil("listening phase") { model.phase == .listening }
         voice.emit(.transcript(transcript()))
         await settle()
         controller.keyPressed()
         model.draft = "abre o Finder"
         voice.emit(.endpointReached)
-        await settle()
+        await waitUntil("voice event consumer termination") { await voice.eventsTerminated }
         #expect(model.phase == .typing)
-        #expect(await voice.stops == 1)
+        await waitUntil("microphone stop after typing") { await voice.stops == 1 }
         #expect(await coordinator.transcripts.isEmpty)
-        #expect(controller.hasIdleTimer)
+        // Words in the field: the idle timeout no longer runs, so it cannot throw them away (21/12/2026).
+        #expect(!controller.hasIdleTimer)
+        model.draft = ""
+        #expect(controller.hasIdleTimer, "erased back to empty, the 10 s count is back")
         controller.cancel()
     }
 
@@ -214,11 +420,9 @@ struct InvocationPanelControllerTests {
         controller.open()
         voice.emit(.userSpeechStarted)
         voice.emit(.transcript(transcript()))
-        await settle()
         voice.emit(.endpointReached)
-        await settle()
+        await waitUntil("panel to close after voice submission") { model.phase == .hidden }
         #expect(await coordinator.transcripts.map(\.text) == ["abre a Calculadora"])
-        #expect(model.phase == .hidden)
         #expect(!controller.hasIdleTimer)
     }
 
@@ -227,10 +431,9 @@ struct InvocationPanelControllerTests {
         controller.open(voiceSkippedInOnboarding: true)
         model.draft = "  abre o Finder\n"
         model.submit()
-        await settle()
+        await waitUntil("panel to close after text submission") { model.phase == .hidden }
         #expect(await voice.starts == 0)
         #expect(await coordinator.transcripts.map(\.text) == ["abre o Finder"])
-        #expect(model.phase == .hidden)
         #expect(!controller.hasIdleTimer)
     }
 
@@ -239,17 +442,18 @@ struct InvocationPanelControllerTests {
         #expect(!controller.hasIdleTimer)
         #expect(await voice.starts == 0)
         controller.open()
-        await settle()
+        await waitUntil("microphone start") { await voice.starts == 1 }
         controller.cancel()
-        await settle()
+        await waitUntil("microphone stop after cancellation") { await voice.stops == 1 }
         #expect(model.phase == .hidden)
         #expect(!controller.hasIdleTimer)
-        #expect(await voice.stops == 1)
         #expect(await coordinator.transcripts.isEmpty)
     }
 
     @Test func timeoutClosesAndStopsEverything() async {
-        let (controller, model, voice, coordinator) = fixture(idleTimeout: .milliseconds(1))
+        // Voice was open and nothing was heard: the pill says so for `failureHold`, then closes.
+        let (controller, model, voice, coordinator) = fixture(idleTimeout: .milliseconds(1),
+                                                              failureHold: .milliseconds(1))
         controller.open()
         for _ in 0..<100 where model.phase != .hidden {
             try? await Task.sleep(for: .milliseconds(2))
@@ -279,21 +483,22 @@ struct InvocationPanelControllerTests {
         var message: String?
         let controller = InvocationPanelController(
             model: model, voice: FailingInvocationVoice(), coordinator: InvocationCoordinatorFake(),
-            present: {}, dismiss: {}, announce: { _ in }, onFailure: { message = $0 })
+            failureHold: .milliseconds(1), present: {}, dismiss: {}, announce: { _ in }, onFailure: { message = $0 })
         controller.open()
-        await settle()
-        #expect(model.phase == .hidden)
+        await waitUntil("microphone failure report") { message != nil }
         #expect(message == "Não foi possível abrir o microfone.")
+        await waitUntil("panel to close after microphone failure") { model.phase == .hidden }
     }
 
     @Test func speechAfterTypingCannotSubmitVoice() async {
         let (controller, model, voice, coordinator) = fixture()
         controller.open()
+        await waitUntil("microphone start") { await voice.starts == 1 }
         model.draft = "abre o Finder"
         voice.emit(.userSpeechStarted)
         voice.emit(.transcript(transcript()))
         voice.emit(.endpointReached)
-        await settle()
+        await waitUntil("voice event consumer termination") { await voice.eventsTerminated }
         #expect(model.phase == .typing)
         #expect(await coordinator.transcripts.isEmpty)
         controller.cancel()
@@ -305,9 +510,8 @@ struct InvocationPanelControllerTests {
         model.draft = "abre o Finder"
         model.submit()
         controller.cancel()
-        await settle()
+        await waitUntil("coordinator interruption") { await coordinator.interruptions == 1 }
         #expect(model.phase == .hidden)
-        #expect(await coordinator.interruptions == 1)
         #expect(!controller.hasIdleTimer)
         _ = voice
     }

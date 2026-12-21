@@ -4,12 +4,12 @@ import VersaillesCore
 /// Configuration for end-of-speech (endpointing) and barge-in detection.
 ///
 /// The defaults follow the Phase 2 brief: a 700 ms silence window (inside the
-/// 600–800 ms band) and an RMS silence threshold of 0.02 (about -34 dBFS).
+/// 600–800 ms band) and a minimum RMS silence threshold of 0.02 (about -34 dBFS).
 /// A shorter silence window feels snappier but risks cutting mid-sentence
 /// pauses; a longer one is safer but adds that much latency to every turn.
 public struct VoiceEndpointingConfiguration: Hashable, Sendable {
-    /// RMS level at or below which audio counts as silence: judged per window of about 20 ms
-    /// while waiting for speech, and per chunk once speech has started.
+    /// Minimum RMS level at or below which audio counts as silence. The detector raises the
+    /// effective level from noise measured at the start of listening and slowly while quiet.
     public var noiseFloorThreshold: Float
     /// How long the input must stay silent before endpointing fires.
     public var silenceDuration: Duration
@@ -25,7 +25,7 @@ public struct VoiceEndpointingConfiguration: Hashable, Sendable {
     /// fixed delay. Kept bounded (rather than waiting indefinitely) because
     /// contract #2 leaves `transcripts` open across utterances; an unbounded
     /// wait would deadlock whenever a provider emits no final for an utterance
-    /// (Dangeau R2).
+    ///.
     public var finalDrainTimeout: Duration
     /// How much speech-level audio must be heard before the user counts as
     /// having started to speak. Clicks, bumps and most keystrokes are shorter
@@ -35,7 +35,7 @@ public struct VoiceEndpointingConfiguration: Hashable, Sendable {
     /// window it touches, so the edge is soft by up to one window: with 150 ms a
     /// burst of 120 ms or less never qualifies, one of 160 ms or more always does,
     /// and in between it depends on where the burst falls (measured in
-    /// `docs/arquitetura/notas-2/lalande.md`).
+    ///).
     public var minimumSpeechDuration: Duration
     /// The longest dip below the noise floor that still counts as part of the
     /// same stretch of speech while `minimumSpeechDuration` is being measured
@@ -44,6 +44,21 @@ public struct VoiceEndpointingConfiguration: Hashable, Sendable {
     /// Only windows that are entirely below the floor count as pause, so the
     /// tolerance is soft by up to one window as well.
     public var speechPauseTolerance: Duration
+    /// How long microphone energy above `speechThreshold` must last before interrupting TTS.
+    /// `.zero` restores single-sample barge-in.
+    public var bargeInMinimumSpeechDuration: Duration
+    /// How much louder than the echo of the assistant's own voice the microphone must be for a
+    /// sample to count toward barge-in while the assistant speaks.
+    ///
+    /// The pipeline keeps an echo reference for every utterance: the loudest level heard while
+    /// the assistant speaks that did not count toward barge-in (the echo-suppression window
+    /// included), fading by half every ``BargeInGate/echoReferenceHalfLife``. A sample counts
+    /// only above `max(speechThreshold, bargeInEchoMargin × reference)`. When the system voice
+    /// processing cancels the echo the reference stays near zero and the gate is just
+    /// `speechThreshold`; when it does not ("Reduzir ruído" off, the voice played outside the
+    /// microphone's engine), the person must be clearly louder than the echo. `0` turns the
+    /// reference off (the behavior before it existed).
+    public var bargeInEchoMargin: Float
 
     public init(
         noiseFloorThreshold: Float = 0.02,
@@ -52,7 +67,9 @@ public struct VoiceEndpointingConfiguration: Hashable, Sendable {
         echoSuppressionWindow: Duration = .milliseconds(300),
         finalDrainTimeout: Duration = .milliseconds(500),
         minimumSpeechDuration: Duration = .milliseconds(150),
-        speechPauseTolerance: Duration = .milliseconds(100)
+        speechPauseTolerance: Duration = .milliseconds(100),
+        bargeInMinimumSpeechDuration: Duration = .milliseconds(150),
+        bargeInEchoMargin: Float = 2.0
     ) {
         self.noiseFloorThreshold = noiseFloorThreshold
         self.silenceDuration = silenceDuration
@@ -61,10 +78,162 @@ public struct VoiceEndpointingConfiguration: Hashable, Sendable {
         self.finalDrainTimeout = finalDrainTimeout
         self.minimumSpeechDuration = minimumSpeechDuration
         self.speechPauseTolerance = speechPauseTolerance
+        self.bargeInMinimumSpeechDuration = bargeInMinimumSpeechDuration
+        self.bargeInEchoMargin = bargeInEchoMargin
     }
 
     /// The default endpointing configuration (700 ms silence).
     public static let `default` = VoiceEndpointingConfiguration()
+
+    // MARK: - Tuning without a rebuild (issues #28 and #29)
+
+    /// `UserDefaults` key overriding ``minimumSpeechDuration``, in whole milliseconds (50...400).
+    public static let minimumSpeechMillisecondsKey = "Versailles.voice.minimumSpeechMilliseconds"
+    /// `UserDefaults` key overriding ``bargeInMinimumSpeechDuration``, in whole milliseconds (0...600).
+    public static let bargeInMinimumSpeechMillisecondsKey = "Versailles.voice.bargeInMinimumSpeechMilliseconds"
+    /// `UserDefaults` key overriding ``bargeInEchoMargin`` (0, or 1...8).
+    public static let bargeInEchoMarginKey = "Versailles.voice.bargeInEchoMargin"
+
+    /// The defaults, with any override saved under the keys above. A missing key, a value of
+    /// another type or one out of range keeps the default, so a typo cannot make listening
+    /// unusable. Meant for the real-microphone measurement of #28/#29:
+    /// change a value with `defaults write`, restart
+    /// the app, measure. No override is shipped; without one this equals ``default``.
+    public static func load(from defaults: UserDefaults = .standard) -> VoiceEndpointingConfiguration {
+        var configuration = VoiceEndpointingConfiguration()
+        if let ms = integer(defaults, minimumSpeechMillisecondsKey), (50...400).contains(ms) {
+            configuration.minimumSpeechDuration = .milliseconds(ms)
+        }
+        if let ms = integer(defaults, bargeInMinimumSpeechMillisecondsKey), (0...600).contains(ms) {
+            configuration.bargeInMinimumSpeechDuration = .milliseconds(ms)
+        }
+        if let margin = number(defaults, bargeInEchoMarginKey), margin == 0 || (1...8).contains(margin) {
+            configuration.bargeInEchoMargin = Float(margin)
+        }
+        return configuration
+    }
+
+    /// A whole number stored under `key`.
+    private static func integer(_ defaults: UserDefaults, _ key: String) -> Int? {
+        guard let value = number(defaults, key), value.rounded() == value else { return nil }
+        return Int(value)
+    }
+
+    /// A finite number stored under `key`: a number (`defaults write … -int 125`, `-float 2.5`) or a
+    /// string holding one. Anything else, or a magnitude past a million, reads as absent.
+    private static func number(_ defaults: UserDefaults, _ key: String) -> Double? {
+        let value: Double?
+        switch defaults.object(forKey: key) {
+        case let number as NSNumber: value = number.doubleValue
+        case let string as String: value = Double(string.trimmingCharacters(in: .whitespaces))
+        default: value = nil
+        }
+        guard let value, value.isFinite, abs(value) < 1e6 else { return nil }
+        return value
+    }
+}
+
+/// Decides when the microphone level, while the assistant speaks, is the person interrupting
+/// (barge-in) rather than the echo of the assistant's own voice (issue #29).
+///
+/// A pure value type driven by explicit instants, so every decision is testable without audio or
+/// real time. ``VoicePipeline`` feeds it every level sample while TTS plays:
+///
+/// 1. During `echoSuppressionWindow` after playback starts nothing barges in; the levels heard
+///    there seed the echo reference (the start of an utterance is mostly echo).
+/// 2. After it, a sample *counts* only above `max(speechThreshold, bargeInEchoMargin × reference)`.
+///    A sample that does not count ends the current run and feeds the reference.
+/// 3. Barge-in fires once counting samples last `bargeInMinimumSpeechDuration` without a break
+///    (or on the first one when that duration is `.zero`).
+///
+/// The reference is the loudest non-counting level of this utterance, fading by half every
+/// ``echoReferenceHalfLife`` so one loud click does not raise the bar for the whole reply. Samples
+/// of a run never feed it, so the person's voice does not hide itself. With the system voice
+/// processing cancelling the echo the reference stays low and only `speechThreshold` matters.
+public struct BargeInGate: Sendable {
+    /// How fast the echo reference fades when the echo gets quieter. Two seconds covers the pause
+    /// between two sentences of a reply without the next loud syllable looking like a person.
+    public static let echoReferenceHalfLife: Duration = .seconds(2)
+
+    public private(set) var configuration: VoiceEndpointingConfiguration
+    private var speechStartedAt: ContinuousClock.Instant?
+    private var runStartedAt: ContinuousClock.Instant?
+    private var reference: Float = 0
+    private var referenceAt: ContinuousClock.Instant?
+
+    public init(configuration: VoiceEndpointingConfiguration = .default) {
+        self.configuration = configuration
+    }
+
+    /// Whether an utterance of the assistant is being watched.
+    public var isActive: Bool { speechStartedAt != nil }
+
+    /// The echo reference at `instant`: the loudest echo-like level of this utterance, faded.
+    public func echoReference(at instant: ContinuousClock.Instant) -> Float {
+        guard let referenceAt, reference > 0 else { return 0 }
+        let elapsed = Self.seconds(referenceAt.duration(to: instant))
+        guard elapsed > 0 else { return reference }
+        let halfLife = Self.seconds(Self.echoReferenceHalfLife)
+        return reference * Float(pow(0.5, elapsed / halfLife))
+    }
+
+    /// The level a sample must exceed at `instant` to count toward barge-in.
+    public func threshold(at instant: ContinuousClock.Instant) -> Float {
+        let margin = configuration.bargeInEchoMargin
+        guard margin > 0 else { return configuration.speechThreshold }
+        return max(configuration.speechThreshold, margin * echoReference(at: instant))
+    }
+
+    /// The assistant started an utterance at `instant`: a fresh reference and no run.
+    public mutating func begin(at instant: ContinuousClock.Instant) {
+        speechStartedAt = instant
+        runStartedAt = nil
+        reference = 0
+        referenceAt = nil
+    }
+
+    /// The utterance ended (finished, stopped or interrupted).
+    public mutating func end() {
+        speechStartedAt = nil
+        runStartedAt = nil
+        reference = 0
+        referenceAt = nil
+    }
+
+    /// Notes one level sample heard at `instant`. Returns `true` when it completes a barge-in;
+    /// the gate then ends, so it fires once per utterance.
+    public mutating func note(level: Float, at instant: ContinuousClock.Instant) -> Bool {
+        guard let startedAt = speechStartedAt else { return false }
+        guard startedAt.duration(to: instant) >= configuration.echoSuppressionWindow else {
+            runStartedAt = nil
+            feedReference(level, at: instant)
+            return false
+        }
+        guard level > threshold(at: instant) else {
+            runStartedAt = nil
+            feedReference(level, at: instant)
+            return false
+        }
+        let runStart = runStartedAt ?? instant
+        runStartedAt = runStart
+        if configuration.bargeInMinimumSpeechDuration > .zero {
+            guard runStart.duration(to: instant) >= configuration.bargeInMinimumSpeechDuration else { return false }
+        }
+        end()
+        return true
+    }
+
+    private mutating func feedReference(_ level: Float, at instant: ContinuousClock.Instant) {
+        guard level.isFinite, level > 0 else { return }
+        let faded = echoReference(at: instant)
+        reference = max(faded, min(level, 1))
+        referenceAt = instant
+    }
+
+    private static func seconds(_ duration: Duration) -> Double {
+        let parts = duration.components
+        return Double(parts.seconds) + Double(parts.attoseconds) / 1e18
+    }
 }
 
 /// Computes the RMS level (0…1) of one contract audio chunk.
@@ -148,21 +317,20 @@ public enum VoiceActivityEvent: Hashable, Sendable {
 /// - ``VoiceActivityEvent/endpointReached(hostTimeNanos:)`` when, after
 ///   qualified speech, silence lasted at least `silenceDuration`.
 ///
-/// Speech time is audio time: the duration of the audio the chunks carry, judged
+/// Speech and silence time are audio time: the duration the chunks carry, judged
 /// in windows of about 20 ms inside each chunk, so the result does not depend on
 /// how big the producer's chunks are (the microphone tap delivers 100 to 400 ms
 /// at a time). A chunk whose format cannot say how long its audio is counts as
-/// long enough on its own. Silence is measured with `hostTimeNanos` (monotonic
-/// host time supplied by the producer on each chunk) instead of a sleep-based
-/// timer, which keeps the decision deterministic in tests and independent of
-/// task scheduling. Producers must supply monotonically increasing timestamps;
-/// constant or zero timestamps never advance the silence window (Dangeau B5).
+/// long enough on its own. Silence also uses host timestamps between chunks: gaps in delivery
+/// count as elapsed silence, and an event carries the deciding chunk's stamp as before.
 public struct VoiceEndpointingDetector: Sendable {
     public private(set) var configuration: VoiceEndpointingConfiguration
     private var hasSpeech = false
     private var candidateSpeechNanos: UInt64 = 0
     private var candidatePauseNanos: UInt64 = 0
     private var candidateOnsetNanos: UInt64?
+    private var measuredNoiseFloor: Float?
+    private var calibrationNanos: UInt64 = 0
     private var silenceStartedAtNanos: UInt64?
     private var ended = false
 
@@ -182,24 +350,37 @@ public struct VoiceEndpointingDetector: Sendable {
     public mutating func ingest(_ chunk: AudioChunk) -> VoiceActivityEvent? {
         guard !ended else { return nil }
         guard hasSpeech else { return ingestBeforeSpeech(chunk) }
-        guard ChunkRMSLevel.level(of: chunk) <= configuration.noiseFloorThreshold else {
-            silenceStartedAtNanos = nil
-            return nil
+        let windows = windows(of: chunk)
+        let chunkDuration = windows.reduce(UInt64(0)) { $0.saturatingAdding($1.nanos ?? 0) }
+        var windowOffset: UInt64 = 0
+        for window in windows {
+            updateNoiseFloorAfterSpeech(window)
+            let windowStartOffset = windowOffset
+            windowOffset = windowOffset.saturatingAdding(window.nanos ?? 0)
+            if window.isSpeechLevel {
+                silenceStartedAtNanos = nil
+            } else {
+                if silenceStartedAtNanos == nil {
+                    let remaining = chunkDuration.saturatingSubtracting(windowStartOffset)
+                    silenceStartedAtNanos = chunk.hostTimeNanos.saturatingSubtracting(remaining)
+                }
+                let remaining = chunkDuration.saturatingSubtracting(windowOffset)
+                let windowEnd = chunk.hostTimeNanos.saturatingSubtracting(remaining)
+                let elapsed = elapsedNanos(since: silenceStartedAtNanos, at: windowEnd)
+                guard elapsed >= Self.nanos(of: configuration.silenceDuration) else { continue }
+                ended = true
+                return .endpointReached(hostTimeNanos: chunk.hostTimeNanos)
+            }
         }
-        guard let start = silenceStartedAtNanos else {
-            silenceStartedAtNanos = chunk.hostTimeNanos
-            return nil
-        }
-        let elapsedNanos = chunk.hostTimeNanos >= start ? chunk.hostTimeNanos - start : 0
-        guard elapsedNanos >= Self.nanos(of: configuration.silenceDuration) else { return nil }
-        ended = true
-        return .endpointReached(hostTimeNanos: chunk.hostTimeNanos)
+        return nil
     }
 
     /// Resets the detector for the next utterance.
     public mutating func reset() {
         hasSpeech = false
         dropCandidateSpeech()
+        measuredNoiseFloor = nil
+        calibrationNanos = 0
         silenceStartedAtNanos = nil
         ended = false
     }
@@ -207,6 +388,7 @@ public struct VoiceEndpointingDetector: Sendable {
     /// While the turn has not started, the chunk is judged window by window.
     private mutating func ingestBeforeSpeech(_ chunk: AudioChunk) -> VoiceActivityEvent? {
         for window in windows(of: chunk) {
+            updateNoiseFloorBeforeSpeech(window)
             if window.isSpeechLevel {
                 if let event = noteSpeechWindow(window, chunkHostTimeNanos: chunk.hostTimeNanos) { return event }
             } else {
@@ -248,10 +430,46 @@ public struct VoiceEndpointingDetector: Sendable {
         candidateOnsetNanos = nil
     }
 
+    /// The first 300 ms are calibration, with conservative caps so immediate speech is not learned
+    /// as background. Later, only low-level pauses before a turn starts can move the estimate.
+    private mutating func updateNoiseFloorBeforeSpeech(_ window: Window) {
+        let level = min(window.level, 0.04)
+        if let measured = measuredNoiseFloor {
+            let calibrating = calibrationNanos < 300_000_000
+            guard calibrating || window.level <= max(0.02, measured * 1.5) else { return }
+            let weight = calibrating ? Float(0.25) : Float(0.02)
+            measuredNoiseFloor = measured + weight * (level - measured)
+        } else {
+            measuredNoiseFloor = level
+        }
+        calibrationNanos = calibrationNanos.saturatingAdding(window.nanos ?? 0)
+    }
+
+    /// After speech starts, only background-level windows contribute. The estimate moves slowly
+    /// and never rises past the level of the quiet window being observed.
+    private mutating func updateNoiseFloorAfterSpeech(_ window: Window) {
+        guard let measured = measuredNoiseFloor else {
+            measuredNoiseFloor = window.level
+            return
+        }
+        guard window.level <= max(0.02, measured * 1.5) else { return }
+        measuredNoiseFloor = measured + 0.02 * (window.level - measured)
+    }
+
+    private var effectiveNoiseFloor: Float {
+        max(configuration.noiseFloorThreshold, (measuredNoiseFloor ?? 0) * 2 + 0.002)
+    }
+
+    private func elapsedNanos(since start: UInt64?, at now: UInt64) -> UInt64 {
+        guard let start, now >= start else { return 0 }
+        return now - start
+    }
+
     /// A stretch of one chunk judged on its own.
     private struct Window {
         /// Audio time it carries; `nil` when the chunk's format cannot say.
         var nanos: UInt64?
+        var level: Float
         var isSpeechLevel: Bool
     }
 
@@ -265,10 +483,11 @@ public struct VoiceEndpointingDetector: Sendable {
         let channels = max(1, chunk.format.channelCount)
         let frames = samples.count / channels
         guard frames > 0 else { return [] }
-        let floor = configuration.noiseFloorThreshold
+        let floor = effectiveNoiseFloor
         let rate = chunk.format.sampleRate
         guard rate.isFinite, rate >= 1 else {
-            return [Window(nanos: nil, isSpeechLevel: ChunkRMSLevel.rms(of: samples[...]) > floor)]
+            let level = ChunkRMSLevel.rms(of: samples[...])
+            return [Window(nanos: nil, level: level, isSpeechLevel: level > floor)]
         }
         let framesPerWindow = max(1, Int((min(rate, 1e12) * Self.windowSeconds).rounded()))
         let count = (frames + framesPerWindow - 1) / framesPerWindow
@@ -276,7 +495,11 @@ public struct VoiceEndpointingDetector: Sendable {
             let first = index * frames / count
             let end = (index + 1) * frames / count
             let level = ChunkRMSLevel.rms(of: samples[(first * channels)..<(end * channels)])
-            return Window(nanos: Self.nanos(frames: end - first, sampleRate: rate), isSpeechLevel: level > floor)
+            return Window(
+                nanos: Self.nanos(frames: end - first, sampleRate: rate),
+                level: level,
+                isSpeechLevel: level > floor
+            )
         }
     }
 
@@ -304,5 +527,9 @@ private extension UInt64 {
     func saturatingAdding(_ other: UInt64) -> UInt64 {
         let (sum, overflowed) = addingReportingOverflow(other)
         return overflowed ? .max : sum
+    }
+
+    func saturatingSubtracting(_ other: UInt64) -> UInt64 {
+        self >= other ? self - other : 0
     }
 }

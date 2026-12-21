@@ -339,7 +339,9 @@ enum DecisionSupport {
     /// Encodes a JSON object without escaping slashes (matches the bench wire).
     static func encodeJSON(_ payload: [String: Any]) throws -> Data {
         do {
-            return try JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes])
+            // Sorted keys: the same request is the same bytes on every call (Swift dictionaries have no stable
+            // order), and the fixed `questions` come before the changing `state` in the body.
+            return try JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes, .sortedKeys])
         } catch {
             throw VersaillesError.invalidInput("decision payload is not valid JSON: \(Redactor.redact(error.localizedDescription))")
         }

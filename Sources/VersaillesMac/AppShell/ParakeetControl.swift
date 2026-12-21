@@ -11,16 +11,44 @@ import enum VersaillesRuntime.ParakeetModelState
 final class ParakeetControl {
     typealias Status = ParakeetCard.Status
     let service: ParakeetService
+    private let defaults: UserDefaults
     private(set) var status: Status = .unavailable
+    private(set) var keepVoiceModelLoaded: Bool
     private var transfer: Task<Void, Never>?
+    private var residencyUpdate: Task<Void, Never>?
     private(set) var pendingRemoval = false
     enum PreparationError: Error { case timedOut }
     private var cancelWarmup: (() -> Void)?
     var preparing: Bool { cancelWarmup != nil }
 
-    init(service: ParakeetService) { self.service = service }
+    init(service: ParakeetService, defaults: UserDefaults = .standard) {
+        self.service = service
+        self.defaults = defaults
+        keepVoiceModelLoaded = VoiceModelResidency.keepVoiceModelLoaded(in: defaults)
+    }
+
+    func refreshVoiceResidency() {
+        keepVoiceModelLoaded = VoiceModelResidency.keepVoiceModelLoaded(in: defaults)
+    }
+
+    /// Writes `keepVoiceModelLoaded` immediately and notifies the loaded Parakeet provider in order.
+    @discardableResult
+    func setKeepVoiceModelLoaded(_ keep: Bool) -> Task<Void, Never>? {
+        guard keepVoiceModelLoaded != keep else { return nil }
+        keepVoiceModelLoaded = keep
+        VoiceModelResidency.setKeepVoiceModelLoaded(keep, in: defaults)
+        let previous = residencyUpdate
+        let notify = service.voiceResidencyChanged
+        let task = Task {
+            await previous?.value
+            await notify()
+        }
+        residencyUpdate = task
+        return task
+    }
 
     func observe() async {
+        refreshVoiceResidency()
         // The manager stream yields its cached value first. Validate the
         // files before subscribing so a previous installation starts ready.
         let verified = await service.current()
@@ -66,6 +94,49 @@ final class ParakeetControl {
 
     func cancelPreparation() { cancelWarmup?() }
 
+    // MARK: Compiled-cache warmth
+
+    /// Core ML keeps the compiled Neural Engine programs on disk, outside the app's control, in
+    /// `~/Library/Caches/<bundle id>/com.apple.e5rt.e5bundlecache`. That cache costs no RAM and
+    /// survives restarts, but it is rebuilt after an app or OS update and the system may purge
+    /// it. One background load puts it back so the ~19 s cold load happens at most once.
+    static let warmStampKey = "Versailles.parakeetWarmStamp"
+
+    static func warmStamp(bundle: Bundle = .main, os: ProcessInfo = .processInfo) -> String {
+        let version = bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "dev"
+        let binary = bundle.executableURL.flatMap { try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate }
+        return "\(version)|\(binary?.timeIntervalSince1970 ?? 0)|\(os.operatingSystemVersionString)"
+    }
+
+    static func compiledCacheDirectory(bundle: Bundle = .main) -> URL? {
+        guard let id = bundle.bundleIdentifier,
+              let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return nil }
+        return caches.appendingPathComponent(id).appendingPathComponent("com.apple.e5rt.e5bundlecache")
+    }
+
+    static func compiledCacheLooksEmpty(_ directory: URL?) -> Bool {
+        guard let directory else { return false }
+        let contents = try? FileManager.default.contentsOfDirectory(atPath: directory.path)
+        return contents?.isEmpty ?? true
+    }
+
+    /// Runs one load in the background when the model is installed and the cache is stale
+    /// (first run, app/OS updated, or cache gone). The runtime unloads itself afterwards.
+    func warmCompiledCacheIfNeeded(defaults: UserDefaults = .standard, stamp: String = ParakeetControl.warmStamp(),
+                                   cacheDirectory: URL? = ParakeetControl.compiledCacheDirectory()) async {
+        guard !preparing, !pendingRemoval, await service.current() == .ready else { return }
+        let stale = defaults.string(forKey: Self.warmStampKey) != stamp
+        guard stale || Self.compiledCacheLooksEmpty(cacheDirectory) else { return }
+        await warmInBackground(defaults: defaults, stamp: stamp)
+    }
+
+    func warmInBackground(defaults: UserDefaults = .standard, stamp: String = ParakeetControl.warmStamp()) async {
+        do {
+            try await service.warmUp()
+            defaults.set(stamp, forKey: Self.warmStampKey)
+        } catch {}
+    }
+
     func download() {
         guard transfer == nil && !pendingRemoval else { return }
         switch status {
@@ -79,6 +150,7 @@ final class ParakeetControl {
                 try Task.checkCancellation()
                 try await service.download()
                 status = await service.current()
+                if status == .ready { Task.detached(priority: .utility) { [self] in await warmInBackground() } }
             } catch {
                 if Task.isCancelled { status = await service.current() }
                 else if case .failed = status { return }
@@ -119,6 +191,31 @@ struct ParakeetService: Sendable {
     let remove: @Sendable () async throws -> Void
     let warmUp: @Sendable () async throws -> Void
     let readyProvider: @Sendable () async -> (any SpeechToTextProvider)?
+    let voiceResidencyChanged: @Sendable () async -> Void
+
+    init(
+        attribution: String,
+        size: Int64,
+        current: @escaping @Sendable () async -> Status,
+        changes: @escaping @Sendable () async -> AsyncStream<Status>,
+        download: @escaping @Sendable () async throws -> Void,
+        cancel: @escaping @Sendable () async -> Void,
+        remove: @escaping @Sendable () async throws -> Void,
+        warmUp: @escaping @Sendable () async throws -> Void,
+        readyProvider: @escaping @Sendable () async -> (any SpeechToTextProvider)?,
+        voiceResidencyChanged: @escaping @Sendable () async -> Void = {}
+    ) {
+        self.attribution = attribution
+        self.size = size
+        self.current = current
+        self.changes = changes
+        self.download = download
+        self.cancel = cancel
+        self.remove = remove
+        self.warmUp = warmUp
+        self.readyProvider = readyProvider
+        self.voiceResidencyChanged = voiceResidencyChanged
+    }
 }
 
 extension ParakeetService: ParakeetModelAvailabilityProvider {

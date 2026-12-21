@@ -67,8 +67,18 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
     public var onPlannerCall: (@Sendable (TextModelCallReport) -> Void)?
     /// Told how each decision call went (ids, ms, image metadata, outcome tag), for the log; never the utterance or screen content.
     public var onDecisionCall: (@Sendable (DecisionCallReport) -> Void)?
+    /// Starts a generic planner draft after a stable partial; the final turn validates it before use.
+    public var plannerSpeculationEnabled: Bool
+    /// Told when a paid planner draft starts, is reused by the final, or is thrown away, for the log: counts and
+    /// reasons only, never the words (`PlannerSpeculationEvent.logLine`).
+    public var onSpeculation: (@Sendable (PlannerSpeculationEvent) -> Void)?
+    private let plannerSpeculation = SpeculativePlannerCoordinator()
+    /// The `round` a speculative planner call reports in the log (`planner call … round=-2`).
+    static let speculativeRound = -2
     /// Internal clock seam for deterministic timeout tests (no public API change).
     var decisionClock: RouterClock = .continuous
+    /// Internal clock seam for deterministic planner-speculation tests (no public API change).
+    var speculationClock: SpeculationClock = .continuous
     /// Internal clock seam for the wait on the text model, like `decisionClock` (no public API change).
     var textModelWaitClock: TextModelWaitClock = .continuous
 
@@ -79,8 +89,10 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         generator: (any GeneratorProvider)? = nil,
         plannerPromptBuilder: PlannerPromptBuilder = PlannerPromptBuilder(),
         planParser: StreamingPlanParser = StreamingPlanParser(),
-        decisionBatchBuilder: DecisionBatchBuilder = DecisionBatchBuilder()
+        decisionBatchBuilder: DecisionBatchBuilder = DecisionBatchBuilder(),
+        plannerSpeculationEnabled: Bool = PlannerSpeculationSettings.isEnabled()
     ) {
+        self.plannerSpeculationEnabled = plannerSpeculationEnabled
         self.configuration = configuration
         self.fastPath = fastPath
         self.decisionProvider = decisionProvider
@@ -117,6 +129,25 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         context: RouterSessionContext,
         speculated: PreparedRoute?
     ) async throws -> RouteDecision {
+        let speculation = await plannerSpeculation.candidate(
+            matching: speculated,
+            snapshot: snapshot,
+            generation: context.snapshotGeneration,
+            historyCount: context.actionHistory.count,
+            report: onSpeculation
+        )
+        // A draft the final does not take (another route, different text, changed screen) is cancelled here.
+        defer {
+            if case let .speculativePlanner(draft) = speculation?.payload {
+                if draft.cancel() {
+                    let sameWords = draft.partialText == SpeculativePlannerCoordinator.normalized(transcript.text)
+                    onSpeculation?(.discarded(sameWords ? .route : .final))
+                } else if draft.isTaken {
+                    onSpeculation?(.reused)
+                }
+            }
+        }
+        let speculated = speculation
         let clock = ContinuousClock()
         var metrics = RoutingMetrics()
         let started = clock.now
@@ -200,7 +231,8 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
             return .planned(Self.stream(of: planned), metrics: metrics)
 
         case .planner:
-            let prefetchedPlanner: GenerationRequest?
+            var prefetchedPlanner: GenerationRequest?
+            var prefetchedStream: SpeculativePlannerStream?
             if let speculated,
                Self.isCompatible(
                    speculated: speculated,
@@ -208,12 +240,17 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
                    expectedRoute: .planner,
                    stop: fast.stop,
                    hasScreenImage: hasScreenImage
-               ),
-               case let .planner(preparedRequest) = speculated.payload {
-                prefetchedPlanner = preparedRequest
-                metrics.reusedSpeculation = true
-            } else {
-                prefetchedPlanner = nil
+               ) {
+                switch speculated.payload {
+                case let .planner(preparedRequest):
+                    prefetchedPlanner = preparedRequest
+                    metrics.reusedSpeculation = true
+                case let .speculativePlanner(stream):
+                    prefetchedStream = stream
+                    metrics.reusedSpeculation = true
+                default:
+                    break
+                }
             }
             return try await plannerDecision(
                 transcript: transcript,
@@ -221,6 +258,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
                 screenImage: screenImage,
                 context: context,
                 prefetched: prefetchedPlanner,
+                prefetchedStream: prefetchedStream,
                 metrics: &metrics,
                 started: started,
                 clock: clock
@@ -537,6 +575,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         screenImage: ImagePayload?,
         context: RouterSessionContext,
         prefetched: GenerationRequest?,
+        prefetchedStream: SpeculativePlannerStream? = nil,
         metrics: inout RoutingMetrics,
         started: ContinuousClock.Instant,
         clock: ContinuousClock
@@ -550,6 +589,10 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
                 message: SpokenMessages.noScreenToPlan(),
                 metrics: metrics
             )
+        }
+        if let prefetchedStream, let stream = prefetchedStream.take() {
+            metrics.totalDuration = started.duration(to: clock.now)
+            return .planned(stream, metrics: metrics)
         }
         let generationRequest: GenerationRequest
         if let prefetched {
@@ -976,8 +1019,43 @@ extension TurnRouterEngine: TurnRouter {
             utteranceFraction: nil
         ) {
         case let .probableRoute(prepared):
+            guard plannerSpeculationEnabled, generator != nil, context.snapshot != nil else { return prepared }
+            // Only a request the planner answers whole from this screen is drafted. A compound request
+            // ("abre o Notas e …") first runs its local step and plans the rest from the screen it leaves, so
+            // a draft over the current screen would be paid for and thrown away.
+            guard prepared.route == .planner, case .planner = prepared.payload,
+                  transcript.mentionedApplications.isEmpty,
+                  fastPath.evaluate(
+                      transcript: transcript, sessionOpen: context.sessionOpen,
+                      snapshot: context.snapshot, lastActionLine: context.history.last?.redactedLine
+                  ).actions.isEmpty else {
+                await plannerSpeculation.cancel(report: onSpeculation)
+                return prepared
+            }
+            await plannerSpeculation.update(prepared: prepared, report: onSpeculation, clock: speculationClock) { [generator, planParser, textModelWait, onPlannerCall, textModelWaitClock] request, text in
+                guard let generator, let snapshot = context.snapshot else { return nil }
+                let events = TextModelWait.guarding(
+                    generator.generate(request),
+                    limits: textModelWait,
+                    providerID: generator.id.rawValue,
+                    providerName: generator.displayName,
+                    round: Self.speculativeRound,
+                    report: onPlannerCall,
+                    clock: textModelWaitClock
+                )
+                return SpeculativePlannerStream(
+                    request: request,
+                    partialText: text,
+                    historyCount: context.history.count,
+                    events: events,
+                    parser: planParser,
+                    snapshot: snapshot,
+                    snapshotGeneration: context.snapshotGeneration
+                )
+            }
             return prepared
         case .pending, .addressed, .ignore:
+            await plannerSpeculation.cancel(report: onSpeculation)
             return nil
         }
     }

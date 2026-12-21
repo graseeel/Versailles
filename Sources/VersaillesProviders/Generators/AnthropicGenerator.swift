@@ -33,6 +33,8 @@ public struct AnthropicGenerator: GeneratorProvider, Sendable {
         /// more without it (see `effortLadder`).
         /// https://docs.claude.com/en/docs/build-with-claude/effort
         public var reasoningEffort: String?
+        /// Marks the system prompt as a cacheable prefix (`cache_control`); see `systemPayload`.
+        public var promptCaching: Bool
 
         public init(
             id: ProviderID = ProviderID(rawValue: "anthropic"),
@@ -45,7 +47,8 @@ public struct AnthropicGenerator: GeneratorProvider, Sendable {
             extraHeaders: [String: String] = [:],
             timeout: Duration? = nil,
             capabilities: Set<Capability> = [.textInput, .imageInput, .textGeneration, .streamingOutput],
-            reasoningEffort: String? = "low"
+            reasoningEffort: String? = "low",
+            promptCaching: Bool = true
         ) {
             self.id = id
             self.displayName = displayName
@@ -58,6 +61,7 @@ public struct AnthropicGenerator: GeneratorProvider, Sendable {
             self.timeout = timeout
             self.capabilities = capabilities
             self.reasoningEffort = reasoningEffort
+            self.promptCaching = promptCaching
         }
     }
 
@@ -73,6 +77,11 @@ public struct AnthropicGenerator: GeneratorProvider, Sendable {
     public init(configuration: Configuration, transport: any HTTPTransport = URLSessionTransport()) {
         self.configuration = configuration
         self.transport = transport
+    }
+
+    public func warmUp() async {
+        guard let host = configuration.baseURL.host, !host.isEmpty else { return }
+        await transport.warmUp(host: host, port: configuration.baseURL.port ?? 443)
     }
 
     public func generate(_ request: GenerationRequest) -> AsyncThrowingStream<GenerationEvent, Error> {
@@ -207,7 +216,7 @@ public struct AnthropicGenerator: GeneratorProvider, Sendable {
         ]
 
         if let system = GeneratorSupport.systemText(from: base.messages) {
-            payload["system"] = system
+            payload["system"] = systemPayload(system, configuration: configuration)
         }
         if let temperature = base.temperature {
             payload["temperature"] = temperature
@@ -243,6 +252,16 @@ public struct AnthropicGenerator: GeneratorProvider, Sendable {
             body: body,
             timeout: configuration.timeout
         )
+    }
+
+    /// The system prompt, marked as the end of a cacheable prefix when `promptCaching` is on: one text block with
+    /// `cache_control: {"type": "ephemeral"}` (5-minute cache, refreshed on each hit). The planner keeps every
+    /// request-dependent part out of the system message, so this prefix is the same bytes on every call. Below the
+    /// model's minimum (512 tokens on the 5.5 models) the API simply does not cache; the request is not refused.
+    /// https://platform.claude.com/docs/en/build-with-claude/prompt-caching
+    static func systemPayload(_ system: String, configuration: Configuration) -> Any {
+        guard configuration.promptCaching else { return system }
+        return [["type": "text", "text": system, "cache_control": ["type": "ephemeral"]] as [String: Any]]
     }
 
     private static func encodeToolChoice(_ choice: ToolChoice) -> [String: Any] {
@@ -294,6 +313,9 @@ public struct AnthropicGenerator: GeneratorProvider, Sendable {
                 if let usage = message["usage"] as? [String: Any] {
                     if let inputTokens = GeneratorSupport.intValue(usage["input_tokens"]) {
                         state.inputTokens = inputTokens
+                    }
+                    if let cached = GeneratorSupport.intValue(usage["cache_read_input_tokens"]) {
+                        state.cachedInputTokens = cached
                     }
                     if let outputTokens = GeneratorSupport.intValue(usage["output_tokens"]) {
                         state.outputTokens = outputTokens
@@ -358,6 +380,9 @@ public struct AnthropicGenerator: GeneratorProvider, Sendable {
             if let usage = json["usage"] as? [String: Any] {
                 if let inputTokens = GeneratorSupport.intValue(usage["input_tokens"]) {
                     state.inputTokens = inputTokens
+                }
+                if let cached = GeneratorSupport.intValue(usage["cache_read_input_tokens"]) {
+                    state.cachedInputTokens = cached
                 }
                 if let outputTokens = GeneratorSupport.intValue(usage["output_tokens"]) {
                     state.outputTokens = outputTokens

@@ -14,11 +14,11 @@ public enum VoiceEvent: Hashable, Sendable {
     /// confused with ``speechStarted(_:)``, which is the *assistant's* own speech
     /// (TTS).
     ///
-    /// It is raised from the microphone signal, wherever it comes from. While the
-    /// assistant is speaking, echo that voice processing did not cancel (the
-    /// "Reduzir ruído" option off, or an echo it does not cover) can raise it too,
-    /// so a consumer that must react only to the person should ignore it while
-    /// the assistant is speaking and use ``bargeInDetected`` for that case.
+    /// It is raised from the microphone signal. When silence ends the turn (not
+    /// held to talk), what the microphone hears while the assistant speaks is held
+    /// back (mostly the reply itself, wherever voice processing did not cancel it):
+    /// it is raised then only after ``bargeInDetected``, the person talking over
+    /// the reply. Held to talk, it is raised from everything the microphone hears.
     case userSpeechStarted
     /// The user finished speaking; the final transcript (if any) was delivered.
     case endpointReached
@@ -28,6 +28,21 @@ public enum VoiceEvent: Hashable, Sendable {
     case speechStarted(String)
     /// The assistant finished speaking (normally or via cancellation).
     case speechFinished
+}
+
+protocol VoicePipelineClock: Sendable {
+    var now: ContinuousClock.Instant { get }
+    func sleep(for duration: Duration) async throws
+}
+
+private struct ContinuousVoicePipelineClock: VoicePipelineClock {
+    private let clock = ContinuousClock()
+
+    var now: ContinuousClock.Instant { clock.now }
+
+    func sleep(for duration: Duration) async throws {
+        try await Task.sleep(for: duration)
+    }
 }
 
 /// Portable voice pipeline: microphone → STT with endpointing, and
@@ -60,14 +75,17 @@ public enum VoiceEvent: Hashable, Sendable {
 /// ## Barge-in and echo suppression
 ///
 /// While TTS audio plays, the microphone keeps running (full duplex must be
-/// enabled by the concrete `AudioInput` implementation). If the input level
-/// stays above `speechThreshold` after the echo-suppression window, the
-/// pipeline stops playback immediately and emits
-/// ``VoiceEvent/bargeInDetected``. Energy arriving during the first
-/// `echoSuppressionWindow` after playback starts is treated as echo of the
-/// assistant's own voice and never barges in. The window is time-based rather
-/// than level-comparative because the platform contract exposes no output
-/// level (see `docs/arquitetura/notas-2/lully.md`).
+/// enabled by the concrete `AudioInput` implementation). Energy arriving during
+/// the first `echoSuppressionWindow` after playback starts is treated as echo of
+/// the assistant's own voice and never barges in; it seeds an echo reference
+/// (see ``BargeInGate``). After the window, if the input level stays above
+/// `max(speechThreshold, bargeInEchoMargin × echo reference)` for
+/// `bargeInMinimumSpeechDuration`, the pipeline stops playback immediately and
+/// emits ``VoiceEvent/bargeInDetected``. The reference comes from the microphone
+/// itself because the platform contract exposes no output level (see
+///); on the Mac the voice is also played
+/// through the microphone's own engine while it listens with voice processing,
+/// so the system cancels the echo before it reaches this gate.
 ///
 /// ## Microphone processing
 ///
@@ -76,7 +94,7 @@ public enum VoiceEvent: Hashable, Sendable {
 /// `UserDefaults` (see ``VoiceInputSettings``), and opens the microphone with
 /// the matching `voiceProcessing` flag. With it off, nothing cancels the echo of the
 /// assistant's own voice, so barge-in depends only on the level threshold and
-/// the echo-suppression window above; see `docs/arquitetura/notas-2/lalande.md`.
+/// the echo-suppression window above.
 ///
 /// ## Lifecycle
 ///
@@ -125,11 +143,11 @@ public actor VoicePipeline {
     /// Errors raised during listening (STT/audio stream failures or failed
     /// `append`/`finishInput`). Fatal listening errors are emitted only after
     /// listening has returned to `isListeningNow == false` with the microphone
-    /// stopped and the session cancelled (Dangeau R3b).
+    /// stopped and the session cancelled.
     ///
     /// Kept as a separate stream rather than a new `VoiceEvent` case to avoid
     /// breaking exhaustive switches in `SessionCoordinator` (owned outside
-    /// `Voice/`); see `docs/arquitetura/notas-2/lully.md` for wiring notes.
+    /// `Voice/`).
     public let errors: AsyncStream<VersaillesError>
 
     private var session: (any SpeechToTextSession)?
@@ -143,16 +161,42 @@ public actor VoicePipeline {
     private var isMuted = false
     private var speechGeneration: UInt64 = 0
     private var detector = VoiceEndpointingDetector()
-    private var speechStartedAt: ContinuousClock.Instant?
-    private let clock = ContinuousClock()
+    /// Echo versus person while the assistant speaks (#29). Active exactly while `isSpeaking`.
+    private var bargeIn = BargeInGate()
+    /// Barge-ins so far: the listening loop tells a reply the person talked over from one that ended.
+    private var bargeIns: UInt64 = 0
+    /// How much of what the microphone heard while a reply played is handed on at a barge-in: the
+    /// person's first words, which came before the gate could decide (``ReplyHeldAudio``).
+    static let heldAudioBeforeBargeIn: Duration = .milliseconds(400)
+    private let clock: any VoicePipelineClock
+    /// Hold to talk: silence does not end the utterance, `finishUtterance()` does.
+    private var manualEndpointing = false
+    /// The listening generation `finishUtterance()` asked to end.
+    private var finishingGeneration: UInt64?
 
+    /// `configuration` defaults to ``VoiceEndpointingConfiguration/load(from:)``: the defaults,
+    /// unless a measurement override was saved (#28).
     public init(
         dependencies: Dependencies,
-        configuration: VoiceEndpointingConfiguration = .default
+        configuration: VoiceEndpointingConfiguration = .load()
+    ) {
+        self.init(
+            dependencies: dependencies,
+            configuration: configuration,
+            clock: ContinuousVoicePipelineClock()
+        )
+    }
+
+    init(
+        dependencies: Dependencies,
+        configuration: VoiceEndpointingConfiguration,
+        clock: any VoicePipelineClock
     ) {
         self.dependencies = dependencies
         self.configuration = configuration
+        self.clock = clock
         self.detector = VoiceEndpointingDetector(configuration: configuration)
+        self.bargeIn = BargeInGate(configuration: configuration)
         let (events, eventsContinuation) = AsyncStream<VoiceEvent>.makeStream(bufferingPolicy: .bufferingNewest(64))
         let (level, levelContinuation) = AsyncStream<Float>.makeStream(bufferingPolicy: .bufferingNewest(64))
         let (errors, errorsContinuation) = AsyncStream<VersaillesError>.makeStream(bufferingPolicy: .bufferingNewest(64))
@@ -198,6 +242,11 @@ public actor VoicePipeline {
             await session.cancel()
             return
         }
+        // The caller gave up while the session was being made: never open the microphone for nobody.
+        if Task.isCancelled {
+            await session.cancel()
+            throw CancellationError()
+        }
 
         let stream: AsyncThrowingStream<AudioChunk, Error>
         do {
@@ -205,7 +254,7 @@ public actor VoicePipeline {
                 dependencies.voiceInput().inputConfiguration(format: format)
             )
         } catch {
-            // Compensate on failure so the STT session never leaks (Dangeau B8).
+            // Compensate on failure so the STT session never leaks.
             await session.cancel()
             throw error
         }
@@ -218,6 +267,15 @@ public actor VoicePipeline {
             }
             await session.cancel()
             return
+        }
+
+        // The caller gave up while the microphone was opening (a tap on the shortcut), too late for the audio
+        // input to abort on its own: close it now instead of listening until the caller's stop (21/12/2026).
+        // The generation is still this start's, so no newer capture can be the one stopped.
+        if Task.isCancelled {
+            await dependencies.audioInput.stop()
+            await session.cancel()
+            throw CancellationError()
         }
 
         self.session = session
@@ -263,6 +321,25 @@ public actor VoicePipeline {
     /// Whether the microphone is currently open.
     public var isListeningNow: Bool { isListening }
 
+    /// Hold to talk. While on, a pause in the speech does not end the utterance (the detector's endpoint is
+    /// ignored); the person ends it by releasing the shortcut, which calls ``finishUtterance()``.
+    /// `userSpeechStarted` is still emitted, and what the microphone hears while a reply plays still reaches
+    /// the detector and the recognizer: the key, not the voice, opened the turn.
+    public func setManualEndpointing(_ manual: Bool) {
+        manualEndpointing = manual
+    }
+
+    /// Ends the current utterance now: closes the microphone, lets the audio already captured reach the
+    /// recognizer, then emits the final transcript(s) and `.endpointReached`, as a detected endpoint would.
+    /// Listening is over afterwards (`isListeningNow == false`). Does nothing when not listening.
+    public func finishUtterance() async {
+        guard isListening, listenTask != nil else { return }
+        finishingGeneration = listenGeneration
+        // Ends the chunk stream after the chunks it already holds: the listening loop drains them, then sees
+        // the request and finishes the recognizer's input.
+        await dependencies.audioInput.stop()
+    }
+
     /// Whether TTS playback is currently running.
     public var isSpeakingNow: Bool { isSpeaking }
 
@@ -280,7 +357,7 @@ public actor VoicePipeline {
             let task = speechTask
             speechTask = nil
             isSpeaking = false
-            speechStartedAt = nil
+            bargeIn.end()
             task?.cancel()
             eventsContinuation.yield(.speechFinished)
             if let output = dependencies.audioOutput {
@@ -311,7 +388,7 @@ public actor VoicePipeline {
         speechGeneration &+= 1
         let generation = speechGeneration
         isSpeaking = true
-        speechStartedAt = clock.now
+        bargeIn.begin(at: clock.now)
         eventsContinuation.yield(.speechStarted(trimmed))
 
         let chunks = tts.synthesize(trimmed, voice: voice, locale: locale)
@@ -347,10 +424,11 @@ public actor VoicePipeline {
     private func stopSpeakingInternal(emitBargeIn: Bool) async {
         guard isSpeaking || speechTask != nil else { return }
         speechGeneration &+= 1
+        if emitBargeIn { bargeIns &+= 1 }
         let task = speechTask
         speechTask = nil
         isSpeaking = false
-        speechStartedAt = nil
+        bargeIn.end()
         task?.cancel()
         if let output = dependencies.audioOutput {
             await output.stop()
@@ -376,25 +454,27 @@ public actor VoicePipeline {
     private func finishSpeaking(generation: UInt64) {
         guard isSpeaking, speechGeneration == generation else { return }
         isSpeaking = false
-        speechStartedAt = nil
+        bargeIn.end()
         speechTask = nil
         eventsContinuation.yield(.speechFinished)
     }
 
     /// Records a level sample for barge-in detection. Returns `true` when a
     /// barge-in fired (playback was stopped and the events emitted).
+    ///
+    /// The decision is ``BargeInGate``'s: past the echo-suppression window, the level must stay
+    /// above both `speechThreshold` and `bargeInEchoMargin` times the echo heard so far in this
+    /// utterance, for `bargeInMinimumSpeechDuration`.
     private func noteLevel(_ value: Float) async -> Bool {
-        guard isSpeaking, let startedAt = speechStartedAt else { return false }
-        let elapsed = startedAt.duration(to: clock.now)
-        guard elapsed >= configuration.echoSuppressionWindow else { return false }
-        guard value > configuration.speechThreshold else { return false }
+        guard isSpeaking, bargeIn.isActive else { return false }
+        guard bargeIn.note(level: value, at: clock.now) else { return false }
         await stopSpeakingInternal(emitBargeIn: true)
         return true
     }
 
     /// Box that lets the transcript forwarder hand transcripts to the audio
     /// pump without actor-isolation hops per chunk, and wake the pump
-    /// immediately when a final transcript arrives (Dangeau B3).
+    /// immediately when a final transcript arrives.
     private final class PendingTranscripts: @unchecked Sendable {
         private let lock = NSLock()
         private var queue: [Transcript] = []
@@ -511,7 +591,7 @@ public actor VoicePipeline {
                 }
             } catch {
                 // Do not invent fake empty transcripts on stream errors or
-                // cancellation (Dangeau B9). Route terminal failures through
+                // cancellation. Route terminal failures through
                 // the single generation-guarded teardown/publication path (R7).
                 await self?.handleListeningFailure(error, session: session, generation: generation)
             }
@@ -524,7 +604,8 @@ public actor VoicePipeline {
         }
 
         do {
-            for try await chunk in stream {
+            var held = ReplyHeldAudio(limit: Self.heldAudioBeforeBargeIn)
+            listening: for try await chunk in stream {
                 if Task.isCancelled { break }
                 for transcript in pending.drain() {
                     eventsContinuation.yield(.transcript(transcript))
@@ -532,40 +613,98 @@ public actor VoicePipeline {
                 let level = ChunkRMSLevel.level(of: chunk)
                 levelContinuation.yield(level)
                 _ = await noteLevel(level)
-                let activity = detector.ingest(chunk)
-                if case .userSpeechStarted? = activity {
-                    eventsContinuation.yield(.userSpeechStarted)
+                if !manualEndpointing, isSpeaking {
+                    // A reply plays and nobody talked over it yet: what the microphone hears is held.
+                    held.keep(chunk, bargeIns: bargeIns)
+                    continue
                 }
-                do {
-                    try await session.append(chunk)
-                } catch {
-                    await handleListeningFailure(error, session: session, generation: generation)
-                    break
-                }
-                if case .endpointReached? = activity {
-                    do {
-                        try await session.finishInput()
-                    } catch {
-                        // Do not swallow finishInput() failures: tear down
-                        // listening cleanly and publish the error instead of
-                        // leaving a dead session with isListeningNow == true
-                        // (Dangeau R3b).
-                        await handleListeningFailure(error, session: session, generation: generation)
-                        break
+                // The person talked over the reply: what was held starts with their first words.
+                // The reply ended without that: it was the reply, and it is dropped.
+                for next in held.release(bargeIns: bargeIns) + [chunk] {
+                    guard await forward(next, session: session, pending: pending, generation: generation) else {
+                        break listening
                     }
-                    // Wake immediately once the provider delivers the final,
-                    // or after `finalDrainTimeout` if none arrives (B3).
-                    await pending.waitForFinal(timeout: configuration.finalDrainTimeout)
-                    for transcript in pending.drainAndResetFinal() {
-                        eventsContinuation.yield(.transcript(transcript))
-                    }
-                    detector.reset()
-                    eventsContinuation.yield(.endpointReached)
                 }
+            }
+            if finishingGeneration == generation, listenGeneration == generation {
+                await finishRequestedUtterance(session: session, pending: pending, generation: generation)
             }
         } catch {
             await handleListeningFailure(error, session: session, generation: generation)
         }
+    }
+
+    /// Hands one chunk to the detector and the recognizer, and ends the utterance at a detected endpoint
+    /// (unless held to talk). False when listening must stop: the recognizer failed.
+    private func forward(
+        _ chunk: AudioChunk, session: any SpeechToTextSession, pending: PendingTranscripts, generation: UInt64
+    ) async -> Bool {
+        let activity = detector.ingest(chunk)
+        if case .userSpeechStarted? = activity {
+            eventsContinuation.yield(.userSpeechStarted)
+        }
+        do {
+            try await session.append(chunk)
+        } catch {
+            await handleListeningFailure(error, session: session, generation: generation)
+            return false
+        }
+        if case .endpointReached? = activity, manualEndpointing {
+            // Held to talk: a pause is not the end. The person's release is.
+            detector.reset()
+        } else if case .endpointReached? = activity {
+            do {
+                try await session.finishInput()
+            } catch {
+                // Do not swallow finishInput() failures: tear down
+                // listening cleanly and publish the error instead of
+                // leaving a dead session with isListeningNow == true
+                //.
+                await handleListeningFailure(error, session: session, generation: generation)
+                return false
+            }
+            // Wake immediately once the provider delivers the final,
+            // or after `finalDrainTimeout` if none arrives (B3).
+            await pending.waitForFinal(timeout: configuration.finalDrainTimeout)
+            for transcript in pending.drainAndResetFinal() {
+                eventsContinuation.yield(.transcript(transcript))
+            }
+            detector.reset()
+            eventsContinuation.yield(.endpointReached)
+        }
+        return true
+    }
+
+    /// The end of a `finishUtterance()`: the microphone is closed and its last chunks were appended.
+    private func finishRequestedUtterance(
+        session: any SpeechToTextSession,
+        pending: PendingTranscripts,
+        generation: UInt64
+    ) async {
+        finishingGeneration = nil
+        do {
+            try await session.finishInput()
+        } catch {
+            await handleListeningFailure(error, session: session, generation: generation)
+            return
+        }
+        await pending.waitForFinal(timeout: configuration.finalDrainTimeout)
+        for transcript in pending.drainAndResetFinal() {
+            eventsContinuation.yield(.transcript(transcript))
+        }
+        // A stop() that crossed the wait already tore listening down and emits nothing more.
+        guard listenGeneration == generation, isListening else { return }
+        listenGeneration &+= 1
+        startingListenToken = nil
+        isListening = false
+        let oldLevelTask = levelTask
+        listenTask = nil
+        levelTask = nil
+        self.session = nil
+        oldLevelTask?.cancel()
+        detector.reset()
+        await session.cancel()
+        eventsContinuation.yield(.endpointReached)
     }
 
     private static func wrapError(_ error: any Error) -> VersaillesError {
@@ -604,7 +743,7 @@ public actor VoicePipeline {
         listenGeneration &+= 1
         // Release the in-flight start slot so a new start() immediately after
         // stop() is not silently dropped while an aborted start() is still
-        // suspended in makeSession/audioInput.start (Dangeau R1).
+        // suspended in makeSession/audioInput.start.
         startingListenToken = nil
         let wasListening = isListening
         isListening = false
@@ -624,11 +763,11 @@ public actor VoicePipeline {
             await oldSession.cancel()
         }
         // Wait briefly for cancelled tasks to unwind so no old loop emits
-        // chunks or events after stop() returns (Dangeau B8).
+        // chunks or events after stop() returns.
         await awaitTasksWithTimeout([oldListenTask, oldLevelTask].compactMap { $0 }, timeout: .milliseconds(500))
     }
 
-    /// Resume-once box for unstructured teardown timeout races (Dangeau R4).
+    /// Resume-once box for unstructured teardown timeout races.
     private final class TimeoutGate: @unchecked Sendable {
         private let lock = NSLock()
         private var resumed = false
@@ -707,7 +846,7 @@ public actor VoicePipeline {
                 }
                 let timerTask = Task {
                     do {
-                        try await Task.sleep(for: timeout)
+                        try await clock.sleep(for: timeout)
                         gate.finish()
                     } catch {
                         // Cancelled because tasks finished first.
@@ -718,5 +857,54 @@ public actor VoicePipeline {
         } onCancel: {
             gate.finish()
         }
+    }
+}
+
+/// What the microphone hears while a reply plays and silence ends the turn. Without echo cancellation it is
+/// mostly the reply itself: handed to the detector it would open a turn, to the recognizer it would become
+/// the request. So it waits here, and only the last `limit` of it is kept. When the person talks over the
+/// reply (a barge-in, decided by ``BargeInGate``), that holds the start of their words and is handed on;
+/// when the reply ends without one, it is dropped.
+struct ReplyHeldAudio {
+    /// Bound for chunks whose length cannot be read (an unknown format): about a second of 20 ms chunks.
+    static let maximumChunks = 50
+
+    let limit: Duration
+    private var chunks: [AudioChunk] = []
+    private var heldDuration: Duration = .zero
+    private var bargeInsWhenHoldingBegan: UInt64?
+
+    init(limit: Duration) {
+        self.limit = limit
+    }
+
+    /// Keeps `chunk`, dropping the oldest beyond `limit`. `bargeIns` is the pipeline's count of barge-ins.
+    mutating func keep(_ chunk: AudioChunk, bargeIns: UInt64) {
+        if bargeInsWhenHoldingBegan == nil { bargeInsWhenHoldingBegan = bargeIns }
+        chunks.append(chunk)
+        heldDuration += Self.duration(of: chunk)
+        while chunks.count > 1, heldDuration > limit || chunks.count > Self.maximumChunks {
+            heldDuration -= Self.duration(of: chunks.removeFirst())
+        }
+    }
+
+    /// The reply stopped playing: what was held when a barge-in happened since holding began, otherwise
+    /// nothing. Empties the holder either way.
+    mutating func release(bargeIns: UInt64) -> [AudioChunk] {
+        defer {
+            chunks = []
+            heldDuration = .zero
+            bargeInsWhenHoldingBegan = nil
+        }
+        guard let began = bargeInsWhenHoldingBegan, bargeIns != began else { return [] }
+        return chunks
+    }
+
+    static func duration(of chunk: AudioChunk) -> Duration {
+        let bytesPerSample = chunk.format.encoding == .pcmInt16 ? 2 : 4
+        let frames = chunk.data.count / (bytesPerSample * max(1, chunk.format.channelCount))
+        let rate = chunk.format.sampleRate
+        guard rate.isFinite, rate >= 1 else { return .zero }
+        return .nanoseconds(Int64((Double(frames) / rate * 1e9).rounded()))
     }
 }

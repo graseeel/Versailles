@@ -150,6 +150,11 @@ public struct OpenAICompatibleGenerator: GeneratorProvider, Sendable {
         self.transport = transport
     }
 
+    public func warmUp() async {
+        guard let host = configuration.baseURL.host, !host.isEmpty else { return }
+        await transport.warmUp(host: host, port: configuration.baseURL.port ?? 443)
+    }
+
     public func generate(_ request: GenerationRequest) -> AsyncThrowingStream<GenerationEvent, Error> {
         let richRequest = RichGenerationRequest(base: request)
         let transport = transport
@@ -404,6 +409,12 @@ public struct OpenAICompatibleGenerator: GeneratorProvider, Sendable {
             }
             if let completionTokens = GeneratorSupport.intValue(usage["completion_tokens"]) {
                 state.outputTokens = completionTokens
+            }
+            // OpenAI and gateways that pass it on: `prompt_tokens_details.cached_tokens` (prompt caching guide,
+            // developers.openai.com/api/docs/guides/prompt-caching). Absent means the answer did not say.
+            if let details = usage["prompt_tokens_details"] as? [String: Any],
+               let cached = GeneratorSupport.intValue(details["cached_tokens"]) {
+                state.cachedInputTokens = cached
             }
         }
 

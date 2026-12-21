@@ -102,13 +102,10 @@ public struct GeminiDecisionProvider: DecisionProvider, Sendable {
         return DecisionResponse(answers: answers, usage: usage)
     }
 
-    /// Keeps the shared transport's connection warm with a minimal question.
+    /// Opens the shared transport's connection to the Gemini host without a key or a model call (see Jev's).
     public func warmUp() async {
-        let request = DecisionRequest(
-            evidence: [NamedEvidence(key: "input", value: .text("hi"))],
-            questions: ["warm": DecisionQuestion(instructions: "Is this a greeting?", kind: .noul)]
-        )
-        _ = try? await decide(request)
+        guard let host = configuration.baseURL.host, !host.isEmpty else { return }
+        await transport.warmUp(host: host, port: configuration.baseURL.port ?? 443)
     }
 
     // MARK: - request building

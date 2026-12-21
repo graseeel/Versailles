@@ -68,6 +68,11 @@ public struct ChatGPTSubscriptionGenerator: GeneratorProvider, Sendable {
         self.transport = transport
     }
 
+    public func warmUp() async {
+        guard let host = configuration.baseURL.host, !host.isEmpty else { return }
+        await transport.warmUp(host: host, port: configuration.baseURL.port ?? 443)
+    }
+
     public func generate(_ request: GenerationRequest) -> AsyncThrowingStream<GenerationEvent, Error> {
         let sent = SentToken()
         let configuration = configuration
@@ -181,6 +186,7 @@ public struct ChatGPTSubscriptionGenerator: GeneratorProvider, Sendable {
             let usage = response?["usage"] as? [String: Any]
             state.inputTokens = GeneratorSupport.intValue(usage?["input_tokens"])
             state.outputTokens = GeneratorSupport.intValue(usage?["output_tokens"])
+            state.cachedInputTokens = GeneratorSupport.intValue((usage?["input_tokens_details"] as? [String: Any])?["cached_tokens"])
             return .init(events: [.finished(state.makeUsage())], isDone: true)
         case "response.incomplete":
             throw ChatGPTSubscriptionError.incompleteResponse

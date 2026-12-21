@@ -13,6 +13,7 @@ public actor InstalledApplicationsMonitor {
     private let source: any InstalledApplicationScanSourcing
     private var updateTask: Task<Void, Never>?
     private var generation: UInt64 = 0
+    private var lastRefresh: ContinuousClock.Instant?
     public private(set) var lastError: String?
     public var isRunning: Bool { updateTask != nil }
 
@@ -57,6 +58,16 @@ public actor InstalledApplicationsMonitor {
             await self?.finish(generation: currentGeneration, error: outcome)
         }
         await Task.yield()
+    }
+
+    /// Requests a fresh scan (panel opened, or a lookup missed). Rate-limited so a run of
+    /// misses cannot keep Spotlight busy; a no-op when the source cannot refresh.
+    public func refresh(minimumInterval: Duration = .seconds(5)) {
+        guard updateTask != nil, let source = source as? any InstalledApplicationRefreshing else { return }
+        let now = ContinuousClock.now
+        if let last = lastRefresh, now - last < minimumInterval { return }
+        lastRefresh = now
+        source.refresh()
     }
 
     public func stop() async {

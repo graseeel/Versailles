@@ -118,3 +118,25 @@ private func conformsToEncodable<T>(_ value: T) -> Bool {
 private func conformsToDecodable<T>(_ value: T) -> Bool {
     value is any Decodable
 }
+
+@Suite("InstalledAppsCatalog miss handler")
+struct InstalledAppsCatalogMissHandlerTests {
+    private final class Counter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var n = 0
+        func bump() { lock.withLock { n += 1 } }
+        var value: Int { lock.withLock { n } }
+    }
+
+    @Test func handlerFiresOnlyWhenALookupFindsNothing() {
+        let catalog = InstalledAppsCatalog(initialApps: [
+            InstalledApp(displayName: "Notes", bundleID: "com.apple.Notes", path: "/Applications/Notes.app")
+        ])
+        let misses = Counter()
+        catalog.setMissHandler { misses.bump() }
+        #expect(catalog.resolve(name: "Notes") != nil)
+        #expect(misses.value == 0)
+        #expect(catalog.resolve(name: "Zzyzx Studio") == nil)
+        #expect(misses.value == 1)
+    }
+}

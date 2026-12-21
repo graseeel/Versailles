@@ -398,6 +398,13 @@ public struct CommandGrammar: Sendable {
         // a trailing known TLD token joined to the previous token is a host,
         // and "https/http" prefix means a full URL whose path follows.
         if let action = urlFromNormalizedObject(rest: rest, originalRest: nil) {
+            // ... except that a recognizer writes "WhatsApp" as "whats app", and ".app" is a domain: an
+            // installed app of that name wins, and one that only sounds like it opens too.
+            if let appResolver, rest.first != "https", rest.first != "http" {
+                if let app = appResolver.resolveApplication(named: object) ?? similarApplication(to: object) {
+                    return .local([.openApplication(name: app.displayName)])
+                }
+            }
             return .local([action])
         }
 
@@ -412,6 +419,14 @@ public struct CommandGrammar: Sendable {
             if !appResolver.hasApplicationAlias(object) {
                 let canonical = config.appAliases[object] ?? fuzzyAlias(object)
                 if let canonical, let app = appResolver.resolveApplication(named: canonical) {
+                    return .local([.openApplication(name: app.displayName)])
+                }
+                // Sounds like an installed app but is not one for sure ("Notchon" for "Notion"): open the closest
+                // one, with no question (the person decided an installed app opens without confirmation), and
+                // never hand the name to the screen, where something with a similar name could be clicked
+                // instead. With several equally close apps `similarApplications` lists the likeliest first;
+                // the pill shows the name of the one opened.
+                if let app = similarApplication(to: object) {
                     return .local([.openApplication(name: app.displayName)])
                 }
             }
@@ -435,13 +450,41 @@ public struct CommandGrammar: Sendable {
         return .decision(.unresolvedTarget)
     }
 
+    /// Words that name a position or a reference in the thing being talked about ("abre o primeiro e-mail",
+    /// "open the last one"), never an application. They are ordinary words of the language, and one of them
+    /// can sound like an app's name ("primeiro" and "Premiere"), so they are never taken for an app by ear.
+    /// An app that is really called so still opens: only the by-ear match is skipped.
+    static let positionWords: Set<String> = [
+        "primeiro", "primeira", "segundo", "segunda", "terceiro", "terceira", "quarto", "quarta", "quinto",
+        "quinta", "sexto", "sexta", "setimo", "oitavo", "nono", "decimo", "ultimo", "ultima", "penultimo",
+        "proximo", "proxima", "anterior", "seguinte", "outro", "outra", "mesmo", "mesma", "novo", "nova",
+        "first", "second", "third", "fourth", "fifth", "last", "next", "previous", "other", "same", "new",
+    ]
+
+    /// The installed app whose name sounds most like `object` when it is none for sure, or nil.
+    private func similarApplication(to object: String) -> FastPathApplication? {
+        guard let appResolver, !Self.positionWords.contains(object) else { return nil }
+        return appResolver.similarApplications(to: object).first
+    }
+
     private func stripPolitenessTail(_ words: [String]) -> [String] {
         var rest = words
-        while let last = rest.last, last == "favor" || last == "please" || last == "por" {
-            rest.removeLast()
-            if last == "por", rest.last == "favor" { rest.removeLast() }
+        var changed = true
+        while changed {
+            changed = false
+            while let last = rest.last, last == "favor" || last == "please" || last == "por" {
+                rest.removeLast()
+                if last == "por", rest.last == "favor" { rest.removeLast() }
+                changed = true
+            }
+            if rest.suffix(2).map({ $0 }) == ["por", "favor"] { rest.removeLast(2); changed = true }
+            // Benefactive tail: "abre o Elyra pra mim" / "open Safari for me".
+            let tail = Array(rest.suffix(2))
+            if rest.count > 2, tail == ["pra", "mim"] || tail == ["para", "mim"] || tail == ["for", "me"] {
+                rest.removeLast(2)
+                changed = true
+            }
         }
-        if rest.suffix(2).map({ $0 }) == ["por", "favor"] { rest.removeLast(2) }
         return rest
     }
 

@@ -52,6 +52,7 @@ public final class InstalledAppsCatalog: InstalledAppResolving, @unchecked Senda
     private var apps: [InstalledApp]
     private var cachedResolver: InstalledAppResolver
     private var subscribers: [UUID: AsyncStream<[InstalledApp]>.Continuation] = [:]
+    private var missHandler: (@Sendable () -> Void)?
 
     public init(initialApps: [InstalledApp] = []) {
         let sorted = initialApps.sortedForCatalog()
@@ -69,8 +70,21 @@ public final class InstalledAppsCatalog: InstalledAppResolving, @unchecked Senda
         lock.withLock { cachedResolver }
     }
 
+    /// Called (outside the lock) when a name or command lookup finds nothing, so the owner
+    /// can rescan; the owner is responsible for rate limiting.
+    public func setMissHandler(_ handler: (@Sendable () -> Void)?) {
+        lock.withLock { missHandler = handler }
+    }
+
+    private func noteMiss() {
+        let handler = lock.withLock { missHandler }
+        handler?()
+    }
+
     public func resolve(name: String) -> InstalledApp? {
-        resolver().resolve(name: name)
+        let app = resolver().resolve(name: name)
+        if app == nil { noteMiss() }
+        return app
     }
 
     public func resolveExact(name: String) -> InstalledApp? {
@@ -78,11 +92,21 @@ public final class InstalledAppsCatalog: InstalledAppResolving, @unchecked Senda
     }
 
     public func resolve(command: String) -> InstalledApp? {
-        resolver().resolve(command: command)
+        let app = resolver().resolve(command: command)
+        if app == nil { noteMiss() }
+        return app
     }
 
     public func hasApplicationAlias(_ normalizedName: String) -> Bool {
         resolver().hasApplicationAlias(normalizedName)
+    }
+
+    public func isApplicationNameContinued(_ name: String) -> Bool? {
+        resolver().isApplicationNameContinued(name)
+    }
+
+    public func similarApplications(to name: String) -> [FastPathApplication] {
+        resolver().similarApplications(to: name)
     }
 
     /// Vocabulary restricted to on-device speech recognition engines.

@@ -47,6 +47,14 @@ public struct InstalledAppResolver: InstalledAppResolving {
         matcher.hasAlias(normalizedName)
     }
 
+    public func isApplicationNameContinued(_ name: String) -> Bool? {
+        matcher.isNameContinued(name)
+    }
+
+    public func similarApplications(to name: String) -> [FastPathApplication] {
+        matcher.similarApps(to: name).map { FastPathApplication(displayName: $0.displayName, bundleID: $0.bundleID) }
+    }
+
     public func resolve(command: String) -> InstalledApp? {
         var words = Self.normalize(command).split(separator: " ").map(String.init)
         if words.first == "versailles" { words.removeFirst() }

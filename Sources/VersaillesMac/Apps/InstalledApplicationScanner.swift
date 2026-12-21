@@ -6,6 +6,7 @@ import VersaillesRuntime
 public struct ApplicationBundleCandidate: Sendable {
     public var url: URL
     public var displayName: String
+    public var alternateNames: [String]
     public var bundleID: String
     public var isNestedInApplication: Bool
     public var isBackgroundOnly: Bool
@@ -15,6 +16,7 @@ public struct ApplicationBundleCandidate: Sendable {
     public init(
         url: URL,
         displayName: String,
+        alternateNames: [String] = [],
         bundleID: String,
         isNestedInApplication: Bool,
         isBackgroundOnly: Bool,
@@ -23,6 +25,7 @@ public struct ApplicationBundleCandidate: Sendable {
     ) {
         self.url = url
         self.displayName = displayName
+        self.alternateNames = alternateNames
         self.bundleID = bundleID
         self.isNestedInApplication = isNestedInApplication
         self.isBackgroundOnly = isBackgroundOnly
@@ -37,6 +40,8 @@ public enum InstalledApplicationFilter: Sendable {
         let eligible = candidates.filter { candidate in
             candidate.url.pathExtension.caseInsensitiveCompare("app") == .orderedSame
                 && !candidate.isNestedInApplication
+                // An app in the Trash was removed by the person: it is not one they can mean.
+                && !candidate.url.pathComponents.contains(where: { $0 == ".Trash" || $0 == ".Trashes" })
                 && !candidate.isBackgroundOnly
                 && !candidate.isUIElement
                 && !candidate.bundleID.isEmpty
@@ -55,7 +60,7 @@ public enum InstalledApplicationFilter: Sendable {
         }
 
         return selected.values.map {
-            InstalledApp(displayName: $0.displayName, bundleID: $0.bundleID, path: $0.url.path)
+            InstalledApp(displayName: $0.displayName, bundleID: $0.bundleID, path: $0.url.path, alternateNames: $0.alternateNames)
         }.sortedForCatalog()
     }
 }
@@ -84,8 +89,12 @@ public struct InstalledApplicationScanner: Sendable {
 
     /// Folder and Spotlight I/O runs in a detached utility task, never on MainActor.
     public func scanFolders(roots: [URL], spotlightApps: [URL]) async throws -> [InstalledApp] {
+        InstalledApplicationFilter.filter(try await scanCandidates(roots: roots, spotlightApps: spotlightApps))
+    }
+
+    func scanCandidates(roots: [URL], spotlightApps: [URL]) async throws -> [ApplicationBundleCandidate] {
         let cancelled = MacLockedState(false)
-        let candidates = try await withTaskCancellationHandler {
+        return try await withTaskCancellationHandler {
             try await Task.detached(priority: .utility) { () throws -> [ApplicationBundleCandidate] in
                 let fileManager = FileManager()
                 var candidates: [ApplicationBundleCandidate] = []
@@ -105,7 +114,6 @@ public struct InstalledApplicationScanner: Sendable {
         } onCancel: {
             cancelled.withValue { $0 = true }
         }
-        return InstalledApplicationFilter.filter(candidates)
     }
 
     private static func checkCancellation(_ cancelled: MacLockedState<Bool>) throws {
@@ -133,6 +141,11 @@ public struct InstalledApplicationScanner: Sendable {
         }
     }
 
+    /// Reads a single application bundle off the calling thread's actor policy.
+    func candidate(at url: URL, sourceRank: Int) -> ApplicationBundleCandidate? {
+        Self.candidate(at: url, sourceRank: sourceRank, fileManager: FileManager())
+    }
+
     private static func candidate(at url: URL, sourceRank: Int, fileManager: FileManager) -> ApplicationBundleCandidate? {
         let standardized = url.standardizedFileURL
         guard standardized.pathExtension.caseInsensitiveCompare("app") == .orderedSame else { return nil }
@@ -145,17 +158,12 @@ public struct InstalledApplicationScanner: Sendable {
         if let packageType = plist["CFBundlePackageType"] as? String, packageType != "APPL" { return nil }
         guard let bundleID = plist["CFBundleIdentifier"] as? String, !bundleID.isEmpty else { return nil }
 
-        let bundle = Bundle(url: standardized)
-        let localized = bundle?.localizedInfoDictionary
-        let displayName = (localized?["CFBundleDisplayName"] as? String)
-            ?? (localized?["CFBundleName"] as? String)
-            ?? (plist["CFBundleDisplayName"] as? String)
-            ?? (plist["CFBundleName"] as? String)
-            ?? standardized.deletingPathExtension().lastPathComponent
+        let names = ApplicationDisplayName.resolve(bundleURL: standardized, infoPlist: plist)
 
         return ApplicationBundleCandidate(
             url: standardized,
-            displayName: displayName,
+            displayName: names.display,
+            alternateNames: names.alternates,
             bundleID: bundleID,
             isNestedInApplication: isNestedInApplication(standardized),
             isBackgroundOnly: plist["LSBackgroundOnly"] as? Bool ?? false,
@@ -175,24 +183,124 @@ public struct InstalledApplicationScanner: Sendable {
 }
 
 /// Loads and caches icons independently from the application metadata list.
+///
+/// The cache is bounded by both item count and estimated memory cost, and is cleared
+/// immediately when macOS reports warning or critical memory pressure.
 @MainActor
 public final class InstalledApplicationIconLoader {
-    private var cache: [String: NSImage] = [:]
+    /// Upper bound on cached icon entries.
+    public static let cacheCountLimit = 64
+    /// Upper bound on total estimated memory cost (in bytes) of cached icons.
+    public static let cacheTotalCostLimit = 8 * 1024 * 1024
 
-    public init() {}
+    private let cache = NSCache<NSString, NSImage>()
+    private let iconProvider: (String) -> NSImage?
+    private let costEstimator: @MainActor (NSImage) -> Int
+    private var memoryPressureObserver: MemoryPressureObserver?
+
+    public convenience init() {
+        self.init(
+            countLimit: Self.cacheCountLimit,
+            totalCostLimit: Self.cacheTotalCostLimit,
+            iconProvider: { NSWorkspace.shared.icon(forFile: $0) },
+            costEstimator: Self.estimatedCost(of:),
+            observeMemoryPressure: true
+        )
+    }
+
+    init(
+        countLimit: Int = InstalledApplicationIconLoader.cacheCountLimit,
+        totalCostLimit: Int = InstalledApplicationIconLoader.cacheTotalCostLimit,
+        iconProvider: @escaping (String) -> NSImage?,
+        costEstimator: @escaping @MainActor (NSImage) -> Int = InstalledApplicationIconLoader.estimatedCost(of:),
+        observeMemoryPressure: Bool = false
+    ) {
+        self.iconProvider = iconProvider
+        self.costEstimator = costEstimator
+        cache.countLimit = countLimit
+        cache.totalCostLimit = totalCostLimit
+
+        if observeMemoryPressure {
+            memoryPressureObserver = MemoryPressureObserver { [weak self] in
+                self?.handleMemoryPressure()
+            }
+        } else {
+            memoryPressureObserver = nil
+        }
+    }
 
     public func icon(for app: InstalledApp) -> NSImage? {
-        if let cached = cache[app.path] { return cached }
-        let icon = NSWorkspace.shared.icon(forFile: app.path)
-        cache[app.path] = icon
+        let key = app.path as NSString
+        if let cached = cache.object(forKey: key) { return cached }
+        guard let icon = iconProvider(app.path) else { return nil }
+        let cost = max(1, costEstimator(icon))
+        cache.setObject(icon, forKey: key, cost: cost)
         return icon
     }
 
     public func cachedIcon(for app: InstalledApp) -> NSImage? {
-        cache[app.path]
+        cache.object(forKey: app.path as NSString)
     }
 
     public func removeIcon(for app: InstalledApp) {
-        cache.removeValue(forKey: app.path)
+        cache.removeObject(forKey: app.path as NSString)
+    }
+
+    /// Removes all cached icons immediately.
+    public func removeAllIcons() {
+        cache.removeAllObjects()
+    }
+
+    func handleMemoryPressure() {
+        removeAllIcons()
+    }
+
+    var countLimit: Int { cache.countLimit }
+    var totalCostLimit: Int { cache.totalCostLimit }
+
+    /// Estimates memory cost in bytes without inflating lazy IconServices representations.
+    ///
+    /// `NSWorkspace.shared.icon(forFile:)` returns lazy `NSISIconImageRep` entries up to 2048x2048
+    /// that do not allocate backing bitmaps up front. Only rasterized `NSBitmapImageRep` entries
+    /// are summed directly; otherwise we fall back to the image's logical point area.
+    static func estimatedCost(of image: NSImage) -> Int {
+        var bitmapBytes = 0
+        for rep in image.representations {
+            guard let bitmap = rep as? NSBitmapImageRep else { continue }
+            let rowBytes = bitmap.bytesPerRow > 0
+                ? bitmap.bytesPerRow
+                : max(0, bitmap.pixelsWide) * max(bitmap.bitsPerPixel / 8, 4)
+            bitmapBytes += max(0, rowBytes * max(0, bitmap.pixelsHigh))
+        }
+        if bitmapBytes > 0 { return bitmapBytes }
+        let width = max(1.0, ceil(image.size.width))
+        let height = max(1.0, ceil(image.size.height))
+        return max(1, Int(width * height) * 4)
+    }
+}
+
+/// Cancels its kernel memory-pressure dispatch source on deinit with zero idle CPU cost.
+private final class MemoryPressureObserver: @unchecked Sendable {
+    private let source: any DispatchSourceMemoryPressure
+
+    init(onPressure: @escaping @MainActor () -> Void) {
+        let source = DispatchSource.makeMemoryPressureSource(
+            eventMask: [.warning, .critical],
+            queue: .main
+        )
+        self.source = source
+        source.setEventHandler { [weak source] in
+            guard let source, !source.isCancelled else { return }
+            let data = source.data
+            guard data.contains(.warning) || data.contains(.critical) else { return }
+            MainActor.assumeIsolated {
+                onPressure()
+            }
+        }
+        source.activate()
+    }
+
+    deinit {
+        source.cancel()
     }
 }

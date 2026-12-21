@@ -132,15 +132,16 @@ struct WorkspaceApplicationControllerTests {
     }
 
     @Test func activateRejectsRecycledPIDBelongingToDifferentBundle() async throws {
-        let controller = WorkspaceApplicationController()
-        let running = try await controller.runningApplications()
-        guard let victim = running.first else {
-            return
-        }
+        // The pid of an app this test launched, never one of the person's: should the identity check break, no
+        // app of theirs comes forward.
+        let app = try TemporaryApp(name: "Lunaber")
+        defer { app.remove() }
+        let victim = try await app.launch()
+        let controller = WorkspaceApplicationController(searchRoots: [])
         let staleRef = AppRef(
             bundleID: "dev.versailles.definitely-different-bundle",
             name: "DifferentApp",
-            pid: victim.pid
+            pid: victim.processIdentifier
         )
         do {
             try await controller.activate(staleRef)
@@ -150,7 +151,7 @@ struct WorkspaceApplicationControllerTests {
                 Issue.record("Expected invalidInput, got \(error)")
                 return
             }
-            #expect(message.localizedCaseInsensitiveContains("recycled") || message.contains("\(victim.pid)"))
+            #expect(message.localizedCaseInsensitiveContains("recycled") || message.contains("\(victim.processIdentifier)"))
         } catch {
             Issue.record("Expected VersaillesError.invalidInput, got \(error)")
         }

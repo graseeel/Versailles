@@ -20,7 +20,7 @@ extension AgentState {
         case .listening: 230
         case .thinking: 190
         case .acting: 168
-        case .awaitingConfirmation: 438
+        case .awaitingConfirmation: 360
         case .interrupted: 220
         case .error: 232
         }

@@ -10,7 +10,7 @@ import VersaillesTestSupport
 struct DobraTests {
     @Test func allStatesHaveDistinctLabelsAndRoomForControls() {
         #expect(Set(AgentState.allCases.map(\.dobraTitle)).count == 7)
-        #expect(AgentState.allCases.map(\.pillWidth) == [162, 230, 190, 168, 438, 220, 232])
+        #expect(AgentState.allCases.map(\.pillWidth) == [162, 230, 190, 168, 360, 220, 232])
     }
 
     @Test func notchUsesTheGapBetweenAuxiliaryAreas() {
@@ -32,7 +32,7 @@ struct DobraTests {
     @Test func evenTheCornersOfTheInteractiveWindowStayInsideTheCapsule() {
         let layout = DobraLayout(screen: CGRect(x: 0, y: 0, width: 1280, height: 800),
                                  topInset: 0, menuHeight: 24, left: nil, right: nil)
-        for width in [168.0, 232, 438] {
+        for width in [168.0, 232, 360] {
             let controls = layout.controlsFrame(pillWidth: width, controlsWidth: width - 68, centerY: 64)
             let center = CGPoint(x: layout.anchor.x + width / 2 - 28, y: layout.anchor.y - 64)
             #expect(hypot(controls.maxX - center.x, controls.maxY - center.y) < 28)

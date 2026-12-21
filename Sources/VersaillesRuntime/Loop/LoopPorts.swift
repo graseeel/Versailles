@@ -437,14 +437,15 @@ public extension StepExecutor {
 
 extension ActionExecutor: StepExecutor {}
 
-/// The microphone opened only to hear a stop phrase while a continuous action runs.
+/// The microphone opened only to hear a stop phrase, or a change of direction, while a continuous action runs.
 ///
 /// Recognition runs on this Mac, with no model and no network; nothing heard is published, journaled or routed,
-/// and nothing but a stop phrase (`StopPhrases`) ever comes out. `StopOnlyListener` conforms.
+/// and nothing but a `ContinuousVoiceCommand` (a stop, `StopPhrases`, or a direction) ever comes out.
+/// `StopOnlyListener` conforms.
 public protocol StopOnlyListening: Sendable {
-    /// Opens the microphone for stop phrases. The stream yields once each time one is heard and finishes when
-    /// listening ends. Never throws: when the microphone cannot open, the stream is already finished.
-    func open(locale: String) async -> AsyncStream<Void>
+    /// Opens the microphone for those commands. The stream yields each one heard and finishes when listening
+    /// ends. Never throws: when the microphone cannot open, the stream is already finished.
+    func open(locale: String) async -> AsyncStream<ContinuousVoiceCommand>
     /// Closes the microphone and ends the stream. Idempotent, also while `open` is still under way.
     func close() async
 }

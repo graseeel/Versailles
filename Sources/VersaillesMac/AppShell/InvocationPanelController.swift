@@ -242,6 +242,8 @@ public final class InvocationPanelController {
     private var liveSpeechStopTask: Task<Void, Never>?
     /// The session ignored a clause said while holding: the end says so instead of closing as done.
     private var liveSpeechIgnoredClause = false
+    /// The clause turn that just ended, when the session ignored it: what depends on it goes with it to the final.
+    private var liveSpeechIgnoredRequest: LiveSpeechRequest?
     /// Why the listening ended was written for this opening.
     private var listeningEndLogged = false
     /// The session behind the pill stopped while an error showed: the shortcut then only closes the error.
@@ -357,6 +359,7 @@ public final class InvocationPanelController {
         liveSpeechCreatedItem = nil
         liveSpeechActionFailed = false
         liveSpeechIgnoredClause = false
+        liveSpeechIgnoredRequest = nil
         sessionStoppedBehindFailure = false
         listeningEndLogged = false
         voiceReleased = false
@@ -804,6 +807,17 @@ public final class InvocationPanelController {
                     liveSpeechFinalHandled = true
                     if isOpen { finishLiveSpeech() }
                 case let .immediate(transcript), let .clauseTurn(transcript), let .finalTurn(transcript):
+                    if let ignored = liveSpeechIgnoredRequest, request.dependsOnThePreviousClause,
+                       let replacement = revokeIgnoredClause(ignored) {
+                        // "Abro as notas…" was set aside and now comes "cria uma nova nota": alone it would run in
+                        // the browser in front (field test of 21/12/2026, 15h25). The final turn reads both, whole.
+                        ShortcutTrace.log("live: clause set aside; left for the final turn kind=\(request.clause.rawValue)")
+                        liveSpeechIgnoredRequest = nil
+                        liveSpeechIgnoredClause = false
+                        liveSpeechQueue.append(contentsOf: replacement)
+                        liveSpeechNeedsFinalTurn = true
+                        continue
+                    }
                     if case .finalTurn = request.kind { liveSpeechFinalHandled = true }
                     // A clause said while held runs now, as a turn of its own: a local one at once, any other one
                     // routed by the session with its safety gate. One at a time, each on the screen the previous
@@ -862,6 +876,7 @@ public final class InvocationPanelController {
                         await coordinator.runTurn(transcript: transcript)
                     }
                     liveSpeechTurnRunning = false
+                    liveSpeechIgnoredRequest = ignored ? request : nil
                     if ignored {
                         // "take me to X" taken for conversation: nothing ran, and the end must not say it was done.
                         liveSpeechIgnoredClause = true
@@ -960,6 +975,7 @@ public final class InvocationPanelController {
         liveSpeechHadEarlyAction = true
         liveSpeechNeedsFinalTurn = true
         liveSpeechCreatedItem = nil
+        liveSpeechIgnoredRequest = nil
         if holding, isOpen, failureTask == nil {
             model.update(phase: model.phase, mode: model.mode, announcement: "Parei", audioLevel: model.audioLevel)
         }
@@ -982,6 +998,27 @@ public final class InvocationPanelController {
         guard liveSpeechTurnRunning else { return }
         ShortcutTrace.log("live: \(reason) during a turn; interrupting source=\(source.rawValue)")
         Task { [coordinator] in await coordinator.interrupt(source: source) }
+    }
+
+    /// A clause turn the session set aside, with the next one depending on it: revoked from what already ran, so
+    /// the final turn carries its words.
+    /// Returns the final's requests recomputed when the final already arrived (empty when it has not yet), or nil
+    /// when the live speech could not take it back.
+    private func revokeIgnoredClause(_ request: LiveSpeechRequest) -> [LiveSpeechRequest]? {
+        guard liveSpeech != nil else { return nil }
+        let replacement = liveSpeech?.revoke(request)
+        // Every clause after it goes to the final turn now.
+        liveSpeechQueue.removeAll(where: Self.isEarlyClause)
+        guard let replacement else { return [] }
+        // The final already came, cut as if this clause had run: its requests are replaced.
+        liveSpeechQueue.removeAll {
+            switch $0.kind {
+            case .finalTurn, .finalHandled, .corrected: true
+            case .immediate, .clauseTurn, .deferred, .stop: false
+            }
+        }
+        logFinal(replacement, finalCharacters: finalVoiceTranscript?.text.count ?? 0)
+        return replacement
     }
 
     /// The request said while holding ended with nothing left to run: the panel closes, unless the session ignored

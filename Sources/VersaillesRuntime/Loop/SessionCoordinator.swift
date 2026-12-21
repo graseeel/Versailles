@@ -2493,10 +2493,10 @@ public actor SessionCoordinator {
         guard canContinueGeneration(generation) else { return }
         let detail = SpokenMessages.continuousScrolling()
         await dependencies.voice.stopListening()
-        var stops = AsyncStream<Void> { $0.finish() }
+        var commands = AsyncStream<ContinuousVoiceCommand> { $0.finish() }
         var listening = false
         if let listener = dependencies.stopListener {
-            stops = await listener.open(locale: transcript.locale)
+            commands = await listener.open(locale: transcript.locale)
             listening = true
         }
         // Closed before the loop could start: nothing is left open.
@@ -2510,9 +2510,11 @@ public actor SessionCoordinator {
         diagnose("continuous started action=\(LoopDiagnostics.verb(of: request.action)) stopListening=\(listening)")
 
         let runner = ContinuousActionRunner(clock: timeSource)
-        let reason = await runner.run(request, step: { [weak self] in
-            await self?.runContinuousStep(request, turnDeadline: turnDeadline, generation: generation) ?? .stopped
-        }, stopHeard: stops)
+        let reason = await runner.run(request, step: { [weak self] action in
+            await self?.runContinuousStep(action, turnDeadline: turnDeadline, generation: generation) ?? .stopped
+        }, commands: commands, turned: { [weak self] up in
+            Task { await self?.noteContinuousTurn(up: up, generation: generation) }
+        })
 
         let stepsRun = continuousRun?.stepsRun ?? 0
         // A newer loop may already own the microphone and the status (a request said right after an
@@ -2544,16 +2546,25 @@ public actor SessionCoordinator {
         }
     }
 
-    /// One step of the loop, and whether it changed the screen.
+    /// A direction heard by the stop-only microphone turned the loop's scroll ("agora role para cima").
+    private func noteContinuousTurn(up: Bool, generation: UInt64) {
+        guard continuousRunGeneration == generation, var run = continuousRun,
+              case let .scroll(target, dx, dy) = run.action else { return }
+        run.action = .scroll(target: target, dx: dx, dy: up ? abs(dy) : -abs(dy))
+        continuousRun = run
+        diagnose("continuous turned direction=\(up ? "up" : "down")")
+    }
+
+    /// One step of the loop (the request's own, or the same scroll turned round), and whether it changed the screen.
     private func runContinuousStep(
-        _ request: ContinuousActionRequest,
+        _ action: Action,
         turnDeadline: ContinuousClock.Instant,
         generation: UInt64
     ) async -> ContinuousStepOutcome {
         guard canContinueGeneration(generation) else { return .stopped }
         let before = currentObservation
         let step = ActionStep(
-            id: UUID(), action: request.action, origin: .fastPath,
+            id: UUID(), action: action, origin: .fastPath,
             provenance: before.map {
                 StepProvenance(referencedElementIDs: [], textFromScreen: false, snapshotGeneration: $0.generation ?? 0)
             }

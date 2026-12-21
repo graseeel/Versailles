@@ -85,6 +85,28 @@ struct StopOnlyListenerTests {
         #expect(heard.value == 1)
     }
 
+    @Test("the recognizer's growing words give one direction, then the stop said after it (15h27)")
+    func directionOnceThenStop() async throws {
+        let audio = FakeAudioInput()
+        let recognizer = ScriptedOnDeviceRecognizer()
+        let listener = StopOnlyListener(audioInput: audio, recognizer: recognizer)
+        let commands = await listener.open(locale: "pt-BR")
+        let session = try #require(await recognizer.sessions.first)
+
+        let heard = HeardCommands()
+        let reader = Task { for await command in commands { heard.add(command) } }
+        session.say("agora role para")
+        session.say("agora role para cima")
+        session.say("Agora role para cima.")
+        #expect(await eventually { heard.values == [.direction(up: true)] })
+        session.say("Agora role para cima. Pari.")
+        #expect(await eventually { heard.values == [.direction(up: true), .stop] })
+
+        await listener.close()
+        await reader.value
+        #expect(heard.values == [.direction(up: true), .stop])
+    }
+
     @Test("close stops the microphone, cancels recognition and finishes the stream")
     func closeClosesEverything() async throws {
         let audio = FakeAudioInput()
@@ -139,4 +161,11 @@ private final class HeardCount: @unchecked Sendable {
     private var count = 0
     var value: Int { lock.withLock { count } }
     func add() { lock.withLock { count += 1 } }
+}
+
+private final class HeardCommands: @unchecked Sendable {
+    private let lock = NSLock()
+    private var commands: [ContinuousVoiceCommand] = []
+    var values: [ContinuousVoiceCommand] { lock.withLock { commands } }
+    func add(_ command: ContinuousVoiceCommand) { lock.withLock { commands.append(command) } }
 }

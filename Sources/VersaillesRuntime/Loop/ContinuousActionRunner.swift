@@ -6,7 +6,8 @@ import VersaillesCore
 ///
 /// The loop ends on the first of: a stop phrase heard by the stop-only microphone, the kill switch (Esc, the
 /// person's own mouse or keyboard), the screen left unchanged by `unchangedStepsToStop` steps in a row (the end
-/// of the page), or `timeLimit`.
+/// of the page), or `timeLimit`. "role para cima" / "desce" heard by the same microphone turns a scroll round
+/// without ending it (`turned(up:)`).
 public struct ContinuousActionRequest: Hashable, Sendable {
     /// Distance of one scroll step, in points. As in the grammar, a negative `dy` scrolls down.
     public static let scrollStepDistance: Double = 300
@@ -34,6 +35,13 @@ public struct ContinuousActionRequest: Hashable, Sendable {
         // Never past the limit the owner set, whatever a caller asks for.
         self.timeLimit = min(max(timeLimit, .zero), Self.defaultTimeLimit)
         self.unchangedStepsToStop = max(1, unchangedStepsToStop)
+    }
+
+    /// The same scroll the other way: `up` scrolls up (a positive `dy`), as in the grammar. Nil for a step that is
+    /// not a vertical scroll, which has no direction to turn.
+    public func turned(up: Bool) -> Action? {
+        guard case let .scroll(target, dx, dy) = action, dy != 0 else { return nil }
+        return .scroll(target: target, dx: dx, dy: up ? abs(dy) : -abs(dy))
     }
 
     /// The loop a screen command asks for; nil for every command that is not continuous.
@@ -135,22 +143,34 @@ struct ContinuousActionRunner: Sendable {
     /// Runs `request` until it ends, and says why.
     ///
     /// - Parameters:
-    ///   - step: runs one step and reports what it did.
-    ///   - stopHeard: yields when a stop phrase is heard. A stream that finishes without yielding (no microphone)
-    ///     leaves the loop to its other limits.
+    ///   - step: runs one step, the one given (the request's own, or the same scroll turned round), and reports
+    ///     what it did.
+    ///   - commands: what the stop-only microphone heard. A stop ends the loop; a direction turns a scroll for the
+    ///     next steps. A stream that finishes without yielding (no microphone) leaves the loop to its other limits.
+    ///   - turned: told when a direction heard turned the scroll (for the log and the pill).
     func run(
         _ request: ContinuousActionRequest,
-        step: @escaping @Sendable () async -> ContinuousStepOutcome,
-        stopHeard: AsyncStream<Void>
+        step: @escaping @Sendable (Action) async -> ContinuousStepOutcome,
+        commands: AsyncStream<ContinuousVoiceCommand>,
+        turned: (@Sendable (Bool) -> Void)? = nil
     ) async -> ContinuousStopReason {
         let deadline = clock.now().advanced(by: request.timeLimit)
+        let current = CurrentContinuousAction(request.action)
         return await withTaskGroup(of: ContinuousStopReason?.self) { group in
             group.addTask {
-                for await _ in stopHeard { return .stopPhrase }
+                for await command in commands {
+                    switch command {
+                    case .stop:
+                        return .stopPhrase
+                    case let .direction(up):
+                        guard let action = request.turned(up: up) else { continue }
+                        if await current.replace(with: action) { turned?(up) }
+                    }
+                }
                 return nil
             }
             group.addTask {
-                await loop(request, deadline: deadline, step: step)
+                await loop(request, current: current, deadline: deadline, step: step)
             }
             var reason = ContinuousStopReason.interrupted
             while let next = await group.next() {
@@ -164,16 +184,37 @@ struct ContinuousActionRunner: Sendable {
         }
     }
 
+    /// The same loop with only stop phrases to hear (`stopHeard` yields once per stop).
+    func run(
+        _ request: ContinuousActionRequest,
+        step: @escaping @Sendable () async -> ContinuousStepOutcome,
+        stopHeard: AsyncStream<Void>
+    ) async -> ContinuousStopReason {
+        let (commands, continuation) = AsyncStream.makeStream(of: ContinuousVoiceCommand.self)
+        let relay = Task {
+            for await _ in stopHeard { continuation.yield(.stop) }
+            continuation.finish()
+        }
+        defer { relay.cancel() }
+        return await run(request, step: { _ in await step() }, commands: commands)
+    }
+
     private func loop(
         _ request: ContinuousActionRequest,
+        current: CurrentContinuousAction,
         deadline: ContinuousClock.Instant,
-        step: @Sendable () async -> ContinuousStepOutcome
+        step: @Sendable (Action) async -> ContinuousStepOutcome
     ) async -> ContinuousStopReason {
         var unchangedInARow = 0
+        var lastAction = request.action
         while true {
             if Task.isCancelled { return .interrupted }
             if clock.now() >= deadline { return .timeLimit }
-            switch await step() {
+            let action = await current.action
+            // A turned scroll starts over from where the page is: the end of the page it left is no end now.
+            if action != lastAction { unchangedInARow = 0 }
+            lastAction = action
+            switch await step(action) {
             case .stopped:
                 return Task.isCancelled ? .interrupted : .stepFailed
             case let .done(screenChanged):
@@ -187,5 +228,21 @@ struct ContinuousActionRunner: Sendable {
                 return .interrupted
             }
         }
+    }
+}
+
+/// The step a loop repeats now: the request's own until a direction heard turns it.
+private actor CurrentContinuousAction {
+    private(set) var action: Action
+
+    init(_ action: Action) {
+        self.action = action
+    }
+
+    /// Whether `action` is a change.
+    func replace(with action: Action) -> Bool {
+        guard action != self.action else { return false }
+        self.action = action
+        return true
     }
 }

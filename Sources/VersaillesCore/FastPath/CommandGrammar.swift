@@ -464,6 +464,21 @@ public struct CommandGrammar: Sendable {
 
     // MARK: - open / go to
 
+    /// Endings that only say the app is on this computer: "no meu Mac", "no Mac", "neste Mac", "no computador",
+    /// "on my Mac". Kept when nothing else is left ("abre o Mac" stays as it is).
+    private static let thisComputerTails: [[String]] = [
+        ["aqui", "no", "meu", "mac"], ["no", "meu", "mac"], ["aqui", "no", "mac"], ["no", "mac"], ["neste", "mac"],
+        ["nesse", "mac"], ["do", "meu", "mac"], ["no", "meu", "computador"], ["no", "computador"],
+        ["on", "my", "mac"], ["on", "the", "mac"], ["on", "this", "mac"], ["on", "my", "computer"],
+    ]
+
+    static func strippingThisComputer(_ rest: [String]) -> [String] {
+        for tail in thisComputerTails where rest.count > tail.count && Array(rest.suffix(tail.count)) == tail {
+            return Array(rest.dropLast(tail.count))
+        }
+        return rest
+    }
+
     private func openAction(words: [String], joined: String, originalRemainder: String?) -> CommandMatch? {
         let openVerbs: Set<String> = ["abre", "abra", "abrir", "open"]
         let goVerbs: Set<String> = ["vai", "go"]
@@ -487,6 +502,8 @@ public struct CommandGrammar: Sendable {
         let objectStart = words.count - rest.count
         // Trailing politeness: "abre o terminal, por favor" -> strip "por favor"/"please".
         rest = stripPolitenessTail(rest)
+        // "abre as notas no meu Mac": the computer it runs on adds nothing to the app's name.
+        if isOpen { rest = Self.strippingThisComputer(rest) }
 
         guard !rest.isEmpty else { return .noMatch(.incompleteUtterance) }
         let object = rest.joined(separator: " ")

@@ -49,7 +49,9 @@ private struct Fixture {
                 makeAppleSpeech: { entry in FakeSpeechToText(id: entry.id) }),
             shortcut: shortcut, store: store, progress: progress, defaults: defaults, parakeetManager: parakeetManager,
             appleSpeechAssets: appleAssets,
-            runDemo: { command in successfulDemo && command == "abre a Calculadora" }, onMute: { _ in })
+            runDemo: { command in
+                successfulDemo && command == "abre a Calculadora" ? .succeeded : .actionFailed
+            }, onMute: { _ in })
     }
 
     func clean() {

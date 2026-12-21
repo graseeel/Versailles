@@ -175,7 +175,7 @@ struct VoiceAlwaysReadyTests {
             progress: OnboardingStateStore(fileURL: directory.appendingPathComponent("onboarding.json")),
             defaults: defaults,
             parakeetManager: ParakeetModelManager(modelDirectory: directory.appendingPathComponent("parakeet")),
-            runDemo: { _ in true },
+            runDemo: { _ in .succeeded },
             onMute: { _ in }
         )
 

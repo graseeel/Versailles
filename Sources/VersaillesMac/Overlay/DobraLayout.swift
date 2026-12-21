@@ -89,6 +89,10 @@ struct DobraMotion {
 
     struct Frame {
         var width: CGFloat
+        var verticalOffset: CGFloat {
+            guard let dropTime else { return 0 }
+            return 64 * (DobraMotion.ease(dropTime / 0.46) - 1)
+        }
         var dropTime: Double?
         var opacity: Double
         var contentOpacity: Double
@@ -113,13 +117,17 @@ struct DobraMotion {
                          opacity: closing ? 1 - fade : fade, contentOpacity: 1)
         }
         let drop = closing ? 0.49 - max(0, t - 0.265) * 1.25 : opening ? t : 0.49
-        let age = opening ? t - 0.46 : t
-        let progress = t >= duration ? 1 : Self.spring(age, response: opening ? 0.38 : 0.32,
-                                                        damping: opening ? 0.78 : 0.84)
+        let age = opening ? t - 0.42 : t
+        // Start spreading before landing. Taper the residual spring displacement
+        // to zero with zero velocity before the timeline stops.
+        let spring = Self.spring(age, response: opening ? 0.41281 : 0.32,
+                                 damping: opening ? 0.96 : 0.84)
+        let settle = opening ? Self.ease((t - 0.64) / (duration - 0.64)) : (t >= duration ? 1.0 : 0.0)
+        let progress = spring + (1 - spring) * settle
         let width = fromWidth + (toWidth - fromWidth) * progress
         return Frame(width: max(56, width), dropTime: drop < 0.49 ? max(0, drop) : nil,
-                     opacity: Self.ease((drop - 0.403) / 0.086),
-                     contentOpacity: closing ? 1 - Self.ease(t / 0.12) : Self.ease(age / 0.16))
+                     opacity: Self.ease((drop - 0.305) / 0.185),
+                     contentOpacity: closing ? 1 - Self.ease(t / 0.12) : Self.ease(age / (opening ? readableDelay - 0.42 : 0.16)))
     }
 }
 

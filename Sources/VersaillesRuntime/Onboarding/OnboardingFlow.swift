@@ -122,6 +122,7 @@ public struct OnboardingState: Hashable, Codable, Sendable {
     public var configuredDecisionKeyPresent: Bool
     public var globalShortcut: String
     public var demoCompleted: Bool
+    public var demoSkipped: Bool
     public var lastConnectionTest: ConnectionTestResult
     /// Last real test outcome per provider (closed codes only), unique by provider id.
     public var providerConnectionRecords: [ProviderConnectionRecord]
@@ -140,6 +141,7 @@ public struct OnboardingState: Hashable, Codable, Sendable {
         configuredDecisionKeyPresent: Bool = false,
         globalShortcut: String = "Option+Space",
         demoCompleted: Bool = false,
+        demoSkipped: Bool = false,
         lastConnectionTest: ConnectionTestResult = .idle,
         providerConnectionRecords: [ProviderConnectionRecord] = []
     ) {
@@ -156,6 +158,7 @@ public struct OnboardingState: Hashable, Codable, Sendable {
         self.configuredDecisionKeyPresent = configuredDecisionKeyPresent
         self.globalShortcut = globalShortcut
         self.demoCompleted = demoCompleted
+        self.demoSkipped = demoSkipped
         self.lastConnectionTest = lastConnectionTest
         self.providerConnectionRecords = providerConnectionRecords
     }
@@ -174,6 +177,7 @@ public struct OnboardingState: Hashable, Codable, Sendable {
         case configuredDecisionKeyPresent
         case globalShortcut
         case demoCompleted
+        case demoSkipped
         case lastConnectionTest
         case providerConnectionRecords
     }
@@ -210,6 +214,7 @@ public struct OnboardingState: Hashable, Codable, Sendable {
         self.configuredDecisionKeyPresent = try container.decodeIfPresent(Bool.self, forKey: .configuredDecisionKeyPresent) ?? false
         self.globalShortcut = try container.decodeIfPresent(String.self, forKey: .globalShortcut) ?? "Option+Space"
         self.demoCompleted = try container.decodeIfPresent(Bool.self, forKey: .demoCompleted) ?? false
+        self.demoSkipped = try container.decodeIfPresent(Bool.self, forKey: .demoSkipped) ?? false
         self.lastConnectionTest = try container.decodeIfPresent(ConnectionTestResult.self, forKey: .lastConnectionTest) ?? .idle
         self.providerConnectionRecords = try container.decodeIfPresent([ProviderConnectionRecord].self, forKey: .providerConnectionRecords) ?? []
     }
@@ -235,6 +240,7 @@ public struct OnboardingState: Hashable, Codable, Sendable {
         try container.encode(configuredDecisionKeyPresent, forKey: .configuredDecisionKeyPresent)
         try container.encode(globalShortcut, forKey: .globalShortcut)
         try container.encode(demoCompleted, forKey: .demoCompleted)
+        try container.encode(demoSkipped, forKey: .demoSkipped)
         try container.encode(lastConnectionTest, forKey: .lastConnectionTest)
         try container.encode(
             providerConnectionRecords.sorted { $0.providerID.rawValue < $1.providerID.rawValue },
@@ -272,6 +278,7 @@ public enum OnboardingStateValidator: Sendable {
         "configuredDecisionKeyPresent",
         "globalShortcut",
         "demoCompleted",
+        "demoSkipped",
         "lastConnectionTest",
         "providerConnectionRecords",
     ]
@@ -474,6 +481,9 @@ public enum OnboardingStateValidator: Sendable {
         guard isValidGlobalShortcut(state.globalShortcut) else {
             throw VersaillesError.invalidInput("globalShortcut violates closed modifier+key format")
         }
+        guard !(state.demoCompleted && state.demoSkipped) else {
+            throw VersaillesError.invalidInput("demoCompleted and demoSkipped are mutually exclusive")
+        }
 
         switch state.lastConnectionTest {
         case .idle:
@@ -598,6 +608,8 @@ public actor OnboardingFlow {
     public static let minimumAPIKeyLength = 8
 
     private var state: OnboardingState
+    /// Why the last check could not read an enabled decision key. Not persisted: every check rebuilds it.
+    private var decisionKeyProblem: SecretAccessProblem?
     private var connectionTestGeneration: UInt64 = 0
     private let permissions: any PermissionsProvider
     private let hardware: any HardwareProfileProvider
@@ -646,6 +658,36 @@ public actor OnboardingFlow {
     /// Returns a snapshot of the current persistable state.
     public func currentState() -> OnboardingState {
         state
+    }
+
+    /// Why no enabled decision key could be confirmed in the last check, when a saved key exists but
+    /// could not be read. `nil` when a key was read or when none is saved.
+    public func decisionKeyReadProblem() -> SecretAccessProblem? {
+        decisionKeyProblem
+    }
+
+    /// Looks for a readable key among the enabled decision providers. A read failure is kept with its
+    /// reason and never counted as "no key saved".
+    private func readDecisionKey(in configuration: ProvidersConfiguration) async -> (present: Bool, problem: SecretAccessProblem?) {
+        let decisionRefs = configuration.providers
+            .filter { $0.enabled && $0.effectiveKind == .decision }
+            .compactMap(\.secretRef)
+        var problem: SecretAccessProblem?
+        for ref in decisionRefs {
+            do {
+                if let secret = try await secretStore.secret(for: ref), !secret.reveal().isEmpty {
+                    return (true, nil)
+                }
+            } catch {
+                problem = problem ?? SecretAccessProblem(error: error) ?? .other(code: Self.systemCode(of: error))
+            }
+        }
+        return (false, problem)
+    }
+
+    private static func systemCode(of error: any Error) -> Int32 {
+        if case let .system(_, code) = error as? VersaillesError { return code }
+        return -1
     }
 
     /// Updates the onboarding UI language.
@@ -796,6 +838,7 @@ public actor OnboardingFlow {
         state.providerConnectionRecords.removeAll { owners.contains($0.providerID) }
 
         if isRealEnabledDecisionRef {
+            decisionKeyProblem = nil
             state.configuredDecisionKeyPresent = true
             state.fastPathOnlyUserChoice = false
             state.fastPathOnlyMode = false
@@ -813,6 +856,7 @@ public actor OnboardingFlow {
                 try ConfigurationValidator.validate(configuration)
                 resolvedConfig = configuration
             } catch {
+                decisionKeyProblem = nil
                 state.configuredDecisionKeyPresent = false
                 syncCompletedSteps()
                 return false
@@ -822,29 +866,19 @@ public actor OnboardingFlow {
                 resolvedConfig = try configurationStore.loadIfPresent() ?? .defaults
             } catch {
                 // Corrupt configuration is undetermined, never treated as "valid without keys".
+                decisionKeyProblem = nil
                 state.configuredDecisionKeyPresent = false
                 syncCompletedSteps()
                 return false
             }
         }
 
-        let decisionRefs = resolvedConfig.providers
-            .filter { $0.enabled && $0.effectiveKind == .decision }
-            .compactMap(\.secretRef)
-
-        for ref in decisionRefs {
-            if let secret = try? await secretStore.secret(for: ref), !secret.reveal().isEmpty {
-                state.configuredDecisionKeyPresent = true
-                state.fastPathOnlyMode = state.fastPathOnlyUserChoice
-                syncCompletedSteps()
-                return true
-            }
-        }
-
-        state.configuredDecisionKeyPresent = false
+        let (present, problem) = await readDecisionKey(in: resolvedConfig)
+        decisionKeyProblem = problem
+        state.configuredDecisionKeyPresent = present
         state.fastPathOnlyMode = state.fastPathOnlyUserChoice
         syncCompletedSteps()
-        return false
+        return present
     }
 
     /// Validates and persists the BYOK providers configuration via `ConfigurationStore`.
@@ -1049,7 +1083,22 @@ public actor OnboardingFlow {
     public func markDemoCompleted() throws {
         try requireAtLeastStep(.shortcutAndDemo)
         state.demoCompleted = true
+        state.demoSkipped = false
         syncCompletedSteps()
+    }
+
+    /// Completes onboarding without claiming that the calculator demo succeeded.
+    @discardableResult
+    public func skipDemo() throws -> OnboardingStep {
+        try requireAtLeastStep(.shortcutAndDemo)
+        guard OnboardingStateValidator.isValidGlobalShortcut(state.globalShortcut) else {
+            throw VersaillesError.invalidInput("A valid global shortcut is required before skipping the demo")
+        }
+        state.demoCompleted = false
+        state.demoSkipped = true
+        state.currentStep = .completed
+        syncCompletedSteps()
+        return state.currentStep
     }
 
     /// Returns the localized safe demonstration command for the final step.
@@ -1148,6 +1197,7 @@ public actor OnboardingFlow {
             configuredDecisionKeyPresent: false,
             globalShortcut: loaded.globalShortcut,
             demoCompleted: loaded.demoCompleted,
+            demoSkipped: loaded.demoSkipped,
             lastConnectionTest: loaded.lastConnectionTest,
             providerConnectionRecords: loaded.providerConnectionRecords
         )
@@ -1175,16 +1225,12 @@ public actor OnboardingFlow {
         }
 
         // 3. Revalidate decision key presence against ConfigurationStore + SecretStore.
+        // A key that exists but cannot be read keeps its reason (`decisionKeyReadProblem()`).
+        decisionKeyProblem = nil
         if let config = try? configurationStore.loadIfPresent() ?? .defaults {
-            let decisionRefs = config.providers
-                .filter { $0.enabled && $0.effectiveKind == .decision }
-                .compactMap(\.secretRef)
-            for ref in decisionRefs {
-                if let secret = try? await secretStore.secret(for: ref), !secret.reveal().isEmpty {
-                    rebuilt.configuredDecisionKeyPresent = true
-                    break
-                }
-            }
+            let (present, problem) = await readDecisionKey(in: config)
+            rebuilt.configuredDecisionKeyPresent = present
+            decisionKeyProblem = problem
         }
 
         // 3b. Recalculate derived fastPathOnlyMode from external truth and explicit user choice:
@@ -1212,6 +1258,7 @@ public actor OnboardingFlow {
         }
         if state.currentStep.order < OnboardingStep.shortcutAndDemo.order {
             state.demoCompleted = false
+            state.demoSkipped = false
         }
 
         syncCompletedSteps()
@@ -1235,7 +1282,8 @@ public actor OnboardingFlow {
         case .providers:
             return state.configuredDecisionKeyPresent || state.fastPathOnlyMode
         case .shortcutAndDemo:
-            return OnboardingStateValidator.isValidGlobalShortcut(state.globalShortcut) && state.demoCompleted
+            return OnboardingStateValidator.isValidGlobalShortcut(state.globalShortcut)
+                && (state.demoCompleted || state.demoSkipped)
         case .completed:
             return arePrerequisitesSatisfied(before: .completed)
         }
@@ -1298,7 +1346,8 @@ public actor OnboardingFlow {
         var completed: Set<OnboardingStep> = []
         var allPriorSatisfied = true
         for step in OnboardingStep.allOrdered where step != .completed {
-            if allPriorSatisfied && isStepSatisfied(step) && !state.skippedSteps.contains(step) {
+            let wasCompleted = step != .shortcutAndDemo || state.demoCompleted
+            if allPriorSatisfied && isStepSatisfied(step) && wasCompleted && !state.skippedSteps.contains(step) {
                 completed.insert(step)
             } else if !isStepSatisfied(step) {
                 allPriorSatisfied = false

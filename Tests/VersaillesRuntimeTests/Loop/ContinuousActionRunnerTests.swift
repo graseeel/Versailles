@@ -49,7 +49,8 @@ struct ContinuousActionRunnerTests {
                 action?()
                 continue
             }
-            if time.sleeperCount >= 1 { time.advanceToNextWake() } else { await Task.yield() }
+            // What was done ends the loop by itself: moving time on would let steps run before it is heard.
+            if !fired, time.sleeperCount >= 1 { time.advanceToNextWake() } else { await Task.yield() }
         }
         return (await watcher.value, time.elapsed)
     }
@@ -74,6 +75,25 @@ struct ContinuousActionRunnerTests {
         let (reason, _) = await Self.run(script: script)
         #expect(reason == .endOfContent)
         #expect(await script.script.count == 5)
+    }
+
+    @Test("commands that end while somebody listened end the loop; with no microphone from the start they do not",
+          arguments: [(true, ContinuousStopReason.listeningLost), (false, .timeLimit)])
+    func endOfCommands(_ listening: Bool, _ expected: ContinuousStopReason) async {
+        let time = ManualTimeSource()
+        let runner = ContinuousActionRunner(clock: time.source)
+        let done = DoneFlag()
+        let loop = Task {
+            let reason = await runner.run(Self.request, step: { _ in .done(screenChanged: true) },
+                                          commands: AsyncStream { $0.finish() }, listening: listening)
+            done.set()
+            return reason
+        }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(20))
+        while !done.isSet, ContinuousClock.now < deadline {
+            if !time.advanceToNextWake() { await Task.yield() }
+        }
+        #expect(await loop.value == expected)
     }
 
     @Test("the loop never runs past 60 s, whatever it is asked")
@@ -131,6 +151,10 @@ struct ContinuousActionRunnerTests {
     func pillWords() {
         #expect(SpokenMessages.continuousScrolling(preferredLanguages: ["pt-BR"]) == "Rolando… diga pare")
         #expect(SpokenMessages.continuousScrolling(preferredLanguages: ["en-US"]) == "Scrolling… say stop")
+        #expect(SpokenMessages.continuousScrollingUnheard(preferredLanguages: ["pt-BR"])
+            == "Rolando… aperte Esc para parar")
+        #expect(SpokenMessages.continuousScrollingUnheard(preferredLanguages: ["en-US"])
+            == "Scrolling… press Esc to stop")
     }
 }
 

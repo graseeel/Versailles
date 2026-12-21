@@ -28,12 +28,12 @@ struct RefusalAnswerTests {
             configuration: SessionCoordinatorConfiguration(interruptedDisplayDuration: .milliseconds(20), reopenListeningOnAsk: false))
         await coordinator.runTurn(transcript: LoopTestFixtures.transcript("manda oi pra Ana"))
         _ = await waitUntil(timeout: .seconds(5)) { await coordinator.state == .idle }
-        let second = Task { await coordinator.runTurn(transcript: LoopTestFixtures.transcript(answer)) }
-        _ = await waitUntil(timeout: .seconds(3)) {
-            let state = await coordinator.state
-            let done = await executor.executedSteps.count
-            return done > 0 || state == .awaitingConfirmation
+        let finished = Counter()
+        let second = Task {
+            await coordinator.runTurn(transcript: LoopTestFixtures.transcript(answer))
+            finished.bump()
         }
+        await Self.questionOrEnd(overlay, finished)
         let sent = await executor.executedSteps.count
         let asked = await overlay.confirmationRequests.count
         #expect(answer == "sim" ? sent == 1 : sent == 0, "sent=\(sent) asked=\(asked)")
@@ -57,17 +57,25 @@ struct RefusalAnswerTests {
                 userActivity: activity),
             configuration: SessionCoordinatorConfiguration(interruptedDisplayDuration: .milliseconds(20), reopenListeningOnAsk: false))
         await coordinator.runTurn(transcript: LoopTestFixtures.transcript("manda oi pra Ana"))
-        let rest = Task { for answer in answers { await coordinator.runTurn(transcript: LoopTestFixtures.transcript(answer)) } }
         let finished = Counter()
-        let watch = Task { await rest.value; finished.bump() }
-        _ = await waitUntil(timeout: .seconds(3)) {
-            let state = await coordinator.state
-            return finished.value > 0 || state == .awaitingConfirmation
+        let rest = Task {
+            for answer in answers { await coordinator.runTurn(transcript: LoopTestFixtures.transcript(answer)) }
+            finished.bump()
         }
+        await Self.questionOrEnd(overlay, finished)
         let result = (await executor.executedSteps.count, planned.value, await overlay.states.compactMap { $0.1 }, await overlay.confirmationRequests.count)
         await coordinator.stop()
-        await watch.value
+        await rest.value
         return result
+    }
+
+    /// Waits for the confirmation request to reach the overlay, or for the turn to end. The state alone is not
+    /// enough: it says `awaitingConfirmation` a moment before the overlay is asked.
+    private static func questionOrEnd(_ overlay: LoopFakeOverlay, _ finished: Counter) async {
+        _ = await waitUntil(timeout: .seconds(10)) {
+            if finished.value > 0 { return true }
+            return await !overlay.confirmationRequests.isEmpty
+        }
     }
 
     private final class Counter: @unchecked Sendable {

@@ -843,6 +843,12 @@ public struct CommandGrammar: Sendable {
                 if compositionMarkers.contains(where: { lower.contains($0) }) {
                     return .noMatch(.openEndedTask)
                 }
+                // N1: text asked for somewhere new ("num documento novo …") is never typed where the
+                // focus is, and text to be composed ("um poema", "uma carta", "um texto sobre …") is not
+                // dictation: both go on, never as a literal `type` into the field in front.
+                if NewItemRequest.requestedKind(in: tail) != nil || WrittenComposition.isComposition(tail) {
+                    return .noMatch(.openEndedTask)
+                }
                 if lower.split(separator: " ").count <= 12 {
                     return .local([.typeText(text: tail, into: nil)])
                 }

@@ -515,6 +515,11 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
            let focused = attributes.element(AXUIElementCreateApplication(app.pid), "AXFocusedUIElement") {
             live.isFocused = CFEqual(focused, entry.handle)
         }
+        // A row named by its texts (`ListRowName`) is named again from the texts it holds now: a row that
+        // moved under the same frame shows another title, and the label tells them apart.
+        if ListRowName.needsName(live), entry.recorded.label != nil {
+            live.label = liveRowName(entry.handle, element: live, attributes: attributes)
+        }
         if let attribute = ElementIdentity.mismatch(approved: entry.recorded, live: live) {
             throw ApprovedElementError.changed(approved.id, attribute: attribute)
         }
@@ -534,6 +539,88 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
             return pinned
         }
     }
+
+    /// Reads once more the value and the focus of a field just written into (N3), by the handle `pin` gave
+    /// it. Identity is not checked again: the step already acted on that handle, and only what it holds now is
+    /// asked. A secure field is never read (decided from what was recorded, before any request), and a value
+    /// shown masked is not given back. An element the reader no longer knows is not read.
+    public func readWrittenField(_ element: ScreenElement) async throws -> WrittenFieldReading {
+        guard environment.isProcessTrusted() else {
+            throw VersaillesError.permissionDenied(.accessibility)
+        }
+        let entry = state.read { value -> (recorded: ScreenElement, handle: AXUIElement)? in
+            if let pinned = value.pinned.first(where: { $0.recorded.id == element.id }) {
+                return (pinned.recorded, pinned.handle)
+            }
+            guard let recorded = value.latestSnapshot?.elements.first(where: { $0.id == element.id }),
+                  let handle = value.handles[element.id] else { return nil }
+            return (recorded, handle)
+        }
+        guard let entry else { return .notRead }
+        guard !WrittenFieldReading.isSecure(rawRole: entry.recorded.rawRole, subrole: entry.recorded.subrole),
+              !WrittenFieldReading.isSecure(rawRole: element.rawRole, subrole: element.subrole) else { return .notRead }
+        try requireExternal(entry.handle, operation: "re-read written field", element: element.id)
+
+        // A short reading of its own, never the snapshot's budget: the executor's pause and this stay within 150 ms.
+        let attributes = AXAttributeReader(
+            messagingTimeout: axMessagingTimeout,
+            timeBudget: AccessibilityTimeBudget(
+                limitNanoseconds: Self.writtenFieldReadNanoseconds, nowNanoseconds: nowNanoseconds
+            )
+        )
+        let read = attributes.draftRead(element: entry.handle, id: element.id, parent: nil, depth: entry.recorded.depth)
+        guard !read.incomplete else { throw VersaillesError.timeout }
+        // Same rule as `pin`: some fields have the focus without saying so themselves.
+        var focusedInApplication: Bool?
+        if !read.draft.isFocused, let app = entry.recorded.app, app.pid != ownProcessID,
+           let focused = attributes.element(AXUIElementCreateApplication(app.pid), "AXFocusedUIElement") {
+            focusedInApplication = CFEqual(focused, entry.handle)
+        }
+        return Self.writtenFieldReading(draft: read.draft, focusedInApplication: focusedInApplication)
+    }
+
+    /// This reader reads a field again after writing (N3).
+    public var readsWrittenFields: Bool { true }
+
+    /// The longest the reading after writing may take (N3).
+    static let writtenFieldReadNanoseconds: UInt64 = 100_000_000
+
+    /// The reading of a field read again after writing: nothing from a secure or masked field; otherwise its value,
+    /// and whether it has the focus (its own word, or the application's focused element, when that was asked).
+    static func writtenFieldReading(draft: AccessibilityDraftElement, focusedInApplication: Bool?) -> WrittenFieldReading {
+        WrittenFieldReading.reading(
+            rawRole: draft.rawRole, subrole: draft.subrole, value: draft.value,
+            isFocused: draft.isFocused || focusedInApplication == true
+        )
+    }
+
+    /// The name `ListRowName` gives the row at `handle`, read from its subtree as it is now. Nil when nothing in
+    /// it names it, or when the time budget cut the reading short (the label then differs, and the row is not
+    /// acted on).
+    private func liveRowName(_ handle: AXUIElement, element: ScreenElement, attributes: AXAttributeReader) -> String? {
+        var elements = [element]
+        var queue: [(handle: AXUIElement, parent: ElementID, depth: Int)] = attributes.children(of: handle).map {
+            ($0, element.id, 1)
+        }
+        var position = 0
+        while position < queue.count, elements.count <= ListRowName.maximumDescendants {
+            let item = queue[position]
+            position += 1
+            let id = ElementID(rawValue: "\(element.id.rawValue)-r\(elements.count)")
+            let read = attributes.draftRead(element: item.handle, id: id, parent: item.parent, depth: item.depth)
+            guard !read.incomplete else { return nil }
+            var child = ScreenElement(draft: read.draft, app: element.app)
+            child.parent = item.parent
+            elements.append(child)
+            guard item.depth < Self.liveRowNameDepth else { continue }
+            let grandchildren = read.batchedChildren ?? attributes.children(of: item.handle)
+            queue.append(contentsOf: grandchildren.map { ($0, id, item.depth + 1) })
+        }
+        return ListRowName.names(in: elements)[element.id]
+    }
+
+    /// Levels below a row read again by `liveRowName`: a row's texts sit one to three levels down, with room to spare.
+    private static let liveRowNameDepth = 6
 
     /// A dead handle answers every attribute with nothing, which must not be read as an element that has
     /// none of them.
@@ -645,6 +732,50 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         guard error == .success else {
             throw axError(error, operation: "set AXValue", element: element)
         }
+    }
+
+    /// Selects a row or cell (M14): `AXSelected` on the element or the row that holds it, else `AXSelectedRows`
+    /// on the list, set to that row. Lists in Notes and other apps select a row this way without a click, which
+    /// a real click at the wrong point did not do.
+    public func select(_ element: ElementID) async throws {
+        guard environment.isProcessTrusted() else {
+            throw VersaillesError.permissionDenied(.accessibility)
+        }
+        let handle = try handle(for: element)
+        try requireExternal(handle, operation: "select", element: element)
+        let attributes = AXAttributeReader(messagingTimeout: axMessagingTimeout)
+        var chain: [(handle: AXUIElement, role: String?)] = [(handle, attributes.string(handle, "AXRole"))]
+        while chain.count < AccessibilityAncestry.maximumDepth,
+              let last = chain.last, !AccessibilitySelection.listRoles.contains(last.role ?? ""),
+              let parent = attributes.element(last.handle, "AXParent") {
+            chain.append((parent, attributes.string(parent, "AXRole")))
+        }
+        let plan = AccessibilitySelection.plan(
+            roles: chain.map(\.role),
+            isSettable: { index, attribute in isSettable(chain[index].handle, attribute) }
+        )
+        let target: AXUIElement
+        let attribute: String
+        let value: CFTypeRef
+        switch plan {
+        case let .selected(index):
+            (target, attribute, value) = (chain[index].handle, "AXSelected", kCFBooleanTrue)
+        case let .selectedRows(list, row):
+            (target, attribute, value) = (chain[list].handle, "AXSelectedRows", [chain[row].handle] as CFArray)
+        case nil:
+            throw VersaillesError.unsupported("Element \(element.rawValue) cannot be selected through accessibility")
+        }
+        applyMessagingTimeout(to: target)
+        let error = AXUIElementSetAttributeValue(target, attribute as CFString, value)
+        guard error == .success else {
+            throw axError(error, operation: "set \(attribute)", element: element)
+        }
+    }
+
+    private func isSettable(_ handle: AXUIElement, _ attribute: String) -> Bool {
+        applyMessagingTimeout(to: handle)
+        var settable = DarwinBoolean(false)
+        return AXUIElementIsAttributeSettable(handle, attribute as CFString, &settable) == .success && settable.boolValue
     }
 
     public func focus(_ element: ElementID) async throws {

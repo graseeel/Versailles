@@ -284,6 +284,58 @@ public enum SpokenMessages: Sendable {
             : "I could not read the window in front. Click the app you want to use and ask again."
     }
 
+    /// The request asked to fill in data Versailles never types (M16): said before the question or at the end,
+    /// so whoever confirms knows the rest of the form stays empty. "Não preencho senha nem cartão."
+    public static func withheldData(
+        _ kinds: [WithheldRequestData.Kind],
+        preferredLanguages: [String] = Locale.preferredLanguages
+    ) -> String? {
+        guard !kinds.isEmpty else { return nil }
+        let portuguese = isPortuguese(preferredLanguages)
+        let names = kinds.map { kind -> String in
+            switch kind {
+            case .password: portuguese ? "senha" : "passwords"
+            case .card: portuguese ? "cartão" : "cards"
+            case .cpf: "CPF"
+            case .payment: portuguese ? "dados de pagamento" : "payment details"
+            }
+        }
+        return portuguese
+            ? "Não preencho \(joined(names, last: "nem"))."
+            : "I don't fill in \(joined(names, last: "or"))."
+    }
+
+    /// A step failed and nothing after it worked, yet the plan ended with `done` (M13): never "Pronto" over
+    /// that. `reason` is the failed step's own words for the person, when there are any.
+    public static func requestNotFinished(
+        reason: String?,
+        preferredLanguages: [String] = Locale.preferredLanguages
+    ) -> String {
+        let portuguese = isPortuguese(preferredLanguages)
+        let lead = portuguese ? "Não consegui terminar o pedido." : "I couldn't finish the request."
+        guard let reason = reason?.trimmingCharacters(in: .whitespacesAndNewlines), !reason.isEmpty else { return lead }
+        // The step's message already says it did not work ("Não consegui concluir essa ação."): one sentence.
+        let alreadyFailure = portuguese
+            ? reason.hasPrefix("Não ") : (reason.hasPrefix("I couldn") || reason.hasPrefix("I could not"))
+        return alreadyFailure ? reason : lead + " " + reason
+    }
+
+    /// The plan wrote into an item that was already open when the request asked for a new one (M8), and the
+    /// one new round did not make the item first: nothing was written.
+    public static func newItemNotCreated(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages)
+            ? "Não consegui criar o item novo, então não escrevi no que já estava aberto."
+            : "I couldn't create the new item, so I didn't write into the one already open."
+    }
+
+    /// The text was written into a field, and right after it the field did not hold it (N3): it lost the focus or
+    /// cleared itself. Starts with "Não consegui", so the end of the turn says it as it is (M13).
+    public static func textNotKept(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages)
+            ? "Não consegui deixar o texto no campo: ele ficou vazio ou não mudou."
+            : "I couldn't keep the text in the field: it ended up empty or unchanged."
+    }
+
     private static func shortened(_ text: String, maxCharacters: Int) -> String {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.count > maxCharacters else { return trimmed }

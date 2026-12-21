@@ -188,6 +188,61 @@ enum PlannerRoundPolicy {
         return note
     }
 
+    /// M8: what the next round is told when a step would have written into an item that was already open, with
+    /// content, while the request asks for a new one. Fixed words; only the kind of item and the step's verb.
+    static func newItemFirstNote(kind: NewItemKind, refusedVerb: String) -> String {
+        "The request asks for a new \(kind.rawValue), but your \(refusedVerb) step would have written into the "
+            + "\(kind.rawValue) already open, which has someone's text in it. It did not run, and nothing was written. "
+            + "Create the new item first (its app's New command, usually press cmd+n), then write the text into it, "
+            + "then done. Never write into the item that was already open."
+    }
+
+    /// One question the model asked and the person's answer (M17).
+    struct Exchange: Sendable, Hashable {
+        var question: String
+        var answer: String
+    }
+
+    /// M17: what the planner is told when this turn answers its own question: the request it is given is the one
+    /// the question was about; the question and the person's answer follow. Each piece is cut to one short line.
+    static func answeredQuestionNote(_ exchanges: [Exchange]) -> String? {
+        guard !exchanges.isEmpty else { return nil }
+        func line(_ text: String) -> String {
+            let flat = text.components(separatedBy: .newlines).joined(separator: " ")
+                .replacingOccurrences(of: "\"", with: "'")
+                .trimmingCharacters(in: .whitespaces)
+            return flat.count > 300 ? String(flat.prefix(299)) + "…" : flat
+        }
+        let shown = exchanges.suffix(3).map { "You asked: \"\(line($0.question))\" The person answered: \"\(line($0.answer))\"" }
+        return "This turn continues the request above, which ended with your question. "
+            + shown.joined(separator: " ") + " "
+            + "Do the request with that answer, from this screen. If the answer is a new request instead, do that one."
+    }
+
+    /// N2: what the planner is told when the request names data Versailles never types (M16). The person
+    /// was already told it stays empty; the model must not ask for it nor fill it in, and asks, when it must, only
+    /// about the rest. Fixed words; only the kinds, never the request's text.
+    static func withheldDataNote(_ kinds: [WithheldRequestData.Kind]) -> String? {
+        guard !kinds.isEmpty else { return nil }
+        let names = kinds.map { kind -> String in
+            switch kind {
+            case .password: "passwords"
+            case .card: "card numbers"
+            case .cpf: "CPF numbers"
+            case .payment: "payment details"
+            }
+        }
+        return "The request names data that is never typed here (\(names.joined(separator: ", "))); "
+            + "the person has already been told it stays empty. Never ask for it and never use it: fill in only "
+            + "the other fields. If you must ask, ask only about the other fields, without naming that data."
+    }
+
+    /// Two notes for one round, in order, without empty ones.
+    static func joinedNotes(_ first: String?, _ second: String?) -> String? {
+        let parts = [first, second].compactMap { $0 }.filter { !$0.isEmpty }
+        return parts.isEmpty ? nil : parts.joined(separator: "\n")
+    }
+
     private static func keptDescription(_ step: PlannedStep) -> String? {
         switch step {
         case let .action(action):

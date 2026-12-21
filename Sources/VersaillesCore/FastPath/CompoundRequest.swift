@@ -110,6 +110,93 @@ enum CompoundRequest {
         return (.press(combo), item.kind, built.remainder, built.title)
     }
 
+    /// Words that place a request in an app: "no TextEdit, …", "… no TextEdit", "in TextEdit, …".
+    static let locatives: Set<String> = ["no", "na", "em", "in", "on"]
+
+    /// A request that asks for a new item and then something in it, with the app said as a place instead of
+    /// opened: "no TextEdit, cria um documento novo e escreve …", "cria um documento novo no TextEdit e escreve
+    /// …", or, for the app in front, "cria um documento novo e escreve …" (M8, retest 05:26: the first
+    /// went whole to the model, which typed the text at the end of the document already open).
+    ///
+    /// The app named as a place opens locally (it comes to the front), then the new item's shortcut runs, as
+    /// after "abre o <app>, cria …" (`leadingLocalSteps`); the rest goes on in the person's words, and when it
+    /// only writes, the text is written straight into the new item. With no app named, the new item is made
+    /// in the app in front only when the rest only writes, as for a new item with a title. A tab never takes
+    /// writing. Nil when the request is not this.
+    static func newItemThenRest(
+        words: [String],
+        original: String?,
+        parse: (_ normalizedPrefix: String, _ originalPrefix: String?) -> CommandMatch
+    ) -> (actions: [Action], itemKinds: [NewItemKind?], remainder: String?, directWriteTitle: String?)? {
+        guard words.count >= 3 else { return nil }
+        let alignment = OriginalAlignment(words: words, original: original)
+        func opening(_ range: Range<Int>) -> Action? {
+            guard !range.isEmpty, range.count <= 4 else { return nil }
+            let name = words[range].joined(separator: " ")
+            let originalName = alignment.originalText(wordRange: range)
+            guard case let .local(actions) = parse("abre " + name, originalName.map { "abre " + $0 }),
+                  actions.count == 1, case .openApplication = actions[0] else { return nil }
+            return actions[0]
+        }
+
+        var open: Action?
+        var start = 0
+        // "no TextEdit, cria …": the place, up to the first boundary.
+        if locatives.contains(words[0]) {
+            // Spoken without a comma ("no TextEdit cria …"), the place ends where a creating or opening verb starts.
+            for end in 2...min(words.count - 1, 5) where isBoundary(at: end, words: words, alignment: alignment)
+                || NewItemRequest.creatingVerbs.contains(words[end]) || NewItemRequest.openingVerbs.contains(words[end]) {
+                var nameStart = 1
+                if ["o", "a", "the"].contains(words[nameStart]), end > 2 { nameStart += 1 }
+                if let action = opening(nameStart..<end) {
+                    open = action
+                    start = skippingConnectors(from: end, in: words)
+                    break
+                }
+            }
+            guard open != nil else { return nil }
+        }
+        guard start < words.count else { return nil }
+
+        let clauseEnd = nextBoundary(after: start, words: words, alignment: alignment)
+        var item = NewItemRequest.match(words[start..<clauseEnd])
+        // "cria um documento novo no TextEdit": the place closes the clause.
+        if item == nil, open == nil {
+            for index in (start + 2)..<max(start + 2, clauseEnd) where locatives.contains(words[index]) {
+                var nameStart = index + 1
+                if nameStart < clauseEnd, ["o", "a", "the"].contains(words[nameStart]) { nameStart += 1 }
+                guard let candidate = NewItemRequest.match(words[start..<index]), candidate.title == nil,
+                      let action = opening(nameStart..<clauseEnd) else { continue }
+                item = candidate
+                open = action
+                break
+            }
+        }
+        guard let item, item.kind != .tab, let combo = item.shortcut else { return nil }
+
+        var actions: [Action] = open.map { [$0] } ?? []
+        var kinds: [NewItemKind?] = open == nil ? [] : [nil]
+        actions.append(.press(combo))
+        kinds.append(item.kind)
+        let restStart = skippingConnectors(from: clauseEnd, in: words)
+
+        if let title = item.title {
+            guard let built = titledRemainder(title: title, english: item.titleInEnglish, restStart: restStart,
+                                              words: words, alignment: alignment) else { return nil }
+            return (actions, kinds, built.remainder, built.title)
+        }
+        guard restStart < words.count else {
+            // Nothing after the new item: only worth a path of its own when an app was named.
+            return open == nil ? nil : (actions, kinds, nil, nil)
+        }
+        let rest = alignment.originalText(wordRange: restStart..<words.count)
+            ?? words[restStart...].joined(separator: " ")
+        let trimmed = rest.trimmingCharacters(in: CharacterSet(charactersIn: " ,;").union(.whitespacesAndNewlines))
+        guard !trimmed.isEmpty else { return open == nil ? nil : (actions, kinds, nil, nil) }
+        if open == nil, DirectWriteRequest.instruction(fromRemainder: trimmed) == nil { return nil }
+        return (actions, kinds, trimmed, nil)
+    }
+
     /// The local first step and the rest of a compound request that starts with an app opening, when the
     /// rest is not itself an instant shortcut (kept for callers that only want the opening).
     static func leadingOpen(

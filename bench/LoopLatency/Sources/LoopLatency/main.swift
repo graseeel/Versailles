@@ -8,7 +8,7 @@ import VersaillesRuntime
 //
 // Measures two layers without modifying the corpus:
 // 1. Coordinator arms (`fake-spec`, `fake-nospec`, `live-spec`, `live-nospec`):
-//    drives the REAL SessionCoordinator + TurnRouterEngine through Bontemps's
+//    drives the REAL SessionCoordinator + TurnRouterEngine through the loop's
 //    `TurnRouter` port, with swappable fakes for observer/gate/executor/voice.
 // 2. Direct router arms (`direct-fake-spec`, `direct-fake-nospec`,
 //    `direct-live-spec`, `direct-live-nospec`): calls TurnRouterEngine's full
@@ -16,14 +16,14 @@ import VersaillesRuntime
 //    turn, quantifying RT3 (speculation reuse) and RT4 (`sessionOpen` gap).
 //
 // Usage:
-//   swift run --package-path bench/LoopLatency --scratch-path ~/.versailles-build/colbert-bench loop-latency [fake|live] [--spec|--nospec]
+//   swift run --package-path bench/LoopLatency --scratch-path ~/.versailles-build/loop-latency-bench loop-latency [fake|live] [--spec|--nospec]
 // Env:
 //   VERSAILLES_LIVE=1   enable live arm (reads VERSAILLES_TYPESAFE_API_KEY; never printed)
 //   LAT_REPS            repetitions per case per arm (default 3)
 //   LAT_DECISION_MS     fake decision latency ms (default 120)
 //   LAT_GENERATOR_MS    fake per-line generation latency ms (default 80)
 //   LAT_EXECUTOR_MS     fake per-step execution latency ms (default 5)
-//   BENCH_DATA          output dir (default ~/versailles-data/colbert)
+//   BENCH_DATA          output dir (default ~/versailles-data/loop-latency)
 //   LOOP_LATENCY_ONLY   comma list of arm names
 
 let args = CommandLine.arguments
@@ -46,7 +46,7 @@ let reps = max(1, envInt("LAT_REPS", 3))
 let decisionMs = envInt("LAT_DECISION_MS", 120)
 let generatorMs = envInt("LAT_GENERATOR_MS", 80)
 let executorMs = envInt("LAT_EXECUTOR_MS", 5)
-let dataRoot = env["BENCH_DATA"] ?? (NSHomeDirectory() + "/versailles-data/colbert")
+let dataRoot = env["BENCH_DATA"] ?? (NSHomeDirectory() + "/versailles-data/loop-latency")
 let onlyList = (env["LOOP_LATENCY_ONLY"] ?? "").split(separator: ",").map(String.init)
 
 struct Arm: Hashable {

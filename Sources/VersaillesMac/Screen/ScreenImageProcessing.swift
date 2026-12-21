@@ -117,6 +117,46 @@ enum ScreenImageProcessing {
         )
     }
 
+    /// MIME type produced by `encode(_:format:)` for `format`.
+    static func mimeType(for format: CaptureFormat) -> String {
+        switch format {
+        case .jpeg: return "image/jpeg"
+        case .png: return "image/png"
+        }
+    }
+
+    /// Copies a packed (non-planar) pixel buffer into a buffer this code owns, so a deferred
+    /// encode never holds a ScreenCaptureKit pool buffer (the stream has a queue depth of 4).
+    static func copyPixelBuffer(_ source: CVPixelBuffer) -> CVPixelBuffer? {
+        guard !CVPixelBufferIsPlanar(source) else { return nil }
+        let width = CVPixelBufferGetWidth(source)
+        let height = CVPixelBufferGetHeight(source)
+        var created: CVPixelBuffer?
+        let attributes = [kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary] as CFDictionary
+        guard CVPixelBufferCreate(
+            kCFAllocatorDefault, width, height,
+            CVPixelBufferGetPixelFormatType(source), attributes, &created
+        ) == kCVReturnSuccess, let destination = created else { return nil }
+
+        CVPixelBufferLockBaseAddress(source, .readOnly)
+        CVPixelBufferLockBaseAddress(destination, [])
+        defer {
+            CVPixelBufferUnlockBaseAddress(destination, [])
+            CVPixelBufferUnlockBaseAddress(source, .readOnly)
+        }
+        guard let from = CVPixelBufferGetBaseAddress(source),
+              let to = CVPixelBufferGetBaseAddress(destination) else { return nil }
+        let fromStride = CVPixelBufferGetBytesPerRow(source)
+        let toStride = CVPixelBufferGetBytesPerRow(destination)
+        let rowBytes = min(fromStride, toStride)
+        for row in 0..<height {
+            memcpy(to + row * toStride, from + row * fromStride, rowBytes)
+        }
+        // Keep colour tagging so the deferred render matches an immediate one.
+        CVBufferPropagateAttachments(source, destination)
+        return destination
+    }
+
     /// Creates a CGImage from a BGRA video pixel buffer using CoreImage.
     static func cgImage(from pixelBuffer: CVPixelBuffer, context: CIContext) -> CGImage? {
         let image = CIImage(cvPixelBuffer: pixelBuffer)

@@ -172,7 +172,7 @@ public final class ShellWindow: NSObject, NSWindowDelegate {
             withAnimation(.linear(duration: 0.065)) { scene.glassVisible = false }
             try await Task.sleep(for: .milliseconds(500))
         } else {
-            try await Task.sleep(for: .milliseconds(1190))
+            try await Task.sleep(for: .milliseconds(3440))
             withAnimation(.linear(duration: 0.08)) { scene.glassVisible = true }
             try await Task.sleep(for: .milliseconds(80))
             withAnimation(.spring(response: 0.82, dampingFraction: 0.84)) { scene.expanded = true }

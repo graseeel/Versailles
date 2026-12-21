@@ -29,10 +29,24 @@ public struct RoutingServices: Sendable {
         // session) hands the turn to the next instead of ending it.
         let generators = await registry.generatorProviders(requiring: [.textGeneration, .streamingOutput])
         let generator = GeneratorFallback.make(generators)
+        // Internal switch, off by default (`docs/pesquisa/so-jev.md`): with no text model, the Jev steps the
+        // request over options built from the screen. The log line carries timings and counts only.
+        let jevOnly = decision.flatMap { provider -> JevOnlyPlanner? in
+            guard JevOnlySettings.isEnabled() else { return nil }
+            return JevOnlyPlanner(decision: provider, fastPath: fastPath, onMetrics: { metrics in
+                let ms = { (d: Duration?) in d.map { Int(Double($0.components.seconds) * 1000 + Double($0.components.attoseconds) / 1e15) } ?? -1 }
+                let outcome = metrics.kind == .failed ? "error" : "ok"
+                let imageFields = metrics.decisionDuration == nil ? "" : " hasImage=false imageBytes=0 outcome=\(outcome)"
+                ShortcutTrace.log("jevonly: kind=\(metrics.kind.rawValue) clause=\(metrics.clauseIndex + 1)/\(metrics.clauseCount) "
+                    + "options=\(metrics.optionCount) build_ms=\(ms(metrics.buildDuration)) "
+                    + "decision_ms=\(ms(metrics.decisionDuration)) total_ms=\(ms(metrics.totalDuration))\(imageFields)", category: "jevonly")
+            })
+        }
         ShortcutTrace.log("router: decision=\(decision?.id.rawValue ?? "none") "
-            + "planner=[\(generators.map(\.id.rawValue).joined(separator: ", "))]", category: "router")
+            + "planner=[\(generators.map(\.id.rawValue).joined(separator: ", "))] jevonly=\(jevOnly != nil)", category: "router")
         var engine = TurnRouterEngine(fastPath: fastPath,
-            decisionProvider: decision, generator: generator, plannerPromptBuilder: prompt, planParser: parser)
+            decisionProvider: decision, generator: generator, plannerPromptBuilder: prompt, planParser: parser,
+            jevOnly: jevOnly)
         // One line per text-model call: who answered, how fast, how it ended. Ids, times and tags only.
         engine.onPlannerCall = { report in ShortcutTrace.log(report.logLine, category: "router") }
         // One line per decision call: provider, model, ms, image metadata and outcome. No utterance or screen text.
@@ -79,6 +93,7 @@ struct InvokedRouter: TurnRouter, InvocationFastPathProviding, DirectTextWriting
     }
 
     func warmUp() async {
+        await engine.jevOnly?.prewarm()
         await engine.decisionProvider?.warmUp()
         await engine.generator?.warmUp()
     }
@@ -219,6 +234,12 @@ struct InvokedRouter: TurnRouter, InvocationFastPathProviding, DirectTextWriting
     }
 }
 
+public enum CalculatorDemoResult: Sendable {
+    case succeeded
+    case actionDidNotRun
+    case actionFailed
+}
+
 /// Concrete platform ports are supplied at the executable boundary or by TestSupport.
 public struct SessionAssembly: Sendable {
     public let observer: any Observer
@@ -293,17 +314,29 @@ public struct SessionAssembly: Sendable {
 
     /// A dedicated, text-only turn. A skipped or interrupted action cannot complete onboarding.
     public func runCalculator(using session: SessionCoordinator, command: String) async -> Bool {
+        await runCalculatorResult(using: session, command: command) == .succeeded
+    }
+
+    /// Runs the demo and distinguishes an unexecuted route from a failed calculator opening.
+    public func runCalculatorResult(using session: SessionCoordinator, command: String) async -> CalculatorDemoResult {
         guard OnboardingLocale.allCases.contains(where: { OnboardingStrings.demoCommand(locale: $0) == command }) else {
-            return false
+            return .actionDidNotRun
         }
-        let before = await journal.last()?.id
+        let before = await journal.entries().map(\.id)
         let now = Date()
         let transcript = Transcript(id: UUID(), text: command, isFinal: true, locale: "pt-BR",
                                     startedAt: now, updatedAt: now, providerID: "local-demo")
-        guard await TurnCompletion.run(transcript, using: session), let entry = await journal.last(), entry.id != before,
-              entry.origin == .fastPath, entry.outcome == .success,
-              entry.redactedLine == ActionJournal.sanitizedActionLine(for: .openApplication(name: "com.apple.calculator"))
-        else { return false }
-        return true
+        let completed = await TurnCompletion.run(transcript, using: session)
+        let newEntries = await journal.entries().filter { !before.contains($0.id) }
+        guard newEntries.count == 1, let entry = newEntries.first, entry.origin == .fastPath else {
+            return .actionDidNotRun
+        }
+        if case .skipped = entry.outcome { return .actionDidNotRun }
+        if entry.outcome == .cancelled && !entry.effectApplied { return .actionDidNotRun }
+        guard completed, entry.outcome == .success,
+              entry.openedApplication?.bundleID == "com.apple.calculator" else {
+            return .actionFailed
+        }
+        return .succeeded
     }
 }

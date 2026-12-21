@@ -6,8 +6,10 @@ import VersaillesPlatform
 /// A nonactivating Dobra HUD. Pass AudioInput.level to drive the listening meter.
 @MainActor
 public final class NotchOverlay: Overlay {
-    /// Minimum duration an action's text stays readable on screen before retracting.
-    static let actionMinimumReadableDuration: Duration = .milliseconds(2500)
+    /// How long an action's text stays on screen after it is fully readable, when the action ends first.
+    /// The hold only exists so a very fast action does not flash; it is not a dwell time. It was 2.5 s,
+    /// which kept "Agindo" up about 2.5 s after the work had finished and the app was already open.
+    static let actionMinimumReadableDuration: Duration = .milliseconds(250)
 
     private enum PendingAfterAction: Equatable {
         case idle(String?)
@@ -294,7 +296,11 @@ public final class NotchOverlay: Overlay {
         motion = next
         signals.settled = false
         let view = DobraPill(state: state, detail: detail, controls: controls, motion: next, signals: signals)
-        pill.display(view, in: layout.panelFrame(width: max(width, next.fromWidth) + 96, height: 148))
+        let extra = NSScreen.main?.safeAreaInsets.top == 0 ? NSStatusBar.system.thickness : 0
+        signals.topExtension = extra
+        var bounds = layout.panelFrame(width: max(width, next.fromWidth) + 96, height: 148)
+        bounds.size.height += extra
+        pill.display(view, in: bounds)
         // Protect against an accidental click even on a short morph or a reduced-motion fade.
         let safeToClick = ContinuousClock.now + .milliseconds(850)
         transition = Task { [weak self] in

@@ -1,0 +1,351 @@
+import Foundation
+
+/// One word of a transcript: its place in the original text and its comparison form.
+struct WakeToken: Hashable, Sendable {
+    /// Lowercased, accents removed.
+    var normalized: String
+    var range: Range<String.Index>
+}
+
+/// Text helpers shared by the settings and the detector.
+enum WakeText {
+    /// The words of `text`: runs of letters and digits, keeping an apostrophe between letters.
+    static func tokens(in text: String) -> [WakeToken] {
+        var tokens: [WakeToken] = []
+        var index = text.startIndex
+        while index < text.endIndex {
+            while index < text.endIndex, !isWordCharacter(text[index]) {
+                index = text.index(after: index)
+            }
+            guard index < text.endIndex else { break }
+            let start = index
+            while index < text.endIndex {
+                let character = text[index]
+                if isWordCharacter(character) {
+                    index = text.index(after: index)
+                } else if character == "'" || character == "\u{2019}",
+                          text.index(after: index) < text.endIndex,
+                          text[text.index(after: index)].isLetter {
+                    index = text.index(after: index)
+                } else {
+                    break
+                }
+            }
+            tokens.append(WakeToken(normalized: normalize(String(text[start..<index])), range: start..<index))
+        }
+        return tokens
+    }
+
+    private static func isWordCharacter(_ character: Character) -> Bool {
+        character.isLetter || character.isNumber
+    }
+
+    /// Lowercase without accents ("Versalhes" → "versalhes", "Olá" → "ola").
+    static func normalize(_ word: String) -> String {
+        let decomposed = word.lowercased().decomposedStringWithCanonicalMapping
+        var scalars = String.UnicodeScalarView()
+        for scalar in decomposed.unicodeScalars where scalar.properties.canonicalCombiningClass == .notReordered {
+            scalars.append(scalar)
+        }
+        return String(scalars).replacingOccurrences(of: "\u{2019}", with: "'")
+    }
+
+    /// A rough sound skeleton: digraphs folded, soft and hard "c" told apart, silent "h"
+    /// dropped, vowels after the first letter dropped and repeated consonants collapsed.
+    /// "versailles", "versalhes" and "versales" all give "vrsls".
+    static func soundKey(_ normalized: String) -> String {
+        let letters = Array(normalized.filter(\.isLetter))
+        guard !letters.isEmpty else { return "" }
+        var folded: [Character] = []
+        var index = 0
+        while index < letters.count {
+            let letter = letters[index]
+            let next: Character? = index + 1 < letters.count ? letters[index + 1] : nil
+            switch (letter, next) {
+            case ("p", "h"): folded.append("f"); index += 2; continue
+            case ("l", "h"): folded.append("l"); index += 2; continue
+            case ("n", "h"): folded.append("n"); index += 2; continue
+            case ("c", "h"), ("s", "h"): folded.append("x"); index += 2; continue
+            case ("q", "u"): folded.append("k"); index += 2; continue
+            case ("c", "k"): folded.append("k"); index += 2; continue
+            case ("c", let following?) where "eiy".contains(following): folded.append("s")
+            case ("c", _), ("q", _): folded.append("k")
+            case ("z", _): folded.append("s")
+            case ("w", _): folded.append("v")
+            case ("y", _): folded.append("i")
+            case ("h", _): break
+            default: folded.append(letter)
+            }
+            index += 1
+        }
+        guard let first = folded.first else { return "" }
+        var key = String(first)
+        for letter in folded.dropFirst() where !"aeiou".contains(letter) {
+            if key.last != letter { key.append(letter) }
+        }
+        return key
+    }
+
+    /// Which sound a word starts with, so names never match words that start differently.
+    static func initialSoundClass(_ normalized: String) -> Character? {
+        guard let first = soundKey(normalized).first else { return nil }
+        switch first {
+        case "b", "v": return "v"
+        case "k", "g": return "k"
+        case "s", "x", "j": return "s"
+        case "a", "e", "i", "o", "u": return "a"
+        default: return first
+        }
+    }
+
+    /// Optimal string alignment distance (edits, with adjacent swaps counting once).
+    static func editDistance(_ lhs: String, _ rhs: String) -> Int {
+        let a = Array(lhs), b = Array(rhs)
+        if a.isEmpty { return b.count }
+        if b.isEmpty { return a.count }
+        var previousPrevious = [Int](repeating: 0, count: b.count + 1)
+        var previous = Array(0...b.count)
+        var current = [Int](repeating: 0, count: b.count + 1)
+        for i in 1...a.count {
+            current[0] = i
+            for j in 1...b.count {
+                let cost = a[i - 1] == b[j - 1] ? 0 : 1
+                var value = min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + cost)
+                if i > 1, j > 1, a[i - 1] == b[j - 2], a[i - 2] == b[j - 1] {
+                    value = min(value, previousPrevious[j - 2] + 1)
+                }
+                current[j] = value
+            }
+            (previousPrevious, previous, current) = (previous, current, previousPrevious)
+        }
+        return previous[b.count]
+    }
+}
+
+/// The small words of speech the check needs to know, by language: fillers that may come
+/// before the name, and words that, right after the name, show it is being talked about
+/// rather than called. Grammar, not wake phrases: the phrases always come from ``WakeSettings``.
+public struct WakeLexicon: Hashable, Sendable {
+    /// Words that may come before the name without making it a mention ("ok", "um", "então").
+    public var leadIns: Set<String>
+    /// Words that, right after the name and with no pause mark between, make it a mention
+    /// ("Versailles é lindo", "Versailles was built…").
+    public var mentionFollowers: Set<String>
+    /// How many filler words may come before the phrase.
+    public var maximumLeadIns: Int
+
+    public init(leadIns: Set<String>, mentionFollowers: Set<String>, maximumLeadIns: Int = 2) {
+        self.leadIns = Set(leadIns.map(WakeText.normalize))
+        self.mentionFollowers = Set(mentionFollowers.map(WakeText.normalize))
+        self.maximumLeadIns = maximumLeadIns
+    }
+
+    /// Portuguese and English together: the recognizer follows the system language, but people
+    /// mix the two.
+    public static let standard = WakeLexicon(
+        leadIns: [
+            // pt
+            "oi", "olá", "ei", "ô", "ok", "okay", "então", "bom", "tá", "ah", "eh", "hum", "hm",
+            "é", "alô", "e", "aí",
+            // en
+            "hey", "hi", "hello", "ok", "okay", "um", "uh", "so", "well", "oh", "yo", "alright",
+            "and", "please",
+        ],
+        mentionFollowers: [
+            // pt
+            "é", "foi", "era", "fica", "ficou", "tem", "teve", "está", "estava", "de", "do", "da",
+            "dos", "das", "no", "na", "em", "que", "e", "ou", "também",
+            // en
+            "is", "was", "has", "had", "isn't", "wasn't", "of", "in", "that", "which", "who",
+            "and", "or", "too",
+        ]
+    )
+}
+
+/// What the wake check found in a transcript.
+public enum WakeDetection: Hashable, Sendable {
+    /// The text starts by calling the app. `request` is the rest of the speech, if any
+    /// ("Versailles, abre o YouTube" → "abre o YouTube").
+    case match(phrase: String, request: String?)
+    /// Not decided yet: the text so far could still become a call (a filler, the first word of a
+    /// phrase, a word cut short). Only for partial text.
+    case pending
+    /// The text does not call the app: it starts with something else or only mentions it.
+    case noMatch
+}
+
+/// Finds a wake phrase at the start of what the recognizer heard.
+///
+/// Rules:
+/// - **Direct call only.** The phrase must open the utterance, after at most
+///   ``WakeLexicon/maximumLeadIns`` fillers. A name in the middle ("o time do Versailles")
+///   never wakes, and neither does the name followed by a word that makes it the subject or
+///   an object ("Versailles é lindo") unless a pause mark (comma, colon, period) comes first.
+/// - **Recognizer mistakes.** Words of at least ``WakeSettings/minimumNameLetters`` letters
+///   match by sound and spelling distance, bounded by ``WakeSensitivity``, and a name the
+///   recognizer split in two ("Ver sailles") is tried joined. Short words ("oi", "hey") must
+///   match exactly (accents ignored).
+public struct WakePhraseDetector: Sendable {
+    struct CompiledPhrase: Sendable {
+        var original: String
+        var words: [String]
+    }
+
+    public let sensitivity: WakeSensitivity
+    public let lexicon: WakeLexicon
+    let phrases: [CompiledPhrase]
+
+    public init(phrases: [String], sensitivity: WakeSensitivity = .balanced, lexicon: WakeLexicon = .standard) {
+        self.sensitivity = sensitivity
+        self.lexicon = lexicon
+        // Longest first, so "Oi Versailles" wins over "Versailles" on "Oi Versailles, …".
+        self.phrases = phrases
+            .map { CompiledPhrase(original: $0, words: WakeText.tokens(in: $0).map(\.normalized)) }
+            .filter { !$0.words.isEmpty }
+            .enumerated()
+            .sorted { ($0.element.words.count, -$0.offset) > ($1.element.words.count, -$1.offset) }
+            .map(\.element)
+    }
+
+    public init(settings: WakeSettings, lexicon: WakeLexicon = .standard) {
+        self.init(phrases: settings.phrases, sensitivity: settings.sensitivity, lexicon: lexicon)
+    }
+
+    /// Checks a transcript. With `isFinal` false the text may still grow, so an undecided
+    /// start answers ``WakeDetection/pending``; with `isFinal` true it answers a match or not.
+    public func evaluate(_ text: String, isFinal: Bool) -> WakeDetection {
+        guard !phrases.isEmpty else { return .noMatch }
+        let tokens = WakeText.tokens(in: text)
+        guard !tokens.isEmpty else { return isFinal ? .noMatch : .pending }
+
+        var couldStillMatch = false
+        var start = 0
+        while true {
+            for phrase in phrases {
+                switch matchPhrase(phrase, in: tokens, at: start, isFinal: isFinal) {
+                case .matched(let end):
+                    if isMention(tokens: tokens, phraseEnd: end, text: text) {
+                        continue
+                    }
+                    return .match(phrase: phrase.original, request: request(after: end, in: tokens, text: text))
+                case .incomplete:
+                    couldStillMatch = true
+                case .failed:
+                    break
+                }
+            }
+            // Try again after one more filler word.
+            guard start < tokens.count, start < lexicon.maximumLeadIns,
+                  lexicon.leadIns.contains(tokens[start].normalized) else { break }
+            start += 1
+            if start == tokens.count {
+                couldStillMatch = true
+                break
+            }
+        }
+        return couldStillMatch && !isFinal ? .pending : .noMatch
+    }
+
+    /// Strips a wake phrase from the start of `text`, if one is there, and returns the rest.
+    /// Used in the open window, where the name is optional.
+    public func removingLeadingPhrase(from text: String) -> String {
+        if case .match(_, let request) = evaluate(text, isFinal: true) {
+            return request ?? ""
+        }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    // MARK: Matching
+
+    private enum PhraseMatch {
+        /// Matched; the index after the last token used.
+        case matched(end: Int)
+        /// The text ran out (or ends in a cut word) before the phrase was complete.
+        case incomplete
+        case failed
+    }
+
+    private func matchPhrase(_ phrase: CompiledPhrase, in tokens: [WakeToken], at start: Int, isFinal: Bool) -> PhraseMatch {
+        var position = start
+        for word in phrase.words {
+            guard position < tokens.count else { return .incomplete }
+            let candidate = tokens[position].normalized
+            if wordMatches(candidate, word) {
+                position += 1
+                continue
+            }
+            // A name split in two by the recognizer ("ver sailles").
+            if isNameWord(word), position + 1 < tokens.count,
+               wordMatches(candidate + tokens[position + 1].normalized, word) {
+                position += 2
+                continue
+            }
+            // The last word heard may be cut short in a partial ("versa…").
+            if !isFinal, position == tokens.count - 1, couldGrowInto(candidate, word) {
+                return .incomplete
+            }
+            return .failed
+        }
+        return .matched(end: position)
+    }
+
+    private func isNameWord(_ word: String) -> Bool {
+        word.count >= WakeSettings.minimumNameLetters
+    }
+
+    private func couldGrowInto(_ candidate: String, _ word: String) -> Bool {
+        guard !candidate.isEmpty, candidate.count < word.count else { return false }
+        if word.hasPrefix(candidate) { return true }
+        let candidateKey = WakeText.soundKey(candidate)
+        return candidateKey.count >= 2 && WakeText.soundKey(word).hasPrefix(candidateKey)
+    }
+
+    /// Whether a heard word is the phrase word, within the sensitivity.
+    func wordMatches(_ candidate: String, _ word: String) -> Bool {
+        if candidate == word { return true }
+        // A possessive ("Versailles's") is a mention, never a call.
+        if candidate.contains("'"), !word.contains("'") { return false }
+        guard isNameWord(word), sensitivity != .strict, candidate.count >= 3 else { return false }
+
+        let lengthDifference = abs(candidate.count - word.count)
+        guard lengthDifference <= max(2, word.count / 3) else { return false }
+        guard WakeText.initialSoundClass(candidate) == WakeText.initialSoundClass(word) else { return false }
+
+        let distance = WakeText.editDistance(candidate, word)
+        let candidateKey = WakeText.soundKey(candidate)
+        let wordKey = WakeText.soundKey(word)
+        let keyDistance = WakeText.editDistance(candidateKey, wordKey)
+
+        switch sensitivity {
+        case .strict:
+            return false
+        case .balanced:
+            if keyDistance == 0 { return distance <= max(1, word.count / 3) }
+            if keyDistance == 1, word.count >= 5, wordKey.count >= 3 { return distance <= 2 }
+            return false
+        case .lenient:
+            if keyDistance == 0 { return distance <= max(2, word.count / 3 + 1) }
+            if keyDistance == 1, word.count >= 5 { return distance <= max(2, word.count / 3) }
+            return false
+        }
+    }
+
+    // MARK: Mention and request
+
+    /// The name followed straight away (no pause mark) by a word that makes it a mention.
+    private func isMention(tokens: [WakeToken], phraseEnd: Int, text: String) -> Bool {
+        guard phraseEnd < tokens.count else { return false }
+        let previous = tokens[phraseEnd - 1].range.upperBound
+        let next = tokens[phraseEnd]
+        let gap = text[previous..<next.range.lowerBound]
+        if gap.contains(where: { ",:;.!?—–-".contains($0) }) { return false }
+        return lexicon.mentionFollowers.contains(next.normalized)
+    }
+
+    private func request(after end: Int, in tokens: [WakeToken], text: String) -> String? {
+        guard end < tokens.count else { return nil }
+        let rest = text[tokens[end].range.lowerBound...]
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return rest.isEmpty ? nil : rest
+    }
+}

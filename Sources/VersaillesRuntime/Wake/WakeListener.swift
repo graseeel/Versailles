@@ -1,0 +1,388 @@
+import Foundation
+import VersaillesCore
+import VersaillesProviders
+
+/// Settings of ``WakeListener`` that are not the person's choices.
+public struct WakeListenerConfiguration: Sendable {
+    public var gate: WakeVoiceGateConfiguration
+    public var timings: WakeTimings
+    public var lexicon: WakeLexicon
+    /// Audio kept from before the gate fires, replayed to the recognizer.
+    public var preRoll: Duration
+    /// How often time limits are checked while something is timed (a recognizer session, the
+    /// open window). `nil` turns the timer off; tests then call ``WakeListener/tick()``.
+    /// At dormant rest there is no timer at all.
+    public var tickInterval: Duration?
+    /// The format assumed for the recognizer when no audio arrived yet.
+    public var fallbackFormat: AudioFormat
+
+    public init(
+        gate: WakeVoiceGateConfiguration = WakeVoiceGateConfiguration(),
+        timings: WakeTimings = WakeTimings(),
+        lexicon: WakeLexicon = .standard,
+        preRoll: Duration = .milliseconds(1_000),
+        tickInterval: Duration? = .milliseconds(200),
+        fallbackFormat: AudioFormat = AudioFormat(sampleRate: 16_000, channelCount: 1, encoding: .pcmInt16)
+    ) {
+        self.gate = gate
+        self.timings = timings
+        self.lexicon = lexicon
+        self.preRoll = preRoll
+        self.tickInterval = tickInterval
+        self.fallbackFormat = fallbackFormat
+    }
+}
+
+/// Runs the wake listening: microphone → voice gate → short recognizer → wake phrase check →
+/// "open in speech mode". Carries out the effects of ``WakeListeningMachine`` on the ports
+/// the Mac side provides.
+///
+/// Privacy: audio goes only to the gate, the pre-roll buffer (memory, about a second) and a
+/// recognizer that says it runs on this device; a recognizer that does not is never started.
+/// Nothing is stored and nothing leaves the device before the phrase; after it, the request
+/// text goes to the app like a typed command.
+public actor WakeListener {
+    private enum RecognitionStage {
+        case starting(pending: [AudioChunk], finishRequested: Bool)
+        case running(any SpeechToTextSession)
+    }
+
+    private struct Recognition {
+        var generation: Int
+        var stage: RecognitionStage
+        var transcriptTask: Task<Void, Never>?
+    }
+
+    private let audio: any WakeAudioSource
+    private let recognizer: any WakeRecognizer
+    private let handler: any WakeActivationHandler
+    private let clock: any WakeClock
+    private let configuration: WakeListenerConfiguration
+    private let locale: String
+
+    private var machine: WakeListeningMachine
+    private var gate: WakeVoiceGate
+    private var preRoll: WakePreRollBuffer
+    private var lastFormat: AudioFormat?
+
+    private var listeningGeneration = 0
+    private var audioOperations: Task<Void, Never>?
+    private var consumeTask: Task<Void, Never>?
+    private var recognitionGeneration = 0
+    private var recognition: Recognition?
+    private var tickTask: Task<Void, Never>?
+    private var started = false
+
+    public init(
+        settings: WakeSettings,
+        audio: any WakeAudioSource,
+        recognizer: any WakeRecognizer,
+        handler: any WakeActivationHandler,
+        locale: String = WakeSettings.recognizerLocale(),
+        configuration: WakeListenerConfiguration = WakeListenerConfiguration(),
+        clock: any WakeClock = ContinuousWakeClock()
+    ) {
+        self.audio = audio
+        self.recognizer = recognizer
+        self.handler = handler
+        self.locale = locale
+        self.configuration = configuration
+        self.clock = clock
+        self.machine = WakeListeningMachine(
+            settings: settings, timings: configuration.timings, lexicon: configuration.lexicon, clock: clock
+        )
+        self.gate = WakeVoiceGate(configuration: configuration.gate)
+        self.preRoll = WakePreRollBuffer(capacity: configuration.preRoll)
+    }
+
+    // MARK: Public API
+
+    public var state: WakeListeningState { machine.state }
+    public var settings: WakeSettings { machine.settings }
+    /// The gate's current noise floor, for diagnostics.
+    public var noiseFloor: Float { gate.noiseFloor }
+
+    /// Starts listening if the settings ask for it. Does nothing when they are off.
+    public func start() async {
+        guard !started else { return }
+        started = true
+        await perform(machine.start())
+    }
+
+    /// Applies new settings: turning off closes the microphone and any recognizer at once.
+    public func update(settings: WakeSettings) async {
+        await send(.settingsChanged(settings))
+    }
+
+    /// The app started a request (by shortcut, by typing, or after ``WakeActivationHandler/openVoiceMode(_:)``).
+    public func requestStarted() async { await send(.requestStarted) }
+    /// The app finished the request; the open window starts if it is on.
+    public func requestFinished() async { await send(.requestFinished) }
+    /// The person closed the open window.
+    public func endFollowUp() async { await send(.endFollowUp) }
+    /// Checks time limits now (the internal timer does this when ``WakeListenerConfiguration/tickInterval`` is set).
+    public func tick() async { await send(.tick) }
+
+    /// Stops everything, whatever the settings say.
+    public func shutdown() async {
+        var off = machine.settings
+        off.isEnabled = false
+        await send(.settingsChanged(off))
+        tickTask?.cancel()
+        tickTask = nil
+        await audioOperations?.value
+    }
+
+    /// Waits until queued microphone starts and stops finished (for tests and shutdown).
+    public func settle() async {
+        await audioOperations?.value
+    }
+
+    // MARK: Events
+
+    private func send(_ event: WakeEvent) async {
+        await perform(machine.handle(event))
+    }
+
+    private func perform(_ effects: [WakeEffect]) async {
+        for effect in effects {
+            switch effect {
+            case .startListening:
+                startListening()
+            case .stopListening:
+                stopListening()
+            case .startRecognizer:
+                await startRecognizer()
+            case .finishRecognizer:
+                await finishRecognizer()
+            case .cancelRecognizer:
+                await cancelRecognizer()
+            case .prepareVoiceMode:
+                await handler.prepareVoiceMode()
+            case .dismissPreparedVoiceMode:
+                await handler.dismissPreparedVoiceMode()
+            case .openVoiceMode(let activation):
+                await handler.openVoiceMode(activation)
+            case .followUpOpened(let until):
+                await handler.followUpWindowChanged(isOpen: true, until: until)
+            case .followUpClosed:
+                await handler.followUpWindowChanged(isOpen: false, until: nil)
+            }
+        }
+        updateTimer()
+    }
+
+    // MARK: Microphone
+
+    /// Starts and stops run one after another, in the order asked, so the audio source never
+    /// sees them overlap.
+    private func enqueueAudio(_ operation: @escaping @Sendable () async -> Void) {
+        let previous = audioOperations
+        audioOperations = Task {
+            await previous?.value
+            await operation()
+        }
+    }
+
+    private func startListening() {
+        listeningGeneration += 1
+        let generation = listeningGeneration
+        let audio = self.audio
+        enqueueAudio { [weak self] in
+            guard let self, await self.isCurrentListening(generation) else { return }
+            do {
+                let stream = try await audio.startWakeListening()
+                await self.consume(stream, generation: generation)
+            } catch {
+                await self.microphoneFailed(generation: generation)
+            }
+        }
+    }
+
+    private func stopListening() {
+        listeningGeneration += 1
+        consumeTask?.cancel()
+        consumeTask = nil
+        gate.reset()
+        preRoll.removeAll()
+        let audio = self.audio
+        enqueueAudio { await audio.stopWakeListening() }
+    }
+
+    private func isCurrentListening(_ generation: Int) -> Bool {
+        generation == listeningGeneration
+    }
+
+    private func consume(_ stream: AsyncStream<WakeAudioFrame>, generation: Int) {
+        guard generation == listeningGeneration else { return }
+        consumeTask = Task { [weak self] in
+            for await frame in stream {
+                guard let self, !Task.isCancelled else { return }
+                await self.receive(frame, generation: generation)
+            }
+        }
+    }
+
+    private func microphoneFailed(generation: Int) async {
+        // The microphone could not open: nothing to listen to. The next settings change or
+        // request retries.
+        guard generation == listeningGeneration else { return }
+        gate.reset()
+    }
+
+    private func receive(_ frame: WakeAudioFrame, generation: Int) async {
+        guard generation == listeningGeneration else { return }
+        lastFormat = frame.chunk.format
+
+        if var current = recognition {
+            switch current.stage {
+            case .starting(var pending, let finishRequested):
+                pending.append(frame.chunk)
+                current.stage = .starting(pending: pending, finishRequested: finishRequested)
+                recognition = current
+            case .running(let session):
+                do {
+                    try await session.append(frame.chunk)
+                } catch {
+                    await recognitionFailed(generation: current.generation)
+                }
+            }
+        } else {
+            preRoll.append(frame.chunk)
+        }
+
+        if let change = gate.process(level: frame.level, at: clock.now) {
+            await send(change == .voiceStarted ? .voiceStarted : .voiceEnded)
+        }
+    }
+
+    // MARK: Recognizer
+
+    private func startRecognizer() async {
+        recognitionGeneration += 1
+        let generation = recognitionGeneration
+        guard recognizer.isOnDevice else {
+            // Privacy rule: never send pre-wake audio to a recognizer off this device.
+            await send(.recognizerFailed)
+            return
+        }
+        let pending = preRoll.drain()
+        recognition = Recognition(generation: generation, stage: .starting(pending: pending, finishRequested: false))
+        let format = pending.first?.format ?? lastFormat ?? configuration.fallbackFormat
+        let recognizer = self.recognizer
+        let locale = self.locale
+        let phrases = machine.settings.phrases
+        Task { [weak self] in
+            do {
+                let session = try await recognizer.makeWakeSession(locale: locale, format: format, contextualPhrases: phrases)
+                await self?.sessionReady(session, generation: generation)
+            } catch {
+                await self?.recognitionFailed(generation: generation)
+            }
+        }
+    }
+
+    private func sessionReady(_ session: any SpeechToTextSession, generation: Int) async {
+        guard var current = recognition, current.generation == generation else {
+            await session.cancel()
+            return
+        }
+        current.transcriptTask = Task { [weak self] in
+            do {
+                for try await transcript in session.transcripts {
+                    await self?.transcriptArrived(transcript, generation: generation)
+                }
+            } catch {
+                await self?.recognitionFailed(generation: generation)
+            }
+        }
+        recognition = current
+
+        // Feed what was heard so far, oldest first; frames arriving meanwhile join the queue.
+        while let latest = recognition, latest.generation == generation,
+              case .starting(var pending, let finishRequested) = latest.stage {
+            if pending.isEmpty {
+                var running = latest
+                running.stage = .running(session)
+                recognition = running
+                if finishRequested { await finish(session, generation: generation) }
+                return
+            }
+            let chunk = pending.removeFirst()
+            var updated = latest
+            updated.stage = .starting(pending: pending, finishRequested: finishRequested)
+            recognition = updated
+            do {
+                try await session.append(chunk)
+            } catch {
+                await recognitionFailed(generation: generation)
+                return
+            }
+        }
+    }
+
+    private func transcriptArrived(_ transcript: Transcript, generation: Int) async {
+        guard recognition?.generation == generation else { return }
+        await send(.transcript(transcript.text, isFinal: transcript.isFinal))
+    }
+
+    private func recognitionFailed(generation: Int) async {
+        guard recognition?.generation == generation else { return }
+        await send(.recognizerFailed)
+    }
+
+    private func finishRecognizer() async {
+        guard var current = recognition else { return }
+        switch current.stage {
+        case .starting(let pending, _):
+            current.stage = .starting(pending: pending, finishRequested: true)
+            recognition = current
+        case .running(let session):
+            await finish(session, generation: current.generation)
+        }
+    }
+
+    private func finish(_ session: any SpeechToTextSession, generation: Int) async {
+        do {
+            try await session.finishInput()
+        } catch {
+            await recognitionFailed(generation: generation)
+        }
+    }
+
+    private func cancelRecognizer() async {
+        guard let current = recognition else { return }
+        recognition = nil
+        recognitionGeneration += 1
+        current.transcriptTask?.cancel()
+        if case .running(let session) = current.stage {
+            await session.cancel()
+        }
+    }
+
+    // MARK: Timer
+
+    /// A timer runs only while the machine has a time limit to check.
+    private func updateTimer() {
+        guard let interval = configuration.tickInterval else { return }
+        if machine.needsTicks {
+            guard tickTask == nil else { return }
+            let clock = self.clock
+            tickTask = Task { [weak self] in
+                while !Task.isCancelled {
+                    do { try await clock.sleep(for: interval) } catch { return }
+                    guard let self, await self.timerFired() else { return }
+                }
+            }
+        } else {
+            tickTask?.cancel()
+            tickTask = nil
+        }
+    }
+
+    /// Returns whether the timer should keep going.
+    private func timerFired() async -> Bool {
+        await send(.tick)
+        return machine.needsTicks
+    }
+}

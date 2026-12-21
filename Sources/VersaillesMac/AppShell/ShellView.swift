@@ -244,7 +244,9 @@ struct ShellView: View {
                 case .welcome:
                     CalendarDemo(playing: active, scene: scene).frame(maxWidth: .infinity)
                 case .permissions: PermissionRows(model: model, onboarding: onboarding)
-                case .voice: VoiceChoices(model: model, active: active && scene.key && onboarding, onboarding: onboarding)
+                case .voice:
+                    VoiceChoices(model: model, active: active && scene.key && onboarding, onboarding: onboarding)
+                    if !onboarding { WakeSettingsView().padding(.top, 8) }
                 case .providers: ProviderList(model: model, selection: scene.providers, onboarding: onboarding)
                 case .shortcutAndDemo:
                     if demo {

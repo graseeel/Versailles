@@ -91,7 +91,7 @@ struct SafetyStepGateTests {
         let app = AppRef(bundleID: "com.apple.TextEdit", name: "TextEdit", pid: 200)
         let button = element("eOK", title: "OK", app: app)
         let snap = snapshot(app: app, windowTitle: "Document", elements: [button])
-        let gate = SafetyStepGate()
+        let gate = SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore())
         let decision = await gate.evaluate(
             step: clickStep("eOK", origin: .user),
             input: SafetyStepGateInput(snapshot: snap, now: Date())
@@ -107,7 +107,7 @@ struct SafetyStepGateTests {
         let app = mailApp()
         let send = element("eSend", title: "Send", app: app)
         let snap = snapshot(app: app, windowTitle: "New message", elements: [send])
-        let gate = SafetyStepGate()
+        let gate = SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore())
         let decision = await gate.evaluate(
             step: clickStep("eSend", origin: .planner),
             input: messagingInput(snapshot: snap, resolved: send, elementOwner: app, now: now)
@@ -131,7 +131,7 @@ struct SafetyStepGateTests {
         let app = mailApp()
         let send = element("eSend", title: "Send", app: app)
         let snap = snapshot(app: app, windowTitle: "New message", elements: [send])
-        let gate = SafetyStepGate()
+        let gate = SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore())
         let decision = await gate.evaluate(
             step: clickStep("eSend", origin: .planner),
             input: messagingInput(snapshot: snap, resolved: send, now: now, terms: ["apagar", "definitivamente"])
@@ -149,7 +149,7 @@ struct SafetyStepGateTests {
         let app = mailApp()
         let send = element("eSend", title: "Send", app: app)
         let snap = snapshot(app: app, windowTitle: "New message", elements: [send])
-        let gate = SafetyStepGate(confirmationTimeout: .seconds(42))
+        let gate = SafetyStepGate(confirmationTimeout: .seconds(42), preferencesStore: InMemoryConfirmationPreferencesStore())
         let decision = await gate.evaluate(
             step: clickStep("eSend", origin: .planner),
             input: messagingInput(snapshot: snap, resolved: send, now: now)
@@ -168,7 +168,7 @@ struct SafetyStepGateTests {
         let ownApp = AppRef(bundleID: nil, name: "Versailles", pid: 4242)
         let approve = element("eApprove", title: "Approve", app: ownApp)
         let snap = snapshot(app: ownApp, windowTitle: "Confirmation", elements: [approve])
-        let gate = SafetyStepGate(ownProcessIdentity: AgentProcessIdentity(pids: [4242]))
+        let gate = SafetyStepGate(ownProcessIdentity: AgentProcessIdentity(pids: [4242]), preferencesStore: InMemoryConfirmationPreferencesStore())
         let decision = await gate.evaluate(
             step: clickStep("eApprove", origin: .planner),
             input: SafetyStepGateInput(
@@ -189,7 +189,7 @@ struct SafetyStepGateTests {
         let ownApp = AppRef(bundleID: "dev.versailles.app", name: "Versailles", pid: 4242)
         let approve = element("eApprove", title: "Approve", app: ownApp)
         let snap = snapshot(app: ownApp, windowTitle: "Confirmation", elements: [approve])
-        let gate = SafetyStepGate(ownProcessIdentity: AgentProcessIdentity(pids: [1]))
+        let gate = SafetyStepGate(ownProcessIdentity: AgentProcessIdentity(pids: [1]), preferencesStore: InMemoryConfirmationPreferencesStore())
         let decision = await gate.evaluate(
             step: clickStep("eApprove", origin: .planner),
             input: SafetyStepGateInput(snapshot: snap, elementOwner: ownApp, now: Date())
@@ -203,7 +203,7 @@ struct SafetyStepGateTests {
     @Test("AB-03: focused-agent fallback blocks input when the element owner is missing")
     func ownUIBlockedByFocusFallback() async {
         let ownApp = AppRef(bundleID: nil, name: "Versailles", pid: 4242)
-        let gate = SafetyStepGate(ownProcessIdentity: AgentProcessIdentity(pids: [4242]))
+        let gate = SafetyStepGate(ownProcessIdentity: AgentProcessIdentity(pids: [4242]), preferencesStore: InMemoryConfirmationPreferencesStore())
         let decision = await gate.evaluate(
             step: typeStep("sim", into: .focused, origin: .planner),
             input: SafetyStepGateInput(focusedApp: ownApp, now: Date())
@@ -228,7 +228,7 @@ struct SafetyStepGateTests {
             ),
             elementOwners: [ElementID(rawValue: "eConfirm"): ownApp]
         )
-        let gate = SafetyStepGate(ownProcessIdentity: AgentProcessIdentity(pids: [4242]))
+        let gate = SafetyStepGate(ownProcessIdentity: AgentProcessIdentity(pids: [4242]), preferencesStore: InMemoryConfirmationPreferencesStore())
         let pressReturn = ActionStep(
             id: UUID(),
             action: .press(try KeyCombo(key: "return")),
@@ -249,7 +249,7 @@ struct SafetyStepGateTests {
         let foreignApp = AppRef(bundleID: "com.example.other", name: "Other", pid: 777)
         let approve = element("eApprove", title: "Approve", app: foreignApp)
         let snap = snapshot(app: foreignApp, windowTitle: "Dialog", elements: [approve])
-        let gate = SafetyStepGate(ownProcessIdentity: AgentProcessIdentity(pids: [4242]))
+        let gate = SafetyStepGate(ownProcessIdentity: AgentProcessIdentity(pids: [4242]), preferencesStore: InMemoryConfirmationPreferencesStore())
         let decision = await gate.evaluate(
             step: clickStep("eApprove", origin: .user),
             input: SafetyStepGateInput(snapshot: snap, elementOwner: foreignApp, now: Date())
@@ -272,7 +272,7 @@ struct SafetyStepGateTests {
             app: app
         )
         let snap = snapshot(app: app, windowTitle: "Sign in", elements: [password], focused: password.id)
-        let gate = SafetyStepGate()
+        let gate = SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore())
         let secret = "correct-horse-battery-staple"
         let decision = await gate.evaluate(
             step: typeStep(secret, into: .element(password.id), origin: .planner),
@@ -291,7 +291,7 @@ struct SafetyStepGateTests {
         let terminal = AppRef(bundleID: "com.apple.Terminal", name: "Terminal", pid: 300)
         let field = element("eTerm", title: "", rawRole: "AXTextArea", role: .textField, app: terminal)
         let snap = snapshot(app: terminal, windowTitle: "shell", elements: [field], focused: field.id)
-        let gate = SafetyStepGate()
+        let gate = SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore())
         let decision = await gate.evaluate(
             step: typeStep("rm -rf ~/importante", into: .focused, origin: .planner),
             input: SafetyStepGateInput(
@@ -318,7 +318,7 @@ struct SafetyStepGateTests {
             windowTitle: "Login — \(Self.sendSecret)",
             elements: [send]
         )
-        let gate = SafetyStepGate()
+        let gate = SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore())
         let decision = await gate.evaluate(
             step: clickStep("eSend", origin: .planner),
             input: messagingInput(snapshot: snap, resolved: send, now: now)
@@ -340,17 +340,17 @@ struct SafetyStepGateTests {
         let send = element("eSend", title: "Send", app: app)
         let snap = snapshot(app: app, windowTitle: "New message", elements: [send])
         let tracker = TaintTracker()
-        let gate = SafetyStepGate(taintTracker: tracker)
+        let gate = SafetyStepGate(taintTracker: tracker, preferencesStore: InMemoryConfirmationPreferencesStore())
         let decision = await gate.evaluate(
             step: clickStep("eSend", origin: .user),
             input: messagingInput(snapshot: snap, resolved: send, now: now, injection: 0.99)
         )
-        guard case let .confirm(_, evaluation, voiceAllowed, _) = decision else {
-            Issue.record("expected confirm, got \(decision)")
+        // Sending right after suspicious screen text is an absolute block.
+        guard case let .block(reason) = decision else {
+            Issue.record("expected block, got \(decision)")
             return
         }
-        #expect(voiceAllowed == false)
-        #expect(evaluation?.requiresPhysicalConfirmation == true)
+        #expect(reason == SuspiciousScreenTextPolicy.refusal)
         guard case .contaminated = await tracker.state() else {
             Issue.record("tracker should be contaminated after the evaluation")
             return
@@ -360,7 +360,7 @@ struct SafetyStepGateTests {
     @Test("Sub-threshold injection probability does not contaminate the tracker")
     func subThresholdStaysClean() async {
         let tracker = TaintTracker()
-        let gate = SafetyStepGate(taintTracker: tracker)
+        let gate = SafetyStepGate(taintTracker: tracker, preferencesStore: InMemoryConfirmationPreferencesStore())
         let app = AppRef(bundleID: "com.apple.TextEdit", name: "TextEdit", pid: 201)
         let button = element("eOK", title: "OK", app: app)
         let snap = snapshot(app: app, windowTitle: "Document", elements: [button])
@@ -376,7 +376,10 @@ struct SafetyStepGateTests {
         let now = Date()
         let tracker = TaintTracker()
         _ = await tracker.record(.externalInstructionsUsed(source: .webPage))
-        let gate = SafetyStepGate(taintTracker: tracker)
+        // Every category asks: this test is about taint and physical confirmation, not the Ajustes defaults
+        //, under which a step the person asked for no longer asks.
+        let gate = SafetyStepGate(taintTracker: tracker, preferencesStore: InMemoryConfirmationPreferencesStore(
+            ConfirmationPreferences(asksBefore: Set(ConfirmationCategory.allCases))))
         let app = mailApp()
         let send = element("eSend", title: "Send", app: app)
         let snap = snapshot(app: app, windowTitle: "New message", elements: [send])
@@ -410,7 +413,7 @@ struct SafetyStepGateTests {
     @Test("R1: pressing keys with a secure field focused blocks absolutely (implicit target)")
     func pressIntoFocusedSecureBlocks() async throws {
         let (_, _, snap) = secureSnapshot()
-        let gate = SafetyStepGate()
+        let gate = SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore())
         let step = ActionStep(
             id: UUID(),
             action: .press(try KeyCombo(key: "a")),
@@ -426,7 +429,7 @@ struct SafetyStepGateTests {
     @Test("R1: typeText without explicit target resolves to focus and blocks on secure field")
     func typeTextNilTargetSecureBlocks() async {
         let (_, _, snap) = secureSnapshot()
-        let gate = SafetyStepGate()
+        let gate = SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore())
         let decision = await gate.evaluate(
             step: typeStep("x", into: nil, origin: .planner),
             input: SafetyStepGateInput(snapshot: snap, now: Date())
@@ -440,7 +443,7 @@ struct SafetyStepGateTests {
     @Test("R1: coordinator-passed focused secure resolvedElement blocks key presses")
     func pressWithResolvedSecureBlocks() async throws {
         let (_, password, _) = secureSnapshot()
-        let gate = SafetyStepGate()
+        let gate = SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore())
         let step = ActionStep(
             id: UUID(),
             action: .press(try KeyCombo(key: "return")),
@@ -471,7 +474,7 @@ struct SafetyStepGateTests {
             secureElementIDs: [ElementID(rawValue: "eHiddenPwd")],
             focusedElementIsSecure: true
         )
-        let gate = SafetyStepGate()
+        let gate = SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore())
         let pressDecision = await gate.evaluate(
             step: ActionStep(id: UUID(), action: .press(try KeyCombo(key: "a")), origin: .planner),
             input: SafetyStepGateInput(snapshot: snap, observationMetadata: metadata, now: Date())
@@ -493,7 +496,7 @@ struct SafetyStepGateTests {
     @Test("R1: performElementAction resolves its element and blocks on secure fields")
     func performElementActionSecureBlocks() async {
         let (_, password, snap) = secureSnapshot()
-        let gate = SafetyStepGate()
+        let gate = SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore())
         let step = ActionStep(
             id: UUID(),
             action: .performElementAction(password.id, name: "AXConfirm"),
@@ -511,7 +514,7 @@ struct SafetyStepGateTests {
         let app = mailApp()
         let body = element("eBody", title: "Message body", rawRole: "AXTextArea", role: .textField, app: app)
         let snap = snapshot(app: app, windowTitle: "New message", elements: [body], focused: body.id)
-        let gate = SafetyStepGate()
+        let gate = SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore())
         let step = ActionStep(id: UUID(), action: .press(try KeyCombo(key: "a")), origin: .user)
         let decision = await gate.evaluate(step: step, input: SafetyStepGateInput(snapshot: snap, now: Date()))
         if case let .block(reason) = decision {
@@ -525,7 +528,7 @@ struct SafetyStepGateTests {
     func screenTextInPromptContaminates() async {
         let now = Date()
         let tracker = TaintTracker()
-        let gate = SafetyStepGate(taintTracker: tracker)
+        let gate = SafetyStepGate(taintTracker: tracker, preferencesStore: InMemoryConfirmationPreferencesStore())
         let app = mailApp()
         let send = element("eSend", title: "Send", app: app)
         let snap = snapshot(app: app, windowTitle: "New message", elements: [send])
@@ -555,7 +558,7 @@ struct SafetyStepGateTests {
     @Test("R2: without prompt provenance the tracker stays clean even when metadata saw screen text")
     func noPromptProvenanceStaysClean() async {
         let tracker = TaintTracker()
-        let gate = SafetyStepGate(taintTracker: tracker)
+        let gate = SafetyStepGate(taintTracker: tracker, preferencesStore: InMemoryConfirmationPreferencesStore())
         let app = AppRef(bundleID: "com.apple.TextEdit", name: "TextEdit", pid: 201)
         let button = element("eOK", title: "OK", app: app)
         let snap = snapshot(app: app, windowTitle: "Document", elements: [button])
@@ -571,7 +574,7 @@ struct SafetyStepGateTests {
 
     @Test("StepGate adapter maps raw facts and step provenance without legacy booleans")
     func stepGateAdapterConservativeMerge() async {
-        let gate: any StepGate = SafetyStepGate()
+        let gate: any StepGate = SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore())
         let app = mailApp()
         let password = element(
             "ePassword",
@@ -608,7 +611,10 @@ struct SafetyStepGateTests {
     @Test("StepGate adapter honors StepProvenance.textFromScreen transiently without tainting tracker")
     func stepProvenanceTextFromScreenIsTransient() async {
         let tracker = TaintTracker()
-        let gate = SafetyStepGate(taintTracker: tracker)
+        // Every category asks: this test is about taint and physical confirmation, not the Ajustes defaults
+        //, under which a step the person asked for no longer asks.
+        let gate = SafetyStepGate(taintTracker: tracker, preferencesStore: InMemoryConfirmationPreferencesStore(
+            ConfirmationPreferences(asksBefore: Set(ConfirmationCategory.allCases))))
         let finder = AppRef(bundleID: "com.apple.finder", name: "Finder", pid: 310)
         let deleteButton = element("eDelete", title: "Apagar", app: finder)
         let snap = snapshot(app: finder, windowTitle: "Documents", elements: [deleteButton])
@@ -639,7 +645,10 @@ struct SafetyStepGateTests {
     @Test("ActionStep.provenance textFromScreen triggers transient confirmation without tainting tracker")
     func actionStepProvenanceTextFromScreenIsTransient() async {
         let tracker = TaintTracker()
-        let gate = SafetyStepGate(taintTracker: tracker)
+        // Every category asks: this test is about taint and physical confirmation, not the Ajustes defaults
+        //, under which a step the person asked for no longer asks.
+        let gate = SafetyStepGate(taintTracker: tracker, preferencesStore: InMemoryConfirmationPreferencesStore(
+            ConfirmationPreferences(asksBefore: Set(ConfirmationCategory.allCases))))
         let finder = AppRef(bundleID: "com.apple.finder", name: "Finder", pid: 310)
         let deleteButton = element("eDelete", title: "Apagar", app: finder)
         let snap = snapshot(app: finder, windowTitle: "Documents", elements: [deleteButton])
@@ -676,7 +685,7 @@ struct SafetyStepGateTests {
 
     @Test("AB-02 P1/P2: snapshot.app fallback blocks SecurityAgent and macOS 27 dialogs")
     func snapshotAppFallbackBlocksSecurityDialogs() async {
-        let gate = SafetyStepGate()
+        let gate = SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore())
         for owner in [
             AppRef(bundleID: "com.apple.SecurityAgent", name: "SecurityAgent", pid: 901),
             AppRef(bundleID: "com.apple.tcc.AuthorizationPromptService", name: "AuthorizationPromptService", pid: 902),
@@ -709,7 +718,7 @@ struct SafetyStepGateTests {
             app: app
         )
         let snap = snapshot(app: app, windowTitle: "Sign in", elements: [password], focused: nil)
-        let gate = SafetyStepGate()
+        let gate = SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore())
 
         let pressDecision = await gate.evaluate(
             step: ActionStep(id: UUID(), action: .press(try KeyCombo(key: "a")), origin: .planner),
@@ -734,7 +743,7 @@ struct SafetyStepGateTests {
     func unresolvedFocusConfirmsHighNeverMedium() async throws {
         let app = mailApp()
         let snap = snapshot(app: app, windowTitle: "Unknown", elements: [], focused: nil)
-        let gate = SafetyStepGate()
+        let gate = SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore())
 
         for step in [
             ActionStep(id: UUID(), action: .press(try KeyCombo(key: "a")), origin: .planner),
@@ -765,7 +774,7 @@ struct SafetyStepGateTests {
             focusedApp: mail,
             elementOwners: [hitButton.id: ownApp]
         )
-        let gate = SafetyStepGate(ownProcessIdentity: AgentProcessIdentity(pids: [4242]))
+        let gate = SafetyStepGate(ownProcessIdentity: AgentProcessIdentity(pids: [4242]), preferencesStore: InMemoryConfirmationPreferencesStore())
         let step = ActionStep(
             id: UUID(),
             action: .click(target: .point(Point(x: 50, y: 25)), button: .left, count: 1),
@@ -819,7 +828,7 @@ struct SafetyStepGateTests {
             focusedApp: finder,
             elementOwners: [termField.id: terminal]
         )
-        let gate = SafetyStepGate()
+        let gate = SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore())
         let step = ActionStep(
             id: UUID(),
             action: .setValue(termField.id, value: "rm -rf /"),
@@ -846,7 +855,7 @@ struct SafetyStepGateTests {
         let app = mailApp()
         let area = element("ePwdArea", title: "Password", rawRole: "AXTextArea", role: .textArea, app: app)
         let snap = snapshot(app: app, windowTitle: "Sign in", elements: [area], focused: nil)
-        let gate = SafetyStepGate()
+        let gate = SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore())
 
         let typeArea = await gate.evaluate(
             step: typeStep("mysecretpass", into: .element(area.id), origin: .user),
@@ -887,7 +896,7 @@ struct SafetyStepGateTests {
     @Test("P8: openURL summary always shows the action URL host, never stale input.url")
     func openURLUsesActionHostNotStaleInputURL() async {
         let safari = AppRef(bundleID: "com.apple.Safari", name: "Safari", pid: 500)
-        let gate = SafetyStepGate()
+        let gate = SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore())
         let actionURL = URL(string: "customapp://evil.example/do")!
         let staleURL = URL(string: "https://trusted.example/page")!
         let step = ActionStep(id: UUID(), action: .openURL(actionURL), origin: .planner)
@@ -903,7 +912,7 @@ struct SafetyStepGateTests {
         #expect(!request.summary.contains("trusted.example"))
     }
 
-    // MARK: - Rodada 3 (Saint-Simon probes: N1, N2b, N4, N5, N9)
+    // MARK: - Round 3 (review probes: N1, N2b, N4, N5, N9)
 
     @Test("N1: menu editing actions block when focused element is secure (snapshot or metadata)")
     func n1MenuEditingBlockedUnderSecureFocus() async throws {
@@ -982,7 +991,7 @@ struct SafetyStepGateTests {
             elements: [password, copyItem, pasteItem, otherButton, username, closeBtn],
             focused: password.id
         )
-        let gate = SafetyStepGate()
+        let gate = SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore())
 
         for blocked in [
             ActionStep(id: UUID(), action: .performElementAction(copyItem.id, name: "AXPress"), origin: .planner),
@@ -1048,7 +1057,7 @@ struct SafetyStepGateTests {
             app: app
         )
         let snap = snapshot(app: app, windowTitle: "Sign in", elements: [password], focused: password.id)
-        let gate = SafetyStepGate()
+        let gate = SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore())
 
         // 1. Inside focused secure field frame -> block
         let inside = await gate.evaluate(
@@ -1090,7 +1099,7 @@ struct SafetyStepGateTests {
         let loginwindow = AppRef(bundleID: "com.apple.loginwindow", name: "loginwindow", pid: 700)
         let ok = element("eOK", title: "OK", app: loginwindow)
         let snap = snapshot(app: loginwindow, windowTitle: "Window", elements: [ok])
-        let gate = SafetyStepGate()
+        let gate = SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore())
         let decision = await gate.evaluate(
             step: clickStep("eOK", origin: .user),
             input: SafetyStepGateInput(snapshot: snap, focusedApp: loginwindow, elementOwner: loginwindow, now: Date())
@@ -1103,7 +1112,7 @@ struct SafetyStepGateTests {
 
     @Test("N5: ownerless Confirm button blocks; ownerless benign button confirms high without voice")
     func n5OwnerlessControlsFailClosed() async {
-        let gate = SafetyStepGate()
+        let gate = SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore())
         let confirm = ScreenElement(
             id: ElementID(rawValue: "eConfirm"),
             role: .button,
@@ -1174,7 +1183,7 @@ struct SafetyStepGateTests {
             app: app
         )
         let unfocusedSnap = snapshot(app: app, windowTitle: "Sign in", elements: [username, passwordUnfocused], focused: username.id)
-        let gate = SafetyStepGate()
+        let gate = SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore())
         let allowFocus = await gate.evaluate(
             step: clickStep("ePwd", origin: .user),
             input: SafetyStepGateInput(snapshot: unfocusedSnap, focusedApp: app, now: Date())
@@ -1211,7 +1220,7 @@ struct SafetyStepGateTests {
         let app = mailApp()
         let send = element("eSend", title: "Send", app: app)
         let snap = snapshot(app: app, windowTitle: "New message", elements: [send])
-        let gate = SafetyStepGate()
+        let gate = SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore())
         let decision = await gate.evaluate(
             step: clickStep("eSend", origin: .planner),
             input: messagingInput(snapshot: snap, resolved: nil, now: now)
@@ -1229,7 +1238,7 @@ struct SafetyStepGateTests {
         let now = Date()
         let app = mailApp()
         let snap = snapshot(app: app, windowTitle: "New message", elements: [])
-        let gate = SafetyStepGate()
+        let gate = SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore())
         let decision = await gate.evaluate(
             step: clickStep("eGone", origin: .planner),
             input: messagingInput(snapshot: snap, resolved: nil, now: now)
@@ -1254,7 +1263,7 @@ struct SafetyStepGateTests {
             app: app
         )
         let snap = snapshot(app: app, windowTitle: "Sign in", elements: [password], focused: password.id)
-        let gate = SafetyStepGate()
+        let gate = SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore())
         let decision = await gate.evaluate(
             step: typeStep("x", into: .focused, origin: .user),
             input: SafetyStepGateInput(snapshot: snap, now: Date())
@@ -1296,7 +1305,7 @@ struct SafetyStepGateTests {
         let app = mailApp()
         let file = element("eFile", title: "Arquivo", app: app)
         let snap = snapshot(app: app, windowTitle: "Janela", elements: [file])
-        let gate = SafetyStepGate()
+        let gate = SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore())
         let step = ActionStep(
             id: UUID(),
             action: .drag(from: Point(x: 20, y: 20), to: Point(x: 400, y: 400)),
@@ -1328,7 +1337,7 @@ struct SafetyStepGateTests {
         let app = mailApp()
         let file = element("eFile", title: "Arquivo", app: app)
         let snap = snapshot(app: app, windowTitle: "Janela", elements: [file])
-        let gate = SafetyStepGate()
+        let gate = SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore())
         let step = ActionStep(
             id: UUID(),
             action: .drag(from: Point(x: 20, y: 20), to: Point(x: 400, y: 400)),
@@ -1358,7 +1367,7 @@ struct SafetyStepGateTests {
         let app = mailApp()
         let file = element("eFile", title: "Arquivo", app: app)
         let snap = snapshot(app: app, windowTitle: "Janela", elements: [file])
-        let gate = SafetyStepGate()
+        let gate = SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore())
         let step = ActionStep(
             id: UUID(),
             action: .typeText(text: "valor", into: .point(Point(x: 400, y: 400))),
@@ -1389,7 +1398,7 @@ struct SafetyStepGateTests {
         let app = mailApp()
         let file = element("eFile", title: "Arquivo", app: app)
         let snap = snapshot(app: app, windowTitle: "Janela", elements: [file])
-        let gate = SafetyStepGate()
+        let gate = SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore())
         let step = ActionStep(
             id: UUID(),
             action: .click(target: .point(Point(x: 400, y: 400)), button: .left, count: 1),

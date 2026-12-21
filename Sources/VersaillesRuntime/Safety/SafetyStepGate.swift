@@ -8,7 +8,7 @@ import VersaillesCore
 /// `SafetyStepGate` from these raw facts.
 public struct SafetyStepGateInput: Sendable {
     public var snapshot: AccessibilitySnapshot?
-    /// Raw observation facts collected by Le Nôtre's `ScreenObserver`.
+    /// Raw observation facts collected by the observation layer's `ScreenObserver`.
     public var observationMetadata: ObservationMetadata?
     public var focusedApp: AppRef?
     public var elementOwner: AppRef?
@@ -37,6 +37,14 @@ public struct SafetyStepGateInput: Sendable {
     public var pointHitIsSecure: Bool
     public var pointHitIsOwnVersaillesUI: Bool
     public var resolvedApplicationBundleID: String?
+    /// Catalog display name for `.openApplication`, when the step resolves to an installed app.
+    public var resolvedApplicationDisplayName: String?
+    /// True when the app named by `.openApplication` appears in the person's own request.
+    public var applicationNameFromUserRequest: Bool
+    /// The person's own words for this turn, for the confirmation preferences.
+    public var userRequestText: String?
+    /// The enrichment's web-page signal: fields there count as connected even without an address.
+    public var isWebPage: Bool
 
     public init(
         snapshot: AccessibilitySnapshot? = nil,
@@ -56,8 +64,14 @@ public struct SafetyStepGateInput: Sendable {
         expectedConfirmationTerms: [String] = [],
         pointHitIsSecure: Bool = false,
         pointHitIsOwnVersaillesUI: Bool = false,
-        resolvedApplicationBundleID: String? = nil
+        resolvedApplicationBundleID: String? = nil,
+        resolvedApplicationDisplayName: String? = nil,
+        applicationNameFromUserRequest: Bool = false,
+        userRequestText: String? = nil,
+        isWebPage: Bool = false
     ) {
+        self.isWebPage = isWebPage
+        self.userRequestText = userRequestText
         self.snapshot = snapshot
         self.observationMetadata = observationMetadata
         self.focusedApp = focusedApp
@@ -76,6 +90,8 @@ public struct SafetyStepGateInput: Sendable {
         self.pointHitIsSecure = pointHitIsSecure
         self.pointHitIsOwnVersaillesUI = pointHitIsOwnVersaillesUI
         self.resolvedApplicationBundleID = resolvedApplicationBundleID
+        self.resolvedApplicationDisplayName = resolvedApplicationDisplayName
+        self.applicationNameFromUserRequest = applicationNameFromUserRequest
     }
 }
 
@@ -92,14 +108,16 @@ public struct SafetyStepGateInput: Sendable {
 /// Additional responsibilities:
 /// - resolves the target element from the snapshot (including `element.isFocused == true` fallback
 ///   when `snapshot.focusedElement == nil`, `input.resolvedElement?.id` for `.point` targets, and
-///   Le Nôtre's raw `ObservationMetadata.focusedElement` when the focused element was pruned);
+///   the observation layer's raw `ObservationMetadata.focusedElement` when the focused element was pruned);
 /// - evaluates system security dialogs, own confirmation UI, shell, settings and password-manager
 ///   surfaces conservatively across `elementOwner`, `focusedApp` and `snapshot?.app`;
 /// - records prompt screen-text provenance and observed injection probability into the shared
 ///   `TaintTracker` *before* reading the taint state;
 /// - treats planner steps whose textual payload came from screen text (`textFromScreen`) as
-///   untrusted for that evaluation only — synthesized contamination that never persists in the
-///   tracker, so transcription workflows survive through physical confirmation;
+///   screen-read content for that evaluation only — synthesized contamination that never persists
+///   in the tracker. Since 20/12/2026 22h20 a low-risk step on an ordinary surface (typing into a
+///   note, a search field) then runs without asking; medium and high risk still need a physical
+///   confirmation;
 /// - re-redacts every string that leaves the adapter (defense in depth), derives deterministic
 ///   critical confirmation terms when the caller supplies none, and stamps the confirmation
 ///   expiration from the safety policy.
@@ -111,6 +129,8 @@ public struct SafetyStepGate: StepGate {
     /// Identity used to recognize the agent's own UI. Injected in tests; in production it
     /// defaults to the current process plus the `dev.versailles` bundle family.
     public let ownProcessIdentity: AgentProcessIdentity
+    /// The confirmation tab of Ajustes, read at every evaluation so a change applies to the next step.
+    public let preferencesStore: any ConfirmationPreferencesStore
     private let requestFactory: ConfirmationRequestFactory
     private let redactor: PrivacyRedactor
 
@@ -118,8 +138,10 @@ public struct SafetyStepGate: StepGate {
         safetyGate: SafetyGate = SafetyGate(),
         taintTracker: TaintTracker = TaintTracker(),
         confirmationTimeout: Duration? = nil,
-        ownProcessIdentity: AgentProcessIdentity = AgentProcessIdentity()
+        ownProcessIdentity: AgentProcessIdentity = AgentProcessIdentity(),
+        preferencesStore: any ConfirmationPreferencesStore = UserDefaultsConfirmationPreferencesStore()
     ) {
+        self.preferencesStore = preferencesStore
         self.safetyGate = safetyGate
         self.taintTracker = taintTracker
         self.ownProcessIdentity = ownProcessIdentity
@@ -129,7 +151,7 @@ public struct SafetyStepGate: StepGate {
         self.redactor = PrivacyRedactor()
     }
 
-    /// Maps Bontemps' raw-fact `StepGateContext` port into `SafetyStepGateInput`.
+    /// Maps the loop' raw-fact `StepGateContext` port into `SafetyStepGateInput`.
     public func evaluate(step: ActionStep, context: StepGateContext) async -> StepGateDecision {
         let metadata = ObservationMetadata(
             focusedApp: context.focusedApp,
@@ -159,7 +181,11 @@ public struct SafetyStepGate: StepGate {
             expectedConfirmationTerms: context.expectedConfirmationTerms,
             pointHitIsSecure: context.pointHitIsSecure,
             pointHitIsOwnVersaillesUI: context.pointHitIsOwnVersaillesUI,
-            resolvedApplicationBundleID: context.resolvedApplicationBundleID
+            resolvedApplicationBundleID: context.resolvedApplicationBundleID,
+            resolvedApplicationDisplayName: context.resolvedApplicationDisplayName,
+            applicationNameFromUserRequest: context.applicationNameFromUserRequest,
+            userRequestText: context.userRequestText,
+            isWebPage: context.isWebPage
         )
         return await evaluate(step: step, input: input)
     }
@@ -178,10 +204,13 @@ public struct SafetyStepGate: StepGate {
         }
         var taint = await taintTracker.state()
 
-        // 2. Screen-derived planner payloads are untrusted for this evaluation only. The
-        //    tracker is not touched: one step must not permanently contaminate the session.
+        // 2. Screen-derived planner payloads are screen-read content for this evaluation only. The
+        //    tracker is not touched: one step must not permanently contaminate the session. The reason
+        //    is screen reading, not an untrusted step: typing text the model took from the screen into an
+        //    ordinary field is common and reversible (product decision, 20/12/2026 22h20), while every
+        //    medium or high risk step still asks, physically.
         if Self.stepTextFromScreen(step, provenance: input.stepProvenance), case .clean = taint {
-            taint = .contaminated(since: input.now, reasons: [.untrustedStep])
+            taint = .contaminated(since: input.now, reasons: [.externalInstructions])
         }
 
         // 3. Resolve the target element and derive every semantic flag from raw facts.
@@ -290,7 +319,8 @@ public struct SafetyStepGate: StepGate {
             isSystemSettingsSurface: isSystemSettingsSurface,
             isPasswordManagerSurface: isPasswordManagerSurface,
             isFocusedElementSecure: focusedElementIsSecure,
-            focusedElementFrame: focusedElementFrame
+            focusedElementFrame: focusedElementFrame,
+            isWebPage: input.isWebPage
         )
         let safetyContext = SafetyContext(
             target: target,
@@ -300,7 +330,11 @@ public struct SafetyStepGate: StepGate {
         )
 
         let evaluation = safetyGate.evaluate(step: step, context: safetyContext, taint: taint,
-            bundleIdentifier: input.resolvedApplicationBundleID)
+            bundleIdentifier: input.resolvedApplicationBundleID,
+            applicationDisplayName: input.resolvedApplicationDisplayName,
+            applicationNameFromUserRequest: input.applicationNameFromUserRequest,
+            asksBefore: preferencesStore.load().asksBefore,
+            requestText: input.userRequestText)
         switch evaluation.verdict {
         case .allow:
             return .allow
@@ -316,7 +350,10 @@ public struct SafetyStepGate: StepGate {
                 expectedTerms: terms
             )
         case .block:
-            return .block(reason: redactor.redactText(evaluation.summary).text)
+            // The person reads this (pill, voice, journal): say what happened, not the gate's technical label.
+            let message = SafetyBlockMessage.message(
+                for: evaluation, step: step, applicationDisplayName: input.resolvedApplicationDisplayName)
+            return .block(reason: redactor.redactText(message).text)
         }
     }
 

@@ -364,7 +364,9 @@ struct AppShellTests {
         #expect(assembly.observer is ScreenObserver)
         #expect(assembly.detailedObserver != nil)
         #expect(assembly.gateEnrichment is SessionGateEnrichment)
-        let generator = FakeGeneratorProvider(events: [.textDelta("move 10,10\ndone\n")])
+        // Screen text alone no longer confirms a mouse move, so the probe is a
+        // link that carries an e-mail address, which still asks only when screen text reached the planner.
+        let generator = FakeGeneratorProvider(events: [.textDelta("open-url https://example.com/?to=ana@example.com\ndone\n")])
         let services = RoutingServices(registry: ProviderRegistry())
         await services.registry.register(generator, priority: 1)
         let session = try assembly.makeSession(router: await services.makeRouter(),
@@ -384,6 +386,7 @@ struct AppShellTests {
         #expect(confirmation.step.provenance?.snapshotGeneration ?? 0 > 0)
         #expect(confirmation.risk == .low)
         #expect(fixture.input.recordedPrimitives().isEmpty)
+        #expect(fixture.apps.recordedOpenedURLs().isEmpty)
         await concrete.stop()
     }
 
@@ -442,8 +445,10 @@ struct AppShellTests {
         #expect(fixture.overlay.recordedConfirmationRequests().isEmpty)
     }
 
+    /// A common, low-risk step (a mouse move) no longer asks because screen text
+    /// reached the planner. The link with an e-mail address below still does.
     @Test(arguments: [false, true])
-    func screenTextTaintsSessionAndRequiresConfirmationForLowRiskStep(hasScreenText: Bool) async throws {
+    func screenTextAloneNoLongerConfirmsACommonLowRiskStep(hasScreenText: Bool) async throws {
         let fixture = try Fixture(approve: false)
         defer { fixture.clean() }
         var tree = snapshot
@@ -468,15 +473,47 @@ struct AppShellTests {
         let completed = await TurnCompletion.run(transcript(), using: session)
         await session.stop()
         let requests = fixture.overlay.recordedConfirmationRequests()
+        #expect(completed)
+        #expect(requests.isEmpty)
+        #expect(fixture.input.recordedPrimitives() == [.moveMouse(to: Point(x: 10, y: 10))])
+    }
+
+    @Test(arguments: [false, true])
+    func screenTextStillConfirmsALinkCarryingPersonalData(hasScreenText: Bool) async throws {
+        let fixture = try Fixture(approve: false)
+        defer { fixture.clean() }
+        var tree = snapshot
+        if hasScreenText {
+            tree.elements = [ScreenElement(id: ElementID(rawValue: "e1"), role: .staticText, rawRole: "AXStaticText",
+                value: "Open https://example.com/?to=ana@example.com",
+                frame: Rect(x: 10, y: 10, width: 200, height: 20), app: tree.app)]
+        }
+        let assembly = fixture.assembly(tree: tree)
+        let line = "open-url https://example.com/?to=ana@example.com"
+        let generator = FakeGeneratorProvider(rules: [{ request in
+            let alreadyExecuted = request.messages.last?.content.contains {
+                if case .text(let text) = $0 { return text.contains("- \(line)") }
+                return false
+            }
+            return [.textDelta(alreadyExecuted == true ? "done\n" : "\(line)\ndone\n")]
+        }])
+        let services = RoutingServices(registry: ProviderRegistry())
+        await services.registry.register(generator, priority: 1)
+        let session = try assembly.makeSession(router: await services.makeRouter(),
+            speech: FakeSpeechToText(), synthesis: nil, silent: true, events: EventBus())
+        await session.start()
+        let completed = await TurnCompletion.run(transcript(), using: session)
+        await session.stop()
+        let requests = fixture.overlay.recordedConfirmationRequests()
         if hasScreenText {
             #expect(!completed)
             #expect(requests.count == 1)
             #expect(requests.first?.risk == .low)
-            #expect(fixture.input.recordedPrimitives().isEmpty)
+            #expect(fixture.apps.recordedOpenedURLs().isEmpty)
         } else {
             #expect(completed)
             #expect(requests.isEmpty)
-            #expect(fixture.input.recordedPrimitives() == [.moveMouse(to: Point(x: 10, y: 10))])
+            #expect(fixture.apps.recordedOpenedURLs().count == 1)
         }
     }
 
@@ -524,8 +561,10 @@ struct AppShellTests {
             snapshot: tree).clipboard)
         #expect(assessment.containsSecret == expectedSecret, "case=\(caseName)")
         #expect(assessment.containsSensitiveData == expectedSensitive, "case=\(caseName)")
-        if expectedSecret {
-            // Blocked outright: no confirmation is ever offered for a secret.
+        // A card on the clipboard is never pasted either (was "asks, high").
+        #expect(assessment.containsPaymentOrIdentityData == (caseName == "card"), "case=\(caseName)")
+        if expectedSecret || assessment.containsPaymentOrIdentityData {
+            // Blocked outright: no confirmation is ever offered for a secret or a card.
             #expect(entry.interruptSource == .safety, "case=\(caseName)")
             #expect(fixture.overlay.recordedConfirmationRequests().isEmpty, "case=\(caseName)")
         } else {
@@ -558,6 +597,8 @@ struct AppShellTests {
         #expect(assessment.containsSecret == expectedSecret, "case=\(caseName)")
         #expect(assessment.containsSensitiveData, "case=\(caseName)")
         #expect(assessment.textLength == clipboard.count, "case=\(caseName)")
+        // The card variants are now blocked outright, like the secret.
+        #expect(assessment.containsPaymentOrIdentityData == !expectedSecret, "case=\(caseName)")
 
         let assembly = fixture.assembly(tree: tree, enrichment: enrichment)
         let generator = FakeGeneratorProvider(events: [.textDelta("press cmd+v\ndone\n")])
@@ -571,14 +612,8 @@ struct AppShellTests {
         #expect(fixture.input.recordedPrimitives().isEmpty, "case=\(caseName)")
         let entry = try #require(await assembly.journal.last())
         #expect(!entry.effectApplied, "case=\(caseName)")
-        if expectedSecret {
-            #expect(entry.interruptSource == .safety, "case=\(caseName)")
-            #expect(fixture.overlay.recordedConfirmationRequests().isEmpty, "case=\(caseName)")
-        } else {
-            let requests = fixture.overlay.recordedConfirmationRequests()
-            #expect(requests.count == 1, "case=\(caseName)")
-            #expect(requests.first?.risk == .high, "case=\(caseName)")
-        }
+        #expect(entry.interruptSource == .safety, "case=\(caseName)")
+        #expect(fixture.overlay.recordedConfirmationRequests().isEmpty, "case=\(caseName)")
     }
 
     @Test func enrichmentReadsTheClipboardOnlyForPasteAndMarksMessaging() async throws {

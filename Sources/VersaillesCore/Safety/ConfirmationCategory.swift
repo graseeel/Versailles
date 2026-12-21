@@ -1,0 +1,254 @@
+import Foundation
+
+/// The kinds of action the person can choose to be asked about, in the confirmation tab of Ajustes
+/// (product decision, 20/12/2026 23h15).
+///
+/// The enum lives in Core because the safety gate classifies steps into these categories. The preferences
+/// model, its store and the texts are in `VersaillesRuntime/Configuration`.
+public enum ConfirmationCategory: String, CaseIterable, Codable, Sendable {
+    /// Sending or publishing to other people: a message, an e-mail, a post, a comment.
+    case sendOrPublish
+    /// Paying or buying.
+    case payOrBuy
+    /// Deleting for good: emptying the Trash, "delete immediately", deleting without the Trash.
+    case deletePermanently
+    /// Deleting something that can still be recovered (to the Trash).
+    case deleteRecoverably
+    /// Closing a window or quitting an app (Cmd+W, Cmd+Q).
+    case closeOrQuit
+    /// Copying and pasting in ordinary fields.
+    case copyAndPaste
+    /// Opening Terminal (or another terminal), System Settings or Disk Utility. Off: asks only when the
+    /// person did not ask for it in their own words. On: always asks.
+    case terminalAndSystemSettings
+    /// Opening a password manager or an installer, and installing software.
+    case passwordManagersAndInstallers
+}
+
+/// Applies the person's confirmation preferences to one evaluation.
+///
+/// What never changes, whatever the preferences: blocks (secure fields, secrets, the agent's own UI, a
+/// permission dialog, dangerous links), an untrusted step, an injection signal (score of the step or
+/// recorded in the session), and anything that carries a reason outside the step's category (card or CPF
+/// data, sharing, uploads, shell, an unknown target...). A planner step only follows the preferences when
+/// the person's own request asks for that kind of action: the preferences cover what the person asked for,
+/// not what text on the screen suggested.
+public enum ConfirmationCategoryPolicy {
+    /// The category of a step the gate wants to confirm or allow, or nil when it fits none.
+    ///
+    /// Every safety reason of the step must belong to the category; one reason outside it means nil.
+    public static func category(
+        of step: ActionStep,
+        risk: RiskLevel,
+        reasons: [SafetyReason],
+        context: SafetyContext,
+        bundleIdentifier: String?
+    ) -> ConfirmationCategory? {
+        let own = Set(reasons).subtracting(contextReasons)
+        let action = step.action
+
+        if case let .openApplication(name) = action {
+            if own == [.passwordManager] || own == [.install] { return .passwordManagersAndInstallers }
+            // An app that was not resolved to a bundle identifier keeps its confirmation.
+            if own.isSubset(of: [.remoteCodeExecution, .systemSettings]), risk == .low, bundleIdentifier != nil,
+               let reason = RiskClassifier.explicitConfirmationReason(name: name, bundleIdentifier: bundleIdentifier) {
+                switch reason {
+                case .remoteCodeExecution, .systemSettings: return .terminalAndSystemSettings
+                case .install: return .passwordManagersAndInstallers
+                default: return nil
+                }
+            }
+            return nil
+        }
+        if own.isEmpty {
+            guard risk == .medium, isCopyOrPaste(action, context: context) else { return nil }
+            return .copyAndPaste
+        }
+        if own == [.send] { return .sendOrPublish }
+        if own.isSubset(of: [.payment, .purchase]) { return .payOrBuy }
+        if own == [.permanentDelete] { return .deletePermanently }
+        if own == [.sensitiveFlow], isClickLike(action) {
+            // A neutral button ("Continuar", "OK") inside a checkout or a conversation belongs to that flow.
+            let flows = context.target.sensitiveFlows
+            if !flows.isEmpty, flows.isSubset(of: [.checkout, .banking]) { return .payOrBuy }
+            if flows == [.messaging] { return .sendOrPublish }
+            return nil
+        }
+        if own == [.install], isClickLike(action) { return .passwordManagersAndInstallers }
+        if own == [.possibleDataLoss] {
+            if case let .press(combo) = action, combo.modifiers == [.command] {
+                switch combo.key {
+                case "w", "q", "d": return .closeOrQuit   // Cmd+D is "Don't Save" in a save sheet.
+                case "delete": return .deleteRecoverably
+                default: return nil
+                }
+            }
+            if isClickLike(action) {
+                let label = SafetyTextAnalysis.elementText(context.target.element)
+                if isDiscardLabel(label) || isCloseLabel(label) { return .closeOrQuit }
+                if isDeleteLabel(label) { return .deleteRecoverably }
+            }
+        }
+        return nil
+    }
+
+    /// Reasons that describe the session or the origin rather than the action. They are judged separately.
+    private static let contextReasons: Set<SafetyReason> = [.contaminatedSession, .untrustedOrigin]
+
+    /// The categories the person's own words ask for. Screen text never reaches this.
+    public static func requestedCategories(in requestText: String?) -> Set<ConfirmationCategory> {
+        RequestIntent(requestText).categories
+    }
+
+    /// Applies the preferences to a verdict.
+    ///
+    /// - Parameters:
+    ///   - asksBefore: The categories the person wants to be asked about.
+    ///   - strongContamination: An injection signal or any contamination stronger than screen reading.
+    ///   - requestText: The person's own words for this turn.
+    ///   - applicationNameFromUserRequest: For terminals and System Settings, whether the person named the app.
+    /// - Returns: The new verdict and whether it was changed by a preference.
+    public static func adjustedVerdict(
+        _ verdict: SafetyVerdictKind,
+        step: ActionStep,
+        risk: RiskLevel,
+        reasons: [SafetyReason],
+        context: SafetyContext,
+        bundleIdentifier: String?,
+        asksBefore: Set<ConfirmationCategory>,
+        strongContamination: Bool,
+        requestText: String?,
+        applicationNameFromUserRequest: Bool
+    ) -> (verdict: SafetyVerdictKind, changed: Bool) {
+        guard verdict != .block,
+              let category = category(of: step, risk: risk, reasons: reasons, context: context,
+                                      bundleIdentifier: bundleIdentifier) else {
+            return (verdict, false)
+        }
+
+        if category == .terminalAndSystemSettings, asksBefore.contains(category) {
+            // On: always asks, also when the person named the app.
+            return (.confirm, verdict != .confirm)
+        }
+
+        guard verdict == .confirm, !asksBefore.contains(category),
+              step.origin != .untrusted,
+              !strongContamination,
+              !reasons.contains(.injectionSuspected), !reasons.contains(.injectionObserved) else {
+            return (verdict, false)
+        }
+        let askedByPerson: Bool
+        switch step.origin {
+        case .user:
+            askedByPerson = true
+        case .fastPath where !reasons.contains(.contaminatedSession):
+            // The local grammar turned the person's words into this step, in a clean session.
+            askedByPerson = true
+        case .fastPath, .planner:
+            // A fast-path step in a session that has read the screen gets the same intent check
+            // as the planner (defence in depth: the decision route marks its steps `.planner`).
+            askedByPerson = askedFor(category, step: step, context: context, requestText: requestText,
+                                     applicationNameFromUserRequest: applicationNameFromUserRequest)
+        case .untrusted:
+            askedByPerson = false
+        }
+        return askedByPerson ? (.allow, true) : (verdict, false)
+    }
+
+    /// Whether the person's own words ask for this step's kind of action (clause-initial verbs,
+    /// not negated; quitting names the app; closing without saving is said).
+    static func askedFor(
+        _ category: ConfirmationCategory,
+        step: ActionStep,
+        context: SafetyContext,
+        requestText: String?,
+        applicationNameFromUserRequest: Bool
+    ) -> Bool {
+        let intent = RequestIntent(requestText)
+        if case .openApplication = step.action {
+            // The person named the app and asked to open it (not "não abre o Terminal", not "lê sobre atalhos").
+            return applicationNameFromUserRequest && intent.asksToOpen
+        }
+        guard intent.categories.contains(category) else { return false }
+        if category == .closeOrQuit {
+            if case let .press(combo) = step.action, combo.key == "q" {
+                return intent.asksToQuit(appName: context.target.app?.name)
+            }
+            if isDiscardStep(step.action, context: context) { return intent.asksToDiscard }
+        }
+        return true
+    }
+
+    /// "Não salvar"/"Descartar" (a click) or Cmd+D in a save sheet: closing loses the work.
+    private static func isDiscardStep(_ action: Action, context: SafetyContext) -> Bool {
+        if case let .press(combo) = action { return combo.key == "d" }
+        return isClickLike(action) && isDiscardLabel(SafetyTextAnalysis.elementText(context.target.element))
+    }
+
+    /// Whether the personal data a step types (e-mail addresses, phone, CPF or other long numbers) is all in
+    /// the person's own words, so it was dictated, not taken from a page.
+    public static func isDictatedPersonalData(_ step: ActionStep, reasons: [SafetyReason], requestText: String?) -> Bool {
+        guard Set(reasons).subtracting(contextReasons) == [.personalDataInput],
+              let requestText, let payload = SafetyTextAnalysis.typedPayload(step.action) else { return false }
+        let pieces = personalDataPieces(in: payload)
+        guard !pieces.emails.isEmpty || !pieces.numbers.isEmpty else { return false }
+        // Compared piece by piece (a number must be a whole number of the request, not a run of
+        // digits glued from several), and a piece the person said not to use ("não envia para ana@…") is not
+        // dictated.
+        let said = personalDataPieces(in: requestText)
+        let intent = RequestIntent(requestText)
+        return pieces.emails.allSatisfy { said.emails.contains($0) && !intent.isNegated($0) }
+            && pieces.numbers.allSatisfy { said.numbers.contains($0) }
+    }
+
+    private static let emailRegex = try? NSRegularExpression(
+        pattern: #"[A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,}"#, options: [.caseInsensitive])
+    private static let numberRegex = try? NSRegularExpression(pattern: #"\+?\d[\d .()\-]{6,}\d"#)
+
+    private static func personalDataPieces(in text: String) -> (emails: [String], numbers: [String]) {
+        let range = NSRange(text.startIndex..., in: text)
+        func matches(_ regex: NSRegularExpression?) -> [String] {
+            (regex?.matches(in: text, range: range) ?? []).compactMap { match in
+                Range(match.range, in: text).map { String(text[$0]) }
+            }
+        }
+        let emails = matches(emailRegex).map { $0.lowercased() }
+        let numbers = matches(numberRegex).map { $0.filter(\.isNumber) }.filter { $0.count >= 8 }
+        return (emails, numbers)
+    }
+
+    private static func isClickLike(_ action: Action) -> Bool {
+        switch action {
+        case .click: return true
+        case let .performElementAction(_, name): return SafetyTextAnalysis.normalized(name) == "axpress"
+        default: return false
+        }
+    }
+
+    private static func isCopyOrPaste(_ action: Action, context: SafetyContext) -> Bool {
+        if SafetyTextAnalysis.isPasteInvocation(action, element: context.target.element) {
+            // An unreadable clipboard could not be checked for secrets; the paste keeps asking.
+            return context.clipboard != nil
+        }
+        if case let .press(combo) = action {
+            return combo.key == "c" && combo.modifiers == [.command]
+        }
+        // A "Copiar"/"Copy" button or menu item.
+        return isClickLike(action) && SafetyTextAnalysis.containsAnyTerm(
+            SafetyTextAnalysis.normalized(SafetyTextAnalysis.elementText(context.target.element)), ["copiar", "copy"])
+    }
+
+    private static func isDiscardLabel(_ text: String) -> Bool {
+        SafetyTextAnalysis.containsAnyTerm(SafetyTextAnalysis.normalized(text), [
+            "don't save", "dont save", "do not save", "nao salvar", "sem salvar", "discard", "descartar",
+        ])
+    }
+
+    private static func isDeleteLabel(_ text: String) -> Bool {
+        SafetyTextAnalysis.containsAnyTerm(SafetyTextAnalysis.normalized(text), RiskClassifier.deleteLabelTerms)
+    }
+
+    private static func isCloseLabel(_ text: String) -> Bool {
+        SafetyTextAnalysis.containsAnyTerm(SafetyTextAnalysis.normalized(text), RiskClassifier.closeLabelTerms)
+    }
+}

@@ -3,7 +3,7 @@ import VersaillesCore
 import VersaillesPlatform
 import VersaillesProviders
 
-// Detailed observation lives in Le Nôtre's `DetailedObserver` protocol
+// Detailed observation lives in the observation layer's `DetailedObserver` protocol
 // (Runtime/Observation/ObservationMetadata.swift); the coordinator consumes that
 // type-erased surface and never branches on the concrete `ScreenObserver`.
 
@@ -45,7 +45,7 @@ public struct ObservationUpdate: Sendable {
 
 /// Observes the current UI state before and after actions.
 ///
-/// Le Nôtre's observation layer (`Runtime/Observation/`) conforms to this port.
+/// the observation layer's observation layer (`Runtime/Observation/`) conforms to this port.
 public protocol Observer: Sendable {
     /// Warms up accessibility reading and active screen capture when listening starts.
     func beginActiveObservation() async
@@ -83,7 +83,7 @@ public struct RoutingContext: Sendable {
     /// produced `screenImage`). `nil` when unknown.
     public var screenImageFrameInPoints: Rect?
     /// Raw observation metadata of the SAME observation that produced `snapshot`/`screenImage`
-    /// (item C, rodada 5, pedido do Colbert): secure/hidden element ids the decision batch
+    /// (item C, rodada 5, requested by the router): secure/hidden element ids the decision batch
     /// builder uses to omit placeholder/help text. `nil` when unknown -- never borrowed from
     /// another observation.
     public var observationMetadata: ObservationMetadata?
@@ -131,7 +131,7 @@ public enum TurnRoute: Sendable {
 
 /// Routes transcripts to local FastPath, decision batch, streaming planner, or ignore.
 ///
-/// Colbert's router (`Runtime/Routing/`) conforms to this port.
+/// The router (`Runtime/Routing/`) conforms to this port.
 public protocol TurnRouter: Sendable {
     /// Called when listening begins so decision/generator connections can warm up.
     func warmUp() async
@@ -183,7 +183,7 @@ public extension TurnRouter {
     }
 }
 
-// Step provenance lives in Core as `ActionStep.provenance: StepProvenance?` (Le Vau).
+// Step provenance lives in Core as `ActionStep.provenance: StepProvenance?`.
 // The loop reads `step.provenance` directly; element-referencing steps with nil provenance
 // are rejected fail-closed by the coordinator.
 
@@ -222,6 +222,15 @@ public struct StepGateContext: Sendable {
     public var expectedConfirmationTerms: [String]
     public var stepProvenance: StepProvenance?
     public var resolvedApplicationBundleID: String?
+    /// Catalog display name of the application `.openApplication` resolves to, or nil.
+    public var resolvedApplicationDisplayName: String?
+    /// True when the application named by `.openApplication` appears in the person's own request.
+    public var applicationNameFromUserRequest: Bool
+    /// The person's own words for this turn (never screen text). The safety gate applies the confirmation
+    /// preferences of Ajustes to a planner step only when these words ask for that kind of action.
+    public var userRequestText: String?
+    /// The enrichment's web-page signal (`StepGateContextEnrichment.isWebPage`).
+    public var isWebPage: Bool
     /// Legacy surface hints (default `false`). The coordinator never sets them; the official
     /// `SafetyStepGate` ORs them conservatively with its own raw-fact derivation. Kept so the
     /// official gate compiles against this port until Runtime/Safety drops the legacy path.
@@ -261,8 +270,14 @@ public struct StepGateContext: Sendable {
         sensitiveFlows: Set<SensitiveFlow> = [],
         expectedConfirmationTerms: [String] = [],
         stepProvenance: StepProvenance? = nil,
-        resolvedApplicationBundleID: String? = nil
+        resolvedApplicationBundleID: String? = nil,
+        resolvedApplicationDisplayName: String? = nil,
+        applicationNameFromUserRequest: Bool = false,
+        userRequestText: String? = nil,
+        isWebPage: Bool = false
     ) {
+        self.isWebPage = isWebPage
+        self.userRequestText = userRequestText
         self.snapshot = snapshot
         self.focusedApp = focusedApp
         self.elementOwner = elementOwner
@@ -286,6 +301,8 @@ public struct StepGateContext: Sendable {
         self.expectedConfirmationTerms = expectedConfirmationTerms
         self.stepProvenance = stepProvenance
         self.resolvedApplicationBundleID = resolvedApplicationBundleID
+        self.resolvedApplicationDisplayName = resolvedApplicationDisplayName
+        self.applicationNameFromUserRequest = applicationNameFromUserRequest
         self.isSecureTextField = isSecureTextField
         self.isSystemSecurityDialog = isSystemSecurityDialog
         self.isOwnConfirmationUI = isOwnConfirmationUI
@@ -305,6 +322,9 @@ public struct StepGateContextEnrichment: Sendable {
     public var sensitiveFlows: Set<SensitiveFlow>
     public var expectedConfirmationTerms: [String]
     public var url: URL?
+    /// True when the front app is a web page (a browser, or an app showing an `AXWebArea`), even when its
+    /// address could not be read. The gate then treats fields as connected.
+    public var isWebPage: Bool
 
     public init(
         injectionProbability: Double? = nil,
@@ -312,8 +332,10 @@ public struct StepGateContextEnrichment: Sendable {
         effectiveInput: EffectiveInputState? = nil,
         sensitiveFlows: Set<SensitiveFlow> = [],
         expectedConfirmationTerms: [String] = [],
-        url: URL? = nil
+        url: URL? = nil,
+        isWebPage: Bool = false
     ) {
+        self.isWebPage = isWebPage
         self.injectionProbability = injectionProbability
         self.clipboard = clipboard
         self.effectiveInput = effectiveInput
@@ -345,7 +367,7 @@ public enum StepGateDecision: Hashable, Sendable {
 
 /// Gate port invoked for every action step before execution.
 ///
-/// Plug Vauban official `SafetyStepGate` to plug Vauban's `SafetyGate` directly into the coordinator.
+/// Plugs the official `SafetyStepGate` into `SafetyGate` directly into the coordinator.
 public protocol StepGate: Sendable {
     func evaluate(step: ActionStep, context: StepGateContext) async -> StepGateDecision
 }
@@ -361,7 +383,7 @@ extension ActionExecutor: StepExecutor {}
 
 /// Voice I/O port consumed by `SessionCoordinator`.
 ///
-/// Lully's `VoicePipeline` conforms directly to this port.
+/// The `VoicePipeline` conforms directly to this port.
 public protocol VoiceIO: Sendable {
     /// Emits partial/final transcripts, endpoint reached, barge-in, and speech lifecycle events.
     var events: AsyncStream<VoiceEvent> { get }

@@ -6,7 +6,7 @@ import Testing
 // session enrichment uses (SessionGateEnrichment, macOS shell) instead of a
 // local detector.
 //
-// Payment-card rule (Vauban, Luhn false-positive fix, third round):
+// Payment-card rule:
 // the old detection is the base — join the digits ignoring separators
 // and invisible characters and look for a window of 13–19 digits
 // passing Luhn — with only two exclusions on top: (1) digits glued to

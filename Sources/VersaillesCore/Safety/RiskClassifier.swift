@@ -25,7 +25,18 @@ public enum RiskClassifier {
         )
 
         let targetUnavailable = context.target.element.map { !$0.isEnabled } ?? true
-        if SafetyTextAnalysis.requiresResolvedTarget(step.action), targetUnavailable {
+        // A common shortcut (Cmd+N, Cmd+T, Cmd+F, Cmd+L...) is handled by the application in front, wherever
+        // its focus is, and the executor sends it only to the approved application. With that application
+        // known, an unknown focus does not make it risky (product decision, 20/12/2026 22h20). An untrusted
+        // step keeps the old rule, so it is still blocked rather than asked about.
+        let frontApplicationShortcut: Bool = {
+            guard step.origin != .untrusted,
+                  case let .press(combo) = step.action,
+                  CommonActionPolicy.isCommonShortcut(combo, in: context.target.app, webPage: context.target.isWebPage),
+                  combo.modifiers.contains(.command) || combo.modifiers.contains(.control) else { return false }
+            return context.target.app != nil && !context.target.isShellSurface
+        }()
+        if SafetyTextAnalysis.requiresResolvedTarget(step.action), targetUnavailable, !frontApplicationShortcut {
             if SafetyTextAnalysis.isFocusedKeyboardAction(step.action), context.target.element == nil {
                 // R1: typing or pressing keys when the focused target cannot be resolved must never
                 // degrade to confirm(medium); elevate to high risk with unknown target.
@@ -84,9 +95,23 @@ public enum RiskClassifier {
         case .activate:
             return (.low, [])
         case let .typeText(text, _):
-            return classifyTextInput(text, step: step, context: context, policy: policy)
+            let typed = classifyTextInput(text, step: step, context: context, policy: policy)
+            // Every line break is sent as the Return key (`TypingPlan`), so it can send or submit like
+            // `press(return)`. A shell line is already judged as a whole by `classifyShellInput`.
+            guard SafetyTextAnalysis.returnKeyCount(in: text) > 0, !context.target.isShellSurface else {
+                return typed
+            }
+            let pressed = classifyReturn(step: step, context: context, policy: policy)
+            return (max(typed.0, pressed.0), typed.1 + pressed.1)
         case let .setValue(_, value):
-            return classifyTextInput(value, step: step, context: context, policy: policy)
+            let typed = classifyTextInput(value, step: step, context: context, policy: policy)
+            // A web composer may send on a value that ends a line; judged like the Return key there.
+            guard SafetyTextAnalysis.returnKeyCount(in: value) > 0, !context.target.isShellSurface,
+                  SafetyTextAnalysis.isWebSurface(context.target) else {
+                return typed
+            }
+            let pressed = classifyReturn(step: step, context: context, policy: policy)
+            return (max(typed.0, pressed.0), typed.1 + pressed.1)
         case let .performElementAction(_, name):
             if SafetyTextAnalysis.isPasteInvocation(step.action, element: context.target.element) {
                 return classifyPaste(context: context)
@@ -105,15 +130,6 @@ public enum RiskClassifier {
         }
     }
 
-    private static let passwordManagerBundleIdentifiers: Set<String> = [
-        "com.apple.passwords",
-        "com.apple.keychainaccess",
-        "com.agilebits.onepassword7",
-        "com.1password.1password",
-        "com.bitwarden.desktop",
-        "org.keepassxc.keepassxc",
-    ]
-
     private static let installerBundleIdentifiers: Set<String> = [
         "com.apple.installer",
     ]
@@ -127,7 +143,7 @@ public enum RiskClassifier {
         let candidateBundleID = normalizedBundleIdentifier(bundleIdentifier)
             ?? normalizedBundleIdentifier(name)
         if let candidateBundleID {
-            if passwordManagerBundleIdentifiers.contains(candidateBundleID) {
+            if KnownApplications.isPasswordManager(candidateBundleID) {
                 return (.high, [.passwordManager])
             }
             if installerBundleIdentifiers.contains(candidateBundleID) {
@@ -144,7 +160,76 @@ public enum RiskClassifier {
         if context.target.isPasswordManagerSurface || normalized.contains("1password") || normalized.contains("keychain") {
             return (.high, [.passwordManager])
         }
+        if let reason = explicitConfirmationReason(name: name, bundleIdentifier: bundleIdentifier) {
+            // Low risk, but the open must still be confirmed: see `openApplicationNeedsConfirmation`.
+            return (.low, [reason])
+        }
         return (.low, [])
+    }
+
+    /// System tools that change machine-wide settings or disks.
+    private static let systemToolBundleIdentifiers: Set<String> = [
+        "com.apple.systempreferences",
+        "com.apple.systemsettings",
+        "com.apple.diskutility",
+    ]
+
+    /// Why an open-application step needs a confirmation even at low risk, or nil.
+    ///
+    /// Matches the bundle identifier first and falls back to display-name terms when the app is not
+    /// resolved. Password managers and installers are already high risk and are handled above.
+    static func explicitConfirmationReason(name: String, bundleIdentifier: String?) -> SafetyReason? {
+        let bundle = normalizedBundleIdentifier(bundleIdentifier) ?? normalizedBundleIdentifier(name)
+        if let bundle {
+            // Terminals and script runners (`KnownApplications`, Review item E7) run arbitrary commands.
+            if KnownApplications.runsCommands(bundle) { return .remoteCodeExecution }
+            if systemToolBundleIdentifiers.contains(bundle) { return .systemSettings }
+            if bundle.contains("updater") { return .install }
+        }
+        let normalized = SafetyTextAnalysis.normalized(name)
+        if containsAny(normalized, ["terminal", "iterm", "ghostty", "alacritty", "hyper", "script editor",
+                                    "editor de script", "automator", "atalhos", "shortcuts"]) {
+            return .remoteCodeExecution
+        }
+        if containsAny(normalized, ["ajustes", "configuracoes do sistema", "system settings",
+                                    "system preferences", "utilitario de disco", "disk utility"]) {
+            return .systemSettings
+        }
+        if containsAny(normalized, ["atualizador", "atualizacao", "updater", "software update", "atualizar"]) {
+            return .install
+        }
+        return nil
+    }
+
+    /// Whether an open-application step must be confirmed although its risk is low.
+    ///
+    /// Confirmation is required when the origin is `untrusted`, or when a planner chose a terminal, a system
+    /// tool or an updater, an app that does not resolve to an installed app, or asks "did you mean this app?"
+    /// after a misheard name (`ApplicationClarification`). A planner's open of an installed, ordinary app is
+    /// not confirmed, named by the person or not (product decision, 20/12/2026 22h20). A user or fast-path
+    /// open names its app itself and is not affected by these rules.
+    ///
+    /// - Parameter applicationNameFromUserRequest: Kept for the contract; it no longer changes the answer.
+    /// - Parameter bundleIdentifier: The bundle identifier resolved from the installed-app catalog, or nil.
+    static func openApplicationNeedsConfirmation(
+        step: ActionStep,
+        bundleIdentifier: String?,
+        applicationNameFromUserRequest: Bool
+    ) -> Bool {
+        guard case let .openApplication(name) = step.action else { return false }
+        switch step.origin {
+        case .untrusted:
+            return true
+        case .user, .fastPath:
+            // The person asked for this app by name, so the explicit-request vectors keep it at low risk.
+            return false
+        case .planner:
+            if ApplicationClarification.isClarification(step) { return true }
+            if explicitConfirmationReason(name: name, bundleIdentifier: bundleIdentifier) != nil { return true }
+            // An app that does not resolve cannot be checked by bundle identifier against password managers
+            // and installers (Apple's Passwords is "Senhas" in pt-BR). With a catalog, the executor refuses it anyway.
+            return normalizedBundleIdentifier(bundleIdentifier) == nil
+        }
     }
 
     private static func normalizedBundleIdentifier(_ raw: String?) -> String? {
@@ -260,7 +345,18 @@ public enum RiskClassifier {
 
         switch combo.key {
         case "return":
-            return classifyReturn(step: step, context: context, policy: policy)
+            let plain = classifyReturn(step: step, context: context, policy: policy)
+            // Cmd+Return sends in Mail, Gmail, Slack and many composers.
+            if combo.modifiers.contains(.command), plain.0 < .medium {
+                return (.medium, [.send])
+            }
+            return plain
+        case "d" where combo.modifiers == [.command]:
+            // In a save sheet, Cmd+D is "Don't Save".
+            if containsAny(elementAndWindowText(context), ["save", "salvar", "salvo", "salva"]) {
+                return (.medium, [.possibleDataLoss])
+            }
+            return (.low, [])
         case "w" where combo.modifiers == [.command]:
             return (.medium, [.possibleDataLoss])
         case "delete" where combo.modifiers == [.command]:
@@ -269,6 +365,12 @@ public enum RiskClassifier {
                 return (.high, [.permanentDelete])
             }
             return (.medium, [.possibleDataLoss])
+        case "delete" where combo.modifiers.contains(.command)
+            && !combo.modifiers.isDisjoint(with: [.option, .shift])
+            && combo.modifiers.isSubset(of: [.command, .option, .shift]):
+            // Finder: Cmd+Opt+Delete deletes immediately, Cmd+Shift+Delete and Cmd+Opt+Shift+Delete empty the
+            // Trash; browsers use Cmd+Shift+Delete to clear history. None of it goes to the Trash (20/12/2026 23h15).
+            return (.high, [.permanentDelete])
         case "r" where combo.modifiers == [.command]:
             if context.target.sensitiveFlows.contains(.dataLoss) || elementAndWindowText(context).contains("unsaved") {
                 return (.medium, [.possibleDataLoss])
@@ -327,6 +429,16 @@ public enum RiskClassifier {
         if flows.contains(.sensitiveForm) {
             return (.high, [.submit])
         }
+        // Return in a search field searches: common and reversible (product decision, 20/12/2026 22h20).
+        // Any sensitive flow on the page keeps the rules above, and an untrusted step keeps the form rule.
+        if flows.isEmpty, step.origin != .untrusted, SafetyTextAnalysis.isSearchField(context.target.element) {
+            return (.low, [])
+        }
+        // In a browser no page address or flow is observed, so a text field may be a chat or an
+        // e-mail composer. Return there may send; it asks unless the person asked to send.
+        if SafetyTextAnalysis.isWebSurface(context.target), isTextInput(context.target.element) {
+            return (.medium, [.send])
+        }
         if isFormSurface(context) {
             return (.medium, [.submit])
         }
@@ -355,9 +467,25 @@ public enum RiskClassifier {
             return (.blocked, [.secretExfiltration])
         }
 
+        // Money that is "sent" is a payment, not a message ("Enviar Pix", "Send money").
+        if containsAny(text, [
+            "pix", "enviar pix", "fazer pix", "ted", "transferir", "transfer", "transferencia", "enviar dinheiro",
+            "mandar dinheiro", "send money", "wire",
+        ]) {
+            return (.high, flows.contains(.banking) ? [.payment] : [.payment, .purchase])
+        }
+
+        // Money said with an amount or another word ("Enviar R$ 50,00", "Send 50 euros",
+        // "Enviar Bitcoin", "Send with Zelle", "Mandar grana") is a payment too, not a message.
+        if isMoneyTransferLabel(text, element: context.target.element) {
+            return (.high, flows.contains(.banking) ? [.payment] : [.payment, .purchase])
+        }
+
         if containsAny(text, [
             "send", "enviar", "publish", "publicar", "post", "postar", "reply all", "responder a todos",
-            "transmitir", "despachar",
+            "transmitir", "despachar", "reply", "responder", "comentar", "comment", "tweet", "tuitar",
+            // Review item E5.
+            "encaminhar", "forward", "repassar",
         ]) {
             return (.high, [.send])
         }
@@ -366,15 +494,28 @@ public enum RiskClassifier {
             "delete permanently", "apagar permanentemente", "excluir permanentemente", "remover permanentemente",
             "erase permanently", "delete forever", "apagar para sempre", "excluir para sempre", "remover para sempre",
             "apagar definitivamente", "excluir definitivamente", "remover definitivamente",
-            "empty trash", "esvaziar lixeira",
+            "empty trash", "esvaziar lixeira", "delete immediately", "apagar imediatamente",
+            "excluir imediatamente", "remover imediatamente",
+            // Emptying and clearing data have no Trash to come back from.
+            "esvaziar", "limpar historico", "limpar dados", "apagar historico", "clear data", "clear history",
+            "clear browsing data",
         ]) {
             return (.high, [.permanentDelete])
         }
 
+        let paymentFlow = flows.contains(.checkout) || flows.contains(.banking)
         if containsAny(text, [
             "pay", "pagar", "payment", "pagamento", "buy", "comprar", "place order", "finalizar compra",
             "transfer", "transferir", "checkout", "assinar", "subscribe", "inscrever",
-        ]) {
+            // Review item A2 (20/12/2026).
+            "compra", "purchase", "order", "pedido", "concluir pedido", "fazer pedido", "book", "reservar",
+            "reserva", "donate", "doar", "doacao", "assinatura", "subscription", "pay now", "pagar agora",
+            // Review item E5.
+            "adquirir", "contratar", "renovar", "renew",
+            // "pedir" as in ordering food or goods.
+            "pedir agora", "pedir ja", "peca agora", "peca ja", "pedir de novo", "pedir novamente", "pedir comida",
+            "order now", "reorder",
+        ]) || isBareOrderLabel(context.target.element) || (paymentFlow && containsAny(text, ["accept", "aceitar", "confirm", "confirmar"])) {
             return (.high, flows.contains(.banking) ? [.payment] : [.payment, .purchase])
         }
 
@@ -384,10 +525,42 @@ public enum RiskClassifier {
             return (.high, [.sharing])
         }
 
+        // Authorizing an app, allowing access, granting, approving, releasing or withdrawing
+        // changes who can act on the account or moves money; it asks unless the person asked for it. A cookie
+        // or consent notice ("Allow all cookies") is only a notice.
+        if containsAny(text, grantOrApproveTerms), !containsAny(text, noticeTerms) {
+            return (.medium, [.grantOrApprove])
+        }
+
         if flows.contains(.upload) && containsAny(text, [
             "open", "abrir", "choose", "escolher", "select", "selecionar", "attach", "anexar", "upload", "enviar arquivo",
         ]) {
             return (.high, [.upload])
+        }
+
+        if containsAny(text, [
+            "don't save", "dont save", "do not save", "nao salvar", "sem salvar", "fechar sem salvar",
+            "discard", "descartar",
+        ]) {
+            // Closing without saving loses the work.
+            return (.medium, [.possibleDataLoss])
+        }
+
+        if SafetyTextAnalysis.isWebSurface(context.target), isDismissControl(context.target.element) {
+            // Rodada 4 (orquestrador, 21/12/2026): "Fechar", "Close", "×" or "Dispensar" on a page (cookie
+            // notice, pop-up, banner) dismisses something; it does not close an app. Low risk, no question.
+            return (.low, [])
+        }
+
+        if containsAny(text, closeLabelTerms), context.target.element?.subrole != "AXCloseButton" {
+            // Closing a window or a session, or signing out, can lose work or a login. The
+            // window's own close button (title bar) keeps its rule: it is the escape that N1 allows (SG-170).
+            return (.medium, [.possibleDataLoss])
+        }
+
+        if containsAny(text, ["copiar", "copy"]) {
+            // A copy button is a copy (`copyAndPaste`).
+            return (.medium, [])
         }
 
         if containsAny(text, ["download", "baixar"]) {
@@ -402,8 +575,13 @@ public enum RiskClassifier {
             return flows.contains(.sensitiveForm) ? (.high, [.submit]) : (.medium, [.submit])
         }
 
-        if containsAny(text, ["delete", "apagar", "excluir", "remover", "move to trash", "mover para lixeira", "trash", "lixeira"]) {
+        if containsAny(text, deleteLabelTerms) {
             return (.medium, [.possibleDataLoss])
+        }
+
+        if containsAny(text, ["confirm", "confirmar"]) {
+            // A bare "Confirmar" confirms something the label does not say.
+            return (.medium, [.submit])
         }
 
         if containsAny(text, ["force quit", "forcar encerramento", "forcar saida"])
@@ -444,6 +622,11 @@ public enum RiskClassifier {
         return (.low, [])
     }
 
+    private static func isTextInput(_ element: ScreenElement?) -> Bool {
+        guard let element else { return false }
+        return element.role == .textField || element.role == .textArea || element.role == .comboBox
+    }
+
     private static func isForceQuitSurface(_ context: SafetyContext) -> Bool {
         let surfaceText = SafetyTextAnalysis.normalized([
             context.target.app?.name,
@@ -461,6 +644,99 @@ public enum RiskClassifier {
         ].joined(separator: " "))
     }
 
+    /// Labels of a button that deletes to the Trash (or similar), shared with `ConfirmationCategoryPolicy`.
+    static let deleteLabelTerms: [String] = [
+        "delete", "apagar", "excluir", "remover", "move to trash", "mover para lixeira", "trash", "lixeira",
+        // Review item E5.
+        "deletar", "remove", "jogar fora", "mover para o lixo",
+    ]
+
+    /// Labels of a button that closes a window or a session, shared with the category policy.
+    static let closeLabelTerms: [String] = [
+        "fechar", "close", "sair", "log out", "logout", "sign out", "encerrar sessao", "desconectar",
+    ]
+
+    /// A label that only dismisses something on a page: the whole label is "Fechar", "Close", "Dispensar",
+    /// "×"..., or "Fechar"/"Close" followed only by what is being dismissed ("Close banner", "Fechar aviso").
+    /// "Close account" or "Fechar pedido" are not dismissals.
+    static func isDismissControl(_ element: ScreenElement?) -> Bool {
+        guard let element, element.role != .textField, element.role != .textArea else { return false }
+        let fields = [element.title, element.label, element.help]
+            .compactMap { $0.map(SafetyTextAnalysis.normalized) }
+            .filter { !$0.isEmpty }
+        return !fields.isEmpty && fields.allSatisfy(isDismissLabel)
+    }
+
+    static func isDismissLabel(_ text: String) -> Bool {
+        let label = text.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        if dismissLabels.contains(label) { return true }
+        let words = label.split(separator: " ").map(String.init)
+        guard words.count >= 2, ["fechar", "close", "dispensar", "dismiss"].contains(words[0]) else { return false }
+        return words.dropFirst().allSatisfy(dismissedThings.contains)
+    }
+
+    static let dismissLabels: Set<String> = [
+        "fechar", "close", "dispensar", "dismiss", "×", "✕", "✖", "x", "╳", "⨯",
+    ]
+
+    private static let dismissedThings: Set<String> = [
+        "aviso", "banner", "popup", "pop-up", "pop", "up", "anuncio", "ad", "dialogo", "dialog", "modal",
+        "notificacao", "notification", "mensagem", "message", "alerta", "alert", "janela", "window", "this",
+        "isto", "isso", "o", "a", "the",
+        // The most common pop-ups of the web.
+        "cookie", "cookies", "newsletter", "consent", "consentimento", "privacidade", "privacy", "oferta",
+        "offer", "promocao", "promo", "promotion", "de", "do", "da", "dos", "das", "sobre", "about", "e", "and",
+    ]
+
+    /// Labels of a cookie, consent or newsletter notice; such a notice is dismissed, not granted.
+    static let noticeTerms: [String] = [
+        "cookie", "cookies", "consent", "consentimento", "newsletter", "notificacoes do site",
+    ]
+
+    /// Granting access, authorizing, approving, releasing or withdrawing.
+    static let grantOrApproveTerms: [String] = [
+        "autorizar", "autorize", "autoriza", "authorize", "authorise", "permitir acesso", "allow access",
+        "permitir", "allow", "conceder", "concede", "grant", "aprovar", "aprove", "aprova", "approve",
+        "liberar", "libere", "libera", "release funds", "sacar", "saque", "withdraw", "withdrawal",
+    ]
+
+    /// Words that name money being moved, said without "Pix" or "transferir".
+    private static let moneyWords: [String] = [
+        "dinheiro", "money", "grana", "bitcoin", "bitcoins", "btc", "ethereum", "eth", "cripto", "crypto",
+        "criptomoeda", "criptomoedas", "cryptocurrency", "usdt", "usdc", "stablecoin", "tether", "zelle", "venmo",
+        "paypal", "wise", "cash app", "cashapp", "western union", "moneygram", "remessa", "remittance",
+        "picpay", "mercado pago", "gift card", "cartao presente", "vale presente", "reais", "dolares", "dollars",
+        "euros", "libras", "pounds",
+    ]
+
+    /// Verbs that move money when said next to an amount or a money word.
+    private static let moneyMoverTerms: [String] = [
+        "send", "enviar", "envie", "envia", "mandar", "mande", "manda", "transferir", "transfer", "pay", "pagar",
+        "withdraw", "sacar", "depositar", "deposit", "doar", "donate", "tip", "gorjeta",
+    ]
+
+    /// A currency symbol or code next to a number, or a number followed by a currency word.
+    private static let moneyAmountRegex = try? NSRegularExpression(pattern: #"(?:(?:r|us|u|a|c|nz|hk|mx)?\$|€|£|¥|₿|₹|₽|₩|₺|₱|₦)\s?\d|\d(?:[\d.,]*\d)?\s?(?:€|£|\$|₿)|\b(?:brl|usd|eur|gbp|jpy|chf|cad|aud|ars|mxn|clp|cop|btc|eth|usdt|usdc)\s?\d|\d(?:[\d.,]*\d)?\s?(?:mil\s+|k\s+)?(?:brl|usd|eur|gbp|btc|eth|usdt|usdc|reais|real|dolares|dolar|dollars?|euros?|libras?|pounds?|bucks|pesos?|sats|satoshis?)\b"#)
+
+    /// Review item N1. An amount makes a button a payment; anything else with a price (a product link, a size or
+    /// shipping option) needs a verb that moves money too. A money word always needs such a verb.
+    static func isMoneyTransferLabel(_ text: String, element: ScreenElement?) -> Bool {
+        let mover = containsAny(text, moneyMoverTerms)
+        let isButton = element == nil || element?.role == .button || element?.role == .other
+        if SecretPatternMatcher.containsMatch(regex: moneyAmountRegex, in: text), mover || isButton {
+            return true
+        }
+        return mover && containsAny(text, moneyWords)
+    }
+
+    /// "Pedir" alone on a button orders (food, a ride, goods).
+    private static func isBareOrderLabel(_ element: ScreenElement?) -> Bool {
+        guard let element, element.role != .textField, element.role != .textArea else { return false }
+        let label = SafetyTextAnalysis.visibleLabel(element)
+            .trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        return ["pedir", "peca", "fazer pedido", "order"].contains(label)
+    }
+
     private static func containsAny(_ text: String, _ needles: [String]) -> Bool {
         SafetyTextAnalysis.containsAnyTerm(text, needles)
     }
@@ -474,6 +750,8 @@ public enum RiskClassifier {
 
     private static func isConnectedField(_ context: SafetyContext) -> Bool {
         if context.target.url != nil { return true }
+        // A browser in front is a web page even when its address was not observed.
+        if SafetyTextAnalysis.isWebSurface(context.target) { return true }
         return !context.target.sensitiveFlows.isEmpty
     }
 

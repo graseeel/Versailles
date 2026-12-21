@@ -335,6 +335,42 @@ enum SafetyTextAnalysis {
         ])
     }
 
+    /// Whether the element is a search field: the `AXSearchField` subrole, or a
+    /// single-line text field or combo box whose own label, title or placeholder says search and nothing about
+    /// writing a message or a comment. A text area or a secure field never is.
+    static func isSearchField(_ element: ScreenElement?) -> Bool {
+        guard let element, !isSecureElementEvidence(element), element.role != .textArea else { return false }
+        if normalized(element.subrole ?? "").contains("axsearchfield") { return true }
+        guard element.role == .textField || element.role == .comboBox else { return false }
+        let hints = normalized([element.label, element.title, element.placeholder].compactMap { $0 }.joined(separator: " "))
+        guard containsAnyTerm(hints, ["search", "pesquisar", "pesquisa", "buscar", "busca", "procurar"]) else {
+            return false
+        }
+        return !containsAnyTerm(hints, [
+            "mensagem", "message", "comentario", "comment", "responder", "resposta", "reply", "escrever", "escreva",
+            "write", "compose", "chat", "conversa", "enviar", "send", "post", "publicar", "ask", "perguntar",
+        ])
+    }
+
+    /// A web page: the enrichment said so, or a known browser is the target's app (fallback when the signal
+    /// is missing, e.g. in a caller that does not enrich).
+    static func isWebSurface(_ target: TargetContext) -> Bool {
+        target.isWebPage || isBrowser(target.app)
+    }
+
+    /// A browser in front: what is typed there can leave the machine even when no page address was observed
+    ///. The list is `KnownApplications`.
+    static func isBrowser(_ app: AppRef?) -> Bool {
+        KnownApplications.isBrowser(app?.bundleID)
+    }
+
+    /// The text a person sees on the element itself (title, label, value, help), without roles.
+    static func visibleLabel(_ element: ScreenElement?) -> String {
+        guard let element else { return "" }
+        return normalized([element.title, element.label, element.value, element.help]
+            .compactMap { $0 }.joined(separator: " ")).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     /// Returns true when the action delivers keyboard input to whatever holds accessibility focus
     /// (explicitly `.focused` or implicitly `nil`).
     static func isFocusedKeyboardAction(_ action: Action) -> Bool {
@@ -540,7 +576,8 @@ enum SafetyTextAnalysis {
     static func isExecutableFileURL(_ url: URL) -> Bool {
         guard url.scheme?.lowercased() == "file" else { return false }
         let pathExtension = url.pathExtension.lowercased()
-        return ["app", "pkg", "dmg", "sh", "bash", "zsh", "command", "bin", "exe", "scpt", "applescript", "jar"].contains(pathExtension)
+        return ["app", "pkg", "mpkg", "dmg", "sh", "bash", "zsh", "command", "terminal", "tool", "bin", "exe", "scpt",
+                "applescript", "jar", "workflow", "action", "shortcut", "service"].contains(pathExtension)
     }
 
     /// Whether an http(s) URL is ordinary navigation rather than a custom external scheme.
@@ -627,12 +664,20 @@ enum SafetyTextAnalysis {
         return String(cleaned.prefix(limit))
     }
 
-    /// A payload-free, user-facing action label suitable for confirmations and logs.
-    static func actionDescription(_ action: Action) -> String {
-        PrivacyRedactor().redactText(unredactedActionDescription(action)).text
+    /// How many times typing `text` presses Return: once per line break, `\r\n` included, as `TypingPlan`
+    /// splits it.
+    static func returnKeyCount(in text: String) -> Int {
+        text.reduce(0) { $1.isNewline ? $0 + 1 : $0 }
     }
 
-    private static func unredactedActionDescription(_ action: Action) -> String {
+    /// A payload-free, user-facing action label suitable for confirmations and logs.
+    static func actionDescription(_ action: Action, applicationDisplayName: String? = nil) -> String {
+        PrivacyRedactor().redactText(
+            unredactedActionDescription(action, applicationDisplayName: applicationDisplayName)
+        ).text
+    }
+
+    private static func unredactedActionDescription(_ action: Action, applicationDisplayName: String? = nil) -> String {
         switch action {
         case let .click(_, button, count):
             let base: String
@@ -650,15 +695,16 @@ enum SafetyTextAnalysis {
             return "arrastar"
         case .scroll:
             return "rolar"
-        case .typeText:
-            return "digitar texto"
+        case let .typeText(text, _):
+            switch returnKeyCount(in: text) {
+            case 0: return "digitar texto"
+            case 1: return "digitar texto e apertar Return"
+            case let count: return "digitar texto e apertar Return \(count) vezes"
+            }
         case let .press(combo):
             return "pressionar \(keyComboDescription(combo))"
         case let .openApplication(name):
-            if let name = displayText(name, limit: 60) {
-                return "abrir o app \(name)"
-            }
-            return "abrir um app"
+            return openApplicationDescription(name: name, displayName: applicationDisplayName)
         case .openURL:
             return "abrir uma URL"
         case let .activate(app):
@@ -678,6 +724,42 @@ enum SafetyTextAnalysis {
         }
     }
 
+    /// Display names for common Apple apps, keyed by lowercased bundle identifier. Used only when the
+    /// caller supplies no name from the installed-app catalog.
+    private static let knownApplicationNames: [String: String] = [
+        "com.apple.calculator": "Calculadora",
+        "com.apple.safari": "Safari",
+        "com.apple.finder": "Finder",
+        "com.apple.terminal": "Terminal",
+        "com.apple.systempreferences": "Ajustes do Sistema",
+        "com.apple.systemsettings": "Ajustes do Sistema",
+        "com.apple.diskutility": "Utilitário de Disco",
+        "com.apple.keychainaccess": "Acesso às Chaves",
+        "com.apple.passwords": "Senhas",
+    ]
+
+    /// Names an application in a confirmation. Uses the catalog display name when given, then a known
+    /// name for the bundle identifier, then the name itself unless it is a bare bundle identifier.
+    /// Never names the frontmost application.
+    static func openApplicationDescription(name: String, displayName: String?) -> String {
+        let key = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let fallback = isBundleIdentifierLike(name) ? nil : displayText(name, limit: 60)
+        if let known = displayText(displayName, limit: 60) ?? knownApplicationNames[key] ?? fallback {
+            return "abrir o app \(known)"
+        }
+        return "abrir um app"
+    }
+
+    /// Whether text has the reverse-DNS shape of a bundle identifier, such as `com.apple.calculator`.
+    static func isBundleIdentifierLike(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.contains(" ") else { return false }
+        let parts = trimmed.split(separator: ".", omittingEmptySubsequences: false)
+        return parts.count >= 3 && parts.allSatisfy { part in
+            !part.isEmpty && part.allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" }
+        }
+    }
+
     private static func keyComboDescription(_ combo: KeyCombo) -> String {
         var parts: [String] = []
         if combo.modifiers.contains(.command) { parts.append("cmd") }
@@ -687,5 +769,31 @@ enum SafetyTextAnalysis {
         if combo.modifiers.contains(.function) { parts.append("fn") }
         parts.append(combo.key)
         return parts.joined(separator: "+")
+    }
+}
+
+/// Control characters a typed text may not carry.
+///
+/// Sent as keyboard events, some of them act as keys: U+0003, the keypad Enter, fires the action of a text
+/// field like Return. Only the line break (`\n`, `\r`) and Tab stay: the executor presses each as its own key,
+/// with the focus checked before the next piece.
+public enum ControlCharacterPolicy {
+    /// For the person, in pt-BR: why nothing was typed.
+    public static let refusal =
+        "Não digitei: o texto tem um caractere de controle invisível, que pode agir como uma tecla, como o Enter."
+
+    /// Whether `text` has a C0 control character (U+0000 to U+001F), DEL (U+007F) or an AppKit function-key
+    /// code (U+F700 to U+F8FF) other than `\n`, `\r` and Tab.
+    public static func containsForbidden(_ text: String) -> Bool {
+        // By scalar: "\r\n" is one Character, and both of its scalars are allowed.
+        text.unicodeScalars.contains { scalar in
+            switch scalar.value {
+            case 0x09, 0x0A, 0x0D: false
+            case 0x00...0x1F, 0x7F: true
+            // Private-use block AppKit uses for function keys (arrows, F1, forward Delete): U+F700 to U+F8FF.
+            case 0xF700...0xF8FF: true
+            default: false
+            }
+        }
     }
 }

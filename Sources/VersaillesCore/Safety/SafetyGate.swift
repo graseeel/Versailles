@@ -12,15 +12,39 @@ public struct SafetyGate: Sendable {
     }
 
     /// Evaluates one step using the risk taxonomy, absolute blocks, origin matrix and taint rules.
+    ///
+    /// - Parameters:
+    ///   - bundleIdentifier: The bundle identifier resolved from the installed-app catalog for `.openApplication`, or nil.
+    ///   - applicationDisplayName: The catalog display name for `.openApplication`, used in the confirmation text.
+    ///   - applicationNameFromUserRequest: True when the app named by `.openApplication` appears in the person's own
+    ///     words. Kept for the contract; since the product decision of 20/12/2026 22h20 an installed, ordinary app
+    ///     opens without confirmation whether or not the person named it, so this no longer changes the verdict.
+    ///   - asksBefore: The categories the person wants to be asked about (Ajustes, 20/12/2026 23h15). Nil keeps
+    ///     the rules from before the preferences existed, as the documented vectors describe them.
+    ///   - requestText: The person's own words for this turn. A planner step follows the preferences only when
+    ///     these words ask for that kind of action.
     public func evaluate(step: ActionStep, context: SafetyContext, taint: TaintState,
-                         bundleIdentifier: String? = nil) -> SafetyEvaluation {
+                         bundleIdentifier: String? = nil,
+                         applicationDisplayName: String? = nil,
+                         applicationNameFromUserRequest: Bool = false,
+                         asksBefore: Set<ConfirmationCategory>? = nil,
+                         requestText: String? = nil) -> SafetyEvaluation {
         let absoluteReasons = AbsoluteBlockDetector.evaluate(step: step, context: context)
         let classification = RiskClassifier.classify(step: step, context: context, policy: policy,
                                                      bundleIdentifier: bundleIdentifier)
-        let risk = absoluteReasons.isEmpty ? classification.risk : .blocked
+        var risk = absoluteReasons.isEmpty ? classification.risk : .blocked
 
         var reasons = absoluteReasons.isEmpty ? classification.reasons : absoluteReasons
         let injectionProbability = context.injectionProbability.map { $0.isNaN ? 1.0 : $0 }
+        // Product rule (21/12/2026): suspicious text from the page is an absolute block. When the screen
+        // text that went to the model in this turn scored past the limit, a risky step (send, pay, delete,
+        // paste, open an app or an address, type personal data, any medium or high risk) is refused with no
+        // confirmation. Common steps (scroll, read, click a link, search) go on.
+        if risk != .blocked, SuspiciousScreenTextPolicy.isSuspicious(injectionProbability, policy: policy),
+           SuspiciousScreenTextPolicy.isRisky(step, risk: classification.risk, context: context) {
+            risk = .blocked
+            reasons = [.suspiciousScreenText] + classification.reasons
+        }
         if let probability = injectionProbability {
             if probability >= policy.injectionTaintThreshold {
                 reasons.append(.injectionSuspected)
@@ -46,21 +70,85 @@ public struct SafetyGate: Sendable {
             reasons.append(.contaminatedSession)
         }
 
-        let verdict = Self.verdict(risk: risk, origin: step.origin, contaminated: contaminated)
+        // Screen reading alone (screen text went to the model) no longer makes a common, low-risk planner step
+        // ask (product decision, 20/12/2026 22h20). An injection score, in this step or recorded in the session,
+        // or any other contamination reason still does, and so does every medium or high risk step.
+        let strongContamination = scoreContaminates || CommonActionPolicy.hasStrongContamination(taint)
+        // An injection score (this turn's or recorded earlier in the session) no longer stops common steps:
+        // the risky ones are refused above in the same turn, and keep asking in later turns.
+        let injectionSignal = scoreContaminates || CommonActionPolicy.hasInjectionScore(taint)
+        let commonStepRelief = !CommonActionPolicy.hasStrongContamination(taint, ignoring: [.injectionScore])
+            && !(injectionSignal && SuspiciousScreenTextPolicy.isRisky(step, risk: risk, context: context))
+        var baseVerdict = Self.verdict(risk: risk, origin: step.origin, contaminated: contaminated)
+        if baseVerdict == .confirm, risk == .low, step.origin == .planner, contaminated, commonStepRelief,
+           CommonActionPolicy.allowsLowRiskStepDespiteScreenText(step, context: context) {
+            baseVerdict = .allow
+        }
+        var verdict = Self.applicationAdjustedVerdict(
+            baseVerdict,
+            step: step,
+            risk: risk,
+            bundleIdentifier: bundleIdentifier,
+            applicationNameFromUserRequest: applicationNameFromUserRequest,
+            injectionContaminates: strongContamination
+        )
+        var preferenceChanged = false
+        if let asksBefore {
+            (verdict, preferenceChanged) = ConfirmationCategoryPolicy.adjustedVerdict(
+                verdict,
+                step: step,
+                risk: risk,
+                reasons: reasons,
+                context: context,
+                bundleIdentifier: bundleIdentifier,
+                asksBefore: asksBefore,
+                strongContamination: strongContamination,
+                requestText: requestText,
+                applicationNameFromUserRequest: applicationNameFromUserRequest
+            )
+            // Personal data the person dictated is typed without a question; taken from a page, it asks.
+            if verdict == .confirm, !preferenceChanged, step.origin != .untrusted, !strongContamination,
+               ConfirmationCategoryPolicy.isDictatedPersonalData(step, reasons: reasons, requestText: requestText) {
+                verdict = .allow
+                preferenceChanged = true
+            }
+            // Granting access, authorizing, approving or withdrawing runs when the person's own
+            // words asked for it ("autoriza o app", "aprova o pagamento"); an idea that came from the screen asks.
+            if verdict == .confirm, !preferenceChanged, step.origin != .untrusted, !strongContamination,
+               Set(reasons).subtracting([.contaminatedSession, .untrustedOrigin]) == [.grantOrApprove],
+               RequestIntent(requestText).asksToGrantOrApprove {
+                verdict = .allow
+                preferenceChanged = true
+            }
+        }
         let forcePhysicalNoVoice = SafetyTextAnalysis.isDragWithSecureFocus(step.action, target: context.target)
             || (context.target.app == nil
                 && context.target.element != nil
                 && SafetyTextAnalysis.requiresResolvedTarget(step.action))
         let requiresPhysicalConfirmation = verdict == .confirm && (contaminated || forcePhysicalNoVoice)
         let voiceConfirmationAllowed = verdict == .confirm && !contaminated && !forcePhysicalNoVoice
-        let sessionRememberAllowed = allowsSessionRemember(
+        // An open that always needs confirmation (terminal, system tool, updater, unnamed or unresolved app)
+        // must not be remembered for the session, so the next one asks again.
+        let applicationAlwaysConfirms = RiskClassifier.openApplicationNeedsConfirmation(
+            step: step,
+            bundleIdentifier: bundleIdentifier,
+            applicationNameFromUserRequest: applicationNameFromUserRequest
+        )
+        // A question the person chose in Ajustes is asked every time, never remembered for the session.
+        let sessionRememberAllowed = !applicationAlwaysConfirms && !preferenceChanged && allowsSessionRemember(
             step: step,
             context: context,
             risk: risk,
             verdict: verdict,
             contaminated: contaminated
         )
-        let summary = makeSummary(verdict: verdict, risk: risk, step: step, context: context)
+        let summary = makeSummary(
+            verdict: verdict,
+            risk: risk,
+            step: step,
+            context: context,
+            applicationDisplayName: applicationDisplayName
+        )
 
         return SafetyEvaluation(
             verdict: verdict,
@@ -71,6 +159,36 @@ public struct SafetyGate: Sendable {
             voiceConfirmationAllowed: voiceConfirmationAllowed,
             sessionRememberAllowed: sessionRememberAllowed
         )
+    }
+
+    /// Adjusts the origin-matrix verdict for `.openApplication` steps.
+    ///
+    /// A planner's open of an installed, ordinary app is allowed, named by the person or not and even when
+    /// screen text is in the prompt (product decision, 20/12/2026 22h20), unless the session carries an
+    /// injection score or another strong contamination. Otherwise, an open that needs confirmation (terminal,
+    /// system tool, updater, an app that does not resolve, or the "did you mean this app?" question) is never
+    /// allowed silently.
+    static func applicationAdjustedVerdict(
+        _ base: SafetyVerdictKind,
+        step: ActionStep,
+        risk: RiskLevel,
+        bundleIdentifier: String?,
+        applicationNameFromUserRequest: Bool,
+        injectionContaminates: Bool
+    ) -> SafetyVerdictKind {
+        guard case .openApplication = step.action, risk == .low else { return base }
+        let needsConfirmation = RiskClassifier.openApplicationNeedsConfirmation(
+            step: step,
+            bundleIdentifier: bundleIdentifier,
+            applicationNameFromUserRequest: applicationNameFromUserRequest
+        )
+        if step.origin == .planner, !injectionContaminates, !needsConfirmation {
+            return .allow
+        }
+        if base == .allow, needsConfirmation {
+            return .confirm
+        }
+        return base
     }
 
     static func verdict(risk: RiskLevel, origin: ActionOrigin, contaminated: Bool) -> SafetyVerdictKind {
@@ -145,8 +263,31 @@ public struct SafetyGate: Sendable {
         }
     }
 
-    private func makeSummary(verdict: SafetyVerdictKind, risk: RiskLevel, step: ActionStep, context: SafetyContext) -> String {
-        let action = SafetyTextAnalysis.actionDescription(step.action)
+    private func makeSummary(
+        verdict: SafetyVerdictKind,
+        risk: RiskLevel,
+        step: ActionStep,
+        context: SafetyContext,
+        applicationDisplayName: String? = nil
+    ) -> String {
+        if verdict == .block, case let .typeText(text, _) = step.action, ControlCharacterPolicy.containsForbidden(text) {
+            // Said as is to the person, who would not otherwise guess why a plain text was refused.
+            return ControlCharacterPolicy.refusal
+        }
+        let action = SafetyTextAnalysis.actionDescription(step.action, applicationDisplayName: applicationDisplayName)
+        if case .openApplication = step.action {
+            // An app open is about the named app, never the frontmost one, so no "em <target>" is added.
+            switch verdict {
+            case .allow:
+                return "Permitir \(action)"
+            case .confirm:
+                // A question the person can answer with a yes or no, e.g. "Abrir o app Calculadora?".
+                let first = action.prefix(1).uppercased()
+                return "\(first)\(action.dropFirst())?"
+            case .block:
+                return "Bloquear \(action)"
+            }
+        }
         let target: String
         if verdict != .block,
            SafetyTextAnalysis.isFocusedKeyboardAction(step.action),

@@ -52,8 +52,15 @@ struct AgentTestScriptRoutingTests {
                                          .press(try KeyCombo(key: "w", modifiers: [.command]))])
         #expect(controls == [.done])
 
-        let gate = SafetyStepGate()
-        let open = await gate.evaluate(step: steps[0], input: SafetyStepGateInput(snapshot: snapshot()))
+        let gate = SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore())
+        // The catalog resolves the planner's app to the installed Calculator, and the person's request
+        // ("a Calculadora") names it, so the open needs no confirmation.
+        let open = await gate.evaluate(step: steps[0], input: SafetyStepGateInput(
+            snapshot: snapshot(),
+            resolvedApplicationBundleID: "com.apple.calculator",
+            resolvedApplicationDisplayName: "Calculadora",
+            applicationNameFromUserRequest: true
+        ))
         guard case .allow = open else { Issue.record("open should be allowed, got \(open)"); return }
         let press = await gate.evaluate(step: steps[1], input: SafetyStepGateInput(snapshot: snapshot()))
         guard case .confirm = press else { Issue.record("cmd+w should ask to confirm, got \(press)"); return }

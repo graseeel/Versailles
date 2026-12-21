@@ -483,6 +483,8 @@ enum GeneratorSupport {
         var sawDataEvent = false
         /// The effort the request carried, copied into the usage so the log can say what was sent.
         var reasoningEffort: String?
+        /// Prompt-cache hits the provider reported (see `GenerationUsage.cachedInputTokens`).
+        var cachedInputTokens: Int?
 
         mutating func recordFirstTokenIfNeeded() {
             if timeToFirstToken == nil {
@@ -497,7 +499,8 @@ enum GeneratorSupport {
                 outputTokens: outputTokens,
                 timeToFirstToken: timeToFirstToken,
                 total: startedAt.duration(to: ContinuousClock.now),
-                reasoningEffort: reasoningEffort
+                reasoningEffort: reasoningEffort,
+                cachedInputTokens: cachedInputTokens
             )
         }
     }

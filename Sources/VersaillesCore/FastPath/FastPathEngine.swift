@@ -22,6 +22,16 @@ public struct FastPathEngine: Sendable {
         self.appResolver = appResolver
     }
 
+    /// Exact installed-app identity for conservative partial-speech execution.
+    public func resolveApplicationForLiveSpeech(named name: String) -> FastPathApplication? {
+        appResolver?.resolveExactApplication(named: name)
+    }
+
+    /// Whether another installed app's name goes on from `name`, as far as the resolver can tell (nil: it cannot).
+    public func isApplicationNameContinued(_ name: String) -> Bool? {
+        appResolver?.isApplicationNameContinued(name)
+    }
+
     /// Evaluates one transcript against the local grammar.
     public func evaluate(
         transcript: Transcript,

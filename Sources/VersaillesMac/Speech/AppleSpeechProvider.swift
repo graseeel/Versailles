@@ -10,7 +10,7 @@ import VersaillesProviders
 /// protocol; the former portable adapter in
 /// `Sources/VersaillesProviders/Speech/AppleSpeechAdapters.swift` was absorbed
 /// here in Phase 2 and removed.
-public final class AppleSpeechProvider: SpeechToTextProvider, @unchecked Sendable {
+public final class AppleSpeechProvider: SpeechToTextProvider, SpeechPrewarming, @unchecked Sendable {
     public let id: ProviderID
     public let kind = ProviderKind.speechToText
     public let displayName: String
@@ -44,6 +44,24 @@ public final class AppleSpeechProvider: SpeechToTextProvider, @unchecked Sendabl
             throw VersaillesError.unsupported("AppleSpeechProvider requires macOS 26")
         }
         return try await AppleSpeechSession(locale: normalized, format: format, providerRawID: rawID)
+    }
+
+    /// Loads the system recognizer's assets ahead of the first audio. The analyzer built here is
+    /// discarded (a session creates its own); what stays warm is the system speech service.
+    public func prepareForListening(locale: String) async {
+        guard #available(macOS 26, *) else { return }
+        let normalized = AppleSpeechLocales.normalized(locale)
+        guard supportedLocaleIdentifiers.contains(normalized) else { return }
+        await Self.prewarm(locale: Locale(identifier: AppleSpeechLocales.speechIdentifier(forBCP47: normalized)))
+    }
+
+    @available(macOS 26, *)
+    static func prewarm(locale: Locale) async {
+        let transcriber = SpeechTranscriber(locale: locale, preset: .progressiveTranscription)
+        let analyzer = SpeechAnalyzer(modules: [transcriber])
+        guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber]) else { return }
+        try? await analyzer.prepareToAnalyze(in: PCMBufferDecoder.safeAnalyzerFormat(for: format))
+        await analyzer.cancelAndFinishNow()
     }
 
     /// Checks whether the system transcriber can serve a locale at all.
@@ -87,5 +105,94 @@ public final class AppleSpeechProvider: SpeechToTextProvider, @unchecked Sendabl
             throw VersaillesError.providerUnavailable("Asset installation failed for \(locale): \(error.localizedDescription)")
         }
         return await assetStatus(forBCP47: locale)
+    }
+}
+
+/// Whether the Apple recognizer can serve a language on this Mac right now.
+public enum AppleSpeechReadiness: Equatable, Sendable {
+    case ready
+    /// Supported, but the language model is not installed yet.
+    case needsDownload
+    /// The system recognizer does not offer this language.
+    case languageUnsupported
+    /// Apple Speech (SpeechAnalyzer) needs macOS 26.
+    case requiresNewerMacOS
+    /// The system did not say. Treated as usable: a session reports the real error if there is one.
+    case unknown
+}
+
+/// What the app asks the system about the Apple language model, so a test can answer without touching it.
+public struct AppleSpeechAssets: Sendable {
+    public var readiness: @Sendable (_ bcp47: String) async -> AppleSpeechReadiness
+    /// Asks the system to download and install the model, the normal way (`AssetInventory`). Only the app's
+    /// own explicit moment calls it: when the person picks the Apple voice.
+    public var install: @Sendable (_ bcp47: String) async throws -> AppleSpeechReadiness
+
+    public init(readiness: @escaping @Sendable (String) async -> AppleSpeechReadiness,
+                install: @escaping @Sendable (String) async throws -> AppleSpeechReadiness) {
+        self.readiness = readiness
+        self.install = install
+    }
+
+    public static let system = AppleSpeechAssets(
+        readiness: { await AppleSpeechProvider.readiness(forBCP47: $0) },
+        install: { locale in
+            guard #available(macOS 26, *) else { return .requiresNewerMacOS }
+            _ = try await AppleSpeechProvider.installAssets(forBCP47: locale)
+            return await AppleSpeechProvider.readiness(forBCP47: locale)
+        })
+}
+
+extension AppleSpeechProvider {
+    /// Language and model state of the system recognizer for a locale.
+    public static func readiness(forBCP47 locale: String) async -> AppleSpeechReadiness {
+        guard #available(macOS 26, *) else { return .requiresNewerMacOS }
+        switch await assetStatus(forBCP47: locale) {
+        case .installed: return .ready
+        case .needsDownload: return .needsDownload
+        case .unsupported: return .languageUnsupported
+        case .unknown: return .unknown
+        }
+    }
+}
+
+/// Turns `SpeechTranscriber` results into the utterance-wide text the rest of the app expects.
+///
+/// Each result covers a range of audio: a volatile result replaces the range not yet finalized, and a
+/// finalized one is appended to the text before it and never changes. Over a pause (about 2.5 s on
+/// 20/12/2026) the transcriber finalizes a range in the middle of the utterance, and the next results carry
+/// only the new range (" crie uma nova nota"). Published as is, that looked like the end of the speech and
+/// wiped every earlier word. This keeps one growing text per utterance: every result becomes a partial of
+/// the whole utterance, and the final is emitted once, when the utterance really ends (`finishInput`).
+struct AppleTranscriptAccumulator: Sendable {
+    private var finalized = ""
+    private var volatile = ""
+
+    /// The whole utterance so far after `text` (one result's range) arrives.
+    mutating func ingest(_ text: String, isFinal: Bool) -> String {
+        if isFinal {
+            finalized = Self.join(finalized, text)
+            volatile = ""
+        } else {
+            volatile = text
+        }
+        return current
+    }
+
+    /// Finalized text plus the volatile range, trimmed.
+    var current: String {
+        Self.join(finalized, volatile).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    mutating func reset() {
+        finalized = ""
+        volatile = ""
+    }
+
+    private static func join(_ head: String, _ tail: String) -> String {
+        guard !head.isEmpty, !tail.isEmpty else { return head + tail }
+        // The transcriber starts a later range with its own space (" crie"); add one only when it does not.
+        if head.last?.isWhitespace == true || tail.first?.isWhitespace == true { return head + tail }
+        return head + " " + tail
     }
 }

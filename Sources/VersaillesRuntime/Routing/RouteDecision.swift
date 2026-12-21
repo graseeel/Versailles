@@ -375,6 +375,8 @@ public struct PreparedRoute: Hashable, Sendable {
         case decision(DecisionRequest)
         /// A planner prompt is pre-built; start generation with it on the final.
         case planner(GenerationRequest)
+        /// A planner answer already streaming from a stable partial; validated again on the final.
+        case speculativePlanner(SpeculativePlannerStream)
     }
 
     /// The FastPath route this payload belongs to.

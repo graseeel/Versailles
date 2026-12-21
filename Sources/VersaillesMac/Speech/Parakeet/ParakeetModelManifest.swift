@@ -53,18 +53,30 @@ public enum ParakeetModelAttribution {
 enum ParakeetIntegrity {
     static func verify(file: ParakeetModelFile, at url: URL, fileManager: FileManager = .default) throws {
         guard let attributes = try? fileManager.attributesOfItem(atPath: url.path),
-            let size = attributes[.size] as? NSNumber, size.int64Value == file.size,
-            let handle = try? FileHandle(forReadingFrom: url)
+            let size = attributes[.size] as? NSNumber, size.int64Value == file.size
         else {
             throw VersaillesError.providerUnavailable("Parakeet model file is missing or has the wrong size")
         }
-        defer { try? handle.close() }
+        let descriptor = open(url.path, O_RDONLY)
+        guard descriptor >= 0 else {
+            throw VersaillesError.providerUnavailable("Parakeet model file is missing or has the wrong size")
+        }
+        defer { close(descriptor) }
+        // One reusable 1 MiB buffer filled with read(2): no per-block Data allocation, so a full
+        // pass over the 600 MB weights leaves the process footprint flat.
+        let blockSize = 1024 * 1024
+        let buffer = UnsafeMutableRawPointer.allocate(byteCount: blockSize, alignment: 16)
+        defer { buffer.deallocate() }
         var hasher = SHA256()
         while true {
             try Task.checkCancellation()
-            let data = try handle.read(upToCount: 1024 * 1024) ?? Data()
-            if data.isEmpty { break }
-            hasher.update(data: data)
+            let count = read(descriptor, buffer, blockSize)
+            if count < 0 {
+                if errno == EINTR { continue }
+                throw VersaillesError.providerUnavailable("Parakeet model file could not be read")
+            }
+            if count == 0 { break }
+            hasher.update(bufferPointer: UnsafeRawBufferPointer(start: buffer, count: count))
         }
         let digest = hasher.finalize().map { String(format: "%02x", $0) }.joined()
         guard digest == file.sha256 else {

@@ -214,4 +214,52 @@ struct DobraPalette: Sendable {
     var fieldBorderWidth: CGFloat {
         increasedContrast ? 1.5 : 1
     }
+
+    var mentionPillBackground: Color {
+        if usesDarkInks {
+            return Color(dobra: 0x1355b8).opacity(opaque ? 0.14 : 0.11)
+        }
+        return Color.action.opacity(opaque ? 0.24 : 0.18)
+    }
+
+    var mentionPillBorder: Color {
+        if increasedContrast {
+            return usesDarkInks ? Color(dobra: 0x101b30).opacity(0.68) : Color.action.opacity(0.92)
+        }
+        return usesDarkInks ? Color(dobra: 0x1355b8).opacity(0.32) : Color.action.opacity(0.48)
+    }
+
+    var mentionPillBorderWidth: CGFloat {
+        increasedContrast ? 1.5 : 0.75
+    }
+
+    var mentionPillText: Color {
+        primaryText
+    }
+
+    var mentionRowSelectedFill: Color {
+        if usesDarkInks {
+            return Color(dobra: 0x1355b8).opacity(opaque ? 0.16 : 0.13)
+        }
+        return Color.action.opacity(opaque ? 0.24 : 0.19)
+    }
+
+    var mentionRowSelectedBorder: Color {
+        if increasedContrast {
+            return usesDarkInks ? Color(dobra: 0x101b30).opacity(0.65) : Color.action.opacity(0.88)
+        }
+        return usesDarkInks ? Color(dobra: 0x1355b8).opacity(0.28) : Color.action.opacity(0.38)
+    }
+
+    var mentionRowHoverFill: Color {
+        usesDarkInks ? Color(dobra: 0x101b30).opacity(0.06) : Color.white.opacity(0.08)
+    }
+
+    var mentionSectionHeader: Color {
+        promptText
+    }
+
+    var mentionListDivider: Color {
+        usesDarkInks ? Color(dobra: 0x101b30).opacity(0.10) : Color.white.opacity(0.12)
+    }
 }

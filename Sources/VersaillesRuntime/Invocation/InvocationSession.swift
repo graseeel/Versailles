@@ -139,6 +139,9 @@ public struct InvocationConfiguration: Hashable, Sendable {
 /// - **Voice-only:** typing inputs are ignored; speech drives submission.
 /// - **Stale-timer safe:** ``InvocationEvent/timeoutElapsed`` and ``checkTimeout()``
 ///   compare ``InvocationClock/now`` against ``timeoutDeadline``.
+/// - **A draft is never timed out:** in ``InvocationState/text`` the idle timeout runs only
+///   while the field is empty. Words, an `@` being filtered or an app tag keep the field
+///   open until the person sends, erases or dismisses it.
 /// - **Terminal close:** once in ``InvocationState/closed(_:)``, all events are no-ops.
 public struct InvocationSession: Sendable {
     public let configuration: InvocationConfiguration
@@ -254,7 +257,7 @@ public struct InvocationSession: Sendable {
         case .ready, .voice:
             return switchToText()
         case .text:
-            armIdleTimeout()
+            armTextIdleTimeout()
             return []
         case .idle, .submitting, .closed:
             return []
@@ -270,7 +273,7 @@ public struct InvocationSession: Sendable {
             return switchToText()
         case .text:
             draftText = newText
-            armIdleTimeout()
+            armTextIdleTimeout()
             return []
         case .idle, .submitting, .closed:
             return []
@@ -288,6 +291,8 @@ public struct InvocationSession: Sendable {
 
     private mutating func handleTimeoutElapsed() -> [InvocationEffect] {
         guard state == .ready || state == .text else { return [] }
+        // Closing would throw the draft away: a field with something in it waits for the person.
+        if state == .text, draftHasContent { return [] }
         guard let deadline = timeoutDeadline, clock.now >= deadline else { return [] }
         return close(reason: .timedOut)
     }
@@ -301,7 +306,7 @@ public struct InvocationSession: Sendable {
 
     private mutating func switchToText() -> [InvocationEffect] {
         state = .text
-        armIdleTimeout()
+        armTextIdleTimeout()
         guard isMicrophoneOpen else { return [] }
         isMicrophoneOpen = false
         return [.discardAudio, .closeMicrophone]
@@ -338,5 +343,20 @@ public struct InvocationSession: Sendable {
 
     private mutating func armIdleTimeout() {
         timeoutDeadline = clock.now.advanced(by: configuration.idleTimeout)
+    }
+
+    /// Whether the typing field holds something the person wrote: words, an `@` being filtered or an app
+    /// tag (serialized as "@Name"). Spaces alone do not count.
+    private var draftHasContent: Bool {
+        !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// The typing field's idle count: armed while the field is empty, off while it holds a draft.
+    private mutating func armTextIdleTimeout() {
+        if draftHasContent {
+            timeoutDeadline = nil
+        } else {
+            armIdleTimeout()
+        }
     }
 }

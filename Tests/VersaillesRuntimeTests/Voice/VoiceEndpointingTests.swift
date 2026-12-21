@@ -98,6 +98,92 @@ private func feed(_ chunks: [AudioChunk], to detector: inout VoiceEndpointingDet
 
 private func millis(_ value: UInt64) -> UInt64 { value * 1_000_000 }
 
+@Suite("VoiceEndpointingDetector adaptive noise floor")
+struct VoiceEndpointingAdaptiveNoiseTests {
+    @Test(arguments: [20, 100, 400])
+    func speechEndsWithNoiseAboveTheAbsoluteThreshold(chunkMillis: Int) {
+        // Noise at about -32 dBFS RMS reproduces the failing condition:
+        // above the old fixed 0.02 RMS floor, but well below speech at 0.25.
+        var detector = VoiceEndpointingDetector()
+        let chunks = stream(
+            [(820, 300), (8_000, 100), (820, 40), (8_000, 160), (820, 1_500)],
+            chunkMillis: chunkMillis
+        )
+        let events = feed(chunks, to: &detector).map(\.event)
+        #expect(events.first.map(Self.isSpeechStart) == true)
+        #expect(events.last.map(Self.isEndpoint) == true)
+    }
+
+    @Test(arguments: [20, 100, 400])
+    func quietSpeechAfterCalibrationStillStartsAndEnds(chunkMillis: Int) {
+        var detector = VoiceEndpointingDetector()
+        // 0.024 RMS speech is close to the old absolute floor but comfortably
+        // above this recording's measured background (about 0.008).
+        let chunks = stream(
+            [(256, 300), (787, 100), (256, 40), (787, 500), (256, 1_500)],
+            chunkMillis: chunkMillis
+        )
+        let events = feed(chunks, to: &detector).map(\.event)
+        #expect(events.first.map(Self.isSpeechStart) == true)
+        #expect(events.last.map(Self.isEndpoint) == true)
+    }
+
+    @Test func sustainedSpeechDoesNotBecomeItsOwnNoiseFloor() {
+        var detector = VoiceEndpointingDetector()
+        let chunks = stream([(256, 300), (787, 2_000), (256, 1_500)], chunkMillis: 100)
+        let events = feed(chunks, to: &detector).map(\.event)
+        #expect(events.first.map(Self.isSpeechStart) == true)
+        #expect(events.last.map(Self.isEndpoint) == true)
+    }
+
+    @Test func aNewListeningSessionCalibratesItsOwnNoiseFloor() {
+        var detector = VoiceEndpointingDetector()
+        _ = feed(
+            stream([(820, 300), (8_000, 100), (820, 40), (8_000, 160), (820, 1_500)], chunkMillis: 100),
+            to: &detector
+        )
+        detector.reset()
+        let quiet = stream([(0, 300), (8_000, 300), (0, 1_500)], chunkMillis: 100)
+        #expect(feed(quiet, to: &detector).count == 2)
+    }
+
+    private static func isSpeechStart(_ event: VoiceActivityEvent) -> Bool {
+        if case .userSpeechStarted = event { true } else { false }
+    }
+
+    private static func isEndpoint(_ event: VoiceActivityEvent) -> Bool {
+        if case .endpointReached = event { true } else { false }
+    }
+}
+
+@Suite("VoiceEndpointingDetector endpoint latency")
+struct VoiceEndpointingLatencyTests {
+    @Test(arguments: [20, 100, 400])
+    func endpointUsesAudioWindowsInsteadOfWholeChunks(chunkMillis: Int) {
+        var detector = VoiceEndpointingDetector()
+        let chunks = stream([(0, 300), (12_000, 200), (0, 1_500)], chunkMillis: chunkMillis)
+        let endpoint = feed(chunks, to: &detector).first {
+            if case .endpointReached = $0.event { true } else { false }
+        }
+        // 500 ms of audio precedes silence. The decision arrives in the chunk
+        // carrying the 700 ms quiet window, rather than waiting for a whole
+        // extra quiet chunk (the old 657/732/1291 ms behavior).
+        // A 400 ms chunk is delivered 400 ms after the decision it contains;
+        // the detector reports the chunk's stamp, as its public contract says.
+        let expected = [20: 1_200, 100: 1_200, 400: 1_600][chunkMillis]!
+        #expect(endpoint?.atNanos == millis(UInt64(expected)), "chunk size \(chunkMillis) ms")
+    }
+
+    @Test func aShortNoiseInTheFinalPauseDoesNotDelayTheWholeChunk() {
+        var detector = VoiceEndpointingDetector()
+        let chunks = stream([(0, 300), (12_000, 200), (0, 600), (12_000, 20), (0, 1_500)], chunkMillis: 400)
+        let endpoint = feed(chunks, to: &detector).first {
+            if case .endpointReached = $0.event { true } else { false }
+        }
+        #expect(endpoint?.atNanos == millis(2_000))
+    }
+}
+
 @Suite("VoiceEndpointingDetector minimum speech time")
 struct VoiceEndpointingMinimumSpeechTests {
     @Test func shortNoiseBurstDoesNotArmEndpointing() {
@@ -127,11 +213,11 @@ struct VoiceEndpointingMinimumSpeechTests {
             )
         )
         let delivered = feed(voice(from: 0, for: 300) + quiet(from: 300, for: 1_000), to: &detector)
-        // The first quiet chunk (310 ms) opens the silence window; the chunk
-        // stamped 1010 ms is the first one 700 ms later.
+        // Quiet audio counts from the first quiet window, including its
+        // duration: 700 ms completes in the chunk stamped 1000 ms.
         #expect(delivered.map(\.event) == [
             .userSpeechStarted(hostTimeNanos: millis(10)),
-            .endpointReached(hostTimeNanos: millis(1_010)),
+            .endpointReached(hostTimeNanos: millis(1_000)),
         ])
         #expect(detector.isEnded)
     }
@@ -335,14 +421,14 @@ struct VoiceEndpointingEndpointTests {
             )
         )
         // Speech, a 100 ms pause, speech again, then silence: the window opens
-        // at the first quiet chunk after the *second* burst (510 ms) and
+        // at the first quiet window after the *second* burst (500 ms) and
         // closes 700 ms later, not 700 ms after the first pause.
         let chunks = voice(from: 0, for: 300) + quiet(from: 300, for: 100) + voice(from: 400, for: 100)
             + quiet(from: 500, for: 1_000)
         let delivered = feed(chunks, to: &detector)
         #expect(delivered.map(\.event) == [
             .userSpeechStarted(hostTimeNanos: millis(10)),
-            .endpointReached(hostTimeNanos: millis(1_210)),
+            .endpointReached(hostTimeNanos: millis(1_200)),
         ])
     }
 

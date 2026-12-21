@@ -32,6 +32,7 @@ final class MenuController: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         Task { await app.startInstalledApplications() }
+        Task(priority: .utility) { await app.warmSpeechCacheIfNeeded() }
         let menu = NSMenu()
         listen.target = self
         activate.target = self
@@ -100,7 +101,10 @@ final class MenuController: NSObject, NSApplicationDelegate {
             }
         } else {
             Task {
+                ShortcutTrace.log("launch: loading settings")
                 await app.model.load()
+                ShortcutTrace.log("launch: configured=\(configured) registered=\(app.shortcut.value != nil) "
+                    + "modifiers=\(app.shortcut.isObservingModifiers)")
                 let replay = ProcessInfo.processInfo.environment["VERSAILLES_REPLAY_ONBOARDING"] == "1"
                 if !configured || replay {
                     app.setup.show(animate: replay || (app.model.ready && app.model.state.currentStep == .welcome))
@@ -126,6 +130,7 @@ final class MenuController: NSObject, NSApplicationDelegate {
 
     func applicationDidBecomeActive(_ notification: Notification) {
         guard !automatic, app.model.ready else { return }
+        app.shortcut.revalidate()
         Task { await app.model.refreshPermissions() }
     }
 
@@ -146,6 +151,8 @@ final class MenuController: NSObject, NSApplicationDelegate {
     }
 
     @objc private func toggleListening() {
+        ShortcutTrace.log("toggleListening demo=\(demo != nil) invoking=\(app.invoking) running=\(app.running) "
+            + "configured=\(configured)")
         if demo != nil { stop(); return }
         if app.invoking { app.toggleInvocation(); return }
         if app.running { app.stop(); return }

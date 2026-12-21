@@ -3,15 +3,46 @@ import Foundation
 import VersaillesCore
 import VersaillesPlatform
 
+/// Where ``EngineAudioOutput`` finds the microphone whose running engine can carry the reply (#29).
+///
+/// The app makes one ``EngineAudioInput`` and one ``EngineAudioOutput`` without wiring them to each other, so the
+/// input registers itself here when it is created (the latest one wins; the reference is weak). Tests pass their
+/// own route.
+final class VoiceProcessingRoute: @unchecked Sendable {
+    static let shared = VoiceProcessingRoute()
+
+    private let lock = NSLock()
+    private weak var registered: EngineAudioInput?
+
+    func register(_ input: EngineAudioInput) {
+        lock.lock()
+        registered = input
+        lock.unlock()
+    }
+
+    var input: EngineAudioInput? {
+        lock.lock()
+        defer { lock.unlock() }
+        return registered
+    }
+}
+
 /// Default speaker output: plays streamed contract chunks through AVAudioEngine.
 ///
 /// Each chunk is converted to the engine output format when needed and queued
 /// on a player node. `stop()` stops the player and the engine immediately
 /// (barge-in): queued buffers are dropped and the consuming `play` call
 /// returns via cancellation.
+///
+/// While the microphone captures with voice processing, the reply plays through the microphone's own engine
+/// instead (``EngineAudioInput/beginSharedPlayback()``): the system then cancels it from what the microphone
+/// hears, and does not duck it as "other audio". Stopping such a reply stops its player only, never that engine.
+/// With the microphone closed the reply has its own output-only engine, as before, so speaking never opens it.
 public final class EngineAudioOutput: AudioOutput, @unchecked Sendable {
     private struct State {
         var engine: AVAudioEngine?
+        /// Whether `engine` is this output's own, to stop with the reply. A shared one belongs to the microphone.
+        var ownsEngine = true
         var player: AVAudioPlayerNode?
         var playing = false
         var playbackTask: Task<Void, any Error>?
@@ -20,6 +51,7 @@ public final class EngineAudioOutput: AudioOutput, @unchecked Sendable {
 
     private let lock = NSLock()
     private var state = State()
+    private let route: VoiceProcessingRoute
 
     private func withState<T>(_ body: (inout State) throws -> T) rethrows -> T {
         lock.lock()
@@ -27,7 +59,13 @@ public final class EngineAudioOutput: AudioOutput, @unchecked Sendable {
         return try body(&state)
     }
 
-    public init() {}
+    public init() {
+        route = .shared
+    }
+
+    init(route: VoiceProcessingRoute) {
+        self.route = route
+    }
 
     /// Whether audio is currently playing.
     public var isPlaying: Bool {
@@ -38,43 +76,64 @@ public final class EngineAudioOutput: AudioOutput, @unchecked Sendable {
 
     /// Plays a stream of audio chunks until it finishes or is stopped.
     public func play(_ chunks: AsyncThrowingStream<AudioChunk, Error>) async throws {
-        let engine = AVAudioEngine()
-        let player = AVAudioPlayerNode()
-        engine.attach(player)
-        engine.connect(player, to: engine.outputNode, format: player.outputFormat(forBus: 0))
+        let lender = route.input
+        let shared = await lender?.beginSharedPlayback()
+        let engine: AVAudioEngine
+        let player: AVAudioPlayerNode
+        let playerFormat: AVAudioFormat
+        if let shared {
+            engine = shared.engine
+            player = shared.player
+            playerFormat = shared.format
+        } else {
+            engine = AVAudioEngine()
+            player = AVAudioPlayerNode()
+            engine.attach(player)
+            engine.connect(player, to: engine.outputNode, format: player.outputFormat(forBus: 0))
+            playerFormat = player.outputFormat(forBus: 0)
+        }
+        let ownsEngine = shared == nil
 
         let generation = withState { state in
             state.engine = engine
+            state.ownsEngine = ownsEngine
             state.player = player
             state.playing = true
             state.generation += 1
             return state.generation
         }
 
-        defer {
-            let isCurrent = withState { state in
-                let current = state.generation == generation
-                if current {
-                    state.playing = false
-                    state.playbackTask = nil
-                    state.engine = nil
-                    state.player = nil
-                }
-                return current
+        /// Clears the state this reply set and releases its engine or, when shared, its player.
+        func finish() async {
+            withState { state in
+                guard state.generation == generation else { return }
+                state.playing = false
+                state.playbackTask = nil
+                state.engine = nil
+                state.player = nil
             }
-            _ = isCurrent
-            player.stop()
-            engine.stop()
-            engine.disconnectNodeOutput(player)
-            engine.detach(player)
+            if let shared {
+                if let lender {
+                    await lender.endSharedPlayback(shared)
+                } else {
+                    player.stop()
+                }
+            } else {
+                player.stop()
+                engine.stop()
+                engine.disconnectNodeOutput(player)
+                engine.detach(player)
+            }
         }
 
         let playbackTask = Task { [weak self] () throws -> Void in
             guard let self else { throw VersaillesError.cancelled }
-            do {
-                try engine.start()
-            } catch {
-                throw VersaillesError.providerUnavailable("Audio engine failed to start: \(error.localizedDescription)")
+            if ownsEngine {
+                do {
+                    try engine.start()
+                } catch {
+                    throw VersaillesError.providerUnavailable("Audio engine failed to start: \(error.localizedDescription)")
+                }
             }
             player.play()
 
@@ -83,7 +142,7 @@ public final class EngineAudioOutput: AudioOutput, @unchecked Sendable {
                 let stillCurrent = self.withState { $0.generation == generation }
                 guard stillCurrent else { throw VersaillesError.cancelled }
 
-                guard let buffer = Self.buffer(from: chunk, playerFormat: player.outputFormat(forBus: 0)) else {
+                guard let buffer = Self.buffer(from: chunk, playerFormat: playerFormat) else {
                     continue
                 }
                 Self.schedule(buffer, on: player)
@@ -93,7 +152,7 @@ public final class EngineAudioOutput: AudioOutput, @unchecked Sendable {
             // Schedule a short silence tail and wait asynchronously for its
             // completion callback, so `play` does not return while audio is
             // still queued. `stop()` cancels this wait immediately.
-            if let tail = Self.silenceTail(playerFormat: player.outputFormat(forBus: 0)) {
+            if let tail = Self.silenceTail(playerFormat: playerFormat) {
                 let (tailStream, tailContinuation) = AsyncStream<Void>.makeStream()
                 Self.schedule(tail, on: player) {
                     tailContinuation.yield(())
@@ -107,6 +166,9 @@ public final class EngineAudioOutput: AudioOutput, @unchecked Sendable {
         }
 
         withState { $0.playbackTask = playbackTask }
+        // The microphone's engine went away under the reply (an audio configuration change): its last buffer
+        // will never be consumed, so end the reply instead of waiting for it.
+        shared?.whenInvalidated { playbackTask.cancel() }
 
         do {
             try await withTaskCancellationHandler {
@@ -115,9 +177,11 @@ public final class EngineAudioOutput: AudioOutput, @unchecked Sendable {
                 playbackTask.cancel()
             }
         } catch {
+            await finish()
             if Task.isCancelled { throw VersaillesError.cancelled }
             throw error
         }
+        await finish()
     }
 
     /// Stops playback immediately, dropping every queued buffer (barge-in).
@@ -125,7 +189,8 @@ public final class EngineAudioOutput: AudioOutput, @unchecked Sendable {
         let snapshot: (player: AVAudioPlayerNode?, engine: AVAudioEngine?, task: Task<Void, any Error>?) = withState { state in
             state.generation += 1
             state.playing = false
-            let snapshot = (player: state.player, engine: state.engine, task: state.playbackTask)
+            // A shared engine is the microphone's: stopping it would end the capture too.
+            let snapshot = (player: state.player, engine: state.ownsEngine ? state.engine : nil, task: state.playbackTask)
             state.playbackTask = nil
             return snapshot
         }

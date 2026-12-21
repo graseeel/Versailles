@@ -1,13 +1,25 @@
 import AppKit
 
-/// Decides when a shortcut made only of modifiers, such as Fn + Control, was tapped. Pure, so tests can drive it.
+/// Follows a shortcut made only of modifiers, such as Fn + Control. Pure, so tests can drive it.
 ///
-/// It completes when every key is up again, so the shortcut never opens while a modifier is still held.
+/// `.pressed` when exactly its keys are down, `.fired` when every key is up again after that: the app holds to
+/// talk between the two, and a short press is a tap (see `ShortcutHold`).
 /// A key, a click or an extra modifier in between means the keys belonged to something else (⌃⌥V, ⌃⌥-click).
 struct ModifierChord {
     enum Signal: Equatable { case none, pressed, cancelled, fired }
 
     static let relevant: NSEvent.ModifierFlags = [.function, .control, .option, .shift, .command]
+
+    /// Modifier names only, for diagnostics: "Fn+Control". Never an ordinary key.
+    static func names(_ flags: NSEvent.ModifierFlags) -> String {
+        let named: [(NSEvent.ModifierFlags, String)] = [(.function, "Fn"), (.control, "Control"), (.option, "Option"),
+                                                        (.shift, "Shift"), (.command, "Command")]
+        let parts = named.filter { flags.contains($0.0) }.map(\.1)
+        return parts.isEmpty ? "none" : parts.joined(separator: "+")
+    }
+
+    /// The modifier a `flagsChanged` key code belongs to, or nil (not a modifier key).
+    static func modifier(forKeyCode keyCode: UInt16) -> NSEvent.ModifierFlags? { flagForKey[keyCode] }
 
     /// `kVK_*` codes of the modifier keys, left and right.
     private static let flagForKey: [UInt16: NSEvent.ModifierFlags] = [
@@ -17,6 +29,8 @@ struct ModifierChord {
 
     let target: NSEvent.ModifierFlags
     private var held: NSEvent.ModifierFlags
+    /// Some modifier is down, as far as the events seen so far tell.
+    var isHolding: Bool { !held.isEmpty }
     private var armed = false
     /// Something else joined in. Nothing counts until every modifier is up.
     private var spoiled: Bool
@@ -34,6 +48,29 @@ struct ModifierChord {
         spoiled = true
         defer { armed = false }
         return armed ? .cancelled : .none
+    }
+
+    /// Held to talk: the chord is down while the person speaks. While it is, the monitor asks the system now and
+    /// then whether its keys are still down. When they are not and no release came (the tap was off, secure input
+    /// swallowed it), the release is taken as having happened: `.fired`, once.
+    var isPressed: Bool { armed }
+
+    /// Letting go of Fn before Control: macOS sends a key event in the same instant (20/12/2026, twice in a row:
+    /// "flagsChanged modifier=Fn flags=Control" then "chord interrupted by key" 0 ms later). That event is part of the
+    /// release, not another key joining the chord, so it must not cancel. Only right after the chord started coming up.
+    func isReleaseEcho(sinceFlagsChange: Duration) -> Bool {
+        armed && !held.isEmpty && held != target && held.isSubset(of: target) && sinceFlagsChange < Self.releaseEchoWindow
+    }
+
+    static let releaseEchoWindow: Duration = .milliseconds(40)
+
+    mutating func releaseLost(current raw: NSEvent.ModifierFlags) -> Signal {
+        let current = raw.intersection(Self.relevant)
+        guard armed, !current.isSuperset(of: target) else { return .none }
+        armed = false
+        spoiled = false
+        held = current
+        return .fired
     }
 
     mutating func update(flags raw: NSEvent.ModifierFlags, keyCode: UInt16) -> Signal {
@@ -86,10 +123,15 @@ final class InputTap {
         // Unretained is safe: `deinit` runs on the same thread as the callback and invalidates the port first.
         guard let port = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .listenOnly,
                                            eventsOfInterest: mask, callback: callback,
-                                           userInfo: Unmanaged.passUnretained(self).toOpaque()) else { return nil }
+                                           userInfo: Unmanaged.passUnretained(self).toOpaque()) else {
+            ShortcutTrace.log("input tap refused (Input Monitoring missing?)", level: .warning)
+            return nil
+        }
         self.port = port
         source = CFMachPortCreateRunLoopSource(nil, port, 0)
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        ShortcutTrace.log("input tap installed enabled=\(CGEvent.tapIsEnabled(tap: port)) "
+            + "listenAccess=\(CGPreflightListenEventAccess()) accessibility=\(AXIsProcessTrusted())")
     }
 
     isolated deinit {
@@ -97,9 +139,21 @@ final class InputTap {
         if let port { CFMachPortInvalidate(port) }
     }
 
+    /// macOS turns a tap off when its callback is too slow (a busy main thread) and says so with
+    /// `tapDisabledByTimeout`. Checked again at cheap moments in case that notice never came.
+    /// True when the tap had been off.
+    func reenableIfNeeded() -> Bool {
+        guard let port, !CGEvent.tapIsEnabled(tap: port) else { return false }
+        CGEvent.tapEnable(tap: port, enable: true)
+        ShortcutTrace.log("input tap was off; re-enabled=\(CGEvent.tapIsEnabled(tap: port))", level: .warning)
+        return true
+    }
+
     private func receive(_ type: CGEventType, _ event: CGEvent) {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput, let port {
             CGEvent.tapEnable(tap: port, enable: true)
+            ShortcutTrace.log("input tap disabled by \(type == .tapDisabledByTimeout ? "timeout" : "user input"); "
+                + "re-enabled=\(CGEvent.tapIsEnabled(tap: port))", level: .warning)
         }
         handler(type, event)
     }
@@ -118,10 +172,18 @@ final class ModifierChordMonitor {
     private var chord: ModifierChord
     private var tap: InputTap?
     private let report: @MainActor (ModifierChord.Signal) -> Void
+    /// Runs only while the chord is pressed (held to talk). Nothing runs at rest.
+    private var releaseWatch: Task<Void, Never>?
+    /// When the last modifier changed, to tell the key event macOS sends with a release from a real key.
+    private var lastFlagsChange = ContinuousClock.now
+    /// How often a press asks the system whether its keys are still down.
+    static let releaseCheckInterval: Duration = .milliseconds(250)
+    private let checkInterval: Duration
+    /// The modifiers the system says are down (`NSEvent.modifierFlags` in the app).
+    private let systemModifiers: @MainActor () -> NSEvent.ModifierFlags
 
-    init?(target: NSEvent.ModifierFlags, report: @escaping @MainActor (ModifierChord.Signal) -> Void) {
-        chord = ModifierChord(target: target, held: NSEvent.modifierFlags)
-        self.report = report
+    convenience init?(target: NSEvent.ModifierFlags, report: @escaping @MainActor (ModifierChord.Signal) -> Void) {
+        self.init(target: target, systemModifiers: { NSEvent.modifierFlags }, report: report)
         let types: [CGEventType] = [.flagsChanged, .keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel]
         tap = InputTap(types: types + [Self.systemDefined].compactMap { $0 }) { [weak self] type, event in
             self?.receive(type, event)
@@ -129,31 +191,153 @@ final class ModifierChordMonitor {
         guard tap != nil else { return nil }
     }
 
+    /// Without a tap: a test hands `receive` the events and says what the system reports.
+    init(target: NSEvent.ModifierFlags, systemModifiers: @escaping @MainActor () -> NSEvent.ModifierFlags,
+         releaseCheckInterval: Duration = ModifierChordMonitor.releaseCheckInterval,
+         report: @escaping @MainActor (ModifierChord.Signal) -> Void) {
+        self.systemModifiers = systemModifiers
+        checkInterval = releaseCheckInterval
+        chord = ModifierChord(target: target, held: systemModifiers())
+        self.report = report
+    }
+
+    isolated deinit { releaseWatch?.cancel() }
+
+    /// The modifiers of the agent's own last key event (its Cmd+N: Command). macOS makes them the modifier state
+    /// of the whole system, `NSEvent.modifierFlags`, both `CGEventSource` tables and the key table alike, until the
+    /// person's next real modifier change (measured on the test Mac, 20/12/2026). While the system reports exactly
+    /// these, it tells nothing about the person's keys. Nil again after a real modifier event.
+    private var agentModifiers: NSEvent.ModifierFlags?
+    /// The last "hold kept" line, so a burst of the agent's events writes it once.
+    private var lastAgentLog: (action: String, at: ContinuousClock.Instant)?
+
     func receive(_ type: CGEventType, _ event: CGEvent) {
         switch type {
         case .tapDisabledByTimeout, .tapDisabledByUserInput:
             // Events were lost, so whatever is held now cannot be trusted.
+            ShortcutTrace.log("chord reset: events lost while the tap was off")
             let signal = chord.interrupt()
-            chord = ModifierChord(target: chord.target, held: NSEvent.modifierFlags)
-            send(signal)
+            chord = ModifierChord(target: chord.target, held: personModifiers() ?? [])
+            send(signal, reason: "tap-off")
         // The agent's own input neither invokes Versailles nor gets in the way of stopping it.
         case _ where event.getIntegerValueField(.eventSourceUserData) == CGInputMapping.defaultAgentEventTag:
-            return
+            agentEvent(type, event)
         case .flagsChanged:
-            send(chord.update(flags: NSEvent.ModifierFlags(rawValue: UInt(event.flags.rawValue)),
-                              keyCode: UInt16(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode))))
+            let flags = NSEvent.ModifierFlags(rawValue: UInt(event.flags.rawValue))
+            let keyCode = UInt16(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode))
+            // Modifier names only; a key code that is not a modifier is never written.
+            // "modifier=", not "key=": the log redactor takes `key=<value>` for a secret and hides it.
+            ShortcutTrace.log("flagsChanged modifier=\(ModifierChord.modifier(forKeyCode: keyCode).map(ModifierChord.names) ?? "other") "
+                + "flags=\(ModifierChord.names(flags.intersection(ModifierChord.relevant)))", level: .debug)
+            lastFlagsChange = ContinuousClock.now
+            // A real modifier event: the system's modifier state is the person's again.
+            agentModifiers = nil
+            send(chord.update(flags: flags, keyCode: keyCode), reason: "keys")
             // Adjusting a drag that was already under way.
-            if NSEvent.pressedMouseButtons != 0 { send(chord.interrupt()) }
+            if NSEvent.pressedMouseButtons != 0 { interrupt(because: "drag") }
         case .scrollWheel where event.getIntegerValueField(.scrollWheelEventMomentumPhase) != 0:
             return
+        // A finger resting on the trackpad sends scroll events that move nothing (phase "may begin").
+        case .scrollWheel where event.getIntegerValueField(.scrollWheelEventPointDeltaAxis1) == 0
+            && event.getIntegerValueField(.scrollWheelEventPointDeltaAxis2) == 0:
+            return
         case _ where type == Self.systemDefined:
-            if NSEvent(cgEvent: event)?.subtype.rawValue == Self.mediaKeySubtype { send(chord.interrupt()) }
+            if NSEvent(cgEvent: event)?.subtype.rawValue == Self.mediaKeySubtype { interrupt(because: "media key") }
+        case .keyDown where chord.isReleaseEcho(sinceFlagsChange: ContinuousClock.now - lastFlagsChange):
+            let code = event.getIntegerValueField(.keyboardEventKeycode)
+            ShortcutTrace.log("key event with the release ignored fnCode=\(code == 63 || code == 179)", level: .debug)
         default:
-            send(chord.interrupt())
+            interrupt(because: type == .keyDown ? "key" : type == .scrollWheel ? "scroll" : "click")
         }
     }
 
-    private func send(_ signal: ModifierChord.Signal) {
-        if signal != .none { report(signal) }
+    /// Logs only while a modifier is down, so ordinary typing writes nothing.
+    private func interrupt(because reason: String) {
+        if chord.isHolding { ShortcutTrace.log("chord interrupted by \(reason)", level: .debug) }
+        send(chord.interrupt(), reason: reason)
+    }
+
+    /// The agent's own event never presses, cancels or releases the chord. A key event of its own rewrites the
+    /// system's modifier state, so the release check stops trusting that state until a real modifier event.
+    private func agentEvent(_ type: CGEventType, _ event: CGEvent) {
+        // Measured: a mouse event of the agent leaves the modifier state alone; a key event writes its flags into it.
+        if type == .keyDown || type == .flagsChanged {
+            agentModifiers = NSEvent.ModifierFlags(rawValue: UInt(event.flags.rawValue)).intersection(ModifierChord.relevant)
+        }
+        guard chord.isPressed else { return }
+        // The flagsChanged that hands the person's modifiers back belongs to the press before it: no line of its own.
+        let action: String? = switch type {
+        case .keyDown: "press"
+        case .leftMouseDown, .rightMouseDown, .otherMouseDown: "click"
+        case .scrollWheel: "scroll"
+        default: nil
+        }
+        guard let action else { return }
+        let now = ContinuousClock.now
+        if let last = lastAgentLog, last.action == action, now - last.at < .seconds(1) { return }
+        lastAgentLog = (action, now)
+        ShortcutTrace.log("hold kept during agent action=\(action)")
+    }
+
+    /// What the system says about the person's modifiers, or nil while it only echoes the agent's own key event.
+    private func personModifiers() -> NSEvent.ModifierFlags? {
+        let current = systemModifiers().intersection(ModifierChord.relevant)
+        if let agentModifiers, current == agentModifiers { return nil }
+        return current
+    }
+
+    /// Re-enables a tap macOS switched off and forgets modifiers whose release may have been lost.
+    func revalidate() {
+        guard let tap else { return }
+        let wasOff = tap.reenableIfNeeded()
+        let stuck = chord.isHolding && personModifiers()?.isEmpty == true
+        guard wasOff || stuck else { return }
+        let signal = chord.interrupt()
+        chord = ModifierChord(target: chord.target, held: personModifiers() ?? [])
+        ShortcutTrace.log("chord state reset after revalidation")
+        send(signal, reason: "revalidation")
+    }
+
+    /// `reason` says why, for the log: "keys" (the person's own modifier keys), "release-lost", or what cancelled it.
+    private func send(_ signal: ModifierChord.Signal, reason: String) {
+        guard signal != .none else { return }
+        ShortcutTrace.log(signal == .pressed ? "chord pressed" : "chord \(signal) reason=\(reason)")
+        releaseWatch?.cancel()
+        releaseWatch = nil
+        if signal == .pressed { watchForLostRelease() }
+        report(signal)
+    }
+
+    /// Two checks in a row with the keys up (half a second), so a release still on its way through the tap is
+    /// never beaten to it. A state that is only the agent's own key event counts as neither: the person's keys
+    /// are unknown then, and only their real release (the tap), or a state of their own, can end the hold.
+    private func watchForLostRelease() {
+        releaseWatch = Task { [weak self, checkInterval] in
+            var misses = 0
+            var waitingForThePerson = false
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: checkInterval) } catch { return }
+                guard let self, chord.isPressed else { return }
+                guard let current = personModifiers() else {
+                    misses = 0
+                    if !waitingForThePerson {
+                        waitingForThePerson = true
+                        ShortcutTrace.log("release check: the modifier state is the agent's own key event; "
+                            + "waiting for the person's keys", level: .debug)
+                    }
+                    continue
+                }
+                waitingForThePerson = false
+                misses = current.isSuperset(of: chord.target) ? 0 : misses + 1
+                guard misses >= 2 else { continue }
+                ShortcutTrace.log("chord release lost; the keys are up, taken as released", level: .warning)
+                let signal = chord.releaseLost(current: current)
+                releaseWatch = nil
+                guard signal != .none else { return }
+                ShortcutTrace.log("chord \(signal) reason=release-lost")
+                report(signal)
+                return
+            }
+        }
     }
 }

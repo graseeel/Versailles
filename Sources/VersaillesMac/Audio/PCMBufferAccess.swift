@@ -15,7 +15,7 @@ import VersaillesCore
 /// directly. The write helpers take the channel-0 mutable pointer plus the
 /// layout flags. Every encoder, decoder and level meter in this target must
 /// go through these helpers so interleaved stereo is never shuffled
-/// (Dangeau P1).
+///.
 enum PCMBufferAccess {
     // MARK: - Int16
 
@@ -59,7 +59,7 @@ enum PCMBufferAccess {
     static func pcm16(fromFloat value: Float) -> Int16 {
         // NaN becomes silence, never full scale: min/max with NaN would
         // otherwise return an extreme and turn one bad sample into a click
-        // at full scale (Dangeau residual A4, probe M1). Infinities are not
+        // at full scale. Infinities are not
         // NaN and saturate through the clamp below.
         if value.isNaN { return 0 }
         let clamped = max(-1.0, min(1.0, Double(value)))

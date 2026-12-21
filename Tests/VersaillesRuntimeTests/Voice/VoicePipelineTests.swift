@@ -3,7 +3,7 @@ import Testing
 import VersaillesCore
 import VersaillesPlatform
 import VersaillesProviders
-import VersaillesRuntime
+@testable import VersaillesRuntime
 @testable import VersaillesTestSupport
 
 // MARK: - Helpers
@@ -133,7 +133,7 @@ private final class ControlledAudioInput: AudioInput, @unchecked Sendable {
 /// `timeout` expires. Fails with `Issue.record` on timeout so no test hangs.
 private func collectEvents(
     from stream: AsyncStream<VoiceEvent>,
-    timeout: Duration = .seconds(5),
+    timeout: Duration = .seconds(60),
     description: String = "expected voice event",
     sourceLocation: SourceLocation = #_sourceLocation,
     until predicate: @escaping @Sendable (VoiceEvent) -> Bool
@@ -170,7 +170,7 @@ private func collectEvents(
     from stream: AsyncStream<VoiceEvent>,
     untilCount count: Int,
     of target: VoiceEvent,
-    timeout: Duration = .seconds(5),
+    timeout: Duration = .seconds(60),
     description: String = "expected voice events",
     sourceLocation: SourceLocation = #_sourceLocation
 ) async -> [VoiceEvent] {
@@ -251,7 +251,7 @@ private actor RecordingFinishSTT: SpeechToTextProvider {
     }
 }
 
-private func pollingUntil(timeoutNanoseconds: UInt64 = 2_000_000_000, _ condition: () async -> Bool) async -> Bool {
+private func pollingUntil(timeoutNanoseconds: UInt64 = 30_000_000_000, _ condition: () async -> Bool) async -> Bool {
     var waited: UInt64 = 0
     while waited < timeoutNanoseconds {
         if await condition() { return true }
@@ -259,6 +259,161 @@ private func pollingUntil(timeoutNanoseconds: UInt64 = 2_000_000_000, _ conditio
         waited += 10_000_000
     }
     return await condition()
+}
+
+/// A clock whose `now` moves only by `advance(by:)`. Sleeping is real, as in production.
+private final class SteppedVoicePipelineClock: VoicePipelineClock, @unchecked Sendable {
+    private let lock = NSLock()
+    private let origin = ContinuousClock.now
+    private var offset = Duration.zero
+
+    var now: ContinuousClock.Instant {
+        lock.lock()
+        defer { lock.unlock() }
+        return origin.advanced(by: offset)
+    }
+
+    func advance(by duration: Duration) {
+        lock.lock()
+        offset += duration
+        lock.unlock()
+    }
+
+    func sleep(for duration: Duration) async throws {
+        try await Task.sleep(for: duration)
+    }
+}
+
+/// Listening while a reply plays, without audio: 20 ms chunks on a clock the test moves, each awaited until
+/// the pipeline has handled it (its level came out), as in the barge-in test above.
+private final class ReplyOverMicrophone {
+    let input = ControlledAudioInput()
+    let stt = FakeSpeechToText(script: [])
+    let output = FakeAudioOutput()
+    let clock = SteppedVoicePipelineClock()
+    let pipeline: VoicePipeline
+    private var levels: AsyncStream<Float>.Iterator?
+    private var nanos: UInt64 = 0
+
+    init() {
+        pipeline = VoicePipeline(
+            dependencies: .init(audioInput: input, speechToText: stt, textToSpeech: SlowTextToSpeech(), audioOutput: output),
+            configuration: .default,
+            clock: clock
+        )
+    }
+
+    /// `heldToTalk`: the person holds the shortcut (the release ends the turn); otherwise silence ends it.
+    func startListening(heldToTalk: Bool) async throws {
+        await pipeline.setManualEndpointing(heldToTalk)
+        try await pipeline.start(locale: "pt-BR", format: testFormat)
+        levels = await pipeline.level.makeAsyncIterator()
+    }
+
+    func emit(amplitude: Int16, count: Int) async {
+        for _ in 0..<count {
+            clock.advance(by: .milliseconds(20))
+            nanos += 20_000_000
+            input.emit(pcmChunk(amplitude: amplitude, hostTimeNanos: nanos, samples: 320), includeLevel: false)
+            _ = await levels?.next()
+            _ = await pipeline.isSpeakingNow
+        }
+    }
+
+    /// The reply as the microphone hears it with nothing cancelling it: syllables of 4_000 and 6_000
+    /// (0.12 and 0.18 RMS), above `speechThreshold`.
+    func emitEcho(chunks: Int) async {
+        for index in 0..<chunks {
+            await emit(amplitude: index % 6 < 3 ? 4_000 : 6_000, count: 1)
+        }
+    }
+
+    /// How many chunks of `amplitudes` reached the recognizer.
+    func recognizerChunks(of amplitudes: Set<Int16>) async -> Int {
+        let sessions = await stt.createdSessions()
+        return sessions.flatMap { $0.appendedChunks() }.filter { chunk in
+            let bytes = [UInt8](chunk.data.prefix(2))
+            guard bytes.count == 2 else { return false }
+            return amplitudes.contains(Int16(bitPattern: UInt16(bytes[0]) | (UInt16(bytes[1]) << 8)))
+        }.count
+    }
+}
+
+/// An audio input whose start waits until the test releases it, then hands its stream back whatever happened
+/// meanwhile: like a hardware start already under way when the caller gave up.
+private final class GatedAudioInput: AudioInput, @unchecked Sendable {
+    private let lock = NSLock()
+    private var gate: CheckedContinuation<Void, Never>?
+    private var released = false
+    private var stops = 0
+
+    var level: AsyncStream<Float> { AsyncStream { _ in } }
+
+    var isStarting: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return gate != nil
+    }
+
+    var stopCount: Int {
+        lock.lock(); defer { lock.unlock() }
+        return stops
+    }
+
+    func start(_ config: AudioInputConfiguration) async throws -> AsyncThrowingStream<AudioChunk, Error> {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            lock.lock()
+            if released {
+                lock.unlock()
+                continuation.resume()
+                return
+            }
+            gate = continuation
+            lock.unlock()
+        }
+        return AsyncThrowingStream { _ in }
+    }
+
+    func release() {
+        lock.lock()
+        released = true
+        let gate = self.gate
+        self.gate = nil
+        lock.unlock()
+        gate?.resume()
+    }
+
+    func stop() async {
+        countStop()
+    }
+
+    private func countStop() {
+        lock.lock()
+        stops += 1
+        lock.unlock()
+    }
+}
+
+private final class ManualVoicePipelineClock: VoicePipelineClock, @unchecked Sendable {
+    private let lock = NSLock()
+    private var requestedTimeouts: [Duration] = []
+
+    var now: ContinuousClock.Instant { ContinuousClock.now }
+
+    func sleep(for duration: Duration) async throws {
+        record(duration)
+    }
+
+    private func record(_ duration: Duration) {
+        lock.lock()
+        requestedTimeouts.append(duration)
+        lock.unlock()
+    }
+
+    func recordedTimeouts() -> [Duration] {
+        lock.lock()
+        defer { lock.unlock() }
+        return requestedTimeouts
+    }
 }
 
 // Detector unit tests live in `VoiceEndpointingTests.swift`.
@@ -602,16 +757,21 @@ struct VoicePipelineTests {
         let stt = FakeSpeechToText(script: [])
         let output = FakeAudioOutput()
         let config = VoiceEndpointingConfiguration(echoSuppressionWindow: .zero)
+        // The sustain time runs on a clock the test moves, and each chunk is awaited until the pipeline has
+        // handled it (as in `oneLoudLevelSampleDoesNotBargeInButSustainedSpeechDoes`): the outcome does not
+        // depend on real sleeps, so a busy machine cannot make the speech look too short.
+        let clock = SteppedVoicePipelineClock()
         let pipeline = VoicePipeline(
             dependencies: .init(audioInput: input, speechToText: stt, textToSpeech: SlowTextToSpeech(), audioOutput: output),
-            configuration: config
+            configuration: config,
+            clock: clock
         )
 
         let eventsStream = await pipeline.events
         let eventsTask = Task {
             await collectEvents(
                 from: eventsStream,
-                timeout: .seconds(5),
+                timeout: .seconds(60),
                 description: ".speechFinished after .bargeInDetected",
                 until: { $0 == .speechFinished }
             )
@@ -624,9 +784,17 @@ struct VoicePipelineTests {
         let playing = await pollingUntil { await output.isPlaying }
         #expect(playing)
 
-        // Emit loud speech via both chunk and level streams while speaking to
-        // also exercise the reentrancy guard (barge-in must fire once).
-        input.emit(loudChunk(at: 500_000_000))
+        // Taken once, before any chunk, so no level can be missed.
+        var levels = await pipeline.level.makeAsyncIterator()
+        for index in 1...3 {
+            // 90 ms between chunks, as before: the third one is the first past the 150 ms minimum.
+            if index > 1 { clock.advance(by: .milliseconds(90)) }
+            input.emit(loudChunk(at: UInt64(index) * 100_000_000))
+            while let level = await levels.next() {
+                if level > 0.08 { break }
+            }
+            _ = await pipeline.isSpeakingNow
+        }
 
         let events = await eventsTask.value
         let stopCountAfterBargeIn = output.stopCount()
@@ -648,10 +816,65 @@ struct VoicePipelineTests {
     }
 
     @Test(.timeLimit(.minutes(1)))
+    func oneLoudLevelSampleDoesNotBargeInButSustainedSpeechDoes() async throws {
+        // The sustain time is measured on a clock the test moves, and each chunk is awaited until the pipeline has
+        // handled it, so the outcome never depends on how busy the machine is (it used to use real sleeps and
+        // could hang on a level it started listening for too late).
+        let input = ControlledAudioInput()
+        let stt = FakeSpeechToText(script: [])
+        let output = FakeAudioOutput()
+        let clock = SteppedVoicePipelineClock()
+        let pipeline = VoicePipeline(
+            dependencies: .init(audioInput: input, speechToText: stt, textToSpeech: SlowTextToSpeech(), audioOutput: output),
+            configuration: VoiceEndpointingConfiguration(
+                echoSuppressionWindow: .zero,
+                bargeInMinimumSpeechDuration: .milliseconds(150)
+            ),
+            clock: clock
+        )
+        let speakTask = Task { try? await pipeline.speak("estou falando", locale: "pt-BR") }
+        try await pipeline.start(locale: "pt-BR", format: testFormat)
+        let eventsStream = await pipeline.events
+        let eventsTask = Task {
+            await collectEvents(from: eventsStream, description: ".bargeInDetected", until: { $0 == .bargeInDetected })
+        }
+        #expect(await pollingUntil { await output.isPlaying })
+
+        // Taken once, before any chunk, so no level can be missed.
+        var levels = await pipeline.level.makeAsyncIterator()
+        /// Sends a loud chunk and returns once the pipeline has finished with it. The level is published just
+        /// before the barge-in check, with no suspension between them, so a call into the pipeline's own
+        /// isolation can only run after that check.
+        func emitLoudAndWaitUntilHandled(at nanos: UInt64) async {
+            input.emit(loudChunk(at: nanos), includeLevel: false)
+            while let level = await levels.next() {
+                if level > 0.08 { break }
+            }
+            _ = await pipeline.isSpeakingNow
+        }
+
+        await emitLoudAndWaitUntilHandled(at: 100_000_000)
+        #expect(output.stopCount() == 0, "one loud sample must not barge in")
+
+        clock.advance(by: .milliseconds(80))
+        await emitLoudAndWaitUntilHandled(at: 200_000_000)
+        #expect(output.stopCount() == 0, "80 ms of speech is below the 150 ms minimum")
+
+        clock.advance(by: .milliseconds(80))
+        await emitLoudAndWaitUntilHandled(at: 300_000_000)
+        let events = await eventsTask.value
+        await pipeline.cancel()
+        speakTask.cancel()
+        _ = await speakTask.value
+        #expect(events.contains(.bargeInDetected), "160 ms of sustained speech must barge in")
+        await pipeline.stop()
+    }
+
+    @Test(.timeLimit(.minutes(1)))
     func echoDuringSuppressionWindowDoesNotBargeIn() async throws {
         // Non-vacuous echo suppression test: controlled mic + open TTS stream
         // ensure the loud chunk arrives WHILE output.isPlaying is true inside
-        // the suppression window (Dangeau B7).
+        // the suppression window.
         let input = ControlledAudioInput()
         let stt = FakeSpeechToText(script: [])
         let output = FakeAudioOutput()
@@ -679,6 +902,172 @@ struct VoicePipelineTests {
         speakTask.cancel()
         _ = await speakTask.value
         #expect(output.stopCount() == 1)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func echoOfTheOwnVoiceDoesNotBargeInButThePersonTalkingOverDoes() async throws {
+        // #29, end to end through the pipeline and without audio: TTS is playing, the microphone hears
+        // the reply at 0.12 to 0.18 RMS (above `speechThreshold`, as with "Reduzir ruído" off) for two
+        // seconds past the suppression window, and nothing interrupts. Then the person speaks over it
+        // at 0.46 RMS and the reply stops. Time runs on a clock the test moves, 20 ms per chunk, and
+        // each chunk is awaited until the pipeline has handled it.
+        let input = ControlledAudioInput()
+        let stt = FakeSpeechToText(script: [])
+        let output = FakeAudioOutput()
+        let clock = SteppedVoicePipelineClock()
+        let pipeline = VoicePipeline(
+            dependencies: .init(audioInput: input, speechToText: stt, textToSpeech: SlowTextToSpeech(), audioOutput: output),
+            configuration: .default,
+            clock: clock
+        )
+        try await pipeline.start(locale: "pt-BR", format: testFormat)
+        let eventsStream = await pipeline.events
+        let eventsTask = Task {
+            await collectEvents(from: eventsStream, description: ".bargeInDetected", until: { $0 == .bargeInDetected })
+        }
+        let speakTask = Task { try? await pipeline.speak("vou abrir a Calculadora", locale: "pt-BR") }
+        #expect(await pollingUntil { await output.isPlaying })
+
+        var levels = await pipeline.level.makeAsyncIterator()
+        var nanos: UInt64 = 0
+        func emitAndWaitUntilHandled(amplitude: Int16) async {
+            clock.advance(by: .milliseconds(20))
+            nanos += 20_000_000
+            input.emit(pcmChunk(amplitude: amplitude, hostTimeNanos: nanos, samples: 320), includeLevel: false)
+            _ = await levels.next()
+            _ = await pipeline.isSpeakingNow
+        }
+
+        // Echo: syllables of 4_000 and 6_000 (0.12 and 0.18 RMS), from the first chunk of the reply.
+        for index in 0..<115 {
+            await emitAndWaitUntilHandled(amplitude: index % 6 < 3 ? 4_000 : 6_000)
+        }
+        #expect(output.stopCount() == 0, "the echo of the reply must not interrupt it")
+        #expect(await pipeline.isSpeakingNow)
+
+        // The person: 15_000 (0.46 RMS), more than twice the loudest echo.
+        for _ in 0..<12 {
+            await emitAndWaitUntilHandled(amplitude: 15_000)
+            if output.stopCount() > 0 { break }
+        }
+        let events = await eventsTask.value
+        #expect(events.contains(.bargeInDetected), "the person talking over the reply must interrupt it")
+        #expect(output.stopCount() == 1)
+        #expect(await !pipeline.isSpeakingNow)
+
+        await pipeline.cancel()
+        speakTask.cancel()
+        _ = await speakTask.value
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func theReplyHeardByTheMicrophoneOpensNoTurnButThePersonAfterItDoes() async throws {
+        // Residual risk: listening that silence ends (not held to talk), with nothing cancelling
+        // the echo, the microphone hears the reply. It must neither open a turn (`userSpeechStarted`, then
+        // `endpointReached` at its pauses) nor reach the recognizer. Once the reply is over, a person who
+        // speaks opens the turn as before, and the recognizer hears only them.
+        let harness = ReplyOverMicrophone()
+        try await harness.startListening(heldToTalk: false)
+        let eventsStream = await harness.pipeline.events
+        let eventsTask = Task {
+            await collectEvents(from: eventsStream, description: ".endpointReached", until: { $0 == .endpointReached })
+        }
+        let pipeline = harness.pipeline
+        let speakTask = Task { try? await pipeline.speak("vou abrir a Calculadora", locale: "pt-BR") }
+        #expect(await pollingUntil { await harness.output.isPlaying })
+
+        await harness.emitEcho(chunks: 60)
+        // A pause between two sentences of the reply, longer than the 700 ms of silence that end a turn.
+        await harness.emit(amplitude: 0, count: 50)
+        await harness.emitEcho(chunks: 40)
+        #expect(harness.output.stopCount() == 0, "the echo of the reply must not interrupt it")
+        // The reply ends (stopped here; ending on its own takes the same path: nobody talked over it).
+        await harness.pipeline.stopSpeaking()
+        await harness.emit(amplitude: 0, count: 10)
+
+        // The person, after the reply: 300 ms of speech at 0.37 RMS, then silence.
+        await harness.emit(amplitude: 12_000, count: 15)
+        await harness.emit(amplitude: 0, count: 45)
+
+        let events = await eventsTask.value
+        #expect(events == [.speechStarted("vou abrir a Calculadora"), .speechFinished, .userSpeechStarted, .endpointReached])
+        #expect(await harness.recognizerChunks(of: [4_000, 6_000]) == 0, "the reply must not reach the recognizer")
+        #expect(await harness.recognizerChunks(of: [12_000]) == 15, "all of the person's words must")
+
+        await harness.pipeline.cancel()
+        speakTask.cancel()
+        _ = await speakTask.value
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aPersonTalkingOverTheReplyOpensTheTurnWithTheirFirstWords() async throws {
+        // The gate still lets the person in: talking over the reply interrupts it, and only then does the
+        // turn open. What was held while the reply played gives the recognizer the start of their words,
+        // which came before the barge-in could be decided, and at most a moment of the reply.
+        let harness = ReplyOverMicrophone()
+        try await harness.startListening(heldToTalk: false)
+        let eventsStream = await harness.pipeline.events
+        let eventsTask = Task {
+            await collectEvents(from: eventsStream, description: ".endpointReached", until: { $0 == .endpointReached })
+        }
+        let pipeline = harness.pipeline
+        let speakTask = Task { try? await pipeline.speak("vou abrir a Calculadora", locale: "pt-BR") }
+        #expect(await pollingUntil { await harness.output.isPlaying })
+
+        await harness.emitEcho(chunks: 115)
+        // The person at 0.46 RMS, more than twice the loudest echo, for 400 ms; then silence.
+        await harness.emit(amplitude: 15_000, count: 20)
+        await harness.emit(amplitude: 0, count: 45)
+
+        let events = await eventsTask.value
+        #expect(events == [
+            .speechStarted("vou abrir a Calculadora"), .bargeInDetected, .speechFinished, .userSpeechStarted, .endpointReached,
+        ])
+        #expect(harness.output.stopCount() == 1)
+        #expect(await harness.recognizerChunks(of: [15_000]) == 20, "every chunk of the person, the first ones included")
+        #expect(await harness.recognizerChunks(of: [4_000, 6_000]) <= 20, "of the reply, at most the 400 ms held last")
+
+        await harness.pipeline.cancel()
+        speakTask.cancel()
+        _ = await speakTask.value
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func heldToTalkWhatTheMicrophoneHearsDuringTheReplyStillReachesTheRecognizer() async throws {
+        // Holding the shortcut, the key opened the turn: nothing is held back while a reply plays, not even a
+        // person talking too softly to interrupt it.
+        let harness = ReplyOverMicrophone()
+        try await harness.startListening(heldToTalk: true)
+        let pipeline = harness.pipeline
+        let speakTask = Task { try? await pipeline.speak("vou abrir a Calculadora", locale: "pt-BR") }
+        #expect(await pollingUntil { await harness.output.isPlaying })
+
+        await harness.emit(amplitude: 3_000, count: 20)
+        #expect(await pollingUntil { await harness.recognizerChunks(of: [3_000]) == 20 })
+        #expect(harness.output.stopCount() == 0)
+
+        await harness.pipeline.cancel()
+        speakTask.cancel()
+        _ = await speakTask.value
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aStartCancelledWhileTheMicrophoneOpensClosesItInsteadOfListening() async throws {
+        // 21/12/2026: a tap on the shortcut cancels the start while the audio input is opening. When the cancel
+        // comes too late for the input itself (the engine was already starting), its stream comes back anyway;
+        // the pipeline must close the microphone at once instead of listening until the caller's stop.
+        let input = GatedAudioInput()
+        let stt = FakeSpeechToText(script: [])
+        let pipeline = VoicePipeline(dependencies: .init(audioInput: input, speechToText: stt), configuration: .default)
+        let start = Task { try await pipeline.start(locale: "pt-BR", format: testFormat) }
+        #expect(await pollingUntil { input.isStarting })
+        start.cancel()
+        input.release()
+
+        await #expect(throws: CancellationError.self) { try await start.value }
+        #expect(await !pipeline.isListeningNow)
+        #expect(input.stopCount == 1, "the microphone the input opened is closed by the start itself")
+        #expect(await stt.createdSessions().first?.wasCancelled() == true)
     }
 
     @Test(.timeLimit(.minutes(1)))
@@ -713,7 +1102,7 @@ struct VoicePipelineTests {
             }
         }
 
-        // Case 1: two concurrent start() calls open only one session (Dangeau B2).
+        // Case 1: two concurrent start() calls open only one session.
         let stt1 = SlowSTT()
         let input1 = FakeAudioInput(chunks: [])
         let pipeline1 = VoicePipeline(dependencies: .init(audioInput: input1, speechToText: stt1))
@@ -746,7 +1135,7 @@ struct VoicePipelineTests {
 
     @Test(.timeLimit(.minutes(1)))
     func delayedFinalTranscriptArrivesBeforeEndpoint() async throws {
-        // Reproduces Dangeau PROBE A (B3): provider delivers final 300 ms
+        // Reproduces probe A (B3): provider delivers final 300 ms
         // after finishInput(); pipeline must wake and emit it BEFORE
         // .endpointReached.
         final class DelayedFinalSession: SpeechToTextSession, @unchecked Sendable {
@@ -793,7 +1182,7 @@ struct VoicePipelineTests {
         let eventsTask = Task {
             await collectEvents(
                 from: pipeline.events,
-                timeout: .seconds(5),
+                timeout: .seconds(60),
                 description: ".endpointReached",
                 until: { $0 == .endpointReached }
             )
@@ -823,7 +1212,7 @@ struct VoicePipelineTests {
         let eventsTask = Task {
             await collectEvents(
                 from: eventsStream,
-                timeout: .seconds(5),
+                timeout: .seconds(60),
                 description: ".speechFinished after stop()",
                 until: { $0 == .speechFinished }
             )
@@ -917,7 +1306,7 @@ struct VoicePipelineTests {
                 }
                 group.addTask {
                     do {
-                        try await Task.sleep(for: .seconds(5))
+                        try await Task.sleep(for: .seconds(60))
                         return (nil, true)
                     } catch {
                         return (nil, false)
@@ -974,10 +1363,12 @@ struct VoicePipelineTests {
         let stt = TerminalFailureSTT()
         let pipeline = VoicePipeline(dependencies: .init(audioInput: input, speechToText: stt))
         let errorsStream = await pipeline.errors
+        let published = WaitReceivedCounter()
         let errorsTask = Task {
             var errors: [VersaillesError] = []
             for await error in errorsStream {
                 errors.append(error)
+                published.increment()
                 if errors.count == 2 { break }
             }
             return errors
@@ -985,8 +1376,12 @@ struct VoicePipelineTests {
 
         try await pipeline.start(locale: "pt-BR", format: testFormat)
         input.emit(loudChunk(at: 0))
-        try? await Task.sleep(for: .milliseconds(100))
+        // The first failure is awaited, not guessed at with a sleep: stopping before it was published
+        // would make "exactly once" fail for being zero. A hang here is cut by the time limit.
+        while published.value < 1 { await Task.yield() }
         input.emit(loudChunk(at: 100_000_000))
+        // Nothing more must be published: only here is a pause the right tool (it can only let a
+        // duplicate show up, never hide the first error).
         try? await Task.sleep(for: .milliseconds(100))
         await pipeline.stop()
         errorsTask.cancel()
@@ -997,7 +1392,7 @@ struct VoicePipelineTests {
 
     @Test(.timeLimit(.minutes(1)))
     func finishInputFailureEmitsErrorAndStopsListening() async throws {
-        // Reproduces Dangeau R3b: when finishInput() throws (e.g. drain
+        // Reproduces R3b: when finishInput() throws (e.g. drain
         // timeout), the pipeline must NOT swallow the error with try? — it
         // must stop listening cleanly (isListeningNow == false, mic stopped,
         // session cancelled), emit the error on pipeline.errors, avoid
@@ -1091,7 +1486,7 @@ struct VoicePipelineTests {
                 }
                 group.addTask {
                     do {
-                        try await Task.sleep(for: .seconds(5))
+                        try await Task.sleep(for: .seconds(60))
                         return (nil, true)
                     } catch {
                         return (nil, false)
@@ -1156,7 +1551,7 @@ struct VoicePipelineTests {
 
     @Test(.timeLimit(.minutes(1)))
     func restartAfterStopWhileStartInFlightSucceeds() async throws {
-        // Reproduces Dangeau R1: stop() during a parked makeSession must free
+        // Reproduces R1: stop() during a parked makeSession must free
         // the start slot so an immediate second start() succeeds without
         // waiting for the aborted starter, and the aborted starter must not
         // tear down or occupy the new listening session when it completes.
@@ -1325,7 +1720,7 @@ struct VoicePipelineTests {
 
     @Test(.timeLimit(.minutes(1)))
     func restartAfterStopWhileSecondStartParkedInAudioInputDoesNotStopNewMic() async throws {
-        // Promotes Dangeau's Probe B (R5): releases the aborted first start()
+        // Promotes probe B (R5): releases the aborted first start()
         // while the second start() is STILL parked in audioInput.start (so
         // isListening == false and startingListenToken != nil). This exercises
         // the `startingListenToken == nil` guard directly and kills mutation M2.
@@ -1430,13 +1825,12 @@ struct VoicePipelineTests {
 
     @Test(.timeLimit(.minutes(1)))
     func stopReturnsPromptlyWhenFinishInputIsStuck() async throws {
-        // Reproduces Dangeau R4: an uncooperative finishInput() inside
+        // Reproduces R4: an uncooperative finishInput() inside
         // listenTask must not hold stop() past the 500 ms teardown budget.
         final class StuckFinishSession: SpeechToTextSession, @unchecked Sendable {
             let transcripts: AsyncThrowingStream<Transcript, Error>
+            let finishLatch = LoopLatch()
             private let continuation: AsyncThrowingStream<Transcript, Error>.Continuation
-            private let lock = NSLock()
-            private var finishEntered = false
             init() {
                 var cont: AsyncThrowingStream<Transcript, Error>.Continuation?
                 self.transcripts = AsyncThrowingStream { cont = $0 }
@@ -1444,26 +1838,11 @@ struct VoicePipelineTests {
             }
             func append(_ chunk: AudioChunk) async throws {}
             func finishInput() async throws {
-                markFinishEntered()
-                // Ignore task cancellation for 3 seconds.
-                await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-                    DispatchQueue.global().asyncAfter(deadline: .now() + 3.0) {
-                        cont.resume()
-                    }
-                }
-            }
-            private func markFinishEntered() {
-                lock.lock()
-                finishEntered = true
-                lock.unlock()
+                // Ignore cancellation until the test explicitly releases the provider.
+                await finishLatch.enterAndWait()
             }
             func cancel() async {
                 continuation.finish()
-            }
-            func didEnterFinish() -> Bool {
-                lock.lock()
-                defer { lock.unlock() }
-                return finishEntered
             }
         }
         actor StuckFinishSTT: SpeechToTextProvider {
@@ -1479,23 +1858,36 @@ struct VoicePipelineTests {
         }
 
         let stt = StuckFinishSTT()
+        defer { Task { await stt.session.finishLatch.open() } }
         let input = FakeAudioInput(chunks: speechRun() + [
             silentChunk(at: 400_000_000),
             silentChunk(at: 1_200_000_000),
         ])
-        let pipeline = VoicePipeline(dependencies: .init(audioInput: input, speechToText: stt))
+        let clock = ManualVoicePipelineClock()
+        let pipeline = VoicePipeline(
+            dependencies: .init(audioInput: input, speechToText: stt),
+            configuration: .default,
+            clock: clock
+        )
 
         try await pipeline.start(locale: "pt-BR", format: testFormat)
-        let entered = await pollingUntil { stt.session.didEnterFinish() }
-        #expect(entered)
+        #expect(await stt.session.finishLatch.waitUntilEntered())
 
-        let clock = ContinuousClock()
-        let start = clock.now
-        await pipeline.stop()
-        let elapsed = start.duration(to: clock.now)
-
-        #expect(elapsed < .seconds(1.5))
+        let stopReturned = await withTaskGroup(of: Bool.self) { group in
+            group.addTask { await pipeline.stop(); return true }
+            group.addTask {
+                try? await Task.sleep(for: .seconds(60))
+                return false
+            }
+            let returned = await group.next() ?? false
+            group.cancelAll()
+            return returned
+        }
+        // The provider remains stuck: returning here proves stop() did not await it.
+        #expect(stopReturned)
         #expect(!(await pipeline.isListeningNow))
+        #expect(clock.recordedTimeouts().contains(.milliseconds(500)))
+        await stt.session.finishLatch.open()
     }
 
     @Test(.timeLimit(.minutes(1)))
@@ -1521,7 +1913,7 @@ struct VoicePipelineTests {
                 }
                 group.addTask {
                     do {
-                        try await Task.sleep(for: .seconds(5))
+                        try await Task.sleep(for: .seconds(60))
                         return ([], true)
                     } catch {
                         return ([], false)

@@ -5,6 +5,16 @@ import Observation
 import VersaillesCore
 import VersaillesRuntime
 
+/// Where a press of the shortcut is. Hold to talk follows all three; a plain action only `released`.
+public enum ShortcutPhase: Equatable, Sendable {
+    /// Every key of the shortcut is down.
+    case pressed
+    /// They are all up again after a press (or the system says so after a release was lost).
+    case released
+    /// Another key, click or modifier joined in: the keys belonged to something else.
+    case cancelled
+}
+
 /// A single global shortcut: a Carbon hot key, or a modifier monitor when there is no ordinary key.
 /// Release triggers once even with keyboard repeat.
 @MainActor
@@ -15,7 +25,7 @@ public final class GlobalShortcut {
     private var registration: EventHotKeyRef?
     private var chord: ModifierChordMonitor?
     private var isInstalled: Bool { registration != nil || chord != nil }
-    var isObservingModifiers: Bool { chord != nil }
+    public var isObservingModifiers: Bool { chord != nil }
     private(set) var identifier: UInt32 = 0
     public private(set) var value: String?
     /// True while the recorder holds the hot key released. `value` is kept so the UI does not flicker.
@@ -37,6 +47,8 @@ public final class GlobalShortcut {
     }
     let feedback = Feedback()
     private let action: @MainActor () -> Void
+    /// Set to follow press, release and cancel (hold to talk). Without it, `action` runs on release, as before.
+    public var phaseHandler: (@MainActor (ShortcutPhase) -> Void)?
 
     public init(action: @escaping @MainActor () -> Void) {
         self.action = action
@@ -132,14 +144,27 @@ public final class GlobalShortcut {
         }
 
         guard let code = combo.code else {
-            let monitor = ModifierChordMonitor(target: combo.flags) { [feedback, action] signal in
-                feedback.update(signal == .pressed)
-                if signal == .fired { action() }
+            let monitor = ModifierChordMonitor(target: combo.flags) { [weak self, feedback] signal in
+                // A hold can last far longer than the drawing's safety expiry: keep it pressed while held.
+                feedback.update(signal == .pressed, lifetime: signal == .pressed ? .seconds(600) : .seconds(2))
+                let phase: ShortcutPhase? = switch signal {
+                case .pressed: .pressed
+                case .fired: .released
+                case .cancelled: .cancelled
+                case .none: nil
+                }
+                guard let phase else { return }
+                if phase == .released { ShortcutTrace.log("shortcut fired (modifiers)") }
+                self?.deliver(phase)
             }
-            guard let monitor else { throw ShortcutError.needsInputMonitoring }
+            guard let monitor else {
+                ShortcutTrace.log("shortcut not registered: modifier tap needs Input Monitoring", level: .warning)
+                throw ShortcutError.needsInputMonitoring
+            }
             release()
             chord = monitor
             self.value = value
+            ShortcutTrace.log("shortcut registered: modifiers \(value)")
             return
         }
 
@@ -148,7 +173,10 @@ public final class GlobalShortcut {
         let hotID = EventHotKeyID(signature: 0x5652534C, id: Self.nextID)
         var reference: EventHotKeyRef?
         guard RegisterEventHotKey(code, combo.modifiers, hotID, target, UInt32(kEventHotKeyExclusive), &reference) == noErr,
-              let reference else { throw ShortcutError.unavailable }
+              let reference else {
+            ShortcutTrace.log("shortcut not registered: hot key unavailable", level: .warning)
+            throw ShortcutError.unavailable
+        }
         if Self.handler == nil {
             var specs = [kEventHotKeyPressed, kEventHotKeyReleased].map {
                 EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32($0))
@@ -174,11 +202,28 @@ public final class GlobalShortcut {
         registration = reference
         identifier = hotID.id
         feedback.update(false)
-        Self.actions[identifier] = { [feedback, action] pressed in
-            feedback.update(pressed)
-            if !pressed { action() }
+        Self.actions[identifier] = { [weak self, feedback] pressed in
+            feedback.update(pressed, lifetime: pressed ? .seconds(600) : .seconds(2))
+            if !pressed { ShortcutTrace.log("shortcut fired (hot key)") }
+            self?.deliver(pressed ? .pressed : .released)
         }
         self.value = value
+        ShortcutTrace.log("shortcut registered: hot key \(value)")
+    }
+
+    /// The phase to whoever follows them; otherwise the plain action on release.
+    func deliver(_ phase: ShortcutPhase) {
+        if let phaseHandler {
+            phaseHandler(phase)
+        } else if phase == .released {
+            action()
+        }
+    }
+
+    /// Cheap check at quiet moments (an invocation ended, the app became active): re-enables a modifier tap
+    /// macOS switched off and drops modifiers whose release was lost. No timer runs for this.
+    public func revalidate() {
+        chord?.revalidate()
     }
 
     /// Release the hot key without forgetting it, so the recorder can see ⌥Espaço without starting a session.
@@ -186,12 +231,14 @@ public final class GlobalShortcut {
         guard !isSuspended, isInstalled else { return }
         release()
         isSuspended = true
+        ShortcutTrace.log("shortcut suspended")
     }
 
     /// Install the remembered value again. A key another app took meanwhile leaves the shortcut unregistered.
     public func resume() throws {
         guard isSuspended else { return }
         isSuspended = false
+        ShortcutTrace.log("shortcut resumed")
         guard let remembered = value else { return }
         value = nil
         try register(remembered)

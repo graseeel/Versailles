@@ -26,7 +26,7 @@ public struct VoiceInputSettings: Hashable, Sendable {
     /// **Provisional.** The issue asks for it on by default only if a measurement with the
     /// system voice processing confirms it pays off, and starting off if it makes recognition
     /// worse in a quiet room. That measurement needs the real microphone and has not been made
-    /// (see `docs/arquitetura/notas-2/lalande.md`). Until it is, the default is the behaviour
+    /// Until it is, the default is the behaviour
     /// the pipeline already had, which always asked for voice processing. If the real test
     /// shows a loss in a quiet room, changing this constant is the whole change.
     public static let defaultReduceNoise = true

@@ -206,20 +206,50 @@ public protocol HTTPTransport: Sendable {
     func send(_ request: HTTPRequest) async throws -> HTTPResponse
     /// Streams response bytes, suitable for server-sent events.
     func stream(_ request: HTTPRequest) -> AsyncThrowingStream<Data, Error>
+    /// Opens a connection to `host` ahead of the first real request (TCP, TLS, HTTP/2), with no
+    /// credentials, no body and no model usage. Wrappers forward it; the default does nothing.
+    func warmUp(host: String, port: Int) async
+}
+
+public extension HTTPTransport {
+    func warmUp(host: String, port: Int) async {}
 }
 
 /// A URLSession-backed transport that reuses one session so HTTP/2 connections can stay warm.
+///
+/// With a `KeepAlivePolicy` (the default), every https host it talks to keeps its connection open while the app
+/// is in use and for `linger` after (one key-less HEAD when the connection has been quiet for `interval`); then
+/// nothing more is sent. `nil` turns that off.
 public final class URLSessionTransport: HTTPTransport, @unchecked Sendable {
     private let session: URLSession
     private let streamDelegate: HTTPStreamDelegate
+    let keepAlive: ConnectionKeepAlive?
 
-    public init(configuration: URLSessionConfiguration = .default) {
+    public init(configuration: URLSessionConfiguration = .default, keepAlive policy: KeepAlivePolicy? = .standard) {
         let delegate = HTTPStreamDelegate()
         self.streamDelegate = delegate
-        self.session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+        let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+        self.session = session
+        keepAlive = policy.map { policy in
+            ConnectionKeepAlive(policy: policy, ping: { endpoint in
+                await Self.head(session: session, host: endpoint.host, port: endpoint.port)
+            })
+        }
+    }
+
+    deinit {
+        if let keepAlive { Task { await keepAlive.stop() } }
+    }
+
+    /// Tells the keep-alive that `url`'s host was just used. Only https: a local server needs no warm connection.
+    private func noteUse(_ url: URL) {
+        guard let keepAlive, url.scheme?.lowercased() == "https", let host = url.host, !host.isEmpty else { return }
+        let port = url.port ?? 443
+        Task { await keepAlive.noteUse(host: host, port: port) }
     }
 
     public func send(_ request: HTTPRequest) async throws -> HTTPResponse {
+        noteUse(request.url)
         let urlRequest = makeURLRequest(request)
         let (data, response) = try await session.data(for: urlRequest)
         guard let httpResponse = response as? HTTPURLResponse else {
@@ -242,7 +272,8 @@ public final class URLSessionTransport: HTTPTransport, @unchecked Sendable {
     }
 
     public func stream(_ request: HTTPRequest) -> AsyncThrowingStream<Data, Error> {
-        AsyncThrowingStream<Data, Error> { continuation in
+        noteUse(request.url)
+        return AsyncThrowingStream<Data, Error> { continuation in
             let task = self.session.dataTask(with: self.makeURLRequest(request))
             self.streamDelegate.register(continuation, for: task.taskIdentifier)
             continuation.onTermination = { _ in
@@ -251,6 +282,28 @@ public final class URLSessionTransport: HTTPTransport, @unchecked Sendable {
             }
             task.resume()
         }
+    }
+
+    /// Establishes transport connectivity without credentials, a request body, or model usage. The pill opening
+    /// counts as a use: the connection is then kept for the keep-alive's `linger`.
+    public func warmUp(host: String, port: Int) async {
+        guard !host.isEmpty else { return }
+        await keepAlive?.noteUse(host: host, port: port)
+        await Self.head(session: session, host: host, port: port)
+    }
+
+    /// One HEAD with no credentials and no body; its answer does not matter, only the connection it leaves open.
+    static func head(session: URLSession, host: String, port: Int) async {
+        guard !host.isEmpty else { return }
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = host
+        components.port = port
+        guard let url = components.url else { return }
+        var request = URLRequest(url: url)
+        request.httpMethod = "HEAD"
+        request.timeoutInterval = 3
+        _ = try? await session.data(for: request)
     }
 
     private func makeURLRequest(_ request: HTTPRequest) -> URLRequest {

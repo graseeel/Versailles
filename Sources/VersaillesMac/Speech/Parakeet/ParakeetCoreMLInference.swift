@@ -43,20 +43,47 @@ enum ParakeetModelLoading {
 
 /// Owns the large CoreML graphs and releases them after an idle period.
 actor ParakeetCoreMLInference {
+    /// Silence before the ~1.3 GB of Core ML graphs are released (keep in sync with ParakeetSpeechProvider).
+    static let defaultIdleTimeout: Duration = .seconds(60)
+
     private let idleTimeout: Duration
+    /// Injectable so tests drive the idle timer with a virtual clock instead of real sleeps.
+    private let sleep: @Sendable (Duration) async throws -> Void
     private let loader: @Sendable () async throws -> any ParakeetRuntime
+    /// Read at every re-arm: true keeps the models loaded with no idle timer (`VoiceModelResidency`).
+    private let keepLoaded: @Sendable () -> Bool
     private var runtime: (any ParakeetRuntime)?
     private var loading: Task<any ParakeetRuntime, Error>?
     private var idleTask: Task<Void, Never>?
 
-    init(directory: URL, idleTimeout: Duration = .seconds(60)) {
+    init(directory: URL, idleTimeout: Duration = ParakeetCoreMLInference.defaultIdleTimeout,
+         keepLoaded: @escaping @Sendable () -> Bool = { false }) {
         self.idleTimeout = idleTimeout
+        sleep = { try await Task.sleep(for: $0) }
         loader = { try await ParakeetTDTRuntime(directory: directory) }
+        self.keepLoaded = keepLoaded
     }
 
-    init(idleTimeout: Duration, loader: @escaping @Sendable () async throws -> any ParakeetRuntime) {
+    init(
+        idleTimeout: Duration,
+        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        keepLoaded: @escaping @Sendable () -> Bool = { false },
+        loader: @escaping @Sendable () async throws -> any ParakeetRuntime
+    ) {
         self.idleTimeout = idleTimeout
+        self.sleep = sleep
+        self.keepLoaded = keepLoaded
         self.loader = loader
+    }
+
+    /// Whether an idle timer is armed (tests).
+    var unloadScheduled: Bool { idleTask != nil }
+
+    /// The residency preference changed: on, the pending unload is dropped; off, a loaded and idle model gets
+    /// the normal idle timer again (so turning it off frees the memory after `idleTimeout`, not at the next use).
+    func residencyChanged() {
+        guard runtime != nil, loading == nil else { return }
+        scheduleUnload()
     }
 
     var isLoaded: Bool { runtime != nil }
@@ -65,6 +92,17 @@ actor ParakeetCoreMLInference {
     /// fast. Cancellable; see ``ParakeetModelLoading/loadAll(_:load:)`` for the cold-load limit.
     func warmUp() async throws {
         _ = try await transcribe(Array(repeating: 0, count: ParakeetWindowing.sampleRate))
+    }
+
+    /// Called when the shortcut is pressed, in parallel with the person speaking. Loaded: only
+    /// re-arms the idle timer (the hot path costs nothing). Not loaded: loads and primes, so the
+    /// reload is already done by the time the utterance ends.
+    func prepareForListening() async throws {
+        if runtime != nil, loading == nil {
+            scheduleUnload()
+            return
+        }
+        try await warmUp()
     }
 
     func transcribe(_ samples: [Float]) async throws -> (text: String, confidence: Double?) {
@@ -84,8 +122,21 @@ actor ParakeetCoreMLInference {
 
     func unload() {
         idleTask?.cancel()
+        idleTask = nil
         loading?.cancel()
+        let hadRuntime = runtime != nil
+        // Dropping the last reference deinitializes the four MLModels (and their Core ML
+        // sessions); only then can the allocator hand the freed pages back to the system.
         runtime = nil
+        if hadRuntime { Self.returnMemoryToSystem() }
+    }
+
+    /// Core ML frees its buffers into malloc zones that keep them resident until pressure;
+    /// ask every zone to give back what is free. Runs off the actor, after the release above.
+    private static func returnMemoryToSystem() {
+        Task.detached(priority: .utility) {
+            malloc_zone_pressure_relief(nil, 0)
+        }
     }
 
     /// Returns the loaded runtime, starting (or joining) the one shared load.
@@ -129,8 +180,11 @@ actor ParakeetCoreMLInference {
 
     private func scheduleUnload() {
         idleTask?.cancel()
-        let task = Task { [weak self, idleTimeout] in
-            do { try await Task.sleep(for: idleTimeout) } catch { return }
+        idleTask = nil
+        // Kept in memory by choice: no timer at all, so an idle app runs nothing for it.
+        guard !keepLoaded() else { return }
+        let task = Task { [weak self, idleTimeout, sleep] in
+            do { try await sleep(idleTimeout) } catch { return }
             await self?.unload()
         }
         idleTask = task

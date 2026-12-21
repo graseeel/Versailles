@@ -34,7 +34,7 @@ enum SpeechBufferEncoder {
 /// output can be played, interrupted (barge-in) or inspected by the caller.
 /// The output stream ALWAYS terminates: when speech finishes naturally
 /// (`AVSpeechSynthesizerDelegate.didFinish`), when stopped via `stopAll()`,
-/// or when the consumer cancels (Dangeau achado 2 — the end-of-stream
+/// or when the consumer cancels (achado 2 — the end-of-stream
 /// sentinel buffer never arrives on this OS, so termination cannot rely on
 /// it). Concurrent syntheses are tracked independently: each call owns its
 /// synthesizer and its continuation, so terminating one never stops another

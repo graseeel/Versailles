@@ -90,6 +90,11 @@ public struct GeminiGenerator: GeneratorProvider, Sendable {
         self.transport = transport
     }
 
+    public func warmUp() async {
+        guard let host = configuration.baseURL.host, !host.isEmpty else { return }
+        await transport.warmUp(host: host, port: configuration.baseURL.port ?? 443)
+    }
+
     public func generate(_ request: GenerationRequest) -> AsyncThrowingStream<GenerationEvent, Error> {
         let richRequest = RichGenerationRequest(base: request)
         let config = configuration
@@ -332,6 +337,10 @@ public struct GeminiGenerator: GeneratorProvider, Sendable {
             }
             if let candidatesTokens = GeneratorSupport.intValue(usageMetadata["candidatesTokenCount"]) {
                 state.outputTokens = candidatesTokens
+            }
+            // Implicit caching (on by default from Gemini 2.5): the cached part of the prompt, when there was one.
+            if let cached = GeneratorSupport.intValue(usageMetadata["cachedContentTokenCount"]) {
+                state.cachedInputTokens = cached
             }
         }
 

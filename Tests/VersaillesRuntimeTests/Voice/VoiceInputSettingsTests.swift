@@ -27,7 +27,7 @@ private struct ScratchDefaults {
 @Suite("VoiceInputSettings")
 struct VoiceInputSettingsTests {
     /// "Reduzir ruído" is on until a real-microphone comparison says otherwise
-    /// (`docs/arquitetura/notas-2/lalande.md`). Changing the default is a product decision:
+    ///. Changing the default is a product decision:
     /// update this test together with that note.
     @Test func reduceNoiseStartsOnWhenNothingWasChosen() {
         let scratch = ScratchDefaults()
@@ -68,6 +68,12 @@ struct VoiceInputSettingsTests {
         scratch.defaults.set("sim", forKey: VoiceInputSettings.reduceNoiseKey)
 
         #expect(VoiceInputSettings.load(from: scratch.defaults).reduceNoise == true)
+    }
+
+    @Test func productionDefaultReadsTheStandardDomainWithoutChangingIt() {
+        let stored = UserDefaults.standard.object(forKey: VoiceInputSettings.reduceNoiseKey)
+        let expected = (stored as? Bool) ?? VoiceInputSettings.defaultReduceNoise
+        #expect(VoiceInputSettings.load().reduceNoise == expected)
     }
 
     @Test func theChoiceBecomesTheMicrophoneProcessingFlag() {
@@ -133,44 +139,42 @@ struct VoicePipelineMicrophoneProcessingTests {
     }
 }
 
-#if canImport(Darwin)
 /// The production default: a pipeline nobody gave an explicit choice follows what the person saved
-/// in `UserDefaults.standard`, so Ajustes only has to write the key.
+/// in a `UserDefaults` domain, so Ajustes only has to write the key.
 ///
-/// The saved value is put in the process's argument domain, which lives in memory only and is
-/// searched before the persistent domains, so the test never writes to disk. It is Darwin-only on
-/// purpose: swift-corelibs-foundation may not implement volatile domains (the Linux job could not be
-/// run where this was written), and the default is one line that the macOS job covers.
-@Suite("VoicePipeline saved microphone choice", .serialized)
+/// The test uses its own domain and injects the read closure, so parallel tests cannot change the
+/// value halfway through a start. The production initializer still uses `UserDefaults.standard`.
+@Suite("VoicePipeline saved microphone choice")
 struct VoicePipelineSavedChoiceTests {
-    /// Runs `body` while `UserDefaults.standard` reads "Reduzir ruído" as `saved` (`nil`: nothing saved).
-    private func withSaved<T>(reduceNoise saved: Bool?, _ body: () async throws -> T) async rethrows -> T {
-        let defaults = UserDefaults.standard
-        let previous = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
-        var domain = previous
-        domain[VoiceInputSettings.reduceNoiseKey] = saved
-        defaults.setVolatileDomain(domain, forName: UserDefaults.argumentDomain)
-        defer { defaults.setVolatileDomain(previous, forName: UserDefaults.argumentDomain) }
-        return try await body()
-    }
 
     /// Off, on, off again, then nothing saved (which means the default, on): the flag has to flip both
     /// ways, so a pipeline that ignored the saved value (always on, like the old hard-coded one) fails.
     @Test(.timeLimit(.minutes(1)))
     func aPipelineWithNoExplicitChoiceFollowsWhatIsSavedAtEveryStart() async throws {
+        let scratch = ScratchDefaults()
+        defer { scratch.remove() }
+        let domainName = scratch.name
         let input = FakeAudioInput(chunks: [])
         let pipeline = VoicePipeline(
-            dependencies: .init(audioInput: input, speechToText: FakeSpeechToText(script: []))
+            dependencies: .init(
+                audioInput: input,
+                speechToText: FakeSpeechToText(script: []),
+                voiceInput: {
+                    VoiceInputSettings.load(from: UserDefaults(suiteName: domainName)!)
+                }
+            )
         )
 
         for saved in [false, true, false, nil] as [Bool?] {
-            try await withSaved(reduceNoise: saved) {
-                try await pipeline.start(locale: "pt-BR", format: testFormat)
-                await pipeline.stop()
+            if let saved {
+                scratch.defaults.set(saved, forKey: VoiceInputSettings.reduceNoiseKey)
+            } else {
+                scratch.defaults.removeObject(forKey: VoiceInputSettings.reduceNoiseKey)
             }
+            try await pipeline.start(locale: "pt-BR", format: testFormat)
+            await pipeline.stop()
         }
 
         #expect(input.recordedConfigurations().map(\.voiceProcessing) == [false, true, false, true])
     }
 }
-#endif

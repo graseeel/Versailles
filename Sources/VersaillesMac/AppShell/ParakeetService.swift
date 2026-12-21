@@ -27,7 +27,8 @@ extension ParakeetService {
                         var states = await manager.states.makeAsyncIterator()
                         guard await states.next() == .ready else { return nil }
                         return provider
-                    })
+                    },
+                    voiceResidencyChanged: { await provider.voiceResidencyChanged() })
     }
 
     private static func status(_ state: ParakeetModelState) -> Status {

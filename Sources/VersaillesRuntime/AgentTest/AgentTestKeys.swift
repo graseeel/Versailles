@@ -187,6 +187,11 @@ public final class PaidCallLimitedTransport: HTTPTransport, @unchecked Sendable 
         return base.stream(request)
     }
 
+    /// A warm-up carries no request to a model, so it never takes a paid-call slot.
+    public func warmUp(host: String, port: Int) async {
+        await base.warmUp(host: host, port: port)
+    }
+
     private func acquireSlot() -> Bool {
         let decision: (allowed: Bool, shouldNotify: Bool) = lock.withLock {
             if count >= limit {

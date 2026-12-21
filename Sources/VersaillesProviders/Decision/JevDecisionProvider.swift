@@ -96,13 +96,14 @@ public struct JevDecisionProvider: DecisionProvider, Sendable {
         return DecisionResponse(answers: answers, usage: usage)
     }
 
-    /// Keeps the shared transport's connection warm with a minimal question.
+    /// Opens the shared transport's connection to the Jev host: a HEAD with no key, no body and no model run.
+    ///
+    /// It used to ask a real one-question decision ("oi"), which spent a paid call every time the pill opened.
+    /// What the warm-up buys is the connection (TLS + HTTP/3 with the edge, 20–90 ms measured 20/12/2026); the
+    /// HEAD on the same session gets that for free, and the transport keeps it open while the app is in use.
     public func warmUp() async {
-        let request = DecisionRequest(
-            evidence: [NamedEvidence(key: "state", value: .text("oi"))],
-            questions: ["warm": DecisionQuestion(instructions: "Is this a greeting?", kind: .noul)]
-        )
-        _ = try? await decide(request)
+        guard let host = configuration.baseURL.host, !host.isEmpty else { return }
+        await transport.warmUp(host: host, port: configuration.baseURL.port ?? 443)
     }
 
     // MARK: - request building

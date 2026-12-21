@@ -20,9 +20,12 @@ public actor ParakeetModelManager {
     private var currentState: ParakeetModelState = .notDownloaded
     private var continuations: [UUID: AsyncStream<ParakeetModelState>.Continuation] = [:]
     private var downloadTask: Task<Void, Error>?
-    /// Files whose SHA-256 was verified in this process, keyed by manifest path. A file is trusted
-    /// again only while its size, modification time and inode are unchanged (see `FileSignature`).
+    /// Files whose SHA-256 was verified, keyed by manifest path. A file is trusted again only while
+    /// its size, modification time and inode are unchanged (see `FileSignature`). Persisted next to
+    /// the model (`ParakeetVerificationStamps`) so a relaunch does not re-read the 600 MB.
     private var verified: [String: FileSignature] = [:]
+    private var stampsLoaded = false
+    private var stampedDigests: [String: String] = [:]
     private let verify: @Sendable (ParakeetModelFile, URL, FileManager) throws -> Void
 
     public init(modelDirectory: URL? = nil) {
@@ -50,14 +53,16 @@ public actor ParakeetModelManager {
 
     /// Current state; checks integrity on disk without performing network access.
     ///
-    /// Cheap: the SHA-256 of every file is computed once per process (first read, or after a
-    /// download) and trusted while each file's size, modification time and inode are unchanged.
+    /// Cheap: the SHA-256 of every file is computed once (first read, or after a download), recorded
+    /// in a stamp file next to the model, and trusted across launches while each file's size,
+    /// modification time and inode are unchanged. A missing or stale stamp triggers a full hash on a
+    /// utility-priority task (the actor stays responsive meanwhile).
     /// A read cancelled while hashing returns the last known state and writes nothing; use
     /// ``refreshedState()`` to observe the cancellation.
     public var state: ParakeetModelState {
         get async {
             if case .downloading = currentState { return currentState }
-            guard let refreshed = try? validatedState() else { return currentState }
+            guard let refreshed = try? await validatedState() else { return currentState }
             currentState = refreshed
             return refreshed
         }
@@ -66,7 +71,7 @@ public actor ParakeetModelManager {
     /// Like ``state`` but propagates `CancellationError` instead of falling back.
     public func refreshedState() async throws -> ParakeetModelState {
         if case .downloading = currentState { return currentState }
-        let refreshed = try validatedState()
+        let refreshed = try await validatedState()
         currentState = refreshed
         return refreshed
     }
@@ -89,7 +94,7 @@ public actor ParakeetModelManager {
     /// Starts or resumes a download. This is the only method that performs network access.
     public func download() async throws {
         if let downloadTask { return try await downloadTask.value }
-        if case .ready = try validatedState() {
+        if case .ready = try await validatedState() {
             publish(.ready)
             return
         }
@@ -102,7 +107,7 @@ public actor ParakeetModelManager {
         } catch {
             if error is CancellationError || (error as? URLError)?.code == .cancelled {
                 // A cancelled transfer leaves partial files; never leave `.downloading` behind.
-                publish((try? validatedState()) ?? .notDownloaded)
+                publish((try? await validatedState()) ?? .notDownloaded)
                 throw VersaillesError.cancelled
             }
             publish(.error(error.localizedDescription))
@@ -121,6 +126,8 @@ public actor ParakeetModelManager {
             throw VersaillesError.invalidInput("Cancel the Parakeet download before removing the model")
         }
         verified.removeAll()
+        stampedDigests.removeAll()
+        stampsLoaded = false
         if fileManager.fileExists(atPath: modelDirectory.path) {
             try fileManager.removeItem(at: modelDirectory)
         }
@@ -133,9 +140,8 @@ public actor ParakeetModelManager {
         publish(.downloading(progress: 0))
         for (file, destination) in zip(files, destinations) {
             try Task.checkCancellation()
-            if try isVerified(file, at: destination) { continue }
+            if try await isVerified(file, at: destination) { continue }
             try await download(file: file, to: destination)
-            try remember(file, at: destination)
         }
         try Task.checkCancellation()
     }
@@ -209,9 +215,11 @@ public actor ParakeetModelManager {
         guard written == file.size else {
             throw VersaillesError.network("Parakeet download ended early; start again to resume")
         }
-        try ParakeetIntegrity.verify(file: file, at: partial, fileManager: fileManager)
+        try await hashOffActor(file, at: partial)
         if fileManager.fileExists(atPath: destination.path) { try fileManager.removeItem(at: destination) }
         try fileManager.moveItem(at: partial, to: destination)
+        // The partial was just hashed; the move keeps the inode, so stamp it without a second pass.
+        try stamp(file, at: destination)
     }
 
     private func progress(completedFile: ParakeetModelFile, currentBytes: Int64) -> Double {
@@ -220,34 +228,74 @@ public actor ParakeetModelManager {
     }
 
     /// Throws only `CancellationError`; any other problem means "not ready".
-    private func validatedState() throws -> ParakeetModelState {
+    private func validatedState() async throws -> ParakeetModelState {
+        loadStampsIfNeeded()
         do {
             for file in files {
                 let destination = try ParakeetPathGuard.destination(for: file.path, in: modelDirectory, fileManager: fileManager)
-                guard try isVerified(file, at: destination) else { return .notDownloaded }
+                guard try await isVerified(file, at: destination) else { return .notDownloaded }
             }
             return .ready
         } catch is CancellationError { throw CancellationError() } catch { return .notDownloaded }
     }
 
-    /// True when the file matches the manifest: from the cache while its signature is unchanged,
-    /// otherwise by hashing it (and caching the result).
-    private func isVerified(_ file: ParakeetModelFile, at url: URL) throws -> Bool {
+    /// True when the file matches the manifest: from the stamp while its signature is unchanged,
+    /// otherwise by hashing it (and recording the result).
+    private func isVerified(_ file: ParakeetModelFile, at url: URL) async throws -> Bool {
         let previous = verified[file.path]
         verified[file.path] = nil
         guard let signature = FileSignature(url: url, fileManager: fileManager), signature.size == file.size else { return false }
-        if let cached = previous, cached == signature { verified[file.path] = cached; return true }
-        do { try remember(file, at: url) } catch is CancellationError { throw CancellationError() } catch { return false }
+        if let cached = previous, cached == signature, stampedDigests[file.path] == file.sha256 {
+            verified[file.path] = cached
+            return true
+        }
+        do { try await remember(file, at: url) } catch is CancellationError { throw CancellationError() } catch { return false }
         return true
     }
 
-    /// Hashes `url` against the manifest and caches its signature on success.
-    private func remember(_ file: ParakeetModelFile, at url: URL) throws {
-        try verify(file, url, fileManager)
+    /// Hashes `url` against the manifest and records its signature on success. The hash runs on a
+    /// utility-priority task so it never competes with the UI and the actor can serve other calls.
+    private func remember(_ file: ParakeetModelFile, at url: URL) async throws {
+        try await hashOffActor(file, at: url)
+        try stamp(file, at: url)
+    }
+
+    private func hashOffActor(_ file: ParakeetModelFile, at url: URL) async throws {
+        let verify = self.verify
+        // `FileManager` is not Sendable; the hash only needs a plain instance for attribute reads.
+        let hashing = Task.detached(priority: .utility) { try verify(file, url, FileManager()) }
+        try await withTaskCancellationHandler { try await hashing.value } onCancel: { hashing.cancel() }
+    }
+
+    /// Records an already verified file's current signature (no hashing) and persists the stamps.
+    private func stamp(_ file: ParakeetModelFile, at url: URL) throws {
         guard let signature = FileSignature(url: url, fileManager: fileManager) else {
             throw VersaillesError.providerUnavailable("Parakeet model file is missing")
         }
         verified[file.path] = signature
+        stampedDigests[file.path] = file.sha256
+        saveStamps()
+    }
+
+    private var stampsURL: URL { modelDirectory.appendingPathComponent(ParakeetVerificationStamps.fileName) }
+
+    private func loadStampsIfNeeded() {
+        guard !stampsLoaded else { return }
+        stampsLoaded = true
+        guard let stamps = ParakeetVerificationStamps.load(from: stampsURL) else { return }
+        for entry in stamps.entries where verified[entry.path] == nil {
+            verified[entry.path] = entry.signature
+            stampedDigests[entry.path] = entry.sha256
+        }
+    }
+
+    /// Best effort: a failed write only costs one more full verification next launch.
+    private func saveStamps() {
+        let entries = files.compactMap { file -> ParakeetVerificationStamps.Entry? in
+            guard let signature = verified[file.path], let digest = stampedDigests[file.path] else { return nil }
+            return .init(path: file.path, sha256: digest, signature: signature)
+        }
+        ParakeetVerificationStamps(entries: entries).save(to: stampsURL, fileManager: fileManager)
     }
 
     private func publish(_ state: ParakeetModelState) {
@@ -293,7 +341,7 @@ enum ParakeetPathGuard {
 /// (nanoseconds) and inode. Replacing or editing a file changes at least one of them in practice;
 /// a deliberate same-size, same-mtime, same-inode in-place tamper is not detected between full
 /// checks, which is the accepted trade-off for a cheap `state` (the model directory is user-owned).
-struct FileSignature: Equatable, Sendable {
+struct FileSignature: Equatable, Sendable, Codable {
     let size: Int64
     let modified: Int64
     let inode: UInt64
@@ -304,5 +352,47 @@ struct FileSignature: Equatable, Sendable {
         size = Int64(info.st_size)
         modified = Int64(info.st_mtimespec.tv_sec) * 1_000_000_000 + Int64(info.st_mtimespec.tv_nsec)
         inode = UInt64(info.st_ino)
+    }
+}
+
+/// Persistent record of the last successful full verification, one entry per manifest file:
+/// the SHA-256 that was checked plus the file's `FileSignature` at that moment. Opening the app
+/// compares these with the current `stat` data (microseconds) instead of re-reading the model.
+///
+/// Limit: a stamp proves "the bytes had this hash when size, mtime and inode were these". Replacing,
+/// truncating or editing a file through normal means changes at least one attribute and forces a
+/// full re-hash. Someone who edits in place and then restores size and mtime on purpose (and keeps the
+/// inode) is not caught until the next full verification; the same user could equally forge the stamp
+/// file. That attacker already owns the user-writable model directory (and the app itself), so the
+/// check protects against corruption and accidental replacement, not against a local adversary.
+struct ParakeetVerificationStamps: Codable, Equatable, Sendable {
+    static let fileName = ".integrity-stamps.json"
+    static let currentVersion = 1
+
+    struct Entry: Codable, Equatable, Sendable {
+        let path: String
+        let sha256: String
+        let signature: FileSignature
+    }
+
+    var version = ParakeetVerificationStamps.currentVersion
+    var entries: [Entry]
+
+    init(entries: [Entry]) { self.entries = entries }
+
+    static func load(from url: URL) -> ParakeetVerificationStamps? {
+        guard let data = try? Data(contentsOf: url),
+            let stamps = try? JSONDecoder().decode(ParakeetVerificationStamps.self, from: data),
+            stamps.version == currentVersion
+        else { return nil }
+        return stamps
+    }
+
+    func save(to url: URL, fileManager: FileManager) {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        guard let data = try? encoder.encode(self) else { return }
+        try? fileManager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? data.write(to: url, options: .atomic)
     }
 }

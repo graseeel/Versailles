@@ -2406,14 +2406,12 @@ public actor SessionCoordinator {
     /// "e preencha uma lista…" → "preencha uma lista…": the final turn after live speech keeps the connector
     /// the person said, which the local grammar needs to read it as a request. Every connector before the verb
     /// goes, with the punctuation the recognizer put around it ("E, depois, escreve…", "and then write…").
-    private static let leadingConnectors: Set<String> = ["e", "and", "depois", "entao", "ai", "then"]
-
     static func droppingLeadingConnector(_ text: String) -> String {
         var rest = Substring(text)
         while true {
             rest = rest.drop { $0.isWhitespace || ",;:.".contains($0) }
             let word = rest.prefix { $0.isLetter }
-            guard !word.isEmpty, Self.leadingConnectors.contains(TextNormalizer.normalize(String(word))) else {
+            guard !word.isEmpty, LiveSpeechSegmenter.connectors.contains(TextNormalizer.normalize(String(word))) else {
                 return String(rest)
             }
             rest = rest.dropFirst(word.count)

@@ -1,0 +1,218 @@
+import Foundation
+import Testing
+import VersaillesCore
+import VersaillesPlatform
+import VersaillesProviders
+@testable import VersaillesRuntime
+
+// Hold to talk (20/12/2026): while the shortcut is held, a pause does not end the speech; releasing it does,
+// and the recognizer gets the whole speech, pause included.
+
+private let holdFormat = AudioFormat(sampleRate: 16_000, channelCount: 1, encoding: .pcmInt16)
+
+private func holdChunk(amplitude: Int16, at nanos: UInt64) -> AudioChunk {
+    var data = Data(capacity: 320)
+    for _ in 0..<160 {
+        var value = amplitude.littleEndian
+        data.append(Data(bytes: &value, count: 2))
+    }
+    return AudioChunk(format: holdFormat, data: data, hostTimeNanos: nanos)
+}
+
+/// 10 ms chunks of speech (loud) or silence, from `start` for `duration` nanoseconds.
+private func run(loud: Bool, from start: UInt64, for duration: UInt64) -> [AudioChunk] {
+    stride(from: start, to: start + duration, by: 10_000_000).map { holdChunk(amplitude: loud ? 12_000 : 0, at: $0) }
+}
+
+/// A microphone whose stream stays open until `stop()`, like the real one.
+private final class HeldMicrophone: AudioInput, @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: AsyncThrowingStream<AudioChunk, Error>.Continuation?
+    private(set) var stops = 0
+    private(set) var starts = 0
+    let level = AsyncStream<Float> { _ in }
+
+    func start(_ config: AudioInputConfiguration) async throws -> AsyncThrowingStream<AudioChunk, Error> {
+        let (stream, continuation) = AsyncThrowingStream<AudioChunk, Error>.makeStream()
+        lock.withLock {
+            self.continuation = continuation
+            starts += 1
+        }
+        return stream
+    }
+
+    func emit(_ chunks: [AudioChunk]) {
+        let continuation = lock.withLock { self.continuation }
+        chunks.forEach { continuation?.yield($0) }
+    }
+
+    func stop() async {
+        let continuation = lock.withLock { () -> AsyncThrowingStream<AudioChunk, Error>.Continuation? in
+            stops += 1
+            defer { self.continuation = nil }
+            return self.continuation
+        }
+        continuation?.finish()
+    }
+}
+
+/// Final transcript on `finishInput()`, saying how many chunks it got.
+private actor CountingSession: SpeechToTextSession {
+    nonisolated let transcripts: AsyncThrowingStream<Transcript, Error>
+    private let continuation: AsyncThrowingStream<Transcript, Error>.Continuation
+    private(set) var appended = 0
+    private(set) var finishes: [Int] = []
+
+    init() {
+        (transcripts, continuation) = AsyncThrowingStream<Transcript, Error>.makeStream()
+    }
+
+    func append(_ chunk: AudioChunk) async throws { appended += 1 }
+
+    func finishInput() async throws {
+        finishes.append(appended)
+        let now = Date()
+        continuation.yield(Transcript(id: UUID(), text: "chunks=\(appended)", isFinal: true, locale: "pt-BR",
+                                      startedAt: now, updatedAt: now, providerID: "counting"))
+    }
+
+    func cancel() async { continuation.finish() }
+}
+
+/// Takes a moment to make its session and does not stop early when its caller is cancelled.
+private actor SlowSTT: SpeechToTextProvider {
+    nonisolated let id = ProviderID(rawValue: "slow-stt")
+    nonisolated let kind = ProviderKind.speechToText
+    nonisolated let displayName = "Slow STT"
+    nonisolated let capabilities: Set<Capability> = [.speechToText]
+
+    func supportedLocales() async -> [String] { ["pt-BR"] }
+
+    func makeSession(locale: String, format: AudioFormat) async throws -> any SpeechToTextSession {
+        let deadline = ContinuousClock.now + .milliseconds(80)
+        while ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(5)) }
+        return CountingSession()
+    }
+}
+
+private actor CountingSTT: SpeechToTextProvider {
+    nonisolated let id = ProviderID(rawValue: "counting-stt")
+    nonisolated let kind = ProviderKind.speechToText
+    nonisolated let displayName = "Counting STT"
+    nonisolated let capabilities: Set<Capability> = [.speechToText]
+    private(set) var sessions: [CountingSession] = []
+
+    func supportedLocales() async -> [String] { ["pt-BR"] }
+
+    func makeSession(locale: String, format: AudioFormat) async throws -> any SpeechToTextSession {
+        let session = CountingSession()
+        sessions.append(session)
+        return session
+    }
+}
+
+@Suite("VoicePipeline · hold to talk")
+struct VoicePipelineHoldTests {
+    /// 20/12/2026 (app-1727.log): a tap on the shortcut cancelled the opening, but the engine still started a
+    /// moment later and the microphone indicator blinked. A cancelled start must never reach the microphone.
+    @Test(.timeLimit(.minutes(1)))
+    func aStartCancelledWhileTheSessionIsMadeNeverOpensTheMicrophone() async throws {
+        let microphone = HeldMicrophone()
+        let pipeline = VoicePipeline(dependencies: .init(audioInput: microphone, speechToText: SlowSTT()))
+        let opening = Task { try await pipeline.start(locale: "pt-BR", format: holdFormat) }
+        try await Task.sleep(for: .milliseconds(10))
+        opening.cancel()
+        await #expect(throws: CancellationError.self) { try await opening.value }
+        #expect(microphone.starts == 0)
+        #expect(!(await pipeline.isListeningNow))
+        // A later start still opens it.
+        try await pipeline.start(locale: "pt-BR", format: holdFormat)
+        #expect(microphone.starts == 1)
+        await pipeline.stop()
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aPauseWhileHeldDoesNotEndTheSpeechAndTheReleaseSendsAllOfIt() async throws {
+        let microphone = HeldMicrophone()
+        let stt = CountingSTT()
+        let pipeline = VoicePipeline(dependencies: .init(audioInput: microphone, speechToText: stt))
+        await pipeline.setManualEndpointing(true)
+        let events = await pipeline.events
+        let collected = Task { () -> [VoiceEvent] in
+            var seen: [VoiceEvent] = []
+            for await event in events {
+                seen.append(event)
+                if event == .endpointReached { break }
+            }
+            return seen
+        }
+        try await pipeline.start(locale: "pt-BR", format: holdFormat)
+
+        // 300 ms of speech, a 1.2 s pause (well past the silence that ends a turn), 300 ms more.
+        let speech = run(loud: true, from: 10_000_000, for: 300_000_000)
+            + run(loud: false, from: 310_000_000, for: 1_200_000_000)
+            + run(loud: true, from: 1_510_000_000, for: 300_000_000)
+        microphone.emit(speech)
+        let session = try #require(await waitForSession(stt))
+        #expect(await waitUntil { await session.appended == speech.count })
+        #expect(await session.finishes.isEmpty, "the pause must not end the speech while the key is held")
+        #expect(await pipeline.isListeningNow)
+
+        await pipeline.finishUtterance()
+        let seen = await collected.value
+
+        #expect(await session.finishes == [speech.count], "one finish, with every chunk of the speech")
+        let finals = seen.compactMap { event -> String? in
+            if case let .transcript(transcript) = event, transcript.isFinal { return transcript.text }
+            return nil
+        }
+        #expect(finals == ["chunks=\(speech.count)"])
+        #expect(seen.last == .endpointReached)
+        #expect(seen.filter { $0 == .endpointReached }.count == 1)
+        #expect(!(await pipeline.isListeningNow))
+        #expect(microphone.stops == 1)
+        await pipeline.stop()
+        #expect(microphone.stops == 1, "the microphone was already closed by the release")
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func withoutHoldThePauseStillEndsTheTurn() async throws {
+        let microphone = HeldMicrophone()
+        let stt = CountingSTT()
+        let pipeline = VoicePipeline(dependencies: .init(audioInput: microphone, speechToText: stt))
+        let events = await pipeline.events
+        let ended = Task { () -> Bool in
+            for await event in events where event == .endpointReached { return true }
+            return false
+        }
+        try await pipeline.start(locale: "pt-BR", format: holdFormat)
+        microphone.emit(run(loud: true, from: 10_000_000, for: 300_000_000)
+            + run(loud: false, from: 310_000_000, for: 1_200_000_000))
+        #expect(await ended.value)
+        await pipeline.stop()
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func finishingWhenNotListeningDoesNothing() async {
+        let microphone = HeldMicrophone()
+        let pipeline = VoicePipeline(dependencies: .init(audioInput: microphone, speechToText: CountingSTT()))
+        await pipeline.finishUtterance()
+        #expect(microphone.stops == 0)
+    }
+
+    private func waitForSession(_ stt: CountingSTT) async -> CountingSession? {
+        for _ in 0..<15_000 {
+            if let session = await stt.sessions.first { return session }
+            try? await Task.sleep(for: .milliseconds(2))
+        }
+        return nil
+    }
+
+    private func waitUntil(_ condition: () async -> Bool) async -> Bool {
+        for _ in 0..<15_000 {
+            if await condition() { return true }
+            try? await Task.sleep(for: .milliseconds(2))
+        }
+        return await condition()
+    }
+}

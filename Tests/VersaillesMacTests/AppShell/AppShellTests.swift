@@ -31,7 +31,8 @@ private struct Fixture {
 
     init(granted: Bool = true, successfulDemo: Bool = true, approve: Bool = false,
          requestResults: [Permission: PermissionStatus] = [:],
-         parakeetManager: ParakeetModelManager = .init()) throws {
+         parakeetManager: ParakeetModelManager = .init(),
+         appleAssets: AppleSpeechAssets = FakeAppleAssets().assets) throws {
         overlay = FakeOverlay(defaultConfirmationResponse: approve)
         permissions = FakePermissionsProvider(statuses: granted
             ? Dictionary(uniqueKeysWithValues: OnboardingFlow.minimumRequiredPermissions.map { ($0, .granted) })
@@ -47,6 +48,7 @@ private struct Fixture {
                 makeJev: { entry, _, _ in FakeDecisionProvider(id: entry.id) },
                 makeAppleSpeech: { entry in FakeSpeechToText(id: entry.id) }),
             shortcut: shortcut, store: store, progress: progress, defaults: defaults, parakeetManager: parakeetManager,
+            appleSpeechAssets: appleAssets,
             runDemo: { command in successfulDemo && command == "abre a Calculadora" }, onMute: { _ in })
     }
 
@@ -146,6 +148,31 @@ private final class SessionTestInput: InputDriver, @unchecked Sendable {
 }
 
 private struct TestSignalTimeout: Error {}
+
+/// The Apple language model as the test wants it: its state, whether the download works, and how often it was asked.
+private final class FakeAppleAssets: @unchecked Sendable {
+    private let lock = NSLock()
+    private var state: AppleSpeechReadiness
+    private let downloadWorks: Bool
+    private var installs = 0
+    init(_ state: AppleSpeechReadiness = .ready, downloadWorks: Bool = true) {
+        self.state = state
+        self.downloadWorks = downloadWorks
+    }
+    var installCount: Int { lock.withLock { installs } }
+    var assets: AppleSpeechAssets {
+        AppleSpeechAssets(
+            readiness: { [self] _ in lock.withLock { state } },
+            install: { [self] _ in
+                try lock.withLock {
+                    installs += 1
+                    guard downloadWorks else { throw VersaillesError.providerUnavailable("download failed") }
+                    state = .ready
+                    return state
+                }
+            })
+    }
+}
 
 /// Simulates a native load that cannot return immediately on task cancellation.
 private actor StalledWarmup {
@@ -857,6 +884,12 @@ struct AppShellTests {
                     for secret in secrets { #expect(!text.contains(secret)) }
                 }
             }
+        case let .speculativePlanner(stream):
+            for part in stream.request.messages.flatMap(\.content) {
+                if case let .text(text) = part {
+                    for secret in secrets { #expect(!text.contains(secret)) }
+                }
+            }
         case .local:
             Issue.record("Unexpected local route for metadata leak test")
         }
@@ -1421,11 +1454,112 @@ struct AppShellTests {
 
         try await manager.remove()
         #expect(model.state.selectedSpeechEngine == .parakeetLocal)
-        await #expect(throws: VersaillesError.missingCapability("speech")) {
+        await #expect(throws: VoiceProblem.parakeetNotReady) {
             _ = try await model.voiceProviders()
         }
         #expect(fixture.transport.recordedRequests().isEmpty)
         #expect(fixture.microphone.recordedConfigurations().isEmpty)
+    }
+
+    @Test func choosingAppleSpeechUsesItEvenWhenProvidersFileHasItSwitchedOff() async throws {
+        // Seen on 20/12/2026: the person's providers.json had `apple-speech` with `enabled: false`, so choosing the
+        // Apple voice built an empty registry and every invocation failed with missingCapability.
+        let fixture = try Fixture()
+        defer { fixture.clean() }
+        var configuration = ProvidersConfiguration.defaults
+        let index = try #require(configuration.providers.firstIndex { $0.id.rawValue == "apple-speech" })
+        configuration.providers[index].enabled = false
+        try fixture.store.save(configuration)
+        await fixture.model.load()
+        try await fixture.model.next()
+        try await fixture.model.next()
+        try await fixture.model.choose(.appleSpeech)
+        try #require(fixture.model.state.selectedSpeechEngine == .appleSpeech)
+
+        let (speech, _) = try await fixture.model.voiceProviders()
+        #expect(speech.id.rawValue == "apple-speech")
+        // The person's file is not rewritten behind their back.
+        #expect(try fixture.store.loadIfPresent()?.providers[index].enabled == false)
+    }
+
+    @Test func choosingAppleSpeechAsksTheSystemToDownloadAMissingModel() async throws {
+        let apple = FakeAppleAssets(.needsDownload)
+        let fixture = try Fixture(appleAssets: apple.assets)
+        defer { fixture.clean() }
+        await fixture.model.load()
+        try await fixture.model.next()
+        try await fixture.model.next()
+        try await fixture.model.choose(.appleSpeech)
+        #expect(apple.installCount == 1)
+        #expect(fixture.model.notice?.contains("pt-BR") == true)
+        let (speech, _) = try await fixture.model.voiceProviders()
+        #expect(speech.id.rawValue == "apple-speech")
+    }
+
+    @Test func aMissingAppleModelIsNamedWhenTheDownloadFailed() async throws {
+        let apple = FakeAppleAssets(.needsDownload, downloadWorks: false)
+        let fixture = try Fixture(appleAssets: apple.assets)
+        defer { fixture.clean() }
+        await fixture.model.load()
+        try await fixture.model.next()
+        try await fixture.model.next()
+        try await fixture.model.choose(.appleSpeech)
+        // The choice stays: the voice is Apple, and the person is told what is missing.
+        #expect(fixture.model.state.selectedSpeechEngine == .appleSpeech)
+        #expect(fixture.model.notice == VoiceProblem.appleModelDownloadFailed("pt-BR").message())
+        await #expect(throws: VoiceProblem.appleModelNotDownloaded("pt-BR")) {
+            _ = try await fixture.model.voiceProviders()
+        }
+    }
+
+    @Test func appleLanguageAndSystemVersionProblemsAreNamed() async throws {
+        for (state, problem) in [(AppleSpeechReadiness.languageUnsupported, VoiceProblem.appleLanguageUnsupported("pt-BR")),
+                                 (.requiresNewerMacOS, .appleRequiresNewerMacOS)] {
+            let fixture = try Fixture(appleAssets: FakeAppleAssets(state).assets)
+            defer { fixture.clean() }
+            await fixture.model.load()
+            try await fixture.model.next()
+            try await fixture.model.next()
+            try await fixture.model.choose(.appleSpeech)
+            await #expect(throws: problem) { _ = try await fixture.model.voiceProviders() }
+        }
+    }
+
+    @Test func noVoiceChosenIsNamed() async throws {
+        let fixture = try Fixture()
+        defer { fixture.clean() }
+        await fixture.model.load()
+        await #expect(throws: VoiceProblem.noVoiceChosen) { _ = try await fixture.model.voiceProviders() }
+    }
+
+    @Test func cloudVoiceNamesTheMissingKeyOrTheSwitchedOffProvider() async throws {
+        let fixture = try Fixture()
+        defer { fixture.clean() }
+        try await fixture.reachProviders()
+        // Never added: the provider is named and the person is sent to Provedores.
+        try await fixture.model.choose(.cloudBYOK)
+        let name = try #require(ConfiguredProvider.openAISpeechToText().displayName)
+        await #expect(throws: VoiceProblem.providerKeyMissing(name)) { _ = try await fixture.model.voiceProviders() }
+        // Added without a key.
+        try await fixture.model.save(.openAISpeechToText(enabled: true))
+        await #expect(throws: VoiceProblem.providerKeyMissing(name)) { _ = try await fixture.model.voiceProviders() }
+        // Switched off.
+        try await fixture.model.save(.openAISpeechToText(enabled: false), key: Secret(UUID().uuidString))
+        await #expect(throws: VoiceProblem.providerDisabled(name)) { _ = try await fixture.model.voiceProviders() }
+    }
+
+    @Test func theMissingPermissionIsNamedInTheOrderThePersonIsAsked() async throws {
+        let none = try Fixture(granted: false)
+        defer { none.clean() }
+        await none.model.load()
+        #expect(await none.model.missingPermission(voice: false) == .accessibility)
+
+        // The three the app always needs are on; the microphone is not.
+        let some = try Fixture(granted: true)
+        defer { some.clean() }
+        await some.model.load()
+        #expect(await some.model.missingPermission(voice: false) == nil)
+        #expect(await some.model.missingPermission(voice: true) == .microphone)
     }
 
     @Test func setupClampsToSmallAndSecondaryDisplays() {
@@ -1716,7 +1850,9 @@ struct AppShellTests {
         let (provider, _) = try await model.voiceProviders()
         #expect(provider.id == ConfiguredProvider.appleSpeech().id)
         try await model.choose(.cloudBYOK)
-        await #expect(throws: VersaillesError.self) { _ = try await model.voiceProviders() }
+        await #expect(throws: VoiceProblem.providerKeyMissing("OpenAI Speech-to-Text")) {
+            _ = try await model.voiceProviders()
+        }
     }
 
     @Test func clickClassificationUsesMouseDownOnTheOriginalDisplay() {

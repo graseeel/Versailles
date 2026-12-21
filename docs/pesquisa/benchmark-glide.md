@@ -1,6 +1,6 @@
 # GLiDE × Jev 1.16 × Gemini Decision 2
 
-**Data:** 20/12/2026 · **Execução:** `20261220T050750643Z-33F3A4D7` · **Agente:** Benserade
+**Data:** 20/12/2026 · **Execução:** `20261220T050750643Z-33F3A4D7`
 
 ## Resumo para o Gabriel
 

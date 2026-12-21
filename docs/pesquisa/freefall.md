@@ -1,4 +1,4 @@
-# Freefall — estudo (Perrault, 19/12/2026)
+# Freefall — estudo (19/12/2026)
 
 Referência clonada em `~/scratch/freefall` (github.com/walidboulanouar/freefall). **Existe e está ativa**:
 MIT, Copyright © 2026 Freefall contributors (`LICENSE`). Versão 0.3.0 (17/12/2026) segundo o README.

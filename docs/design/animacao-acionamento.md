@@ -12,7 +12,7 @@ O vídeo de referência fica no Mac dele. Os quadros da Apple não entram no rep
 4. **Saída:** o caminho inverso. A pílula encolhe, volta a ser gota e é "sugada" pela borda superior.
 5. A duração é curta (menos de 1 s por transição), com mola suave e sem exagero.
 
-## Tradução para o Mac (proposta para o Le Brun)
+## Tradução para o Mac (proposta)
 - **Origem:** o notch do MacBook, ou o centro da barra de menus nos Macs sem notch (iMac, Mac mini com monitor externo). A gota "pinga" do notch.
 - **Gatilhos:** palavra de ativação, atalho ou clique no ícone da barra de menus.
   - Por voz, a gota já nasce "ouvindo" e mostra a onda da voz dentro da pílula.

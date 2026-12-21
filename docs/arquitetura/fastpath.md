@@ -1,6 +1,6 @@
 # FastPath — desenho da camada local sem modelo (Fase 1a)
 
-**Data:** 19/12/2026 · **Autor:** Colbert · **Escopo desta fase:** documento e corpus (`docs/arquitetura/fastpath-corpus.jsonl`); nenhuma linha de código no pacote principal nesta fase. A implementação entra na Fase 1b, em `Sources/VersaillesCore/FastPath/` (mapa de donos em `contratos.md` §2), quando os contratos estiverem no repositório.
+**Data:** 19/12/2026 · **Escopo desta fase:** documento e corpus (`docs/arquitetura/fastpath-corpus.jsonl`); nenhuma linha de código no pacote principal nesta fase. A implementação entra na Fase 1b, em `Sources/VersaillesCore/FastPath/` (mapa de donos em `contratos.md` §2), quando os contratos estiverem no repositório.
 
 O FastPath é a **Tier 0** do Benson (`JarvisOrchestrator.tryLocalFastPath`, `<35 ms, $0` — ver `docs/pesquisa/benson.md` §2) e os **comandos instantâneos** do Freefall ("scroll down", "next tab", "zoom in", "press cmd+t", "open Safari", "again" rodam "in about a millisecond with no model call and no key, through the same safety gate" — `docs/pesquisa/freefall.md` §2). No Versailles ele é o caminho local que resolve em **~110 ms do fim da fala à ação sem nenhuma chamada de rede** (`docs/pesquisa/latencia-jev.md`, "Orçamento de latência proposto"): VAD/STT locais, decisão por regras determinísticas, ação local. O Jev entra no máximo **uma vez por turno**, com as perguntas agrupadas, quando o FastPath não decide sozinho.
 

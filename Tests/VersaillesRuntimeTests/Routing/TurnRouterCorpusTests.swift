@@ -38,7 +38,7 @@ import VersaillesTestSupport
             if c.stop {
                 if !steps.isEmpty { problems.append("stop com steps não vazios") }
             } else {
-                // Volume drift (notas-1b): routed local with no action yet.
+                // Volume drift (known contract gap): routed local with no action yet.
                 let isVolume = c.expected?.first?.hasPrefix("press vol") == true
                 if !isVolume {
                     let expected = (c.expected ?? []).map(canonicalizeExpected)
@@ -69,7 +69,7 @@ import VersaillesTestSupport
     #expect(failures.isEmpty)
 }
 
-/// Same legacy-spelling map as the FastPath corpus harness (notas-1b).
+/// Same legacy-spelling map as the FastPath corpus harness.
 private func canonicalizeExpected(_ line: String) -> String {
     var result = line
     let map: [(String, String)] = [

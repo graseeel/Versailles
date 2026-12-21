@@ -1,6 +1,6 @@
-# Planejador em streaming: desenho da peça do Le Vau
+# Planejador em streaming: desenho da peça
 
-**Data:** 20/12/2026 · **Autor:** Le Vau · **Estado:** implementação da Fase 2
+**Data:** 20/12/2026 · **Estado:** implementação da Fase 2
 
 ## 1. Lugar no ciclo
 

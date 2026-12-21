@@ -9,7 +9,7 @@ import VersaillesRuntime
 // Real: SessionCoordinator, TurnRouterEngine, JevOnlyPlanner, FastPath, SafetyStepGate, option building.
 // Simulated: the world (pages, load times), the executor (nothing is clicked on this Mac) and the voice.
 // Jev: the real one with `--live` (paid; run through scripts/with-keys.sh; at most 40 calls, counted across
-// processes in ~/versailles-data/bench/jev-calls.count), or an offline stand-in without `--live`.
+// processes in ~/versailles-data/jev-only-bench/jev-calls.count), or an offline stand-in without `--live`.
 //
 //   jev-only-bench [--live] [--scenarios R1,R2,...] [--runs N] [--profile realistic,heavy,ideal]
 //                  [--net-ms X] [--max-calls N] [--accuracy] [--export-cases] [--out path]
@@ -32,7 +32,7 @@ struct Args {
     var micro = false
     var grammar = false
     var netMs = 0.0
-    var out = NSString(string: "~/versailles-data/bench/jev-only-bench.jsonl").expandingTildeInPath
+    var out = NSString(string: "~/versailles-data/jev-only-bench/jev-only-bench.jsonl").expandingTildeInPath
 }
 
 func parseArgs() -> Args {
@@ -493,7 +493,7 @@ func exportCases() {
             "options": options.map { ["key": $0.key, "label": $0.label] }, "gold": gold,
         ])
     }
-    let path = NSString(string: "~/versailles-data/bench/choice-cases.json").expandingTildeInPath
+    let path = NSString(string: "~/versailles-data/jev-only-bench/choice-cases.json").expandingTildeInPath
     if let data = try? JSONSerialization.data(withJSONObject: exported, options: [.prettyPrinted, .sortedKeys]) {
         try? data.write(to: URL(fileURLWithPath: path))
         print("exported \(exported.count) choice cases (synthetic pages) to \(path)")

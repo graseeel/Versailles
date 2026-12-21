@@ -15,8 +15,8 @@ import UniformTypeIdentifiers
 // `~/versailles-data/herault/` (no screenshots committed to the repo).
 //
 // Usage:
-//   swift run --package-path bench/DecisionBench --scratch-path ~/.versailles-build/herault decision-bench image-latency --dry-run
-//   scripts/with-keys.sh swift run --package-path bench/DecisionBench --scratch-path ~/.versailles-build/herault decision-bench image-latency
+//   swift run --package-path bench/DecisionBench --scratch-path ~/.versailles-build/image-latency decision-bench image-latency --dry-run
+//   scripts/with-keys.sh swift run --package-path bench/DecisionBench --scratch-path ~/.versailles-build/image-latency decision-bench image-latency
 
 private let imageLatencyMaxCalls = 40
 private let imageLatencyModel = "jev-1.16.0"

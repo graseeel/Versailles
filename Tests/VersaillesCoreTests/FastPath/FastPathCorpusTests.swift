@@ -76,7 +76,7 @@ private func snapshot(named name: String?) -> AccessibilitySnapshot? {
 /// Volume keys have no KeyName — the FastPath emits them via the codec only
 /// when the enum gains them; until then these 6 cases are handled as
 /// documented drift in the loop below (route must still be local) and are
-/// tracked in notas-1b as a contract request (add volume keys to KeyName).
+/// tracked as a contract request (add volume keys to KeyName).
 
 private func canonicalizeExpected(_ line: String) -> String {
     var result = line
@@ -115,7 +115,7 @@ private func canonicalizeExpected(_ line: String) -> String {
         if decision.stop != c.stop { problems.append("stop=\(decision.stop) esperado=\(c.stop)") }
         if decision.addressed != c.addressed { problems.append("addressed=\(decision.addressed) esperado=\(c.addressed)") }
         let expected = (c.expected ?? []).map(canonicalizeExpected)
-        // Documented contract drift (notas-1b): the corpus freezes legacy
+        // Documented contract drift: the corpus freezes legacy
         // `volup`/`voldn`/`volumute` keys that `KeyName` does not have yet.
         // The FastPath routes volume locally with a volume reason and no
         // action; reconstruct the legacy line from the reason so the drift

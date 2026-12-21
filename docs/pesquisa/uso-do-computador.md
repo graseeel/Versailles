@@ -15,7 +15,7 @@
 
 ---
 
-**Data:** 20/12/2026 · **Agente:** Coypel · **Base do Versailles:** `7dd8131` mais as mudanças locais daquele dia (as linhas citadas podem se deslocar)
+**Data:** 20/12/2026 · **Base do Versailles:** `7dd8131` mais as mudanças locais daquele dia (as linhas citadas podem se deslocar)
 
 **Referências lidas**
 

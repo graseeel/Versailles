@@ -1,4 +1,4 @@
-# Cursor do Versailles · Audran
+# Cursor do Versailles
 
 Abra `index.html` localmente e selecione Anil, Fio ou Pétala. As duas telas repetem a mesma criação de lembrete a cada 4,6 s. Cada deslocamento dura 210 ms.
 

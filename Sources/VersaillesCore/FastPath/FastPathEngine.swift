@@ -153,7 +153,7 @@ public struct FastPathEngine: Sendable {
         ) {
         case let .localVolume(reason):
             // Volume intent is local, but `KeyName` has no volume keys yet:
-            // no canonical action can be emitted (documented drift, notas-1b).
+            // no canonical action can be emitted (a documented contract gap).
             return FastPathDecision(addressed: true, stop: false, route: .local, actions: [], reason: reason)
         case let .local(actions):
             let reason = stripped.hasWakeWord ? FastPathReason.wakeWord : FastPathReason.openSessionCommand

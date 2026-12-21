@@ -1,6 +1,6 @@
 # Modelo de ameaças do Versailles
 
-**Data:** 19/12/2026 · **Autor:** Vauban · **Fase:** 1a · **Escopo:** modelo de ameaças do produto, sem implementação. A política executável correspondente está em `docs/seguranca/politica-safetygate.md`; os casos de teste planejados estão em `docs/seguranca/vetores-de-teste.md`.
+**Data:** 19/12/2026 · **Fase:** 1a · **Escopo:** modelo de ameaças do produto, sem implementação. A política executável correspondente está em `docs/seguranca/politica-safetygate.md`; os casos de teste planejados estão em `docs/seguranca/vetores-de-teste.md`.
 
 O Versailles vê a tela, ouve a voz e age no computador da pessoa. Esse poder de ação é também o seu principal risco: um erro de compreensão, um texto malicioso em uma página ou um áudio de terceiros podem virar cliques, compras, envios, apagamentos ou vazamento de dados. Por isso a segurança é tratada como parte do produto, não como um acessório.
 

@@ -1545,6 +1545,9 @@ public actor SessionCoordinator {
             // count: they are in the history the new try is asked with). While it is 0, a late answer can be asked
             // again without repeating anything that acted.
             var modelStepsRunThisAnswer = 0
+            // What of this answer already ran, and the fields it typed into since a step that can move things.
+            var ranThisAnswer: [Action] = []
+            var writtenFields: [ScreenElement] = []
             // M8: the unreadable lines of this answer, and what came after the first one (held, not run).
             var unreadableLines: [PlannerLineError] = []
             var heldAfterUnreadable: [PlannedStep] = []
@@ -1663,8 +1666,11 @@ public actor SessionCoordinator {
                            PlannerRoundPolicy.pointsAtEarlierScreen(step.action) {
                             // M11: cut only when the change touched what the step points at (gone, moved, another
                             // role). A new value elsewhere (a calculator's display) leaves it as it was planned.
-                            guard let carried = plannerStepCarriedOver(step) else {
+                            guard let carried = plannerStepCarriedOver(step, written: writtenFields) else {
                                 diagnose("planner round=\(iteration) cut: step for the screen before the last change")
+                                pendingPlannerNote = PlannerRoundPolicy.joinedNotes(
+                                    pendingPlannerNote, PlannerRoundPolicy.cutAnswerNote(ran: ranThisAnswer)
+                                )
                                 shouldReplan = true
                                 break
                             }
@@ -1705,6 +1711,7 @@ public actor SessionCoordinator {
                         }
                         streamExecutableActions += 1
                         if step.origin != .fastPath { modelStepsRunThisAnswer += 1 }
+                        let writtenField = fieldWritten(by: step.action)
                         // A local step of a compound request came from no prompt at all: no screen text
                         // went into it, exactly as for the same step on the `.local` route.
                         let flow = await runSingleStep(
@@ -1721,6 +1728,12 @@ public actor SessionCoordinator {
                             if case .wait = step.action {} else { unrecoveredFailure = nil }
                             if step.origin != .fastPath, PlannerRoundPolicy.writesLongText(step.action) {
                                 wroteLongText = true
+                            }
+                            ranThisAnswer.append(step.action)
+                            switch step.action {
+                            case .typeText: if let writtenField { writtenFields.append(writtenField) }
+                            case .wait, .moveMouse: break
+                            default: writtenFields.removeAll()
                             }
                             // The request's own local steps cite no element, so a new screen does not
                             // make the ones after them stale: they run in order (open, then Cmd+N).
@@ -3069,14 +3082,26 @@ public actor SessionCoordinator {
 
     /// The step addressed to the screen as it is now, or nil when the change touched what it points at (or the
     /// screen it was planned on is no longer known): then the answer is cut there, as before.
-    private func plannerStepCarriedOver(_ step: ActionStep) -> ActionStep? {
+    private func plannerStepCarriedOver(_ step: ActionStep, written: [ScreenElement]) -> ActionStep? {
         guard let observation = currentObservation, let nowGeneration = observation.generation else { return nil }
         guard let planned = step.provenance?.snapshotGeneration, planned > 0 else { return nil }
         if planned == nowGeneration { return step }
         guard let earlier = recentScreens.last(where: { $0.generation == planned })?.snapshot else { return nil }
         return PlannerRoundPolicy.carriedOver(
-            step, plannedOn: earlier, now: observation.snapshot, nowGeneration: nowGeneration
+            step, plannedOn: earlier, now: observation.snapshot, nowGeneration: nowGeneration, written: written
         )
+    }
+
+    /// The field a typing step writes into, as it is now: the one it names, or the focus.
+    private func fieldWritten(by action: Action) -> ScreenElement? {
+        guard case let .typeText(_, target) = action, let snapshot = currentObservation?.snapshot else { return nil }
+        let field: ElementID?
+        switch target {
+        case let .element(id): field = id
+        case nil, .focused: field = snapshot.focusedElement
+        case .point: field = nil
+        }
+        return snapshot.elements.first { $0.id == field }
     }
 
     /// What the current turn did, for the planner. The planner's prompt calls the history "steps done: never

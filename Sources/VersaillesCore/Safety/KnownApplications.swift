@@ -59,6 +59,11 @@ public enum KnownApplications {
         return passwordManagerBundleIdentifiers.contains(id) || passwordManagerBundleNeedles.contains { id.contains($0) }
     }
 
+    /// The same, also by the displayed name, for an app whose identifier says nothing.
+    public static func isPasswordManager(_ bundleIdentifier: String?, name: String?) -> Bool {
+        isPasswordManager(bundleIdentifier) || (name.map { passwordManagerNames.contains($0.lowercased()) } ?? false)
+    }
+
     // MARK: Browsers
 
     /// Browser families by bundle-identifier prefix. A prefix also covers its channels (`.beta`, `.dev`,

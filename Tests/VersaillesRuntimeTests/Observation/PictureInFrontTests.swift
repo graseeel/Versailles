@@ -81,6 +81,23 @@ struct PictureInFrontTests {
         await observer.stop()
     }
 
+    // MARK: On the screen without being in front
+
+    /// The three ways the check of the application in front cannot see: beside another application, behind Versailles,
+    /// and come and gone during the capture. The capture leaves its windows out (`CaptureExclusion`).
+    @Test(arguments: ["beside", "behind Versailles", "during the capture"])
+    func aPasswordManagerThatIsNotInFrontIsLeftOutOfThePicture(where place: String) async throws {
+        let own = AppRef(bundleID: "dev.example.agent", name: "Agent", pid: 1)
+        let front = place == "behind Versailles" ? own : Self.safari
+        let reader = FakeAccessibilityReader(snapshots: [Self.page(front)], frontmost: front)
+        let observer = ScreenObserver(
+            accessibilityReader: reader, screenSource: WindowsScreen([Self.safari, Self.vault, own], own: own),
+            configuration: .init(ownProcessID: 1))
+        let picture = try #require(try await observer.currentObservation().image)
+        let shown = String(decoding: picture.data, as: UTF8.self)
+        #expect(shown == "Safari", "neither the password manager nor Versailles")
+    }
+
     // MARK: Right before it is sent, on every way to a model
 
     private static func context(_ allowed: Bool) -> RoutingContext {
@@ -195,5 +212,27 @@ private final class CapturingScreen: ScreenSource, @unchecked Sendable {
     func frames(_ config: CaptureConfiguration) -> AsyncThrowingStream<ScreenFrame, Error> {
         AsyncThrowingStream { continuation in if streams { continuation.yield(frame) } }
     }
+    func setActivity(_ level: CaptureActivity) async {}
+}
+
+/// A picture that says whose windows are in it, taken with the rule of the real capture.
+private struct WindowsScreen: ScreenSource {
+    let windows: [AppRef]
+    let own: AppRef
+
+    init(_ windows: [AppRef], own: AppRef) { self.windows = windows; self.own = own }
+
+    func displays() async throws -> [DisplayInfo] { [] }
+    func capture(_ config: CaptureConfiguration) async throws -> ScreenFrame {
+        let shown = windows.filter {
+            !CaptureExclusion.leavesOut(
+                processID: $0.pid, bundleIdentifier: $0.bundleID, name: $0.name, ownProcessID: own.pid,
+                ownBundleIdentifier: own.bundleID, excludeOwnWindows: config.excludeOwnWindows)
+        }.map(\.name).joined(separator: ",")
+        return ScreenFrame(id: 1, display: DisplayID(rawValue: 1), capturedAt: Date(),
+                           frameInPoints: Rect(x: 0, y: 0, width: 10, height: 10), scale: 1,
+                           image: ImagePayload(data: Data(shown.utf8), mimeType: "image/png", pixelWidth: 10, pixelHeight: 10))
+    }
+    func frames(_ config: CaptureConfiguration) -> AsyncThrowingStream<ScreenFrame, Error> { AsyncThrowingStream { _ in } }
     func setActivity(_ level: CaptureActivity) async {}
 }

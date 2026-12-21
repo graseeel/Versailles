@@ -2,7 +2,7 @@ import Foundation
 import Testing
 import VersaillesCore
 import VersaillesPlatform
-import VersaillesRuntime
+@testable import VersaillesRuntime
 import VersaillesTestSupport
 
 @Suite("SessionCoordinator", .serialized)
@@ -21,7 +21,11 @@ struct SessionCoordinatorTests {
 
         await harness.coordinator.beginListening()
         await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("enviar"))
-        try? await Task.sleep(for: .milliseconds(30))
+        _ = await waitUntil(timeout: .seconds(10)) {
+            let states = await collector.stateChanges()
+            let stages = await timing.stages()
+            return states == [.listening, .thinking, .acting, .idle] && stages.contains(.turnFinished)
+        }
 
         #expect(await harness.coordinator.state == .idle)
         #expect(await harness.executor.executedSteps.count == 1)
@@ -58,7 +62,8 @@ struct SessionCoordinatorTests {
         let collector = await EventCollector(bus: harness.eventBus)
 
         await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("escreve Relatório Q4 no assunto"))
-        try? await Task.sleep(for: .milliseconds(30))
+        // The collector reads the bus a tick after the turn: wait for the sequence itself, not for a pause.
+        _ = await waitUntil(timeout: .seconds(10)) { await collector.stateChanges() == [.thinking, .acting, .idle] }
 
         let executed = await harness.executor.executedSteps
         let stateChanges = await collector.stateChanges()
@@ -82,7 +87,7 @@ struct SessionCoordinatorTests {
 
         await harness.coordinator.handleTranscript(LoopTestFixtures.transcript("abre o", isFinal: false))
         await harness.coordinator.handleTranscript(LoopTestFixtures.transcript("abre o Safari", isFinal: false))
-        try? await Task.sleep(for: .milliseconds(30))
+        _ = await waitUntil(timeout: .seconds(10)) { await router.speculatedTexts == ["abre o", "abre o Safari"] }
 
         #expect(await router.speculatedTexts == ["abre o", "abre o Safari"])
         #expect(await router.routedTranscripts.isEmpty)
@@ -153,7 +158,7 @@ struct SessionCoordinatorTests {
         let timing = await TimingCollector(coordinator: harness.coordinator)
 
         await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("manda um oi"))
-        try? await Task.sleep(for: .milliseconds(30))
+        _ = await waitUntil(timeout: .seconds(10)) { await timing.stages().contains(.firstPlannerLine) }
 
         let executed = await harness.executor.executedSteps
         let continuations = await router.continuationContexts
@@ -181,7 +186,7 @@ struct SessionCoordinatorTests {
         let collector = await EventCollector(bus: harness.eventBus)
 
         await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("reserva um voo"))
-        try? await Task.sleep(for: .milliseconds(30))
+        _ = await waitUntil(timeout: .seconds(10)) { await collector.stateChanges() == [.thinking, .listening] }
 
         #expect(await harness.voice.spokenTexts == ["Para qual data devo pesquisar?"])
         #expect(await harness.voice.startListeningCount == 1)
@@ -223,15 +228,21 @@ struct SessionCoordinatorTests {
             }
             return .planner(stream: makePlannedStream(steps))
         }
-        let executor = FakeStepExecutor(stepDelay: .milliseconds(60))
+        // Steps and the 90 ms limit run on time the test moves: step 1 (60 ms) ends before the limit, step 2
+        // would end after it, so the limit always cuts the turn between the two.
+        let time = ManualTimeSource()
+        let executor = FakeStepExecutor(stepDelay: .milliseconds(60), time: time)
         let config = SessionCoordinatorConfiguration(
             maxStepsPerTurn: 12,
             turnTimeLimit: .milliseconds(90),
             interruptedDisplayDuration: .milliseconds(100)
         )
-        let harness = LoopTestHarness(router: router, executor: executor, configuration: config)
+        let harness = LoopTestHarness(time: time, router: router, executor: executor, configuration: config)
 
-        await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("tarefa demorada"))
+        let turn = Task { await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("tarefa demorada")) }
+        await time.waitForSleepers(2)
+        _ = await time.advanceUntil { await harness.coordinator.state == .idle }
+        await turn.value
 
         let executed = await executor.executedSteps.count
         #expect(executed >= 1 && executed < 10)
@@ -267,7 +278,9 @@ struct SessionCoordinatorTests {
         let collector = await EventCollector(bus: harness.eventBus)
 
         await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("apaga esse email"))
-        try? await Task.sleep(for: .milliseconds(30))
+        _ = await waitUntil(timeout: .seconds(10)) {
+            await collector.stateChanges() == [.thinking, .awaitingConfirmation, .acting, .idle]
+        }
 
         #expect(await harness.executor.executedSteps.count == 1)
         #expect(await overlay.confirmationRequests.count == 1)
@@ -306,7 +319,9 @@ struct SessionCoordinatorTests {
 
         await harness.coordinator.handleTranscript(LoopTestFixtures.transcript("sim"))
         await turnTask.value
-        try? await Task.sleep(for: .milliseconds(20))
+        _ = await waitUntil(timeout: .seconds(10)) {
+            await collector.stateChanges() == [.thinking, .awaitingConfirmation, .acting, .idle]
+        }
 
         #expect(await harness.executor.executedSteps.count == 1)
         #expect(await collector.interrupts().isEmpty)
@@ -344,7 +359,9 @@ struct SessionCoordinatorTests {
 
         await harness.coordinator.handleTranscript(LoopTestFixtures.transcript("não"))
         await turnTask.value
-        try? await Task.sleep(for: .milliseconds(20))
+        _ = await waitUntil(timeout: .seconds(10)) {
+            await collector.stateChanges() == [.thinking, .awaitingConfirmation, .idle]
+        }
 
         #expect(await harness.executor.executedSteps.isEmpty)
         #expect(await collector.interrupts().isEmpty)
@@ -378,7 +395,11 @@ struct SessionCoordinatorTests {
         )
         let harness = LoopTestHarness(router: router, gate: gate, overlay: overlay, configuration: config)
 
-        await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("apaga"))
+        let turn = Task { await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("apaga")) }
+        // The watchdog and the confirmation timeout are both asleep; then the timeout passes.
+        await harness.time.waitForSleepers(2)
+        harness.time.advance(by: .milliseconds(100))
+        await turn.value
 
         #expect(await harness.executor.executedSteps.isEmpty)
         let entry = await harness.journal.last()
@@ -434,7 +455,7 @@ struct SessionCoordinatorTests {
     @Test("SafetyGate block speaks reason, records skipped, interrupts with .safety, then resets to idle")
     func gateBlockFlow() async {
         let blockedStep = LoopTestFixtures.step(.openURL(URL(string: "javascript:alert(1)")!), origin: .planner)
-        let safetyAdapter = SafetyStepGate()
+        let safetyAdapter = SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore())
         let router = FakeTurnRouter { _, _ in .local(steps: [blockedStep]) }
         let eventBus = EventBus()
         let journal = ActionJournal()
@@ -505,7 +526,7 @@ struct SessionCoordinatorTests {
         }
         #expect(sawInterrupt)
 
-        let idle = await waitUntil { await harness.coordinator.state == .idle }
+        let idle = await harness.time.advanceUntil { await harness.coordinator.state == .idle }
         #expect(idle)
         let collected = await waitUntil(timeout: .seconds(2)) {
             await collector.stateChanges() == [.listening, .interrupted, .idle]
@@ -620,7 +641,7 @@ struct SessionCoordinatorTests {
         #expect(await harness.executor.executedSteps.isEmpty)
         #expect(!(await harness.coordinator.hasPendingConfirmation))
 
-        let idle = await waitUntil { await harness.coordinator.state == .idle }
+        let idle = await harness.time.advanceUntil { await harness.coordinator.state == .idle }
         #expect(idle)
 
         await collector.stop()
@@ -632,6 +653,9 @@ struct SessionCoordinatorTests {
         let step1 = LoopTestFixtures.step(.wait(milliseconds: 200))
         let step2 = LoopTestFixtures.step(.click(target: .element(ElementID(rawValue: "e1")), button: .left, count: 1))
         let counter = GeneratorEmissionCounter()
+        // The generator's pause and the step's delay run on time the test moves, so "step 2 never emits" is
+        // decided by cancellation and not by how long a loaded machine took to get there.
+        let time = ManualTimeSource()
 
         let router = FakeTurnRouter { _, _ in
             let stream = AsyncThrowingStream<PlannedStep, Error> { continuation in
@@ -639,7 +663,8 @@ struct SessionCoordinatorTests {
                     await counter.recordEmission()
                     continuation.yield(.action(step1))
                     do {
-                        try await Task.sleep(for: .milliseconds(300))
+                        let source = time.source
+                        try await source.sleep(source.now().advanced(by: .milliseconds(300)))
                     } catch {
                         continuation.finish(throwing: error)
                         return
@@ -659,8 +684,8 @@ struct SessionCoordinatorTests {
             }
             return .planner(stream: stream)
         }
-        let executor = FakeStepExecutor(stepDelay: .milliseconds(500))
-        let harness = LoopTestHarness(router: router, executor: executor)
+        let executor = FakeStepExecutor(stepDelay: .milliseconds(500), time: time)
+        let harness = LoopTestHarness(time: time, router: router, executor: executor)
         let collector = await EventCollector(bus: harness.eventBus)
 
         await harness.coordinator.start()
@@ -681,8 +706,12 @@ struct SessionCoordinatorTests {
         #expect(sawInterrupt)
         #expect(await collector.interrupts() == [.ui])
 
-        // Wait past the generator's sleep to prove it stopped emitting and step 2 never ran.
-        try? await Task.sleep(for: .milliseconds(400))
+        // Past the generator's pause, by the test's time: it was cancelled, so it never emits step 2.
+        let terminated = await waitUntil { await counter.wasTerminated }
+        #expect(terminated)
+        let idle = await time.advanceUntil { await harness.coordinator.state == .idle }
+        #expect(idle)
+        time.advance(by: .seconds(1))
         #expect(await counter.wasTerminated)
         #expect(await counter.emittedCount == 1)
         #expect(await executor.executedSteps.map(\.id) == [step1.id])

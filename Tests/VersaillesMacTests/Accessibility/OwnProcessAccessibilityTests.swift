@@ -153,7 +153,7 @@ private let query = AccessibilityQuery(app: nil, maxElements: 80, maxDepth: 16, 
     #expect(try await reader(environment(frontmost: mail, ownActive: false)).frontmostResolution() == .external(mail))
 }
 
-/// Saint-Simon's A1: the Dock keeps a full-screen, click-through window (layer 20, alpha 1) in front of
+/// Review item A1: the Dock keeps a full-screen, click-through window (layer 20, alpha 1) in front of
 /// every normal-level window. A system-wide AX hit test passes through it and lands in our window, so the
 /// policy must report the own window whatever lies in front of it (fail-closed, no z-order).
 @Test func ownWindowPolicyIgnoresClickThroughWindowsInFront() {
@@ -179,7 +179,7 @@ private let query = AccessibilityQuery(app: nil, maxElements: 80, maxDepth: 16, 
     let apps = FakeApplicationController()
     let assembly = SessionAssembly(screen: FakeScreenSource(), accessibility: reader, input: FakeInputDriver(),
         applications: apps, microphone: FakeAudioInput(), speakers: FakeAudioOutput(),
-        overlay: FakeOverlay(defaultConfirmationResponse: false))
+        overlay: FakeOverlay(defaultConfirmationResponse: false), confirmationPreferences: InMemoryConfirmationPreferencesStore())
     let session = try assembly.makeSession(router: await RoutingServices(registry: ProviderRegistry()).makeRouter(),
         speech: FakeSpeechToText(), synthesis: FakeTextToSpeech(), silent: true, events: EventBus())
     await session.start()
@@ -469,7 +469,7 @@ struct OwnProcessAccessibilityAquaTests {
         }
     }
 
-    /// Saint-Simon's A1, from his Aqua experiment: a plain normal-level window in a free area still has
+    /// Review item A1, from an Aqua experiment: a plain normal-level window in a free area still has
     /// the Dock's full-screen click-through window (layer 20, alpha 1) in front of it. The geometry must
     /// recognize the own window from the real window-server list, and the reader's hit test must answer
     /// with the own surface without sending AX into this process.

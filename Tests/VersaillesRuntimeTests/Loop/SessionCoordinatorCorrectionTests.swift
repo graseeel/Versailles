@@ -2,7 +2,7 @@ import Foundation
 import Testing
 import VersaillesCore
 import VersaillesPlatform
-import VersaillesRuntime
+@testable import VersaillesRuntime
 import VersaillesTestSupport
 
 // MARK: - Correction-test doubles
@@ -106,9 +106,10 @@ private func makeCorrectionCoordinator(
     configuration: SessionCoordinatorConfiguration = SessionCoordinatorConfiguration(
         interruptedDisplayDuration: .milliseconds(80)
     )
-) -> (coordinator: SessionCoordinator, journal: ActionJournal, eventBus: EventBus, voice: FakeVoiceIO) {
+) -> (coordinator: SessionCoordinator, journal: ActionJournal, eventBus: EventBus, voice: FakeVoiceIO, time: ManualTimeSource) {
     let journal = ActionJournal()
     let eventBus = EventBus()
+    let time = ManualTimeSource()
     let coordinator = SessionCoordinator(
         dependencies: SessionCoordinator.Dependencies(
             router: router,
@@ -120,9 +121,10 @@ private func makeCorrectionCoordinator(
             journal: journal,
             eventBus: eventBus
         ),
-        configuration: configuration
+        configuration: configuration,
+        timeSource: time.source
     )
-    return (coordinator, journal, eventBus, voice)
+    return (coordinator, journal, eventBus, voice, time)
 }
 
 private func correctionMetadata(
@@ -198,6 +200,9 @@ struct SessionCoordinatorCorrectionTests {
 
         let turn = Task { await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("apaga")) }
         #expect(await overlay.latch.waitUntilEntered())
+        // The watchdog and the confirmation timeout are both asleep; then the 120 ms timeout passes.
+        await harness.time.waitForSleepers(2)
+        harness.time.advance(by: .milliseconds(120))
         await turn.value
         // Order proof: the turn expired and concluded while the overlay latch was held.
         #expect(await executor.executedSteps.isEmpty)
@@ -234,8 +239,10 @@ struct SessionCoordinatorCorrectionTests {
         let timing = await TimingCollector(coordinator: harness.coordinator)
 
         let turn = Task { await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("planeja")) }
-        // Generous safety net only (was an absolute 900 ms): the proof is the
-        // event ORDER -- limit notice + idle state while the stream is stalled.
+        // The proof is the event ORDER -- limit notice + idle state while the stream is stalled. The limit
+        // passes on the test's time, once the router has handed over the stalled stream.
+        _ = await waitUntil { await router.routedTranscripts.count == 1 }
+        await harness.time.expireWatchdog()
         let finished = await waitUntil(timeout: .seconds(5)) {
             let spokeLimit = await voice.spokenTexts.contains("Atingi o limite de tempo deste turno.")
             let state = await harness.coordinator.state
@@ -427,6 +434,26 @@ struct SessionCoordinatorCorrectionTests {
         #expect(await harness.coordinator.state == .idle)
     }
 
+    @Test("A failed app open says which app was not found")
+    func failedOpenApplicationNamesTheApp() async {
+        let step = LoopTestFixtures.step(.openApplication(name: "Ardia"))
+        let executor = FakeStepExecutor(customHandler: { step in
+            ActionExecutionResult(
+                step: step,
+                outcome: .failed(reason: ApplicationOpenFailure.notFoundReason("com.ardia.browser")),
+                duration: .zero,
+                effectApplied: false
+            )
+        })
+        let router = FakeTurnRouter { _, _ in .local(steps: [step]) }
+        let harness = makeCorrectionCoordinator(router: router, executor: executor, overlay: LoopFakeOverlay())
+
+        await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("abre o Ardia"))
+
+        #expect(await harness.voice.spokenTexts.contains("Não achei o app Ardia."))
+        #expect(await harness.coordinator.state == .idle)
+    }
+
     @Test("Validation failure stops remaining batch steps")
     func validationFailureStopsBatch() async {
         let bad = LoopTestFixtures.step(.click(target: .element(ElementID(rawValue: "e999")), button: .left, count: 1))
@@ -505,7 +532,7 @@ struct SessionCoordinatorCorrectionTests {
         #expect(await router.continuationContexts.first?.replanReason?.contains("Reobservation failed") == true)
     }
 
-    // MARK: Le Nôtre metadata + generation validation
+    // MARK: the observation layer metadata + generation validation
 
     @Test("Gate receives raw observation metadata without concrete observer dependency")
     func gateReceivesObservationMetadata() async {
@@ -624,7 +651,7 @@ struct SessionCoordinatorCorrectionTests {
         let overlay = LoopFakeOverlay(confirmationBehavior: .approve())
         let harness = makeCorrectionCoordinator(
             router: router,
-            gate: SafetyStepGate(),
+            gate: SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore()),
             executor: executor,
             observer: observer,
             overlay: overlay,
@@ -636,7 +663,7 @@ struct SessionCoordinatorCorrectionTests {
         #expect(await executor.executedSteps.isEmpty)
         #expect(await overlay.confirmationRequests.isEmpty)
         #expect(await harness.journal.entries().last?.outcome != nil)
-        let idle = await waitUntil { await harness.coordinator.state == .idle }
+        let idle = await harness.time.advanceUntil { await harness.coordinator.state == .idle }
         #expect(idle)
     }
 
@@ -669,7 +696,7 @@ struct SessionCoordinatorCorrectionTests {
     @Test("Safety adapter records screen prompt provenance in TaintTracker before evaluation")
     func adapterRecordsScreenPromptTaint() async {
         let tracker = TaintTracker()
-        let adapter = SafetyStepGate(taintTracker: tracker)
+        let adapter = SafetyStepGate(taintTracker: tracker, preferencesStore: InMemoryConfirmationPreferencesStore())
         let step = LoopTestFixtures.step(.wait(milliseconds: 1))
         let decision = await adapter.evaluate(
             step: step,
@@ -705,7 +732,7 @@ struct SessionCoordinatorCorrectionTests {
             app: owner
         )
         let step = LoopTestFixtures.step(.click(target: .element(element.id), button: .left, count: 1), origin: .user)
-        let decision = await SafetyStepGate().evaluate(
+        let decision = await SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore()).evaluate(
             step: step,
             context: StepGateContext(
                 snapshot: LoopTestFixtures.snapshot(elements: [element], focused: nil),

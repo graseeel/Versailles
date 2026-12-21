@@ -58,6 +58,10 @@ public final class ScriptedAccessibilityReader: AccessibilityReader, @unchecked 
         try await base.element(at: point, in: app)
     }
 
+    public func pin(_ approved: ScreenElement) async throws -> ScreenElement {
+        try await base.pin(approved)
+    }
+
     public func perform(_ actionName: String, on element: ElementID) async throws {
         if let error = state.withValue({ $0.performError }) {
             throw error

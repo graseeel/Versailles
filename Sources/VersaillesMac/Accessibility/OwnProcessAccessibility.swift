@@ -25,6 +25,37 @@ enum OwnProcessAccessibility {
         var alpha: Double
         /// Window level; 0 for ordinary windows.
         var layer: Int = 0
+        /// The process name of the owner (`kCGWindowOwnerName`), readable without Screen Recording.
+        var ownerName: String? = nil
+    }
+
+    /// The window of another application that a real click at `point` would reach instead of the approved
+    /// application, or nil when there is none.
+    ///
+    /// The first window at the point, front to back, decides, leaving out:
+    /// - own windows (the drawn cursor, the highlight, the pill), which `AXAccessibilityReader.pin(_:at:)`
+    ///   handles before this;
+    /// - the window server's menu bar, which hands the click to the application in front;
+    /// - the Dock's full-screen click-through window, recognized by covering a whole screen.
+    ///   The Dock strip itself is a smaller window and counts.
+    ///
+    /// Everything else counts, a transparent window too: the list cannot tell whether a window lets the
+    /// mouse through, and a refused click is the safe mistake. Nothing at the point leaves the decision to
+    /// the accessibility hit test.
+    static func foreignWindowTakingTheMouse(
+        at point: Point,
+        approvedPID: pid_t,
+        in windowsFrontToBack: [WindowInfo],
+        screens: [Rect],
+        ownPID: pid_t = processID
+    ) -> WindowInfo? {
+        for window in windowsFrontToBack where window.frame.contains(point) {
+            if window.ownerPID == approvedPID { return nil }
+            if window.ownerPID == ownPID || window.ownerName == "Window Server" { continue }
+            if window.ownerName == "Dock", screens.contains(window.frame) { continue }
+            return window
+        }
+        return nil
     }
 
     /// Returns an own window that contains `point`, if any.
@@ -32,7 +63,7 @@ enum OwnProcessAccessibility {
     /// Fail-closed: every own window that contains the point counts, whatever lies in front of it and
     /// whatever its alpha. The window-server order cannot tell where a system-wide AX hit test lands: the
     /// Dock keeps a full-screen, click-through window (layer 20, alpha 1) in front of every normal-level
-    /// window, and the hit test passes through it into ours (Saint-Simon, A1). Filtering by window layer
+    /// window, and the hit test passes through it into ours. Filtering by window layer
     /// does not fix that either, because any application can own click-through windows. A false "own
     /// surface" only makes the safety gate more conservative; a false "external" sends AX into this process.
     static func ownWindow(at point: Point, in windows: [WindowInfo], ownPID: pid_t = processID) -> WindowInfo? {
@@ -88,17 +119,20 @@ enum OwnProcessAccessibility {
             }
             let alpha = (entry[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1
             let layer = (entry[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0
-            return WindowInfo(ownerPID: owner, frame: frame, alpha: alpha, layer: layer)
+            let ownerName = entry[kCGWindowOwnerName as String] as? String
+            return WindowInfo(ownerPID: owner, frame: frame, alpha: alpha, layer: layer, ownerName: ownerName)
         }
     }
 
     /// The visible windows of this process, from AppKit, converted to global top-left points. Used only
     /// when the window-server list is unavailable, so a hit test never waits on the main thread otherwise.
+    ///
+    /// - Parameter clickableOnly: leaves out windows that let the mouse through, such as the drawn cursor.
     @MainActor
-    static func ownWindowsFromAppKit() -> [WindowInfo] {
+    static func ownWindowsFromAppKit(clickableOnly: Bool = false) -> [WindowInfo] {
         guard let primaryHeight = NSScreen.screens.first?.frame.height else { return [] }
         return NSApplication.shared.windows.compactMap { window in
-            guard window.isVisible else { return nil }
+            guard window.isVisible, !(clickableOnly && window.ignoresMouseEvents) else { return nil }
             let frame = window.frame
             guard let rect = rect(from: CGRect(
                 x: frame.minX,
@@ -108,6 +142,15 @@ enum OwnProcessAccessibility {
             )) else { return nil }
             return WindowInfo(ownerPID: processID, frame: rect, alpha: window.alphaValue)
         }
+    }
+
+    /// The frames of the active displays, in the same global top-left points as the window list.
+    static func displayFrames() -> [Rect] {
+        var count: UInt32 = 0
+        guard CGGetActiveDisplayList(0, nil, &count) == .success, count > 0 else { return [] }
+        var displays = [CGDirectDisplayID](repeating: 0, count: Int(count))
+        guard CGGetActiveDisplayList(count, &displays, &count) == .success else { return [] }
+        return displays.prefix(Int(count)).compactMap { rect(from: CGDisplayBounds($0)) }
     }
 
     private static func rect(from cgRect: CGRect) -> Rect? {
@@ -128,6 +171,12 @@ struct AccessibilityProcessEnvironment: Sendable {
     var isOwnProcessActive: @Sendable () async -> Bool
     /// On-screen windows, own ones included, in any order.
     var windows: @Sendable () async -> [OwnProcessAccessibility.WindowInfo]
+    /// Own windows that take the mouse: a real click inside one of them never reaches another application.
+    var clickableOwnWindows: @Sendable () async -> [OwnProcessAccessibility.WindowInfo] = { [] }
+    /// Every on-screen window, front to back, from the window server; nil when it cannot be listed.
+    var windowsFrontToBack: @Sendable () async -> [OwnProcessAccessibility.WindowInfo]? = { [] }
+    /// The frames of the active displays, in global top-left points.
+    var displayFrames: @Sendable () async -> [Rect] = { [] }
 
     static let live = AccessibilityProcessEnvironment(
         isProcessTrusted: { AXIsProcessTrusted() },
@@ -145,7 +194,12 @@ struct AccessibilityProcessEnvironment: Sendable {
                 return windows
             }
             return await MainActor.run { OwnProcessAccessibility.ownWindowsFromAppKit() }
-        }
+        },
+        clickableOwnWindows: {
+            await MainActor.run { OwnProcessAccessibility.ownWindowsFromAppKit(clickableOnly: true) }
+        },
+        windowsFrontToBack: { OwnProcessAccessibility.onScreenWindowsFrontToBack() },
+        displayFrames: { OwnProcessAccessibility.displayFrames() }
     )
 }
 
@@ -154,7 +208,7 @@ extension AppRef {
         let pid = application.processIdentifier
         self.init(
             bundleID: application.bundleIdentifier,
-            name: application.localizedName ?? application.bundleIdentifier ?? "pid \(pid)",
+            name: RunningApplicationName.localized(application) ?? application.bundleIdentifier ?? "pid \(pid)",
             pid: pid
         )
     }

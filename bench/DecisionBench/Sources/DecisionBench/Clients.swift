@@ -258,13 +258,26 @@ public actor BenchClient {
     }
 
     /// One ephemeral session per call: forces a fresh TCP+TLS connection every time.
-    public func jevFresh(state: Any, questions: [DecisionQuestion], model: String = "jev-1.16.0") async -> BenchResult {
+    public func jevFresh(
+        state: Any,
+        questions: [DecisionQuestion],
+        model: String = "jev-1.16.0",
+        assets: [String: Any]? = nil,
+        requireAllAnswers: Bool = false
+    ) async -> BenchResult {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = 300
         cfg.timeoutIntervalForResource = 300
         cfg.httpMaximumConnectionsPerHost = 1
         let s = URLSession(configuration: cfg)
-        let r = await jevWith(session: s, state: state, questions: questions, model: model, requireAllAnswers: false)
+        let r = await jevWith(
+            session: s,
+            state: state,
+            questions: questions,
+            model: model,
+            assets: assets,
+            requireAllAnswers: requireAllAnswers
+        )
         s.invalidateAndCancel()
         return r
     }

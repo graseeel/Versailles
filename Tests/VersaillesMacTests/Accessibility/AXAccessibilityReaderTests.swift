@@ -149,3 +149,105 @@ func accessibilityReaderValidatesActionsAndMissingElementsBeforePerformingEffect
         Issue.record("Unexpected error for setValue on missing element: \(error)")
     }
 }
+
+@Test func pinningAnElementTheReaderNeverRecordedFailsClosed() async {
+    let reader = AXAccessibilityReader(
+        nowNanoseconds: { DispatchTime.now().uptimeNanoseconds },
+        environment: AccessibilityProcessEnvironment(
+            isProcessTrusted: { true },
+            frontmostApplication: { nil },
+            isOwnProcessActive: { false },
+            windows: { [] }
+        )
+    )
+    let id = ElementID(rawValue: "e1")
+    await #expect(throws: ApprovedElementError.vanished(id)) {
+        _ = try await reader.pin(ScreenElement(id: id, role: .button, rawRole: "AXButton"))
+    }
+}
+
+@Test(
+    .tags(.requiresTCC),
+    .enabled(if: AXIsProcessTrusted(), "Accessibility control permission is required")
+)
+func pinReturnsALivePrivateHandleAndRefusesAnotherIdentity() async throws {
+    let reader = AXAccessibilityReader()
+    let app = try #require(try await reader.frontmostApplication())
+    let snapshot = try await reader.snapshot(AccessibilityQuery(
+        app: app,
+        maxElements: 20,
+        maxDepth: 32,
+        interactiveOnly: false,
+        includeOffscreen: false
+    ))
+    let root = try #require(snapshot.elements.first)
+
+    let pinned = try await reader.pin(root)
+    #expect(pinned.id != root.id)
+    #expect(ElementIdentity.mismatch(approved: root, live: pinned) == nil)
+
+    var other = root
+    other.title = "another control"
+    await #expect(throws: ApprovedElementError.changed(root.id, attribute: "title")) {
+        _ = try await reader.pin(other)
+    }
+}
+
+/// Finding V2: the approved text and the one now recorded under its id differ only in their value, as the
+/// latest snapshot may have been replaced since the approval. Decided before any accessibility request.
+@Test func pinRefusesUntitledTextWhoseValueChangedSinceTheApproval() async {
+    let reader = AXAccessibilityReader(
+        nowNanoseconds: { DispatchTime.now().uptimeNanoseconds },
+        environment: AccessibilityProcessEnvironment(
+            isProcessTrusted: { true },
+            frontmostApplication: { nil },
+            isOwnProcessActive: { false },
+            windows: { [] }
+        )
+    )
+    let id = ElementID(rawValue: "e5")
+    let app = AppRef(bundleID: "com.example", name: "Example", pid: 1)
+    let approved = ScreenElement(
+        id: id, role: .staticText, rawRole: "AXStaticText", value: "Confirmar envio",
+        frame: Rect(x: 0, y: 0, width: 100, height: 20), app: app
+    )
+    var recorded = approved
+    recorded.value = "Apagar tudo"
+    reader.testingRecord(
+        AccessibilitySnapshot(app: app, windowTitle: nil, elements: [recorded], capturedAt: Date(), focusedElement: nil),
+        handles: [id: AXUIElementCreateApplication(1)]
+    )
+
+    await #expect(throws: ApprovedElementError.changed(id, attribute: "value")) {
+        _ = try await reader.pin(approved)
+    }
+}
+
+@Test func ancestryIsStrictAndEndsOnACycle() {
+    let parents = [4: 3, 3: 2, 2: 1, 9: 8, 8: 9]
+    func contains(_ element: Int, _ descendant: Int) -> Bool {
+        AccessibilityAncestry.contains(element, descendant: descendant, parent: { parents[$0] }, isSame: ==)
+    }
+    #expect(contains(1, 4))
+    #expect(contains(3, 4))
+    // Something that contains the approved element, or sits beside it, is in front of it.
+    #expect(!contains(4, 1))
+    #expect(!contains(4, 4))
+    #expect(!contains(1, 9))
+}
+
+@Test(
+    .tags(.requiresTCC),
+    .enabled(if: AXIsProcessTrusted(), "Accessibility control permission is required")
+)
+func pinningAgainKeepsTheHandleAfterANewSnapshot() async throws {
+    let reader = AXAccessibilityReader()
+    let app = try #require(try await reader.frontmostApplication())
+    let query = AccessibilityQuery(
+        app: app, maxElements: 20, maxDepth: 32, interactiveOnly: false, includeOffscreen: false
+    )
+    let root = try #require(try await reader.snapshot(query).elements.first)
+    let pinned = try await reader.pin(root)
+    _ = try await reader.snapshot(query)
+    #expect(try await reader.pin(pinned).id == pinned.id)
+}

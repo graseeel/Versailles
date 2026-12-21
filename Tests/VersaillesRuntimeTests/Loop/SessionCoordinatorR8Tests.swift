@@ -2,7 +2,7 @@ import Foundation
 import Testing
 import VersaillesCore
 import VersaillesPlatform
-import VersaillesRuntime
+@testable import VersaillesRuntime
 import VersaillesTestSupport
 
 // MARK: - R8 doubles
@@ -67,9 +67,10 @@ private func makeR8Coordinator(
         turnTimeLimit: .milliseconds(120),
         interruptedDisplayDuration: .milliseconds(60)
     )
-) -> (coordinator: SessionCoordinator, journal: ActionJournal, eventBus: EventBus) {
+) -> (coordinator: SessionCoordinator, journal: ActionJournal, eventBus: EventBus, time: ManualTimeSource) {
     let journal = ActionJournal()
     let bus = EventBus()
+    let time = ManualTimeSource()
     return (SessionCoordinator(
         dependencies: .init(
             router: router,
@@ -81,8 +82,9 @@ private func makeR8Coordinator(
             journal: journal,
             eventBus: bus
         ),
-        configuration: configuration
-    ), journal, bus)
+        configuration: configuration,
+        timeSource: time.source
+    ), journal, bus, time)
 }
 
 /// Router that answers a batch route immediately (turn 1), so the turn parks
@@ -101,7 +103,7 @@ private actor ImmediateLocalRouter: TurnRouter {
     }
 }
 
-@Suite("SessionCoordinator R8 (Sévigné re-review 7)", .serialized)
+@Suite("SessionCoordinator R8 (re-review 7)", .serialized)
 struct SessionCoordinatorR8Tests {
     // MARK: L-R7-1 (PROBE 5 promoted) -- voice failure after watchdog expiry
 
@@ -111,12 +113,13 @@ struct SessionCoordinatorR8Tests {
         let router = ParkedRouteThenLocalRouter()
         let voice = ParkableVoice()
         let harness = makeR8Coordinator(router: router, observer: observer, voice: voice)
+        let time = harness.time
         let collector = await EventCollector(bus: harness.eventBus)
 
-        // Turn 1 parks inside the router; the 120 ms watchdog expires it.
+        // Turn 1 parks inside the router; the watchdog (manual time) expires it once the test lets it.
         let turn1 = Task { await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("devagar")) }
         #expect(await router.routeLatch.waitUntilEntered())
-        let expired = await waitUntil(timeout: .seconds(5)) {
+        let expired = await time.advanceUntil {
             await harness.coordinator.state == .idle
         }
         #expect(expired)
@@ -153,12 +156,13 @@ struct SessionCoordinatorR8Tests {
         let step = LoopTestFixtures.step(.wait(milliseconds: 1))
         let router = ImmediateLocalRouter(steps: [step], spokenReply: "feito")
         let harness = makeR8Coordinator(router: router, observer: observer, voice: voice)
+        let time = harness.time
 
-        // Turn 1 executes its step, then parks inside `speakReply` while the
-        // 120 ms watchdog expires it. Its bounded cleanup runs exactly once.
+        // Turn 1 executes its step, then parks inside `speakReply` until the
+        // watchdog (manual time) expires it. Its bounded cleanup runs exactly once.
         let turn1 = Task { await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("executa lote")) }
         #expect(await voice.speakLatch.waitUntilEntered())
-        let expired = await waitUntil(timeout: .seconds(5)) {
+        let expired = await time.advanceUntil {
             await harness.coordinator.state == .idle
         }
         #expect(expired)

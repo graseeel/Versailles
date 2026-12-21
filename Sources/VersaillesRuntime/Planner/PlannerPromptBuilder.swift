@@ -25,6 +25,9 @@ public struct PlannerPromptConfiguration: Hashable, Sendable {
     public var temperature: Double?
     public var reasoningEffort: String?
     public var stopSequences: [String]
+    /// The sites whose search pages the planner is told about (`SearchSites.standard`). The list is
+    /// rendered into the fixed part of the system prompt, so it is the same bytes on every call (prefix cache).
+    public var searchSites: [SearchSite]
 
     public init(
         snapshotTokenBudget: Int = 1_200,
@@ -39,7 +42,8 @@ public struct PlannerPromptConfiguration: Hashable, Sendable {
         maxOutputTokens: Int? = nil,
         temperature: Double? = 0,
         reasoningEffort: String? = nil,
-        stopSequences: [String] = []
+        stopSequences: [String] = [],
+        searchSites: [SearchSite] = SearchSites.standard
     ) {
         self.snapshotTokenBudget = snapshotTokenBudget
         self.promptTokenBudget = promptTokenBudget
@@ -54,6 +58,7 @@ public struct PlannerPromptConfiguration: Hashable, Sendable {
         self.temperature = temperature
         self.reasoningEffort = reasoningEffort
         self.stopSequences = stopSequences
+        self.searchSites = searchSites
     }
 }
 
@@ -112,6 +117,40 @@ public struct PlannerPromptBuilder: Sendable {
         )
     }
 
+    /// What the planner may do and how a multi-step request flows, when the budget has room for it.
+    ///
+    /// Tight budgets (below `taskHintsMinimumPromptBudget`) drop these hints first and keep the prompt as it
+    /// was: the contract and the grammar never shrink. The parser accepts `cannot` either way.
+    private var taskHints: String {
+        guard configuration.promptTokenBudget >= Self.taskHintsMinimumPromptBudget else { return "" }
+        return """
+
+        - You can do any multi-step task here; the safety gate checks risky steps. Write every step this screen allows, one per line (each runs on arrival); stop without done when the next needs the screen an action leaves (you get it). <history> lists steps done: never repeat them. Web search: open-url a search page below with TERMS filled in; in a browser, press cmd+l to type an address. If impossible, end with cannot "REASON" (short, specific).\(searchPages)
+        """
+    }
+
+    /// The search pages of `configuration.searchSites`, one per line, generated from the table: no site is
+    /// named in the prompt's own text. Part of the fixed prefix, so it never depends on the request.
+    var searchPages: String {
+        let templates = configuration.searchSites.compactMap(Self.searchTemplate)
+        guard !templates.isEmpty else { return "" }
+        return "\n  Search pages: " + templates.joined(separator: " ")
+    }
+
+    /// A site's search page with `TERMS` where the words go; nil for an address that is not absolute https.
+    static func searchTemplate(_ site: SearchSite) -> String? {
+        let template: String
+        switch site.page {
+        case let .queryItem(base, name): template = "\(base)?\(name)=TERMS"
+        case let .pathSlug(base): template = "\(base)TERMS-WITH-HYPHENS"
+        }
+        guard template.hasPrefix("https://"), !template.contains(where: \.isWhitespace) else { return nil }
+        return template
+    }
+
+    /// Smallest prompt budget, in estimated tokens, that carries `taskHints`.
+    static let taskHintsMinimumPromptBudget = 2_000
+
     private var systemInstructions: String {
         """
         You are Versailles's streaming action planner. Convert the user's final request into canonical action lines.
@@ -126,7 +165,7 @@ public struct PlannerPromptBuilder: Sendable {
         - Plan at most \(max(0, configuration.maxSteps)) action steps within the \(max(1, configuration.turnTimeLimitSeconds))-second turn budget.
         - Prefer element targets when a suitable element exists; use coordinates only when no element reference is suitable.
         - Do not use ask for safety confirmation; the runtime safety gate handles approval.
-        - If you ask, phrase the question in the user's language and locale.
+        - If you ask, phrase the question in the user's language and locale.\(taskHints)
 
         CANONICAL ACTION GRAMMAR:
         click TARGET [left|right|middle] [xN]
@@ -167,7 +206,7 @@ public struct PlannerPromptBuilder: Sendable {
     ) -> String {
         let redactedTranscript = privacyRedactor.redactTranscript(transcript).transcript
         let redactedSnapshot = privacyRedactor.redactAccessibilitySnapshot(snapshot).snapshot
-        // Union of both secure-field detectors: this builder's heuristic and Vauban's
+        // Union of both secure-field detectors: this builder's heuristic and the safety gate's
         // redactor (which nils secure values). Either one firing masks the value as
         // <secure>; values always come from the redacted snapshot, never the original.
         let redactedValuesByID = Dictionary(zip(snapshot.elements, redactedSnapshot.elements).map { pair in
@@ -193,8 +232,20 @@ public struct PlannerPromptBuilder: Sendable {
         let systemCost = Self.estimatedTokens(systemInstructions)
         let flexibleCapacity = max(0, promptBudget - systemCost)
 
+        let rawTranscriptText: String
+        if redactedTranscript.mentionedApplications.isEmpty {
+            rawTranscriptText = redactedTranscript.text
+        } else {
+            let tagged = redactedTranscript.mentionedApplications.map { app in
+                let displayName = privacyRedactor.redactText(app.displayName).text
+                let bundleID = privacyRedactor.redactText(app.bundleID).text
+                return "\(displayName) (bundle: \(bundleID))"
+            }.joined(separator: ", ")
+            rawTranscriptText = "\(redactedTranscript.text)\n[mentioned apps: \(tagged)]"
+        }
+
         let transcriptLimit = min(max(0, configuration.transcriptTokenBudget), flexibleCapacity / 2)
-        var transcriptText = truncatedToEstimatedTokens(redactedTranscript.text, tokenBudget: transcriptLimit)
+        var transcriptText = truncatedToEstimatedTokens(rawTranscriptText, tokenBudget: transcriptLimit)
         let transcriptReservation = Self.estimatedTokens(transcriptText)
 
         let historyCandidates = redactedHistoryLines(from: actionHistory)
@@ -424,7 +475,7 @@ public struct PlannerPromptBuilder: Sendable {
             var bestText = ""
             while low <= high {
                 let middle = (low + high) / 2
-                let candidate = truncatedToEstimatedTokens(redactedTranscript.text, tokenBudget: middle)
+                let candidate = truncatedToEstimatedTokens(rawTranscriptText, tokenBudget: middle)
                 if fits(transcriptText: candidate, historyLines: historySelection.lines, elementBudget: 0, sortedCandidates: []) {
                     bestText = candidate
                     low = middle + 1

@@ -1,5 +1,19 @@
 import Foundation
 
+/// An application explicitly tagged by the user with `@` in text input.
+///
+/// Only the applications chosen by the user travel with the transcript; the
+/// installed-application catalog itself stays local on the Mac.
+public struct MentionedApplication: Hashable, Codable, Sendable {
+    public var bundleID: String
+    public var displayName: String
+
+    public init(bundleID: String, displayName: String) {
+        self.bundleID = bundleID
+        self.displayName = displayName
+    }
+}
+
 /// One transcript update for a user utterance.
 public struct Transcript: Hashable, Codable, Sendable {
     public var id: UUID
@@ -10,6 +24,8 @@ public struct Transcript: Hashable, Codable, Sendable {
     public var startedAt: Date
     public var updatedAt: Date
     public var providerID: String
+    /// Applications explicitly tagged with `@` by the user (only the chosen ones, never the full catalog).
+    public var mentionedApplications: [MentionedApplication]
 
     public init(
         id: UUID,
@@ -19,7 +35,8 @@ public struct Transcript: Hashable, Codable, Sendable {
         confidence: Double? = nil,
         startedAt: Date,
         updatedAt: Date,
-        providerID: String
+        providerID: String,
+        mentionedApplications: [MentionedApplication] = []
     ) {
         self.id = id
         self.text = text
@@ -29,6 +46,39 @@ public struct Transcript: Hashable, Codable, Sendable {
         self.startedAt = startedAt
         self.updatedAt = updatedAt
         self.providerID = providerID
+        self.mentionedApplications = mentionedApplications
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, text, isFinal, locale, confidence, startedAt, updatedAt, providerID, mentionedApplications
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        text = try container.decode(String.self, forKey: .text)
+        isFinal = try container.decode(Bool.self, forKey: .isFinal)
+        locale = try container.decode(String.self, forKey: .locale)
+        confidence = try container.decodeIfPresent(Double.self, forKey: .confidence)
+        startedAt = try container.decode(Date.self, forKey: .startedAt)
+        updatedAt = try container.decode(Date.self, forKey: .updatedAt)
+        providerID = try container.decode(String.self, forKey: .providerID)
+        mentionedApplications = try container.decodeIfPresent([MentionedApplication].self, forKey: .mentionedApplications) ?? []
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(text, forKey: .text)
+        try container.encode(isFinal, forKey: .isFinal)
+        try container.encode(locale, forKey: .locale)
+        try container.encodeIfPresent(confidence, forKey: .confidence)
+        try container.encode(startedAt, forKey: .startedAt)
+        try container.encode(updatedAt, forKey: .updatedAt)
+        try container.encode(providerID, forKey: .providerID)
+        if !mentionedApplications.isEmpty {
+            try container.encode(mentionedApplications, forKey: .mentionedApplications)
+        }
     }
 }
 

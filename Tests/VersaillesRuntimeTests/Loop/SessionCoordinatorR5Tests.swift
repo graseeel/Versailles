@@ -2,10 +2,10 @@ import Foundation
 import Testing
 import VersaillesCore
 import VersaillesPlatform
-import VersaillesRuntime
+@testable import VersaillesRuntime
 import VersaillesTestSupport
 
-// MARK: - R5 doubles (promoted from Saint-Simon RR2 probes)
+// MARK: - R5 doubles (promoted from review RR2 probes)
 
 /// Observer whose teardown parks on a latch (ignoring cancellation) until the
 /// test releases it: proves the watchdog by event order, never by the clock.
@@ -39,9 +39,10 @@ private func makeR5Coordinator(
     observer: any Observer = FakeObserver(),
     voice: any VoiceIO = FakeVoiceIO(),
     gate: any StepGate = FakeStepGate()
-) -> (coordinator: SessionCoordinator, journal: ActionJournal, eventBus: EventBus) {
+) -> (coordinator: SessionCoordinator, journal: ActionJournal, eventBus: EventBus, time: ManualTimeSource) {
     let journal = ActionJournal()
     let bus = EventBus()
+    let time = ManualTimeSource()
     return (SessionCoordinator(
         dependencies: .init(
             router: router,
@@ -56,11 +57,12 @@ private func makeR5Coordinator(
         configuration: .init(
             turnTimeLimit: .milliseconds(120),
             interruptedDisplayDuration: .milliseconds(60)
-        )
-    ), journal, bus)
+        ),
+        timeSource: time.source
+    ), journal, bus, time)
 }
 
-@Suite("SessionCoordinator R5 (Saint-Simon re-review 2)", .serialized)
+@Suite("SessionCoordinator R5", .serialized)
 struct SessionCoordinatorR5Tests {
     // MARK: L-R4-1 -- unknown generation fails closed (matrix 2x5 promoted from RR2 probe)
 
@@ -149,6 +151,7 @@ struct SessionCoordinatorR5Tests {
         // Deterministic order: the gate parks, the watchdog fires, runTurn returns
         // with the voice latch still unreleased (proof by order, not the clock).
         #expect(await gateLatch.waitUntilEntered())
+        await harness.time.expireWatchdog()
         await turn.value
         #expect(await speakLatch.waitUntilEntered(), "terminal notice should have entered the parked voice")
         #expect(await executor.executedSteps.isEmpty)
@@ -178,6 +181,7 @@ struct SessionCoordinatorR5Tests {
         let harness = makeR5Coordinator(router: router, executor: executor, observer: observer, gate: gate)
         let turn = Task { await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("devagar")) }
         #expect(await gateLatch.waitUntilEntered())
+        await harness.time.expireWatchdog()
         await turn.value
         // Order proof: runTurn already returned while the observer teardown latch
         // is held (entered but unreleased) -- the watchdog never awaited it.
@@ -289,7 +293,7 @@ struct SessionCoordinatorR5Tests {
     }
 }
 
-/// Observer double exposing the real `DetailedObserver.hitTest` surface (item A, Le Nôtre).
+/// Observer double exposing the real `DetailedObserver.hitTest` surface (item A, the observation layer).
 private actor HitTestObserver: DetailedObserver {
     private let update: ObservationUpdate
     private let hits: [Point: ObservedHit]

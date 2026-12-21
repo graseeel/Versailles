@@ -3,7 +3,7 @@ import VersaillesCore
 
 /// Shared mapping between the portable decision contracts and wire payloads.
 ///
-/// Wire facts measured live (Saint-Simon review of 1b, `revisao-1b-colbert.md`):
+/// Wire facts measured live (review of 1b):
 /// - `score` requires `criteria` as a **flat list of level strings**
 ///   (2–255 levels), never a plain string and never nested under a `score`
 ///   key — a string criteria is rejected 422/400 by both APIs.
@@ -87,7 +87,7 @@ enum DecisionSupport {
     /// Splits the contract's flat `criteria` string into score levels.
     ///
     /// The contract carries one `String?`; the wire needs a list of 2–255
-    /// level names. Convention (documented in notas-2): one level per
+    /// level names. Convention: one level per
     /// line, with `;` also accepted as separator. Fewer than 2 levels (or
     /// more than 255) fails pre-flight with `invalidInput` — the server
     /// would reject it anyway.

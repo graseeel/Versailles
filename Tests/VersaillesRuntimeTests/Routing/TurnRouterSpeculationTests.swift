@@ -48,7 +48,7 @@ struct TurnRouterSpeculationTests {
 
     @Test func speculationPreparesDecisionBatchWithScreenImage() {
         // Image-capable provider: the batch carries the image + box question
-        // (Le Brun extra 2 capability filter).
+        //.
         let provider = FakeDecisionProvider(
             answers: [:],
             capabilities: [.decisionNoul, .decisionChoice, .decisionBox, .imageInput]

@@ -60,6 +60,9 @@ public struct GenerationUsage: Hashable, Codable, Sendable {
     public var total: Duration
     /// The reasoning effort the request that produced this answer carried (nil: none was sent).
     public var reasoningEffort: String?
+    /// Input tokens the provider served from its prompt cache (OpenAI `cached_tokens`, Anthropic
+    /// `cache_read_input_tokens`, Gemini `cachedContentTokenCount`); nil when the answer did not say.
+    public var cachedInputTokens: Int?
 
     public init(
         model: String,
@@ -67,7 +70,8 @@ public struct GenerationUsage: Hashable, Codable, Sendable {
         outputTokens: Int? = nil,
         timeToFirstToken: Duration? = nil,
         total: Duration,
-        reasoningEffort: String? = nil
+        reasoningEffort: String? = nil,
+        cachedInputTokens: Int? = nil
     ) {
         self.model = model
         self.inputTokens = inputTokens
@@ -75,6 +79,7 @@ public struct GenerationUsage: Hashable, Codable, Sendable {
         self.timeToFirstToken = timeToFirstToken
         self.total = total
         self.reasoningEffort = reasoningEffort
+        self.cachedInputTokens = cachedInputTokens
     }
 }
 
@@ -88,4 +93,10 @@ public enum GenerationEvent: Hashable, Codable, Sendable {
 public protocol GeneratorProvider: Provider {
     /// Starts a generation; cancelling the consuming task cancels the HTTP request.
     func generate(_ request: GenerationRequest) -> AsyncThrowingStream<GenerationEvent, Error>
+    /// Opens the provider's transport without generating text or incurring model usage.
+    func warmUp() async
+}
+
+public extension GeneratorProvider {
+    func warmUp() async {}
 }

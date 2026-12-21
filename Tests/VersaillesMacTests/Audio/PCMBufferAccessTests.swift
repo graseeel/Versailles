@@ -4,7 +4,7 @@ import Testing
 @testable import VersaillesMac
 import VersaillesCore
 
-// Dangeau residual A4 (probe M1): a NaN sample became full scale (+32767)
+// residual A4 (probe M1): a NaN sample became full scale (+32767)
 // because min/max against NaN return the extreme. NaN must be silence (0);
 // positive/negative infinity saturate.
 

@@ -39,7 +39,7 @@ private actor RedactionRecordingDecisionProvider: DecisionProvider {
     func recordedRequests() -> [DecisionRequest] { recorded }
 }
 
-/// R6 (Sévigné finding 3): decision evidence must never carry a secure
+/// R6: decision evidence must never carry a secure
 /// field's placeholder or value, and every serialized text channel (app
 /// name, labels, titles, placeholders, utterance) passes through the
 /// `PrivacyRedactor` before reaching the decision provider.
@@ -80,7 +80,7 @@ struct DecisionRedactionTests {
         )
     }
 
-    /// The Sévigné probe, verbatim: a secure field whose placeholder and
+    /// The probe, verbatim: a secure field whose placeholder and
     /// value are both secret must serialize with neither.
     @Test("secure-field probe: placeholder and value never reach the provider")
     func secureProbe() {
@@ -248,7 +248,7 @@ struct DecisionRedactionTests {
         #expect(!evidenceText.contains("TOP_SECRET_VALUE"))
     }
 
-    // L-R5-2 (Sévigné, rodada 3): the Bontemps port now carries
+    // L-R5-2: the the loop port now carries
     // `RoutingContext.observationMetadata`, and the conformance must forward
     // it. These tests drive the port (`TurnRouter`), never the direct API or
     // `serializeSnapshot`. The element is neutral — no title/label, an

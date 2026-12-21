@@ -72,7 +72,7 @@ public enum SurfaceClassifier {
         return matchesAnyTokenPhrase(labelEvidence, secureLabelTerms)
     }
 
-    /// Secure text entry derived from Le Nôtre's raw focused-element metadata, preserving
+    /// Secure text entry derived from the observation layer's raw focused-element metadata, preserving
     /// protection even when the focused element was pruned from the planner-facing snapshot.
     public static func isSecureFocusedElement(_ focused: ObservedFocusedElement?) -> Bool {
         guard let focused else { return false }
@@ -84,10 +84,8 @@ public enum SurfaceClassifier {
     /// True for terminal emulators where typed text is interpreted as shell commands.
     public static func isShellSurface(app: AppRef?) -> Bool {
         guard let app else { return false }
-        if let bundleID = app.bundleID?.lowercased(), shellBundleIDs.contains(bundleID) {
-            return true
-        }
-        return shellProcessNames.contains(app.name.lowercased())
+        if KnownApplications.isTerminal(app.bundleID) { return true }
+        return KnownApplications.terminalNames.contains(app.name.lowercased())
     }
 
     /// True for System Settings / System Preferences surfaces.
@@ -100,16 +98,8 @@ public enum SurfaceClassifier {
     /// True for dedicated password-manager applications, including Apple Passwords.
     public static func isPasswordManagerSurface(app: AppRef?) -> Bool {
         guard let app else { return false }
-        if let bundleID = app.bundleID?.lowercased() {
-            if passwordManagerBundleIDs.contains(bundleID) {
-                return true
-            }
-            for needle in passwordManagerBundleNeedles where bundleID.contains(needle) {
-                return true
-            }
-        }
-        let name = app.name.lowercased()
-        return passwordManagerProcessNames.contains(name)
+        if KnownApplications.isPasswordManager(app.bundleID) { return true }
+        return KnownApplications.passwordManagerNames.contains(app.name.lowercased())
     }
 
     /// True for the privileged system dialogs owned by SecurityAgent, TCC, LocalAuthentication,
@@ -301,33 +291,7 @@ public enum SurfaceClassifier {
 
     // MARK: - Deterministic lookup tables
 
-    private static let shellBundleIDs: Set<String> = [
-        "com.apple.terminal",
-        "com.googlecode.iterm2",
-        "dev.warpterminal.warp-stable",
-        "io.alacritty",
-        "org.alacritty",
-        "net.kovidgoyal.kitty",
-        "com.github.wez.wezterm",
-        "co.hypercare.hyper",
-        "com.mitchellh.ghostty",
-    ]
-
-    private static let shellProcessNames: Set<String> = [
-        "terminal", "iterm2", "iterm", "warp", "alacritty", "kitty", "wezterm", "hyper", "ghostty",
-    ]
-
-    private static let passwordManagerBundleIDs: Set<String> = [
-        "com.apple.passwords",
-    ]
-
-    private static let passwordManagerBundleNeedles: [String] = [
-        "1password", "bitwarden", "lastpass", "dashlane", "keepass", "keychain",
-    ]
-
-    private static let passwordManagerProcessNames: Set<String> = [
-        "1password", "bitwarden", "lastpass", "dashlane", "keychain access", "passwords", "senhas",
-    ]
+    // Terminal and password-manager lists: `KnownApplications` (Core), one copy for every classifier.
 
     /// Lowercased exact bundle ID of SecurityAgent (compared case-insensitively).
     private static let securityAgentBundleID = "com.apple.securityagent"

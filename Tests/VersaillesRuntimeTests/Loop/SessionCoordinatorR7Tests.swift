@@ -2,14 +2,14 @@ import Foundation
 import Testing
 import VersaillesCore
 import VersaillesPlatform
-import VersaillesRuntime
+@testable import VersaillesRuntime
 import VersaillesTestSupport
 
 // MARK: - R7 doubles
 
 /// Router whose first call parks on a latch and then throws `CancellationError`
 /// (the watchdog-abandoned body), while later calls answer immediately: the
-/// deterministic shape of Sévigné's L-R6-1 probe.
+/// deterministic shape of the L-R6-1 probe.
 private actor AbandonedRouteRouter: TurnRouter {
     let routeLatch = LoopLatch()
     private(set) var routeCallCount = 0
@@ -29,9 +29,10 @@ private func makeR7Coordinator(
     observer: any Observer = FakeObserver(),
     overlay: LoopFakeOverlay = LoopFakeOverlay(),
     voice: FakeVoiceIO = FakeVoiceIO()
-) -> (coordinator: SessionCoordinator, journal: ActionJournal, eventBus: EventBus, voice: FakeVoiceIO) {
+) -> (coordinator: SessionCoordinator, journal: ActionJournal, eventBus: EventBus, voice: FakeVoiceIO, time: ManualTimeSource) {
     let journal = ActionJournal()
     let bus = EventBus()
+    let time = ManualTimeSource()
     let coordinator = SessionCoordinator(
         dependencies: .init(
             router: router,
@@ -46,9 +47,10 @@ private func makeR7Coordinator(
         configuration: .init(
             turnTimeLimit: .milliseconds(120),
             interruptedDisplayDuration: .milliseconds(60)
-        )
+        ),
+        timeSource: time.source
     )
-    return (coordinator, journal, bus, voice)
+    return (coordinator, journal, bus, voice, time)
 }
 
 @Suite("SessionCoordinator R7 (CI closure)", .serialized)
@@ -60,12 +62,13 @@ struct SessionCoordinatorR7Tests {
         let observer = FakeObserver()
         let router = AbandonedRouteRouter()
         let harness = makeR7Coordinator(router: router, observer: observer)
+        let time = harness.time
 
-        // Turn 1 parks inside the router; the 120 ms watchdog expires it and its
-        // own bounded cleanup runs exactly once.
+        // Turn 1 parks inside the router; the watchdog (on manual time, so it fires only when the test
+        // says) expires it and its own bounded cleanup runs exactly once.
         let turn1 = Task { await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("devagar")) }
         #expect(await router.routeLatch.waitUntilEntered())
-        let expired = await waitUntil(timeout: .seconds(5)) {
+        let expired = await time.advanceUntil {
             await harness.coordinator.state == .idle
         }
         #expect(expired)
@@ -95,7 +98,7 @@ struct SessionCoordinatorR7Tests {
         await harness.coordinator.stop()
     }
 
-    // MARK: Voice failure mid-listening -- VoiceIO.errors wire (Dangeau R6 extra)
+    // MARK: Voice failure mid-listening -- VoiceIO.errors wire
 
     @Test("Voice failure during listening publishes .failure and leaves .listening")
     func voiceFailureDuringListeningPublishesError() async {

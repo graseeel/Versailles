@@ -25,7 +25,7 @@ public enum UndoStrategy: Hashable, Codable, Sendable {
 /// User-provided text from `typeText` and `setValue` (as well as any `previousValue` for undo)
 /// is never stored on `JournalEntry`, so `Codable`, `description`, `debugDescription`, and `dump`
 /// only expose action kind, target, and character length.
-public struct JournalEntry: Identifiable, Hashable, Codable, Sendable, CustomStringConvertible, CustomDebugStringConvertible {
+public struct JournalEntry: Identifiable, Hashable, Codable, Sendable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
     public var id: UUID
     public var stepID: UUID
     public var origin: ActionOrigin
@@ -40,6 +40,51 @@ public struct JournalEntry: Identifiable, Hashable, Codable, Sendable, CustomStr
     public var interruptSource: InterruptSource?
     public var undoStrategy: UndoStrategy
     public var undone: Bool
+    /// How the action reached the screen (accessibility, keys or the real mouse); nil when it touched none
+    /// (waiting, opening an app) or when the caller did not say.
+    public var inputLevel: InputLevel?
+    /// Application identity returned by the controller; omitted from coded and printed summaries.
+    public var openedApplication: AppRef?
+
+    private enum CodingKeys: String, CodingKey {
+        case id, stepID, origin, risk, redactedLine, outcome, effectApplied
+        case duration, recordedAt, interruptSource, undoStrategy, undone, inputLevel
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        stepID = try container.decode(UUID.self, forKey: .stepID)
+        origin = try container.decode(ActionOrigin.self, forKey: .origin)
+        risk = try container.decodeIfPresent(RiskLevel.self, forKey: .risk)
+        redactedLine = try container.decodeIfPresent(String.self, forKey: .redactedLine)
+        outcome = try container.decode(ActionOutcome.self, forKey: .outcome)
+        effectApplied = try container.decode(Bool.self, forKey: .effectApplied)
+        duration = try container.decode(Duration.self, forKey: .duration)
+        recordedAt = try container.decode(Date.self, forKey: .recordedAt)
+        interruptSource = try container.decodeIfPresent(InterruptSource.self, forKey: .interruptSource)
+        undoStrategy = try container.decode(UndoStrategy.self, forKey: .undoStrategy)
+        undone = try container.decode(Bool.self, forKey: .undone)
+        inputLevel = try container.decodeIfPresent(InputLevel.self, forKey: .inputLevel)
+        openedApplication = nil
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(stepID, forKey: .stepID)
+        try container.encode(origin, forKey: .origin)
+        try container.encodeIfPresent(risk, forKey: .risk)
+        try container.encodeIfPresent(redactedLine, forKey: .redactedLine)
+        try container.encode(outcome, forKey: .outcome)
+        try container.encode(effectApplied, forKey: .effectApplied)
+        try container.encode(duration, forKey: .duration)
+        try container.encode(recordedAt, forKey: .recordedAt)
+        try container.encodeIfPresent(interruptSource, forKey: .interruptSource)
+        try container.encode(undoStrategy, forKey: .undoStrategy)
+        try container.encode(undone, forKey: .undone)
+        try container.encodeIfPresent(inputLevel, forKey: .inputLevel)
+    }
 
     /// Convenience indicating whether this entry currently supports undo.
     public var isUndoable: Bool {
@@ -78,6 +123,23 @@ public struct JournalEntry: Identifiable, Hashable, Codable, Sendable, CustomStr
 
     public var description: String { redactedSummary }
     public var debugDescription: String { redactedSummary }
+    public var customMirror: Mirror {
+        Mirror(self, children: [
+            "id": id,
+            "stepID": stepID,
+            "origin": origin,
+            "risk": risk as Any,
+            "redactedLine": redactedLine as Any,
+            "outcome": outcome,
+            "effectApplied": effectApplied,
+            "duration": duration,
+            "recordedAt": recordedAt,
+            "interruptSource": interruptSource as Any,
+            "undoStrategy": undoStrategy,
+            "undone": undone,
+            "inputLevel": inputLevel as Any,
+        ])
+    }
 
     public init(
         id: UUID = UUID(),
@@ -91,7 +153,9 @@ public struct JournalEntry: Identifiable, Hashable, Codable, Sendable, CustomStr
         recordedAt: Date = Date(),
         interruptSource: InterruptSource? = nil,
         undoStrategy: UndoStrategy,
-        undone: Bool = false
+        undone: Bool = false,
+        inputLevel: InputLevel? = nil,
+        openedApplication: AppRef? = nil
     ) {
         self.id = id
         self.stepID = stepID
@@ -105,6 +169,8 @@ public struct JournalEntry: Identifiable, Hashable, Codable, Sendable, CustomStr
         self.interruptSource = interruptSource
         self.undoStrategy = undoStrategy
         self.undone = undone
+        self.inputLevel = inputLevel
+        self.openedApplication = openedApplication
     }
 }
 
@@ -144,7 +210,9 @@ public actor ActionJournal {
         recordedAt: Date = Date(),
         interruptSource: InterruptSource? = nil,
         previousValue: String? = nil,
-        effectApplied: Bool? = nil
+        effectApplied: Bool? = nil,
+        inputLevel: InputLevel? = nil,
+        openedApplication: AppRef? = nil
     ) -> JournalEntry {
         let didApply = effectApplied ?? (outcome == .success)
         let strategy = Self.determineUndoStrategy(
@@ -167,7 +235,9 @@ public actor ActionJournal {
             recordedAt: recordedAt,
             interruptSource: interruptSource,
             undoStrategy: strategy,
-            undone: false
+            undone: false,
+            inputLevel: inputLevel,
+            openedApplication: openedApplication
         )
 
         var payloadByteCount = 0

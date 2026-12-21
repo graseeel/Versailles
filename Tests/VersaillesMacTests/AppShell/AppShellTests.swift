@@ -62,7 +62,7 @@ private struct Fixture {
         -> SessionAssembly {
         SessionAssembly(screen: screen, accessibility: FakeAccessibilityReader(snapshots: [tree]),
             input: input, applications: apps, microphone: microphone, speakers: FakeAudioOutput(), overlay: overlay,
-            observer: observer, gateEnrichment: enrichment)
+            observer: observer, gateEnrichment: enrichment, confirmationPreferences: InMemoryConfirmationPreferencesStore())
     }
 
     func connectChatGPT() async throws {
@@ -233,17 +233,19 @@ struct AppShellTests {
         await session.start()
         let completed = await TurnCompletion.run(transcript(), using: session)
         await session.stop()
-        #expect(completed == approve)
+        // A shortcut goes to the application in front, so an unknown focus does not stop it once confirmed.
+        let pressed = approve
+        #expect(completed == pressed)
         let combo = try KeyCombo(key: "w", modifiers: [.command])
         let requests = fixture.overlay.recordedConfirmationRequests()
         #expect(requests.count == 1)
         #expect(requests.first?.risk == (knownFocus ? .medium : .high))
         #expect(requests.first?.step.action == .press(combo))
-        #expect(fixture.input.recordedPrimitives() == (approve ? [.press(combo)] : []))
+        #expect(fixture.input.recordedPrimitives() == (pressed ? [.press(combo)] : []))
         #expect(await assembly.journal.count() == 1)
         let entry = try #require(await assembly.journal.last())
         #expect(entry.origin == .planner)
-        #expect(entry.effectApplied == approve)
+        #expect(entry.effectApplied == pressed)
         if approve {
             #expect(entry.outcome == .success)
         } else {
@@ -341,9 +343,9 @@ struct AppShellTests {
         let panel = CGRect(x: -400, y: 600, width: 200, height: 100)
         let assembly = SessionAssembly(screen: FakeScreenSource(), accessibility: FakeAccessibilityReader(),
             input: fixture.input, applications: fixture.apps, microphone: fixture.microphone,
-            speakers: FakeAudioOutput(), overlay: fixture.overlay) { event, point in
+            speakers: FakeAudioOutput(), overlay: fixture.overlay, acceptsInput: { event, point in
                 event != .mouseClicked || NotchOverlay.clickInterrupts(point, panel: panel, primaryTop: 800)
-            }
+            }, confirmationPreferences: InMemoryConfirmationPreferencesStore())
         let now = Date()
         let input = AsyncStream<MacUserInputEvent> { continuation in
             continuation.yield(.mouseClicked(point: Point(x: -300, y: 150)))
@@ -1762,7 +1764,7 @@ struct AppShellPanelTests {
         let driver = CGEventInputDriver()
         let assembly = SessionAssembly(screen: FakeScreenSource(), accessibility: FakeAccessibilityReader(snapshots: [snapshot]),
             input: driver, applications: fixture.apps, microphone: fixture.microphone,
-            speakers: FakeAudioOutput(), overlay: fixture.overlay)
+            speakers: FakeAudioOutput(), overlay: fixture.overlay, confirmationPreferences: InMemoryConfirmationPreferencesStore())
         let router = await RoutingServices(registry: ProviderRegistry()).makeRouter()
         #expect(!driver.isMonitoringActive)
 

@@ -251,6 +251,16 @@ if [ "$INSTALL" -eq 1 ]; then
         echo "[package-app] Quit it first, then re-run with --install." >&2
         exit 1
     fi
+    # Keys saved by the installed build belong to its cdhash (no Team ID): a new build cannot read
+    # them. Before replacing it, the new build takes them over through the installed one
+    # (KeychainHandoff: signature checked on both sides, values only through a pipe).
+    OLD_EXEC="${INSTALL_DEST}/Contents/MacOS/Versailles"
+    if [ -x "$OLD_EXEC" ]; then
+        echo "[package-app] Handing saved keys from the installed build to the new one..."
+        if ! "$APP_DEST/Contents/MacOS/Versailles" --keychain-handoff-import "$OLD_EXEC"; then
+            echo "[package-app] WARNING: key hand-off did not complete; keys saved by the installed build may have to be entered again once in Ajustes." >&2
+        fi
+    fi
     echo "[package-app] Installing to $INSTALL_DEST..."
     mkdir -p "$INSTALL_DIR"
     rm -rf "${INSTALL_DEST}.new"

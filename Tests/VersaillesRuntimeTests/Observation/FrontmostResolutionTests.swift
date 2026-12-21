@@ -5,7 +5,7 @@ import VersaillesPlatform
 import VersaillesTestSupport
 @testable import VersaillesRuntime
 
-// A6 (Saint-Simon): the macOS reader answers `frontmostApplication() == nil` both when nothing is known
+// A6: the macOS reader answers `frontmostApplication() == nil` both when nothing is known
 // and when Versailles itself is in front. The observer reads `frontmostResolution()` instead, so "own
 // process" never degrades into "unknown" and the gate keeps recognizing its own UI.
 
@@ -145,7 +145,7 @@ struct FrontmostResolutionTests {
     @Test func ownProcessResolutionKeepsTheSelfApprovalBlock() async throws {
         let metadata = try await observedMetadata(.ownProcess(versailles))
         let snapshot = AccessibilitySnapshot(app: mail, elements: [], capturedAt: Date())
-        let gate = SafetyStepGate(ownProcessIdentity: AgentProcessIdentity(pids: [versailles.pid]))
+        let gate = SafetyStepGate(ownProcessIdentity: AgentProcessIdentity(pids: [versailles.pid]), preferencesStore: InMemoryConfirmationPreferencesStore())
         let decision = await gate.evaluate(
             step: ActionStep(id: UUID(), action: .typeText(text: "ok", into: .focused), origin: .planner),
             input: SafetyStepGateInput(snapshot: snapshot, observationMetadata: metadata, now: Date())

@@ -339,7 +339,7 @@ struct ConfigurationTests {
         #expect(loaded == updated)
     }
 
-    // MARK: - Saint-Simon Probes & Strict Schema Regressions
+    // MARK: - Review Probes & Strict Schema Regressions
 
     @Test func rejectsUnknownKeysAtEveryLevelWithoutEchoing() {
         let payloads: [(String, String, String)] = [
@@ -737,7 +737,7 @@ struct ConfigurationTests {
             platformFactories: PlatformProviderFactories()
         )
 
-        // 1. Dangeau probe: [openAI invalid (model with spaces), openAI valid] -> valid entry registers.
+        // 1. probe: [openAI invalid (model with spaces), openAI valid] -> valid entry registers.
         var invalidOpenAI = ConfiguredProvider.openAI(priority: 100)
         invalidOpenAI.model = "bad model"
         let validOpenAI = ConfiguredProvider.openAI(priority: 50)
@@ -750,7 +750,7 @@ struct ConfigurationTests {
         #expect(invalidFirstResult.issues[0].kind == .invalidConfiguration)
         #expect(!invalidFirstResult.issues[0].message.contains("Duplicate"))
 
-        // 2. Dangeau probe: [openAI disabled, openAI enabled] -> disabled entry is skipped, enabled entry registers.
+        // 2. probe: [openAI disabled, openAI enabled] -> disabled entry is skipped, enabled entry registers.
         let disabledFirstResult = await factory.build(
             configuration: ProvidersConfiguration(
                 version: 1,
@@ -843,7 +843,7 @@ struct ConfigurationTests {
     }
 
     @Test func rejectsDoubleEncodingDotDotPrefixAndIPv6ZoneIdentifiers() throws {
-        // 1. Double percent-encoding (`%25` followed by two hex digits), including Dangeau probes.
+        // 1. Double percent-encoding (`%25` followed by two hex digits), including probes.
         let doubleEncodedURLs = [
             "https://example.com/v1/%252e%252e/admin",
             "https://example.com/%252e%252e%252fadmin",
@@ -865,7 +865,7 @@ struct ConfigurationTests {
         #expect(!ConfigurationValidator.hasDoublePercentEncoding("/v1/a%252/chat"))
         #expect(ConfigurationValidator.hasDoublePercentEncoding("/v1/%252e/chat"))
 
-        // 2. Decoded segments starting with `..` (including `..;` and Dangeau probes).
+        // 2. Decoded segments starting with `..` (including `..;` and probes).
         let dotDotPrefixURLs = [
             "https://example.com/v1/..;/admin",
             "https://example.com/v1/..%3b/admin",
@@ -884,7 +884,7 @@ struct ConfigurationTests {
             }
         }
 
-        // 3. IPv6 zone identifiers (`%25` or `%` inside brackets) in any scheme, including Dangeau probes.
+        // 3. IPv6 zone identifiers (`%25` or `%` inside brackets) in any scheme, including probes.
         let ipv6ZoneURLs = [
             "https://[fe80::1%25en0]/v1",
             "https://[::1%25en0]/v1",

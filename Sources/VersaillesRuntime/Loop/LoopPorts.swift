@@ -374,9 +374,55 @@ public protocol StepGate: Sendable {
 
 /// Execution port fulfilled directly by `ActionExecutor`.
 public protocol StepExecutor: Sendable {
-    func executeStep(_ step: ActionStep) async -> ActionExecutionResult
+    /// Executes one step. `approvedTarget` is the element the gate evaluated for it (the referenced one, or
+    /// the focused one for keyboard input); an implementation must act on that element or refuse the step.
+    /// For an action at a point it is the element the hit test found there, nil when it found none.
+    func executeStep(_ step: ActionStep, approvedTarget: ScreenElement?) async -> ActionExecutionResult
+    /// The same, with what some actions need besides one element. For a drag, `approvedTarget` is under the
+    /// origin and `approvedDropTarget` under the destination. `approvedApplication` is the application in
+    /// front when the gate evaluated the step; a shortcut such as Cmd+W may only go to it.
+    func executeStep(
+        _ step: ActionStep,
+        approvedTarget: ScreenElement?,
+        approvedDropTarget: ScreenElement?,
+        approvedApplication: AppRef?
+    ) async -> ActionExecutionResult
+    /// The same, and for `open-url` the application to open the URL with; nil means its default handler.
+    func executeStep(
+        _ step: ActionStep,
+        approvedTarget: ScreenElement?,
+        approvedDropTarget: ScreenElement?,
+        approvedApplication: AppRef?,
+        openURLWith: AppRef?
+    ) async -> ActionExecutionResult
     func resetInterruptState() async
     func stopMonitoring()
+}
+
+public extension StepExecutor {
+    /// Default for executors that check neither where a drag ends nor the application in front.
+    func executeStep(
+        _ step: ActionStep,
+        approvedTarget: ScreenElement?,
+        approvedDropTarget: ScreenElement?,
+        approvedApplication: AppRef?
+    ) async -> ActionExecutionResult {
+        await executeStep(step, approvedTarget: approvedTarget)
+    }
+
+    /// Default for executors that cannot choose the application of a URL: its default handler.
+    func executeStep(
+        _ step: ActionStep,
+        approvedTarget: ScreenElement?,
+        approvedDropTarget: ScreenElement?,
+        approvedApplication: AppRef?,
+        openURLWith: AppRef?
+    ) async -> ActionExecutionResult {
+        await executeStep(
+            step, approvedTarget: approvedTarget, approvedDropTarget: approvedDropTarget,
+            approvedApplication: approvedApplication
+        )
+    }
 }
 
 extension ActionExecutor: StepExecutor {}

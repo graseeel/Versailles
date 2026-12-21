@@ -361,7 +361,7 @@ struct OnboardingTests {
         #expect(message.contains("secretRef"))
     }
 
-    // MARK: - Saint-Simon Probes & Revalidation Regressions
+    // MARK: - Review Probes & Revalidation Regressions
 
     @Test func tamperedOnboardingJSONCannotMarkStepsCompleteOnRestore() async throws {
         let dir = try makeTempDir()
@@ -710,7 +710,7 @@ struct OnboardingTests {
             .inputMonitoring: .granted,
         ])
 
-        // 1. Saint-Simon R3-b probe: forged derived fastPathOnlyMode=true WITHOUT explicit user choice
+        // 1. R3-b probe: forged derived fastPathOnlyMode=true WITHOUT explicit user choice
         // and no decision key in SecretStore -> capped at providers, fastPathOnlyMode=false, demoCompleted reset.
         let forgedFastPathJSON = """
         {
@@ -851,7 +851,7 @@ struct OnboardingTests {
             .inputMonitoring: .granted,
         ])
 
-        // Dangeau Finding 1 probe, locked as intentional design:
+        // Review finding 1 probe, locked as intentional design:
         // `fastPathOnlyUserChoice=true` with `demoCompleted=true` and no decision key
         // represents the user's explicit local-only mode. The file belongs to the user,
         // so restoring it as completed introduces no privilege escalation.

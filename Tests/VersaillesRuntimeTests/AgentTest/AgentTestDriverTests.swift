@@ -3,7 +3,7 @@ import Testing
 import VersaillesCore
 import VersaillesPlatform
 import VersaillesProviders
-import VersaillesRuntime
+@testable import VersaillesRuntime
 import VersaillesTestSupport
 
 private struct FixedAgentTestClock: AgentTestClock {
@@ -284,7 +284,7 @@ private actor DummyObserver: Observer {
 private actor RecordingStepExecutor: StepExecutor {
     var executed: [Action] = []
 
-    func executeStep(_ step: ActionStep) async -> ActionExecutionResult {
+    func executeStep(_ step: ActionStep, approvedTarget: ScreenElement?) async -> ActionExecutionResult {
         executed.append(step.action)
         return ActionExecutionResult(step: step, outcome: .success, duration: .milliseconds(5),
                                      effectApplied: true)
@@ -355,7 +355,7 @@ struct AgentTestDriverTests {
         let coordinator = SessionCoordinator(
             dependencies: .init(
                 router: ScriptedConfirmationRouter(),
-                gate: SafetyStepGate(),
+                gate: SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore()),
                 executor: executor,
                 observer: DummyObserver(),
                 voice: FakeVoiceIO(),

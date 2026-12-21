@@ -51,7 +51,7 @@ struct GlobalShortcutGrammarTests {
 
     /// The credential heuristic once refused long chords when the state was saved.
     @Test func everyChordSurvivesSavingAndLoading() throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("destouches-\(UUID().uuidString).json")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("shortcut-grammar-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: url) }
         let store = OnboardingStateStore(fileURL: url)
         let all = ["Fn"] + modifiers

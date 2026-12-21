@@ -210,7 +210,7 @@ private final class RecordingLogSink: LogSink, @unchecked Sendable {
 
 @Test(.tags(.requiresTCC)) func keychainRoundTripOverwriteSingleFallbackLogAndConcurrentSameNewKey() async throws {
     let sink = RecordingLogSink()
-    let store = KeychainSecretStore(service: "dev.versailles.tests.vauban", logSink: sink)
+    let store = KeychainSecretStore(service: "dev.versailles.tests.keychain", logSink: sink)
     let ref = SecretRef(name: "versailles.test.overwrite.\(UUID().uuidString)")
     let raceRef = SecretRef(name: "versailles.test.race.\(UUID().uuidString)")
 

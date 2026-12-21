@@ -752,7 +752,7 @@ struct PlannerPromptBuilderTests {
         #expect(user.contains("value=\"⟦secure⟧\""))
     }
 
-    // Performance regression guard (Le Vau): assembling a prompt must grow
+    // Performance regression guard: assembling a prompt must grow
     // roughly linearly with the snapshot size. The previous implementation
     // re-rendered the whole prompt on every budget probe and took ~3.5 s for
     // the 500-element shape on the development machine -- superlinear growth

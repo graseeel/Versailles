@@ -12,7 +12,7 @@ A parte portátil fica em `Sources/VersaillesRuntime/FailureReporting/`:
 - `PreparedFailureReport.preview()` mostra exatamente os bytes JSON que serão enviados;
 - `FailureReportSending` e `HTTPFailureReportSender` enviam somente depois dessa confirmação, para um endereço configurável, com limite de 256 KB e **nenhum token no app**. A sessão HTTP é efêmera, sem cache ou cookies, e recusa autenticação e redirecionamentos.
 
-A tela de aceite, o botão e a janela de revisão ficam para uma próxima etapa. O app não envia telemetria automática e não abre o GitHub no computador da pessoa.
+A tela de aceite, o botão e a janela de revisão ficam para outro agente. O app não envia telemetria automática e não abre o GitHub no computador da pessoa.
 
 ## Fluxo proposto
 

@@ -85,10 +85,14 @@ public enum Addressing: Sendable {
             "maximiza", "minimize", "maximize", "seleciona", "select", "desfaz", "desfazer", "undo",
             "refaz", "redo", "volta", "voltar", "avanca", "recarrega", "reload", "aumenta", "diminui",
             "zoom", "pajina", "pagina", "go", "turn", "mute", "save", "print", "abaixa", "tira",
-            "forca", "cola", "copia", "manda", "lembra", "cria", "liga", "call", "send", "remind",
+            "forca", "cola", "copia", "manda", "lembra", "cria", "crie", "criar", "liga", "call", "send", "remind",
             "create", "reinicia", "desliga", "ativa", "organiza", "resume", "conta", "arrasta", "procura",
             "fala", "nao", "desfaiz", "repete", "outra", "de", "nova", "next", "previous", "proxima",
-            "again", "acha", "new", "vai", "ta", "fecha"
+            "again", "acha", "new", "vai", "ta", "fecha",
+            // Imperatives of multi-step tasks (search, play, go to a site, show).
+            "pesquisa", "pesquise", "busca", "busque", "procure", "toca", "toque", "coloca", "coloque",
+            "poe", "ponha", "bota", "entra", "acessa", "acesse", "mostra", "mostre", "search", "play",
+            "find", "show", "visit"
         ]
         if verbs.contains(first) { return true }
         // Bare navigation nouns / repeat tokens count as commands in session.

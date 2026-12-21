@@ -121,7 +121,7 @@ struct DobraPanelTests {
             try await waitFor { pill?.signals.settled == true }
             checkPanels(state == .idle ? 1 : 2, interactive: state == .idle ? 0 : 1)
             #expect(pill?.detail == "token=<redacted>")
-            #expect(pill?.needsTimeline == (state == .thinking))
+            #expect(pill?.needsTimeline == false)
             if state == .listening {
                 overlay.updateAudioLevel(0.5)
                 #expect(pill?.signals.level == 0.5)

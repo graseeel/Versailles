@@ -472,6 +472,19 @@ struct MultiStepLocalWritingTests {
         #expect(await h.events.interrupts().isEmpty)
     }
 
+    /// The coordinator marks "thinking" itself, off the main thread that logs "session state=thinking": the two
+    /// apart show a busy main thread (field test 1.6, 21/12/2026: 3.0 s from the Enter to "thinking").
+    @Test func theCoordinatorMarksThinkingItself() async throws {
+        let (router, _) = engineRouter()
+        let h = await harness(
+            router: router,
+            initial: observation(app: notes, front: .external(notes), elements: [], generation: 1),
+            afterAction: { _, current in current }
+        )
+        await h.coordinator.runTurn(transcript: typed("cria uma nota"))
+        #expect(h.diagnostics.all.first?.hasPrefix("turn mark=thinking ms=") == true, "\(h.diagnostics.all)")
+    }
+
     @Test func singleLineTextFieldRefusesDirectWrite() async throws {
         let (router, generator) = engineRouter(writes: ["Leite\n"])
         let singleLine = ScreenElement(

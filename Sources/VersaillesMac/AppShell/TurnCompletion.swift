@@ -17,6 +17,26 @@ public struct TurnCompletion: Sendable {
         return await completion.succeeded()
     }
 
+    /// Whether the turn ended asking the person something (the planner's `ask`, a question that waits for its
+    /// answer). Call only after the turn returns, as `succeeded`; false when no end was buffered in time.
+    public func endedAsking() async -> Bool {
+        guard !Task.isCancelled else { return false }
+        return await withTaskGroup(of: Bool.self) { group in
+            group.addTask {
+                for await event in timing where event.stage == .turnFinished {
+                    return event.detail == "ask"
+                }
+                return false
+            }
+            group.addTask {
+                try? await Task.sleep(for: .milliseconds(250))
+                return false
+            }
+            defer { group.cancelAll() }
+            return await group.next() ?? false
+        }
+    }
+
     /// Call only after the turn returns or the listening session settles. At this point
     /// turnFinished is already buffered. A stop command can return without emitting one.
     public func succeeded() async -> Bool {

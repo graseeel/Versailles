@@ -11,6 +11,8 @@ import VersaillesRuntime
     public private(set) var phase: Phase = .hidden
     public private(set) var mode: InvocationMode = .unified
     public private(set) var announcement: String? = nil
+    /// A question of the assistant written over the typing field while it waits for the answer.
+    public private(set) var question: String? = nil
     public private(set) var audioLevel: Double = 0
     public var draft: String = "" {
         didSet {
@@ -205,6 +207,11 @@ import VersaillesRuntime
     /// An error to show in the pill when no invocation could be opened (permissions, recognizer, session).
     public func showFailure(_ message: String) {
         update(phase: .failed, mode: mode, announcement: message, audioLevel: 0)
+    }
+
+    /// Writes the assistant's question over the typing field, or takes it away (nil).
+    public func showQuestion(_ question: String?) {
+        self.question = question
     }
 
     public func clearFailure() {

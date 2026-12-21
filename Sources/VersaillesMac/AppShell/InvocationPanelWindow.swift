@@ -23,6 +23,12 @@ public final class InvocationPanelWindow {
     private var typingFocusDeadline: Task<Void, Never>?
     /// The last typing-focus line, for the tests.
     private(set) var typingFocusReportForTesting: String?
+    /// How long after losing the keyboard the pill says where it went, if it is still showing.
+    static let keyboardLossWait: Duration = .milliseconds(150)
+    /// Since when this showing of the pill has had the keyboard; nil while it has not taken it.
+    private var keyboardTakenAt: ContinuousClock.Instant?
+    private var keyboardLossObserver: (any NSObjectProtocol)?
+    private var keyboardLossReport: Task<Void, Never>?
 
     public init(model: InvocationPanelModel) {
         self.model = model
@@ -102,6 +108,52 @@ public final class InvocationPanelWindow {
         }
     }
 
+    /// Logs when the typing pill stops being the key window and still shows a moment later, with the app in front
+    /// then and whether the pill got the keyboard back. Field test 1.6, 21/12/2026: after an @ chip the pill
+    /// no longer got the keys. Closing it (a click elsewhere, Esc, a submission) says nothing.
+    private func watchKeyboardLoss() {
+        guard keyboardLossObserver == nil else { return }
+        keyboardLossObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didResignKeyNotification, object: panel, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.keyboardLost(at: .now) }
+        }
+    }
+
+    private func keyboardLost(at moment: ContinuousClock.Instant) {
+        guard panel.isVisible, keyboardLossReport == nil else { return }
+        let held = keyboardTakenAt.map { $0.duration(to: moment) } ?? .zero
+        keyboardLossReport = Task { [weak self] in
+            do { try await Task.sleep(for: Self.keyboardLossWait) } catch { return }
+            guard let self else { return }
+            self.keyboardLossReport = nil
+            guard self.panel.isVisible else { return }
+            let line = Self.keyboardLossLine(
+                heldMilliseconds: held.components.seconds * 1000 + held.components.attoseconds / 1_000_000_000_000_000,
+                keyAgain: self.panel.isKeyWindow, appActive: NSApp.isActive,
+                anotherWindowIsKey: NSApp.keyWindow.map { $0 !== self.panel } ?? false,
+                front: NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+            )
+            ShortcutTrace.log(line, level: .warning)
+        }
+    }
+
+    private func endKeyboardLossWatch() {
+        if let keyboardLossObserver { NotificationCenter.default.removeObserver(keyboardLossObserver) }
+        keyboardLossObserver = nil
+        keyboardLossReport?.cancel()
+        keyboardLossReport = nil
+        keyboardTakenAt = nil
+    }
+
+    /// Where the keys went when the typing pill lost them, `keyboardLossWait` later.
+    static func keyboardLossLine(
+        heldMilliseconds: Int64, keyAgain: Bool, appActive: Bool, anotherWindowIsKey: Bool, front: String?
+    ) -> String {
+        "typing focus lost: after=\(heldMilliseconds) ms keyAgain=\(keyAgain) appActive=\(appActive) "
+            + "anotherVersaillesWindowIsKey=\(anotherWindowIsKey) front=\(front ?? "?")"
+    }
+
     private func endTypingFocusReport() {
         if let typingFocusObserver { NotificationCenter.default.removeObserver(typingFocusObserver) }
         typingFocusObserver = nil
@@ -145,6 +197,8 @@ public final class InvocationPanelWindow {
 
     private func takeKeyboard() {
         tookKeyboard = true
+        if keyboardTakenAt == nil { keyboardTakenAt = .now }
+        watchKeyboardLoss()
         NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
         // The panel and its field live for the whole run: the field's own first-show focus happens once, so every
@@ -190,6 +244,7 @@ public final class InvocationPanelWindow {
     /// Hides the pill; returns the app it gave the front back to, if it did.
     private func close() -> NSRunningApplication? {
         endTypingFocusReport()
+        endKeyboardLossWatch()
         if let localMonitor { NSEvent.removeMonitor(localMonitor) }
         if let globalMonitor { NSEvent.removeMonitor(globalMonitor) }
         localMonitor = nil

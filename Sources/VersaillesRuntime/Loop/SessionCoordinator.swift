@@ -1094,6 +1094,9 @@ public actor SessionCoordinator {
         typedIntoHiddenFields.reset()
 
         await transition(to: .thinking, detail: nil, expectedGeneration: generation)
+        // Logged from here, not from the main thread that logs "session state=thinking": the two apart show a busy
+        // main thread (field test 1.6, 21/12/2026: 3.0 s from the Enter to "thinking").
+        diagnoseMark("thinking")
 
         do {
             try Task.checkCancellation()
@@ -3523,6 +3526,7 @@ public actor SessionCoordinator {
     private static func interruptDetail(for source: InterruptSource) -> String {
         switch source {
         case .escapeKey: return "Interrompido (Esc×2)"
+        case .shortcut: return "Interrompido (atalho)"
         case .userMouse: return "Interrompido (mouse)"
         case .userKeyboard: return "Interrompido (teclado)"
         case .voice: return "Interrompido (voz)"

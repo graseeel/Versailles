@@ -149,15 +149,35 @@ public final class NotchOverlay: Overlay {
                 + .seconds(currentMotion.readableDelay)
                 + actionHoldDuration
         }
-        if state == .error, let detail {
+        if let detail, let hold = Self.readableHold(for: state, detail: detail) {
             AccessibilityNotification.Announcement(detail).post()
             errorExpiry = Task { [weak self] in
-                do { try await Task.sleep(for: .seconds(6)) } catch { return }
+                do { try await Task.sleep(for: hold) } catch { return }
                 guard !Task.isCancelled else { return }
                 self?.dismiss()
             }
         }
     }
+
+    /// How long an interruption that explains itself (a safety refusal, "Não posso digitar em campos de senha")
+    /// stays readable. While it shows, the end of the session ("Pronto", then hiding) waits, as for an error:
+    /// the text turn used to end 0.2 s after the refusal and the pill went to "Pronto" (tests 1.5 and 7.1).
+    nonisolated static let explanationReadableDuration: Duration = .seconds(3)
+    nonisolated static let errorReadableDuration: Duration = .seconds(6)
+
+    /// The readable hold of a state, nil when it has none: an error, or an interruption with words.
+    nonisolated static func readableHold(for state: AgentState, detail: String?) -> Duration? {
+        guard let detail, !detail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        switch state {
+        case .error: return errorReadableDuration
+        case .interrupted: return explanationReadableDuration
+        default: return nil
+        }
+    }
+
+    /// What the pill shows now (tests).
+    var presentedState: AgentState { state }
+    var presentedDetail: String? { detail }
 
     /// The point is the original mouseDown in Quartz global points. A missing point
     /// cannot establish that the click was inside the confirmation panel.
@@ -246,10 +266,10 @@ public final class NotchOverlay: Overlay {
     }
 
     public func hide() async {
-        if finishingSession {
-            finishingSession = false
-            return
-        }
+        // After the session's end (its idle) came during the hold, every hide waits for the words to be readable: a
+        // second stop of the same session finds it already idle and sends only a hide, which dropped the refusal
+        // (field test 7.1, 21/12/2026). A hide with no idle before it still closes at once (the menu's `--demo`).
+        if finishingSession { return }
         if isHoldingAction, let deadline = actionHoldDeadline {
             clearMarks()
             pendingAfterAction = .hide
@@ -258,6 +278,13 @@ public final class NotchOverlay: Overlay {
         }
         gate.cancel()
         presentedToken = nil
+        dismiss()
+    }
+
+    /// The typing field took over the words on screen (a question waiting for its answer): the pill steps aside at
+    /// once instead of holding them, so the two are never drawn one over the other. A confirmation is never taken.
+    public func yieldToTypingField() {
+        guard presentedToken == nil else { return }
         dismiss()
     }
 

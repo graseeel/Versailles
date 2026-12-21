@@ -98,6 +98,8 @@ public enum InterruptSource: String, CaseIterable, Hashable, Codable, Sendable {
     case voice
     case text
     case escapeKey
+    /// The global shortcut pressed again while a request runs.
+    case shortcut
     case userMouse
     case userKeyboard
     case ui

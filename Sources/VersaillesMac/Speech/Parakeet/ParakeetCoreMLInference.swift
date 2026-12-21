@@ -55,6 +55,14 @@ actor ParakeetCoreMLInference {
     private var runtime: (any ParakeetRuntime)?
     private var loading: Task<any ParakeetRuntime, Error>?
     private var idleTask: Task<Void, Never>?
+    /// The last `prepareForListening` found the models unloaded (or still loading): that press is what loads them.
+    private var preparedFromCold = false
+    /// The warm-up of the last press, owned here so that giving the press up (`listeningAbandoned`) stops it: a
+    /// warm-up still waiting would start the load again.
+    private var preparation: Task<Void, Error>?
+    /// A load given up while it ran (`listeningAbandoned`): it cannot be stopped mid-model, and what it produces
+    /// is not kept.
+    private var droppedLoad: Task<any ParakeetRuntime, Error>?
 
     init(directory: URL, idleTimeout: Duration = ParakeetCoreMLInference.defaultIdleTimeout,
          keepLoaded: @escaping @Sendable () -> Bool = { false }) {
@@ -98,11 +106,40 @@ actor ParakeetCoreMLInference {
     /// re-arms the idle timer (the hot path costs nothing). Not loaded: loads and primes, so the
     /// reload is already done by the time the utterance ends.
     func prepareForListening() async throws {
+        // A press already given up (a tap that came first) starts nothing.
+        try Task.checkCancellation()
         if runtime != nil, loading == nil {
+            preparedFromCold = false
             scheduleUnload()
             return
         }
-        try await warmUp()
+        preparedFromCold = true
+        let warming = Task { try await self.warmUp() }
+        preparation = warming
+        defer { if preparation == warming { preparation = nil } }
+        try await withTaskCancellationHandler {
+            try await warming.value
+        } onCancel: {
+            warming.cancel()
+        }
+    }
+
+    /// The press that started a cold load did not become speech (a tap that types, or no microphone): what it loaded
+    /// for nothing goes back now, not after `idleTimeout` (field test, 21/12/2026: ~600 MB of the Neural Engine and
+    /// ~120 MB left after use). The press's own warm-up stops here as well: still waiting, it would start the load
+    /// again. Models that were loaded before the press stay, with their idle timer, and so does everything when
+    /// the person chose to keep the voice model loaded. Returns whether it released anything.
+    @discardableResult
+    func listeningAbandoned() -> Bool {
+        guard preparedFromCold, !keepLoaded() else { return false }
+        preparedFromCold = false
+        preparation?.cancel()
+        preparation = nil
+        guard runtime != nil || loading != nil else { return false }
+        // A `MLModel.load` already running cannot be stopped: if the load still ends well, `finishLoading` drops it.
+        droppedLoad = loading
+        unload()
+        return true
     }
 
     func transcribe(_ samples: [Float]) async throws -> (text: String, confidence: Double?) {
@@ -133,8 +170,9 @@ actor ParakeetCoreMLInference {
 
     /// Core ML frees its buffers into malloc zones that keep them resident until pressure;
     /// ask every zone to give back what is free. Runs off the actor, after the release above.
-    private static func returnMemoryToSystem() {
+    private static func returnMemoryToSystem(after delay: Duration = .zero) {
         Task.detached(priority: .utility) {
+            if delay > .zero { try? await Task.sleep(for: delay) }
             malloc_zone_pressure_relief(nil, 0)
         }
     }
@@ -171,6 +209,13 @@ actor ParakeetCoreMLInference {
 
     private func finishLoading(_ task: Task<any ParakeetRuntime, Error>, _ result: Result<any ParakeetRuntime, Error>) {
         if loading == task { loading = nil }
+        if task == droppedLoad {
+            // The listening it was for was given up. What the load made (all four models, or those loaded before
+            // it stopped) deinitializes once the load task is let go, just after this returns.
+            droppedLoad = nil
+            Self.returnMemoryToSystem(after: .milliseconds(200))
+            return
+        }
         if case .success(let loaded) = result, runtime == nil {
             runtime = loaded
             // Nobody may be waiting any more (all callers cancelled): keep the idle policy anyway.

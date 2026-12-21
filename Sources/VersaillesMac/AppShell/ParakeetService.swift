@@ -28,7 +28,8 @@ extension ParakeetService {
                         guard await states.next() == .ready else { return nil }
                         return provider
                     },
-                    voiceResidencyChanged: { await provider.voiceResidencyChanged() })
+                    voiceResidencyChanged: { await provider.voiceResidencyChanged() },
+                    listeningNotNeeded: { await provider.listeningNotNeeded() })
     }
 
     private static func status(_ state: ParakeetModelState) -> Status {

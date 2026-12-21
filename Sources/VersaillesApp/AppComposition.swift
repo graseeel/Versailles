@@ -20,6 +20,8 @@ final class AppComposition {
         var registry: ProviderRegistry?
         var event: @MainActor (AgentEvent) async -> Void
         var timing: @MainActor (LoopTimingEvent) async -> Void
+        /// Brings back to the front the app that was there when the test started (the request runs there).
+        var restoreFront: (@MainActor () async -> Void)? = nil
     }
 
     private let microphone = EngineAudioInput()
@@ -434,9 +436,17 @@ final class AppComposition {
                         onCancel: { self?.invocation?.cancel() })
                 },
                 dismiss: { [weak self] in self?.invocationWindow.hide() },
-                announce: { _ in })
+                announce: { _ in },
+                // As in the app: the pill gives the screen back before the turn reads it. The test's own app comes
+                // back too, in case the pill found Versailles in front when it opened.
+                releaseFocus: { [weak self] in
+                    await self?.invocationWindow.releaseFocus()
+                    await hooks.restoreFront?()
+                })
             invocation = controller
             await controller.prepareVoice()
+            // The pill remembers the app in front when it opens: that must be the test's app, not Versailles.
+            await hooks.restoreFront?()
             controller.open(voiceSkippedInOnboarding: true)
             let completion = await TurnCompletion(session: current)
             invocationModel.draft = command

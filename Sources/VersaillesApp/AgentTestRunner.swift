@@ -34,8 +34,9 @@ final class AgentTestRunner {
         return true
     }
 
-    init(options: AgentTestOptions, app: AppComposition, paidCallTransport: PaidCallLimitedTransport? = nil) {
-        let host = AppAgentTestHost(options: options, app: app, paidCallTransport: paidCallTransport)
+    init(options: AgentTestOptions, app: AppComposition, paidCallTransport: PaidCallLimitedTransport? = nil,
+         front: AgentTestFrontApplication? = nil) {
+        let host = AppAgentTestHost(options: options, app: app, paidCallTransport: paidCallTransport, front: front)
         driver = AgentTestDriver(options: options, host: host)
     }
 
@@ -101,12 +102,15 @@ private final class AppAgentTestHost: AgentTestHost {
     private let options: AgentTestOptions
     private let app: AppComposition
     private let paidCallTransport: PaidCallLimitedTransport?
+    private let front: AgentTestFrontApplication?
     private let screen = ScreenCaptureKitSource()
 
-    init(options: AgentTestOptions, app: AppComposition, paidCallTransport: PaidCallLimitedTransport?) {
+    init(options: AgentTestOptions, app: AppComposition, paidCallTransport: PaidCallLimitedTransport?,
+         front: AgentTestFrontApplication?) {
         self.options = options
         self.app = app
         self.paidCallTransport = paidCallTransport
+        self.front = front
     }
 
     func log(_ message: String) async {
@@ -137,10 +141,17 @@ private final class AppAgentTestHost: AgentTestHost {
                  registry: ProviderRegistry?,
                  onEvent: @escaping @Sendable (AgentEvent) async -> Void,
                  onTiming: @escaping @Sendable (LoopTimingEvent) async -> Void) async -> AgentTestTurnOutcome {
+        let front = front
         let hooks = AppComposition.AgentTestHooks(
             registry: registry,
             event: { event in await onEvent(event) },
-            timing: { timing in await onTiming(timing) })
+            timing: { timing in await onTiming(timing) },
+            restoreFront: {
+                guard let front else { return }
+                // Kinds only in the log, never which app.
+                let outcome = await front.restore()
+                print("Versailles agent test: front app \(outcome.rawValue)")
+            })
         let succeeded = await app.runInvocationForAgentTest(command, hooks: hooks)
         return AgentTestTurnOutcome(succeeded: succeeded, notice: app.model.notice)
     }

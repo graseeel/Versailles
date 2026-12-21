@@ -22,10 +22,24 @@ import VersaillesRuntime
 
     @Test func theLogSaysWhatWasReadInFixedWords() {
         #expect(MicrophoneCircumstances(lidClosed: true, defaultInputIsBuiltIn: true).logLine
-            == "mic unavailable reason=lidClosed lidClosed=true builtIn=true")
+            == "mic unavailable reason=lidClosed lidClosed=true builtIn=true otherApp=unknown")
         #expect(MicrophoneCircumstances(lidClosed: true, defaultInputIsBuiltIn: false).logLine
-            == "mic unavailable reason=unknown lidClosed=true builtIn=false")
-        #expect(MicrophoneCircumstances.unread.logLine == "mic unavailable reason=unknown lidClosed=unknown builtIn=unknown")
+            == "mic unavailable reason=unknown lidClosed=true builtIn=false otherApp=unknown")
+        #expect(MicrophoneCircumstances.unread.logLine
+            == "mic unavailable reason=unknown lidClosed=unknown builtIn=unknown otherApp=unknown")
+        #expect(MicrophoneCircumstances(lidClosed: false, defaultInputIsBuiltIn: true, otherAppUsesInput: true).logLine
+            == "mic unavailable reason=otherApp lidClosed=false builtIn=true otherApp=true")
+    }
+
+    @Test func anotherAppHoldingTheInputIsNamedWhenTheLidIsNotTheCause() {
+        let other = MicrophoneCircumstances(lidClosed: false, defaultInputIsBuiltIn: true, otherAppUsesInput: true)
+        #expect(other.message(preferredLanguages: ["pt-BR"]) == "Outro app pode estar usando o microfone.")
+        #expect(other.message(preferredLanguages: ["en-US"]) == "Another app may be using the microphone.")
+        let nobody = MicrophoneCircumstances(lidClosed: false, defaultInputIsBuiltIn: true, otherAppUsesInput: false)
+        #expect(nobody.message(preferredLanguages: ["pt-BR"]) == MicrophoneCircumstances.genericFailure)
+        // The closed lid stays the cause named first.
+        let lid = MicrophoneCircumstances(lidClosed: true, defaultInputIsBuiltIn: true, otherAppUsesInput: true)
+        #expect(lid.message(preferredLanguages: ["pt-BR"]).hasPrefix("Microfone desligado com a tampa fechada"))
     }
 
     @Test(arguments: [

@@ -5,7 +5,10 @@ import Testing
 @Suite("AppShell modifier chord")
 @MainActor
 struct AppShellModifierChordTests {
-    private static let control: UInt16 = 0x3B, option: UInt16 = 0x3A, shift: UInt16 = 0x38, fn: UInt16 = 0x3F
+    private static let control: UInt16 = 0x3B, option: UInt16 = 0x3A, shift: UInt16 = 0x38, fn: UInt16 = 0x3F,
+                       command: UInt16 = 0x37
+    private static let fnControlTap: [Step] = [(fn, [.function]), (control, [.function, .control]),
+                                               (control, [.function]), (fn, [])]
     private typealias Step = (UInt16, NSEvent.ModifierFlags)
 
     private func run(_ chord: inout ModifierChord, _ steps: [Step]) -> [ModifierChord.Signal] {
@@ -76,6 +79,30 @@ struct AppShellModifierChordTests {
             == [.none, .none, .none])
         #expect(run(&chord, [(Self.control, [.control]), (Self.option, [.control, .option]), (Self.option, [.control]),
                              (Self.control, [])]) == [.none, .pressed, .none, .fired])
+    }
+
+    /// Round 7d (21/12/2026): at launch the system said Command was down, the flag of another app's synthetic ⌘W
+    /// that macOS keeps as its modifier state. The first tap did not arm; the second did.
+    @Test func aStartReadOfAModifierNobodyHoldsDoesNotSpoilTheFirstPress() {
+        var chord = ModifierChord(target: [.function, .control], held: [.command])
+        #expect(run(&chord, Self.fnControlTap) == [.none, .pressed, .none, .fired])
+        #expect(chord.takeCorrectedStartRead() == [.command])
+        #expect(chord.takeCorrectedStartRead() == nil)
+    }
+
+    @Test func aStartReadOfAChordKeyNobodyHoldsDoesNotSpoilTheFirstPress() {
+        var chord = ModifierChord(target: [.function, .control], held: [.function])
+        #expect(run(&chord, Self.fnControlTap) == [.none, .pressed, .none, .fired])
+    }
+
+    /// Command really down while the app opened: the chord pressed with it does not count, until every key is up.
+    @Test func aModifierReallyDownAtTheStartStillSpoilsThePress() {
+        var chord = ModifierChord(target: [.function, .control], held: [.command])
+        #expect(run(&chord, [(Self.fn, [.command, .function]), (Self.control, [.command, .function, .control]),
+                             (Self.control, [.command, .function]), (Self.fn, [.command]), (Self.command, [])])
+            == [.none, .none, .none, .none, .none])
+        #expect(chord.takeCorrectedStartRead() == nil)
+        #expect(run(&chord, Self.fnControlTap) == [.none, .pressed, .none, .fired])
     }
 }
 

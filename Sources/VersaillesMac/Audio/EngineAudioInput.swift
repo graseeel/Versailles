@@ -152,6 +152,9 @@ public final class EngineAudioInput: AudioInput, @unchecked Sendable {
         var setUpWithoutStarting = false
         /// Engine queue only.
         var retired = false
+        /// The main mixer is connected to the output node (`connectReplyMixer`), so a reply can attach upstream of
+        /// it while the engine runs. Engine queue only.
+        var replyMixerConnected = false
 
         init(engine: AVAudioEngine, voiceProcessing: Bool) {
             self.engine = engine
@@ -191,7 +194,52 @@ public final class EngineAudioInput: AudioInput, @unchecked Sendable {
         /// Diagnostics of the capture in progress: the first buffer, and the first one with sound.
         var loggedFirstBuffer = false
         var loggedFirstSound = false
+        /// When voice processing last failed to start and the plain engine was used instead (`startEngine`).
+        var voiceProcessingFailedAt: ContinuousClock.Instant?
+        /// The generation of the capture whose engine was already restarted once after an audio configuration
+        /// change (`configurationChanged`): a second change ends that capture with an error.
+        var restartedGeneration: UInt64?
     }
+
+    /// Thrown inside `startEngine` when the engine with voice processing failed and the plain one should be tried:
+    /// the caller lets the failed engines go first (`startOnBackground`).
+    struct VoiceProcessingFallback: Error {
+        let status: Int?
+    }
+
+    /// Engines a start gave up on, held until they can be let go. Engine queue only.
+    final class FailedEngines: @unchecked Sendable {
+        private var engines: [PreparedEngine] = []
+        func hold(_ prepared: PreparedEngine) { engines.append(prepared) }
+        func take() -> [PreparedEngine] {
+            defer { engines = [] }
+            return engines
+        }
+    }
+
+    /// The few engine calls that touch the hardware, injectable so the voice-processing fallback can be tested with
+    /// a fake engine (no microphone, no permission, no voice processing unit).
+    struct EngineDriver: Sendable {
+        var enableVoiceProcessing: @Sendable (AVAudioInputNode) throws -> Void
+        var inputFormat: @Sendable (AVAudioInputNode) -> AVAudioFormat
+        var installTap: @Sendable (AVAudioInputNode, AVAudioFormat, @escaping AVAudioNodeTapBlock) -> Void
+        var removeTap: @Sendable (AVAudioInputNode) -> Void
+        /// Starts the engine; `voiceProcessing` says which kind it is.
+        var start: @Sendable (AVAudioEngine, _ voiceProcessing: Bool) throws -> Void
+
+        static let live = EngineDriver(
+            enableVoiceProcessing: { try $0.setVoiceProcessingEnabled(true) },
+            inputFormat: { $0.outputFormat(forBus: 0) },
+            installTap: { $0.installTap(onBus: 0, bufferSize: 1024, format: $1, block: $2) },
+            removeTap: { $0.removeTap(onBus: 0) },
+            start: { engine, _ in try engine.start() }
+        )
+    }
+
+    /// How long starts skip voice processing after it failed and the plain engine was used instead: each try costs
+    /// about a second (turning voice processing on), and while the system refuses it every press would pay it. An
+    /// audio configuration change ends the wait early.
+    static let voiceProcessingRetryDelay: Duration = .seconds(120)
 
     /// Microphone-permission probe, injectable so lifecycle tests can
     /// simulate a slow permission prompt without hardware or TCC.
@@ -215,10 +263,16 @@ public final class EngineAudioInput: AudioInput, @unchecked Sendable {
     private var state = State()
     private let levelBroadcast = LevelBroadcast()
     private let permissionProbe: PermissionProbe
+    private let driver: EngineDriver
 
-    /// `UserDefaults` key that, set to `false`, keeps every reply on its own engine, as before #29 (a way out if a
-    /// device cannot run the voice-processing engine with an output mixer). Read once, when the input is created.
+    /// `UserDefaults` key that, set to `true`, plays replies through a running capture with voice processing (#29).
+    /// Read once, when the input is created. Off by default (`repliesThroughCaptureEngineByDefault`).
     public static let replyThroughCaptureEngineKey = "Versailles.audio.replyThroughCaptureEngine"
+    /// Off since 21/12/2026: with the main mixer connected to the output node, the voice-processing engine failed to
+    /// start with -10875 on the developer's Mac on every press; with the key set to `false` it started in 0.049 s
+    /// `connectReplyMixer` now connects the mixer in the voice input's format; turn this back on only
+    /// after that is proven on a real Mac (`defaults write dev.versailles.app <key> -bool true`).
+    static let repliesThroughCaptureEngineByDefault = false
     /// Whether replies may play through a running capture with voice processing.
     let sharesReplies: Bool
     /// The only queue that creates, configures, starts or stops an engine.
@@ -226,12 +280,15 @@ public final class EngineAudioInput: AudioInput, @unchecked Sendable {
 
     public init() {
         permissionProbe = .live
-        sharesReplies = UserDefaults.standard.object(forKey: Self.replyThroughCaptureEngineKey) as? Bool ?? true
+        driver = .live
+        sharesReplies = UserDefaults.standard.object(forKey: Self.replyThroughCaptureEngineKey) as? Bool
+            ?? Self.repliesThroughCaptureEngineByDefault
         VoiceProcessingRoute.shared.register(self)
     }
 
-    init(permissionProbe: PermissionProbe, sharesReplies: Bool = true) {
+    init(permissionProbe: PermissionProbe, sharesReplies: Bool = true, driver: EngineDriver = .live) {
         self.permissionProbe = permissionProbe
+        self.driver = driver
         self.sharesReplies = sharesReplies
     }
 
@@ -392,7 +449,7 @@ public final class EngineAudioInput: AudioInput, @unchecked Sendable {
         if let engine = snapshot.engine {
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
                 engineQueue.async { [self] in
-                    engine.inputNode.removeTap(onBus: 0)
+                    driver.removeTap(engine.inputNode)
                     if let prepared = snapshot.prepared {
                         settle(prepared)
                     } else {
@@ -420,13 +477,10 @@ public final class EngineAudioInput: AudioInput, @unchecked Sendable {
 
         if voiceProcessing {
             do {
-                try input.setVoiceProcessingEnabled(true)
+                try driver.enableVoiceProcessing(input)
             } catch {
-                // Not swallowed: listening without the echo cancellation the person asked for could
-                // make the assistant interrupt itself, so it fails loudly instead. "Reduzir ruído"
-                // off is the way out for a device that cannot run voice processing; a quiet
-                // fallback to a plain engine is possible, but it would trade an error for an echo
-                // nobody can explain.
+                // `startEngine` falls back to a plain engine once; the barge-in gate's echo
+                // reference then keeps the assistant from interrupting itself.
                 throw VersaillesError.providerUnavailable("Voice processing could not be enabled: \(error.localizedDescription)")
             }
             // Voice processing ducks other (non-voice) audio by default: the person's music and the
@@ -437,13 +491,10 @@ public final class EngineAudioInput: AudioInput, @unchecked Sendable {
             // speaking, which may lower it less. Which one is gentler on a real machine is part of
             // the real-microphone test.
             input.voiceProcessingOtherAudioDuckingConfiguration = Self.leastDucking
-            // The main mixer, connected to the output node now, while the engine is stopped: a reply played
-            // during the capture attaches its player upstream of it, which the engine allows while running
-            // (AVAudioEngine.h: "all dynamic reconnections must occur upstream of a mixer").
-            if sharesReplies { _ = engine.mainMixerNode }
             ShortcutTrace.log("\(purpose): voice processing on after \(ContinuousClock.now - began)", category: "audio")
         }
         let prepared = PreparedEngine(engine: engine, voiceProcessing: voiceProcessing)
+        if voiceProcessing, sharesReplies { connectReplyMixer(prepared) }
         // Another input device, a headset connecting, a sample rate change: the engine stops itself and its
         // input format may no longer hold. Retire it; a capture running on it ends with an error instead of
         // going silent.
@@ -456,23 +507,65 @@ public final class EngineAudioInput: AudioInput, @unchecked Sendable {
         return prepared
     }
 
+    /// The main mixer, connected to the output node while the engine is stopped and after voice processing is on: a
+    /// reply played during the capture attaches its player upstream of it, which the engine allows while running
+    /// (AVAudioEngine.h: "all dynamic reconnections must occur upstream of a mixer").
+    ///
+    /// The connection uses the voice input's format (`replyMixerFormat`). The implicit one (`_ = mainMixerNode`)
+    /// takes the hardware output format, and with it the engine failed with -10875 on every start
+    /// (21/12/2026); AVAudioIONode.h, `setVoiceProcessingEnabled`: "The output format of the input node and the input
+    /// format of the output node have to be the same". Not yet proven on a real Mac, hence off by default.
+    /// Engine queue only.
+    private func connectReplyMixer(_ prepared: PreparedEngine) {
+        let engine = prepared.engine
+        guard let format = Self.replyMixerFormat(voiceInput: driver.inputFormat(engine.inputNode)) else {
+            ShortcutTrace.log("reply mixer not connected: no voice input format", level: .warning, category: "audio")
+            return
+        }
+        engine.connect(engine.mainMixerNode, to: engine.outputNode, format: format)
+        prepared.replyMixerConnected = true
+    }
+
+    /// The format of the mixer-to-output connection of a voice-processing engine: the input node's output format,
+    /// which the output node's input format has to match. Nil when the input has no usable format.
+    static func replyMixerFormat(voiceInput: AVAudioFormat) -> AVAudioFormat? {
+        guard voiceInput.sampleRate > 0, voiceInput.channelCount > 0 else { return nil }
+        return voiceInput
+    }
+
     /// Runs on the engine's internal notification queue. The engine must not be deallocated here (AVAudioEngine.h:
     /// "can deadlock while trying to synchronously teardown the engine"), so the last reference this may drop
     /// is handed to the engine queue.
+    ///
+    /// A capture running on it is restarted once on a new engine of the same kind, on the same stream
+    /// (`restartCapture`): releasing an engine with voice processing that failed changes the device configuration a
+    /// quarter of a second later, which ended every capture of the fallback (field log, 21/12/2026).
+    /// A second change in the same capture ends it with an error, as before.
     private func configurationChanged(_ prepared: PreparedEngine) {
-        let (continuation, playbacks): (AsyncThrowingStream<AudioChunk, Error>.Continuation?, [SharedPlayback]) =
+        let (continuation, playbacks, restart):
+            (AsyncThrowingStream<AudioChunk, Error>.Continuation?, [SharedPlayback], UInt64?) =
             withState { state in
                 prepared.invalidated = true
                 if state.idle === prepared { state.idle = nil }
                 if state.draining === prepared { state.draining = nil }
                 let playbacks = state.playbacks.values.filter { $0.prepared === prepared }
-                guard state.prepared === prepared else { return (nil, playbacks) }
+                guard state.prepared === prepared else { return (nil, playbacks, nil) }
+                if state.continuation != nil, state.restartedGeneration != state.generation {
+                    state.restartedGeneration = state.generation
+                    return (nil, playbacks, state.generation)
+                }
                 let continuation = state.continuation
                 state.continuation = nil
-                return (continuation, playbacks)
+                return (continuation, playbacks, nil)
             }
         // The engine stopped itself: a reply playing through it would wait forever for its last buffer.
         for playback in playbacks { playback.invalidate() }
+        if let restart {
+            ShortcutTrace.log("audio configuration changed while listening: restarting the engine", level: .warning,
+                              category: "audio")
+            engineQueue.async { [self] in restartCapture(after: prepared, generation: restart) }
+            return
+        }
         engineQueue.async { [self] in retire(prepared) }
         ShortcutTrace.log("audio configuration changed\(continuation == nil ? "" : " while listening")",
                           level: continuation == nil ? .info : .error, category: "audio")
@@ -656,7 +749,7 @@ public final class EngineAudioInput: AudioInput, @unchecked Sendable {
         guard sharesReplies else { return nil }
         let current: (engine: AVAudioEngine, prepared: PreparedEngine)? = withState { state in
             guard let engine = state.engine, let prepared = state.prepared, prepared.voiceProcessing,
-                  !prepared.invalidated, state.continuation != nil else { return nil }
+                  prepared.replyMixerConnected, !prepared.invalidated, state.continuation != nil else { return nil }
             return (engine, prepared)
         }
         guard let current, current.engine.isRunning else { return nil }
@@ -827,8 +920,25 @@ public final class EngineAudioInput: AudioInput, @unchecked Sendable {
         // The permission wait above stays off the engine queue, so a stop() during a slow prompt never waits
         // behind it. From here on, the engine is only touched on its queue.
         return try engineQueue.sync {
-            try startEngine(config: config, desired: desired, targetFormat: targetFormat,
-                            claimedGeneration: claimedGeneration, began: began, cancellation: cancellation)
+            let failed = FailedEngines()
+            defer { for prepared in failed.take() { releaseAfterReturning(prepared) } }
+            do {
+                return try startEngine(config: config, desired: desired, targetFormat: targetFormat,
+                                       claimedGeneration: claimedGeneration, began: began, cancellation: cancellation,
+                                       failed: failed)
+            } catch let fallback as VoiceProcessingFallback {
+                // Let the engines with voice processing go now, before the plain one starts: released while it
+                // runs, they changed the device configuration under it (field log).
+                let letGoBegan = ContinuousClock.now
+                var engines = failed.take()
+                let count = engines.count
+                engines.removeAll()
+                ShortcutTrace.log("start: \(count) failed engine(s) let go in \(ContinuousClock.now - letGoBegan) "
+                    + "before the fallback", category: "audio")
+                return try startEngine(config: config, desired: desired, targetFormat: targetFormat,
+                                       claimedGeneration: claimedGeneration, began: began, cancellation: cancellation,
+                                       reuse: false, earlierStatus: fallback.status, fallback: true, failed: failed)
+            }
         }
     }
 
@@ -836,13 +946,42 @@ public final class EngineAudioInput: AudioInput, @unchecked Sendable {
     ///
     /// `reuse` false: a new engine, after a kept one failed to start (one more try only), whose OSStatus is
     /// `earlierStatus`.
+    ///
+    /// `fallback` true: the plain engine (no voice processing) tried once after the engine with voice processing
+    /// did not start or could not turn it on (-10875 with the lid open, 21/12/2026). The capture still runs; the
+    /// barge-in gate's echo reference keeps the assistant from interrupting itself, as with "Reduzir ruído" off.
+    /// Only if the plain engine fails too does the start throw. After such a fallback, starts skip voice
+    /// processing for `voiceProcessingRetryDelay`.
     private func startEngine(
         config: AudioInputConfiguration, desired: AudioFormat, targetFormat: AVAudioFormat,
         claimedGeneration: UInt64, began: ContinuousClock.Instant, cancellation: StartCancellation,
-        reuse: Bool = true, earlierStatus: Int? = nil
+        reuse: Bool = true, earlierStatus: Int? = nil, fallback: Bool = false, failed: FailedEngines
     ) throws -> AsyncThrowingStream<AudioChunk, Error> {
         func generationIsCurrent() -> Bool {
             withState { $0.generation == claimedGeneration }
+        }
+        let voiceProcessing: Bool
+        if fallback || !config.voiceProcessing {
+            voiceProcessing = false
+        } else if let failedAt = withState({ $0.voiceProcessingFailedAt }),
+                  failedAt.duration(to: .now) < Self.voiceProcessingRetryDelay {
+            voiceProcessing = false
+            if reuse {
+                ShortcutTrace.log("start: voice processing skipped, it failed \(failedAt.duration(to: .now)) ago",
+                                  category: "audio")
+            }
+        } else {
+            voiceProcessing = true
+        }
+        /// Whether a failure of this engine may still fall back to the plain one.
+        func mayFallBack() -> Bool {
+            voiceProcessing && !fallback && generationIsCurrent() && !cancellation.isCancelled
+        }
+        func fallBack(after status: Int?) throws -> Never {
+            ShortcutTrace.log("start: voice processing off fallback after \(status.map(String.init) ?? "an error")",
+                              level: .warning, category: "audio")
+            withState { $0.voiceProcessingFailedAt = .now }
+            throw VoiceProcessingFallback(status: status ?? earlierStatus)
         }
         guard generationIsCurrent() else {
             ShortcutTrace.log("start aborted: stopped meanwhile", category: "audio")
@@ -855,18 +994,24 @@ public final class EngineAudioInput: AudioInput, @unchecked Sendable {
         }
         let prepared: PreparedEngine
         var reused = true
-        if reuse, let running = takeDraining(voiceProcessing: config.voiceProcessing) {
+        if reuse, let running = takeDraining(voiceProcessing: voiceProcessing) {
             // A reply still plays through the last capture's engine: listen on it again, it is already running.
             prepared = running
             ShortcutTrace.log("start: reusing the engine still playing the reply", category: "audio")
-        } else if reuse, let kept = takeIdle(voiceProcessing: config.voiceProcessing) {
+        } else if reuse, let kept = takeIdle(voiceProcessing: voiceProcessing) {
             prepared = kept
-            ShortcutTrace.log("start: reusing the prepared engine voiceProcessing=\(config.voiceProcessing)",
+            ShortcutTrace.log("start: reusing the prepared engine voiceProcessing=\(voiceProcessing)",
                               category: "audio")
         } else {
             reused = false
-            prepared = try makeEngine(voiceProcessing: config.voiceProcessing, began: began,
-                                      purpose: reuse ? "start" : "retry")
+            do {
+                prepared = try makeEngine(voiceProcessing: voiceProcessing, began: began,
+                                          purpose: fallback ? "fallback" : reuse ? "start" : "retry")
+            } catch {
+                ShortcutTrace.log("start failed: \(ShortcutTrace.describe(error))", level: .error, category: "audio")
+                guard mayFallBack() else { throw error }
+                try fallBack(after: nil)
+            }
         }
         let engine = prepared.engine
         let input = engine.inputNode
@@ -875,10 +1020,17 @@ public final class EngineAudioInput: AudioInput, @unchecked Sendable {
         // the tap must be installed with the format the node actually delivers (AVAudioIONode.h:
         // "The output format of the input node and the input format of the output node have to
         // be the same and they can only be changed when the engine is in a stopped state").
-        let hardwareFormat = input.outputFormat(forBus: 0)
+        let hardwareFormat = driver.inputFormat(input)
 
         guard hardwareFormat.sampleRate > 0, hardwareFormat.channelCount > 0 else {
             ShortcutTrace.log("start failed: no input device format", level: .error, category: "audio")
+            if mayFallBack() {
+                dropPlaybacks(of: prepared)
+                if prepared.engine.isRunning { prepared.engine.stop() }
+                retire(prepared)
+                failed.hold(prepared)
+                try fallBack(after: nil)
+            }
             discard(prepared)
             throw VersaillesError.providerUnavailable(Self.noInputFormatMessage(earlier: earlierStatus))
         }
@@ -935,10 +1087,120 @@ public final class EngineAudioInput: AudioInput, @unchecked Sendable {
         }
         let generation = claimedGeneration
 
-        let levelBroadcast = self.levelBroadcast
         // An engine still running a reply is not one that never started.
         prepared.setUpWithoutStarting = !engine.isRunning
-        input.installTap(onBus: 0, bufferSize: 1024, format: hardwareFormat) { [weak self] buffer, _ in
+        installCaptureTap(on: input, of: engine, format: hardwareFormat, generation: generation,
+                          continuation: streamContinuation)
+
+        // Last checkpoint before the hardware starts: a stop() that landed
+        // after the tap was installed must remove the tap and abort.
+        let abandoned = cancellation.isCancelled
+        guard generationIsCurrent(), !abandoned else {
+            driver.removeTap(input)
+            streamContinuation.finish()
+            lock.lock()
+            if state.engine === engine {
+                state.engine = nil
+                state.prepared = nil
+                state.converter = nil
+                state.targetFormat = nil
+                state.continuation = nil
+            }
+            lock.unlock()
+            settle(prepared)
+            if abandoned {
+                ShortcutTrace.log("start abandoned before the engine started", category: "audio")
+                throw CancellationError()
+            }
+            throw VersaillesError.cancelled
+        }
+
+        do {
+            if !engine.isRunning { try driver.start(engine, voiceProcessing) }
+            prepared.setUpWithoutStarting = false
+        } catch {
+            // The error's code is the Core Audio OSStatus.
+            let status = (error as NSError).code
+            ShortcutTrace.log("start failed: engine did not start status=\(status) domain=\((error as NSError).domain) "
+                + "reused=\(reused)", level: .error, category: "audio")
+            driver.removeTap(input)
+            streamContinuation.finish()
+            lock.lock()
+            if state.engine === engine {
+                state.engine = nil
+                state.prepared = nil
+                state.converter = nil
+                state.targetFormat = nil
+                state.continuation = nil
+            }
+            // A kept engine that does not start is dropped, and one new engine gets one more try, unless the start
+            // was given up meanwhile. The start slot stays claimed for it.
+            let retry = reused && state.generation == claimedGeneration && !cancellation.isCancelled
+            let fallsBack = !retry && voiceProcessing && !fallback && state.generation == claimedGeneration
+                && !cancellation.isCancelled
+            if !retry, !fallsBack, state.startingGeneration == claimedGeneration {
+                state.startingGeneration = nil
+            }
+            lock.unlock()
+            // An engine that failed to start is not kept for the next try.
+            retire(prepared)
+            dropPlaybacks(of: prepared)
+            failed.hold(prepared)
+            if retry {
+                ShortcutTrace.log("start: trying once more with a new engine", level: .warning, category: "audio")
+                return try startEngine(config: config, desired: desired, targetFormat: targetFormat,
+                                       claimedGeneration: claimedGeneration, began: began, cancellation: cancellation,
+                                       reuse: false, earlierStatus: status, fallback: fallback, failed: failed)
+            }
+            if fallsBack { try fallBack(after: status) }
+            throw VersaillesError.providerUnavailable(
+                Self.startFailureMessage(error.localizedDescription, status: status, earlier: earlierStatus))
+        }
+
+        // A cancel that landed while the engine was starting: a tap on the shortcut comes during the ~50 ms of
+        // `engine.start()`, past the checkpoint above. The engine is stopped here, on this queue, before the
+        // stream goes back; left to the caller's stop, the microphone stayed on about 10 ms more (21/12/2026).
+        let cancelledWhileStarting = cancellation.isCancelled
+        guard generationIsCurrent(), !cancelledWhileStarting else {
+            driver.removeTap(input)
+            streamContinuation.finish()
+            withState { state in
+                if state.engine === engine {
+                    state.engine = nil
+                    state.prepared = nil
+                    state.converter = nil
+                    state.targetFormat = nil
+                    state.continuation = nil
+                }
+            }
+            settle(prepared)
+            ShortcutTrace.log("start \(cancelledWhileStarting ? "abandoned" : "aborted") while the engine was starting: "
+                + "stopped after \(ContinuousClock.now - began)", category: "audio")
+            if cancelledWhileStarting { throw CancellationError() }
+            throw VersaillesError.cancelled
+        }
+        let layout = hardwareFormat.channelLayout.map { String($0.layoutTag) } ?? "none"
+        ShortcutTrace.log("start: engine running after \(ContinuousClock.now - began) "
+            + "rate=\(Int(hardwareFormat.sampleRate)) channels=\(hardwareFormat.channelCount) layoutTag=\(layout) "
+            + "channelMap=\(converter.map { $0.channelMap.map(\.intValue).description } ?? "none")", category: "audio")
+
+        withState { state in
+            if state.startingGeneration == generation {
+                state.startingGeneration = nil
+            }
+        }
+
+        return stream
+    }
+
+    /// Puts the capture tap on `input`: every buffer is converted and sent to `continuation` while `generation` is
+    /// current and `engine` is the capture's engine. Engine queue only.
+    private func installCaptureTap(
+        on input: AVAudioInputNode, of engine: AVAudioEngine, format: AVAudioFormat, generation: UInt64,
+        continuation: AsyncThrowingStream<AudioChunk, Error>.Continuation
+    ) {
+        let levelBroadcast = self.levelBroadcast
+        driver.installTap(input, format) { [weak self] buffer, _ in
             guard let self else { return }
             self.lock.lock()
             let isCurrent = self.state.generation == generation && self.state.engine === engine
@@ -981,105 +1243,83 @@ public final class EngineAudioInput: AudioInput, @unchecked Sendable {
                 data: PCMDataEncoder.data(from: outputBuffer, format: desiredFormat),
                 hostTimeNanos: Self.hostTimeNanos()
             )
-            streamContinuation.yield(chunk)
+            continuation.yield(chunk)
         }
+    }
 
-        // Last checkpoint before the hardware starts: a stop() that landed
-        // after the tap was installed must remove the tap and abort.
-        let abandoned = cancellation.isCancelled
-        guard generationIsCurrent(), !abandoned else {
-            input.removeTap(onBus: 0)
-            streamContinuation.finish()
-            lock.lock()
-            if state.engine === engine {
+    /// Moves a running capture to a new engine of the same kind after its engine reported an audio configuration
+    /// change, keeping the stream: the person keeps talking and the recognizer keeps hearing. Once per capture
+    /// (`State.restartedGeneration`). If the new engine cannot start, the stream ends with an error. Engine queue
+    /// only.
+    private func restartCapture(after old: PreparedEngine, generation: UInt64) {
+        let began = ContinuousClock.now
+        driver.removeTap(old.engine.inputNode)
+        if old.engine.isRunning { old.engine.stop() }
+        retire(old)
+        dropPlaybacks(of: old)
+        let targetFormat: AVAudioFormat? = withState { state in
+            guard state.generation == generation, state.prepared === old, state.continuation != nil else { return nil }
+            return state.targetFormat
+        }
+        guard let targetFormat else { return }
+
+        func fail(_ reason: String) {
+            let continuation: AsyncThrowingStream<AudioChunk, Error>.Continuation? = withState { state in
+                guard state.generation == generation else { return nil }
+                let continuation = state.continuation
                 state.engine = nil
                 state.prepared = nil
                 state.converter = nil
                 state.targetFormat = nil
                 state.continuation = nil
+                return continuation
             }
-            lock.unlock()
-            settle(prepared)
-            if abandoned {
-                ShortcutTrace.log("start abandoned before the engine started", category: "audio")
-                throw CancellationError()
-            }
-            throw VersaillesError.cancelled
+            ShortcutTrace.log("restart failed: \(reason)", level: .error, category: "audio")
+            continuation?.finish(throwing: VersaillesError.providerUnavailable("The audio input changed while listening"))
         }
 
+        let fresh: PreparedEngine
         do {
-            if !engine.isRunning { try engine.start() }
-            prepared.setUpWithoutStarting = false
+            fresh = try makeEngine(voiceProcessing: old.voiceProcessing, began: began, purpose: "restart")
         } catch {
-            // The error's code is the Core Audio OSStatus.
-            let status = (error as NSError).code
-            ShortcutTrace.log("start failed: engine did not start status=\(status) domain=\((error as NSError).domain) "
-                + "reused=\(reused)", level: .error, category: "audio")
-            input.removeTap(onBus: 0)
-            streamContinuation.finish()
-            lock.lock()
-            if state.engine === engine {
-                state.engine = nil
-                state.prepared = nil
-                state.converter = nil
-                state.targetFormat = nil
-                state.continuation = nil
-            }
-            // A kept engine that does not start is dropped, and one new engine gets one more try, unless the start
-            // was given up meanwhile. The start slot stays claimed for it.
-            let retry = reused && state.generation == claimedGeneration && !cancellation.isCancelled
-            if !retry, state.startingGeneration == claimedGeneration {
-                state.startingGeneration = nil
-            }
-            lock.unlock()
-            // An engine that failed to start is not kept for the next try.
-            retire(prepared)
-            dropPlaybacks(of: prepared)
-            releaseAfterReturning(prepared)
-            if retry {
-                ShortcutTrace.log("start: trying once more with a new engine", level: .warning, category: "audio")
-                return try startEngine(config: config, desired: desired, targetFormat: targetFormat,
-                                       claimedGeneration: claimedGeneration, began: began, cancellation: cancellation,
-                                       reuse: false, earlierStatus: status)
-            }
-            throw VersaillesError.providerUnavailable(
-                Self.startFailureMessage(error.localizedDescription, status: status, earlier: earlierStatus))
+            fail(ShortcutTrace.describe(error))
+            return
         }
-
-        // A cancel that landed while the engine was starting: a tap on the shortcut comes during the ~50 ms of
-        // `engine.start()`, past the checkpoint above. The engine is stopped here, on this queue, before the
-        // stream goes back; left to the caller's stop, the microphone stayed on about 10 ms more (21/12/2026).
-        let cancelledWhileStarting = cancellation.isCancelled
-        guard generationIsCurrent(), !cancelledWhileStarting else {
-            input.removeTap(onBus: 0)
-            streamContinuation.finish()
-            withState { state in
-                if state.engine === engine {
-                    state.engine = nil
-                    state.prepared = nil
-                    state.converter = nil
-                    state.targetFormat = nil
-                    state.continuation = nil
-                }
-            }
-            settle(prepared)
-            ShortcutTrace.log("start \(cancelledWhileStarting ? "abandoned" : "aborted") while the engine was starting: "
-                + "stopped after \(ContinuousClock.now - began)", category: "audio")
-            if cancelledWhileStarting { throw CancellationError() }
-            throw VersaillesError.cancelled
+        let input = fresh.engine.inputNode
+        let format = driver.inputFormat(input)
+        guard format.sampleRate > 0, format.channelCount > 0 else {
+            retire(fresh)
+            fail("no input device format")
+            return
         }
-        let layout = hardwareFormat.channelLayout.map { String($0.layoutTag) } ?? "none"
-        ShortcutTrace.log("start: engine running after \(ContinuousClock.now - began) "
-            + "rate=\(Int(hardwareFormat.sampleRate)) channels=\(hardwareFormat.channelCount) layoutTag=\(layout) "
-            + "channelMap=\(converter.map { $0.channelMap.map(\.intValue).description } ?? "none")", category: "audio")
-
-        withState { state in
-            if state.startingGeneration == generation {
-                state.startingGeneration = nil
+        let converter = Self.makeConverter(from: format, to: targetFormat)
+        let continuation: AsyncThrowingStream<AudioChunk, Error>.Continuation? = withState { state in
+            guard state.generation == generation, state.prepared === old, let continuation = state.continuation else {
+                return nil
             }
+            state.engine = fresh.engine
+            state.prepared = fresh
+            state.converter = converter
+            return continuation
         }
-
-        return stream
+        guard let continuation else {
+            // Stopped meanwhile: the new engine was never set up, keep it for the next start.
+            park(fresh)
+            return
+        }
+        installCaptureTap(on: input, of: fresh.engine, format: format, generation: generation,
+                          continuation: continuation)
+        do {
+            try driver.start(fresh.engine, fresh.voiceProcessing)
+        } catch {
+            driver.removeTap(input)
+            retire(fresh)
+            fail("engine did not start status=\((error as NSError).code)")
+            return
+        }
+        ShortcutTrace.log("restart: engine running after \(ContinuousClock.now - began) "
+            + "voiceProcessing=\(fresh.voiceProcessing) rate=\(Int(format.sampleRate)) channels=\(format.channelCount)",
+            category: "audio")
     }
 
     static func hostTimeNanos() -> UInt64 {

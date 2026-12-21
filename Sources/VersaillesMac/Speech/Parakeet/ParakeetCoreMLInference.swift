@@ -128,18 +128,24 @@ actor ParakeetCoreMLInference {
     /// for nothing goes back now, not after `idleTimeout` (field test, 21/12/2026: ~600 MB of the Neural Engine and
     /// ~120 MB left after use). The press's own warm-up stops here as well: still waiting, it would start the load
     /// again. Models that were loaded before the press stay, with their idle timer, and so does everything when
-    /// the person chose to keep the voice model loaded. Returns whether it released anything.
+    /// the person chose to keep the voice model loaded. Returns what happened to the model: `.kept` only when one is
+    /// loaded (or loading) and stays, `.nothing` when there was nothing to give back (round 7c).
     @discardableResult
-    func listeningAbandoned() -> Bool {
-        guard preparedFromCold, !keepLoaded() else { return false }
+    func listeningAbandoned() -> ParakeetListeningRelease {
+        guard preparedFromCold, !keepLoaded() else { return heldModel }
         preparedFromCold = false
         preparation?.cancel()
         preparation = nil
-        guard runtime != nil || loading != nil else { return false }
+        guard runtime != nil || loading != nil else { return .nothing }
         // A `MLModel.load` already running cannot be stopped: if the load still ends well, `finishLoading` drops it.
         droppedLoad = loading
         unload()
-        return true
+        return .released
+    }
+
+    /// What a press that is given back leaves in place: a model loaded or loading stays, or there is none.
+    private var heldModel: ParakeetListeningRelease {
+        runtime != nil || loading != nil ? .kept : .nothing
     }
 
     func transcribe(_ samples: [Float]) async throws -> (text: String, confidence: Double?) {

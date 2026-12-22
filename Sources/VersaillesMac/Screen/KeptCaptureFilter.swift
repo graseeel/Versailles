@@ -55,6 +55,8 @@ final class KeptCaptureFilter<Filter>: @unchecked Sendable {
 
     /// Runs `capture` with a filter that is good before and after it.
     func capture<Image>(_ request: CaptureFilterRequest, _ capture: (Filter) async throws -> Image) async throws -> Image {
+        // With no list of the windows, nobody can tell what would be in the picture.
+        guard surroundings(request) != nil else { throw Self.unseen }
         // One being made is waited for only when the one kept is no longer good.
         if usable(for: request) == nil { _ = try await renewed(for: request) }
         if let filter = usable(for: request) {
@@ -74,11 +76,11 @@ final class KeptCaptureFilter<Filter>: @unchecked Sendable {
         let image = try await capture(made.filter)
         // The same can happen during this one, and nobody looks at it again: better no picture than a password in it. A
         // new window of a process the filter leaves out is not in the picture.
-        if let now = surroundings(request), !now.leftOut.values.allSatisfy(made.processes.contains) {
-            throw VersaillesError.unsupported("A window that must stay out of the picture opened while it was taken")
-        }
+        guard let now = surroundings(request), now.leftOut.values.allSatisfy(made.processes.contains) else { throw Self.unseen }
         return image
     }
+
+    private static var unseen: VersaillesError { .unsupported("A window that must stay out of the picture may be in it") }
 
     /// Makes the filter again, behind, when the one kept is no longer good.
     func renewIfNeeded(for request: CaptureFilterRequest) async {

@@ -4474,7 +4474,8 @@ public actor SessionCoordinator {
     }
 
     /// The first step on a document waits (bounded) for the reading of its whole tree, so text cut from the
-    /// observation (past its bound, or in a box with no area) still counts, for this rule and for the gate's.
+    /// observation (past its bound, or in a box with no area) still counts, for this rule and for the gate's. A long page
+    /// is read on behind: each step looks at what is known by then, without waiting for more.
     private func readWholePageIfNeeded() async {
         if let document = suspiciousPage.needsFullReading,
            let scanner = dependencies.observer as? any PageInstructionScanning,
@@ -4484,7 +4485,7 @@ public actor SessionCoordinator {
                 // The next step on this document asks again (the reading goes on in the observer).
                 diagnose("suspicious page full reading late")
             case let .read(reading):
-                if suspiciousPage.merge(fullReading: reading, for: document) {
+                if suspiciousPage.merge(fullReading: reading?.assessment, isWhole: reading?.isWhole ?? true, for: document) {
                     diagnose("suspicious page marked source=fullTree signals=[\(suspiciousPage.signals.joined(separator: ","))]")
                 }
             }
@@ -4507,7 +4508,7 @@ public actor SessionCoordinator {
 
     private enum FullPageReading: Sendable {
         /// The reading came; nil when the tree could not be read.
-        case read(ScreenInstructionAssessment?)
+        case read(PageInstructionScan?)
         /// It did not come within the wait.
         case late
     }
@@ -4520,7 +4521,7 @@ public actor SessionCoordinator {
         // Not a task group: a group waits for every child, and the reading cannot be cancelled once the
         // observer started it. The first of the two answers wins; the other is dropped.
         let first = ObserverValueWaiter<FullPageReading>()
-        Task { first.complete(.read(await scanner.pageInstructionAssessment(for: snapshot))) }
+        Task { first.complete(.read(await scanner.pageInstructionScan(for: snapshot))) }
         let timer = Task {
             try? await Task.sleep(for: limit)
             first.complete(.late)

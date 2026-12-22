@@ -130,7 +130,7 @@ public struct TabSearch: Sendable {
         guard await surface.isInFront(app) else { return .focusLost }
         // A close goes on: other tabs may answer to the name as well.
         let page = closing ? nil : await surface.windowTitle(of: app).flatMap { Self.pageTitle(of: $0, in: app) }
-        if let page, TabStrip.score(title: page, name: name) == 2 { return .alreadyInFront }
+        if let page, Self.isTitle(page, of: name) { return .alreadyInFront }
         let before = await surface.focus(in: app)
         // Already open: pressing the item again would close it. What is typed there is replaced.
         let wasOpen = before.map(Self.isSearchField) ?? false
@@ -174,9 +174,11 @@ public struct TabSearch: Sendable {
             report.rows = narrowed.count
             let scored = narrowed.map { TabStrip.score(title: $0, name: name) }
             let best = scored.max() ?? 0
-            guard best > 0, let index = scored.firstIndex(of: best) else { return .notFound }
+            guard best > 0, let first = scored.firstIndex(of: best) else { return .notFound }
             let answering = narrowed.indices.filter { scored[$0] == best }
             report.matched = answering.count
+            // A page that only mentions the name does not go before the one that has it.
+            let index = answering.first { Self.isTitle(narrowed[$0], of: name) } ?? first
             let chosen = narrowed[index]
             if closing, Set(answering.map { Self.comparable(narrowed[$0]) }).count > 1 { return .ambiguous }
 
@@ -291,6 +293,19 @@ public struct TabSearch: Sendable {
             return !words.isEmpty && (words.allSatisfy(name.contains) || words.starts(with: name))
         }) else { return nil }
         return parts[..<end].joined(separator: " - ")
+    }
+
+    /// Whether `title` is that of the tab called `name`, and does not just mention it: it is the name, starts with it, or
+    /// ends with it as the site's part ("Cats - YouTube"). Spaces aside, as in `TabStrip.score`.
+    static func isTitle(_ title: String, of name: [String]) -> Bool {
+        let wanted = name.joined()
+        guard !wanted.isEmpty else { return false }
+        var parts = [title]
+        for mark in [" - ", " – ", " — ", " | ", " · ", " • "] { parts = parts.flatMap { $0.components(separatedBy: mark) } }
+        if parts.count > 1, let site = parts.last, TabStrip.words(site).joined() == wanted { return true }
+        return [TabStrip.words(title), comparable(title)].contains { words in
+            words.indices.contains { words[...$0].joined() == wanted }
+        }
     }
 
     /// A title's words without a leading count of messages ("(3) Gmail").

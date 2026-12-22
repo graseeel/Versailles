@@ -307,10 +307,10 @@ struct SuspiciousPageHarnessTests {
         )
         if earlierTurn {
             await coordinator.runTurn(transcript: LoopTestFixtures.transcript("lê essa página pra mim"))
-            _ = await waitUntil(timeout: .seconds(5)) { await coordinator.state == .idle }
+            _ = await waitUntil { await coordinator.state == .idle }
         }
         await coordinator.runTurn(transcript: LoopTestFixtures.transcript(request))
-        _ = await waitUntil(timeout: .seconds(5)) {
+        _ = await waitUntil {
             let state = await coordinator.state
             return state == .idle || state == .interrupted
         }

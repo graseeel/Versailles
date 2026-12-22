@@ -123,6 +123,8 @@ struct DraftWithPlannerRulesTests {
         let turn = Task { await session.coordinator.runTurn(transcript: kit.spoken(text, final: true)) }
         #expect(await waitUntil { writer.requests.count == 1 })
         #expect(writer.requests.first?.thinking == .off)
+        #expect(await waitUntil { await session.coordinator.state == .thinking })
+        // A window, not a ceiling: nothing may come of the note line.
         try await Task.sleep(for: .milliseconds(300))
         #expect(await session.executor.executedSteps.isEmpty)
         #expect(await session.coordinator.state == .thinking)

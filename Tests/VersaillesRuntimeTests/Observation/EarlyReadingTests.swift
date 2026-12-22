@@ -39,18 +39,22 @@ private final class HandedOut: @unchecked Sendable {
 private struct Stage {
     let reader: FakeAccessibilityReader
     let observer: ScreenObserver
+    let time: SteppedObservationClock
     let handedOut = HandedOut()
 
-    /// With the default ceiling, reaching it means that nothing else ended the wait.
-    static func make(announces: Bool?, ceiling: Duration = SignalWait.limit) async throws -> Stage {
+    /// The observer's time stands still unless the test lets it run (`time.run`): however slow the machine, the screen read
+    /// here is a recent one when the action comes, and the wait has the ceiling it has in the application.
+    static func make(announces: Bool?) async throws -> Stage {
         let reader = FakeAccessibilityReader(snapshots: [screen()], frontmost: notes)
         reader.setAnnouncesChanges(announces)
-        var configuration = ScreenObserverConfiguration(settleTimeout: ceiling, ownProcessID: -1)
+        var configuration = ScreenObserverConfiguration(ownProcessID: -1, frontmostLookupTimeout: .seconds(60))
         configuration.notificationsEndWait = false
-        let observer = ScreenObserver(accessibilityReader: reader, screenSource: FakeScreenSource(), configuration: configuration)
+        let time = SteppedObservationClock()
+        let observer = ScreenObserver(accessibilityReader: reader, screenSource: FakeScreenSource(), configuration: configuration,
+                                      observationClock: time)
         await observer.beginActiveObservation()
         _ = try await observer.currentDetailedObservation()
-        return Stage(reader: reader, observer: observer)
+        return Stage(reader: reader, observer: observer, time: time)
     }
 
     func show(_ snapshot: AccessibilitySnapshot) { reader.setSnapshots([snapshot], frontmost: notes) }
@@ -64,6 +68,16 @@ private struct Stage {
     func wait(after action: Action = press) -> Task<ScreenObservation, Error> {
         Task { [observer, handedOut] in try await observer.reobserveDetailed(after: action) { handedOut.note($0) } }
     }
+
+    /// Time runs until something is handed out, and stops there.
+    func untilHandedOut() async {
+        #expect(await time.run { await SignalWait.poll(every: .milliseconds(1)) { !handedOut.all.isEmpty } })
+    }
+
+    /// Time runs until the wait ends by itself.
+    func end(of waiting: Task<ScreenObservation, Error>) async throws -> ScreenObservation {
+        try await time.run { try await waiting.value }
+    }
 }
 
 @Suite("Readings handed out while the wait after an action runs", .timeLimit(.minutes(2)))
@@ -74,7 +88,7 @@ struct EarlyReadingTests {
         await stage.observer.listenBeforeAction()
         stage.show(screen(item))
         let waiting = stage.wait()
-        #expect(await SignalWait.poll { !stage.handedOut.all.isEmpty })
+        await stage.untilHandedOut()
         #expect(stage.handedOut.all == ["screen:2"])
         waiting.cancel()
         await stage.observer.stop()
@@ -82,10 +96,10 @@ struct EarlyReadingTests {
 
     @Test("handing it out does not shorten the wait: it still goes to the ceiling and reads again")
     func silentToTheCeiling() async throws {
-        let ceiling = Duration.milliseconds(300)
-        let stage = try await Stage.make(announces: false, ceiling: ceiling)
+        let ceiling = ScreenObserverConfiguration().settleTimeout
+        let stage = try await Stage.make(announces: false)
         stage.show(screen(item))
-        let measurement = try await stage.wait().value.measurement
+        let measurement = try await stage.end(of: stage.wait()).measurement
         #expect(measurement.settleEvidence == .timeout)
         #expect(try #require(measurement.settleDuration) >= ceiling)
         await stage.observer.stop()
@@ -96,7 +110,7 @@ struct EarlyReadingTests {
         let stage = try await Stage.make(announces: false)
         stage.show(screen(item))
         let waiting = stage.wait()
-        #expect(await SignalWait.poll { !stage.handedOut.all.isEmpty })
+        await stage.untilHandedOut()
         let generation = await stage.observer.currentGeneration()
         await #expect(throws: ScreenObserverError.self) {
             try await stage.observer.validateElementReferences(in: press, generation: generation)
@@ -110,7 +124,7 @@ struct EarlyReadingTests {
         let stage = try await Stage.make(announces: false)
         let before = stage.reader.recordedQueries().count
         let waiting = stage.wait()
-        #expect(await SignalWait.poll { !stage.handedOut.all.isEmpty })
+        await stage.untilHandedOut()
         #expect(stage.reader.recordedQueries().count - before >= 2)
         #expect(stage.handedOut.all == ["screen:1"])
         waiting.cancel()
@@ -123,7 +137,7 @@ struct EarlyReadingTests {
         await stage.observer.listenBeforeAction()
         stage.show(screen(item))
         await stage.announce()
-        let observation = try await stage.wait().value
+        let observation = try await stage.end(of: stage.wait())
         #expect(observation.measurement.settleEvidence == .quietAfterChange)
         #expect(observation.update.snapshot.elements.count == 2)
         #expect(stage.handedOut.all.isEmpty)
@@ -135,11 +149,11 @@ struct EarlyReadingTests {
     @Test("quiet does not end it when nobody listened, a window came, or the application may not announce",
           arguments: ["notListening", "window", "unknown"])
     func quietIsNotEnough(why: String) async throws {
-        let stage = try await Stage.make(announces: why == "unknown" ? nil : true, ceiling: .milliseconds(700))
+        let stage = try await Stage.make(announces: why == "unknown" ? nil : true)
         if why != "notListening" { await stage.observer.listenBeforeAction() }
         stage.show(screen(item))
         await stage.announce(why == "window" ? .windowCreated : .treeChanged)
-        #expect(try await stage.wait().value.measurement.settleEvidence == .timeout)
+        #expect(try await stage.end(of: stage.wait()).measurement.settleEvidence == .timeout)
         await stage.observer.stop()
     }
 
@@ -149,11 +163,11 @@ struct EarlyReadingTests {
         await stage.observer.listenBeforeAction()
         stage.show(screen(item))
         let waiting = stage.wait()
-        #expect(await SignalWait.poll { !stage.handedOut.all.isEmpty })
+        await stage.untilHandedOut()
         stage.show(screen(item, element("b", .staticText, "AXStaticText", value: "Comprar pão")))
         await stage.announce()
         #expect(stage.handedOut.all == ["screen:2", "changed"])
-        let observation = try await waiting.value
+        let observation = try await stage.end(of: waiting)
         #expect(observation.measurement.settleEvidence == .sameTwice)
         #expect(observation.update.snapshot.elements.count == 3)
         #expect(stage.handedOut.all == ["screen:2", "changed"], "no second early reading")
@@ -166,7 +180,7 @@ struct EarlyReadingTests {
         await stage.observer.listenBeforeAction()
         stage.show(screen(item))
         await stage.announce()
-        let observation = try await stage.observer.reobserveDetailed(after: press)
+        let observation = try await stage.time.run { try await stage.observer.reobserveDetailed(after: press) }
         #expect(observation.measurement.settleEvidence == .quietAfterChange)
         await stage.observer.stop()
     }
@@ -175,7 +189,7 @@ struct EarlyReadingTests {
     func cancelled() async throws {
         let stage = try await Stage.make(announces: false)
         let waiting = stage.wait()
-        #expect(await SignalWait.poll { !stage.handedOut.all.isEmpty })
+        await stage.untilHandedOut()
         waiting.cancel()
         await #expect(throws: CancellationError.self) { _ = try await waiting.value }
         await stage.observer.stop()

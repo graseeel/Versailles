@@ -56,6 +56,32 @@ struct VoiceTest1525FastPathTests {
         }
     }
 
+    // MARK: - The search term (15h25)
+
+    private func searchQuery(_ text: String) -> String? {
+        guard case let .openURL(url)? = evaluate(text).actions.first,
+              let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems else { return nil }
+        return items.first?.value
+    }
+
+    @Test("only the name of what to play is searched, not the words around it")
+    func searchTermIsTheNameOnly() {
+        #expect(searchQuery("coloque a música Lua Clara que está ali no YouTube") == "Lua Clara")
+        #expect(searchQuery("Coloca a música Lua Clara ali no YouTube.") == "Lua Clara")
+        #expect(searchQuery("toca o vídeo chamado Lumière no YouTube") == "Lumière")
+        #expect(searchQuery("entra no YouTube e coloca a música Lua Clara que tá aí") == "Lua Clara")
+        #expect(searchQuery("pesquisa a música Lua Clara aqui no YouTube") == "Lua Clara")
+        #expect(searchQuery("play the song Lua Clara on YouTube") == "Lua Clara")
+    }
+
+    @Test("names that only look like pointers or articles are kept")
+    func namesAreKept() {
+        #expect(searchQuery("coloca O Rappa no YouTube") == "O Rappa")
+        #expect(searchQuery("pesquisa lo-fi para estudar no YouTube") == "lo-fi para estudar")
+        #expect(searchQuery("coloca a música no YouTube") == "a música")
+        #expect(searchQuery("pesquisa vídeos de gato no YouTube") == "vídeos de gato")
+    }
+
     // MARK: - First-person verbs at a clause start (15h25)
 
     @Test("the recognizer's first-person verbs are read as the request at a clause start, and only there")

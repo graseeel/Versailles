@@ -693,6 +693,8 @@ public final class InvocationPanelController {
             if transcript.isFinal, !transcript.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 finalVoiceTranscript = transcript
             }
+            // Only with `Versailles.debug.logTranscripts` on: the final words of the utterance, in the local log.
+            if transcript.isFinal { ShortcutTrace.transcripts.record(.final, transcript.text) }
             handleLiveTranscript(transcript)
         case .userSpeechStarted:
             handle(.userSpeechStarted)
@@ -861,6 +863,7 @@ public final class InvocationPanelController {
                     } else if case .clauseTurn = request.kind {
                         ShortcutTrace.log("live: dispatched turn kind=\(request.clause.rawValue)")
                     }
+                    if early { ShortcutTrace.transcripts.record(.clause, transcript.text) }
                     let began = ContinuousClock.now
                     liveSpeechActionFailed = false
                     var ignored = false

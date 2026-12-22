@@ -167,7 +167,8 @@ extension SearchSites {
             let text = alignment.originalText(wordRange: shifted) ?? words[shifted].joined(separator: " ")
             return text.trimmingCharacters(in: CharacterSet(charactersIn: " ,;.!?").union(.whitespacesAndNewlines))
         }
-        func search(_ site: SearchSite, _ queryRange: Range<Int>, remainder: Range<Int>?) -> SiteRequest? {
+        func search(_ site: SearchSite, _ spokenRange: Range<Int>, remainder: Range<Int>?) -> SiteRequest? {
+            let queryRange = queryCore(spokenRange, in: rest)
             guard !queryRange.isEmpty, let page = site.searchURL(for: original(queryRange)) else { return nil }
             return SiteRequest(action: .openURL(page), remainder: remainder.map(original))
         }
@@ -218,6 +219,71 @@ extension SearchSites {
             }
         }
         return nil
+    }
+}
+
+// MARK: - The words to search
+
+extension SearchSites {
+    /// Determiners that may open what is to be played ("a música …", "the song …").
+    static let queryDeterminers: Set<String> = [
+        "o", "a", "os", "as", "um", "uma", "esse", "essa", "este", "esta", "aquele", "aquela", "the", "this", "that",
+    ]
+    /// Words that name the media rather than say which one ("a música Lua Clara", "o vídeo de …").
+    static let queryMediaNouns: Set<String> = MediaCommands.mediaNouns.union(["clipe", "album", "playlist", "show"])
+    /// Words between the media and its name ("a música chamada …", "the song called …").
+    static let queryNaming: Set<String> = ["chamada", "chamado", "intitulada", "intitulado", "called", "named", "titled"]
+    /// Words that only point at where the thing is ("… ali", "… que está ali", "… that is there"): never searched.
+    static let queryPointers: Set<String> = ["ali", "aqui", "ai", "la", "there", "here"]
+    /// The words of a clause that only says where the thing is ("que está ali", "que aparece aqui na tela").
+    static let queryPointerClause: Set<String> = queryPointers.union([
+        "que", "esta", "ta", "tem", "aparece", "apareceu", "fica", "na", "no", "nessa", "nesta", "tela", "pagina",
+        "that", "is", "s", "on", "the", "screen", "page",
+    ])
+    /// Words that only soften the request at its end ("… agora", "… por favor", "… pra mim").
+    static let querySofteners: [[String]] = [["agora"], ["now"], ["please"], ["por", "favor"], ["pra", "mim"], ["para", "mim"]]
+
+    /// The part of `range` that names what to search, without what only describes or points at it.
+    ///
+    /// "a música Lua Clara que está ali" searches "Lua Clara": a leading determiner with a media noun ("a música",
+    /// "the song", "o vídeo chamado"), and a trailing pointer ("ali", "que está ali", "here") are not the name. A
+    /// determiner alone stays ("o Rappa"), and so does everything when nothing else would be left.
+    static func queryCore(_ range: Range<Int>, in words: [String]) -> Range<Int> {
+        var lower = range.lowerBound
+        var upper = range.upperBound
+        // The end first: "… que está ali agora".
+        trimming: while upper - lower > 1 {
+            // "que está ali", "que aparece aqui na tela", "that is there": a clause of pointer words only.
+            if let start = (lower + 1..<upper).last(where: { ["que", "that"].contains(words[$0]) }),
+               words[start..<upper].allSatisfy(queryPointerClause.contains),
+               words[start..<upper].contains(where: { queryPointers.contains($0) || ["tela", "screen", "pagina", "page"].contains($0) }) {
+                upper = start
+                continue
+            }
+            if queryPointers.contains(words[upper - 1]) {
+                upper -= 1
+                continue
+            }
+            for softener in querySofteners where upper - lower > softener.count {
+                if Array(words[(upper - softener.count)..<upper]) == softener {
+                    upper -= softener.count
+                    continue trimming
+                }
+            }
+            break
+        }
+        // Then the start: "a música", "o vídeo chamado", "the song called".
+        // Only after an article ("a música Lua Clara"): "vídeos de gato" or "música clássica" are the search.
+        var start = lower
+        if start < upper, queryDeterminers.contains(words[start]) {
+            start += 1
+            if start < upper, queryMediaNouns.contains(words[start]) {
+                start += 1
+                if start < upper, queryNaming.contains(words[start]) { start += 1 }
+                if start < upper { lower = start }
+            }
+        }
+        return lower..<upper
     }
 }
 

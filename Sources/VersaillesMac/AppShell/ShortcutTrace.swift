@@ -1,6 +1,7 @@
 import Foundation
 import os
 import VersaillesCore
+import VersaillesRuntime
 
 /// Diagnostic lines for the global shortcut and the invocation it opens.
 ///
@@ -38,6 +39,14 @@ public enum ShortcutTrace {
         case .error: .error
         }
     }
+
+    /// The opt-in transcript lines (`TranscriptDebugLog`): written only when `Versailles.debug.logTranscripts` is
+    /// true on this Mac, through `log`, so they land in the same local log. The one exception to "never what the
+    /// person said" above, and only by the owner's choice on their own machine.
+    public static let transcripts = TranscriptDebugLog(
+        isEnabled: { UserDefaults.standard.bool(forKey: TranscriptDebugLog.defaultsKey) },
+        write: { line in log(line, level: .notice, category: TranscriptDebugLog.category) }
+    )
 
     /// The error's type and, for `VersaillesError`, its case name. Never its associated text.
     public static func describe(_ error: any Error) -> String {

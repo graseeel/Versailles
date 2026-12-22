@@ -14,3 +14,10 @@ enum DefaultBrowser {
         return FastPathApplication(displayName: name, bundleID: bundleID)
     }
 }
+
+/// Whether an app is running, by its bundle identifier.
+enum RunningApplication {
+    @Sendable static func isRunning(bundleID: String) -> Bool? {
+        NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).contains { !$0.isTerminated }
+    }
+}

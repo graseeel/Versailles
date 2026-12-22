@@ -107,6 +107,8 @@ public enum FastPathClarification: Sendable, Hashable {
     /// The name asked for matches no installed app, not even by ear (issue #90). The name is as the person
     /// wrote or said it.
     case applicationNotFound(name: String)
+    /// The app to close or quit is not running; it is not opened just to be closed.
+    case applicationNotRunning(name: String)
     /// An address with a scheme other than http and https ("javascript:", "file:", "data:"): never opened.
     case unsupportedAddress(scheme: String)
 }

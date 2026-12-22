@@ -213,7 +213,7 @@ public actor JevOnlyPlanner {
             // one name, an address that is not web): said as it is, never handed to the screen.
             if let clarification = fast.clarification {
                 switch clarification {
-                case .chooseApplication, .applicationNotFound, .unsupportedAddress:
+                case .chooseApplication, .applicationNotFound, .applicationNotRunning, .unsupportedAddress:
                     return finish(
                         [.control(.cannot(SpokenMessages.clarification(clarification, preferredLanguages: preferredLanguages)))],
                         .local

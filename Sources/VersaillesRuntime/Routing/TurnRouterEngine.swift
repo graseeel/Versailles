@@ -189,7 +189,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
                     provenance: Self.provenance(for: action, snapshot: snapshot, snapshotGeneration: context.snapshotGeneration)
                 )
                 return .steps([step], metrics: metrics, route: .local)
-            case .chooseApplication, .applicationNotFound, .unsupportedAddress:
+            case .chooseApplication, .applicationNotFound, .applicationNotRunning, .unsupportedAddress:
                 return .unableToDecide(message: SpokenMessages.clarification(clarification), metrics: metrics)
             }
         }

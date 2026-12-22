@@ -50,6 +50,17 @@ public enum SpokenMessages: Sendable {
             : "I could not find the app “\(shown)”."
     }
 
+    /// Asked to close an app that is not running: said, and the app stays closed.
+    public static func applicationNotRunning(
+        name: String,
+        preferredLanguages: [String] = Locale.preferredLanguages
+    ) -> String {
+        let shown = shortened(name, maxCharacters: 60)
+        return isPortuguese(preferredLanguages)
+            ? "O app “\(shown)” não está aberto."
+            : "The app “\(shown)” is not open."
+    }
+
     /// An address with a scheme other than http and https is never opened.
     public static func unsupportedAddress(
         scheme: String,
@@ -71,6 +82,8 @@ public enum SpokenMessages: Sendable {
             return chooseApplication(options: options, preferredLanguages: preferredLanguages)
         case let .applicationNotFound(name):
             return applicationNotFound(name: name, preferredLanguages: preferredLanguages)
+        case let .applicationNotRunning(name):
+            return applicationNotRunning(name: name, preferredLanguages: preferredLanguages)
         case let .unsupportedAddress(scheme):
             return unsupportedAddress(scheme: scheme, preferredLanguages: preferredLanguages)
         case let .confirmApplication(_, application):

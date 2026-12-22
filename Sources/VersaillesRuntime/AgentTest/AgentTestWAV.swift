@@ -138,7 +138,8 @@ public struct AgentTestWAV: Hashable, Sendable {
         }
     }
 
-    /// The utterances of the file: 20 ms frames above a fraction of the loudest one, with pauses shorter
+    /// The utterances of the file: 20 ms frames above a fraction of the loudest one and above twice the background
+    /// (its quietest tenth), so the end of a quiet voice is found where it is, with pauses shorter
     /// than 500 ms kept inside the same utterance and clicks under 100 ms left out.
     public func speechSpans() -> [AgentTestSpeechSpan] {
         let frame = Self.sampleRate / 50
@@ -147,7 +148,9 @@ public struct AgentTestWAV: Hashable, Sendable {
             let sum = slice.reduce(0.0) { $0 + pow(Double($1) / 32768, 2) }
             return (sum / Double(slice.count)).squareRoot()
         }
-        let threshold = max(0.006, (levels.max() ?? 0) * 0.06)
+        let loudest = levels.max() ?? 0
+        let background = levels.isEmpty ? 0 : levels.sorted()[levels.count / 10]
+        let threshold = max(0.0003, loudest * 0.06, min(background * 2, loudest * 0.25))
         var spans: [AgentTestSpeechSpan] = []
         for (index, level) in levels.enumerated() where level > threshold {
             let start = index * 20, end = min(durationMs, start + 20)

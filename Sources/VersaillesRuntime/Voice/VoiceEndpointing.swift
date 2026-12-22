@@ -344,6 +344,7 @@ public struct VoiceEndpointingDetector: Sendable {
     private var calibrationNanos: UInt64 = 0
     private var silenceStartedAtNanos: UInt64?
     private var ended = false
+    private var lastChunkNanos: UInt64 = 0
 
     public init(configuration: VoiceEndpointingConfiguration = .default) {
         self.configuration = configuration
@@ -353,6 +354,15 @@ public struct VoiceEndpointingDetector: Sendable {
     /// speech-level audio) was observed since the last reset.
     public var sawSpeech: Bool { hasSpeech }
 
+    /// Speech-level audio now (somebody talks, or something plays), a silence after it, or nothing over the floor yet.
+    var background: WordsEndpoint.Background {
+        guard hasSpeech else { return .lowVoice }
+        return elapsedNanos(since: silenceStartedAtNanos, at: lastChunkNanos) < Self.dipNanos ? .sound : .silence
+    }
+
+    /// Shorter than this, a fall below the floor is a dip in what plays (between two beats), not silence.
+    private static let dipNanos: UInt64 = 200_000_000
+
     /// Whether the endpoint already fired for this utterance.
     public var isEnded: Bool { ended }
 
@@ -360,6 +370,7 @@ public struct VoiceEndpointingDetector: Sendable {
     /// reported at most once per utterance (until ``reset()``).
     public mutating func ingest(_ chunk: AudioChunk) -> VoiceActivityEvent? {
         guard !ended else { return nil }
+        lastChunkNanos = chunk.hostTimeNanos
         guard hasSpeech else { return ingestBeforeSpeech(chunk) }
         let windows = windows(of: chunk)
         let chunkDuration = windows.reduce(UInt64(0)) { $0.saturatingAdding($1.nanos ?? 0) }
@@ -384,6 +395,12 @@ public struct VoiceEndpointingDetector: Sendable {
             }
         }
         return nil
+    }
+
+    /// The silence that just ended the utterance was a pause in the middle of it: waits for another one as long.
+    mutating func waitForAnotherSilence() {
+        ended = false
+        silenceStartedAtNanos = nil
     }
 
     /// Resets the detector for the next utterance.

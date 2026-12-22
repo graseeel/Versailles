@@ -65,13 +65,28 @@ struct AgentTestFrontApplicationTests {
         #expect(system.activations.isEmpty)
     }
 
+    /// "Open one app and make something in it": the first part runs while the second is still being said.
+    @Test func anAppTheRequestOpenedKeepsTheFront() async {
+        let system = System()
+        system.front = Self.editor
+        let front = keeper(system)
+        front.recordNow()
+        system.front = .init(pid: Self.own, bundleID: "dev.versailles")
+        #expect(await front.restore() == .broughtToFront)
+        system.front = Self.browser
+        #expect(await front.restore() == .anotherAppInFront)
+        #expect(system.front == Self.browser)
+        #expect(system.activations == [Self.editor.pid], "only the first time")
+        #expect(system.waits == 0)
+    }
+
     @Test func anAppThatQuitIsSaidAndNothingElseIsBroughtForward() async {
         let system = System()
         system.front = Self.editor
         let front = keeper(system)
         front.recordNow()
         system.running.remove(Self.editor.pid)
-        system.front = Self.browser
+        system.front = .init(pid: Self.own, bundleID: "dev.versailles")
         #expect(await front.restore() == .gone)
         #expect(system.activations.isEmpty)
     }

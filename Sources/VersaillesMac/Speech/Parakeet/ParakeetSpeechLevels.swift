@@ -46,11 +46,16 @@ struct ParakeetSpeechLevels: Sendable {
     }
 
     /// The level from which a window is speech, with what was heard so far.
-    var threshold: Float {
+    var threshold: Float { ownThreshold ?? fixedLevel }
+
+    /// The voice stands out from what is behind it, so its silences can be heard. With music it does not.
+    var tellVoiceFromBackground: Bool { ownThreshold != nil }
+
+    private var ownThreshold: Float? {
         let heard = levels.filter { $0 > Self.digitalSilence }.sorted()
-        guard heard.count >= 4 else { return fixedLevel }
+        guard heard.count >= 4 else { return nil }
         let background = heard[heard.count / 10]
-        guard voice >= Self.minimumVoice, voice >= background * Self.minimumContrast else { return fixedLevel }
+        guard voice >= Self.minimumVoice, voice >= background * Self.minimumContrast else { return nil }
         return max(Self.minimumThreshold, background * (voice / background).squareRoot().squareRoot())
     }
 

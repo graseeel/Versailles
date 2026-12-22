@@ -39,6 +39,15 @@ struct ParakeetPartialTests {
         return AudioChunk(format: format, data: data, hostTimeNanos: 0)
     }
 
+    /// 500 ms of a quiet room, so that the voice after it stands out from something.
+    private func room(to session: ParakeetSpeechSession) async throws {
+        var data = Data(capacity: 3_200)
+        for index in 0..<1_600 {
+            withUnsafeBytes(of: Int16(30 * sin(Double(index) * 2 * .pi * 220 / 16_000)).littleEndian) { data.append(contentsOf: $0) }
+        }
+        for _ in 0..<5 { try await session.append(AudioChunk(format: format, data: data, hostTimeNanos: 0)) }
+    }
+
     private func session(_ transcriber: CountingTranscriber, clock: RecordingClock = RecordingClock()) -> ParakeetSpeechSession {
         ParakeetSpeechSession(locale: "pt-BR", format: format, providerID: "parakeet-local",
                               inference: transcriber, partials: .standard, clock: clock)
@@ -63,7 +72,8 @@ struct ParakeetPartialTests {
         let session = session(transcriber)
         var published = session.transcripts.makeAsyncIterator()
         var all: [Transcript] = []
-        try await append(10, to: session)
+        try await room(to: session)
+        try await append(5, to: session)
         all.append(try #require(try await published.next()))
         try await append(10, to: session)
         all.append(try #require(try await published.next()))
@@ -97,7 +107,8 @@ struct ParakeetPartialTests {
         let transcriber = CountingTranscriber(delays: [.milliseconds(500)], clock: clock)
         let session = session(transcriber, clock: clock)
         var published = session.transcripts.makeAsyncIterator()
-        try await append(10, to: session)
+        try await room(to: session)
+        try await append(5, to: session)
         _ = try #require(try await published.next())  // the first partial ended; the interval is set
         #expect(clock.sleeps == [.milliseconds(500)])
         try await append(14, to: session)  // 1.4 s of new audio: short of 1.5 s

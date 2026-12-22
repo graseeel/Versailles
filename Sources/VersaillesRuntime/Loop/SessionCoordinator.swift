@@ -373,6 +373,10 @@ public actor SessionCoordinator {
     private var commandNMenuTitleCache: [pid_t: String] = [:]
     /// What this turn typed into fields the planner sees only by their length; the planner is told.
     private var typedIntoHiddenFields = HiddenFieldTyping()
+    /// Where each step of this turn was taken, by step, for the planner's next rounds. In memory, this turn only.
+    private var turnScenes: [UUID: StepScene] = [:]
+    /// The last step of this turn that ran, and whether the screen changed with it (`RepeatedStepGuard`).
+    private var lastStepChangedScreen = true
     /// The last journal entry when the current turn began; nil when the journal was empty. What the planner is
     /// shown as done is only what came after it (`currentTurnHistory`).
     private var turnJournalBaseline: UUID?
@@ -1554,6 +1558,7 @@ public actor SessionCoordinator {
         turnWithheldDataNotice = SpokenMessages.withheldData(turnWithheldKinds)
         turnJournalBaseline = await dependencies.journal.entries().last?.id
         typedIntoHiddenFields.reset()
+        turnScenes.removeAll()
 
         // "Cancela" or "deixa pra lá" to the model's question ends the request here; the model is not asked again. A bare
         // "não" goes to the model, and `currentRequestText` no longer releases what was asked before it.
@@ -2025,6 +2030,9 @@ public actor SessionCoordinator {
         var opened: [Action] = []
         /// The last step that acted; a wait does not count.
         var lastActed: Action?
+        // The same step with where it was taken, so that a new round does not do it again.
+        var lastWorked: RepeatedStepGuard.Worked?
+        var repeatRefused = false
         // The screen before the last page was opened, and whether its results were already waited for.
         var screenBeforeOpening: AccessibilitySnapshot?
         var resultsAwaited = false
@@ -2251,6 +2259,26 @@ public actor SessionCoordinator {
                             shouldReplan = true
                             break
                         }
+                        if step.origin == .planner, !keptStepIDs.contains(step.id), RepeatedStepGuard.refuses(
+                            step.action, scene: scene(of: step.action, on: currentObservation),
+                            focusTakesText: focusTakesText, after: lastWorked, round: iteration, request: transcript.text
+                        ) {
+                            // Never run and never in the journal: the history already has the step, as done.
+                            let verb = LoopDiagnostics.verb(of: step.action)
+                            if repeatRefused {
+                                // Asked once more, the model still sees nothing else to do: what it was asked is done.
+                                diagnose("step refused action=\(verb) reason=repeated again; turn finished")
+                                sawTerminal = true
+                                break
+                            }
+                            repeatRefused = true
+                            diagnose("step refused action=\(verb) reason=repeated; one new round")
+                            pendingPlannerNote = PlannerRoundPolicy.joinedNotes(
+                                pendingPlannerNote, RepeatedStepGuard.note(for: step.action)
+                            )
+                            shouldReplan = true
+                            break
+                        }
                         if await shouldHandOffCommandNToPlanner(before: step, generation: generation) {
                             guard activeTurnGeneration == generation else { return }
                             continue
@@ -2290,6 +2318,10 @@ public actor SessionCoordinator {
                                 waitedThisAnswer = true
                             } else {
                                 lastActed = step.action
+                                lastWorked = RepeatedStepGuard.Worked(
+                                    action: step.action, scene: turnScenes[step.id] ?? StepScene(),
+                                    changedScreen: lastStepChangedScreen, round: iteration
+                                )
                                 actedThisAnswer = true
                             }
                             switch step.action {
@@ -2802,8 +2834,14 @@ public actor SessionCoordinator {
         turnDeadline: ContinuousClock.Instant
     ) async -> (RoutingContext, Bool) {
         let observation = currentObservation
+        let history = await currentTurnHistory().map { entry in
+            var entry = entry
+            entry.scene = turnScenes[entry.stepID]
+            return entry
+        }
+        // The names of earlier screens are screen text too.
         let screenTextInPrompt = observation.map(observationCarriesScreenText) ?? false
-        let history = await currentTurnHistory()
+            || history.contains { $0.scene?.targetName != nil || $0.scene?.windowTitle != nil }
         var context = RoutingContext(
             snapshot: typedIntoHiddenFields.annotating(observation?.snapshot),
             screenImage: observation?.image,
@@ -2825,6 +2863,53 @@ public actor SessionCoordinator {
         if context.plannerNote?.isEmpty == true { context.plannerNote = nil }
         turnMissingItemNotice = nil
         return (context, screenTextInPrompt)
+    }
+
+    /// Where a step is taken: the name of what it acts on, the window, and what it types. Never of a password field, and
+    /// never the text of a request that names data which is not typed here. The planner redacts it like the screen.
+    private func scene(
+        of action: Action, element: ScreenElement? = nil, on observation: ObservationUpdate?
+    ) -> StepScene {
+        let snapshot = observation?.snapshot
+        let id = Self.elementReferences(in: action).first
+        let element = element ?? snapshot?.elements.first { $0.id == id }
+        var scene = StepScene(windowTitle: snapshot?.windowTitle)
+        guard let element, !SurfaceClassifier.isSecureTextField(element),
+              observation?.metadata?.secureElementIDs.contains(element.id) != true else { return scene }
+        scene.targetRole = element.role
+        scene.targetName = [element.label, element.title, element.placeholder, element.role == .staticText ? element.value : nil]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty }
+        switch action {
+        case let .typeText(text, _) where turnWithheldKinds.isEmpty: scene.typedText = String(text.prefix(80))
+        case let .setValue(_, value) where turnWithheldKinds.isEmpty: scene.typedText = String(value.prefix(80))
+        default: break
+        }
+        return scene
+    }
+
+    private var focusTakesText: Bool {
+        guard let snapshot = currentObservation?.snapshot, let id = snapshot.focusedElement,
+              let focused = snapshot.elements.first(where: { $0.id == id }) else { return false }
+        return [.textField, .textArea, .comboBox].contains(focused.role)
+    }
+
+    /// What the next rounds are told came of a step that worked. Only a box and the keys that move or dismiss show at once
+    /// whether they had an effect. A link, a tab or a button that left the screen as it was may still be opening
+    /// something, and told as lost it would be clicked again. A copy, a shortcut or a text says nothing here.
+    private static func effect(of action: Action, on role: ElementRole?, changedScreen: Bool) -> StepScene.Effect? {
+        let showsAtOnce: Bool
+        switch action {
+        case .click, .performElementAction:
+            showsAtOnce = role == .checkbox || role == .radio
+        case let .press(combo) where combo.modifiers.isEmpty:
+            showsAtOnce = ["escape", "tab", "up", "down", "left", "right", "page-up", "page-down", "home", "end"].contains(combo.key)
+            if !showsAtOnce { return changedScreen ? .screenChanged : nil }
+        case .press, .openApplication, .openURL, .activate:
+            return changedScreen ? .screenChanged : nil
+        default:
+            return nil
+        }
+        return changedScreen ? .screenChanged : showsAtOnce ? .noEffect : .notYet
     }
 
     // Provenance is read from `ActionStep.provenance` (Core `StepProvenance`), filled by the
@@ -3128,6 +3213,9 @@ public actor SessionCoordinator {
 
         // 4. Record in journal regardless of outcome.
         await dependencies.journal.record(executionResult)
+        let observationBefore = currentObservation
+        turnScenes[step.id] = scene(of: step.action, element: resolvedElement, on: observationBefore)
+        lastStepChangedScreen = true
         executedSteps += 1
         noteTurnLocalProgress(step: step, result: executionResult, frontApplication: gateContext.focusedApp)
         if executionResult.outcome == .success {
@@ -3180,6 +3268,11 @@ public actor SessionCoordinator {
         do {
             let updated = try await reobserveForLoop(after: step.action)
             currentObservation = updated
+            if executionResult.outcome == .success {
+                lastStepChangedScreen = ContinuousScreenChange.changed(before: observationBefore, after: updated)
+                let role = turnScenes[step.id]?.targetRole
+                turnScenes[step.id]?.effect = Self.effect(of: step.action, on: role, changedScreen: lastStepChangedScreen)
+            }
             await emitTiming(stage: .snapshotUpdated, detail: "reobserve")
         } catch is CancellationError {
             return .stopTurnInterrupted

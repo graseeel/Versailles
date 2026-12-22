@@ -67,12 +67,20 @@ struct ThinkingChoiceTests {
 
     // MARK: The picture
 
-    @Test func theFirstRoundFollowsTheRuleAndTheLaterOnesThinkAndSee() async throws {
+    @Test func theFirstRoundFollowsTheRuleAndTheLaterOnesNeverThink() async throws {
         let image = ImagePayload(data: Data([1]), mimeType: "image/jpeg", pixelWidth: 768, pixelHeight: 432)
         let screen = Fixtures.snapshot(elements: [Fixtures.element("e1", role: .button, label: "Compromissos")])
         let context = RoutingContext(snapshot: screen, screenImage: image, snapshotGeneration: 4,
                                      screenImageFrameInPoints: Rect(x: 0, y: 0, width: 1920, height: 1080))
-        func lastRequest(_ text: String, canTurnOff: Bool = true, laterRound: Bool = false) async throws -> GenerationRequest {
+        func lastRequest(
+            _ text: String, canTurnOff: Bool = true, laterRound: Bool = false, note: String? = nil
+        ) async throws -> GenerationRequest {
+            var context = context
+            if laterRound {
+                context.history = [JournalEntry(redactedLine: "press cmd+n", outcome: .success, duration: .zero,
+                                                undoStrategy: .none(reason: "test"))]
+                context.plannerNote = note
+            }
             let generator = FakeGeneratorProvider(
                 fallbackEvents: [.textDelta("click @e1\ndone\n"), .finished(GenerationUsage(model: "fake", total: .zero))],
                 canTurnThinkingOff: canTurnOff
@@ -94,9 +102,18 @@ struct ThinkingChoiceTests {
         #expect(PlannerScreenImage.image(in: try await lastRequest(unnamed)) == image)
 
         let later = try await lastRequest(named, laterRound: true)
-        #expect(later.thinking == nil)
-        #expect(PlannerScreenImage.image(in: later) == image)
-        #expect(!system(later).contains("note line"))
+        #expect(later.thinking == .off)
+        #expect(PlannerScreenImage.image(in: later) == nil)
+        #expect(system(later) == system(first), "the fixed text is the one the first round put in the cache")
+
+        // Sending too: what keeps a step from being done twice is the history, not thinking.
+        let sending = try await lastRequest("envia pra Ana", laterRound: true)
+        #expect(sending.thinking == .off)
+        #expect(PlannerScreenImage.image(in: sending) == image)
+        let repair = try await lastRequest(named, laterRound: true, note: "line 1 was unreadable")
+        #expect(repair.thinking == .off)
+        #expect(PlannerScreenImage.image(in: repair) == image)
+        #expect(try await lastRequest(named, canTurnOff: false, laterRound: true).thinking == nil)
 
         #expect(PlannerScreenImage.image(in: try await lastRequest(named, canTurnOff: false)) == image)
     }

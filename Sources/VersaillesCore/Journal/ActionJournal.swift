@@ -32,6 +32,9 @@ public struct JournalEntry: Identifiable, Hashable, Codable, Sendable, CustomStr
     public var risk: RiskLevel?
     /// Safe single-line description of the action without user text payloads.
     public var redactedLine: String?
+    /// Where the step was taken, for the rounds that come after it. The journal never fills it nor encodes it: the loop
+    /// adds it to the copies it hands to the planner.
+    public var scene: StepScene?
     public var outcome: ActionOutcome
     /// Whether the action's side effect was already applied (even if cancelled or failed afterward).
     public var effectApplied: Bool
@@ -155,9 +158,11 @@ public struct JournalEntry: Identifiable, Hashable, Codable, Sendable, CustomStr
         undoStrategy: UndoStrategy,
         undone: Bool = false,
         inputLevel: InputLevel? = nil,
-        openedApplication: AppRef? = nil
+        openedApplication: AppRef? = nil,
+        scene: StepScene? = nil
     ) {
         self.id = id
+        self.scene = scene
         self.stepID = stepID
         self.origin = origin
         self.risk = risk
@@ -171,6 +176,39 @@ public struct JournalEntry: Identifiable, Hashable, Codable, Sendable, CustomStr
         self.undone = undone
         self.inputLevel = inputLevel
         self.openedApplication = openedApplication
+    }
+}
+
+/// What a step acted on and what came of it, as the screen of that moment told it. An `@eN` means nothing once the
+/// screen changed, so without this the next round cannot tell what was already done. The names are screen text: they
+/// are data, and whoever sends them anywhere redacts them first.
+public struct StepScene: Hashable, Sendable {
+    /// Role and name of the element, e.g. `link` and `Invoices`; nil when the step named none, or a secure one.
+    public var targetRole: ElementRole?
+    public var targetName: String?
+    /// What the step typed. Never set for a secure field.
+    public var typedText: String?
+    public var windowTitle: String?
+    public var effect: Effect?
+
+    /// What the screen read after the step said of it.
+    public enum Effect: Hashable, Sendable {
+        case screenChanged
+        /// The same screen, after a step that may take a moment to show.
+        case notYet
+        /// The same screen, after a step that shows at once.
+        case noEffect
+    }
+
+    public init(
+        targetRole: ElementRole? = nil, targetName: String? = nil, typedText: String? = nil,
+        windowTitle: String? = nil, effect: Effect? = nil
+    ) {
+        self.targetRole = targetRole
+        self.targetName = targetName
+        self.typedText = typedText
+        self.windowTitle = windowTitle
+        self.effect = effect
     }
 }
 

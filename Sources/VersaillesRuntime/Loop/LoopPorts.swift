@@ -113,6 +113,9 @@ public struct RoutingContext: Sendable {
     /// The canonical line of the last scroll of an earlier turn, only while `ScrollFollowUp.window` has not
     /// passed since it ran: "mais", "more" then scroll again. Nil otherwise, and on every round after the first.
     public var recentScrollLine: String? = nil
+    /// The speech a partial belongs to, however many requests are said in it: paid drafts are counted by it. Nil when
+    /// nobody says; each final then ends one.
+    public var speech: UUID? = nil
     /// Asked before `screenImage` is sent anywhere; nil when there is nothing to ask.
     public var pictureCheck: ScreenPictureCheck? = nil
 
@@ -169,6 +172,8 @@ public protocol TurnRouter: Sendable {
     /// Speculates over a volatile (partial) transcript. Must never execute actions.
     /// Returns the prepared payload to be handed back to `route` for the same final turn.
     func speculate(transcript: Transcript, context: RoutingContext) async -> PreparedRoute?
+    /// The person gave up the words being said: ends whatever was started for them, network calls included, now.
+    func cancelSpeculation() async
     /// Decides the route for a final transcript and produces steps or a planner stream.
     ///
     /// This legacy overload remains the source-compatible requirement during the RT3/RT4
@@ -196,6 +201,7 @@ public extension TurnRouter {
         _ = context
         return nil
     }
+    func cancelSpeculation() async {}
     func route(
         transcript: Transcript,
         context: RoutingContext,

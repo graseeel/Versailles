@@ -193,6 +193,7 @@ actor FakeTurnRouter: TurnRouter {
     private(set) var warmUpCount = 0
     private(set) var speculatedTexts: [String] = []
     private(set) var speculatedContexts: [RoutingContext] = []
+    private(set) var speculatedTranscripts: [Transcript] = []
     private(set) var routedTranscripts: [Transcript] = []
     private(set) var routedContexts: [RoutingContext] = []
     private(set) var continuationContexts: [RoutingContext] = []
@@ -218,6 +219,7 @@ actor FakeTurnRouter: TurnRouter {
 
     func speculate(transcript: Transcript, context: RoutingContext) async -> PreparedRoute? {
         speculatedTexts.append(transcript.text)
+        speculatedTranscripts.append(transcript)
         speculatedContexts.append(context)
         return await speculateHandler(transcript, context)
     }

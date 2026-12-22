@@ -10,7 +10,7 @@ import VersaillesTestSupport
 /// Orchestrator, round 2 (20/12/2026): held partials reach the session for speculation through one queue,
 /// one at a time and in order, and none does once a clause ran (the final turn then carries only the rest of the
 /// request, which a draft over the whole partial can never match).
-@Suite("AppShell held partials queued for speculation")
+@Suite("AppShell held partials queued for speculation", .timeLimit(.minutes(3)))
 @MainActor
 struct HeldSpeculationQueueTests {
     private actor Voice: InvocationVoiceControlling {
@@ -31,9 +31,19 @@ struct HeldSpeculationQueueTests {
         private(set) var speculated: [String] = []
         private(set) var mostAtOnce = 0
         private var inFlight = 0
+        /// What the panel told the session about the speech itself, with the turns in between, in order.
+        private(set) var speech: [String] = []
 
-        func runTurn(transcript: Transcript) async { turns.append(transcript.text) }
-        func runTurn(transcript: Transcript, createdItemApplication: AppRef?) async { turns.append(transcript.text) }
+        func beginSpeech(handsOverPartials: Bool) async { speech.append("begin handsOver=\(handsOverPartials)") }
+        func cancelSpeech() async { speech.append("cancel") }
+        func runTurn(transcript: Transcript) async {
+            speech.append("turn")
+            turns.append(transcript.text)
+        }
+        func runTurn(transcript: Transcript, createdItemApplication: AppRef?) async {
+            speech.append("turn")
+            turns.append(transcript.text)
+        }
         func interrupt() async {}
 
         func speculate(partial: Transcript) async {
@@ -59,12 +69,17 @@ struct HeldSpeculationQueueTests {
             audioLimit: .seconds(60), watchdogSleep: UnexercisedClocks.watchdogSleep,
             present: {}, dismiss: {}, announce: { _ in }, releaseFocus: {},
             frontmostApplication: { "com.apple.Notes" }, frontmostLimit: UnexercisedClocks.frontmostLimit)
+        configure(controller)
+        return Fixture(controller: controller, voice: voice, coordinator: coordinator)
+    }
+
+    /// Before each opening, as the app does: closing the pill drops the live speech.
+    private func configure(_ controller: InvocationPanelController) {
         let catalog = InstalledAppsCatalog(initialApps: [
             InstalledApp(displayName: "Notas", bundleID: "com.apple.Notes", path: "/System/Applications/Notes.app")
         ])
         controller.configureLiveSpeech(fastPath: RoutingServices(registry: ProviderRegistry(), applications: catalog).fastPath,
                                        applicationNames: { ["Notas"] })
-        return Fixture(controller: controller, voice: voice, coordinator: coordinator)
     }
 
     private func partial(_ text: String) -> Transcript {
@@ -74,7 +89,7 @@ struct HeldSpeculationQueueTests {
     }
 
     private func waitFor(_ condition: @MainActor () async -> Bool) async {
-        await pollWhile { await !condition() }
+        await waitWhile { await !condition() }
     }
 
     @Test func heldPartialsReachTheSessionOneAtATimeInOrderNewestLast() async {
@@ -91,6 +106,79 @@ struct HeldSpeculationQueueTests {
         let positions = speculated.compactMap { words.firstIndex(of: $0) }
         #expect(positions == positions.sorted(), "never an older partial after a newer one: \(speculated)")
         #expect(speculated.count < words.count, "while one is handled, only the newest waits: \(speculated)")
+        await f.controller.shutdown()
+    }
+
+    // MARK: The session is told when the speech begins and when it is given up (21/12/2026)
+
+    @Test func aTapThatTypesGivesTheSpeechUp() async {
+        let f = fixture()
+        f.controller.open(hold: true)
+        await waitFor { await f.coordinator.speech == ["begin handsOver=true"] }
+        f.controller.endHold(.tap)
+        await waitFor { await f.coordinator.speech.count == 2 }
+        #expect(await f.coordinator.speech == ["begin handsOver=true", "cancel"])
+        await f.controller.shutdown()
+        try? await Task.sleep(for: .milliseconds(60))
+        #expect(await f.coordinator.speech.count == 2, "told once")
+    }
+
+    /// Escape, and another key joining the shortcut, both come as `cancel`.
+    @Test func cancellingTheHeldPillGivesTheSpeechUp() async {
+        let f = fixture()
+        f.controller.open(hold: true)
+        f.controller.cancel()
+        await waitFor { await f.coordinator.speech.count == 2 }
+        #expect(await f.coordinator.speech == ["begin handsOver=true", "cancel"], "in order, however fast")
+        await f.controller.shutdown()
+    }
+
+    /// Given up and opened again at once: the old "given up" never lands on the new speech.
+    @Test func openingAgainAtOnceKeepsTheOrder() async {
+        let f = fixture()
+        f.controller.open(hold: true)
+        f.controller.cancel()
+        configure(f.controller)
+        f.controller.open(hold: true)
+        await waitFor { await f.coordinator.speech.count == 3 }
+        #expect(await f.coordinator.speech == ["begin handsOver=true", "cancel", "begin handsOver=true"])
+        await f.controller.shutdown()
+    }
+
+    @Test func typingInATappedPillGivesTheSpeechUp() async {
+        let f = fixture()
+        f.controller.open()
+        await waitFor { await f.coordinator.speech == ["begin handsOver=false"] }
+        f.controller.keyPressed()
+        await waitFor { await f.coordinator.speech.count == 2 }
+        #expect(await f.coordinator.speech == ["begin handsOver=false", "cancel"])
+        await f.controller.shutdown()
+    }
+
+    @Test func aPillWithoutVoiceStartsNothing() async {
+        for textOnly in [true, false] {
+            let f = fixture()
+            f.controller.open(mode: textOnly ? .textOnly : .unified, voiceSkippedInOnboarding: !textOnly)
+            f.controller.cancel()
+            try? await Task.sleep(for: .milliseconds(60))
+            #expect(await f.coordinator.speech.isEmpty)
+            await f.controller.shutdown()
+        }
+    }
+
+    /// The release sends the request: what was started for it is for the turn to use, never cancelled before it.
+    @Test func theReleaseKeepsWhatWasStartedForTheTurn() async {
+        let f = fixture()
+        f.controller.open(hold: true)
+        f.voice.emit(.transcript(partial("Organiza os próximos compromissos")))
+        await waitFor { await !f.coordinator.speculated.isEmpty }
+        f.controller.endHold(.talk)
+        var final = partial("Organiza os próximos compromissos")
+        final.isFinal = true
+        f.voice.emit(.transcript(final))
+        f.voice.emit(.endpointReached)
+        await waitFor { await !f.coordinator.turns.isEmpty }
+        #expect(await f.coordinator.speech.prefix(2) == ["begin handsOver=true", "turn"])
         await f.controller.shutdown()
     }
 

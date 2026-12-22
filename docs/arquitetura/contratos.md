@@ -81,7 +81,7 @@ Elementos de interface:
   - `frame: Rect?`, `isEnabled`, `isFocused`, `isSelected`;
   - `actions: [String]` (ex.: `AXPress`);
   - `parent: ElementID?`, `depth: Int`, `app: AppRef?`.
-- `AccessibilitySnapshot`: `app: AppRef`, `windowTitle: String?`, `elements: [ScreenElement]`, `capturedAt: Date`, `truncated: Bool`, `focusedElement: ElementID?`.
+- `AccessibilitySnapshot`: `app: AppRef`, `windowTitle: String?`, `elements: [ScreenElement]`, `capturedAt: Date`, `truncated: Bool`, `focusedElement: ElementID?`, `pageFingerprint: UInt64?` (código do endereço da página web, para saber se é outra; o endereço não é guardado).
 
 Mídia:
 - `ImagePayload`: `data: Data`, `mimeType: String`, `pixelWidth: Int`, `pixelHeight: Int`.

@@ -28,6 +28,9 @@ public struct Transcript: Hashable, Codable, Sendable {
     public var mentionedApplications: [MentionedApplication]
     /// Whether the person called the assistant for these words (shortcut, keyboard) or it only overheard them.
     public var origin: RequestOrigin
+    /// A partial published because the person stopped talking: the words so far are a whole stretch, and the planner
+    /// may start on them at once. False when the recognizer does not say.
+    public var endsSegment: Bool
 
     /// `origin`: when not given, the keyboard provider's text is typed and anything else is overheard speech.
     public init(
@@ -40,7 +43,8 @@ public struct Transcript: Hashable, Codable, Sendable {
         updatedAt: Date,
         providerID: String,
         mentionedApplications: [MentionedApplication] = [],
-        origin: RequestOrigin? = nil
+        origin: RequestOrigin? = nil,
+        endsSegment: Bool = false
     ) {
         self.id = id
         self.text = text
@@ -51,6 +55,7 @@ public struct Transcript: Hashable, Codable, Sendable {
         self.updatedAt = updatedAt
         self.providerID = providerID
         self.mentionedApplications = mentionedApplications
+        self.endsSegment = endsSegment
         self.origin = origin ?? Self.defaultOrigin(providerID: providerID)
     }
 
@@ -60,6 +65,7 @@ public struct Transcript: Hashable, Codable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, text, isFinal, locale, confidence, startedAt, updatedAt, providerID, mentionedApplications, origin
+        case endsSegment
     }
 
     public init(from decoder: any Decoder) throws {
@@ -73,6 +79,7 @@ public struct Transcript: Hashable, Codable, Sendable {
         updatedAt = try container.decode(Date.self, forKey: .updatedAt)
         providerID = try container.decode(String.self, forKey: .providerID)
         mentionedApplications = try container.decodeIfPresent([MentionedApplication].self, forKey: .mentionedApplications) ?? []
+        endsSegment = try container.decodeIfPresent(Bool.self, forKey: .endsSegment) ?? false
         origin = try container.decodeIfPresent(RequestOrigin.self, forKey: .origin)
             ?? Self.defaultOrigin(providerID: providerID)
     }
@@ -93,6 +100,7 @@ public struct Transcript: Hashable, Codable, Sendable {
         if origin != Self.defaultOrigin(providerID: providerID) {
             try container.encode(origin, forKey: .origin)
         }
+        if endsSegment { try container.encode(endsSegment, forKey: .endsSegment) }
     }
 }
 

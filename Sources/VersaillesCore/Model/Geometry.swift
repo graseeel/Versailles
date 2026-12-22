@@ -234,6 +234,9 @@ public struct AccessibilitySnapshot: Hashable, Codable, Sendable {
     public var capturedAt: Date
     public var truncated: Bool
     public var focusedElement: ElementID?
+    /// Which web page this is (`PageAddress`), when the application says. Only to tell one page from another: the
+    /// address itself is not kept, and no model is shown this.
+    public var pageFingerprint: UInt64?
 
     public init(
         app: AppRef,
@@ -241,7 +244,8 @@ public struct AccessibilitySnapshot: Hashable, Codable, Sendable {
         elements: [ScreenElement],
         capturedAt: Date,
         truncated: Bool = false,
-        focusedElement: ElementID? = nil
+        focusedElement: ElementID? = nil,
+        pageFingerprint: UInt64? = nil
     ) {
         self.app = app
         self.windowTitle = windowTitle
@@ -249,5 +253,24 @@ public struct AccessibilitySnapshot: Hashable, Codable, Sendable {
         self.capturedAt = capturedAt
         self.truncated = truncated
         self.focusedElement = focusedElement
+        self.pageFingerprint = pageFingerprint
+    }
+
+    /// Whether the two are known to be different web pages. An address that could not be read says nothing.
+    public func isAnotherPage(than other: AccessibilitySnapshot) -> Bool {
+        guard let pageFingerprint, let theirs = other.pageFingerprint else { return false }
+        return pageFingerprint != theirs
+    }
+}
+
+/// The address of a web page, reduced to a number: enough to know that a page is another one, with nothing in it to
+/// read (an address can carry a name, a search or a key).
+public enum PageAddress {
+    public static func fingerprint(of url: URL) -> UInt64 {
+        var text = url.absoluteString
+        // "#top" is a place in the page; "#/orders/1001" is how some sites say which page it is.
+        if let mark = text.firstIndex(of: "#"), !text[mark...].contains("/") { text = String(text[..<mark]) }
+        // FNV-1a: the same in every process.
+        return text.utf8.reduce(0xcbf2_9ce4_8422_2325) { ($0 ^ UInt64($1)) &* 0x100_0000_01b3 }
     }
 }

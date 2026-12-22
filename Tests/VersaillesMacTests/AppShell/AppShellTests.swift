@@ -921,12 +921,6 @@ struct AppShellTests {
                     for secret in secrets { #expect(!text.contains(secret)) }
                 }
             }
-        case let .speculativePlanner(stream):
-            for part in stream.request.messages.flatMap(\.content) {
-                if case let .text(text) = part {
-                    for secret in secrets { #expect(!text.contains(secret)) }
-                }
-            }
         case .local:
             Issue.record("Unexpected local route for metadata leak test")
         }

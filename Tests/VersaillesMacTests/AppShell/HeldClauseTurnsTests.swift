@@ -9,7 +9,7 @@ import VersaillesTestSupport
 
 /// Each clause said while the shortcut is held runs as a turn of its own, one at a time and in order: a clause for the
 /// model no longer holds the local ones after it until the release.
-@Suite("AppShell clause turns while held")
+@Suite("AppShell clause turns while held", .timeLimit(.minutes(3)))
 @MainActor
 struct HeldClauseTurnsTests {
     private actor Voice: InvocationVoiceControlling {
@@ -70,14 +70,14 @@ struct HeldClauseTurnsTests {
         return (controller, model, voice, coordinator, screen)
     }
 
-    private func transcript(_ text: String, final: Bool) -> Transcript {
+    private func transcript(_ text: String, final: Bool, pause: Bool = false) -> Transcript {
         let now = Date()
         return Transcript(id: UUID(), text: text, isFinal: final, locale: "pt-BR",
-                          startedAt: now, updatedAt: now, providerID: "test")
+                          startedAt: now, updatedAt: now, providerID: "test", endsSegment: pause)
     }
 
     private func waitFor(_ condition: @MainActor () async -> Bool) async {
-        await pollWhile { await !condition() }
+        await waitWhile { await !condition() }
     }
 
     @Test func aClauseForTheModelRunsWhileHeldAndTheScrollAfterItToo() async {
@@ -111,6 +111,19 @@ struct HeldClauseTurnsTests {
         await waitFor { await coordinator.finished.count == 3 }
         #expect(await coordinator.started == ["take me to X", "rola pra baixo", "rola pra cima"])
         #expect(await coordinator.finished == ["take me to X", "rola pra baixo", "rola pra cima"])
+        await controller.shutdown()
+    }
+
+    /// The partial of a pause runs as it arrives. The one right behind it, with other words, ends any wait for the
+    /// first: were the mark ignored, nothing would ever run.
+    @Test func thePartialOfAPauseRunsWithoutWaitingToHoldStill() async {
+        let (controller, _, voice, coordinator, _) = fixture()
+        controller.open(hold: true)
+        voice.emit(.transcript(transcript("Tela cheia.", final: false, pause: true)))
+        voice.emit(.transcript(transcript("Outra coisa", final: false)))
+        await waitFor { await coordinator.finished.count == 1 }
+        #expect(await coordinator.finished == ["Tela cheia"])
+        #expect(controller.isHolding)
         await controller.shutdown()
     }
 }

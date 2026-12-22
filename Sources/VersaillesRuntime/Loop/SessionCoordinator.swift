@@ -182,6 +182,22 @@ public actor SessionCoordinator {
         var continuation: AsyncStream<ConfirmationOutcome>.Continuation?
     }
 
+    /// The person talking to a panel that has its own microphone (`beginPanelSpeech`).
+    private struct PanelSpeech {
+        let id = UUID()
+        /// The panel hands its partials over itself (`speculate(partial:)`); those arriving as voice events are
+        /// only published.
+        let handsOverPartials: Bool
+        /// Newest partial said before the screen was read, to be taken up when it is.
+        var waiting: Transcript?
+        /// `waiting` being taken up: partials after it wait their turn, so an older one never lands last.
+        var resuming: Task<Void, Never>?
+        var preparation: Task<Void, Never>?
+        /// The screen of this opening is the current one. Until then the one kept is of an earlier opening, and
+        /// nothing is planned on it. Opened over a running turn, that turn keeps the screen up to date.
+        var hasScreen: Bool
+    }
+
     private struct PendingPreparedRoute {
         var partialText: String
         var route: PreparedRoute
@@ -303,6 +319,12 @@ public actor SessionCoordinator {
     private var voiceErrorMonitorTask: Task<Void, Never>?
     private var activityMonitorTask: Task<Void, Never>?
     private var warmUpTask: Task<Void, Never>?
+    /// Set while a panel listens for this session; nil with the panel closed, and then nothing below runs.
+    private var panelSpeech: PanelSpeech?
+    /// The speech on the session's own microphone: each final ends one (`RoutingContext.speech`).
+    private var ownSpeech = UUID()
+    /// The panel gave the speech up: partials still on their way start nothing.
+    private var panelSpeechWasCancelled = false
     private var isStarted = false
     private var hasStopped = false
     /// Typed refusal from a `start()` call after `stop()` (L-R7-3); `nil` while unused.
@@ -486,7 +508,11 @@ public actor SessionCoordinator {
 
         resolvePendingConfirmation(.cancelled)
         await cancelActiveTurnAndWait()
+        await cancelPanelSpeech()
         await dependencies.stopListener?.close()
+        // The cancelled turn's body is abandoned, not awaited: its own clean-up may come after this returns.
+        continuousRun = nil
+        continuousRunGeneration = nil
         await dependencies.voice.stopSpeaking()
         await dependencies.voice.stopListening()
         launchDetachedObserverTeardown(token: nextTerminalCleanupToken())
@@ -517,6 +543,7 @@ public actor SessionCoordinator {
         // A continuous loop's stop-only microphone is closed before the request microphone opens.
         if continuousRun != nil { await dependencies.stopListener?.close() }
 
+        panelSpeechWasCancelled = false
         let turnID = UUID()
         let startedAt = ContinuousClock().now
         activeTurnID = turnID
@@ -561,6 +588,48 @@ public actor SessionCoordinator {
         }
     }
 
+    /// The panel opened for speech with its own microphone, so `beginListening` never runs: reads the screen and
+    /// warms the model connections now, beside the microphone, so a plan can start while the person still talks.
+    ///
+    /// Returns at once. `handsOverPartials`: the panel calls `speculate(partial:)` itself (held shortcut).
+    public func beginPanelSpeech(handsOverPartials: Bool) {
+        guard !hasStopped, panelSpeech == nil else { return }
+        panelSpeechWasCancelled = false
+        var speech = PanelSpeech(handsOverPartials: handsOverPartials, hasScreen: activeTurnTask != nil)
+        let id = speech.id
+        let router = dependencies.router
+        speech.preparation = Task { [weak self] in
+            async let connections: Void = router.warmUp()
+            await self?.readScreenForPanelSpeech(id)
+            await connections
+        }
+        panelSpeech = speech
+    }
+
+    /// The panel closed or turned into the typing field before the speech became a request: the screen reading and
+    /// the model call started for it end now.
+    public func cancelPanelSpeech() async {
+        let speech = panelSpeech
+        panelSpeech = nil
+        panelSpeechWasCancelled = true
+        speech?.preparation?.cancel()
+        speech?.resuming?.cancel()
+        pendingPreparedRoute = nil
+        await dependencies.router.cancelSpeculation()
+    }
+
+    private func readScreenForPanelSpeech(_ id: UUID) async {
+        guard let observation = try? await currentObservationForLoop(), !Task.isCancelled,
+              panelSpeech?.id == id, activeTurnTask == nil else { return }
+        currentObservation = observation
+        panelSpeech?.hasScreen = true
+        guard let waiting = panelSpeech?.waiting else { return }
+        let resuming = Task { await self.prepareRoute(forPartial: waiting) }
+        panelSpeech?.resuming = resuming
+        await resuming.value
+        if panelSpeech?.id == id { panelSpeech?.resuming = nil }
+    }
+
     /// Handles a partial or final transcript without blocking the caller for the whole turn.
     ///
     /// - Partials trigger router speculation only (never execute actions).
@@ -577,6 +646,13 @@ public actor SessionCoordinator {
     /// rest of the request may then be written straight into it, as when the turn's own Cmd+N ran.
     public func runTurn(transcript: Transcript, createdItemApplication: AppRef? = nil) async {
         await processIncomingTranscript(transcript, awaitCompletion: true, createdItemApplication: createdItemApplication)
+    }
+
+    /// A clause said while the shortcut is still held, as a turn of its own. A plan drafted from what was said so far is
+    /// for the final alone (21/12/2026): the clause makes its own, and the draft ends here.
+    public func runClauseTurn(transcript: Transcript) async {
+        pendingPreparedRoute = nil
+        await processIncomingTranscript(transcript, awaitCompletion: true)
     }
 
     /// Immediately cancels the active turn root task, transitions to `.interrupted`,
@@ -608,6 +684,9 @@ public actor SessionCoordinator {
 
         activeTurnGeneration &+= 1
         lastInterruptedGeneration = activeTurnGeneration
+        // A plan drafted for a request that stops here is never used; without waiting for its end.
+        pendingPreparedRoute = nil
+        Task { [router = dependencies.router] in await router.cancelSpeculation() }
         let capturedTurnID = activeTurnID
         let taskToCancel = activeTurnTask
         activeTurnTask = nil
@@ -776,6 +855,7 @@ public actor SessionCoordinator {
         }
 
         finalTranscriptsReceived += 1
+        ownSpeech = UUID()
         currentMentionedApplications = transcript.mentionedApplications
         let pendingSpeculation = self.pendingPreparedRoute
         self.pendingPreparedRoute = nil
@@ -955,15 +1035,73 @@ public actor SessionCoordinator {
             await emitTiming(stage: .firstPartial, detail: "len:\(transcript.text.count)")
         }
 
+        // The session's own microphone is open: what a closed panel gave up says nothing about these words.
+        if publishes, panelSpeech == nil, state == .listening { panelSpeechWasCancelled = false }
+        // The panel hands this one over itself, or gave the speech up.
+        if panelSpeechWasCancelled || (publishes && panelSpeech?.handsOverPartials == true) { return }
+        // An earlier partial being taken up for the screen that just arrived goes first.
+        if let resuming = panelSpeech?.resuming { await resuming.value }
+
         // Held partials only: a final or a turn that came in during the waits above makes this one stale, and a draft
         // started from it now would outlive the routing that should have used or dropped it.
         if !publishes, activeTurnTask != nil || finalTranscriptsReceived != finalsAtStart { return }
+        await prepareRoute(forPartial: transcript)
+    }
 
-        // Speculation never executes actions and never barges in during a pending confirmation.
+    /// Speculation never executes actions and never barges in during a pending confirmation.
+    ///
+    /// Before the panel's screen reading arrives there is nothing to plan on. The words may not change again after
+    /// it does, so they are taken up then: here, when it arrives during the wait on the router, or by
+    /// `readScreenForPanelSpeech`.
+    private func prepareRoute(forPartial transcript: Transcript) async {
+        // What is said now answers the model's question: it goes on with that request, in a call of its own. A plan
+        // drafted from these words alone would never be used, and a "não" is not sent anywhere.
+        if let openQuestion, timeSource.now() < openQuestion.expiresAt {
+            pendingPreparedRoute = nil
+            await dependencies.router.cancelSpeculation()
+            return
+        }
+        let finalsAtStart = finalTranscriptsReceived
+        var transcript = transcript
+        // The same words again, still without a screen: the pause after them counts all the same.
+        if let waiting = panelSpeech?.waiting, waiting.endsSegment, SpokenWords.same(waiting.text, transcript.text) {
+            transcript.endsSegment = true
+        }
+        panelSpeech?.waiting = nil
         // Capture the observation ONCE, before any await (L-R5-1): snapshot, image, frame, metadata and
         // generation all come from this same capture, so an update landing during a suspension can never mix
         // one frame's pixels with another's geometry.
-        let observation = currentObservation
+        var observation = observationToPlanOn
+        var preparedRoute = await prepareRoute(forPartial: transcript, on: observation)
+        if panelSpeech != nil, observation == nil, observationToPlanOn != nil,
+           activeTurnTask == nil, finalTranscriptsReceived == finalsAtStart {
+            observation = observationToPlanOn
+            preparedRoute = await prepareRoute(forPartial: transcript, on: observation)
+        }
+        if panelSpeechWasCancelled {
+            // Given up during the waits above: a draft armed by them must not outlive the panel.
+            await dependencies.router.cancelSpeculation()
+            return
+        }
+        guard finalTranscriptsReceived == finalsAtStart else {
+            // The final came in meanwhile and has its own route: nothing armed from these words may start later.
+            await dependencies.router.cancelSpeculation()
+            return
+        }
+        pendingPreparedRoute = preparedRoute.map { PendingPreparedRoute(partialText: transcript.text, route: $0) }
+        if observation == nil, observationToPlanOn == nil { panelSpeech?.waiting = transcript }
+        if activeTurnClock?.sawSpeculation == false {
+            activeTurnClock?.sawSpeculation = true
+            await emitTiming(stage: .speculation, detail: "router")
+        }
+    }
+
+    /// The screen in front as far as the words being said are concerned: none while a new opening is still reading it.
+    private var observationToPlanOn: ObservationUpdate? {
+        panelSpeech?.hasScreen == false ? nil : currentObservation
+    }
+
+    private func prepareRoute(forPartial transcript: Transcript, on observation: ObservationUpdate?) async -> PreparedRoute? {
         var context = RoutingContext(
             snapshot: observation?.snapshot,
             screenImage: observation?.image,
@@ -973,23 +1111,16 @@ public actor SessionCoordinator {
             remainingSteps: configuration.maxStepsPerTurn,
             remainingTime: configuration.turnTimeLimit,
             isConfirmationPending: pendingConfirmation != nil,
-            sessionOpen: state == .listening || activeTurnTask != nil,
+            // Whoever opened the panel to talk is talking to the assistant.
+            sessionOpen: state == .listening || activeTurnTask != nil || panelSpeech != nil,
             snapshotGeneration: observation?.generation,
             // Geometry and metadata travel with the image/snapshot from the same observation.
             screenImageFrameInPoints: observation?.imageFrameInPoints,
             observationMetadata: observation?.metadata
         )
         context.pictureCheck = pictureCheck(for: observation)
-        let preparedRoute = await dependencies.router.speculate(transcript: transcript, context: context)
-        if let preparedRoute {
-            pendingPreparedRoute = PendingPreparedRoute(partialText: transcript.text, route: preparedRoute)
-        } else {
-            pendingPreparedRoute = nil
-        }
-        if activeTurnClock?.sawSpeculation == false {
-            activeTurnClock?.sawSpeculation = true
-            await emitTiming(stage: .speculation, detail: "router")
-        }
+        context.speech = panelSpeech?.id ?? ownSpeech
+        return await dependencies.router.speculate(transcript: transcript, context: context)
     }
 
     // MARK: - Observation Integration
@@ -1235,6 +1366,8 @@ public actor SessionCoordinator {
                    transcript: transcript, turnDeadline: turnDeadline,
                    executedSteps: &executedSteps, generation: generation, afterLiveSpeech: true
                ) {
+                // Never routed, so nobody else drops a plan drafted from the partials.
+                await dependencies.router.cancelSpeculation()
                 switch outcome {
                 case .stopped:
                     return
@@ -1250,6 +1383,7 @@ public actor SessionCoordinator {
             // M17: the answer to the model's question goes on with the request that was asked, never as a request
             // of its own ("a de cima" means nothing without "apaga a nota …" and the question).
             if let conversation = turnConversation {
+                await dependencies.router.cancelSpeculation()
                 var asked = transcript
                 asked.text = requestText
                 diagnose("planner continues after a question exchanges=\(conversation.exchanges.count)")
@@ -1540,6 +1674,12 @@ public actor SessionCoordinator {
         var newItemRepairUsed = false
         // M13: what the person was told a failed step meant, while no step after it has worked.
         var unrecoveredFailure: String?
+        // The first answer may be a plan drafted while the person spoke, on a screen read before this one. Its
+        // steps carry that screen's generation, and none runs before it holds on the screen in front.
+        let routedGeneration = currentObservation?.generation
+        let routedScreen = currentObservation?.snapshot
+        var draftMovedFocus = false
+        var draftScreenScored = false
 
         while let stream = currentStream, !Task.isCancelled, activeTurnGeneration == generation {
             if timeSource.now() >= turnDeadline {
@@ -1683,7 +1823,22 @@ public actor SessionCoordinator {
                         continue
 
                     case .action(var step):
-                        if screenChangedSinceAnswer || keptStepIDs.contains(step.id), step.origin != .fastPath,
+                        let isDraftStep = step.origin == .planner && Self.isPlanned(step, before: routedGeneration)
+                        if isDraftStep {
+                            if !draftScreenScored {
+                                draftScreenScored = true
+                                scoreScreenOfDraft(step)
+                            }
+                            guard let carried = draftStepCarriedOver(
+                                step, routed: routedScreen, focusIsThePlanned: !draftMovedFocus
+                            ) else {
+                                diagnose("planner draft cut action=\(LoopDiagnostics.verb(of: step.action)): "
+                                    + "it does not hold on the screen in front")
+                                shouldReplan = true
+                                break
+                            }
+                            step = carried
+                        } else if screenChangedSinceAnswer || keptStepIDs.contains(step.id), step.origin != .fastPath,
                            PlannerRoundPolicy.pointsAtEarlierScreen(step.action) {
                             // M11: cut only when the change touched what the step points at (gone, moved, another
                             // role). A new value elsewhere (a calculator's display) leaves it as it was planned.
@@ -1740,13 +1895,15 @@ public actor SessionCoordinator {
                             turnDeadline: turnDeadline,
                             executedSteps: &executedSteps,
                             generation: generation,
-                            screenTextInPrompt: step.origin == .fastPath ? false : streamScreenTextInPrompt
+                            // A draft read the earlier screen, whatever this one carries.
+                            screenTextInPrompt: step.origin == .fastPath ? false : streamScreenTextInPrompt || isDraftStep
                         )
                         switch flow {
                         case .continueTurn:
                             untoldRefusal = nil
                             // A wait does nothing on the screen: it does not make up for a step that failed (M13).
                             if case .wait = step.action {} else { unrecoveredFailure = nil }
+                            if isDraftStep, PlannerRoundPolicy.movesFocus(step.action) { draftMovedFocus = true }
                             if step.origin != .fastPath, PlannerRoundPolicy.writesLongText(step.action) {
                                 wroteLongText = true
                             }
@@ -3111,6 +3268,38 @@ public actor SessionCoordinator {
         return PlannerRoundPolicy.carriedOver(
             step, plannedOn: earlier, now: observation.snapshot, nowGeneration: nowGeneration, written: written
         )
+    }
+
+    /// Whether `step` was planned on a screen read before the one its turn was routed on.
+    private static func isPlanned(_ step: ActionStep, before routedGeneration: UInt64?) -> Bool {
+        guard let planned = step.provenance?.snapshotGeneration, planned > 0,
+              let routedGeneration else { return false }
+        return planned < routedGeneration
+    }
+
+    /// `plannerStepCarriedOver` for a step of a plan drafted while the person spoke (`draftCarriedOver`).
+    private func draftStepCarriedOver(
+        _ step: ActionStep, routed: AccessibilitySnapshot?, focusIsThePlanned: Bool
+    ) -> ActionStep? {
+        guard let routed, let observation = currentObservation, let nowGeneration = observation.generation,
+              let earlier = plannedScreen(of: step) else { return nil }
+        return PlannerRoundPolicy.draftCarriedOver(
+            step, plannedOn: earlier, routed: routed, now: observation.snapshot, nowGeneration: nowGeneration,
+            focusIsThePlanned: focusIsThePlanned
+        )
+    }
+
+    /// The model read the earlier screen: instructions aimed at the agent there count for this turn too.
+    private func scoreScreenOfDraft(_ step: ActionStep) {
+        guard let earlier = plannedScreen(of: step) else { return }
+        turnScreenInstructionScore = max(
+            turnScreenInstructionScore, ScreenInstructionDetector.assess(snapshot: earlier).probability
+        )
+    }
+
+    private func plannedScreen(of step: ActionStep) -> AccessibilitySnapshot? {
+        guard let planned = step.provenance?.snapshotGeneration, planned > 0 else { return nil }
+        return recentScreens.last { $0.generation == planned }?.snapshot
     }
 
     /// The field a typing step writes into, as it is now: the one it names, or the focus.

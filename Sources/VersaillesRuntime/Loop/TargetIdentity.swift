@@ -20,10 +20,14 @@ enum TargetIdentity {
     ) -> Bool {
         // The name rules of the final check before acting: a text, a link or a cell without a name is its value.
         guard ElementIdentity.mismatch(approved: before, live: after) == nil else { return false }
-        if earlier.windowTitle == now.windowTitle, earlier.elements == now.elements { return true }
+        let isAnotherPage = now.isAnotherPage(than: earlier)
+        if !isAnotherPage, earlier.windowTitle == now.windowTitle, earlier.elements == now.elements { return true }
 
         let old = Screen(earlier, target: before), new = Screen(now, target: after)
         let repeated = old.hasTwins || new.hasTwins
+        // Alone on the screen, what is around it may read alike on two pages of a site ("Order 1001", "Order 1002"):
+        // the address tells them apart.
+        if isAnotherPage, !repeated { return false }
         if !repeated, isUnnamed(before), old.textsInsideTarget != new.textsInsideTarget { return false }
         guard let (was, item) = items(old, new, repeated: repeated) else { return false }
         // Nothing around it to compare, and one of its kind on the screen: its name and place are enough.
@@ -40,6 +44,14 @@ enum TargetIdentity {
         if moved.isEmpty, ownBefore.isEmpty, ownNow.isEmpty, old.everyItemStayed(was, on: new, item) { return true }
         return wroteIn(was, item, old: old, new: new, written: written)
     }
+
+    /// Whether another control of the screen has its role and name.
+    static func isRepeated(_ element: ScreenElement, on snapshot: AccessibilitySnapshot) -> Bool {
+        Screen(snapshot, target: element).hasTwins
+    }
+
+    /// What the reader hid (an address, a card) reads the same for everyone.
+    static func isHidden(_ text: String) -> Bool { text.contains("<redacted") || text.contains("<hidden") }
 
     static func isUnnamed(_ element: ScreenElement) -> Bool {
         [element.title, element.label, element.placeholder, element.help].allSatisfy { clean($0) == nil }
@@ -315,7 +327,7 @@ enum TargetIdentity {
                 eachWord(of: index, all: true) { said.append($0) }
                 guard !said.isEmpty else { continue }
                 new.eachWord(of: index, all: true) {
-                    if said.contains($0), $0.contains(where: \.isLetter), !Self.isHidden($0) {
+                    if said.contains($0), $0.contains(where: \.isLetter), !isHidden($0) {
                         texts[$0] = (items, (texts[$0]?.times ?? 0) + 1)
                     }
                 }
@@ -390,11 +402,8 @@ enum TargetIdentity {
         }
 
         private func isName(_ text: String) -> Bool {
-            text.contains(where: \.isLetter) && !text.contains(where: \.isNumber) && !Self.isHidden(text)
+            text.contains(where: \.isLetter) && !text.contains(where: \.isNumber) && !isHidden(text)
         }
-
-        /// What the reader hid (an address, a card) reads the same for everyone.
-        private static func isHidden(_ text: String) -> Bool { text.contains("<redacted") }
 
         private func area(_ index: Int) -> Double {
             elements[index].frame.map { $0.size.width * $0.size.height } ?? .infinity

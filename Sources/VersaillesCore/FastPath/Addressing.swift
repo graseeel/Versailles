@@ -12,6 +12,9 @@ public enum Addressing: Sendable {
         public var originalRemainder: String?
     }
 
+    /// Words that only call for attention before a request, normalized.
+    public static let turnMarkers: Set<String> = ["ei", "oi", "oh", "hey", "escuta", "listen"]
+
     /// Removes turn markers ("ei", "oi", "oh", "escuta") and a leading wake word
     /// variant. Wake word only counts in the first two words (fastpath.md §1.1).
     public static func stripWake(
@@ -24,7 +27,7 @@ public enum Addressing: Sendable {
         var hasWake = false
 
         // Drop leading turn markers (repeatedly, max 2 positions).
-        let markers: Set<String> = ["ei", "oi", "oh", "hey", "escuta", "listen"]
+        let markers = turnMarkers
         var checked = 0
         while let first = words.first, markers.contains(first), checked < 2 {
             words.removeFirst()

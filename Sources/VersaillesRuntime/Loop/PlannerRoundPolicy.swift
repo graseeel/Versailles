@@ -124,6 +124,94 @@ enum PlannerRoundPolicy {
         return carried
     }
 
+    /// A step of a plan made while the person still spoke (`SpeculativePlannerStream`), addressed to the screen as
+    /// it is now; nil when it does not hold there, and the answer is cut.
+    ///
+    /// `carriedOver`, with two rules more, because between that plan and this screen nobody watched:
+    /// - A point with no element is a place in a picture of the earlier screen: never carried, even when the same
+    ///   element seems to be under it.
+    /// - `focusIsThePlanned`: no step of this plan moved the focus on purpose yet (`movesFocus`), so what it types or
+    ///   presses without naming an element was meant for the focus of the earlier screen. The focus must still be
+    ///   there, and no dialog may have opened or closed.
+    ///
+    /// `routed`: the first screen after the words ended. What changed until then nobody meant, so it must be the page
+    /// the plan was made for (`DraftScreen.holds`); what changed after it is mostly the plan's own doing.
+    static func draftCarriedOver(
+        _ step: ActionStep,
+        plannedOn earlier: AccessibilitySnapshot,
+        routed: AccessibilitySnapshot,
+        now: AccessibilitySnapshot,
+        nowGeneration: UInt64,
+        focusIsThePlanned: Bool
+    ) -> ActionStep? {
+        if aimsAtBarePoint(step.action) { return nil }
+        if let id = actedOn(by: step.action) {
+            guard let target = earlier.elements.first(where: { $0.id == id }),
+                  DraftScreen.holds(for: target, earlier, now: routed) else { return nil }
+        } else if focusIsThePlanned, landsOnFocus(step.action), !DraftScreen.holds(for: nil, earlier, now: routed) {
+            return nil
+        }
+        if focusIsThePlanned {
+            guard DraftScreen.sameOverlays(earlier, now) else { return nil }
+            if landsOnFocus(step.action), !sameFocus(earlier, now) { return nil }
+        }
+        return carriedOver(step, plannedOn: earlier, now: now, nowGeneration: nowGeneration)
+    }
+
+    /// Whether a step is meant to take the focus somewhere: what comes after it goes there, not to the planned focus.
+    /// Scrolling, waiting, moving the pointer, writing where the focus is and an arrow key leave it alone.
+    static func movesFocus(_ action: Action) -> Bool {
+        switch action {
+        case .click, .typeText(_, .some(.element)), .typeText(_, .some(.point)), .performElementAction,
+             .openApplication, .openURL, .activate:
+            return true
+        case let .press(combo):
+            if combo.modifiers.contains(.command) || combo.modifiers.contains(.control) {
+                return !["a", "c", "v", "x", "z"].contains(combo.key)
+            }
+            return ["tab", "return", "enter", "escape"].contains(combo.key)
+        case .scroll, .wait, .moveMouse, .drag, .setValue, .typeText:
+            return false
+        }
+    }
+
+    /// The element a step changes; scrolling it changes nothing.
+    private static func actedOn(by action: Action) -> ElementID? {
+        switch action {
+        case let .click(.element(id), _, _), let .typeText(_, .some(.element(id))), let .setValue(id, _),
+             let .performElementAction(id, _):
+            return id
+        default:
+            return nil
+        }
+    }
+
+    private static func aimsAtBarePoint(_ action: Action) -> Bool {
+        switch action {
+        case .click(.point, _, _), .scroll(.point, _, _), .typeText(_, .some(.point)), .moveMouse, .drag:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private static func landsOnFocus(_ action: Action) -> Bool {
+        switch action {
+        case .press, .typeText(_, nil), .typeText(_, .some(.focused)), .click(.focused, _, _), .scroll(.focused, _, _):
+            return true
+        default:
+            return false
+        }
+    }
+
+    private static func sameFocus(_ earlier: AccessibilitySnapshot, _ now: AccessibilitySnapshot) -> Bool {
+        guard let before = earlier.focusedElement, let after = now.focusedElement else {
+            return earlier.focusedElement == nil && now.focusedElement == nil
+        }
+        guard let element = earlier.elements.first(where: { $0.id == before }) else { return false }
+        return sameElement(as: element, on: earlier, in: now)?.id == after
+    }
+
     /// The one element of `snapshot` with the role, name and place of `element`, still enabled, and still of the same
     /// item: the row that holds it keeps a text of its own (`TargetIdentity`, also for `written`).
     static func sameElement(

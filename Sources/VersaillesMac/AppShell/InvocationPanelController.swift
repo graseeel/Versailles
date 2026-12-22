@@ -247,8 +247,18 @@ public final class InvocationPanelController {
     /// What a new utterance of an open conversation is read with.
     private var liveSpeechGrammar: (fastPath: FastPathEngine, names: (@Sendable () -> [String])?)?
     /// Open conversation ("Ativar escuta"): how long it lasts after the last accepted request, and whether words
-    /// heard after it are a request at all. Nil: one request per opening.
-    private var conversation: (window: Duration, isRequest: (String) -> Bool)?
+    /// heard in it are a request at all, given whether this Mac was playing sound. Nil: one request per opening.
+    private var conversation: Conversation?
+    private struct Conversation {
+        let window: Duration
+        let soundPlaying: () -> Bool?
+        let isRequest: (_ words: String, _ soundPlaying: Bool) -> Bool
+    }
+    /// Another process was playing at some moment of the utterance being said. It holds until the utterance ends: a
+    /// video that stops right after its sentence was still what the microphone heard.
+    private var utteranceHeardSound = false
+    /// The utterance being said has words already.
+    private var utteranceHasWords = false
     /// This opening is a conversation: a final ends an utterance, not the pill.
     private var conversing = false
     private var conversationHadRequest = false
@@ -258,6 +268,8 @@ public final class InvocationPanelController {
     private var conversationPillShowsTurn = false
     /// The pill took the keyboard and has not given it back: no action may run under it.
     private var pillHasKeyboard = false
+    /// The app in front when the screen was last read for the words being said.
+    private var screenReadApp: String?
 
     /// A conversation is open: the pill is not key, Escape closes it and a click elsewhere does not.
     public var isConversing: Bool { isOpen && conversing }
@@ -386,9 +398,14 @@ public final class InvocationPanelController {
 
     /// Makes an opening for speech without the key held a conversation: after each request the pill listens for
     /// the next one, until the shortcut, Escape, "pare de ouvir" or `window` without a request.
+    /// `soundPlaying`: whether another process of this Mac is playing sound, nil when it cannot tell, which is read as
+    /// playing. Read while words are being said, so it must return at once.
     /// `isRequest` is the rule of the open window after a call by name. Needs `configureLiveSpeech`.
-    public func configureConversation(window: Duration, isRequest: @escaping (String) -> Bool) {
-        conversation = (window, isRequest)
+    public func configureConversation(
+        window: Duration, soundPlaying: @escaping () -> Bool?,
+        isRequest: @escaping (_ words: String, _ soundPlaying: Bool) -> Bool
+    ) {
+        conversation = Conversation(window: window, soundPlaying: soundPlaying, isRequest: isRequest)
     }
 
     /// `hold`: opened by pressing the shortcut, which is still down. The microphone opens now and listens until
@@ -417,6 +434,8 @@ public final class InvocationPanelController {
         conversing = conversation != nil && liveSpeechGrammar != nil && !holding
             && !voiceSkippedInOnboarding && mode != .textOnly
         conversationHadRequest = false
+        utteranceHeardSound = false
+        utteranceHasWords = false
         utteranceEnded = false
         closedConversation = false
         sessionStoppedBehindFailure = false
@@ -445,10 +464,30 @@ public final class InvocationPanelController {
         if conversing { armConversationWindow() }
     }
 
-    private func beginSpeech(handsOverPartials: Bool) {
+    private func beginSpeech(handsOverPartials: Bool, after prepare: (@MainActor () async -> Void)? = nil) {
+        screenReadApp = frontmostApplication()
         speechBegan = Task { [coordinator, speechGivenUp] in
             await speechGivenUp?.value
+            await prepare?()
             await coordinator.beginSpeech(handsOverPartials: handsOverPartials)
+        }
+    }
+
+    /// Speech began in a conversation, or another app came to the front while it goes on: the screen is read now,
+    /// beside the words, so the request finds it ready, as with the shortcut held. A pill with the keyboard gives it
+    /// back first: words are being said, and what is in front is what they are about.
+    private func readScreenForSpeech() {
+        guard conversing, isOpen, failureTask == nil, liveSpeechQueueTask == nil else { return }
+        let returnsKeyboard = pillHasKeyboard
+        giveUpSpeech()
+        guard returnsKeyboard else { return beginSpeech(handsOverPartials: true) }
+        beginSpeech(handsOverPartials: true) { [weak self] in
+            guard let self, isOpen, conversing else { return }
+            await releaseFocus()
+            guard isOpen, conversing else { return }
+            pillHasKeyboard = false
+            presentForVoice?()
+            screenReadApp = frontmostApplication()
         }
     }
 
@@ -782,7 +821,8 @@ public final class InvocationPanelController {
     private func handleVoiceEvent(_ event: VoiceEvent) {
         guard isOpen else { return }
         switch event {
-        case let .transcript(transcript):
+        case let .transcript(heard):
+            let transcript = conversing ? markedAsConversation(heard) : heard
             // An empty final (released without speaking) is no request: "Não entendi" instead of an empty turn.
             if transcript.isFinal, !transcript.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 finalVoiceTranscript = transcript
@@ -792,6 +832,13 @@ public final class InvocationPanelController {
             handleLiveTranscript(transcript)
         case .userSpeechStarted:
             handle(.userSpeechStarted)
+            if conversing {
+                // A noise with no words after it is no utterance: what played then says nothing about the next one.
+                if !utteranceHasWords { utteranceHeardSound = false }
+                noticeSound()
+            }
+            // With the keyboard, the pill waits for words: a noise must not take the keys away from a typist.
+            if !pillHasKeyboard { readScreenForSpeech() }
         case .endpointReached:
             // Held to talk, only the release ends the speech; in a conversation each final ends its own.
             guard !holding, !conversing else { return }
@@ -811,6 +858,7 @@ public final class InvocationPanelController {
     private func handleLiveTranscript(_ transcript: Transcript) {
         if conversing {
             beginUtteranceIfNeeded()
+            if !transcript.isFinal, pillHasKeyboard || frontmostApplication() != screenReadApp { readScreenForSpeech() }
             if transcript.isFinal {
                 handleConversationFinal(transcript)
                 return
@@ -829,8 +877,9 @@ public final class InvocationPanelController {
                 ShortcutTrace.log("live: partial chars=\(transcript.text.count) stable=true pause=true")
                 enqueuePolled()
             }
-            // The planner can start on these words while the key is still held; nothing runs before release.
-            feedSpeculation(transcript)
+            // The planner can start on these words while the key is still held; nothing runs before release. What a
+            // loudspeaker may have said goes to no model.
+            if transcript.conversation == .playing { stopSpeculationFeed() } else { feedSpeculation(transcript) }
             liveSpeechStabilityTask?.cancel()
             let characters = transcript.text.count
             liveSpeechStabilityTask = Task { [weak self] in
@@ -855,6 +904,29 @@ public final class InvocationPanelController {
 
     // MARK: Open conversation
 
+    private func noticeSound() {
+        if !utteranceHeardSound { utteranceHeardSound = conversation?.soundPlaying() != false }
+    }
+
+    /// No key was held for these words: the microphone was open, and the gate is told what else could be heard.
+    private func markedAsConversation(_ heard: Transcript) -> Transcript {
+        noticeSound()
+        if !heard.text.isEmpty { utteranceHasWords = true }
+        var transcript = heard
+        transcript.origin = .openMicrophone
+        transcript.conversation = utteranceHeardSound ? .playing : .silence
+        return transcript
+    }
+
+    /// Whether a request cut from an utterance said over sound may run by itself.
+    private func passesOverSound(_ request: LiveSpeechRequest) -> Bool {
+        switch request.kind {
+        case let .immediate(transcript), let .clauseTurn(transcript), let .finalTurn(transcript):
+            transcript.conversation != .playing || conversation?.isRequest(transcript.text, true) == true
+        case .deferred, .finalHandled, .corrected, .stop: true
+        }
+    }
+
     /// Nothing but local commands acts before the final in a conversation: talk must not become a turn halfway.
     private func localClausesOnly(_ requests: [LiveSpeechRequest]) -> [LiveSpeechRequest] {
         var local: [LiveSpeechRequest] = []
@@ -865,6 +937,10 @@ public final class InvocationPanelController {
                 _ = liveSpeech?.revoke(request)
                 return local
             default:
+                guard passesOverSound(request) else {
+                    _ = liveSpeech?.revoke(request)
+                    return local
+                }
                 local.append(request)
             }
         }
@@ -890,15 +966,20 @@ public final class InvocationPanelController {
             startNextUtterance()
             return
         }
-        // The first words are what the person opened the pill for; later ones pass the rule of the open window.
+        // In silence, the first words are what the person opened the pill for; later ones pass the rule of the open
+        // window. Over sound, so do the first ones.
         let acted = (liveSpeech?.actedCount ?? 0) > 0
-        if !acted, conversationHadRequest, conversation?.isRequest(transcript.text) == false {
-            ShortcutTrace.log("conversation: not a request, ignored chars=\(transcript.text.count)")
+        let overSound = transcript.conversation == .playing
+        let isRequest = conversation?.isRequest(transcript.text, overSound) != false
+        if !acted, conversationHadRequest || overSound, !isRequest {
+            ShortcutTrace.log("conversation: not a request, ignored chars=\(transcript.text.count) sound=\(overSound)")
             startNextUtterance()
             return
         }
         conversationHadRequest = true
-        let requests = liveSpeech?.ingest(transcript) ?? []
+        var requests = liveSpeech?.ingest(transcript) ?? []
+        // Part of it already ran on its partial: over sound, the rest is judged by itself.
+        if acted, overSound, !isRequest { requests = requests.filter(passesOverSound) }
         logFinal(requests, finalCharacters: transcript.text.count)
         // Before the queue runs: what is said during this request is already the next one.
         startNextUtterance()
@@ -914,6 +995,8 @@ public final class InvocationPanelController {
 
     private func startNextUtterance() {
         utteranceEnded = true
+        utteranceHeardSound = false
+        utteranceHasWords = false
         stopSpeculationFeed()
         liveSpeechStabilityTask?.cancel()
         liveSpeechStabilityTask = nil

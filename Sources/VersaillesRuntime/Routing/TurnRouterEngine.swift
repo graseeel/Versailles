@@ -316,7 +316,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
             // Nothing known here has the asked name: the target is only in the picture, or not on the screen. The
             // decision model would not be allowed to click, so its answer is not waited for. It is still asked about
             // words from an open microphone with no clear action in them, which may be nobody's request.
-            if plannerSeesPictures, transcript.origin.isDeliberate || fast.reason == .unresolvedTarget,
+            if plannerSeesPictures, transcript.isDeliberate || fast.reason == .unresolvedTarget,
                !TargetClickCheck.mayBeKnown(transcript.text, on: snapshot) {
                 metrics.usedPlannerFallback = true
                 return try await plannerDecision(
@@ -1215,7 +1215,7 @@ extension TurnRouterEngine: TurnRouter {
         // With the shortcut the person is asking the assistant: read as the final will be, so that a request the
         // grammar does not know is drafted instead of taken for someone else's conversation. "hum" and "ok" are still
         // nothing. Only the reading: nothing runs before the real final.
-        let transcript = partial.origin.isDeliberate ? Self.asFinal(partial) : partial
+        let transcript = partial.isDeliberate ? Self.asFinal(partial) : partial
         let speculation = speculate(
             partial: transcript,
             snapshot: context.snapshot,

@@ -28,6 +28,9 @@ public struct Transcript: Hashable, Codable, Sendable {
     public var mentionedApplications: [MentionedApplication]
     /// Whether the person called the assistant for these words (shortcut, keyboard) or it only overheard them.
     public var origin: RequestOrigin
+    /// Set for the words of a conversation the person opened to be listened to, and for no others: whether this Mac was
+    /// playing sound while they were said.
+    public var conversation: ConversationSound?
     /// A partial published because the person stopped talking: the words so far are a whole stretch, and the planner
     /// may start on them at once. False when the recognizer does not say.
     public var endsSegment: Bool
@@ -44,6 +47,7 @@ public struct Transcript: Hashable, Codable, Sendable {
         providerID: String,
         mentionedApplications: [MentionedApplication] = [],
         origin: RequestOrigin? = nil,
+        conversation: ConversationSound? = nil,
         endsSegment: Bool = false
     ) {
         self.id = id
@@ -57,7 +61,15 @@ public struct Transcript: Hashable, Codable, Sendable {
         self.mentionedApplications = mentionedApplications
         self.endsSegment = endsSegment
         self.origin = origin ?? Self.defaultOrigin(providerID: providerID)
+        self.conversation = conversation
     }
+
+    /// The person called the assistant for these words, so they are a request whatever their first word: a deliberate
+    /// origin, or a conversation the person opened, with nothing else on this Mac to be heard.
+    public var isDeliberate: Bool { origin.isDeliberate || conversation == .silence }
+
+    /// Who may have said the words, for the safety gate.
+    public var speaker: RequestSpeaker { conversation == .playing ? .anyone : .person }
 
     private static func defaultOrigin(providerID: String) -> RequestOrigin {
         providerID == FastPathEngine.typedProviderID ? .typed : .openMicrophone
@@ -65,7 +77,7 @@ public struct Transcript: Hashable, Codable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, text, isFinal, locale, confidence, startedAt, updatedAt, providerID, mentionedApplications, origin
-        case endsSegment
+        case conversation, endsSegment
     }
 
     public init(from decoder: any Decoder) throws {
@@ -82,6 +94,7 @@ public struct Transcript: Hashable, Codable, Sendable {
         endsSegment = try container.decodeIfPresent(Bool.self, forKey: .endsSegment) ?? false
         origin = try container.decodeIfPresent(RequestOrigin.self, forKey: .origin)
             ?? Self.defaultOrigin(providerID: providerID)
+        conversation = try container.decodeIfPresent(ConversationSound.self, forKey: .conversation)
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -100,6 +113,7 @@ public struct Transcript: Hashable, Codable, Sendable {
         if origin != Self.defaultOrigin(providerID: providerID) {
             try container.encode(origin, forKey: .origin)
         }
+        try container.encodeIfPresent(conversation, forKey: .conversation)
         if endsSegment { try container.encode(endsSegment, forKey: .endsSegment) }
     }
 }

@@ -55,11 +55,9 @@ struct LiveSpeechPauseTests {
 
     @Test(arguments: [
         ("Abre o.", "Abre o Spotify.", "Abre o Spotify"),
-        ("Rola para baixo.", "Rola para baixo. Até o fim.", nil),
         ("Toca.", "Toca. Go Easy.", nil),
         ("Abre o X.", "Abre o X. Ponto com.", nil),
         ("Open.", "Open Spotify.", "Open Spotify"),
-        ("Scroll down.", "Scroll down. To the bottom.", nil),
         ("Play.", "Play. Go Easy.", nil),
         ("Open X.", "Open X. Dot com.", nil),
     ] as [(String, String, String?)])
@@ -82,7 +80,7 @@ struct LiveSpeechPauseTests {
         }
     }
 
-    @Test(arguments: ["Rola para baixo.", "Abre o X.", "Scroll down.", "Open X.", "Play."])
+    @Test(arguments: ["Abre o X.", "Open X.", "Play."])
     func withNothingMoreSaidTheLongerPauseRunsIt(_ text: String) {
         var live = coordinator()
         _ = live.ingest(transcript(text, pause: true))
@@ -92,17 +90,90 @@ struct LiveSpeechPauseTests {
         #expect(ran(live.poll()).count == 1)
     }
 
-    /// A cough after "rola para baixo": the pause is marked again with the same words, and counts from there.
+    /// A cough after "abre o X": the pause is marked again with the same words, and counts from there.
     @Test func aNoiseThatWasNoWordStartsThePauseOver() {
         var live = coordinator()
-        _ = live.ingest(transcript("Rola para baixo.", pause: true))
+        _ = live.ingest(transcript("Abre o X.", pause: true))
         clock.instant += .milliseconds(1_000)
-        _ = live.ingest(transcript("Rola para baixo."))
-        _ = live.ingest(transcript("Rola para baixo.", pause: true))
+        _ = live.ingest(transcript("Abre o X."))
+        _ = live.ingest(transcript("Abre o X.", pause: true))
         clock.instant += .milliseconds(1_199)
         #expect(ran(live.poll()).isEmpty)
         clock.instant += .milliseconds(1)
-        #expect(ran(live.poll()) == ["Rola para baixo"])
+        #expect(ran(live.poll()) == ["Abre o X"])
+    }
+
+    // MARK: Reversible actions do not wait (21/12/2026: "rola para baixo" acted 1.4 s after it was said)
+
+    @Test(arguments: ["Rola para baixo", "Scroll down", "Desce", "Tela cheia", "Pausa o vídeo", "Continua o vídeo",
+                      "Vai para o fim da página", "Vai para o topo", "Pula para a metade do vídeo"])
+    func aReversibleRequestRunsOnceItsWordsHoldStill(_ text: String) {
+        var live = coordinator()
+        _ = live.ingest(transcript(text))
+        clock.instant += .milliseconds(299)
+        #expect(ran(live.poll()).isEmpty)
+        clock.instant += .milliseconds(1)
+        #expect(ran(live.poll()) == [text])
+
+        var marked = coordinator()
+        _ = marked.ingest(transcript(text + ".", pause: true))
+        #expect(ran(marked.poll()) == [text], "or at the mark of a pause, whichever comes first")
+    }
+
+    /// Said after it, a complement goes on from what was done; it never does it again.
+    @Test(arguments: [
+        ("Rola para baixo", "Até o fim", "rola Até o fim"),
+        ("Rola para cima", "Até o topo", "rola Até o topo"),
+        ("Scroll down", "To the bottom", "scroll To the bottom"),
+        ("Rola para baixo", "Não, para cima", "rola para cima"),
+        ("Rola para baixo", "Mais", "Mais"),
+        ("Rola para baixo", "Um pouco", nil),
+        ("Rola para baixo", "Devagar", nil),
+        ("Rola para baixo", "Por favor", nil),
+    ] as [(String, String, String?)])
+    func whatIsSaidNextCompletesIt(first: String, next: String, runs: String?) {
+        var live = coordinator()
+        _ = live.ingest(transcript(first + ".", pause: true))
+        #expect(ran(live.poll()) == [first])
+        let whole = first + ". " + next + "."
+        _ = live.ingest(transcript(whole, pause: true))
+        let more = ran(live.poll())
+        #expect(more == (runs.map { [$0] } ?? []))
+        #expect(live.ingest(transcript(whole, final: true)).map(\.kind) == [.finalHandled], "nothing runs twice")
+    }
+
+    /// The same complements when only the final brings them.
+    @Test(arguments: [("Até o fim", "rola Até o fim."), ("Não, para cima", "rola para cima."), ("Um pouco", nil)]
+          as [(String, String?)])
+    func aComplementHeardOnlyInTheFinal(next: String, runs: String?) {
+        var live = coordinator()
+        _ = live.ingest(transcript("Rola para baixo.", pause: true))
+        #expect(ran(live.poll()).count == 1)
+        let final = live.ingest(transcript("Rola para baixo. " + next + ".", final: true))
+        if let runs {
+            guard case let .finalTurn(turn)? = final.first?.kind else { Issue.record("no final turn"); return }
+            #expect(turn.text == runs)
+        } else {
+            #expect(final.map(\.kind) == [.finalHandled])
+        }
+    }
+
+    /// "abre a calculadora e calcula…" opened the app twice: only what was not done yet may go on.
+    @Test(arguments: [
+        ("Abre o Spotify", "Abre o Spotify e calcula 50 vezes 44.", "e calcula 50 vezes 44."),
+        ("Abre as notas", "Abre as notas. Calcula 50 vezes 44.", "Calcula 50 vezes 44."),
+        ("Open Spotify", "Open Spotify and compute 50 times 44.", "and compute 50 times 44."),
+        ("Abre as notas", "Abre as notas do trabalho.", "Abre as notas do trabalho."),
+    ])
+    func whatRanIsNotAskedAgain(opening: String, whole: String, left: String) {
+        var live = coordinator()
+        _ = live.ingest(transcript(opening, pause: true))
+        #expect(ran(live.poll()) == [opening])
+        guard case let .finalTurn(turn)? = live.ingest(transcript(whole, final: true)).first?.kind else {
+            Issue.record("no final turn")
+            return
+        }
+        #expect(turn.text == left)
     }
 
     @Test func aClauseTheNextOneFollowsRunsAtThePauseToo() {
@@ -156,12 +227,12 @@ struct LiveSpeechPauseTests {
 
     @Test func aRecognizerThatMarksNothingWaitsAsBefore() {
         var live = coordinator()
-        _ = live.ingest(transcript("Tela cheia"))
+        _ = live.ingest(transcript("Abre o X"))
         #expect(ran(live.poll()).isEmpty)
         clock.instant += .milliseconds(1_199)
         #expect(ran(live.poll()).isEmpty)
         clock.instant += .milliseconds(1)
-        #expect(ran(live.poll()) == ["Tela cheia"])
+        #expect(ran(live.poll()) == ["Abre o X"])
     }
 
     @Test func aCommandAfterABareVerbIsStillACommand() {

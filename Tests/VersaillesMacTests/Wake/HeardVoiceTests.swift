@@ -40,10 +40,21 @@ struct HeardVoiceTests {
             InstalledApp(displayName: "Notas", bundleID: "com.apple.Notes", path: "/System/Applications/Notes.app")
         ])).fastPath
         for request in ["abre as Notas", "cria uma nova nota", "rola a página para baixo"] {
-            #expect(HeardVoice.isForTheAssistant(request, fastPath: fast, locale: "pt-BR"), "\(request)")
+            #expect(HeardVoice.isForTheAssistant(request, fastPath: fast, locale: "pt-BR", soundPlaying: false), "\(request)")
+        }
+        // The Mac plays sound, or cannot tell: only what moves the screen or the sound passes.
+        for playing in [true, nil] as [Bool?] {
+            for request in ["pausa", "aumenta o volume", "rola a página para baixo", "volta", "nova aba", "fecha a aba",
+                            "abre uma nova janela", "minimiza a janela", "tela cheia", "para", "vai para o fim da página"] {
+                #expect(HeardVoice.isForTheAssistant(request, fastPath: fast, locale: "pt-BR", soundPlaying: playing), "\(request)")
+            }
+            for request in ["abre as Notas", "cria uma nova nota", "fecha as Notas", "aperta enter", "digita oi", "copia isso",
+                            "pesquisa receitas de bolo", "abre as Notas e escreve oi", "qual a previsão do tempo"] {
+                #expect(!HeardVoice.isForTheAssistant(request, fastPath: fast, locale: "pt-BR", soundPlaying: playing), "\(request)")
+            }
         }
         for talk in ["o jogo de ontem foi bom demais", "ela chegou tarde de novo"] {
-            #expect(!HeardVoice.isForTheAssistant(talk, fastPath: fast, locale: "pt-BR"), "\(talk)")
+            #expect(!HeardVoice.isForTheAssistant(talk, fastPath: fast, locale: "pt-BR", soundPlaying: false), "\(talk)")
         }
     }
 }

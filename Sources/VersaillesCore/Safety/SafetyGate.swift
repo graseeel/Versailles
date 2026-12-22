@@ -23,12 +23,15 @@ public struct SafetyGate: Sendable {
     ///     the rules from before the preferences existed, as the documented vectors describe them.
     ///   - requestText: The person's own words for this turn. A planner step follows the preferences only when
     ///     these words ask for that kind of action.
+    ///   - speaker: Who may have said those words. When it may be anyone, what would run because the words asked for
+    ///     it is asked first, if it sends, pays, deletes, quits, copies or pastes.
     public func evaluate(step: ActionStep, context: SafetyContext, taint: TaintState,
                          bundleIdentifier: String? = nil,
                          applicationDisplayName: String? = nil,
                          applicationNameFromUserRequest: Bool = false,
                          asksBefore: Set<ConfirmationCategory>? = nil,
-                         requestText: String? = nil) -> SafetyEvaluation {
+                         requestText: String? = nil,
+                         speaker: RequestSpeaker = .person) -> SafetyEvaluation {
         let absoluteReasons = AbsoluteBlockDetector.evaluate(step: step, context: context)
         let stateIsContaminated: Bool
         if case .contaminated = taint {
@@ -137,6 +140,12 @@ public struct SafetyGate: Sendable {
                 verdict = .allow
                 preferenceChanged = true
             }
+        }
+        // The words may be a video's: what cannot be taken back waits for the person.
+        if verdict == .allow, speaker == .anyone,
+           ConfirmationCategoryPolicy.asksWhenAnyoneMayHaveSpoken(step, reasons: reasons, context: context) {
+            verdict = .confirm
+            preferenceChanged = true
         }
         let forcePhysicalNoVoice = SafetyTextAnalysis.isDragWithSecureFocus(step.action, target: context.target)
             || (context.target.app == nil

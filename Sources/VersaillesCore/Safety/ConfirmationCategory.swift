@@ -171,6 +171,42 @@ public enum ConfirmationCategoryPolicy {
         return askedByPerson ? (.allow, true) : (verdict, false)
     }
 
+    /// Whether a step waits for a question when its request may have come from a loudspeaker: it sends, publishes,
+    /// pays, buys, approves, deletes, quits, signs out, leaves without saving, copies, cuts or pastes. Clicking,
+    /// typing, opening, scrolling, playing, searching and closing a window or a tab do not.
+    ///
+    /// Judged by what the step does, not by its category: a step of the local grammar runs with reasons that fit no
+    /// category, and those are asked too.
+    static func asksWhenAnyoneMayHaveSpoken(_ step: ActionStep, reasons: [SafetyReason], context: SafetyContext) -> Bool {
+        let own = Set(reasons).subtracting(contextReasons)
+        if !own.isDisjoint(with: lastingReasons) { return true }
+        if own.contains(.possibleDataLoss) { return !closesOnlyASurface(step.action, target: context.target) }
+        if SafetyTextAnalysis.isPasteInvocation(step.action, element: context.target.element) { return true }
+        if case let .press(combo) = step.action {
+            return combo.modifiers == [.command] && ["c", "x", "q"].contains(combo.key)
+        }
+        return isCopyOrPaste(step.action, context: context)
+    }
+
+    /// Reasons of a step that reaches other people, spends, or cannot be taken back.
+    private static let lastingReasons: Set<SafetyReason> = [
+        .send, .submit, .sharing, .payment, .purchase, .grantOrApprove, .permanentDelete, .massDelete, .install,
+    ]
+
+    /// Cmd+W, a window's close button and "Fechar" on a window or a tab: the app itself asks when work would be lost.
+    private static func closesOnlyASurface(_ action: Action, target: TargetContext) -> Bool {
+        if case let .press(combo) = action { return combo.key == "w" && combo.modifiers == [.command] }
+        guard isClickLike(action) else { return false }
+        if target.element?.subrole == "AXCloseButton" { return true }
+        let label = SafetyTextAnalysis.elementText(target.element)
+        let words = RequestIntent.words(withoutShortcut(SafetyTextAnalysis.visibleLabel(target.element)))
+        guard !isDiscardLabel(label), !SafetyTextAnalysis.containsAnyTerm(label, RiskClassifier.signOutLabelTerms),
+              words.contains(where: ActionVerbs.close.contains), !words.contains(where: ActionVerbs.quit.contains) else {
+            return false
+        }
+        return RequestIntent.isSurface(Set(words.filter { !ActionVerbs.close.contains($0) }))
+    }
+
     /// Whether the person's own words ask for this step's kind of action (clause-initial verbs,
     /// not negated; quitting names the app; closing without saving is said).
     static func askedFor(

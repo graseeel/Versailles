@@ -60,7 +60,7 @@ public struct FastPathEngine: Sendable {
     private func misheardOpening(
         _ transcript: Transcript, sessionOpen: Bool, snapshot: AccessibilitySnapshot?, lastActionLine: String?
     ) -> FastPathDecision? {
-        guard transcript.origin.isDeliberate, !transcript.text.contains("?") else { return nil }
+        guard transcript.isDeliberate, !transcript.text.contains("?") else { return nil }
         let words = body(of: transcript).words
         guard let verb = words.first, SpokenImperatives.soundsLikeOpen(verb) else { return nil }
         if let action = grammar.wholeNameOpening(Array(words.dropFirst())) {
@@ -94,7 +94,7 @@ public struct FastPathEngine: Sendable {
     private func asksForUnknownName(_ transcript: Transcript) -> Bool {
         let words = body(of: transcript).words
         guard let verb = words.first else { return false }
-        let isMisheard = SpokenImperatives.soundsLikeOpen(verb) && transcript.origin.isDeliberate
+        let isMisheard = SpokenImperatives.soundsLikeOpen(verb) && transcript.isDeliberate
         guard isMisheard || ["abre", "abra", "abrir", "open"].contains(verb) else { return false }
         return grammar.wholeNameOpening(Array(words.dropFirst())) == nil
             && grammar.couldNameASite(Array(words.dropFirst()))
@@ -138,7 +138,7 @@ public struct FastPathEngine: Sendable {
         // Words the person called the assistant for (shortcut or keyboard) are for the assistant, whatever their
         // first word: the side-conversation filter below is only for speech overheard by an open microphone.
         // A partial is not a request yet: read as one, every growing fragment would start a planner draft.
-        let called = transcript.origin == .typed || (transcript.origin.isDeliberate && transcript.isFinal)
+        let called = transcript.origin == .typed || (transcript.isDeliberate && transcript.isFinal)
         // In an open voice session without a wake word, a bare non-tab new-item phrase without a verb
         // (such as "nova mensagem" or "another window") may be side conversation and must not press Cmd+N.
         let bareSpokenNewItem = !stripped.hasWakeWord && !called

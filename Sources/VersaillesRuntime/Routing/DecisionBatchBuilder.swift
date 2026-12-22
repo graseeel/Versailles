@@ -106,7 +106,7 @@ public struct DecisionBatchBuilder: Sendable {
         }
 
         var questions: [String: DecisionQuestion] = [:]
-        let deliberate = transcript.origin.isDeliberate
+        let deliberate = transcript.isDeliberate
         if needsAddressedCheck, !deliberate {
             questions[QuestionKey.addressed] = DecisionQuestion(
                 instructions: "The speaker's utterance in `utterance` is directly addressed to a desktop assistant named Versailles (a wake word, a command, or a question for it) rather than side conversation, a citation, or speech to someone else.",

@@ -275,6 +275,8 @@ public struct StepGateContext: Sendable {
     /// The turn those words belong to: one request releases one action of its kind (`RequestLedger`). Without it
     /// nothing is counted.
     public var turnID: UUID?
+    /// Who may have said those words: the person, or possibly a video (`Transcript.speaker`).
+    public var speaker: RequestSpeaker
     /// The enrichment's web-page signal (`StepGateContextEnrichment.isWebPage`).
     public var isWebPage: Bool
     /// Legacy surface hints (default `false`). The coordinator never sets them; the official
@@ -321,8 +323,10 @@ public struct StepGateContext: Sendable {
         applicationNameFromUserRequest: Bool = false,
         userRequestText: String? = nil,
         turnID: UUID? = nil,
+        speaker: RequestSpeaker = .person,
         isWebPage: Bool = false
     ) {
+        self.speaker = speaker
         self.isWebPage = isWebPage
         self.userRequestText = userRequestText
         self.turnID = turnID

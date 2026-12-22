@@ -490,7 +490,8 @@ public struct LiveSpeechCoordinator: Sendable {
             if let intent {
                 return switch intent {
                 case .fullScreen, .media, .seek: true
-                case .leaveMedia, .scrollContinuously: false
+                // Half a name ("aba do You") would pick another tab: it waits for the pause.
+                case .leaveMedia, .scrollContinuously, .tab, .closeTab: false
                 }
             }
             return switch action {
@@ -712,6 +713,7 @@ public struct LiveSpeechCoordinator: Sendable {
             if combo.modifiers.contains(.command), ["w", "q"].contains(combo.key) { return true }
             if ["delete", "backspace", "forward-delete"].contains(combo.key) { return true }
         }
+        if case .closeTab? = clause.intent { return true }
         guard clause.intent == nil, clause.kind != .navigation else { return false }
         let words = TextNormalizer.words(FastPathEngine.stripRequestLeadIns(TextNormalizer.normalize(canonical(segment.text))))
         guard let verb = words.first else { return false }

@@ -74,6 +74,9 @@ public struct RoutingServices: Sendable {
         engine.onSpeculation = { event in ShortcutTrace.log(event.logLine, category: "router") }
         // Screen commands ("tela cheia"): the menu step presses the front app's menu item by title. One line each.
         engine.menuCommand = AXMenuCommand()
+        // A browser whose tab strip cannot be read is asked through its own tab search. One line each.
+        engine.tabSearch = TabSearch(menu: AXMenuCommand(), surface: AXTabSearchSurface(),
+                                     onReport: { report in ShortcutTrace.log(report.logLine, category: "router") })
         // The planner is told which of the apps named in the request exist here and whether they are open.
         engine.citedApplications = citedApplications
         engine.onScreenIntent = { report in ShortcutTrace.log(report.logLine, category: "router") }

@@ -350,6 +350,55 @@ public enum SpokenMessages: Sendable {
             : "I couldn't create the new item, so I didn't write into the one already open."
     }
 
+    /// The tab asked to close by name was pressed, and the screen does not show it in front: nothing was closed.
+    public static func tabNotConfirmed(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages)
+            ? "Não consegui confirmar que essa aba ficou na frente, então não fechei nada."
+            : "I couldn't confirm that tab came to the front, so I didn't close anything."
+    }
+
+    /// The tab chosen in the app's tab search did not show in the window's title.
+    public static func tabSwitchNotConfirmed(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages)
+            ? "Não consegui confirmar que essa aba ficou na frente."
+            : "I couldn't confirm that tab came to the front."
+    }
+
+    /// The app's list of open tabs was read and none answers to the name.
+    public static func tabNotFound(
+        name: String, said: String, preferredLanguages: [String] = Locale.preferredLanguages
+    ) -> String {
+        isPortuguese(preferredLanguages)
+            ? "Não achei a aba \(asSaid(name, in: said))."
+            : "I couldn't find the \(shortened(name, maxCharacters: 60)) tab."
+    }
+
+    /// A close by name that tabs with different titles answer to: none is closed.
+    public static func tabAmbiguous(
+        name: String, said: String, preferredLanguages: [String] = Locale.preferredLanguages
+    ) -> String {
+        isPortuguese(preferredLanguages)
+            ? "Há mais de uma aba \(asSaid(name, in: said)); não fechei nenhuma."
+            : "More than one tab matches \(shortened(name, maxCharacters: 60)); I closed none."
+    }
+
+    /// The name with the article and the spelling the person's request had ("do Brasil"), or quoted.
+    private static func asSaid(_ name: String, in said: String) -> String {
+        let words = said.split(whereSeparator: \.isWhitespace).map { String($0).trimmingCharacters(in: .punctuationCharacters) }
+        let plain = words.map { TextNormalizer.normalize($0) }
+        let wanted = TextNormalizer.words(TextNormalizer.normalize(name))
+        if !wanted.isEmpty, plain.count >= wanted.count {
+            for start in 0...(plain.count - wanted.count) where Array(plain[start..<start + wanted.count]) == wanted {
+                let spelled = shortened(words[start..<start + wanted.count].joined(separator: " "), maxCharacters: 60)
+                if start > 0, ["de", "da", "do", "das", "dos"].contains(plain[start - 1]) {
+                    return "\(words[start - 1].lowercased()) \(spelled)"
+                }
+                return "“\(spelled)”"
+            }
+        }
+        return "“\(shortened(name, maxCharacters: 60))”"
+    }
+
     /// The text was written into a field, and right after it the field did not hold it (N3): it lost the focus or
     /// cleared itself. Starts with "Não consegui", so the end of the turn says it as it is (M13).
     public static func textNotKept(preferredLanguages: [String] = Locale.preferredLanguages) -> String {

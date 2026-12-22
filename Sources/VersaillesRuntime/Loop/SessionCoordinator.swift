@@ -1847,8 +1847,27 @@ public actor SessionCoordinator {
             await transition(to: .idle, detail: nil, expectedGeneration: generation)
             return nil
         }
+        // The tab a close by name is about, as it was on the screen the request was routed from.
+        let tabToClose = steps.contains { $0.rationale == TabCommands.closeRationale }
+            ? elementPressed(by: steps.first?.action) : nil
         for (index, step) in steps.enumerated() {
             guard !Task.isCancelled, activeTurnGeneration == generation else { return nil }
+            if step.rationale == TabCommands.closeRationale {
+                let confirmed = await confirmsTabInFront(tabToClose, generation: generation)
+                guard !Task.isCancelled, activeTurnGeneration == generation else { return nil }
+                if !confirmed {
+                    diagnose("step refused action=press reason=tabNotConfirmedInFront")
+                    let outcome: ActionOutcome = .failed(reason: "Tab asked to close is not confirmed in front")
+                    await dependencies.journal.record(step: step, outcome: outcome, duration: .zero, effectApplied: false)
+                    await dependencies.eventBus.publish(.stepFinished(step, outcome))
+                    launchDetachedTeardownIfActive(generation: generation)
+                    await presentFailure(SpokenMessages.tabNotConfirmed(), generation: generation)
+                    guard canContinueGeneration(generation) else { return nil }
+                    await emitTiming(stage: .turnFinished, detail: "failed")
+                    await transition(to: .idle, detail: nil, expectedGeneration: generation)
+                    return nil
+                }
+            }
             if await shouldHandOffCommandNToPlanner(before: step, generation: generation) {
                 guard !Task.isCancelled, activeTurnGeneration == generation else { return nil }
                 // The planner is given a screen, waited for and read in full.
@@ -1921,6 +1940,25 @@ public actor SessionCoordinator {
         await emitTiming(stage: .turnFinished, detail: "done")
         await transition(to: .idle, detail: nil, expectedGeneration: generation)
         return nil
+    }
+
+    /// The element of the screen in hand that `action` presses.
+    private func elementPressed(by action: Action?) -> ScreenElement? {
+        guard case let .performElementAction(id, _)? = action else { return nil }
+        return currentObservation?.snapshot.elements.first { $0.id == id }
+    }
+
+    /// Whether the tab pressed is the one in front, on a screen read now: what is in hand after the press may be old
+    /// or partial. Read once more when the screen does not say so yet. Without that proof nothing is closed.
+    private func confirmsTabInFront(_ tab: ScreenElement?, generation: UInt64) async -> Bool {
+        guard let tab else { return false }
+        for wait in [0, 150] {
+            guard let updated = try? await reobserveForLoop(after: .wait(milliseconds: wait)),
+                  activeTurnGeneration == generation else { return false }
+            currentObservation = updated
+            if TabStrip.isInFront(tab, in: updated.snapshot) { return true }
+        }
+        return false
     }
 
     private func executePlannerLoop(
@@ -3093,7 +3131,7 @@ public actor SessionCoordinator {
         executedSteps += 1
         noteTurnLocalProgress(step: step, result: executionResult, frontApplication: gateContext.focusedApp)
         if executionResult.outcome == .success {
-            if case .scroll = step.action, let line = try? step.action.line { lastScroll = (line, timeSource.now()) }
+            noteFollowUp(of: step)
             if case let .click(target, _, _) = step.action {
                 if case let .point(point) = target { lastClickPoint = point } else {
                     lastClickPoint = approvedTarget?.frame?.center
@@ -3180,6 +3218,25 @@ public actor SessionCoordinator {
         }
 
         return .continueTurn
+    }
+
+    /// What a short follow-up of a later turn goes on from: a scroll ("mais") or a change of tab ("próxima"). A tab
+    /// is no longer followed up once something else was done.
+    private func noteFollowUp(of step: ActionStep) {
+        let line = try? step.action.line
+        if case .scroll = step.action, let line {
+            lastScroll = (line, timeSource.now())
+        } else if let line, TabCommands.isSwitchLine(line) {
+            lastScroll = (line, timeSource.now())
+        } else if step.rationale == TabCommands.switchRationale {
+            lastScroll = (TabCommands.switchedLine, timeSource.now())
+        } else if TabCommands.isSwitchLine(lastScroll?.line), !Self.isWait(step.action) {
+            lastScroll = nil
+        }
+    }
+
+    private static func isWait(_ action: Action) -> Bool {
+        if case .wait = action { true } else { false }
     }
 
     // MARK: - Continuous loop

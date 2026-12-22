@@ -1295,7 +1295,7 @@ extension ScreenElement {
     init(draft: AccessibilityDraftElement, app: AppRef?) {
         self.init(
             id: draft.id,
-            role: AccessibilityRoleMapper.role(rawRole: draft.rawRole),
+            role: AccessibilityRoleMapper.role(rawRole: draft.rawRole, subrole: draft.subrole),
             rawRole: draft.rawRole,
             subrole: draft.subrole,
             title: draft.title,

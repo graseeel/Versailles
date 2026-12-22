@@ -77,6 +77,8 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
     public var menuCommand: (any MenuCommandPressing)?
     /// How long the menu step may take before the fallback key runs.
     public var menuCommandTimeout: Duration = .milliseconds(150)
+    /// The app's own tab search, for a browser whose tab strip cannot be read. Nil: never used.
+    public var tabSearch: TabSearch?
     /// Finds the apps of this Mac that a request names, for the planner's prompt. Nil: the prompt says nothing of them.
     public var citedApplications: CitedApplicationFinder?
     /// Told how each screen command closed (`ScreenIntentReport.logLine`): kinds, counts and times, never words.
@@ -1393,6 +1395,10 @@ public struct ScreenIntentReport: Hashable, Sendable {
         case alreadyDone
         /// Handed to the decision model, with this many candidate controls.
         case decision
+        /// Handed to the planner: nothing on the screen settles it (no tab, or two tabs, answer to the name).
+        case planner
+        /// Settled with the app's own tab search, with this many rows answering to the name.
+        case tabSearch
     }
 
     public var kind: String
@@ -1412,6 +1418,8 @@ public struct ScreenIntentReport: Hashable, Sendable {
         case .seek: "seek"
         case .scrollContinuously: "scrollContinuously"
         case .leaveMedia: "leaveMedia"
+        case .tab: "tab"
+        case .closeTab: "closeTab"
         }
     }
 }
@@ -1440,12 +1448,18 @@ extension TurnRouterEngine {
         }
         func steps(_ actions: [Action]) -> RouteDecision {
             let steps = actions.map { action in
-                ActionStep(id: UUID(), action: action, origin: .fastPath,
+                ActionStep(id: UUID(), action: action, rationale: Self.tabRationale(of: action, for: intent),
+                           origin: .fastPath,
                            provenance: Self.provenance(for: action, snapshot: snapshot,
                                                        snapshotGeneration: context.snapshotGeneration))
             }
             metrics.totalDuration = started.duration(to: clock.now)
             return .steps(steps, metrics: metrics, route: .local)
+        }
+
+        if let searched = try await tabSearchDecision(intent, transcript: transcript, snapshot: snapshot,
+                                                      context: context, metrics: initial, started: started) {
+            return searched
         }
 
         switch ScreenIntentResolver().resolve(intent, on: snapshot, audioPlaying: context.audioPlaying,
@@ -1476,6 +1490,14 @@ extension TurnRouterEngine {
             }
             report(.key)
             return steps(fallback)
+        case .needsPlanner:
+            report(.planner)
+            return try await plannerDecision(
+                transcript: transcript, snapshot: snapshot, screenImage: screenImage,
+                screenImageFrameInPoints: screenImageFrameInPoints ?? context.screenImageFrameInPoints,
+                context: context, prefetched: nil, draft: nil,
+                metrics: &metrics, started: started, clock: clock
+            )
         case let .needsDecision(candidates):
             report(.decision, candidates: candidates.count)
             let decided = try await decisionDecision(
@@ -1489,6 +1511,20 @@ extension TurnRouterEngine {
             }
             return .steps(Self.seekSteps(chosen, fraction: fraction, snapshot: snapshot),
                           metrics: decidedMetrics, route: route)
+        }
+    }
+
+    /// Marks the steps that change tab, and the close that waits for the tab asked for to be in front.
+    static func tabRationale(of action: Action, for intent: ScreenIntent) -> String? {
+        switch intent {
+        case .tab:
+            if case .openURL = action { return nil }
+            return TabCommands.switchRationale
+        case .closeTab:
+            if case .press = action { return TabCommands.closeRationale }
+            return TabCommands.switchRationale
+        default:
+            return nil
         }
     }
 

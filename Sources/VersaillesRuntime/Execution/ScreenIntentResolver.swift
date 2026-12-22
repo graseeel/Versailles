@@ -13,6 +13,8 @@ public enum ScreenIntentResolution: Hashable, Sendable {
     /// More than one control fits as well as the other, or none fits where guessing would be wrong (a seek with no
     /// progress slider): the decision model chooses. `candidates` are the controls that fit, in snapshot order.
     case needsDecision(candidates: [ElementID])
+    /// The screen does not settle it and a choice among its controls would not either: the planner looks and acts.
+    case needsPlanner
     /// Not a one-shot screen command (continuous scrolling has its own runner).
     case notScreenResolvable
 }
@@ -70,6 +72,10 @@ public struct ScreenIntentResolver: Sendable {
             return .actions(actions)
         case .scrollContinuously:
             return .notScreenResolvable
+        case let .tab(target):
+            return selectTab(target, on: snapshot)
+        case let .closeTab(name):
+            return closeTab(named: name, on: snapshot)
         }
     }
 

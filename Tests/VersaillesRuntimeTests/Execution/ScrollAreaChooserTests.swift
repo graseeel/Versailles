@@ -204,35 +204,38 @@ struct ScrollAreaChooserTests {
         #expect(S.choose(gone, keeping: first.anchor)?.area.id.rawValue == "message")
     }
 
-    /// CPU time of this thread, so a busy machine does not decide the result.
-    private static func cpuSeconds(_ work: () -> Void) -> Double {
-        var start = timespec()
-        var end = timespec()
-        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &start)
-        work()
-        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &end)
-        return Double(end.tv_sec - start.tv_sec) + Double(end.tv_nsec - start.tv_nsec) / 1e9
+    /// Ten times the elements cost about ten times the time, and one choice costs about as much as a few plain
+    /// passes over the same elements. Both are told against work timed on the same core in the same rounds, so a
+    /// slower machine moves both sides alike. (On a fast Mac: under 1 ms with 300 elements, under 5 ms with 3 000.)
+    @Test("the choice grows with the number of elements, not with its square, and costs a few passes over them")
+    func cost() async {
+        let small = Self.page(elements: 300), large = Self.page(elements: 3_000)
+        let surroundings = PointerSurroundings(pointer: nil, screens: [S.screen])
+        let choose: @Sendable (AccessibilitySnapshot) -> Void = {
+            _ = ScrollAreaChooser.choose(in: $0, surroundings: surroundings, lastClick: nil, keeping: nil)
+        }
+        let times = await fastestThreadCPUTimes(rounds: 15, [
+            { choose(small) }, { choose(large) }, { Self.plainPass(large) },
+        ])
+        let growth = times[1] / times[0], passes = times[1] / times[2]
+        print("scroll-choice 300=\(times[0]) 3000=\(times[1]) growth=\(growth) passes=\(passes)")
+        #expect(growth < 20, "300: \(times[0]), 3 000: \(times[1])")
+        #expect(passes < 4, "3 000: \(times[1]), one plain pass: \(times[2])")
     }
 
-    @Test("the choice costs up to 1 ms with 300 elements and 5 ms with 3 000 (CPU time)", arguments: [
-        (300, 0.001), (3_000, 0.005),
-    ])
-    func cost(count: Int, limit: Double) {
+    private static func page(elements count: Int) -> AccessibilitySnapshot {
         let filler = (0..<(count - 5)).map { index in
             S.element("f\(index)", index % 40 == 0 ? "AXTextField" : "AXButton",
                       Rect(x: Double(index % 30) * 40, y: 90 + Double(index / 30) * 20, width: 36, height: 16),
                       in: "page")
         }
-        let snapshot = S.snapshot(S.browser(extra: filler))
-        let surroundings = PointerSurroundings(pointer: nil, screens: [S.screen])
-        #expect(snapshot.elements.count == count)
-        // The best of several runs: the first pays for cold caches.
-        let best = (0..<15).map { _ in
-            Self.cpuSeconds {
-                _ = ScrollAreaChooser.choose(in: snapshot, surroundings: surroundings, lastClick: nil, keeping: nil)
-            }
-        }.min()!
-        print("scroll-choice elements=\(count) cpu_ms=\(best * 1000)")
-        #expect(best <= limit)
+        return S.snapshot(S.browser(extra: filler))
+    }
+
+    /// The least a choice has to do: find every element by its id once.
+    private static func plainPass(_ snapshot: AccessibilitySnapshot) {
+        let byID = Dictionary(snapshot.elements.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let children = snapshot.elements.reduce(into: 0) { if let parent = $1.parent, byID[parent] != nil { $0 += 1 } }
+        precondition(children > 0) // portable-allow-trap: test helper, keeps the pass from being optimised away
     }
 }

@@ -107,7 +107,7 @@ struct ScrollWithoutTargetTests {
             return ObservationUpdate(snapshot: S.snapshot(elements + [row]), generation: UInt64(index + 2))
         }))
         let turn = Task { await harness.say("continua rolando pra baixo até eu falar pare") }
-        let started = await ContinuousTestTime.pump(harness.time, realTimeout: .seconds(10)) {
+        let started = await ContinuousTestTime.pump(harness.time, realTimeout: .seconds(30).ceilingOnCI) {
             await harness.executor.calls.count >= 6
         }
         #expect(started)

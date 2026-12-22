@@ -465,8 +465,11 @@ extension ActionExecutor: StepExecutor {}
 /// `StopOnlyListener` conforms.
 public protocol StopOnlyListening: Sendable {
     /// Opens the microphone for those commands. The stream yields each one heard and finishes when listening
-    /// ends. Never throws: when the microphone cannot open, the stream is already finished.
+    /// ends: at `close()`, or because it was lost and could not come back. Never throws: when the microphone cannot
+    /// open, the stream is already finished.
     func open(locale: String) async -> AsyncStream<ContinuousVoiceCommand>
+    /// Whether it really hears now. False when the microphone or the recognizer could not open.
+    var isListening: Bool { get async }
     /// Closes the microphone and ends the stream. Idempotent, also while `open` is still under way.
     func close() async
 }

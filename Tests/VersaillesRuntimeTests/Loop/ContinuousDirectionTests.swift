@@ -22,18 +22,81 @@ struct ContinuousDirectionTests {
 
     @Test("stop words, as said and as the recognizer writes them, stop")
     func stopWords() {
-        for text in ["pare", "para", "chega", "pari", "pari pari", "Pare!", "ok pode parar", "stop",
-                     "agora role para cima pari"] {
+        for text in ["pare", "para", "chega", "pari", "parem", "paro", "pari pari", "Pare!", "ok pode parar",
+                     "rolando rolando pare", "stop", "please stop", "agora role para cima pari"] {
             #expect(ContinuousCommandSpotter.command(in: text) == .stop, "\(text)")
+        }
+    }
+
+    @Test("a stop that names the scroll, its direction or the page stops", arguments: [
+        "Para de descer.", "Pare de descer", "Chega de descer", "chega de rolar", "para de rolar pra baixo",
+        "para de subir", "para a página", "para a rolagem", "para essa tela", "para o vídeo", "pode parar de rolar",
+        "Stop scrolling down", "stop going up", "please stop scrolling", "don't stop", "não desce mais",
+        "don't scroll down anymore", "hold on",
+    ])
+    func stopWithMoreWords(_ text: String) {
+        #expect(ContinuousCommandSpotter.command(in: text) == .stop)
+        #expect(ContinuousCommandSpotter.command(in: text, isFinal: true) == .stop)
+    }
+
+    @Test("'para' after a full stop, with no verb of motion, or after a direction already said is a stop", arguments: [
+        "Continua. Para.", "Volta. Para.", "continua para a rolagem", "vai para de descer", "agora para",
+        "role para cima para", "Role para cima. Para", "vai para o fim para", "para. Baixo", "para cima… pare",
+    ])
+    func paraInDoubt(_ text: String) {
+        #expect(ContinuousCommandSpotter.command(in: text) == .stop)
+    }
+
+    @Test("a 'para' at the end of what was said is a stop once no more words are coming", arguments: [
+        "continua para", "role para", "vai para", "desce para",
+    ])
+    func paraAtTheEnd(_ text: String) {
+        #expect(ContinuousCommandSpotter.reading(of: text) == .unfinished)
+        #expect(ContinuousCommandSpotter.command(in: text, isFinal: true) == .stop)
+    }
+
+    @Test("'para cima' and 'para baixo' with no verb are a direction, also after a full stop", arguments: [
+        ("para cima", true), ("pra cima", true), ("agora para cima", true), ("Role para baixo. Para cima.", true),
+        ("para baixo", false), ("pra baixo", false), ("agora pra baixo", false), ("Role para cima. Para baixo.", false),
+    ])
+    func directionWithNoVerb(_ text: String, _ up: Bool) {
+        #expect(ContinuousCommandSpotter.command(in: text) == .direction(up: up))
+        #expect(ContinuousCommandSpotter.command(in: text, isFinal: true) == .direction(up: up))
+    }
+
+    @Test("the top and the end of the page, after a verb of motion, are up and down", arguments: [
+        ("volta para o topo", true), ("vai para o início", true), ("volta pro começo", true), ("go to the top", true),
+        ("vai para o fim", false), ("vai para o fim da página", false), ("vai pro final", false),
+        ("scroll to the bottom", false),
+    ])
+    func places(_ text: String, _ up: Bool) {
+        // Word by word, as the recognizer writes: nothing on the way there stops or goes the other way.
+        let words = text.split(separator: " ")
+        for count in 1...words.count {
+            let soFar = words.prefix(count).joined(separator: " ")
+            let command = ContinuousCommandSpotter.command(in: soFar)
+            #expect(command == nil || command == .direction(up: up), "\(soFar)")
+        }
+        #expect(ContinuousCommandSpotter.command(in: text, isFinal: true) == .direction(up: up))
+    }
+
+    @Test("a place does not turn a direction already said, and with no verb of motion it is nothing")
+    func placesThatSayNothing() {
+        #expect(ContinuousCommandSpotter.command(in: "sobe até o fim") == .direction(up: true))
+        #expect(ContinuousCommandSpotter.command(in: "rola para baixo desde o início") == .direction(up: false))
+        for text in ["o fim do texto", "no início", "vai para a esquerda"] {
+            #expect(ContinuousCommandSpotter.command(in: text) == nil, "\(text)")
         }
     }
 
     @Test("a direction turns the scroll; 'para cima' is a direction, not 'para'")
     func directions() {
-        for text in ["agora role para cima", "role pra cima", "sobe", "sobe a página", "scroll up", "agora sobe"] {
+        for text in ["agora role para cima", "role pra cima", "sobe", "sobe a página", "scroll up", "agora sobe",
+                     "volta para cima", "role a página para cima", "continua para cima"] {
             #expect(ContinuousCommandSpotter.command(in: text) == .direction(up: true), "\(text)")
         }
-        for text in ["role para baixo", "desce", "agora desce de novo", "scroll down"] {
+        for text in ["role para baixo", "desce", "desce para baixo", "vai pra baixo", "agora desce de novo",
+                     "scroll down", "keep scrolling down", "Role para cima. Agora desce."] {
             #expect(ContinuousCommandSpotter.command(in: text) == .direction(up: false), "\(text)")
         }
     }

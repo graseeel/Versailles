@@ -2493,7 +2493,8 @@ public actor SessionCoordinator {
     /// through `runSingleStep`: the same gate, executor, journal and re-observation as any other step.
     ///
     /// The request microphone is closed for the loop and the stop-only one opens in its place; it closes when
-    /// the loop ends, however it ends. The pill shows "Rolando… diga pare" the whole time.
+    /// the loop ends, however it ends. The pill shows "Rolando… diga pare" the whole time, or how to stop with the
+    /// keyboard when that microphone could not open.
     private func runContinuously(
         _ request: ContinuousActionRequest,
         transcript: Transcript,
@@ -2502,14 +2503,14 @@ public actor SessionCoordinator {
         generation: UInt64
     ) async {
         guard canContinueGeneration(generation) else { return }
-        let detail = SpokenMessages.continuousScrolling()
         await dependencies.voice.stopListening()
         var commands = AsyncStream<ContinuousVoiceCommand> { $0.finish() }
         var listening = false
         if let listener = dependencies.stopListener {
             commands = await listener.open(locale: transcript.locale)
-            listening = true
+            listening = await listener.isListening
         }
+        let detail = listening ? SpokenMessages.continuousScrolling() : SpokenMessages.continuousScrollingUnheard()
         // Closed before the loop could start: nothing is left open.
         guard canContinueGeneration(generation) else {
             await dependencies.stopListener?.close()
@@ -2523,7 +2524,7 @@ public actor SessionCoordinator {
         let runner = ContinuousActionRunner(clock: timeSource)
         let reason = await runner.run(request, step: { [weak self] action in
             await self?.runContinuousStep(action, turnDeadline: turnDeadline, generation: generation) ?? .stopped
-        }, commands: commands, turned: { [weak self] up in
+        }, commands: commands, listening: listening, turned: { [weak self] up in
             Task { await self?.noteContinuousTurn(up: up, generation: generation) }
         })
 
@@ -2549,6 +2550,12 @@ public actor SessionCoordinator {
             launchDetachedTeardownIfActive(generation: generation)
             await emitTiming(stage: .turnFinished, turnID: turnID, detail: "continuous-\(reason.rawValue)")
             if state == .acting { await transition(to: .idle, detail: nil, expectedGeneration: generation) }
+        case .listeningLost:
+            launchDetachedTeardownIfActive(generation: generation)
+            await presentFailure(SpokenMessages.continuousListeningLost(), generation: generation)
+            guard canContinueGeneration(generation) else { return }
+            await emitTiming(stage: .turnFinished, turnID: turnID, detail: "continuous-\(reason.rawValue)")
+            await transition(to: .idle, detail: nil, expectedGeneration: generation)
         case .stopPhrase, .endOfContent, .timeLimit:
             guard canContinueGeneration(generation) else { return }
             launchDetachedTeardownIfActive(generation: generation)

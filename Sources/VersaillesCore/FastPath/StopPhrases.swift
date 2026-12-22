@@ -10,6 +10,33 @@ import Foundation
 /// stops). Default direction on doubt: `para` + object is NOT a stop,
 /// except as the whole utterance or before a verb.
 public enum StopPhrases: Sendable {
+    /// How the recognizer writes a short "pare" (field test of 21/12/2026, 15h27: "pari"), read as the word itself.
+    public static let recognizerSpellings: [String: String] = ["pari": "pare", "parem": "pare", "paro": "pare"]
+
+    /// Unambiguous stop words at verb position. Infinitives count too: after a politeness lead ("pode parar por
+    /// favor") the verb arrives as "parar".
+    public static let stopVerbs: Set<String> = [
+        "para", "parar", "pare", "chega", "cancela", "cancelar", "aborta", "abortar", "interrompe",
+        "pausa", "pausar", "espera", "esperar", "aguenta", "segura",
+        "stop", "halt", "cancel", "abort", "pause", "wait"
+    ]
+
+    /// Words that may follow a misspelled stop and leave it a stop ("pari agora", "parem com isso").
+    private static let misheardStopTail: Set<String> = [
+        "agora", "ai", "ja", "tudo", "com", "isso", "por", "favor", "now", "please",
+    ]
+
+    /// Whether `words` are "pare" as the recognizer misspells it: alone, repeated, or with a word that only insists.
+    /// "pari de rolar" counts too; "paro de trabalhar às seis" and "paro o carro" are sentences, not a stop.
+    private static func isMisheardStop(_ words: [String]) -> Bool {
+        guard let first = words.first, recognizerSpellings[first] != nil else { return false }
+        let rest = words.dropFirst()
+        if first != "paro", rest.first == "de" { return true }
+        return rest.allSatisfy {
+            recognizerSpellings[$0] != nil || stopVerbs.contains($0) || misheardStopTail.contains($0)
+        }
+    }
+
     /// Whether the normalized utterance is a stop/pause command.
     public static func isStop(normalized: String, config: FastPathConfig) -> Bool {
         var words = TextNormalizer.words(normalized)
@@ -42,6 +69,7 @@ public enum StopPhrases: Sendable {
             }
         }
         guard !words.isEmpty else { return false }
+        if isMisheardStop(words) { return true }
         let tail = words.joined(separator: " ")
 
         // "para" as preposition: followed by pronoun/article+name it is not
@@ -64,14 +92,7 @@ public enum StopPhrases: Sendable {
         }
 
         // Unambiguous stop words at verb position (first remaining token).
-        // Infinitives count here too: after a politeness lead stripped above
-        // ("pode parar por favor") the verb arrives as "parar".
-        let verbStops: Set<String> = [
-            "para", "parar", "pare", "chega", "cancela", "cancelar", "aborta", "abortar", "interrompe",
-            "pausa", "pausar", "espera", "esperar", "aguenta", "segura",
-            "stop", "halt", "cancel", "abort", "pause", "wait"
-        ]
-        if let first = words.first, verbStops.contains(first) {
+        if let first = words.first, stopVerbs.contains(first) {
             // "pausa o vídeo", "stop the music": the media pauses; the assistant goes on.
             if MediaCommands.isMediaPause(words: words) { return false }
             // Remaining false-positive guards.

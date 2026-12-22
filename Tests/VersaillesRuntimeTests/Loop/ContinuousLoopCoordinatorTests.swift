@@ -9,6 +9,7 @@ actor FakeStopListener: StopOnlyListening {
     private(set) var openCount = 0
     private(set) var closeCount = 0
     private(set) var isOpen = false
+    var isListening: Bool { isOpen }
     private(set) var locales: [String] = []
     private var continuation: AsyncStream<ContinuousVoiceCommand>.Continuation?
 
@@ -33,6 +34,13 @@ actor FakeStopListener: StopOnlyListening {
     /// The person says "pare".
     func hearStop() {
         continuation?.yield(.stop)
+    }
+
+    /// The microphone dies and does not come back: the stream finishes, as `StopOnlyListener`'s does.
+    func loseListening() {
+        isOpen = false
+        continuation?.finish()
+        continuation = nil
     }
 
     /// The person says "agora role para cima" (up) or "desce" (down).
@@ -158,7 +166,8 @@ struct ContinuousLoopCoordinatorTests {
             return scrolls.count >= before + 2 && scrolls.last == up
         }
         #expect(turned)
-        #expect(await harness.coordinator.continuousRun?.action == up)
+        // The status follows the loop in a task of its own.
+        #expect(await waitUntil { await harness.coordinator.continuousRun?.action == up })
         #expect(await harness.listener.isOpen)
 
         await harness.listener.hearStop()
@@ -167,6 +176,21 @@ struct ContinuousLoopCoordinatorTests {
         #expect(await harness.coordinator.state == .idle)
         let scrolls = await ContinuousScrollRequestTests.scrolls(harness.executor)
         #expect(scrolls.first == down && scrolls.last == up)
+    }
+
+    @Test("the microphone stops hearing for good: the scroll ends and the pill says why")
+    func lostListeningEndsTheLoopAndSaysWhy() async throws {
+        let harness = ContinuousLoopHarness()
+        let turn = await harness.startLoop()
+        await harness.listener.loseListening()
+        #expect(await harness.runUntilDone(turn))
+        #expect(await harness.overlay.states.contains {
+            $0.0 == .error && $0.1 == SpokenMessages.continuousListeningLost()
+        })
+        #expect(await !harness.listener.isOpen)
+        #expect(await harness.runCleared())
+        #expect(await harness.coordinator.state == .idle)
+        #expect(await harness.scrollCount() < 10)
     }
 
     @Test("one Esc ends the loop at once and closes the microphone")

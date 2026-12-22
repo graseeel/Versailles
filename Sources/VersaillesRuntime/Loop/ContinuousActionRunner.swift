@@ -4,9 +4,9 @@ import VersaillesCore
 /// One step repeated until the person stops it ("continua rolando pra baixo até eu falar pare", "keep scrolling
 /// down until I say stop").
 ///
-/// The loop ends on the first of: a stop phrase heard by the stop-only microphone, the kill switch (Esc, the
-/// person's own mouse or keyboard), the screen left unchanged by `unchangedStepsToStop` steps in a row (the end
-/// of the page), or `timeLimit`. "role para cima" / "desce" heard by the same microphone turns a scroll round
+/// The loop ends on the first of: a stop phrase heard by the stop-only microphone, that microphone lost for good,
+/// the kill switch (Esc, the person's own mouse or keyboard), the screen left unchanged by `unchangedStepsToStop`
+/// steps in a row (the end of the page), or `timeLimit`. "role para cima" / "desce" heard by the same microphone turns a scroll round
 /// without ending it (`turned(up:)`).
 public struct ContinuousActionRequest: Hashable, Sendable {
     /// Distance of one scroll step, in points. As in the grammar, a negative `dy` scrolls down.
@@ -55,6 +55,8 @@ public struct ContinuousActionRequest: Hashable, Sendable {
 public enum ContinuousStopReason: String, Hashable, Sendable, CaseIterable {
     /// The stop-only microphone heard a stop phrase.
     case stopPhrase
+    /// The stop-only microphone was open and stopped hearing, and did not come back: nobody would hear "pare".
+    case listeningLost
     /// The turn was cancelled: Esc, the person's mouse or keyboard, a new request, the session closing.
     case interrupted
     /// The screen did not change for `unchangedStepsToStop` steps in a row.
@@ -106,7 +108,7 @@ public enum ContinuousScreenChange {
 public struct ContinuousRunStatus: Hashable, Sendable {
     /// The repeated step.
     public var action: Action
-    /// The words the pill shows ("Rolando… diga pare").
+    /// The words the pill shows ("Rolando… diga pare", or how to stop with the keyboard when nothing listens).
     public var detail: String
     /// Whether the stop-only microphone is open.
     public var listeningForStop: Bool
@@ -125,6 +127,18 @@ extension SpokenMessages {
     /// The pill while a continuous scroll runs.
     public static func continuousScrolling(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
         isPortuguese(preferredLanguages) ? "Rolando… diga pare" : "Scrolling… say stop"
+    }
+
+    /// The pill while a continuous scroll runs and no microphone could open: one Esc stops it.
+    public static func continuousScrollingUnheard(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages) ? "Rolando… aperte Esc para parar" : "Scrolling… press Esc to stop"
+    }
+
+    /// The scroll ended because the microphone that waits for "pare" stopped hearing.
+    public static func continuousListeningLost(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages)
+            ? "Parei de rolar: a escuta caiu e eu não ouviria você dizer pare."
+            : "I stopped scrolling: listening failed, so I would not hear you say stop."
     }
 }
 
@@ -146,12 +160,15 @@ struct ContinuousActionRunner: Sendable {
     ///   - step: runs one step, the one given (the request's own, or the same scroll turned round), and reports
     ///     what it did.
     ///   - commands: what the stop-only microphone heard. A stop ends the loop; a direction turns a scroll for the
-    ///     next steps. A stream that finishes without yielding (no microphone) leaves the loop to its other limits.
+    ///     next steps.
+    ///   - listening: whether somebody hears those commands. When true, the end of `commands` is the microphone lost
+    ///     and ends the loop; when false (no microphone could open), the loop is left to its other limits.
     ///   - turned: told when a direction heard turned the scroll (for the log and the pill).
     func run(
         _ request: ContinuousActionRequest,
         step: @escaping @Sendable (Action) async -> ContinuousStepOutcome,
         commands: AsyncStream<ContinuousVoiceCommand>,
+        listening: Bool = false,
         turned: (@Sendable (Bool) -> Void)? = nil
     ) async -> ContinuousStopReason {
         let deadline = clock.now().advanced(by: request.timeLimit)
@@ -167,7 +184,7 @@ struct ContinuousActionRunner: Sendable {
                         if await current.replace(with: action) { turned?(up) }
                     }
                 }
-                return nil
+                return listening ? .listeningLost : nil
             }
             group.addTask {
                 await loop(request, current: current, deadline: deadline, step: step)

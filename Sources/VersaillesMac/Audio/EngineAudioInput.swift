@@ -342,7 +342,8 @@ public final class EngineAudioInput: AudioInput, @unchecked Sendable {
 
     /// Builds the engine and turns voice processing on ahead of the first `start`, so that start only has to
     /// run it. Never asks for the permission (does nothing unless it was already given) and never opens the
-    /// microphone: the engine is not started.
+    /// microphone: the engine is not started. With voice processing, the engine kept here is enough to lower the
+    /// microphone of the other apps (`VoiceInputSettings.defaultReduceNoise`).
     public func prepare(voiceProcessing: Bool) async {
         guard permissionProbe.authorizationStatus() == .authorized else {
             ShortcutTrace.log("prepare skipped: no microphone permission yet", category: "audio")

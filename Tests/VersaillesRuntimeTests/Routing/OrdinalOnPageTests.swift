@@ -67,14 +67,17 @@ struct OrdinalOnPageTests {
         #expect(!isClick(resolve("clica no primeiro vídeo", page([heading, title]))))
     }
 
-    @Test func aListScrolledPartOfTheWayIsNotCounted() {
+    /// Cut by the top of the page, an item counts while its middle shows.
+    @Test func aListScrolledPartOfTheWayIsCountedFromTheFirstInSight() {
         let web = F.element("web", .other, nil, x: 0, y: 160, width: 1_200, height: 700, rawRole: "AXWebArea")
-        #expect(!isClick(resolve("clica no primeiro resultado", page([web] + links(4, from: 160)))))
+        #expect(resolve("clica no primeiro resultado", page([web] + links(4, from: 150))) == .target(F.id("r1")))
+        #expect(resolve("clica no primeiro resultado", page([web] + links(4, from: 140))) == .target(F.id("r2")))
         #expect(resolve("clica no primeiro resultado", page([web] + links(4, from: 200))) == .target(F.id("r1")))
     }
 
-    /// Scrolled down a long page, the items above were read only in part: the ones in sight have no known place.
-    @Test func aPageReadWithAGapAboveIsNotCounted() {
+    /// Scrolled down a long page, the items above were read only in part: the ones in sight are the ones counted, and
+    /// past them nothing is known.
+    @Test func aPageReadWithAGapAboveIsCountedByWhatIsInSight() {
         let web = F.element("web", .other, nil, x: 0, y: 160, width: 1_200, height: 700, rawRole: "AXWebArea")
         // The first two of the page, out of sight, then the ones on screen; what is between was left out.
         let above = links(2, from: -900).map { element in
@@ -84,9 +87,10 @@ struct OrdinalOnPageTests {
         }
         var snapshot = page([web] + above + links(4, from: 200))
         snapshot.offscreenLeftOut = true
-        for text in ["clica no primeiro resultado", "clica no terceiro resultado", "clica no quinto resultado"] {
-            #expect(!isClick(resolve(text, snapshot)), "\(text)")
-        }
+        #expect(resolve("clica no primeiro resultado", snapshot) == .target(F.id("r1")))
+        #expect(resolve("clica no terceiro resultado", snapshot) == .target(F.id("r3")))
+        #expect(!isClick(resolve("clica no quinto resultado", snapshot)))
+        #expect(!isClick(resolve("clica no último resultado", snapshot)))
     }
 
     @Test(arguments: ["As pessoas também perguntam", "People also ask", "Pesquisas relacionadas"])

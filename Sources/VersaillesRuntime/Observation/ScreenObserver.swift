@@ -286,6 +286,8 @@ public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
     private var inflightObservation: InflightObservation?
     /// What was heard since just before the action now running (`listenBeforeAction`), until it is read.
     private var listening: ActionListening?
+    /// Notifications and changed frames taken in since the start, listening or not.
+    private var signalsHeard = 0
     private var latestObservation: ScreenObservation?
     private var latestHitTestIndex: RawHitTestIndex?
     private var latestSnapshotInstant: ContinuousClock.Instant?
@@ -421,6 +423,9 @@ public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
     func testingAwaitStoppedActivityTasks() async {
         await activityController.awaitStoppedTasks()
     }
+
+    /// Notifications and changed frames taken in so far.
+    func testingSignalsHeard() -> Int { signalsHeard }
 
     // MARK: Whole-page reading for suspicious instructions
 
@@ -1044,7 +1049,10 @@ public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
         latestFrame = frame
         latestFrameFront = front
         latestFrameReceptionSequence += 1
-        if frame.changeRatio != 0 { listening?.lastSignalAt = clock.now }
+        if frame.changeRatio != 0 {
+            signalsHeard += 1
+            listening?.lastSignalAt = clock.now
+        }
         settleCenter.handleFrame(
             frame,
             receptionSequence: latestFrameReceptionSequence,
@@ -1078,6 +1086,7 @@ public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
     }
 
     private func ingestAccessibilityChange(_ change: AccessibilityChange) {
+        signalsHeard += 1
         listening?.lastSignalAt = clock.now
         switch change.kind {
         case .windowCreated, .windowClosed, .applicationActivated, .applicationDeactivated:

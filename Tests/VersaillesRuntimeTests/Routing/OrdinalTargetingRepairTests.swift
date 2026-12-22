@@ -66,9 +66,8 @@ struct OrdinalTargetingRepairTests {
             F.element("ad1", .link, "Forma de bolo antiaderente com 30% de desconto", x: 20, y: 160),
             F.element("adm", .staticText, "Anúncio", x: 20, y: 192, width: 80, height: 16),
         ] + organic())
-        let result = resolve("clica no primeiro resultado", page)
-        #expect(reason(result) == .advertisement)
-        #expect(candidates(result)?.contains("ad1") == false)
+        // The mark is the item's own: the first result is the one after it.
+        #expect(resolve("clica no primeiro resultado", page) == .target(ElementID(rawValue: "r1")))
     }
 
     @Test func anAdWhoseMarkerIsASourceLineUnderTheTitleIsNotClicked() {
@@ -76,16 +75,14 @@ struct OrdinalTargetingRepairTests {
             F.element("ad1", .link, "Forma de bolo antiaderente com 30% de desconto", x: 20, y: 160),
             F.element("adu", .link, "Anúncio · loja.exemplo.com › formas", x: 20, y: 192, width: 300, height: 18),
         ] + organic())
-        let result = resolve("clica no primeiro resultado", page)
-        #expect(reason(result) == .advertisement)
-        #expect(candidates(result)?.contains("ad1") == false)
+        #expect(resolve("clica no primeiro resultado", page) == .target(ElementID(rawValue: "r1")))
     }
 
     @Test func aMarkerThatIsNotTheFirstWordOfTheTitleStillMarksTheAd() {
         let page = snapshot(F.chrome() + [
             F.element("ad1", .link, "Resultado patrocinado: forma de bolo antiaderente", x: 20, y: 160),
         ] + organic())
-        #expect(reason(resolve("clica no primeiro resultado", page)) == .advertisement)
+        #expect(resolve("clica no primeiro resultado", page) == .target(ElementID(rawValue: "r1")))
     }
 
     @Test func anAdBelowTheAskedResultDoesNotStopTheClick() {

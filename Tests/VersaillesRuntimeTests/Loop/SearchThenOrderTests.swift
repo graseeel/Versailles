@@ -157,7 +157,9 @@ struct SearchThenOrderTests {
     private let opening = "open https://www.youtube.com/results?search_query=gatos"
 
     @Test(arguments: [asked, "pesquisa gatos no youtube e depois abre o primeiro vídeo",
-                      "entra no youtube, pesquisa gatos e toca o primeiro"])
+                      "entra no youtube, pesquisa gatos e toca o primeiro",
+                      "entra no youtube, pesquisa gatos, clica no primeiro",
+                      "Entra no YouTube. Pesquisa gatos. Clica no primeiro."])
     func theWholeChainRunsWithNoModel(text: String) async {
         // The page in front starts with the same word and is not the results.
         let before = results("gatos engraçados - YouTube")
@@ -195,6 +197,23 @@ struct SearchThenOrderTests {
 
         #expect(await session.done == [opening, "click a1", "key"])
         #expect(await session.router.askedModel == [])
+    }
+
+    /// A fourth part, with no local way or not even read as an order, goes to the model: never into the search.
+    @Test(arguments: [
+        ("entra no youtube, pesquisa gatos, clica no primeiro, me manda o link", "me manda o link"),
+        ("entra no youtube, pesquisa gatos, clica no primeiro, clica no botão de compartilhar",
+         "clica no botão de compartilhar"),
+    ])
+    func aFourthPartNeverGoesIntoTheSearch(text: String, left: String) async {
+        let session = Session([found])
+
+        await session.say(text)
+
+        let done = await session.done
+        #expect(done.first == opening)
+        #expect(await session.router.askedModel.count == 1)
+        #expect(await session.router.askedModel.first?.hasSuffix(left) == true)
     }
 
     @Test func onlyASearchOfTheSiteTableStartsTheChain() throws {

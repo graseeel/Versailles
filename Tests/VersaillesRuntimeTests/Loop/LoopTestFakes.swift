@@ -66,6 +66,13 @@ enum LoopTestFixtures {
         )
     }
 
+    /// Said with the shortcut held: the person, for sure.
+    static func asked(_ text: String) -> Transcript {
+        var transcript = transcript(text)
+        transcript.origin = .shortcut
+        return transcript
+    }
+
     static func transcript(
         _ text: String,
         isFinal: Bool = true,

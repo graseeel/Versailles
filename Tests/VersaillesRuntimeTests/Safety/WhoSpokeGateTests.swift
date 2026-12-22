@@ -57,4 +57,32 @@ struct WhoSpokeGateTests {
         #expect(try await allows(step, request, .person))
         #expect(try await allows(step, request, .anyone))
     }
+
+    @Test("accepting, calling, joining, blocking and replacing wait too", arguments: [
+        ("Aceitar", "clica em aceitar"), ("Ligar", "liga pra Ana"), ("Participar", "entra na reunião"), ("Bloquear", "bloqueia a Ana"),
+        ("Substituir", "substitui o arquivo"), ("Accept", "click accept"), ("Join now", "join the meeting"),
+        ("open-url tel:+5511999999999", "liga pra esse número"),
+    ])
+    func whatAnswersOrCutsOffAsks(_ step: String, _ request: String) async throws {
+        #expect(try await !allows(step, request, .anyone))
+        guard !step.hasPrefix("open-url") else { return }
+        #expect(try await allows(step, request, .person))
+        #expect(try await allows(step, request, .caller))
+    }
+
+    @Test("called by name with nothing playing, a send and a payment run", arguments: [
+        ("Enviar", "manda oi pra Ana"), ("Pagar", "paga a conta"), ("Apagar", "apaga essa mensagem"),
+    ])
+    func aCallInSilenceIsThePerson(_ step: String, _ request: String) async throws {
+        #expect(try await allows(step, request, .caller))
+    }
+
+    @Test func whoMayHaveSpoken() {
+        for playing in [true, false, nil] as [Bool?] {
+            #expect(RequestOrigin.shortcut.speaker(soundPlaying: playing) == .person)
+            #expect(RequestOrigin.typed.speaker(soundPlaying: playing) == .person)
+            #expect(RequestOrigin.openMicrophone.speaker(soundPlaying: playing) == .anyone)
+            #expect(RequestOrigin.wakePhrase.speaker(soundPlaying: playing) == (playing == false ? .caller : .anyone))
+        }
+    }
 }

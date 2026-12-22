@@ -187,12 +187,13 @@ final class AppComposition {
             // The level arrives with every buffer of the request's microphone, and only with it open.
             requestMicrophoneOpened: { [microphone] in for await _ in microphone.level { return } },
             assistantIsSpeaking: { [speakers = assembly.speakers] in await speakers.isPlaying },
+            soundPlaying: { CoreAudioPlaybackProbe.anotherProcessIsAudible() },
             closesMicrophoneFirst: UserDefaults.standard.bool(forKey: WakeController.closesMicrophoneFirstKey)))
         controller.open = { [weak self] in self?.openForVoice($0) ?? false }
-        controller.isForTheAssistant = { [installedApplications] request in
+        controller.isForTheAssistant = { [installedApplications] request, playing in
             let local = RoutingServices(registry: ProviderRegistry(), applications: installedApplications).fastPath
             return HeardVoice.isForTheAssistant(request, fastPath: local, locale: WakeSettings.recognizerLocale(),
-                                                soundPlaying: CoreAudioPlaybackProbe.anotherProcessIsAudible())
+                                                soundPlaying: playing)
         }
         controller.personLeft = { [weak self] in
             // Called by voice and still listening: nobody is there to finish the sentence.
@@ -367,6 +368,10 @@ final class AppComposition {
                             HeardVoice.isForTheConversation($0, fastPath: invoked.invocationFastPath,
                                                             locale: WakeSettings.recognizerLocale(), soundPlaying: $1,
                                                             names: names)
+                        },
+                        hintOverSound: {
+                            HeardVoice.hintOverSound(for: $0, fastPath: invoked.invocationFastPath,
+                                                     locale: WakeSettings.recognizerLocale(), phrases: settings.phrases)
                         })
                 }
                 await controller.prepareVoice()

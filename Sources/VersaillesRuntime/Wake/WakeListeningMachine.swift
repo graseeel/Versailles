@@ -382,7 +382,7 @@ public struct WakeListeningMachine: Sendable {
             let request = detector.removingLeadingPhrase(from: text)
             var phrase: String?
             if case .match(let heard, _) = detector.evaluate(text, isFinal: true) { phrase = heard }
-            if request.isEmpty, phrase == nil {
+            if phrase == nil, request.isEmpty || detector.onlyMentionsTheName(text) {
                 return abandon(recognition)
             }
             return openApp(WakeActivation(source: .followUp, phrase: phrase, request: request.isEmpty ? nil : request))

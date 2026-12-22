@@ -10,6 +10,7 @@ private actor ScriptedPlayback: MediaPlaybackProbing {
     private var answers: [Bool?]
     init(_ answers: [Bool?]) { self.answers = answers }
     func isAudioPlaying() async -> Bool? { answers.count > 1 ? answers.removeFirst() : answers[0] }
+    func isAnySoundPlaying() async -> Bool? { await isAudioPlaying() }
 }
 
 @Suite("A request to play is done when it plays", .serialized)

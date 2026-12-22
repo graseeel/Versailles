@@ -153,6 +153,92 @@ public enum ContinuousCommandSpotter {
     }
 }
 
+/// Reads a stop while a request runs. Unlike a scroll, a request says and plays things of its own, and stopping it by
+/// mistake loses work: "para a Ana", "ela chega amanhã" and "pausa a música" are no stop.
+enum RequestStopSpotter {
+    /// Said by nobody who does not want something to stop, when it is an order (`isNoOrder`).
+    private static let sure: Set<String> = ["pare", "stop", "cancela", "cancele", "cancel", "interrompe", "aborta", "abort", "halt"]
+    /// A stop only when nothing follows, or what follows only says of what ("para com isso", "chega de rolar").
+    private static let whenLast: Set<String> = StopPhrases.stopVerbs.union(["basta", "enough"]).subtracting(sure)
+    private static let insisting: Set<String> = ["agora", "ai", "ja", "tudo", "por", "favor", "now", "please"]
+    private static let demonstratives: Set<String> = ["isso", "isto", "that", "this", "it"]
+
+    static func reading(of text: String, isFinal: Bool) -> ContinuousCommandSpotter.Reading {
+        // A pause parts "não, cancela", which stops, from "não cancele".
+        let clauses = text.split(whereSeparator: { ",;:.!?…".contains($0) }).map { clause in
+            TextNormalizer.words(TextNormalizer.normalize(String(clause))).map { StopPhrases.recognizerSpellings[$0] ?? $0 }
+        }
+        for words in clauses where words.indices.contains(where: { sure.contains(words[$0]) && !isNoOrder(words, at: $0) }) {
+            return .command(.stop)
+        }
+        guard let words = clauses.last(where: { !$0.allSatisfy(insisting.contains) }) else { return .nothing }
+        if let last = words.lastIndex(where: { !insisting.contains($0) }), whenLast.contains(words[last]), !isNoOrder(words, at: last) {
+            return isFinal ? .command(.stop) : .unfinished
+        }
+        if words.indices.contains(where: { whenLast.contains(words[$0]) && saysOfWhat(words[($0 + 1)...]) && !isNoOrder(words, at: $0) })
+            || rejects(words) {
+            return .command(.stop)
+        }
+        // Its stop word forbids or tells, so the clause gives nothing up either: "nunca cancele".
+        if words.indices.contains(where: { (sure.contains(words[$0]) || whenLast.contains(words[$0])) && isNoOrder(words, at: $0) }) {
+            return .nothing
+        }
+        // "deixa" may still become "deixa a janela aberta".
+        if RequestRefusal.withdrawnTail(words) > 0 || RequestRefusal.dropsRequest(words.joined(separator: " ")) {
+            return isFinal ? .command(.stop) : .unfinished
+        }
+        return .nothing
+    }
+
+    /// The verb at `index` tells, forbids or offers instead of ordering.
+    private static func isNoOrder(_ words: [String], at index: Int) -> Bool {
+        let word = words[index]
+        let before = index > 0 ? words[index - 1] : "", earlier = index > 1 ? words[index - 2] : ""
+        let after = index + 1 < words.count ? words[index + 1] : "", later = index + 2 < words.count ? words[index + 2] : ""
+        // "nunca pare", "sem parar", "don't stop".
+        if ["nunca", "jamais", "sem", "never", "dont", "don't", "not", "non", "without"].contains(before) { return true }
+        if before == "t", ["don", "can", "won", "doesn", "didn"].contains(earlier) { return true }
+        // Portuguese forbids with the subjunctive: "não pare", "não cancele". "Não cancela" may be a "não" and an order.
+        if before == "nao", ["pare", "cancele", "para", "parar"].contains(word) { return true }
+        // "você cancela", "it stops", but "can you stop" asks for it.
+        if ["voce", "vc", "ele", "ela", "gente", "you", "it", "he", "she", "we", "they"].contains(before),
+           !["can", "could", "would", "will"].contains(earlier) { return true }
+        // "cancela quando quiser", "cancel anytime": whenever, so not now.
+        if ["quando", "se", "anytime", "whenever", "when", "if"].contains(after) { return true }
+        if after == "any" && later == "time" || after == "a" && later == "qualquer" { return true }
+        // "pare para pensar", "stop to think".
+        return (["para", "pra"].contains(after) && later.count > 2 && later.hasSuffix("r")) || (after == "to" && !later.isEmpty)
+    }
+
+    /// "com isso", "disso", "de rolar", "of this".
+    private static func saysOfWhat(_ rest: ArraySlice<String>) -> Bool {
+        guard let first = rest.first else { return false }
+        if ["disso", "disto"].contains(first) { return true }
+        guard let second = rest.dropFirst().first else { return false }
+        switch first {
+        case "com", "with", "of": return demonstratives.contains(second)
+        case "de": return demonstratives.contains(second) || (second.count > 2 && second.hasSuffix("r"))
+        default: return false
+        }
+    }
+
+    /// What runs is not what was asked: "não era isso", "não foi isso que eu pedi", "that's not it", "not what I asked".
+    private static func rejects(_ words: [String]) -> Bool {
+        let asked: Set<String> = ["queria", "quero", "quis", "pedi", "disse", "falei", "wanted", "want", "asked", "meant", "said"]
+        return words.indices.contains { index in
+            let rest = words[(index + 1)...]
+            if words[index] == "nao", let copula = rest.first, ["e", "era", "foi"].contains(copula),
+               let thing = rest.dropFirst().first, demonstratives.contains(thing) {
+                let tail = rest.dropFirst(2)
+                return tail.allSatisfy(insisting.contains) || !asked.isDisjoint(with: tail.prefix(3))
+            }
+            guard words[index] == "not" || words[index] == "t", let thing = rest.first else { return false }
+            if thing == "what" { return !asked.isDisjoint(with: rest.dropFirst().prefix(2)) }
+            return demonstratives.contains(thing) && rest.dropFirst().allSatisfy(insisting.contains)
+        }
+    }
+}
+
 /// The microphone opened only to hear "pare" / "stop" (or a change of direction) while a continuous action runs
 /// (`StopOnlyListening`).
 ///
@@ -187,6 +273,7 @@ public actor StopOnlyListener: StopOnlyListening {
     private let clock: TextModelWaitClock
 
     private var generation: UInt64 = 0
+    private var activity = StopListeningActivity.scroll
     private var session: (any SpeechToTextSession)?
     /// Counts connections, so what an old one reports late is not taken for the current one's.
     private var connection: UInt64 = 0
@@ -235,8 +322,13 @@ public actor StopOnlyListener: StopOnlyListening {
     public var isListening: Bool { microphoneOpen }
 
     public func open(locale: String) async -> AsyncStream<ContinuousVoiceCommand> {
+        await open(locale: locale, during: .scroll)
+    }
+
+    public func open(locale: String, during activity: StopListeningActivity) async -> AsyncStream<ContinuousVoiceCommand> {
         await close()
         generation &+= 1
+        self.activity = activity
         let opening = generation
         // Every command is kept: a direction said right after "pare" must never replace the stop.
         let (stream, continuation) = AsyncStream.makeStream(of: ContinuousVoiceCommand.self)
@@ -331,12 +423,16 @@ public actor StopOnlyListener: StopOnlyListening {
             await self?.failed(current, locale: locale, in: opening)
         }
         let transcripts = session.transcripts
+        let activity = activity
         readTask = Task { [weak self] in
             do {
                 for try await transcript in transcripts {
                     try Task.checkCancellation()
                     // Read here and dropped here: only the command leaves.
-                    let reading = ContinuousCommandSpotter.reading(of: transcript.text, isFinal: transcript.isFinal)
+                    let reading = switch activity {
+                    case .scroll: ContinuousCommandSpotter.reading(of: transcript.text, isFinal: transcript.isFinal)
+                    case .request: RequestStopSpotter.reading(of: transcript.text, isFinal: transcript.isFinal)
+                    }
                     await self?.heard(reading, in: opening)
                 }
             } catch {}

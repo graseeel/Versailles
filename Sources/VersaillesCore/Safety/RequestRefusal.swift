@@ -46,7 +46,7 @@ public enum RequestRefusal {
 
     /// How many words at the end of a clause take it back, for a recognizer that writes no comma: "manda oi pra Ana
     /// deixa pra lá". 0 when none do.
-    static func withdrawnTail(_ words: [String]) -> Int {
+    public static func withdrawnTail(_ words: [String]) -> Int {
         tails.filter { words.count > $0.count && words.suffix($0.count).elementsEqual($0) && !insists(words) }
             .map(\.count).max() ?? 0
     }

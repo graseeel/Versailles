@@ -17,6 +17,9 @@ struct WakeControllerTests {
         let made = Locked(0)
         let reason = Locked<WakeUnavailability?>(nil)
         let speaking = Locked(false)
+        let playing = Locked<Bool?>(false)
+        let playbackReads = Locked(0)
+        var whileReadingPlayback: () -> Void = {}
         let requestMicrophone = AsyncStream<Void>.makeStream()
         var opened: [WakeActivation] = []
         var accepts = true
@@ -29,6 +32,11 @@ struct WakeControllerTests {
                 unavailability: { [reason] _ in reason.value },
                 requestMicrophoneOpened: { [stream = requestMicrophone.stream] in for await _ in stream { return } },
                 assistantIsSpeaking: { [speaking] in speaking.value },
+                soundPlaying: { [unowned self] in
+                    playbackReads.update { $0 += 1 }
+                    await MainActor.run { whileReadingPlayback() }
+                    return playing.value
+                },
                 clock: clock), presence: session.presence)
             controller.open = { [unowned self] in
                 guard accepts else { return false }
@@ -167,21 +175,62 @@ struct WakeControllerTests {
     }
 
     @Test func talkInTheOpenWindowThatIsNotForTheAssistantOpensNothing() async {
-        controller.isForTheAssistant = { _ in false }
+        controller.isForTheAssistant = { _, _ in false }
         await bench.turnOn()
-        controller.called(WakeActivation(source: .followUp, phrase: nil, request: "o jogo de ontem foi bom"))
+        await controller.called(WakeActivation(source: .followUp, phrase: nil, request: "o jogo de ontem foi bom"))
         #expect(bench.opened.isEmpty)
-        controller.called(WakeActivation(source: .followUp, phrase: "Versailles", request: "o jogo de ontem"))
+        await controller.called(WakeActivation(source: .followUp, phrase: "Versailles", request: "o jogo de ontem"))
         #expect(bench.opened.count == 1, "with the name it is a call, whatever the words")
         controller.shutdown()
         await controller.settleForTesting()
+    }
+
+    @Test func theMacsSoundIsReadOnlyForARequestWithoutTheName() async {
+        var asked: [Bool?] = []
+        controller.isForTheAssistant = { _, playing in asked.append(playing); return playing == false }
+        await bench.turnOn()
+        await controller.called(WakeActivation(source: .followUp, phrase: "Versailles", request: "abre as Notas"))
+        #expect(bench.playbackReads.value == 0 && bench.opened.count == 1)
+        for playing in [true, nil, false] as [Bool?] {
+            bench.playing.value = playing
+            await controller.called(WakeActivation(source: .followUp, phrase: nil, request: "abre as Notas"))
+        }
+        #expect(asked == [true, nil, false])
+        #expect(bench.playbackReads.value == 3)
+        #expect(bench.opened.count == 2, "only the one said in silence")
+        controller.shutdown()
+        await controller.settleForTesting()
+    }
+
+    @Test func theShortcutPressedWhileTheSoundIsReadGoesFirst() async {
+        await bench.turnOn()
+        bench.whileReadingPlayback = { [controller] in controller.requestStarted(opensMicrophone: false) }
+        await controller.called(WakeActivation(source: .followUp, phrase: nil, request: "abre as Notas"))
+        #expect(bench.opened.isEmpty)
+        controller.shutdown()
+        await controller.settleForTesting()
+    }
+
+    @Test func aCallAfterTheSwitchWentOffOpensNothing() async {
+        await bench.turnOn()
+        controller.apply(WakeSettings(isEnabled: false))
+        await controller.called(WakeActivation(source: .wakePhrase, phrase: "Versailles", request: "abre o Mail"))
+        #expect(bench.opened.isEmpty)
+        await controller.settleForTesting()
+        // Off while the sound is read.
+        await bench.turnOn()
+        bench.whileReadingPlayback = { [controller] in controller.apply(WakeSettings(isEnabled: false)) }
+        await controller.called(WakeActivation(source: .followUp, phrase: nil, request: "abre as Notas"))
+        #expect(bench.opened.isEmpty)
+        await controller.settleForTesting()
+        #expect(controller.isIdle)
     }
 
     @Test func aCallWithTheScreenAlreadyLockedIsRefused() async {
         await bench.turnOn()
         // Locked, and the notification has not come yet.
         bench.session.facts.locked = true
-        controller.called(WakeActivation(source: .wakePhrase, phrase: "Versailles", request: "abre o Mail"))
+        await controller.called(WakeActivation(source: .wakePhrase, phrase: "Versailles", request: "abre o Mail"))
         #expect(bench.opened.isEmpty)
         await controller.settleForTesting()
         #expect(!bench.audio.isOpen)

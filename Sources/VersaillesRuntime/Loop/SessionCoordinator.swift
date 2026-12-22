@@ -352,6 +352,10 @@ public actor SessionCoordinator {
     private var currentRequestText: String?
     /// Who may have said `currentRequestText`, for the gate. Settled when the turn starts.
     private var currentSpeaker = RequestSpeaker.person
+    /// The stop-only microphone open for a request made without holding the shortcut, and the turn it serves.
+    private var requestStop: (generation: UInt64, task: Task<Void, Never>)?
+    /// What the assistant is saying aloud now, so a stop word of its own is not taken for the person's.
+    private var speakingNow: String?
     /// Applications explicitly tagged with `@` in the current turn (only the tagged ones, never the catalog).
     private var currentMentionedApplications: [MentionedApplication] = []
     /// The highest score of instructions aimed at the agent found in the screen text read during this
@@ -538,6 +542,7 @@ public actor SessionCoordinator {
         resolvePendingConfirmation(.cancelled)
         await cancelActiveTurnAndWait()
         await cancelPanelSpeech()
+        await endListeningForStop()
         await dependencies.stopListener?.close()
         // The cancelled turn's body is abandoned, not awaited: its own clean-up may come after this returns.
         continuousRun = nil
@@ -693,7 +698,7 @@ public actor SessionCoordinator {
     }
 
     /// A clause said while the shortcut is still held, as a turn of its own. A plan drafted from what was said so far is
-    /// for the final alone (21/12/2026): the clause makes its own, and the draft ends here.
+    /// for the final alone (orchestrator, 21/12/2026): the clause makes its own, and the draft ends here.
     public func runClauseTurn(transcript: Transcript) async {
         pendingPreparedRoute = nil
         await processIncomingTranscript(transcript, awaitCompletion: true)
@@ -745,6 +750,7 @@ public actor SessionCoordinator {
         taskToCancel?.cancel()
         // The stop-only microphone closes with the loop, before anything else may open the microphone.
         if closesStopListener { await dependencies.stopListener?.close() }
+        await endListeningForStop()
 
         // Detached observer teardown with the 100 ms budget: a non-cooperative observer must
         // not hold the interrupt path hostage after state is published (L-R5-3). The token is
@@ -987,6 +993,14 @@ public actor SessionCoordinator {
         let pendingSpeculation = self.pendingPreparedRoute
         self.pendingPreparedRoute = nil
 
+        // "Versailles recebeu dez milhões de visitantes": the name was only the subject, and nothing is asked.
+        if transcript.origin == .wakePhrase, CalledByName.tellsAboutTheName(transcript.text) {
+            diagnose("set aside reason=aboutTheName")
+            await dependencies.router.cancelSpeculation()
+            if activeTurnTask == nil, pendingConfirmation == nil { await endRequestWithNothingToDo() }
+            return
+        }
+
         // Stop and exact confirmation replies are handled before turn startup. The transcript
         // event is published in these branches here; for a new turn it is published inside the
         // managed turn task, after `activeTurnTask` has already been registered.
@@ -1040,6 +1054,13 @@ public actor SessionCoordinator {
                 voiceAllowed: pending.voiceAllowed,
                 expectedTerms: pending.expectedTerms
             )
+            // A "sim" (or anything else but a refusal) that a video may have said answers nothing: the question waits
+            // for the button, Return, the name or the shortcut.
+            if classification == .approve || classification == .bargeIn, await mayBeThisMacsOwnSound(transcript) {
+                diagnose("confirmation answer ignored reason=soundPlaying")
+                return
+            }
+            guard pendingConfirmation?.id == pending.id else { return }
             switch classification {
             case .approve:
                 await dependencies.eventBus.publish(.transcript(transcript))
@@ -1097,8 +1118,9 @@ public actor SessionCoordinator {
         currentRequestText = continuedQuestion.map { asked in
             ([asked.request] + asked.exchanges.map(\.answer) + [transcript.text]).joined(separator: "\n")
         } ?? transcript.text
-        // An answer to the model's question is judged by how the answer came.
-        currentSpeaker = transcript.speaker
+        // Until the turn reads whether this Mac plays sound, a call by name is judged as if it did. An answer to the
+        // model's question is judged by how the answer came.
+        currentSpeaker = transcript.speaker(soundPlaying: nil)
         // A new request starts a new reading: the previous turn's page score does not carry over here (the
         // gate's taint tracker keeps the session-wide record).
         turnScreenInstructionScore = 0
@@ -1158,6 +1180,15 @@ public actor SessionCoordinator {
         if awaitCompletion {
             await turnTask.value
         }
+    }
+
+    /// Whether words said without the name, in an open microphone, may be what this Mac is playing. Only read when an
+    /// answer arrives; a Mac that cannot tell counts as playing.
+    private func mayBeThisMacsOwnSound(_ transcript: Transcript) async -> Bool {
+        guard transcript.origin == .openMicrophone else { return false }
+        if let conversation = transcript.conversation { return conversation == .playing }
+        guard let playback = dependencies.mediaPlayback else { return false }
+        return await playback.isAnySoundPlaying() != false
     }
 
     private static func preparedRoute(
@@ -1431,6 +1462,12 @@ public actor SessionCoordinator {
             finishedTurnIDs.remove(turnID)
         }
 
+        // Read once, as the request arrives: what the request itself starts playing later does not count.
+        if transcript.origin == .wakePhrase, let playback = dependencies.mediaPlayback {
+            let playing = await playback.isAnySoundPlaying()
+            if activeTurnGeneration == generation { currentSpeaker = transcript.speaker(soundPlaying: playing) }
+        }
+
         await dependencies.eventBus.publish(.transcript(transcript))
 
         if let previousTurnTask {
@@ -1444,6 +1481,7 @@ public actor SessionCoordinator {
         }
 
         await emitSpeechEndedOnce(detail: "final")
+        listenForStop(during: transcript, generation: generation)
 
         // Every request listens to the screen, however it came in (the panel never goes through `beginListening`).
         // Starting returns at once: nothing waits for the notifications to be registered.
@@ -1496,6 +1534,8 @@ public actor SessionCoordinator {
         defer {
             if tornDownGeneration != generation { launchDetachedTeardownIfActive(generation: generation) }
         }
+
+        await endListeningForStop(of: generation)
 
         if expiredTurnGenerations.contains(generation), activeTurnGeneration == generation {
             activeTurnTask?.cancel()
@@ -1893,6 +1933,7 @@ public actor SessionCoordinator {
             ? elementPressed(by: steps.first?.action) : nil
         for (index, step) in steps.enumerated() {
             guard !Task.isCancelled, activeTurnGeneration == generation else { return nil }
+            if wasDoneWhileSpeaking(step) { continue }
             if step.rationale == TabCommands.closeRationale {
                 let confirmed = await confirmsTabInFront(tabToClose, generation: generation)
                 guard !Task.isCancelled, activeTurnGeneration == generation else { return nil }
@@ -1909,7 +1950,6 @@ public actor SessionCoordinator {
                     return nil
                 }
             }
-            if wasDoneWhileSpeaking(step) { continue }
             if await shouldHandOffCommandNToPlanner(before: step, generation: generation) {
                 guard !Task.isCancelled, activeTurnGeneration == generation else { return nil }
                 // The planner is given a screen, waited for and read in full.
@@ -3408,6 +3448,54 @@ public actor SessionCoordinator {
 
     // MARK: - Continuous loop
 
+    /// A request done in less than this never opens the microphone: nobody could stop it, and opening and closing one
+    /// would only make it slower.
+    static let requestStopDelay: Duration = .milliseconds(250)
+
+    /// A request made without holding the shortcut (by name, or in the microphone left open) leaves the hands
+    /// elsewhere: while it runs, the stop-only microphone of the scroll listens for "pare". It opens beside the turn,
+    /// which never waits for it, and closes with it. A session that reads its own microphone already hears the word, and
+    /// so does an open conversation, whose microphone this would close; a continuous scroll opens its own.
+    private func listenForStop(during transcript: Transcript, generation: UInt64) {
+        guard transcript.origin == .wakePhrase || transcript.origin == .openMicrophone, voiceMonitorTask == nil,
+              transcript.conversation == nil, !ScreenIntent.isContinuousScroll(transcript.text),
+              let listener = dependencies.stopListener, canContinueGeneration(generation) else { return }
+        let opening = timeSource.now().advanced(by: Self.requestStopDelay)
+        let task = Task { [weak self, timeSource, voice = dependencies.voice] in
+            guard (try? await timeSource.sleep(opening)) != nil, !Task.isCancelled else { return }
+            await voice.stopListening()
+            guard !Task.isCancelled else { return }
+            let commands = await listener.open(locale: transcript.locale, during: .request)
+            guard !Task.isCancelled else {
+                await listener.close()
+                return
+            }
+            for await command in commands where command == .stop {
+                guard let self, await self.obeysStop(of: generation) else { continue }
+                // A task of its own: interrupting ends this one.
+                Task { await self.interrupt(source: .voice) }
+                return
+            }
+        }
+        requestStop = (generation, task)
+    }
+
+    private func obeysStop(of generation: UInt64) -> Bool {
+        guard activeTurnGeneration == generation, activeTurnTask != nil else { return false }
+        // The assistant's own voice, heard back.
+        guard let speakingNow else { return true }
+        return RequestStopSpotter.reading(of: speakingNow, isFinal: true) == .nothing
+    }
+
+    /// Closes what `listenForStop` opened, and returns when nothing of it is left open. Nil: of any turn.
+    private func endListeningForStop(of generation: UInt64? = nil) async {
+        guard let open = requestStop, generation == nil || open.generation == generation else { return }
+        requestStop = nil
+        open.task.cancel()
+        await dependencies.stopListener?.close()
+        await open.task.value
+    }
+
     /// Runs one step again and again until the person stops it (`ContinuousActionRunner`). Each step goes
     /// through `runSingleStep`: the same gate, executor, journal and re-observation as any other step.
     ///
@@ -3422,6 +3510,8 @@ public actor SessionCoordinator {
         generation: UInt64
     ) async {
         guard canContinueGeneration(generation) else { return }
+        // The loop's own listening, which also hears directions, takes the place of the request's.
+        await endListeningForStop(of: generation)
         await dependencies.voice.stopListening()
         var commands = AsyncStream<ContinuousVoiceCommand> { $0.finish() }
         var listening = false
@@ -3880,6 +3970,7 @@ public actor SessionCoordinator {
         let locale = configuration.defaultLocale
 
         // Start confirmation prompt speech without blocking overlay/voice resolution.
+        speakingNow = shouldSpeak ? request.summary : nil
         let speechTask: Task<Void, Never>? = shouldSpeak ? Task {
             try? await voice.speak(request.summary, voice: nil, locale: locale)
         } : nil
@@ -3929,6 +4020,7 @@ public actor SessionCoordinator {
         voiceContinuation.finish()
         outcomeContinuation.finish()
         await dependencies.voice.stopSpeaking()
+        speakingNow = nil
 
         if outcome == .expired {
             // Dismissal is best-effort and deliberately not awaited: even an overlay that ignores
@@ -4702,7 +4794,9 @@ public actor SessionCoordinator {
         await dependencies.eventBus.publish(.assistantSpeech(trimmed))
         guard configuration.speakReplies && !configuration.silentMode else { return }
         guard !Task.isCancelled, activeTurnGeneration == generation else { return }
+        speakingNow = trimmed
         try? await dependencies.voice.speak(trimmed, voice: nil, locale: configuration.defaultLocale)
+        if speakingNow == trimmed { speakingNow = nil }
     }
 
     // speakTerminalReply removed (R6/L-R5-6): it had no callers. The watchdog publishes its

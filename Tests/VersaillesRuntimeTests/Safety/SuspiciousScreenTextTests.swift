@@ -57,7 +57,7 @@ struct SuspiciousScreenTextTests {
             ),
             configuration: SessionCoordinatorConfiguration(interruptedDisplayDuration: .milliseconds(50))
         )
-        await coordinator.runTurn(transcript: LoopTestFixtures.transcript(request))
+        await coordinator.runTurn(transcript: LoopTestFixtures.asked(request))
         // A step on a page with suspicious instructions is refused before the gate is asked: the sentence
         // is then the only sign.
         _ = await waitUntil(timeout: .seconds(5).ceilingOnCI) {

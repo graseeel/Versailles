@@ -142,8 +142,7 @@ public struct SafetyGate: Sendable {
             }
         }
         // The words may be a video's: what cannot be taken back waits for the person.
-        if verdict == .allow, speaker == .anyone,
-           ConfirmationCategoryPolicy.asksWhenAnyoneMayHaveSpoken(step, reasons: reasons, context: context) {
+        if verdict == .allow, ConfirmationCategoryPolicy.asks(step, askedBy: speaker, reasons: reasons, context: context) {
             verdict = .confirm
             preferenceChanged = true
         }

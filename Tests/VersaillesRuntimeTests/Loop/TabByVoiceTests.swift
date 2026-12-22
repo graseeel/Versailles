@@ -251,7 +251,7 @@ private struct Harness {
     }
 
     func say(_ text: String) async {
-        await coordinator.runTurn(transcript: LoopTestFixtures.transcript(text))
+        await coordinator.runTurn(transcript: LoopTestFixtures.asked(text))
     }
 
     var keys: [String] {

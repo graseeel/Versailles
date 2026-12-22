@@ -1197,7 +1197,7 @@ private final class DecisionRaceGate: @unchecked Sendable {
 /// `DecisionBatchBuilder` refuses to click, falling back to the planner
 /// (never a blind normalized click). The planner's `X,Y`, pixels of the same
 /// image, are converted once, by `StreamingPlanParser` (`PlannerScreenImage`).
-extension TurnRouterEngine: TurnRouter {
+extension TurnRouterEngine: TurnRouter, EarlyRoundPlanning {
     /// Plans the next round of a multi-step request from the screen as it is now.
     ///
     /// The same request and the steps already done (in `context.history`) go to the planner with the new
@@ -1229,20 +1229,36 @@ extension TurnRouterEngine: TurnRouter {
             ))])
         }
         guard let snapshot = context.snapshot else { return nil }
+        recordPlannerText(transcript)
+        let request = await roundRequest(transcript: transcript, snapshot: snapshot, context: context, for: generator)
+        let parser = planParser.answering(request, imageFrameInPoints: context.screenImageFrameInPoints)
+        let ask = { @Sendable in guardedGeneration(generator, request, round: context.iteration) }
+        return parser.parse(
+            context.earlyRound?.take(for: request, on: snapshot, orElse: ask) ?? ask(),
+            snapshot: snapshot, snapshotGeneration: context.snapshotGeneration ?? 0
+        )
+    }
+
+    public func earlyRound(transcript: Transcript, context: RoutingContext) async -> EarlyPlannerRound? {
+        guard let generator, let snapshot = context.snapshot else { return nil }
+        let request = await roundRequest(transcript: transcript, snapshot: snapshot, context: context, for: generator)
+        guard !Task.isCancelled else { return nil }
+        return EarlyPlannerRound(
+            request: request, snapshot: snapshot, answer: guardedGeneration(generator, request, round: context.iteration)
+        )
+    }
+
+    private func roundRequest(
+        transcript: Transcript, snapshot: AccessibilitySnapshot, context: RoutingContext, for generator: any GeneratorProvider
+    ) async -> GenerationRequest {
         // A round with a note is one that went wrong: it always sees the picture.
         let picture = context.plannerNote == nil
             ? plannerScreenImage(context.screenImage, for: transcript, on: snapshot) : plannerScreenImage(context.screenImage)
         let image = await sendable(picture, context.pictureCheck)
-        recordPlannerText(transcript)
-        let request = plannerPromptBuilder.makeRequest(
+        return plannerPromptBuilder.makeRequest(
             transcript: transcript, snapshot: snapshot, screenImage: image, actionHistory: context.history,
             note: context.plannerNote, canTurnThinkingOff: generator.canTurnThinkingOff,
             citedApplications: cited(in: transcript, on: snapshot)
-        )
-        let parser = planParser.answering(request, imageFrameInPoints: context.screenImageFrameInPoints)
-        return parser.parse(
-            guardedGeneration(generator, request, round: context.iteration),
-            snapshot: snapshot, snapshotGeneration: context.snapshotGeneration ?? 0
         )
     }
 

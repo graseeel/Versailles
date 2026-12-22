@@ -35,6 +35,8 @@ enum SettleListening {
         case .heardDuringAction?: "heardDuringAction"
         case .frameDiff?: "frame"
         case let .accessibilityChange(kind)?: "notification:\(kind.rawValue)"
+        case .quietAfterChange?: "quiet"
+        case .sameTwice?: "sameTwice"
         case .timeout?: "ceiling"
         case .cancelled?: "cancelled"
         case nil: "none"

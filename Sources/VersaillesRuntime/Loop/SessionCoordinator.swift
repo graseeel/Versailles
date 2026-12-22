@@ -382,6 +382,8 @@ public actor SessionCoordinator {
     private var typedIntoHiddenFields = HiddenFieldTyping()
     /// Where each step of this turn was taken, by step, for the planner's next rounds. In memory, this turn only.
     private var turnScenes: [UUID: StepScene] = [:]
+    /// The next round's answer, asked for before the screen settled, and the turn it belongs to.
+    private var earlyRound: (call: EarlyPlannerRound, turn: UInt64)?
     /// The last step of this turn that ran, and whether the screen changed with it (`RepeatedStepGuard`).
     private var lastStepChangedScreen = true
     /// The last journal entry when the current turn began; nil when the journal was empty. What the planner is
@@ -1409,13 +1411,70 @@ public actor SessionCoordinator {
         verification = nil
     }
 
-    private func reobserveForLoop(after action: Action) async throws -> ObservationUpdate {
+    private func reobserveForLoop(after action: Action, asking next: NextRoundAhead? = nil) async throws -> ObservationUpdate {
+        if let next, let observer = dependencies.observer as? any EarlyReadingObserver {
+            let (readings, handOut) = AsyncStream<EarlyReading>.makeStream()
+            async let asking: Void = askAhead(next, readings)
+            defer { handOut.finish() }
+            let observation = try await observer.reobserveDetailed(after: action) { handOut.yield($0) }
+            handOut.finish()
+            await asking
+            diagnose(SettleListening.logLine(action, observation.measurement))
+            return portableUpdate(from: observation)
+        }
         if let detailed = dependencies.observer as? any DetailedObserver {
             let observation = try await detailed.reobserveDetailed(after: action)
             diagnose(SettleListening.logLine(action, observation.measurement))
             return portableUpdate(from: observation)
         }
         return try await dependencies.observer.reobserve(after: action)
+    }
+
+    /// Asks for the next round on the first screen seen after the step, when the answer being run has nothing after it.
+    /// One call per round at most; a change announced after that screen ends it.
+    private func askAhead(_ next: NextRoundAhead, _ readings: AsyncStream<EarlyReading>) async {
+        guard let router = dependencies.router as? any EarlyRoundPlanning else { return }
+        for await reading in readings {
+            guard case let .screen(observation) = reading else {
+                if earlyRound?.turn == next.generation { earlyRound?.call.drop(.changed) }
+                continue
+            }
+            guard next.answer.endedAfter(next.taken), canAskAhead(next) else { continue }
+            let update = portableUpdate(from: observation)
+            var scene = turnScenes[next.step.id]
+            let role = scene?.targetRole
+            scene?.effect = Self.effect(
+                of: next.step.action, on: role,
+                changedScreen: ContinuousScreenChange.changed(before: currentObservation, after: update)
+            )
+            let (context, _) = await plannerRoundContext(
+                iteration: next.round, replanReason: nil, note: nil, executedSteps: next.executedSteps,
+                turnDeadline: next.turnDeadline, ahead: (update, next.step.id, scene)
+            )
+            guard canAskAhead(next) else { return }
+            let asked = await router.earlyRound(transcript: next.transcript, context: context)
+            guard canAskAhead(next) else {
+                asked?.drop(.turnEnded)
+                return
+            }
+            // One left by an abandoned turn is of no use to anyone.
+            earlyRound?.call.drop(.turnEnded)
+            earlyRound = asked.map { ($0, next.generation) }
+        }
+        // Interrupted: the call ends now, however long the observer takes to come back.
+        if Task.isCancelled, earlyRound?.turn == next.generation { earlyRound?.call.drop(.turnEnded) }
+    }
+
+    private func canAskAhead(_ next: NextRoundAhead) -> Bool {
+        !Task.isCancelled && activeTurnGeneration == next.generation
+    }
+
+    /// Lets go of the early call, used or not, and says in the log what came of it.
+    private func closeEarlyRound(_ round: Int, turn: UInt64) {
+        guard let early = earlyRound, early.turn == turn else { return }
+        earlyRound = nil
+        early.call.drop(.turnEnded)
+        diagnose(early.call.logLine(round: round))
     }
 
     /// The picture was checked when it was taken; the request may leave a decision call later.
@@ -2056,6 +2115,8 @@ public actor SessionCoordinator {
         generation: UInt64
     ) async {
         var iteration = 0
+        defer { closeEarlyRound(iteration + 1, turn: generation) }
+        let asksAhead = dependencies.observer is any EarlyReadingObserver && dependencies.router is any EarlyRoundPlanning
         var currentStream: AsyncThrowingStream<PlannedStep, Error>? = initialStream
         var streamScreenTextInPrompt = initialScreenTextInPrompt
         var failureReplanUsed = !mayReplanAfterFailure
@@ -2144,6 +2205,9 @@ public actor SessionCoordinator {
             var waitedThisAnswer = false
             var actedThisAnswer = false
             let screenWhenAnswered = currentObservation?.snapshot
+            // Read ahead only where the next round can be asked for early.
+            let answer = asksAhead ? PlannerAnswerAhead(stream) : nil
+            var stepsTaken = 0
             // Lines of this answer that could not be read; with no step at all, no new round is asked for.
             var streamLineErrors = 0
             // Steps the model wrote in THIS answer that started on the screen (the request's own local steps do not
@@ -2168,7 +2232,8 @@ public actor SessionCoordinator {
             }
 
             do {
-                reading: for try await plannedStep in stream {
+                reading: for try await plannedStep in answer?.steps ?? stream {
+                    stepsTaken += 1
                     try Task.checkCancellation()
                     guard activeTurnGeneration == generation else { return }
 
@@ -2391,6 +2456,7 @@ public actor SessionCoordinator {
                             screenBeforeOpening = currentObservation?.snapshot
                             resultsAwaited = false
                         }
+                        let doneBefore = executedSteps
                         // A local step of a compound request came from no prompt at all: no screen text
                         // went into it, exactly as for the same step on the `.local` route.
                         let flow = await runSingleStep(
@@ -2399,7 +2465,14 @@ public actor SessionCoordinator {
                             executedSteps: &executedSteps,
                             generation: generation,
                             // A draft read the earlier screen, whatever this one carries.
-                            screenTextInPrompt: step.origin == .fastPath ? false : streamScreenTextInPrompt || isDraftStep
+                            screenTextInPrompt: step.origin == .fastPath ? false : streamScreenTextInPrompt || isDraftStep,
+                            next: answer.flatMap { answer in
+                                mayAskAhead(after: step, continueCalls: continueCalls) ? NextRoundAhead(
+                                    transcript: transcript, step: step, round: iteration + 1,
+                                    executedSteps: doneBefore + 1, turnDeadline: turnDeadline, generation: generation,
+                                    answer: answer, taken: stepsTaken
+                                ) : nil
+                            }
                         )
                         switch flow {
                         case .continueTurn:
@@ -2539,6 +2612,7 @@ public actor SessionCoordinator {
 
             // Release the consumed stream promptly before starting the next iteration.
             currentStream = nil
+            answer?.stop()
 
             if !unreadableLines.isEmpty, !sawTerminal, !shouldReplan {
                 let heldActions = heldAfterUnreadable.filter { if case .action = $0 { true } else { false } }
@@ -2814,10 +2888,12 @@ public actor SessionCoordinator {
                                    generation: generation)
                 guard canContinueGeneration(generation) else { return }
             }
-            let (nextContext, nextStreamScreenTextInPrompt) = await plannerRoundContext(
+            var (nextContext, nextStreamScreenTextInPrompt) = await plannerRoundContext(
                 iteration: nextIteration, replanReason: replanReason, note: plannerNote,
                 executedSteps: executedSteps, turnDeadline: turnDeadline
             )
+            if earlyRound?.turn == generation { nextContext.earlyRound = earlyRound?.call }
+            defer { closeEarlyRound(nextIteration, turn: generation) }
 
             do {
                 guard let nextStream = try await dependencies.router.continuePlanner(
@@ -2940,6 +3016,19 @@ public actor SessionCoordinator {
         return false
     }
 
+    /// Whether the round after `step` may be asked for before the screen settles. Not after what takes far longer than the
+    /// wait to show (a page, an application), nor where the loop has its own way on: results to wait for, a text to write
+    /// into the item just created, a limit reached.
+    private func mayAskAhead(after step: ActionStep, continueCalls: Int) -> Bool {
+        guard turnCreatedItemApplication == nil, continueCalls < configuration.maxStepsPerTurn else {
+            return false
+        }
+        switch step.action {
+        case .openURL, .openApplication, .activate: return false
+        default: return true
+        }
+    }
+
     /// What a planner round is asked with: the screen as it is now (captured ONCE before the suspension,
     /// L-R6-3: snapshot, image, generation, frame and metadata all from the same observation), the turn's
     /// history and limits; and whether screen text went into the prompt.
@@ -2948,12 +3037,13 @@ public actor SessionCoordinator {
         replanReason: String?,
         note: String?,
         executedSteps: Int,
-        turnDeadline: ContinuousClock.Instant
+        turnDeadline: ContinuousClock.Instant,
+        ahead: (screen: ObservationUpdate, step: UUID, scene: StepScene?)? = nil
     ) async -> (RoutingContext, Bool) {
-        let observation = currentObservation
+        let observation = ahead?.screen ?? currentObservation
         let history = await currentTurnHistory().map { entry in
             var entry = entry
-            entry.scene = turnScenes[entry.stepID]
+            entry.scene = entry.stepID == ahead?.step ? ahead?.scene : turnScenes[entry.stepID]
             return entry
         }
         // The names of earlier screens are screen text too.
@@ -2978,7 +3068,7 @@ public actor SessionCoordinator {
         // The loop's note and the M2 fact (the app has no such item) share the one `<runtime>` block, once.
         context.plannerNote = [note, turnMissingItemNotice].compactMap { $0 }.joined(separator: "\n")
         if context.plannerNote?.isEmpty == true { context.plannerNote = nil }
-        turnMissingItemNotice = nil
+        if ahead == nil { turnMissingItemNotice = nil }
         return (context, screenTextInPrompt)
     }
 
@@ -3071,7 +3161,8 @@ public actor SessionCoordinator {
         generation: UInt64,
         screenTextInPrompt: Bool = false,
         reobserveAfter: Bool = true,
-        afterwards: AfterStep = .reobserve
+        afterwards: AfterStep = .reobserve,
+        next: NextRoundAhead? = nil
     ) async -> StepFlowResult {
         guard !Task.isCancelled, activeTurnGeneration == generation else {
             return .stopTurnInterrupted
@@ -3383,7 +3474,9 @@ public actor SessionCoordinator {
             }
         }
         do {
-            let updated = try await reobserveForLoop(after: step.action)
+            let updated = try await reobserveForLoop(
+                after: step.action, asking: executionResult.outcome == .success ? next : nil
+            )
             currentObservation = updated
             if executionResult.outcome == .success {
                 lastStepChangedScreen = ContinuousScreenChange.changed(before: observationBefore, after: updated)

@@ -10,6 +10,10 @@ public enum ObservationSettleEvidence: Hashable, Sendable {
     case accessibilityChange(kind: AccessibilityChange.Kind)
     /// The action's change was heard while it ran and is already in the tree: no need to wait out the ceiling.
     case heardDuringAction
+    /// An application that announces its changes showed one and went quiet.
+    case quietAfterChange
+    /// After a change, two readings in a row said the same.
+    case sameTwice
     /// No settlement signal arrived before the configured ceiling.
     case timeout
     /// The calling task was cancelled while waiting.
@@ -262,6 +266,22 @@ public struct ObservedHit: Hashable, Sendable {
         self.subrole = subrole
         self.generation = generation
     }
+}
+
+/// What the wait after an action finds before it is over.
+public enum EarlyReading: Sendable {
+    /// The screen right after the action. It may still change, and nothing may act on it.
+    case screen(ScreenObservation)
+    /// Something announced a change after that reading: it no longer counts.
+    case changed
+}
+
+/// An observer that can hand out the screen while it still waits for it to settle.
+public protocol EarlyReadingObserver: DetailedObserver {
+    /// `reobserveDetailed(after:)`, with at most one `.screen` and one `.changed` on the way. `early` must not block.
+    func reobserveDetailed(
+        after action: Action, early: @escaping @Sendable (EarlyReading) -> Void
+    ) async throws -> ScreenObservation
 }
 
 /// Generation-aware observer surface for the coordinator and composition layer.

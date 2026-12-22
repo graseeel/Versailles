@@ -46,6 +46,9 @@ public struct ScreenObserverConfiguration: Hashable, Sendable {
     /// How old the last reading may be for listening to start before an action: an older screen may differ for
     /// reasons of its own.
     public var listeningSnapshotAge = Duration.seconds(1)
+    /// How long an application that announces its changes must say nothing, after one, for the wait to end
+    /// (`showsNewContent`); also the least time between two readings of the same wait.
+    public var quietAfterChange = Duration.milliseconds(100)
 
     public init(
         snapshotQuery: AccessibilityQuery = AccessibilityQuery(
@@ -272,7 +275,7 @@ private final class FrontmostApplicationLookup: @unchecked Sendable {
 /// The portable `Observer` methods return the compact `ObservationUpdate` consumed by the current
 /// coordinator port. The detailed methods additionally expose generation, raw gate metadata and
 /// measurements without requiring older observer implementations to change.
-public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
+public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
     private struct InflightObservation {
         var id: UInt64
         var task: Task<ScreenObservation, Error>
@@ -295,6 +298,10 @@ public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
     private var recentChanges: [(number: Int, at: ContinuousClock.Instant, kind: AccessibilityChange.Kind)] = []
     private static let recentChangesKept = 256
     private var movedFrames = 0
+    /// When the last of those came.
+    private var signalAt: ContinuousClock.Instant?
+    /// Told of the first signal after an early reading was handed out.
+    private var earlyReader: (@Sendable (EarlyReading) -> Void)?
 
     private var isActive = false
     private var generation: UInt64 = 0
@@ -608,6 +615,18 @@ public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
 
     /// Invalidates the current generation, waits for UI settlement and captures a fresh snapshot.
     public func reobserveDetailed(after action: Action) async throws -> ScreenObservation {
+        try await reobserve(after: action, early: nil)
+    }
+
+    public func reobserveDetailed(
+        after action: Action, early: @escaping @Sendable (EarlyReading) -> Void
+    ) async throws -> ScreenObservation {
+        try await reobserve(after: action, early: early)
+    }
+
+    private func reobserve(
+        after action: Action, early: (@Sendable (EarlyReading) -> Void)?
+    ) async throws -> ScreenObservation {
         try throwIfStopped()
         invalidateLatestGeneration()
 
@@ -630,7 +649,9 @@ public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
                 operationID: operationID,
                 operationStartedAt: operationStartedAt,
                 staleFrameSequence: staleFrameSequence,
-                accessibilitySignalCutoff: accessibilitySignalCutoff
+                accessibilitySignalCutoff: accessibilitySignalCutoff,
+                before: before,
+                early: early
             )
         }
         let baseline = listening?.baseline ?? settleBaseline()
@@ -792,7 +813,9 @@ public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
         operationID: UInt64,
         operationStartedAt: ContinuousClock.Instant,
         staleFrameSequence: UInt64,
-        accessibilitySignalCutoff: Date
+        accessibilitySignalCutoff: Date,
+        before: AccessibilitySnapshot?,
+        early: (@Sendable (EarlyReading) -> Void)?
     ) async throws -> ScreenObservation {
         defer {
             if inflightObservation?.id == operationID {
@@ -800,11 +823,24 @@ public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
             }
         }
 
-        defer { listening = nil }
-        if let observation = try await readAfterHeardChange(
-            after: action, operationStartedAt: operationStartedAt, staleFrameSequence: staleFrameSequence
-        ) {
-            return observation
+        defer {
+            listening = nil
+            earlyReader = nil
+        }
+        // Where a notification or a frame ends the wait, there is nothing to read ahead of.
+        if configuration.notificationsEndWait || configuration.streamsFrames {
+            if let observation = try await readAfterHeardChange(
+                after: action, operationStartedAt: operationStartedAt, staleFrameSequence: staleFrameSequence
+            ) {
+                return observation
+            }
+        } else {
+            if let observation = try await readDuringWait(
+                after: action, startedAt: operationStartedAt, staleFrameSequence: staleFrameSequence,
+                before: before, early: early
+            ) {
+                return observation
+            }
         }
 
         let settleStarted = operationStartedAt
@@ -868,6 +904,138 @@ public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
         latestGenerationInvalidated = true
         listening?.readAt = readAt
         return nil
+    }
+
+    /// Reads the tree while the wait runs, whenever the signals go quiet, and never so late that the reading at the
+    /// ceiling would start after it. Returns the one that ends the wait:
+    /// - it shows the whole effect (`showsSettledChange`), after a signal, as `readAfterHeardChange` does;
+    /// - the application announces its changes, showed new content and stayed quiet (`showsNewContent`);
+    /// - after a change that voided the reading handed out, it says the same as the one before it.
+    ///
+    /// None of them applies to an action that may open something (nobody listened before it) nor once a window or an
+    /// application came or went. Nil leaves the reading at the ceiling, as always.
+    ///
+    /// `early` gets the first reading that shows the action's effect, or the second one when nothing shows.
+    private func readDuringWait(
+        after action: Action,
+        startedAt: ContinuousClock.Instant,
+        staleFrameSequence: UInt64,
+        before: AccessibilitySnapshot?,
+        early: (@Sendable (EarlyReading) -> Void)?
+    ) async throws -> ScreenObservation? {
+        guard early != nil || listening != nil else { return nil }
+        let ceiling = startedAt.advanced(by: configuration.settleTimeout)
+        var handedOut = false
+        var previous: AccessibilitySnapshot?
+        // Without anyone to read early for, only something heard is worth a reading.
+        var heardAlready = early == nil ? listening.map { $0.baseline.heard + $0.baseline.movedFrames } : nil
+        var notBefore = startedAt
+        while true {
+            let readTime = maxDuration(latestObservation?.measurement.snapshotDuration ?? .zero, .zero)
+            guard try await quiet(after: heardAlready, notBefore: notBefore, by: ceiling.advanced(by: .zero - readTime)) else {
+                return nil
+            }
+            let heard = heardChanges + movedFrames
+            notBefore = clock.now.advanced(by: configuration.quietAfterChange)
+            var observation = try await captureSnapshotBody(
+                kind: .reobserve,
+                operationStartedAt: startedAt,
+                settleDuration: startedAt.duration(to: clock.now),
+                settleEvidence: .heardDuringAction,
+                staleFrameSequence: staleFrameSequence
+            )
+            let snapshot = observation.update.snapshot
+            let epoch = invalidationEpoch
+            // It may still change: no element of it may be acted on, unless it ends the wait.
+            latestGenerationInvalidated = true
+            guard heard == heardChanges + movedFrames else {
+                // Something moved while it was read: it may show half of each.
+                previous = nil
+                heardAlready = nil
+                continue
+            }
+            if let evidence = await whatEndsWait(action, before: before, now: snapshot, heard: heard,
+                                                 repeating: handedOut ? previous : nil) {
+                guard epoch == invalidationEpoch else { throw CancellationError() }
+                latestGenerationInvalidated = false
+                observation.measurement.settleEvidence = evidence
+                return observation
+            }
+            if !handedOut, let early {
+                if previous != nil || before.map({ Self.differs($0, snapshot) }) ?? true {
+                    guard heard == heardChanges + movedFrames else { continue }
+                    handedOut = true
+                    previous = nil
+                    earlyReader = early
+                    early(.screen(observation))
+                    heardAlready = heard
+                    continue
+                }
+                heardAlready = nil
+            } else {
+                heardAlready = handedOut ? nil : heard
+            }
+            previous = snapshot
+        }
+    }
+
+    /// Waits until the last signal is `heardQuietWindow` old (at once when there was none), and for a new one first when
+    /// `count` is given. False when that did not happen `by` then.
+    private func quiet(
+        after count: Int?, notBefore: ContinuousClock.Instant, by limit: ContinuousClock.Instant
+    ) async throws -> Bool {
+        while true {
+            try Task.checkCancellation()
+            let now = clock.now
+            guard now <= limit else { return false }
+            var wake = now.advanced(by: .milliseconds(10))
+            if count != heardChanges + movedFrames {
+                let ready = max(notBefore, signalAt?.advanced(by: configuration.heardQuietWindow) ?? notBefore)
+                if now >= ready { return true }
+                wake = min(ready, wake)
+            }
+            try await clock.sleep(for: now.duration(to: wake))
+        }
+    }
+
+    private func whatEndsWait(
+        _ action: Action, before: AccessibilitySnapshot?, now: AccessibilitySnapshot, heard: Int,
+        repeating previous: AccessibilitySnapshot?
+    ) async -> ObservationSettleEvidence? {
+        guard let listened = listening, !listened.sawNewSurface, let signal = listened.lastSignalAt else { return nil }
+        if Self.showsSettledChange(from: listened.before, to: now, after: action) { return .heardDuringAction }
+        if let previous, !Self.differs(previous, now) { return .sameTwice }
+        guard listened.baseline.registered == true, accessibilityReader.observesChanges(of: now.app) == true,
+              Self.showsNewContent(from: listened.before, to: now, after: action) else { return nil }
+        let quietAt = signal.advanced(by: configuration.quietAfterChange)
+        if clock.now < quietAt { try? await clock.sleep(for: clock.now.duration(to: quietAt)) }
+        return heard == heardChanges + movedFrames && listening?.sawNewSurface == false ? .quietAfterChange : nil
+    }
+
+    /// Whether a screen gone quiet already shows what a key, a text or a button brought: elements that came, went or were
+    /// renamed, or a new text. Focus and selection do not count, and neither does a scroll, a press on a row or a tab, or
+    /// something that says it is busy: what they bring comes later, and an application need not announce that it is coming.
+    static func showsNewContent(
+        from before: AccessibilitySnapshot, to after: AccessibilitySnapshot, after action: Action
+    ) -> Bool {
+        guard before.app == after.app, before.windowTitle == after.windowTitle else { return false }
+        switch action {
+        case .scroll:
+            return false
+        case let .click(.element(id), _, _), let .performElementAction(id, _):
+            guard before.elements.first(where: { $0.id == id })?.role == .button else { return false }
+        default:
+            break
+        }
+        func busy(_ snapshot: AccessibilitySnapshot) -> Int {
+            snapshot.elements.count { ["AXBusyIndicator", "AXProgressIndicator"].contains($0.rawRole) }
+        }
+        guard busy(after) <= busy(before) else { return false }
+        guard before.elements.count == after.elements.count else { return true }
+        return zip(before.elements, after.elements).contains { old, new in
+            old.role != new.role || old.title != new.title || old.label != new.label
+                || (old.value != new.value && showsWhatWasDone(new) && !changesByItself(new.value))
+        }
     }
 
     /// Whether the tree already shows the whole effect of `action`. Focus does not count: a pressed button may take
@@ -1218,6 +1386,7 @@ public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
         if frame.changeRatio != 0 {
             listening?.lastSignalAt = clock.now
             movedFrames += 1
+            noteSignal()
         }
         settleCenter.handleFrame(
             frame,
@@ -1270,6 +1439,7 @@ public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
         if recentChanges.count > Self.recentChangesKept {
             recentChanges.removeFirst(recentChanges.count - Self.recentChangesKept)
         }
+        noteSignal()
         listening?.lastSignalAt = clock.now
         switch change.kind {
         case .windowCreated, .windowClosed, .applicationActivated, .applicationDeactivated:
@@ -1278,6 +1448,12 @@ public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
             break
         }
         if configuration.notificationsEndWait { settleCenter.handleAccessibilityChange(change) }
+    }
+
+    private func noteSignal() {
+        signalAt = clock.now
+        earlyReader?(.changed)
+        earlyReader = nil
     }
 
     private func scheduleIdleStopIfNeeded() {

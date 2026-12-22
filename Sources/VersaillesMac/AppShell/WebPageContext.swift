@@ -89,7 +89,9 @@ enum WebPageClassifier {
         let conversationPage = writingArea && (!conversationPageWords.isDisjoint(with: urlTokens)
             || !conversationPageWords.isDisjoint(with: titleTokens))
         if let step, let snapshot {
-            let writesToPeople = { (field: ScreenElement) in conversationPage || messageFields.contains(field.id) }
+            let writesToPeople = { (field: ScreenElement) in
+                (conversationPage || messageFields.contains(field.id)) && !ComposerNeighborhood.isSearchField(field)
+            }
             if ConversationTarget(step.action, in: snapshot)
                 .isInAConversation(writesToPeople: writesToPeople, unknown: conversationPage) {
                 flows.insert(.messaging)
@@ -162,7 +164,13 @@ struct ConversationTarget {
 
     init(_ action: Action, in snapshot: AccessibilitySnapshot) {
         self.snapshot = snapshot
-        if case let .press(combo) = action { isReturn = ["return", "enter"].contains(combo.key) } else { isReturn = false }
+        switch action {
+        // Cmd+Return is a shortcut to send.
+        case let .press(combo): isReturn = ["return", "enter"].contains(combo.key) && !combo.modifiers.contains(.command)
+        // Each line break is typed as Return.
+        case let .typeText(text, _), let .setValue(_, text): isReturn = text.contains(where: \.isNewline)
+        default: isReturn = false
+        }
         func element(_ id: ElementID?) -> ScreenElement? { id.flatMap { id in snapshot.elements.first { $0.id == id } } }
         let focus = element(snapshot.focusedElement) ?? snapshot.elements.first(where: \.isFocused)
         if SessionGateEnrichment.isPasteAction(action, snapshot: snapshot) {
@@ -186,15 +194,21 @@ struct ConversationTarget {
         }
     }
 
-    /// Return in a field that holds text, and is no search field: it may send what is there.
-    var isReturnWithText: Bool {
-        guard isReturn, case let .focus(field?) = touch, WebPageClassifier.isTextInput(field) else { return false }
-        return field.value?.isEmpty != true && !ComposerNeighborhood.isSearchField(field)
+    /// The text field where this step presses Return, alone or as a line break of a text; nil when it presses none, or
+    /// the snapshot does not show where.
+    var fieldThatGetsReturn: ScreenElement? {
+        guard isReturn else { return nil }
+        switch touch {
+        case let .focus(field?), let .element(field?): return WebPageClassifier.isTextInput(field) ? field : nil
+        default: return nil
+        }
     }
 
     /// Whether the step names a control or a place on the screen.
     var isAControl: Bool {
         switch touch {
+        // An e-mail or a conversation of the list opens; it sends nothing.
+        case let .element(element?): return !ComposerNeighborhood.isNamedItem(element)
         case .element, .point: return true
         case .focus, .nothing, .unknown: return false
         }

@@ -21,6 +21,20 @@ public enum StopPhrases: Sendable {
         "stop", "halt", "cancel", "abort", "pause", "wait"
     ]
 
+    /// Said alone, or with a word that only insists, these stop too. Inside a sentence they are ordinary words ("basta
+    /// clicar", "já deu certo").
+    private static let aloneStops: [[String]] = [
+        ["basta"], ["perai"], ["pera", "ai"], ["pera"], ["ja", "deu"], ["deu"], ["ta", "bom", "ja"], ["enough"], ["that", "s", "enough"],
+        ["thats", "enough"], ["chega"], ["ja", "chega"],
+    ]
+
+    /// Whether `words` (normalized) are nothing but one of those.
+    public static func isStopSaidAlone(_ words: [String]) -> Bool {
+        aloneStops.contains { stop in
+            words.starts(with: stop) && words.dropFirst(stop.count).allSatisfy { misheardStopTail.contains($0) || stop.contains($0) }
+        }
+    }
+
     /// Words that may follow a misspelled stop and leave it a stop ("pari agora", "parem com isso").
     private static let misheardStopTail: Set<String> = [
         "agora", "ai", "ja", "tudo", "com", "isso", "por", "favor", "now", "please",
@@ -69,7 +83,7 @@ public enum StopPhrases: Sendable {
             }
         }
         guard !words.isEmpty else { return false }
-        if isMisheardStop(words) { return true }
+        if isMisheardStop(words) || isStopSaidAlone(words) { return true }
         let tail = words.joined(separator: " ")
 
         // "para" as preposition: followed by pronoun/article+name it is not

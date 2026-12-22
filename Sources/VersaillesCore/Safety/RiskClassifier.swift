@@ -447,6 +447,10 @@ public enum RiskClassifier {
         if flows.isEmpty, step.origin != .untrusted, SafetyTextAnalysis.isSearchField(context.target.element) {
             return (.low, [])
         }
+        // The reading shows no way to send what is in this field: Return breaks the line, searches or commits it.
+        if flows.isEmpty, step.origin != .untrusted, context.target.returnSendsNothing {
+            return (.low, [])
+        }
         // In a browser no page address or flow is observed, so a text field may be a chat or an
         // e-mail composer. Return there may send; it asks unless the person asked to send.
         if SafetyTextAnalysis.isWebSurface(context.target), isTextInput(context.target.element) {
@@ -470,7 +474,9 @@ public enum RiskClassifier {
             return (.low, [])
         }
 
-        let text = SafetyTextAnalysis.elementText(context.target.element)
+        let fullText = SafetyTextAnalysis.elementText(context.target.element)
+        // The name of an e-mail, a song or a file is content: a word in it ("enviado", "compra") is no command.
+        let text = ItemName.isName(context.target.element) ? "" : fullText
         let settingsText = elementAndWindowText(context)
         let flows = context.target.sensitiveFlows
 
@@ -481,7 +487,7 @@ public enum RiskClassifier {
             return (.high, [.sharing])
         }
 
-        if containsAny(text, [
+        if containsAny(fullText, [
             "copy password", "copiar senha", "copy token", "copiar token", "reveal password", "mostrar senha",
         ]) {
             return (.blocked, [.secretExfiltration])

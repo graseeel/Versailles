@@ -35,8 +35,12 @@ public enum SensitiveFlow: String, Sendable, Hashable, Codable {
     /// `TargetContext` keeps it apart as `isInsideNotice`.
     case notice
 
+    /// Not a risk: Return in the focused field sends nothing, because the application is no conversation and no
+    /// button to send, comment or publish belongs to that field. `TargetContext` keeps it as `returnSendsNothing`.
+    case plainReturn
+
     /// The facts about the surface that travel with the flows and make nothing sensitive.
-    static let surfaceFacts: Set<SensitiveFlow> = [.documentEditing, .notice]
+    static let surfaceFacts: Set<SensitiveFlow> = [.documentEditing, .notice, .plainReturn]
 }
 
 /// The trusted, already-resolved context of the target of an action.
@@ -66,6 +70,8 @@ public struct TargetContext: Sendable, Hashable, Codable {
     public var editsDocuments: Bool
     /// The target is inside a notice, a balloon or a dialog (`SensitiveFlow.notice`).
     public var isInsideNotice: Bool
+    /// Return in the focused field sends nothing (`SensitiveFlow.plainReturn`).
+    public var returnSendsNothing: Bool
 
     /// Return in the text of this application only breaks the line: one of the system's own applications (its
     /// conversations are known and carry the `.messaging` flow), or one that declares that it edits documents.
@@ -100,6 +106,7 @@ public struct TargetContext: Sendable, Hashable, Codable {
         self.sensitiveFlows = sensitiveFlows.subtracting(SensitiveFlow.surfaceFacts)
         self.editsDocuments = sensitiveFlows.contains(.documentEditing)
         self.isInsideNotice = sensitiveFlows.contains(.notice)
+        self.returnSendsNothing = sensitiveFlows.contains(.plainReturn)
         self.isSecureTextField = isSecureTextField
         self.isSystemSecurityDialog = isSystemSecurityDialog
         self.isOwnConfirmationUI = isOwnConfirmationUI
@@ -114,7 +121,7 @@ public struct TargetContext: Sendable, Hashable, Codable {
         case app, windowTitle, url, element, effectiveInput, sensitiveFlows
         case isSecureTextField, isSystemSecurityDialog, isOwnConfirmationUI
         case isShellSurface, isSystemSettingsSurface, isPasswordManagerSurface
-        case isFocusedElementSecure, focusedElementFrame, isWebPage, editsDocuments, isInsideNotice
+        case isFocusedElementSecure, focusedElementFrame, isWebPage, editsDocuments, isInsideNotice, returnSendsNothing
     }
 
     public init(from decoder: Decoder) throws {
@@ -136,6 +143,7 @@ public struct TargetContext: Sendable, Hashable, Codable {
         self.isWebPage = try container.decodeIfPresent(Bool.self, forKey: .isWebPage) ?? false
         self.editsDocuments = try container.decodeIfPresent(Bool.self, forKey: .editsDocuments) ?? false
         self.isInsideNotice = try container.decodeIfPresent(Bool.self, forKey: .isInsideNotice) ?? false
+        self.returnSendsNothing = try container.decodeIfPresent(Bool.self, forKey: .returnSendsNothing) ?? false
     }
 }
 

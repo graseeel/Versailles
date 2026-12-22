@@ -141,26 +141,27 @@ struct SendButtonNeighborhoodTests {
         #expect(try await flows("click @row", app: app, elements: window, declared: social).isEmpty)
         #expect(try await flows("scroll @t 0,-300", app: app, elements: window, declared: social).isEmpty)
         let editor = ApplicationDeclaration(category: "public.app-category.productivity", editsDocuments: true)
-        #expect(try await flows("press return", app: app, elements: window, declared: editor) == [.documentEditing])
+        #expect(try await flows("press return", app: app, elements: window, declared: editor) == [.documentEditing, .plainReturn])
         #expect(try await flows("click @send", app: app, elements: window, declared: editor) == [.documentEditing])
         // Nothing known: the button beside the text may send, and Core asks about Return.
         #expect(try await flows("click @send", app: app, elements: window, declared: nil) == [.messaging])
         #expect(try await flows("press a", app: app, elements: window, declared: nil).isEmpty)
     }
 
-    @Test("Return with text in a field of an app that declares nothing may send; empty, or in a search field, it does not")
-    func returnInAnUnknownApplication() async throws {
+    @Test("Return sends when the field has a button to send at its end; a toolbar above it or a search field is none")
+    func returnByTheButtonOfTheField() async throws {
         let app = AppRef(bundleID: "com.example.talk", name: "Talk", pid: 21)
-        func pressReturn(_ label: String?, _ value: String?, declared: ApplicationDeclaration? = nil) async throws -> Set<SensitiveFlow> {
-            var field = placed("t", .textField, "AXTextField", label, x: 0, y: 0, width: 300, focused: true)
-            field.value = value
-            return try await flows("press return", app: app, elements: [field], declared: declared)
+        func pressReturn(_ label: String?, _ button: String?, x: Double, y: Double) async throws -> Set<SensitiveFlow> {
+            try await flows("press return", app: app, elements: [
+                placed("t", .textArea, "AXTextArea", label, x: 100, y: 500, width: 600, height: 60, focused: true),
+                placed("b", .button, "AXButton", button, x: x, y: y)], declared: nil)
         }
-        #expect(try await pressReturn(nil, "oi") == [.messaging])
-        #expect(try await pressReturn(nil, nil) == [.messaging])
-        #expect(try await pressReturn(nil, "").isEmpty)
-        #expect(try await pressReturn("Pesquisar", "oi").isEmpty)
-        #expect(try await pressReturn(nil, "oi", declared: ApplicationDeclaration(category: nil, editsDocuments: true)) == [.documentEditing])
+        #expect(try await pressReturn(nil, nil, x: 710, y: 510) == [.messaging])
+        #expect(try await pressReturn(nil, "Publicar", x: 100, y: 570) == [.messaging])
+        #expect(try await pressReturn(nil, nil, x: 110, y: 460) == [.plainReturn])
+        #expect(try await pressReturn(nil, "Negrito", x: 710, y: 510) == [.plainReturn])
+        #expect(try await pressReturn(nil, "Enviar", x: 710, y: 20) == [.plainReturn])
+        #expect(try await pressReturn("O que você procura?", nil, x: 710, y: 510).isEmpty)
     }
 
     @Test("the declaration is read from Info.plist")

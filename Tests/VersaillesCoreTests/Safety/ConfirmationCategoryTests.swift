@@ -256,15 +256,13 @@ struct ConfirmationCategoryTests {
     @Test func returnInARealSearchFieldRunsFree() throws {
         let subrole = element("eQ", role: .textField, rawRole: "AXTextField", subrole: "AXSearchField", app: safari)
         let labeled = element("eQ", role: .comboBox, rawRole: "AXComboBox", placeholder: "Pesquisar", app: safari)
-        for field in [subrole, labeled] {
+        let area = element("eA", role: .textArea, rawRole: "AXTextArea", label: "Pesquisar", app: safari)
+        for field in [subrole, labeled, area] {
             #expect(evaluate(try step("press return"), web(field), asks: defaults, request: "toca Lumière no YouTube").verdict == .allow)
         }
-        // A composer that also says "buscar" and a text area are not search fields.
+        // A composer that also says "buscar" is no search field.
         let mixed = element("eM", role: .textField, rawRole: "AXTextField", placeholder: "Buscar ou escrever uma mensagem", app: safari)
-        let area = element("eA", role: .textArea, rawRole: "AXTextArea", label: "Pesquisar", app: safari)
-        for field in [mixed, area] {
-            #expect(evaluate(try step("press return"), web(field), asks: defaults, request: "toca Lumière").verdict == .confirm)
-        }
+        #expect(evaluate(try step("press return"), web(mixed), asks: defaults, request: "toca Lumière").verdict == .confirm)
     }
 
     @Test func aNewLineInANoteStillRunsFree() {
@@ -309,11 +307,10 @@ struct ConfirmationCategoryTests {
                          request: "põe o telefone +55 11 98765-4321").verdict == .allow)
     }
 
-    @Test func shortcutsThatOpenOrGoPrivateAsk() throws {
-        // Review item A6.
+    @Test func shortcutsThatGoPrivateOrSendAskAndOpeningDoesNot() throws {
         let file = element("eFile", role: .row, rawRole: "AXRow", title: "instalador.dmg", app: finder)
         for line in ["press cmd+o", "press cmd+down"] {
-            #expect(evaluate(try step(line), native(finder, file), asks: defaults, request: "organiza a pasta").verdict == .confirm, "\(line)")
+            #expect(evaluate(try step(line), native(finder, file), asks: defaults, request: "organiza a pasta").verdict == .allow, "\(line)")
         }
         let body = element("eBody", role: .textArea, rawRole: "AXTextArea", label: "Corpo", app: notes)
         #expect(evaluate(try step("press cmd+down"), native(notes, body), asks: defaults, request: "vai pro fim").verdict == .allow)

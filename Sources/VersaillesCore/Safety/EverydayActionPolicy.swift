@@ -27,6 +27,12 @@ enum EverydayActionPolicy {
         requestText: String?
     ) -> Bool {
         let target = context.target
+        if step.origin != .untrusted, !strongContamination, target.app != nil, !target.isSystemSecurityDialog,
+           !target.isOwnConfirmationUI, Set(reasons).isSubset(of: [.contaminatedSession]), risk <= .low,
+           onlyLooks(step.action, context: context)
+            || (target.isSystemSettingsSurface && isAskedInSettings(step.action, target: target, requestText: requestText)) {
+            return true
+        }
         guard step.origin != .untrusted, !strongContamination,
               target.app != nil,
               !target.isShellSurface,
@@ -52,6 +58,40 @@ enum EverydayActionPolicy {
         }
     }
 
+    /// Scrolling, Space (a preview, the next page), Cmd+O and Cmd+Down (open the selected item) in any application. Space
+    /// on a focused button presses it, so it is judged as that click.
+    private static func onlyLooks(_ action: Action, context: SafetyContext) -> Bool {
+        switch action {
+        case .scroll:
+            return true
+        case let .press(combo):
+            guard !context.target.isPasswordManagerSurface else { return false }
+            if combo.modifiers == [.command] { return ["o", "down", "up"].contains(combo.key) }
+            guard combo.key == "space", combo.modifiers.isSubset(of: [.shift]), let element = context.target.element,
+                  !SafetyTextAnalysis.isSecureTextField(context.target),
+                  !context.target.isFocusedElementSecure else { return false }
+            return textRoles.contains(element.role) || ItemName.isName(element)
+                || (![.button, .checkbox, .radio, .other].contains(element.role)
+                    && RiskClassifier.classifyClickLike(context: context).0 <= .low)
+        default:
+            return false
+        }
+    }
+
+    /// In the settings, typing and searching what the person asked for.
+    private static func isAskedInSettings(_ action: Action, target: TargetContext, requestText: String?) -> Bool {
+        let said: String?
+        switch action {
+        case let .press(combo) where combo.key == "return" && combo.modifiers.isEmpty:
+            guard SafetyTextAnalysis.isSearchField(target.element) else { return false }
+            said = target.element?.value
+        case let .typeText(text, _), let .setValue(_, text): said = text
+        case .click, .performElementAction: said = SafetyTextAnalysis.visibleLabel(target.element)
+        default: return false
+        }
+        return said.map { RequestIntent(requestText).asksAbout(SafetyTextAnalysis.normalized($0)) } ?? false
+    }
+
     /// A known control in no sensitive flow whose label, if any, says nothing risky. In a conversation an
     /// unnamed button may be Send, so it keeps its question.
     private static func isHarmlessControl(_ target: TargetContext) -> Bool {
@@ -64,7 +104,8 @@ enum EverydayActionPolicy {
         }
     }
 
-    private static let playerSymbols = Set("▶►⏵⏸⏯⏹⏺⏭⏮⏩⏪🔇🔈🔉🔊⛶".unicodeScalars)
+    /// Player marks, and more or less of something.
+    private static let playerSymbols = Set("+−-▶►⏵⏸⏯⏹⏺⏭⏮⏩⏪🔇🔈🔉🔊⛶".unicodeScalars)
 
     private static func isHarmlessKey(_ combo: KeyCombo, context: SafetyContext, requestText: String?) -> Bool {
         let target = context.target

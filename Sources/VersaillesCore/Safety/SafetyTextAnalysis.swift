@@ -339,11 +339,16 @@ enum SafetyTextAnalysis {
     /// single-line text field or combo box whose own label, title or placeholder says search and nothing about
     /// writing a message or a comment. A text area or a secure field never is.
     static func isSearchField(_ element: ScreenElement?) -> Bool {
-        guard let element, !isSecureElementEvidence(element), element.role != .textArea else { return false }
+        guard let element, !isSecureElementEvidence(element) else { return false }
         if normalized(element.subrole ?? "").contains("axsearchfield") { return true }
-        guard element.role == .textField || element.role == .comboBox else { return false }
+        // A page may use a text area for its search box.
+        guard [.textField, .comboBox, .textArea].contains(element.role) else { return false }
         let hints = normalized([element.label, element.title, element.placeholder].compactMap { $0 }.joined(separator: " "))
-        guard containsAnyTerm(hints, ["search", "pesquisar", "pesquisa", "buscar", "busca", "procurar"]) else {
+        guard containsAnyTerm(hints, [
+            "search", "find", "pesquisar", "pesquise", "pesquisa", "buscar", "busque", "busca", "procurar", "procure",
+            "o que voce procura", "o que voce esta procurando", "o que voce quer ouvir", "o que voce quer assistir",
+            "what are you looking for", "what do you want to listen to", "what do you want to play", "what do you want to watch",
+        ]) else {
             return false
         }
         return !containsAnyTerm(hints, [

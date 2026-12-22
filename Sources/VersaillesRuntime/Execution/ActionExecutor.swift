@@ -1235,9 +1235,15 @@ public struct ActionExecutor: Sendable {
         // B: with no application known, a direct insertion would go to whatever has the focus system-wide.
         guard context.approvedTarget?.app != nil else { throw TargetResolutionError.noApplicationForField }
 
-        let plan: TypingPlan = context.style.typingMode == .paste
-            ? .insertAtOnce
-            : TypingPlan.make(text, pacing: typingPacing)
+        // Any other control reads only the first character of a keyboard event, so it gets one event per character.
+        let keys = Self.takesTextInBlocks(field) ? nil : Self.keysOneByOne(text, limit: typingPacing.insertThreshold)
+        let plan: TypingPlan = if context.style.typingMode == .paste {
+            .insertAtOnce
+        } else if let keys {
+            .groups(keys, interval: max(Self.keyInterval, typingPacing.characterInterval))
+        } else {
+            TypingPlan.make(text, pacing: typingPacing)
+        }
 
         if context.style.visibility == .foreground, let pointerGuide {
             await pointerGuide.beginTyping(near: context.approvedTarget?.frame?.center)
@@ -1272,8 +1278,54 @@ public struct ActionExecutor: Sendable {
             }
             // One burst, but every line break is a Return that can move the focus: the text after it is
             // checked like a group of its own.
-            try await typeGroups(TypingPlan.splittingLineBreaks(text), interval: nil, into: field, context: context)
+            try await typeGroups(
+                keys ?? TypingPlan.splittingLineBreaks(text),
+                interval: keys == nil ? nil : Self.keyInterval,
+                into: field,
+                context: context
+            )
         }
+    }
+
+    // MARK: Typing outside a text field
+
+    /// The wait between two keys sent to something that is not a text field. A text field needs none.
+    ///
+    /// Not measured yet: Calculator took 47*12= key by key and showed 564 (21/12/2026), but with whole steps in
+    /// between. This is `TypingPacing.minimumInterval`, the shortest wait the paced typing already uses.
+    static let keyInterval = Duration.milliseconds(10)
+
+    /// Whether `field` is a text field, which takes a whole block from one keyboard event.
+    static func takesTextInBlocks(_ field: ScreenElement) -> Bool {
+        [ElementRole.textField, .textArea, .comboBox].contains(field.role)
+            || WrittenTextCheck.textRawRoles.contains(field.rawRole)
+    }
+
+    /// `text` as one key per visible character; nil past `limit` characters. Nobody types that much into a
+    /// calculator: it is an editor whose role is not a text field's, and it keeps the blocks.
+    ///
+    /// A sum loses its spaces and gets the signs a keyboard has: × ÷ − are on no key.
+    static func keysOneByOne(_ text: String, limit: Int) -> [String]? {
+        let characters = Array(text.precomposedStringWithCanonicalMapping)
+        guard characters.count <= limit else { return nil }
+        return (sumKeys(characters) ?? characters).map { String($0) }
+    }
+
+    /// The keys of an arithmetic sum, nil for any other text (a phone or a card number has no sign of a sum). A line
+    /// break stays: it is the Return key, which gives the result too.
+    private static func sumKeys(_ characters: [Character]) -> [Character]? {
+        let keys: [Character] = characters.filter { !$0.isWhitespace || $0.isNewline }.map {
+            switch $0 {
+            case "×": "*"
+            case "÷": "/"
+            case "−": "-"
+            default: $0
+            }
+        }
+        guard keys.allSatisfy({ $0.isNewline || "0123456789+-*/=().,%".contains($0) }),
+              keys.contains(where: { "0123456789".contains($0) }),
+              keys.contains(where: { "+*/=".contains($0) }) else { return nil }
+        return keys
     }
 
     // MARK: Reading the text back (N3)

@@ -305,6 +305,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
                 transcript: transcript,
                 snapshot: snapshot,
                 screenImage: screenImage,
+                screenImageFrameInPoints: screenImageFrameInPoints ?? context.screenImageFrameInPoints,
                 context: context,
                 prefetched: prefetchedPlanner,
                 prefetchedStream: prefetchedStream,
@@ -490,7 +491,8 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
             // No provider configured is absence, not a timeout (RT6).
             metrics.decisionTimedOut = false
             return try await plannerOrUnable(
-                transcript: transcript, snapshot: snapshot, screenImage: screenImage, context: context,
+                transcript: transcript, snapshot: snapshot, screenImage: screenImage,
+                screenImageFrameInPoints: screenImageFrameInPoints, context: context,
                 metrics: &metrics, started: started, clock: clock,
                 reason: .notConfigured
             )
@@ -546,14 +548,16 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
                 metrics.decisionTimedOut = true
                 report(.timedOut, duration: elapsed)
                 return try await plannerOrUnable(
-                    transcript: transcript, snapshot: snapshot, screenImage: screenImage, context: context,
+                    transcript: transcript, snapshot: snapshot, screenImage: screenImage,
+                    screenImageFrameInPoints: screenImageFrameInPoints, context: context,
                     metrics: &metrics, started: started, clock: clock,
                     reason: .timedOut
                 )
             }
             report(.failed(TextModelCallReport.kind(of: error)), duration: elapsed)
             return try await plannerOrUnable(
-                transcript: transcript, snapshot: snapshot, screenImage: screenImage, context: context,
+                transcript: transcript, snapshot: snapshot, screenImage: screenImage,
+                screenImageFrameInPoints: screenImageFrameInPoints, context: context,
                 metrics: &metrics, started: started, clock: clock,
                 reason: .failed
             )
@@ -580,7 +584,8 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
             // only the screen can resolve. Without a text model there is nobody to hand it to.
             if fastPathReason == .unresolvedTarget, generator != nil || jevOnly != nil {
                 return try await plannerDecision(
-                    transcript: transcript, snapshot: snapshot, screenImage: screenImage, context: context,
+                    transcript: transcript, snapshot: snapshot, screenImage: screenImage,
+                    screenImageFrameInPoints: screenImageFrameInPoints, context: context,
                     prefetched: nil,
                     metrics: &metrics, started: started, clock: clock
                 )
@@ -589,7 +594,8 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
             return .ignored(metrics: metrics)
         case .planner:
             return try await plannerDecision(
-                transcript: transcript, snapshot: snapshot, screenImage: screenImage, context: context,
+                transcript: transcript, snapshot: snapshot, screenImage: screenImage,
+                screenImageFrameInPoints: screenImageFrameInPoints, context: context,
                 prefetched: nil,
                 metrics: &metrics, started: started, clock: clock
             )
@@ -642,6 +648,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         transcript: Transcript,
         snapshot: AccessibilitySnapshot?,
         screenImage: ImagePayload?,
+        screenImageFrameInPoints: Rect?,
         context: RouterSessionContext,
         prefetched: GenerationRequest?,
         prefetchedStream: SpeculativePlannerStream? = nil,
@@ -689,9 +696,13 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         recordPlannerText(transcript)
         let generationRequest: GenerationRequest
         let image = await sendable(plannerScreenImage(screenImage), context.pictureCheck)
-        if let prefetched, image != nil || !requestHasImage(prefetched) {
+        // A request prepared while the person spoke may carry an earlier image, or one that may no longer leave the
+        // Mac, and the frame here is this one's: an `X,Y` read from one and placed by the other would land elsewhere,
+        // so the request is built again.
+        if let prefetched, PlannerScreenImage.image(in: prefetched) == image {
             generationRequest = prefetched
         } else {
+            if prefetched != nil { metrics.reusedSpeculation = false }
             let promptStarted = clock.now
             generationRequest = plannerPromptBuilder.makeRequest(
                 transcript: transcript,
@@ -703,6 +714,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         }
         return makePlanned(
             generationRequest: generationRequest,
+            screenImageFrameInPoints: screenImageFrameInPoints,
             snapshot: snapshot,
             snapshotGeneration: context.snapshotGeneration,
             metrics: &metrics, started: started, clock: clock
@@ -719,6 +731,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         transcript: Transcript,
         snapshot: AccessibilitySnapshot?,
         screenImage: ImagePayload?,
+        screenImageFrameInPoints: Rect?,
         context: RouterSessionContext,
         metrics: inout RoutingMetrics,
         started: ContinuousClock.Instant,
@@ -736,7 +749,8 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         }
         metrics.usedPlannerFallback = true
         return try await plannerDecision(
-            transcript: transcript, snapshot: snapshot, screenImage: screenImage, context: context,
+            transcript: transcript, snapshot: snapshot, screenImage: screenImage,
+            screenImageFrameInPoints: screenImageFrameInPoints, context: context,
             prefetched: nil,
             metrics: &metrics, started: started, clock: clock
         )
@@ -784,6 +798,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
 
     private func makePlanned(
         generationRequest: GenerationRequest,
+        screenImageFrameInPoints: Rect?,
         snapshot: AccessibilitySnapshot,
         snapshotGeneration: UInt64?,
         metrics: inout RoutingMetrics,
@@ -803,7 +818,8 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         // the coordinator's element-reference validation treats
         // generation-0 provenance as cannot-freshness-check (fail-closed in
         // the gate), never as clean evidence.
-        let stream = planParser.parse(
+        let parser = planParser.answering(generationRequest, imageFrameInPoints: screenImageFrameInPoints)
+        let stream = parser.parse(
             guardedGeneration(generator, generationRequest, round: 0),
             snapshot: snapshot,
             snapshotGeneration: snapshotGeneration ?? 0
@@ -1065,7 +1081,8 @@ private final class DecisionRaceGate: @unchecked Sendable {
 /// `RoutingContext.screenImageFrameInPoints` is forwarded
 /// faithfully; when it is `nil` the single conversion point in
 /// `DecisionBatchBuilder` refuses to click, falling back to the planner
-/// (never a blind normalized click).
+/// (never a blind normalized click). The planner's `X,Y`, pixels of the same
+/// image, are converted once, by `StreamingPlanParser` (`PlannerScreenImage`).
 extension TurnRouterEngine: TurnRouter {
     /// Maps the loop context onto the router session context the FastPath needs.
     private func sessionContext(from context: RoutingContext) -> RouterSessionContext {
@@ -1124,7 +1141,8 @@ extension TurnRouterEngine: TurnRouter {
             transcript: transcript, snapshot: snapshot, screenImage: image, actionHistory: context.history,
             note: context.plannerNote
         )
-        return planParser.parse(
+        let parser = planParser.answering(request, imageFrameInPoints: context.screenImageFrameInPoints)
+        return parser.parse(
             guardedGeneration(generator, request, round: context.iteration),
             snapshot: snapshot, snapshotGeneration: context.snapshotGeneration ?? 0
         )
@@ -1177,7 +1195,7 @@ extension TurnRouterEngine: TurnRouter {
                     partialText: text,
                     historyCount: context.history.count,
                     events: events,
-                    parser: planParser,
+                    parser: planParser.answering(request, imageFrameInPoints: context.screenImageFrameInPoints),
                     snapshot: snapshot,
                     snapshotGeneration: context.snapshotGeneration
                 )

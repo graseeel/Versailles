@@ -578,6 +578,11 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
         return .notReady
     }
 
+    public func glance() async -> ObservationUpdate? {
+        guard !stopped, let front = try? await accessibilityReader.frontmostApplication() else { return nil }
+        return await probe(front, forTyping: false)
+    }
+
     private func probe(_ app: AppRef, forTyping: Bool) async -> ObservationUpdate? {
         // Two elements: the window and, when there is one, the focused element, which a real reader puts in even
         // when the limit is reached.

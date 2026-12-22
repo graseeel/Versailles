@@ -36,7 +36,8 @@ public struct ScreenDocument: Hashable, Sendable {
 /// Acting means changing the page: a click, typing, setting a value, an element action, a drag, a key. Reading
 /// it (scroll, wait, moving the pointer) is not acting. Leaving it is not acting on it either: opening another
 /// app or address follows `SuspiciousScreenTextPolicy` (a question for an app the person named), and so do the
-/// application's own commands that leave the page (new tab, new window, close the tab, back, forward).
+/// application's own commands that leave the page (new tab, new window, close the tab, back, forward). The system's
+/// volume and media keys do not reach the page at all.
 public enum SuspiciousPagePolicy {
     /// Shown and spoken when a step on a page with suspicious instructions is refused.
     public static var refusal: String { SuspiciousScreenTextPolicy.refusal }
@@ -47,10 +48,15 @@ public enum SuspiciousPagePolicy {
         case .click, .typeText, .setValue, .performElementAction, .drag:
             return true
         case let .press(combo):
-            return !leavesThePage(combo)
+            return !leavesThePage(combo) && !isSystemKey(combo)
         case .scroll, .moveMouse, .wait, .openApplication, .openURL, .activate:
             return false
         }
+    }
+
+    /// The system's own volume and media keys: they go to the system, not to the page.
+    public static func isSystemKey(_ combo: KeyCombo) -> Bool {
+        combo.modifiers.isEmpty && KeyName(rawValue: combo.key)?.isSystemKey == true
     }
 
     /// Whether the step is refused: the page in front is marked and the step acts on it. A step whose target

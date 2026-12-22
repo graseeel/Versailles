@@ -188,6 +188,11 @@ actor FakeObserver: Observer {
         reobserveError = error
     }
 
+    /// What `glance` answers; nil: the screen has to be read in full.
+    private var glanceAnswer: ObservationUpdate?
+    func answerGlance(_ update: ObservationUpdate) { glanceAnswer = update }
+    func glance() async -> ObservationUpdate? { glanceAnswer }
+
     func readiness(of app: AppRef, forTyping: Bool) async -> StepReadiness? {
         readinessAsked.append((app, forTyping))
         return readinessAnswer?(app)
@@ -221,7 +226,11 @@ actor FakeObserver: Observer {
 
 // MARK: - Fake TurnRouter
 
-actor FakeTurnRouter: TurnRouter {
+actor FakeTurnRouter: TurnRouter, ScreenlessRouting {
+    /// Whether the words alone decide the request.
+    nonisolated let screenless: Bool
+    nonisolated func needsNoScreen(_ transcript: Transcript, context: RoutingContext) -> Bool { screenless }
+
     private(set) var warmUpCount = 0
     private(set) var speculatedTexts: [String] = []
     private(set) var speculatedContexts: [RoutingContext] = []
@@ -238,8 +247,10 @@ actor FakeTurnRouter: TurnRouter {
     init(
         routeHandler: @escaping @Sendable (Transcript, RoutingContext) async throws -> TurnRoute,
         speculateHandler: @escaping @Sendable (Transcript, RoutingContext) async -> PreparedRoute? = { _, _ in nil },
-        continueHandler: (@Sendable (Transcript, RoutingContext) async throws -> AsyncThrowingStream<PlannedStep, Error>?)? = nil
+        continueHandler: (@Sendable (Transcript, RoutingContext) async throws -> AsyncThrowingStream<PlannedStep, Error>?)? = nil,
+        screenless: Bool = false
     ) {
+        self.screenless = screenless
         self.routeHandler = routeHandler
         self.speculateHandler = speculateHandler
         self.continueHandler = continueHandler

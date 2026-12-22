@@ -45,6 +45,12 @@ public actor InstalledApplicationsMonitor {
             let outcome: Error?
             do {
                 try Task.checkCancellation()
+                // Once, at the start: "abre as notas" is known at once, and Spotlight adds the rest when it answers.
+                if let folders = source as? any InstalledApplicationFolderScanning,
+                   let quick = try? await folders.scanFoldersOnly(), !quick.isEmpty {
+                    await self?.publish(quick, generation: currentGeneration)
+                }
+                try Task.checkCancellation()
                 let initial = try await source.scan()
                 await self?.publish(initial, generation: currentGeneration)
                 for try await apps in updates {

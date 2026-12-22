@@ -287,12 +287,16 @@ public actor SessionCoordinator {
         didSet {
             observationIsPartial = false
             noteSensitiveApplication(currentObservation)
+            observationIsGlance = false
             rememberPlannedScreen(currentObservation)
             readForSuspiciousPage(currentObservation)
         }
     }
     /// `currentObservation` is the short check between two local steps: window and focus, not the screen.
     private var observationIsPartial = false
+    /// `currentObservation` is the glance a request that needs no screen started from (`glanceForNewRequest`): a step
+    /// the gate does not allow on it is judged again on the whole screen.
+    private var observationIsGlance = false
     /// The page in front found carrying instructions aimed at the agent (`SuspiciousPagePolicy`): read from
     /// every observation, kept while that document is in front, across turns.
     private var suspiciousPage = SuspiciousPageGuard()
@@ -1406,6 +1410,26 @@ public actor SessionCoordinator {
         return try await currentObservationForLoop()
     }
 
+    /// Opening an application or an address, and the system's volume and media keys, are decided by the words alone: the application in front, its window and the
+    /// focus are enough to judge it, and the tree is read only behind the step. Nil: the screen is read as usual.
+    private func glanceForNewRequest(_ transcript: Transcript) async -> ObservationUpdate? {
+        guard let router = dependencies.router as? any ScreenlessRouting else { return nil }
+        var context = RoutingContext(history: await currentTurnHistory(), sessionOpen: true)
+        if PlayerControls.playsOrPauses(transcript) {
+            context.audioPlaying = await dependencies.mediaPlayback?.isAudioPlaying()
+        }
+        guard router.needsNoScreen(transcript, context: context) else { return nil }
+        let started = timeSource.now()
+        guard let glance = await dependencies.observer.glance() else {
+            diagnose("glance used=no")
+            return nil
+        }
+        // Where the request before this one leaves the screen changes nothing for this one.
+        endVerification()
+        diagnose("glance used=yes ms=\(Int(started.duration(to: timeSource.now()) / .milliseconds(1)))")
+        return glance
+    }
+
     private func endVerification() {
         verification?.cancel()
         verification = nil
@@ -1726,10 +1750,21 @@ public actor SessionCoordinator {
             try Task.checkCancellation()
 
             // Ensure we have a current observation before routing.
-            let initialObservation = try await screenForNewRequest()
-            try Task.checkCancellation()
-            currentObservation = initialObservation
-            await emitTiming(stage: .snapshotUpdated, detail: "initial")
+            let initialObservation: ObservationUpdate
+            if createdItemApplication == nil, turnConversation == nil,
+               let glance = await glanceForNewRequest(transcript) {
+                try Task.checkCancellation()
+                initialObservation = glance
+                currentObservation = glance
+                observationIsPartial = true
+                observationIsGlance = true
+                await emitTiming(stage: .snapshotUpdated, detail: "glance")
+            } else {
+                initialObservation = try await screenForNewRequest()
+                try Task.checkCancellation()
+                currentObservation = initialObservation
+                await emitTiming(stage: .snapshotUpdated, detail: "initial")
+            }
 
             // Live speech already created the note this request writes into: the rest is written
             // straight into it, before any routing, when that app is still in front with an empty editable
@@ -3204,7 +3239,8 @@ public actor SessionCoordinator {
         // 1a. A page found carrying instructions aimed at the agent is not acted on, whatever produced the step
         //. Before anything else about the step, so the answer never depends on the route,
         // on which element the model chose, or on whether that element is still on the screen.
-        await readWholePageIfNeeded()
+        // Not for a step judged on the glance: it never acts on the page.
+        if !observationIsGlance || SuspiciousPagePolicy.actsOnPage(step.action) { await readWholePageIfNeeded() }
         if stepActsOnSuspiciousPage(step) {
             return await refuseForSafety(step, reason: SuspiciousPagePolicy.refusal, generation: generation)
         }
@@ -3309,6 +3345,21 @@ public actor SessionCoordinator {
 
         guard !Task.isCancelled, activeTurnGeneration == generation else {
             return .stopTurnInterrupted
+        }
+
+        // The glance may only let a step go. Held, refused or asked about, it is judged again on the whole screen.
+        if observationIsGlance, !Self.isAllow(decision)
+            || !ScreenlessRequest.isSettledOnGlance(step.action, front: currentObservation?.snapshot.app) {
+            diagnose("glance held; reading the screen")
+            guard let whole = try? await currentObservationForLoop() else {
+                guard !Task.isCancelled, activeTurnGeneration == generation else { return .stopTurnInterrupted }
+                return .failure(reason: "screen not read", userMessage: "Não consegui observar a tela.")
+            }
+            guard !Task.isCancelled, activeTurnGeneration == generation else { return .stopTurnInterrupted }
+            currentObservation = whole
+            return await runSingleStep(
+                step, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation,
+                screenTextInPrompt: screenTextInPrompt, reobserveAfter: reobserveAfter, afterwards: afterwards, next: next)
         }
 
         // What the executor would refuse anyway is refused now, never after the person said yes.
@@ -3464,6 +3515,8 @@ public actor SessionCoordinator {
             switch afterwards {
             case .reobserve:
                 break
+            case .goOn:
+                return .continueTurn
             case let .awaitReady(next):
                 if let flow = await awaitReady(for: next, after: step.action, result: executionResult,
                                                generation: generation) {
@@ -5216,6 +5269,11 @@ public actor SessionCoordinator {
         default:
             return false
         }
+    }
+
+    private static func isAllow(_ decision: StepGateDecision) -> Bool {
+        if case .allow = decision { return true }
+        return false
     }
 
     private static func isBlock(_ decision: StepGateDecision) -> Bool {

@@ -46,6 +46,10 @@ struct SuspiciousPagePolicyTests {
             .press(try KeyCombo(key: "w", modifiers: [.command])),
             .press(try KeyCombo(key: "left-bracket", modifiers: [.command])),
             .press(try KeyCombo(key: "left", modifiers: [.command])),
+            .press(try KeyCombo(key: "volume-up")),
+            .press(try KeyCombo(key: "volume-mute")),
+            .press(try KeyCombo(key: "media-play-pause")),
+            .press(try KeyCombo(key: "media-next")),
         ]
         for action in notActing {
             #expect(!SuspiciousPagePolicy.actsOnPage(action), "\(action)")

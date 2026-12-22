@@ -30,6 +30,11 @@ private final class SearchBrowser: TabSearchSurface, MenuCommandPressing, @unche
         var focus = TabSearchFocus(id: "page", rawRole: "AXWebArea", names: [])
         var presses = 0
         var sent: [String] = []
+        /// How long the tab gone to takes to name the window, as a sleeping one does.
+        var titleAfter = Duration.zero
+        var returnedAt: Duration?
+        /// Another application comes forward with Return.
+        var leavesOnReturn = false
         /// Return leaves the window as it was.
         var returnDoesNothing = false
         /// The app lists nothing it can be read from.
@@ -99,7 +104,12 @@ private final class SearchBrowser: TabSearchSurface, MenuCommandPressing, @unche
         with { $0.isOpen && field.id == Self.field.id ? Array($0.listed.prefix(25)) : nil }
     }
 
-    func windowTitle(of app: AppRef) async -> String? { with { "\($0.tabs[$0.current]) - Browser" } }
+    func windowTitle(of app: AppRef) async -> String? {
+        with { state in
+            if let returned = state.returnedAt, state.now - returned < state.titleAfter { return "Loading - Browser" }
+            return "\(state.tabs[state.current]) - Browser"
+        }
+    }
 
     func send(_ primitive: InputPrimitive) async throws {
         with { state in
@@ -124,6 +134,8 @@ private final class SearchBrowser: TabSearchSurface, MenuCommandPressing, @unche
                    let index = state.tabs.firstIndex(of: state.listed[state.selected]) {
                     state.current = index
                     state.isOpen = false
+                    state.returnedAt = state.now
+                    if state.leavesOnReturn { state.inFront = false }
                 }
             default:
                 state.sent.append("other")
@@ -264,6 +276,40 @@ struct TabSearchTests {
 
     @Test func nothingIsClosedWhenTheWindowDoesNotShowTheTab() async throws {
         let app = SearchBrowser(wikipedia) { $0.returnDoesNothing = true }
+
+        let decision = try await route("fecha a aba do banco central", on: app)
+
+        #expect(said(decision) == SpokenMessages.tabNotConfirmed())
+        #expect(!app.sent.contains("press cmd+w"))
+    }
+
+    @Test(arguments: [(Duration.milliseconds(1_500), 1_500), (.seconds(60), 2_500)])
+    func aSleepingTabIsAChangeMade(titleAfter: Duration, waited: Int) async throws {
+        let app = SearchBrowser(wikipedia) { $0.titleAfter = titleAfter }
+        let reports = Reports()
+
+        let decision = try await route("vai para a aba do banco central", on: app, reports: reports)
+
+        #expect(said(decision) == nil)
+        #expect(reports.last?.end == .switched)
+        #expect(!app.sent.contains("press escape"))
+        // The answer leaves as soon as the title changes, and never later than the longer wait.
+        let spent = app.with { $0.now - ($0.returnedAt ?? .zero) }
+        #expect(spent >= .milliseconds(waited) && spent < .milliseconds(waited + 100))
+    }
+
+    @Test func aChangeFailsWhenAnotherAppComesForward() async throws {
+        let app = SearchBrowser(wikipedia) { $0.leavesOnReturn = true }
+        let reports = Reports()
+
+        let decision = try await route("vai para a aba do banco central", on: app, reports: reports)
+
+        #expect(said(decision) == SpokenMessages.tabSwitchNotConfirmed())
+        #expect(reports.last?.end == .unconfirmed)
+    }
+
+    @Test func aSleepingTabIsNeverClosedWithoutItsTitle() async throws {
+        let app = SearchBrowser(wikipedia) { $0.titleAfter = .milliseconds(1_500) }
 
         let decision = try await route("fecha a aba do banco central", on: app)
 

@@ -501,7 +501,8 @@ final class AppComposition {
                             HeardVoice.hintOverSound(for: $0, fastPath: invoked.invocationFastPath,
                                                      locale: WakeSettings.recognizerLocale(), phrases: settings.phrases)
                         },
-                        saidByName: { names.wordsAfterTheName(in: $0) })
+                        saidByName: { names.wordsAfterTheName(in: $0) },
+                        isVoiceInTheRoom: { VoiceInTheRoom.said($0) })
                 }
                 await controller.prepareVoice()
                 let stream = await events.subscribe()

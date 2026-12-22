@@ -70,7 +70,8 @@ final class MicrophoneLane: @unchecked Sendable {
     private var next: ReferenceRing.Position?
     private var drift = 0.0
     /// Only the microphone of a request may hold its start: the person already pressed the shortcut or said the name.
-    private lazy var speech = CleanSpeech(room: filter.room, rehearses: microphone == .request)
+    private lazy var speech = CleanSpeech(room: filter.room, rehearses: microphone == .request, evidence: evidence)
+    private var evidence: VoiceEvidence? { microphone == .request ? filter.evidence : nil }
     /// The reference had this many samples when it last came late: it is waited for again once it has more.
     private var lateAt: Int?
     private var left = [Float](repeating: 0, count: block)
@@ -161,7 +162,7 @@ final class MicrophoneLane: @unchecked Sendable {
         if let last {
             let ready = finished()
             // A rest with nothing after it goes with what was still being cleaned.
-            send(ready + (held.isEmpty ? rest : []), as: last)
+            send(ready.samples + (held.isEmpty ? rest : []), blocks: ready.blocks, as: last)
             if held.isEmpty { rest = [] }
         }
         for chunk in held {
@@ -176,8 +177,11 @@ final class MicrophoneLane: @unchecked Sendable {
         lock.withLock { holdsAudio = false }
     }
 
-    /// Sends cleaned audio, whose last sample is `behind` samples before the last one of `chunk`.
-    private func send(_ samples: [Float], as chunk: Held, behind: Int = 0) {
+    /// Sends cleaned audio, whose last sample is `behind` samples before the last one of `chunk`. It starts with
+    /// `blocks` blocks out of the canceller.
+    private func send(_ samples: [Float], blocks: Int, as chunk: Held, behind: Int = 0) {
+        evidence?.sent(blocks, endingAt: Double(chunk.chunk.hostTimeNanos)
+            - Double(behind + samples.count - blocks * Self.block) / EchoCanceller.sampleRate * 1e9)
         for start in stride(from: 0, to: samples.count, by: Self.longestChunk) {
             let end = min(start + Self.longestChunk, samples.count)
             let piece = Array(samples[start..<end])
@@ -189,10 +193,10 @@ final class MicrophoneLane: @unchecked Sendable {
     }
 
     /// What the canceller still had here.
-    private func finished() -> [Float] {
+    private func finished() -> (samples: [Float], blocks: Int) {
         let ready = speech.finish()
         count(ready)
-        return ready.flatMap(\.samples)
+        return (ready.flatMap(\.samples), ready.count)
     }
 
     /// Finds where the first chunk starts in the reference: right after the one before, unless the clock says
@@ -223,6 +227,7 @@ final class MicrophoneLane: @unchecked Sendable {
         let began = ContinuousClock.now
         let start = (chunk.time ?? chunk.arrived) - Double(input.count - chunk.samples.count) / EchoCanceller.sampleRate
         var output: [Float] = []
+        var blocks = 0
         for offset in stride(from: 0, to: usable, by: Self.block) {
             var block = CleanSpeech.Block(microphone: Array(input[offset..<(offset + Self.block)]))
             if var position = chunk.position {
@@ -230,7 +235,9 @@ final class MicrophoneLane: @unchecked Sendable {
                 if filter.reference.ring.read(position, frames: Self.block, left: &left, right: &right),
                    let isAnotherRoom = filter.isAnotherRoom(voiceProcessing: voiceProcessing) {
                     if isAnotherRoom {
-                        output += finished()
+                        let ready = finished()
+                        output += ready.samples
+                        blocks += ready.blocks
                         filter.enterRoom(voiceProcessing: voiceProcessing)
                     }
                     block.reference = (left, right)
@@ -241,6 +248,7 @@ final class MicrophoneLane: @unchecked Sendable {
             let ready = speech.take(block)
             count(ready)
             output += ready.flatMap(\.samples)
+            blocks += ready.count
         }
         next = chunk.position.map { .init(index: $0.index + usable, epoch: $0.epoch) }
         let waited = filter.environment.now() - chunk.arrived
@@ -251,7 +259,7 @@ final class MicrophoneLane: @unchecked Sendable {
             filter.tally.saidFirst = true
             filter.environment.log("music filter working \(filter.tally.summary)", .info)
         }
-        send(output, as: chunk, behind: speech.waiting * Self.block)
+        send(output, blocks: blocks, as: chunk, behind: speech.waiting * Self.block)
     }
 
     private func count(_ ready: [CleanSpeech.Ready]) {

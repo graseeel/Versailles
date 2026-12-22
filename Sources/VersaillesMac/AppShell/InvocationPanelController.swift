@@ -277,6 +277,7 @@ public final class InvocationPanelController {
         let isRequest: (_ words: String, _ soundPlaying: Bool) -> Bool
         let hintOverSound: (_ words: String) -> String?
         let saidByName: (_ words: String) -> String?
+        let isVoiceInTheRoom: (Transcript) -> Bool
     }
     /// The pill said, in this conversation, how to be heard over sound. Once is enough: a video keeps talking.
     private var gaveSoundHint = false
@@ -442,15 +443,17 @@ public final class InvocationPanelController {
     /// `isRequest` is the rule of the open window after a call by name. Needs `configureLiveSpeech`.
     /// `hintOverSound`: the line the pill shows for a moment when words were ignored only because something plays; nil for
     /// words that ask for nothing. `saidByName`: what follows the assistant's name, nil when the words do not open with it;
-    /// an answer said so counts over sound too.
+    /// an answer said so counts over sound too. `isVoiceInTheRoom`: whether the words of a final, said over sound, were
+    /// measured to come from somebody near the Mac and not from its loudspeaker. Then they need no name.
     public func configureConversation(
         window: Duration, soundPlaying: @escaping () -> Bool?,
         isRequest: @escaping (_ words: String, _ soundPlaying: Bool) -> Bool,
         hintOverSound: @escaping (_ words: String) -> String? = { _ in nil },
-        saidByName: @escaping (_ words: String) -> String? = { _ in nil }
+        saidByName: @escaping (_ words: String) -> String? = { _ in nil },
+        isVoiceInTheRoom: @escaping (Transcript) -> Bool = { _ in false }
     ) {
         conversation = Conversation(window: window, soundPlaying: soundPlaying, isRequest: isRequest, hintOverSound: hintOverSound,
-                                    saidByName: saidByName)
+                                    saidByName: saidByName, isVoiceInTheRoom: isVoiceInTheRoom)
     }
 
     /// `hold`: opened by pressing the shortcut, which is still down. The microphone opens now and listens until
@@ -1078,7 +1081,8 @@ public final class InvocationPanelController {
         "pare de ouvir", "para de ouvir", "parar de ouvir", "pode parar de ouvir", "stop listening",
     ]
 
-    private func handleConversationFinal(_ transcript: Transcript) {
+    private func handleConversationFinal(_ heard: Transcript) {
+        var transcript = heard
         let normalized = TextNormalizer.normalize(transcript.text)
         let words = TextNormalizer.words(normalized).joined(separator: " ")
         guard !words.isEmpty else { return }
@@ -1097,12 +1101,16 @@ public final class InvocationPanelController {
         // window. Over sound, so do the first ones.
         let acted = (liveSpeech?.actedCount ?? 0) > 0
         let overSound = transcript.conversation == .playing
-        let isRequest = conversation?.isRequest(transcript.text, overSound) != false
+        // Somebody in the room said them: they are judged as in silence. Who it was, nobody knows: the safety gate still
+        // hears a loudspeaker (`Transcript.speaker`).
+        let isVoiceInTheRoom = overSound && conversation?.isVoiceInTheRoom(transcript) == true
+        let isRequest = conversation?.isRequest(transcript.text, overSound && !isVoiceInTheRoom) != false
+        if isVoiceInTheRoom, isRequest { transcript.isJudgedRequest = true }
         if !acted, conversationHadRequest || overSound, !isRequest {
             ShortcutTrace.log("conversation: not a request, ignored chars=\(transcript.text.count) sound=\(overSound)")
             transcripts.record(.discarded, transcript.text)
             model.forgetHeard()
-            if overSound { showSoundHint(for: transcript.text) }
+            if overSound, !isVoiceInTheRoom { showSoundHint(for: transcript.text) }
             startNextUtterance()
             return
         }

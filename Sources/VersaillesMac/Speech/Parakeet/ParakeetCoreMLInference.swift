@@ -5,6 +5,23 @@ import VersaillesCore
 /// A loaded recognizer; the production one wraps the four CoreML graphs.
 protocol ParakeetRuntime: Sendable {
     func transcribe(_ samples: [Float]) async throws -> (text: String, confidence: Double?)
+    /// The same, with when each piece of the words started.
+    func read(_ samples: [Float]) async throws -> ParakeetReading
+}
+
+/// What was read in an utterance. `wordMarks`: the samples where each word starts and then where the last one ends, or
+/// none when nobody says.
+struct ParakeetReading: Sendable {
+    var text: String
+    var confidence: Double?
+    var wordMarks: [Int] = []
+}
+
+extension ParakeetRuntime {
+    func read(_ samples: [Float]) async throws -> ParakeetReading {
+        let (text, confidence) = try await transcribe(samples)
+        return ParakeetReading(text: text, confidence: confidence)
+    }
 }
 
 /// Model loading policy: cancellation between loads, release on cancel, compute-unit fallback.
@@ -149,6 +166,11 @@ actor ParakeetCoreMLInference {
     }
 
     func transcribe(_ samples: [Float]) async throws -> (text: String, confidence: Double?) {
+        let reading = try await read(samples)
+        return (reading.text, reading.confidence)
+    }
+
+    func read(_ samples: [Float]) async throws -> ParakeetReading {
         idleTask?.cancel()
         // Every exit with a loaded runtime re-arms the idle unload, including a cancelled caller
         // that never reaches the inference: otherwise the cancel above would leave no timer.
@@ -156,7 +178,7 @@ actor ParakeetCoreMLInference {
         let ready = try await loadedRuntime()
         try Task.checkCancellation()
         do {
-            return try await ready.transcribe(samples)
+            return try await ready.read(samples)
         } catch {
             if !(error is CancellationError) { runtime = nil }
             throw error
@@ -257,6 +279,8 @@ private final class ParakeetTDTRuntime: ParakeetRuntime, @unchecked Sendable {
     private let joint: MLModel
     private let tokenizer: ParakeetTokenizer
     private let pureDecoder = ParakeetTDTDecoder()
+    /// Samples given to the last word, whose end the model does not say.
+    private static let lastWord = 7_200
 
     init(directory: URL) async throws {
         let names = ["Preprocessor.mlmodelc", "Encoder.mlmodelc", "Decoder.mlmodelc", "JointDecisionv3.mlmodelc"]
@@ -280,7 +304,12 @@ private final class ParakeetTDTRuntime: ParakeetRuntime, @unchecked Sendable {
     }
 
     func transcribe(_ input: [Float]) async throws -> (text: String, confidence: Double?) {
-        guard !input.isEmpty else { return ("", nil) }
+        let reading = try await read(input)
+        return (reading.text, reading.confidence)
+    }
+
+    func read(_ input: [Float]) async throws -> ParakeetReading {
+        guard !input.isEmpty else { return ParakeetReading(text: "") }
         let samples = input.count < 16_000 ? input + Array(repeating: 0, count: 16_000 - input.count) : input
         var state = try DecoderState()
         let merged = try await ParakeetWindowing.decodeUtterance(totalSamples: samples.count) { range, isLast, startFrame in
@@ -290,7 +319,12 @@ private final class ParakeetTDTRuntime: ParakeetRuntime, @unchecked Sendable {
             return try await runWindow(window, actualLength: alignedCount, isLast: isLast, startFrame: startFrame, state: &state)
         }
         let confidence = merged.isEmpty ? nil : Double(merged.reduce(0) { $0 + $1.probability } / Float(merged.count))
-        return (tokenizer.decode(merged.map(\.id)), confidence)
+        // Words only: the pieces inside them say nothing new, and a full stop is placed in the silence after them. A
+        // piece is placed about a frame before its sound (measured: 75 ms after a pause).
+        let starts = merged.filter { tokenizer.startsWord($0.id) }.map { ($0.frame + 1) * ParakeetWindowing.samplesPerFrame }
+        let marks = starts.last.map { starts + [$0 + Self.lastWord] } ?? []
+        return ParakeetReading(text: tokenizer.decode(merged.map(\.id)), confidence: confidence,
+                               wordMarks: marks.map { min($0, input.count) })
     }
 
     private func runWindow(

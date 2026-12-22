@@ -116,6 +116,7 @@ final class CleanSpeech {
 
     private let room: EchoRoom
     private let rehearses: Bool
+    private let evidence: VoiceEvidence?
     private var phase = Phase.idle
     private var collected: [Block] = []
     /// Of the collected ones: whether any has music, and how many came with a reference.
@@ -124,10 +125,11 @@ final class CleanSpeech {
     private var cleaned: [Cleaned] = []
     private var gain: Float = 1
 
-    /// `rehearses`: whether the start may wait for the rehearsal.
-    init(room: EchoRoom, rehearses: Bool) {
+    /// `rehearses`: whether the start may wait for the rehearsal. `evidence` is told of every block, in order.
+    init(room: EchoRoom, rehearses: Bool, evidence: VoiceEvidence? = nil) {
         self.room = room
         self.rehearses = rehearses
+        self.evidence = evidence
     }
 
     /// Blocks heard twice so far.
@@ -184,6 +186,8 @@ final class CleanSpeech {
         let knewTheRoom = room.isKnown
         var output = block.microphone
         let report = room.clean(block, isRepeat: isRepeat, output: &output)
+        evidence?.add(rest: output, reference: report == nil ? nil : block.reference, voice: report?.voice ?? .init(),
+                      isKnown: knewTheRoom)
         cleaned.append(Cleaned(samples: output, before: Self.rms(block.microphone), report: report,
                                knewTheRoom: knewTheRoom))
     }

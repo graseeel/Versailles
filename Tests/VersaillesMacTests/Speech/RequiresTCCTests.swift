@@ -116,6 +116,7 @@ struct AppleSpeechFileTranscriptionTests {
         await session.cancel()
         #expect(transcripts.contains { $0.isFinal })
         #expect(transcripts.first?.text.isEmpty == false)
+        #expect(transcripts.first?.wordTimes?.isEmpty == false, "each word knows when it was heard")
     }
 
     @Test("Two utterances in one session: finishInput, then append more audio (P5)",

@@ -167,14 +167,26 @@ extension AppleSpeechProvider {
 struct AppleTranscriptAccumulator: Sendable {
     private var finalized = ""
     private var volatile = ""
+    /// The words of the same two parts, in seconds from the start of the utterance.
+    private var finalizedWords: [Range<Double>] = []
+    private var volatileWords: [Range<Double>] = []
+
+    /// When each word of ``current`` starts, and then when the last one ends.
+    var wordMarks: [Double] {
+        let words = finalizedWords + volatileWords
+        return words.map(\.lowerBound) + (words.last.map { [$0.upperBound] } ?? [])
+    }
 
     /// The whole utterance so far after `text` (one result's range) arrives.
-    mutating func ingest(_ text: String, isFinal: Bool) -> String {
+    mutating func ingest(_ text: String, isFinal: Bool, words: [Range<Double>] = []) -> String {
         if isFinal {
             finalized = Self.join(finalized, text)
+            finalizedWords += words
             volatile = ""
+            volatileWords = []
         } else {
             volatile = text
+            volatileWords = words
         }
         return current
     }
@@ -187,6 +199,8 @@ struct AppleTranscriptAccumulator: Sendable {
     mutating func reset() {
         finalized = ""
         volatile = ""
+        finalizedWords = []
+        volatileWords = []
     }
 
     private static func join(_ head: String, _ tail: String) -> String {

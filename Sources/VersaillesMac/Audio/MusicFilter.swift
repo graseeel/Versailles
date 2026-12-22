@@ -98,6 +98,9 @@ final class MusicFilter: @unchecked Sendable {
     private let flagLock = NSLock()
     private var filteringFlag = false
 
+    /// Of the microphone of a request, for ``voiceOrigin(ofWordsAt:)``.
+    let evidence = VoiceEvidence()
+
     // On `queue` only.
     let reference: SystemAudioReference
     /// Made at the first use, and kept for what the canceller learned.
@@ -153,9 +156,20 @@ final class MusicFilter: @unchecked Sendable {
     /// Whether audio goes through the filter now. Any thread.
     var isFiltering: Bool { flagLock.withLock { filteringFlag } }
 
+    /// Whether words of a request were said in the room or by this Mac, from when each one started
+    /// (`Transcript.wordTimes`). Any thread; some milliseconds of work. One line in the log, without the words.
+    func voiceOrigin(ofWordsAt times: [UInt64]?) -> VoiceOrigin {
+        let reading = evidence.reading(ofWordsAt: times ?? [])
+        func number(_ value: Float?, _ format: String) -> String { value.map { String(format: format, $0) } ?? "unknown" }
+        environment.log("voice origin=\(reading.origin.rawValue) margin=\(number(reading.margin, "%.1f dB")) "
+            + "rhythm=\(number(reading.rhythm, "%.2f")) timed=\(times?.isEmpty == false)", .info)
+        return reading.origin
+    }
+
     // MARK: - On the queue
 
     func opened(_ lane: MicrophoneLane) {
+        if lane.microphone == .request { evidence.clear() }
         lanes[ObjectIdentifier(lane)] = lane
         owner = lane
         reconsider()
@@ -216,6 +230,7 @@ final class MusicFilter: @unchecked Sendable {
         stopWatching = nil
         unwantedSince = nil
         lastSound = nil
+        evidence.clear()
         updateTimer()
     }
 

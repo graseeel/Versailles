@@ -7,11 +7,12 @@ import VersaillesCore
 struct ParakeetUnitTests {
     @Test func tokenizerDecodesSentencePieceAndUnicode() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try Data("{\"0\":\"\\u2581abre\",\"1\":\"\\u2581o\",\"2\":\"\\u2581Safari\",\"3\":\"\\u2581a\\u00e7\\u00e3o\"}".utf8).write(to: url)
+        try Data("{\"0\":\"\\u2581abre\",\"1\":\"\\u2581o\",\"2\":\"\\u2581Safari\",\"3\":\"\\u2581a\\u00e7\\u00e3o\",\"4\":\"s\",\"5\":\" as\"}".utf8).write(to: url)
         defer { try? FileManager.default.removeItem(at: url) }
         #expect(try ParakeetTokenizer(url: url).decode([0, 1, 2]) == "abre o Safari")
         #expect(try ParakeetTokenizer(url: url).decode([3]) == "ação")
         #expect(try ParakeetTokenizer(url: url).decode([999]) == "")
+        #expect(try [0, 3, 5, 4, 999].map(ParakeetTokenizer(url: url).startsWord) == [true, true, true, false, false])
     }
 
     @Test func blanksReuseContextAndZeroDurationAdvances() throws {

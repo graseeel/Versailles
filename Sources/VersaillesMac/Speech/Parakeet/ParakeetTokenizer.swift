@@ -19,6 +19,8 @@ public struct ParakeetTokenizer: Sendable {
 
     func piece(for id: Int) -> String? { pieces[id] }
 
+    func startsWord(_ id: Int) -> Bool { pieces[id].map { $0.hasPrefix(" ") || $0.hasPrefix("\u{2581}") } ?? false }
+
     public func decode(_ ids: [Int]) -> String {
         ids.compactMap { pieces[$0] }.joined()
             .replacingOccurrences(of: "\u{2581}", with: " ")

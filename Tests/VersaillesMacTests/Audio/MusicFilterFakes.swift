@@ -148,6 +148,7 @@ final class PerfectCanceller: EchoCancelling, @unchecked Sendable {
     let resets = Locked(0)
     let blocks = Locked(0)
     let personSpeaking = Locked(true)
+    let voice = Locked(EchoCanceller.VoiceTrace())
     /// Leaves everything, to see what the filter does with a report of nobody speaking.
     let leavesTheMusic = Locked(false)
 
@@ -156,7 +157,7 @@ final class PerfectCanceller: EchoCancelling, @unchecked Sendable {
         blocks.update { $0 += 1 }
         let gain = leavesTheMusic.value ? 0 : gain.value
         for index in 0..<EchoCanceller.blockSize { output[index] = microphone[index] - gain * left[index] }
-        return .init(remaining: 0, echo: 0.1, personSpeaking: personSpeaking.value)
+        return .init(remaining: 0, echo: 0.1, personSpeaking: personSpeaking.value, voice: voice.value)
     }
     func outputGainChanged(by factor: Float) {
         factors.update { $0.append(factor) }

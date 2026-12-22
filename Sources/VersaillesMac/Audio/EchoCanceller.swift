@@ -23,6 +23,18 @@ final class EchoCanceller {
         var echo: Float
         /// There is a voice besides the music.
         var personSpeaking: Bool
+        var voice = VoiceTrace()
+    }
+
+    /// What one block says of who is speaking (``VoiceEvidence``).
+    struct VoiceTrace: Equatable, Sendable {
+        /// Decibels of what is left over what the room usually leaves: mean of the bands.
+        var loudness: Float = 0
+        /// How much what is left and the reference move in level, each and together: summed over some blocks, their
+        /// correlation.
+        var restSwing: Float = 0
+        var referenceSwing: Float = 0
+        var commonSwing: Float = 0
     }
 
     // MARK: - Sizes
@@ -205,12 +217,16 @@ final class EchoCanceller {
         errorSpectrum[0].squaredMagnitudes(into: power)
         predictError(delay: delayBlocks)
         let speaking = detector.judge(left: power, echo: gain, doubt: predicted, playing: playing)
+        historySpectrum(0, delay: delayBlocks).squaredMagnitudes(into: scratch)
+        historySpectrum(Self.partitions, delay: delayBlocks).squaredMagnitudes(into: gain)
+        vDSP_vadd(scratch, 1, gain, 1, gain, 1, vDSP_Length(Self.bins))
+        let voice = detector.trace(reference: gain)
         if playing {
             learn(delay: delayBlocks)
             blocksLearned += 1
             if blocksLearned < Self.eagerBlocks { learnAgain(delay: delayBlocks) }
         }
-        return Report(remaining: remaining, echo: echo, personSpeaking: speaking)
+        return Report(remaining: remaining, echo: echo, personSpeaking: speaking, voice: voice)
     }
 
     private static func isUsable(_ samples: UnsafePointer<Float>) -> Bool {
@@ -529,6 +545,39 @@ struct VoiceOverMusic {
     private var hangover = 0
     /// Mean excess over the bands in the last block, in dB (the bench reads it).
     private(set) var excess: Float = 0
+
+    /// Per band: what is usually left in the quiet moments, the reference and its ring, and the slow means of the
+    /// two levels, in decibels.
+    private var floor: SIMD16<Float> = .init(repeating: 1e-3)
+    private var reference: SIMD16<Float> = .zero
+    private var referenceTail: SIMD16<Float> = .zero
+    private var restMean: SIMD16<Float> = .zero
+    private var referenceMean: SIMD16<Float> = .zero
+
+    /// Compares what ``judge(left:echo:doubt:playing:)`` just saw with the reference of the same moment.
+    mutating func trace(reference power: UnsafePointer<Float>) -> EchoCanceller.VoiceTrace {
+        var trace = EchoCanceller.VoiceTrace()
+        // About 0.4 s: slower than the syllables, faster than the phrases of a song.
+        let pace: Float = 1.0 / 24
+        for band in 0..<Self.bands {
+            let start = Self.edges[band], count = Self.edges[band + 1] - start
+            var now: Float = 0
+            vDSP_meanv(power + start, 1, &now, vDSP_Length(count))
+            reference[band] = 0.5 * reference[band] + 0.5 * now
+            referenceTail[band] = max(reference[band], 0.8 * referenceTail[band])
+            // Fast down, slow up (1.6 dB per second): it follows the quiet moments.
+            floor[band] = rest[band] < floor[band] ? 0.7 * floor[band] + 0.3 * rest[band] : floor[band] * 1.006
+            trace.loudness += min(20, max(-5, 10 * log10((rest[band] + 1e-9) / (floor[band] + 1e-9)))) / Float(Self.bands)
+            let restSwing = 10 * log10(rest[band] + floor[band] + 1e-9) - restMean[band]
+            let referenceSwing = 10 * log10(referenceTail[band] + 1e-4) - referenceMean[band]
+            restMean[band] += pace * restSwing
+            referenceMean[band] += pace * referenceSwing
+            trace.restSwing += restSwing * restSwing
+            trace.referenceSwing += referenceSwing * referenceSwing
+            trace.commonSwing += restSwing * referenceSwing
+        }
+        return trace
+    }
 
     /// The room is being learned again.
     mutating func startOver() {

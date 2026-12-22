@@ -86,10 +86,12 @@ struct WakeSettingsView: View {
     }
 
     @State private var editor: WakeSettingsEditor
+    private let status: WakeStatusModel?
     @FocusState private var focus: Field?
     private var languages: [String] { editor.preferredLanguages }
 
-    init(editor: WakeSettingsEditor = WakeSettingsEditor()) {
+    init(editor: WakeSettingsEditor = WakeSettingsEditor(), status: WakeStatusModel? = nil) {
+        self.status = status
         _editor = State(initialValue: editor)
     }
 
@@ -102,6 +104,9 @@ struct WakeSettingsView: View {
                     Toggle(Copy.toggle(preferredLanguages: languages), isOn: $editor.settings.isEnabled)
                         .font(.headline)
                     detail(Copy.explanation(preferredLanguages: languages))
+                    if editor.settings.isEnabled, let reason = status?.unavailability {
+                        SetupWarning(message: Copy.unavailable(reason, preferredLanguages: languages))
+                    }
                 }
                 Divider()
                 phrases
@@ -112,6 +117,8 @@ struct WakeSettingsView: View {
             .dobraSurface()
         }
         .onChange(of: focus) { previous, _ in finish(previous) }
+        .onChange(of: editor.settings) { _, settings in status?.settingsChanged(settings) }
+        .onAppear { status?.refresh() }
         .onDisappear { finish(focus) }
     }
 

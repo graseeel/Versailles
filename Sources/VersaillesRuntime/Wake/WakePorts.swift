@@ -23,6 +23,13 @@ public protocol WakeAudioSource: Sendable {
     func startWakeListening() async throws -> AsyncStream<WakeAudioFrame>
     /// Closes the microphone. Safe to call when it is not open.
     func stopWakeListening() async
+    /// The request's own microphone is about to open and ``stopWakeListening()`` follows once it did: hand over no
+    /// more audio, and do not reopen the device if its configuration changes meanwhile. Returns at once.
+    func yieldWakeMicrophone()
+}
+
+public extension WakeAudioSource {
+    func yieldWakeMicrophone() {}
 }
 
 /// A short recognizer session started on demand, a few seconds at a time.
@@ -65,4 +72,26 @@ public struct SpeechProviderWakeRecognizer: WakeRecognizer {
         -> any SpeechToTextSession {
         try await provider.makeSession(locale: locale, format: format)
     }
+}
+
+/// Why the wake listening is on in the settings and still cannot listen. Ajustes shows the reason.
+public enum WakeUnavailability: String, CaseIterable, Hashable, Sendable {
+    /// The app does not have the microphone permission. It is never asked for from here.
+    case microphonePermission
+    /// The on-device speech model of the language is not installed.
+    case speechModelNotInstalled
+    /// The on-device recognizer does not offer the language.
+    case languageNotSupported
+    /// The on-device recognizer needs a newer system.
+    case requiresNewerSystem
+    /// The microphone did not open, or went away.
+    case microphoneUnavailable
+}
+
+/// What ``WakeListener`` tells whoever owns it. Never carries what was heard.
+public enum WakeListenerReport: Hashable, Sendable {
+    case state(WakeListeningState)
+    case microphoneOpened
+    /// The microphone did not open, or its stream ended without being asked to.
+    case microphoneFailed
 }

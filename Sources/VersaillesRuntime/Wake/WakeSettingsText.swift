@@ -99,6 +99,54 @@ public enum WakeSettingsText {
         }
     }
 
+    /// One sentence under the switch when the listening is on and cannot run.
+    public static func unavailable(
+        _ reason: WakeUnavailability, preferredLanguages: [String] = Locale.preferredLanguages
+    ) -> String {
+        switch reason {
+        case .microphonePermission:
+            return pick(
+                "Ainda não posso ouvir: libere o microfone para o Versailles em Ajustes do Sistema, Privacidade e Segurança.",
+                "I can’t listen yet: allow the microphone for Versailles in System Settings, Privacy & Security.",
+                preferredLanguages
+            )
+        case .speechModelNotInstalled:
+            // Choosing the Apple voice above installs the Portuguese model; the English one has no such button.
+            return pick(
+                "Ainda não posso ouvir: falta o modelo de voz da Apple em português, que é instalado ao escolher a voz da Apple acima.",
+                "I can’t listen yet: Apple’s English speech model is not installed on this Mac.",
+                preferredLanguages
+            )
+        case .languageNotSupported:
+            return pick(
+                "Não posso ouvir: a voz da Apple não oferece português neste Mac.",
+                "I can’t listen: Apple’s speech recognition does not offer English on this Mac.",
+                preferredLanguages
+            )
+        case .requiresNewerSystem:
+            return pick(
+                "Não posso ouvir: acionar pela voz precisa do macOS 26 ou mais novo.",
+                "I can’t listen: wake by voice needs macOS 26 or later.",
+                preferredLanguages
+            )
+        case .microphoneUnavailable:
+            return pick(
+                "Não estou ouvindo: o microfone não abriu, e vou tentar de novo em instantes.",
+                "I’m not listening: the microphone did not open, and I will try again shortly.",
+                preferredLanguages
+            )
+        }
+    }
+
+    /// The open-window indicator: what to do, and that the microphone is open.
+    public static func followUpTitle(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        pick("Pode falar", "Go ahead", preferredLanguages)
+    }
+
+    public static func followUpDetail(seconds: Int, preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        pick("Microfone aberto · \(seconds) s", "Microphone open · \(seconds) s", preferredLanguages)
+    }
+
     /// Spoken/accessibility label of the open-window indicator.
     public static func followUpIndicator(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
         pick("Microfone aberto. Clique para encerrar.", "Microphone open. Click to end.", preferredLanguages)

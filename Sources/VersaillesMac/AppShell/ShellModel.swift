@@ -10,6 +10,8 @@ import VersaillesRuntime
 public final class ShellModel {
     let flow: OnboardingFlow
     let parakeet: ParakeetControl
+    /// "Acionar pela voz": what Ajustes changed, and why the listening cannot run.
+    public let wake = WakeStatusModel()
     private let permissions: any PermissionsProvider
     private let store: ConfigurationStore
     private let factory: ProviderFactory

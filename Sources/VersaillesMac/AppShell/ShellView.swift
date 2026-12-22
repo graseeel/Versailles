@@ -246,7 +246,7 @@ struct ShellView: View {
                 case .permissions: PermissionRows(model: model, onboarding: onboarding)
                 case .voice:
                     VoiceChoices(model: model, active: active && scene.key && onboarding, onboarding: onboarding)
-                    if !onboarding { WakeSettingsView().padding(.top, 8) }
+                    if !onboarding { WakeSettingsView(status: model.wake).padding(.top, 8) }
                 case .providers: ProviderList(model: model, selection: scene.providers, onboarding: onboarding)
                 case .shortcutAndDemo:
                     if demo {

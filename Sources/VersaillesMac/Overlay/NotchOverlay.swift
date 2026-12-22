@@ -35,7 +35,12 @@ public final class NotchOverlay: Overlay {
     private var pendingAfterAction: PendingAfterAction?
     private var finishingSession = false
     private var flight: Task<Void, Never>?
-    private var motion: DobraMotion?
+    private var motion: DobraMotion? {
+        didSet { if oldValue != nil, motion == nil { dismissed() } }
+    }
+    /// Whether the pill is on screen, and what runs once it left.
+    public var isPresenting: Bool { motion != nil }
+    public var dismissed: () -> Void = {}
     private var lastAnchor: CGPoint?
     private var state = AgentState.idle
     private var detail: String?

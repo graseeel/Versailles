@@ -122,3 +122,57 @@ struct WakeSettingsViewTests {
         }
     }
 }
+
+extension WakeSettingsViewTests {
+    /// The section off, on, and on without being able to listen, with both appearances side by side.
+    @Test func theReasonItCannotListenShowsOnlyWithTheSwitchOn() throws {
+        let store = try #require(UserDefaults(suiteName: "Versailles.WakeSettingsReason." + UUID().uuidString))
+        // Drawing holds the main thread, which the timing tests beside this one need: only when images are asked for.
+        let folder = ProcessInfo.processInfo.environment["VERSAILLES_SETTINGS_SNAPSHOTS"]
+        var heights: [String: CGFloat] = [:]
+        for (name, enabled, reason) in [("ajustes-desligado", false, nil), ("ajustes-ligado", true, nil),
+                                        ("ajustes-desligado-com-motivo", false, WakeUnavailability.microphonePermission),
+                                        ("ajustes-sem-microfone", true, .microphonePermission)] {
+            var editor = WakeSettingsEditor(store: store, preferredLanguages: ["pt-BR"])
+            editor.settings.isEnabled = enabled
+            let status = WakeStatusModel()
+            status.unavailability = reason
+            // One image per appearance: AppKit's fields take theirs from the window, not from SwiftUI.
+            var images: [NSBitmapImageRep] = []
+            for scheme in folder == nil ? [ColorScheme.light] : [.light, .dark] {
+                let view = WakeSettingsView(editor: editor, status: status)
+                    .buttonStyle(SetupButtonStyle()).toggleStyle(SetupSwitch()).textFieldStyle(SetupFieldStyle())
+                    .tint(Color.setupAccent).frame(width: 548).padding(24)
+                    .background(scheme == .dark ? Color(dobra: 0x222328) : Color(dobra: 0xfbf9f5))
+                    .environment(\.colorScheme, scheme)
+                let host = NSHostingView(rootView: view)
+                host.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
+                host.frame.size = host.fittingSize
+                host.layoutSubtreeIfNeeded()
+                heights[name] = host.bounds.height
+                guard folder != nil else { continue }
+                let rep = try #require(NSBitmapImageRep(
+                    bitmapDataPlanes: nil, pixelsWide: Int(host.bounds.width) * 2, pixelsHigh: Int(host.bounds.height) * 2,
+                    bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                    colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+                rep.size = host.bounds.size
+                host.cacheDisplay(in: host.bounds, to: rep)
+                images.append(rep)
+            }
+            guard let folder else { continue }
+            let pair = HStack(spacing: 0) {
+                ForEach(images, id: \.self) { rep in
+                    if let image = rep.cgImage { Image(decorative: image, scale: 2) }
+                }
+            }
+            let renderer = ImageRenderer(content: pair)
+            renderer.scale = 2
+            let bitmap = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
+            try #require(bitmap.representation(using: .png, properties: [:]))
+                .write(to: URL(fileURLWithPath: folder).appendingPathComponent("\(name).png"))
+        }
+        let on = try #require(heights["ajustes-ligado"]), warned = try #require(heights["ajustes-sem-microfone"])
+        #expect(warned > on)
+        #expect(heights["ajustes-desligado"] == heights["ajustes-desligado-com-motivo"])
+    }
+}

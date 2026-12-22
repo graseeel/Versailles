@@ -146,7 +146,9 @@ final class SpeculativePlannerStream: @unchecked Sendable {
     /// The answer ends early, without `done`, at the first thing that only held for what the model saw; the loop then
     /// plans the rest again, from the screen in front and with the words of the final. `onCut` says what it was:
     /// - `cannot`, a question, `done` before any step, or an unreadable line, when the screen changed since;
-    /// - a text to write whose words the final wrote another way, when it cannot be told how it goes (`DictatedText`).
+    /// - a text to write whose words the final wrote another way, when it cannot be told how it goes (`DictatedText`);
+    /// - a call refused before its first step: `hasFailed`, learned only after the turn took the draft. A late one is
+    ///   thrown as it is, since the loop has its own new try for it (`TextModelRetry`).
     func take(
         for final: String, on snapshot: AccessibilitySnapshot?, onCut: @escaping @Sendable (String) -> Void = { _ in }
     ) -> AsyncThrowingStream<PlannedStep, Error>? {
@@ -184,12 +186,20 @@ final class SpeculativePlannerStream: @unchecked Sendable {
                     }
                 }
                 continuation.finish()
+            } catch where !acted && !TextModelRetry.isLate(error) && !Self.isCancellation(error) {
+                onCut("failed")
+                continuation.finish()
             } catch {
                 continuation.finish(throwing: error)
             }
         }
         continuation.onTermination = { _ in reading.cancel() }
         return steps
+    }
+
+    private static func isCancellation(_ error: any Error) -> Bool {
+        if case VersaillesError.cancelled = error { return true }
+        return error is CancellationError || Task.isCancelled
     }
 
     /// The action with the text it writes as the final has it; nil when that cannot be told.

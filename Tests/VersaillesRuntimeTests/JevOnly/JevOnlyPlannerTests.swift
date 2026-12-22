@@ -442,7 +442,7 @@ struct JevOnlyPlannerTests {
         let second = JevOnlyFixtures.transcript("pesquisa no YouTube lo-fi e clica em Menu")
         let page = JevOnlyFixtures.resultsPage()
         let pending = Task { await self.round(planner, slow, page) }
-        try await Task.sleep(for: .milliseconds(50))
+        #expect(await SignalWait.poll(every: .milliseconds(1)) { await jev.recordedRequests().count == 1 }, "the first is waiting on the Jev")
         let firstOfSecond = await round(planner, second, page)
         #expect(JevOnlyFixtures.steps(firstOfSecond).count == 1, "the search is local")
         _ = await pending.value

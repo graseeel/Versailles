@@ -32,7 +32,7 @@ struct ForwardingNeedsItsOwnRequestTests {
             configuration: SessionCoordinatorConfiguration(interruptedDisplayDuration: .milliseconds(120)))
         await coordinator.start(monitorVoice: false)
         await coordinator.handleTranscript(LoopTestFixtures.transcript("manda oi pra Ana"))
-        _ = await waitUntil(timeout: .seconds(5)) {
+        _ = await waitUntil {
             let executed = await executor.executedSteps.count
             let state = await coordinator.state
             return executed >= 2 || state == .awaitingConfirmation

@@ -1517,7 +1517,11 @@ extension TurnRouterEngine {
             return steps(actions)
         case .alreadyDone:
             report(.alreadyDone)
-            return steps([])
+            // "dá play" with no stopped player in sight is answered, not left to look like a failure.
+            guard intent == .media(.play) else { return steps([]) }
+            metrics.totalDuration = started.duration(to: clock.now)
+            let said = PlannerAnswer(text: SpokenMessages.alreadyPlaying(), readsScreen: false)
+            return .planned(Self.stream(of: [.control(.answer(said))]), metrics: metrics)
         case let .menu(titles, fallback):
             if let menuCommand, let app = snapshot?.app {
                 switch await menuCommand.pressMenuItem(titledAnyOf: titles, in: app, timeout: menuCommandTimeout) {

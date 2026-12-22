@@ -110,6 +110,20 @@ struct ContinuousLoopHarness {
         let ended = await ContinuousTestTime.pump(time, realTimeout: realTimeout) { finished.isSet }
         return ended
     }
+
+    /// Lets time run up to `limit` and no further; false if the turn did not end there by itself. Past the loop's
+    /// limit the turn's cleanup sleeps on this time too: beside the watchdog, `runUntilDone` would take it for the
+    /// loop waiting and move time on.
+    func runToTimeLimit(_ turn: Task<Void, Never>, _ limit: Duration, realTimeout: Duration) async -> Bool {
+        let finished = Finished()
+        Task {
+            await turn.value
+            finished.set()
+        }
+        let time = time
+        _ = await ContinuousTestTime.pump(time, realTimeout: realTimeout) { finished.isSet || time.elapsed >= limit }
+        return await waitUntil(timeout: realTimeout) { finished.isSet }
+    }
 }
 
 private final class Finished: @unchecked Sendable {
@@ -236,7 +250,7 @@ struct ContinuousLoopCoordinatorTests {
     func timeLimitStops() async throws {
         let harness = ContinuousLoopHarness()
         let turn = await harness.startLoop()
-        #expect(await harness.runUntilDone(turn, realTimeout: .seconds(60)))
+        #expect(await harness.runToTimeLimit(turn, .seconds(60), realTimeout: .seconds(60)))
         // Time moves only while the loop waits for its next step: it ends exactly at its limit.
         #expect(harness.time.elapsed == .seconds(60))
         #expect(await harness.scrollCount() == 120)

@@ -1,0 +1,93 @@
+import Foundation
+import VersaillesCore
+import VersaillesPlatform
+@testable import VersaillesRuntime
+
+/// An application on a stage: what is in front, its window and its focus change when the test says, and every question
+/// takes on the test's clock about what it took on a real Mac.
+final class StagedReader: AccessibilityReader, @unchecked Sendable {
+    struct Scene: Sendable {
+        var front: AppRef?
+        var title: String?
+        /// Nil: the application has no window yet.
+        var window: Rect?
+        var focus: ScreenElement?
+        var page: ElementSigns?
+        var target: ElementSigns?
+        var value = "0"
+    }
+
+    static let questionCost = Duration.milliseconds(2)
+    static let treeCost = Duration.milliseconds(55)
+
+    private let clock: any ObservationClock
+    private let lock = NSLock()
+    private var scene: Scene
+    private var listeners: [UUID: (app: AppRef?, AsyncStream<AccessibilityChange>.Continuation)] = [:]
+    private var questions = 0
+
+    init(_ scene: Scene, clock: any ObservationClock) { (self.scene, self.clock) = (scene, clock) }
+
+    var now: Scene { lock.withLock { scene } }
+    /// How many applications are listened to, and how many questions were asked so far.
+    var listenerCount: Int { lock.withLock { listeners.count } }
+    var questionCount: Int { lock.withLock { questions } }
+    func change(_ body: @Sendable (inout Scene) -> Void) { lock.withLock { body(&scene) } }
+    func announce(_ kind: AccessibilityChange.Kind) {
+        let (all, app) = lock.withLock { (Array(listeners.values), scene.front) }
+        for (wanted, continuation) in all where wanted == nil || wanted?.pid == app?.pid {
+            continuation.yield(AccessibilityChange(kind: kind, app: app, at: Date()))
+        }
+    }
+
+    private func ask(_ cost: Duration = questionCost) async throws -> Scene {
+        lock.withLock { questions += 1 }
+        let asked = now
+        try await clock.sleep(for: cost)
+        return asked
+    }
+
+    func frontmostApplication() async throws -> AppRef? { now.front }
+    func snapshot(_ query: AccessibilityQuery) async throws -> AccessibilitySnapshot {
+        let scene = try await ask(query.maxDepth == 0 ? Self.questionCost : Self.treeCost)
+        guard let front = scene.front else { throw VersaillesError.unsupported("nobody in front") }
+        var elements: [ScreenElement] = []
+        if let window = scene.window {
+            elements.append(ScreenElement(id: ElementID(rawValue: "w"), role: .window, rawRole: "AXWindow", title: scene.title,
+                                          frame: window, app: front))
+            if query.maxDepth > 0 {
+                elements.append(ScreenElement(id: ElementID(rawValue: "page"), role: .group, rawRole: "AXWebArea",
+                                              frame: window, app: front))
+                elements.append(ScreenElement(id: ElementID(rawValue: "link"), role: .link, rawRole: "AXLink", title: "Vídeo",
+                                              frame: Rect(x: 40, y: 80, width: 200, height: 30), actions: ["AXPress"], app: front))
+                elements.append(ScreenElement(id: ElementID(rawValue: "text"), role: .staticText, rawRole: "AXStaticText",
+                                              value: scene.value, frame: Rect(x: 40, y: 200, width: 200, height: 30), app: front))
+            }
+        }
+        if let focus = scene.focus { elements.append(focus) }
+        return AccessibilitySnapshot(app: front, windowTitle: scene.window == nil ? nil : scene.title, elements: elements,
+                                     capturedAt: Date(), focusedElement: scene.focus?.id)
+    }
+    func focusedElementNow(in app: AppRef) async throws -> ScreenElement? {
+        let scene = try await ask()
+        return scene.front?.pid == app.pid ? scene.focus : nil
+    }
+    func signs(of elements: [ElementID]) async -> (@Sendable () async -> [ElementSigns?])? {
+        { [self] in
+            guard let scene = try? await ask() else { return [nil, nil] }
+            return [scene.page, scene.target]
+        }
+    }
+    func observesChanges(of app: AppRef) -> Bool? { true }
+    func changes(for app: AppRef?) -> AsyncStream<AccessibilityChange> {
+        AsyncStream { continuation in
+            let id = UUID()
+            lock.withLock { listeners[id] = (app, continuation) }
+            continuation.onTermination = { [weak self] _ in self?.lock.withLock { self?.listeners[id] = nil } }
+        }
+    }
+    func element(at point: Point) async throws -> ScreenElement? { nil }
+    func perform(_ actionName: String, on element: ElementID) async throws {}
+    func setValue(_ value: String, on element: ElementID) async throws {}
+    func focus(_ element: ElementID) async throws {}
+}

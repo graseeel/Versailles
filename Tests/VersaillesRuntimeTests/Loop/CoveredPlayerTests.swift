@@ -156,6 +156,10 @@ struct CoveredPlayerTests {
         let harness = LoopTestHarness(
             observer: observer, router: FakeTurnRouter(routeHandler: { _, _ in .local(steps: [click]) }),
             gate: FakeStepGate { _, _ in .allow }, executor: FakeStepExecutor(customHandler: { await refusals.run($0) }))
+        // The scroll changes the screen too: it is not taken for what the click did.
+        let sign = LoopLatch()
+        await sign.open()
+        await observer.answerChange(.focus, on: sign)
         let turn = Task { await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("clica na aula 2")) }
         // The page takes a moment to come to rest after the wheel.
         #expect(await SignalWait.poll {
@@ -169,6 +173,8 @@ struct CoveredPlayerTests {
         if comesOut {
             #expect(steps == [click.action, .scroll(target: .focused, dx: 0, dy: -92), click.action], "\(steps)")
             #expect(targets.last??.frame?.minY == 548, "looked for where it has to be now")
+            #expect(await !sign.hasEntered, "the screen is read whole")
+            #expect(await harness.observer.reobserveActions.contains(click.action))
         } else {
             #expect(!steps.contains { if case .scroll = $0 { true } else { false } })
             #expect(await harness.observer.reobserveActions.first == .wait(milliseconds: 0), "nothing was sent: nothing to wait for")

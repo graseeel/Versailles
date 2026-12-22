@@ -154,6 +154,16 @@ struct ChainedStepsTests {
         await harness.coordinator.stop()
     }
 
+    @Test func whichNextStepsAreReadOnceTheApplicationIsReady() {
+        #expect(AfterStep.goesToTheFocus(.press(combo("escape", []))))
+        #expect(AfterStep.goesToTheFocus(.press(combo("down", []))))
+        #expect(AfterStep.goesToTheFocus(.scroll(target: .focused, dx: 0, dy: -100)))
+        // They act on the very element with the focus.
+        for key in ["return", "space", "delete"] { #expect(!AfterStep.goesToTheFocus(.press(combo(key, [])))) }
+        #expect(!AfterStep.goesToTheFocus(.press(combo("v", [.command]))))
+        #expect(!AfterStep.goesToTheFocus(.click(target: .element(ElementID(rawValue: "e1")), button: .left, count: 1)))
+    }
+
     @Test func whichNextStepsNeedNoElement() {
         #expect(AfterStep.needsNoElement(.press(combo("n", [.command]))))
         #expect(AfterStep.needsNoElement(.press(combo("q", [.command]))))

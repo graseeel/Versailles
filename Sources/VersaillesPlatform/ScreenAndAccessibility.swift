@@ -192,6 +192,37 @@ public enum AccessibilityActionError: Error, Hashable, Sendable {
     case notSent(ElementID, action: String)
 }
 
+/// What an element says of itself in one short question, to tell whether an action changed it. Never the text of a field.
+public struct ElementSigns: Hashable, Sendable {
+    /// The element is not there any more.
+    public var isGone: Bool
+    /// The address of a page (`PageAddress`), and whether it is all loaded.
+    public var address: UInt64?
+    public var isLoaded: Bool?
+    public var isSelected: Bool?
+    /// The state of a switch, and the name, as numbers that only tell one from another.
+    public var state: Double?
+    public var name: Int?
+
+    public init(isGone: Bool = false, address: UInt64? = nil, isLoaded: Bool? = nil, isSelected: Bool? = nil,
+                state: Double? = nil, name: Int? = nil) {
+        (self.isGone, self.address, self.isLoaded) = (isGone, address, isLoaded)
+        (self.isSelected, self.state, self.name) = (isSelected, state, name)
+    }
+
+    /// Whether `later` tells of a change. A page that ends loading was already on its way, and what only one of the two
+    /// knows says nothing.
+    public func changed(to later: ElementSigns) -> Bool {
+        func differ<Value: Equatable>(_ old: Value?, _ new: Value?) -> Bool {
+            guard let old, let new else { return false }
+            return old != new
+        }
+        if later.isGone { return !isGone }
+        return differ(address, later.address) || (isLoaded == true && later.isLoaded == false)
+            || differ(isSelected, later.isSelected) || differ(state, later.state) || differ(name, later.name)
+    }
+}
+
 public protocol AccessibilityReader: Sendable {
     /// Returns the frontmost application, when one exists; nil when unknown or when Versailles is in front.
     func frontmostApplication() async throws -> AppRef?
@@ -252,6 +283,10 @@ public protocol AccessibilityReader: Sendable {
     /// read in. `approved` itself may be gone: this is for a page that puts another field in its place. Nil for a secure
     /// or masked field, for a focus somewhere else, and from readers that cannot tell (the default).
     func pinFocused(inWindowOf approved: ScreenElement) async throws -> ScreenElement?
+    /// A way to ask those elements of the last reading, again and again, what they say of themselves: one short question
+    /// each, on the very elements, whatever is read meanwhile. In the order given, nil for one that does not answer.
+    /// Nil from readers that cannot (the default).
+    func signs(of elements: [ElementID]) async -> (@Sendable () async -> [ElementSigns?])?
     /// Whether `readWrittenField` can read at all; without it, nothing waits to read a field after writing.
     var readsWrittenFields: Bool { get }
 
@@ -265,6 +300,7 @@ public protocol AccessibilityReader: Sendable {
 
 extension AccessibilityReader {
     public func observesChanges(of app: AppRef) -> Bool? { nil }
+    public func signs(of elements: [ElementID]) async -> (@Sendable () async -> [ElementSigns?])? { nil }
     public func windowInFront(of app: AppRef, at point: Point?) async -> Rect? { nil }
     public func windowCover(over element: ScreenElement) async -> WindowCover? { nil }
     public func windowCover(overFrontWindowOf app: AppRef) async -> WindowCover? { nil }

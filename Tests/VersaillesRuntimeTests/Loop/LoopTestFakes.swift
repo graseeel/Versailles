@@ -188,6 +188,20 @@ actor FakeObserver: Observer {
         reobserveError = error
     }
 
+    /// The sign `firstChange` gives once the latch opens; nil: this observer cannot watch.
+    private var changeAnswer: (sign: ScreenChangeSign?, hold: LoopLatch)?
+    private(set) var watched: [ElementID?] = []
+    func answerChange(_ sign: ScreenChangeSign?, on latch: LoopLatch) { changeAnswer = (sign, latch) }
+    func watchBeforeAction(on target: ElementID?) async -> ScreenWatch? {
+        guard changeAnswer != nil else { return nil }
+        watched.append(target)
+        return ScreenWatch(before: ScreenLook(pid: 1), heard: 0, signs: nil)
+    }
+    func firstChange(since watch: ScreenWatch) async -> ScreenChangeSign? {
+        await changeAnswer?.hold.enterAndWait()
+        return changeAnswer?.sign
+    }
+
     /// What `glance` answers; nil: the screen has to be read in full.
     private var glanceAnswer: ObservationUpdate?
     func answerGlance(_ update: ObservationUpdate) { glanceAnswer = update }

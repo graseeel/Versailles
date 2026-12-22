@@ -24,10 +24,15 @@ struct SteppedObservationClock: ObservationClock {
     func run<Value: Sendable>(_ work: @Sendable () async throws -> Value) async rethrows -> Value {
         let running = Task {
             while !Task.isCancelled {
-                if let wake = time.nextWake, let event = events.next(until: wake) {
-                    time.advance(by: max(event.at - time.elapsed, .zero))
-                    await event.happens()
-                } else if !time.advanceToNextWake() {
+                // Asked once: who falls asleep after an empty answer would take time past an event nobody looked for.
+                if let wake = time.nextWake {
+                    if let event = events.next(until: wake) {
+                        time.advance(by: max(event.at - time.elapsed, .zero))
+                        await event.happens()
+                    } else {
+                        time.advanceToNextWake()
+                    }
+                } else {
                     try? await Task.sleep(for: .milliseconds(1))
                 }
                 await Task.yield()

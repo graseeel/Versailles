@@ -14,6 +14,8 @@ public enum ObservationSettleEvidence: Hashable, Sendable {
     case quietAfterChange
     /// After a change, two readings in a row said the same.
     case sameTwice
+    /// The application just brought forward was in front with its window and focus, the same before and after the reading.
+    case ready
     /// No settlement signal arrived before the configured ceiling.
     case timeout
     /// The calling task was cancelled while waiting.
@@ -320,6 +322,10 @@ public protocol DetailedObserver: Observer {
     /// The same; without the picture when nothing says a model will look at this screen. The next `currentObservation`
     /// then reads the screen again, with it.
     func reobserveDetailed(after action: Action, picture: Bool) async throws -> ScreenObservation
+    /// The same, after `app`, which was already running, was brought forward: the wait also ends once it is ready, that is
+    /// in front with its window and a focus, and still so after the reading. An application with no window yet, or that
+    /// changes it, keeps the whole wait.
+    func reobserveDetailed(after action: Action, picture: Bool, bringing app: AppRef) async throws -> ScreenObservation
     /// Emits measurements intended for the latency bench.
     func measurementEvents() async -> AsyncStream<ObservationMeasurement>
 }
@@ -327,6 +333,10 @@ public protocol DetailedObserver: Observer {
 extension DetailedObserver {
     public func reobserveDetailed(after action: Action, picture: Bool) async throws -> ScreenObservation {
         try await reobserveDetailed(after: action)
+    }
+
+    public func reobserveDetailed(after action: Action, picture: Bool, bringing app: AppRef) async throws -> ScreenObservation {
+        try await reobserveDetailed(after: action, picture: picture)
     }
 }
 

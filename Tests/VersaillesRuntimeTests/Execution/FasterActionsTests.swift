@@ -154,6 +154,40 @@ struct FasterActionsTests {
         #expect(result.duration >= trip)
     }
 
+    /// The last step of a request comes back once the click went out; the same trip and pulse end behind it, and the
+    /// cursor is off the screen before anyone may check another step.
+    @Test(.timeLimit(.minutes(1))) func theLastClickDoesNotWaitForTheCursorButTheNextCheckDoes() async {
+        let snapshot = makeSnapshot()
+        let guide = FakePointerGuide(holdTravel: true)
+        let executor = executor(reader: FakeAccessibilityReader(snapshots: [snapshot], frontmost: notes), guide: guide)
+        // Held mid-way: only not waiting for it lets this come back.
+        let back = LockedValue<ActionOutcome?>(nil)
+        let clicking = Task {
+            let result = await executor.executeLastStep(
+                step(.click(target: .element(button), button: .left, count: 1)), approvedTarget: target(button),
+                approvedDropTarget: nil, approvedApplication: nil, openURLWith: nil, scrollPoint: nil)
+            back.mutate { $0 = result.outcome }
+        }
+        guard await waitUntil({ back.value != nil }) else {
+            Issue.record("the step waited for the cursor")
+            guide.releaseTravel()
+            return await clicking.value
+        }
+        #expect(back.value == .success)
+        #expect(!guide.recordedCalls().contains(.finish))
+        let gone = LockedValue(false)
+        let checking = Task {
+            await executor.pointerGone()
+            gone.mutate { $0 = true }
+        }
+        #expect(await SignalWait.poll(every: .milliseconds(1)) { guide.recordedCalls().count == 1 })
+        #expect(!gone.value)
+        guide.releaseTravel()
+        await checking.value
+        #expect(guide.recordedCalls().suffix(2) == [.click, .finish])
+        await executor.pointerGone()
+    }
+
     @Test func aRealClickWaitsForTheCursorAtMost40Milliseconds() async {
         let snapshot = makeSnapshot()
         let reader = FakeAccessibilityReader(snapshots: [snapshot], frontmost: notes)

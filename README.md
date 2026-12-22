@@ -41,7 +41,7 @@ You add them in Settings. Keys are stored in the macOS Keychain.
 | Decisions (what to do next) | TypeSafe Jev, Google Gemini Decisions, or none (local commands only) |
 | Text (multi-step requests, writing, answers) | OpenAI, Anthropic, Google Gemini, OpenRouter, Ollama, LM Studio, QuebraGalho, any OpenAI- or Anthropic-compatible endpoint, your ChatGPT plan, or your Claude subscription through an installed Claude Code (after a risk notice) |
 | Speech to text | Apple Speech (on the Mac, macOS 26+), Parakeet Ultra (on the Mac, Apple Silicon, 25 languages including English and Portuguese, downloaded on request), or OpenAI (cloud) |
-| Spoken replies | The macOS voices or OpenAI, or turned off |
+| Spoken replies | Off until you turn them on in Settings; the macOS voices or OpenAI |
 
 ## Download
 

@@ -295,18 +295,21 @@ public struct TabSearch: Sendable {
         return parts[..<end].joined(separator: " - ")
     }
 
-    /// Whether `title` is that of the tab called `name`, and does not just mention it: it is the name, starts with it, or
-    /// ends with it as the site's part ("Cats - YouTube"). Spaces aside, as in `TabStrip.score`.
+    /// Whether `title` is that of the tab called `name`, and does not just mention it: its first or its last part is the
+    /// name ("Cats - YouTube"), or it is all one part that starts with the name and says little more ("YouTube Music").
+    /// "Gmail is down | The News" is another page. Spaces aside, as in `TabStrip.score`.
     static func isTitle(_ title: String, of name: [String]) -> Bool {
         let wanted = name.joined()
         guard !wanted.isEmpty else { return false }
         var parts = [title]
         for mark in [" - ", " – ", " — ", " | ", " · ", " • "] { parts = parts.flatMap { $0.components(separatedBy: mark) } }
         if parts.count > 1, let site = parts.last, TabStrip.words(site).joined() == wanted { return true }
-        return [TabStrip.words(title), comparable(title)].contains { words in
-            words.indices.contains { words[...$0].joined() == wanted }
+        return [TabStrip.words(parts[0]), comparable(parts[0])].contains { words in
+            words.indices.contains { words[...$0].joined() == wanted && words.count - $0 - 1 <= (parts.count > 1 ? 0 : wordsAfterTheName) }
         }
     }
+
+    private static let wordsAfterTheName = 2
 
     /// A title's words without a leading count of messages ("(3) Gmail").
     static func comparable(_ title: String) -> [String] {

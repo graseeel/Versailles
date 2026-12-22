@@ -36,8 +36,10 @@ struct PageScanCache {
         var first: Task<PageInstructionScan?, Never>
         /// The latest part, which counts everything read before it.
         var latest: PageInstructionScan?
-        /// The latest part read nothing new: what is missing does not answer.
-        var isStuck = false
+        /// Parts in a row that read nothing new. One may be a reading that lost its place and began again, and read as much
+        /// as the first; after two, what is missing does not answer.
+        var idleParts = 0
+        var isStuck: Bool { idleParts > 1 }
         var parts = 1
     }
 
@@ -68,7 +70,7 @@ struct PageScanCache {
         if let before = entry.latest?.assessment, before.probability > part.assessment.probability { part.assessment = before }
         if counts {
             entry.parts += 1
-            entry.isStuck = entry.latest?.elements == part.elements
+            entry.idleParts = entry.latest?.elements == part.elements ? entry.idleParts + 1 : 0
         }
         entry.latest = part
         entries[document] = entry

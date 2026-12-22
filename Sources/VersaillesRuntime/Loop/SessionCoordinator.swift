@@ -345,6 +345,8 @@ public actor SessionCoordinator {
     private var latestPartialText: String?
     /// Final text of the request being handled: the person's own words, used by the open-application rule.
     private var currentRequestText: String?
+    /// Who may have said `currentRequestText`, for the gate. Settled when the turn starts.
+    private var currentSpeaker = RequestSpeaker.person
     /// Applications explicitly tagged with `@` in the current turn (only the tagged ones, never the catalog).
     private var currentMentionedApplications: [MentionedApplication] = []
     /// The highest score of instructions aimed at the agent found in the screen text read during this
@@ -1076,6 +1078,8 @@ public actor SessionCoordinator {
         currentRequestText = continuedQuestion.map { asked in
             ([asked.request] + asked.exchanges.map(\.answer) + [transcript.text]).joined(separator: "\n")
         } ?? transcript.text
+        // An answer to the model's question is judged by how the answer came.
+        currentSpeaker = transcript.speaker
         // A new request starts a new reading: the previous turn's page score does not carry over here (the
         // gate's taint tracker keeps the session-wide record).
         turnScreenInstructionScore = 0
@@ -3376,6 +3380,7 @@ public actor SessionCoordinator {
             applicationNameFromUserRequest: nameFromRequest,
             userRequestText: currentRequestText,
             turnID: activeTurnID,
+            speaker: currentSpeaker,
             isWebPage: enrichment?.isWebPage ?? false
         )
     }

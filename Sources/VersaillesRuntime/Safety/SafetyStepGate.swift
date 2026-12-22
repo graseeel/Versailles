@@ -45,6 +45,8 @@ public struct SafetyStepGateInput: Sendable {
     public var userRequestText: String?
     /// The turn of those words (`StepGateContext.turnID`).
     public var turnID: UUID?
+    /// Who may have said those words (`StepGateContext.speaker`).
+    public var speaker: RequestSpeaker
     /// The enrichment's web-page signal: fields there count as connected even without an address.
     public var isWebPage: Bool
 
@@ -71,8 +73,10 @@ public struct SafetyStepGateInput: Sendable {
         applicationNameFromUserRequest: Bool = false,
         userRequestText: String? = nil,
         turnID: UUID? = nil,
+        speaker: RequestSpeaker = .person,
         isWebPage: Bool = false
     ) {
+        self.speaker = speaker
         self.isWebPage = isWebPage
         self.userRequestText = userRequestText
         self.turnID = turnID
@@ -195,6 +199,7 @@ public struct SafetyStepGate: StepGate {
             applicationNameFromUserRequest: context.applicationNameFromUserRequest,
             userRequestText: context.userRequestText,
             turnID: context.turnID,
+            speaker: context.speaker,
             isWebPage: context.isWebPage
         )
         return await evaluate(step: step, input: input)
@@ -346,7 +351,8 @@ public struct SafetyStepGate: StepGate {
                 applicationDisplayName: input.resolvedApplicationDisplayName,
                 applicationNameFromUserRequest: input.applicationNameFromUserRequest,
                 asksBefore: asksBefore,
-                requestText: requestText)
+                requestText: requestText,
+                speaker: input.speaker)
         }
         var evaluation = evaluate(input.userRequestText)
         if evaluation.verdict == .allow, step.origin == .planner, let turnID = input.turnID {

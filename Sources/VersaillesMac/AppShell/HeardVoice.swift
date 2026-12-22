@@ -30,11 +30,28 @@ public struct HeardVoice: InvocationVoiceControlling {
 
     /// Whether words heard in the open window, without the assistant's name, are for it. Decided on this Mac, before
     /// anything opens or leaves it: talk with somebody else in the room goes nowhere.
-    public static func isForTheAssistant(_ request: String, fastPath: FastPathEngine, locale: String) -> Bool {
+    ///
+    /// `soundPlaying`: another process of this Mac is playing sound (nil: it cannot tell, read as playing). The words may
+    /// then come from the loudspeaker, and only what does no harm passes: media, volume, scrolling, stopping, going
+    /// back, tabs and windows. The rest needs the name or the shortcut.
+    public static func isForTheAssistant(
+        _ request: String, fastPath: FastPathEngine, locale: String, soundPlaying: Bool?
+    ) -> Bool {
         let now = Date()
         let heard = Transcript(id: UUID(), text: request, isFinal: true, locale: locale,
                                startedAt: now, updatedAt: now, providerID: "apple-speech", origin: .openMicrophone)
-        return fastPath.evaluate(transcript: heard, sessionOpen: true, snapshot: nil, lastActionLine: nil).route != .ignore
+        let decision = fastPath.evaluate(transcript: heard, sessionOpen: true, snapshot: nil, lastActionLine: nil)
+        return soundPlaying == false ? decision.route != .ignore : decision.onlyMovesTheScreen(saying: request)
+    }
+
+    /// The same for a conversation the person opened, where the name is heard with the request: called by `names`, the
+    /// words pass whatever plays, and the safety gate asks before what cannot be taken back.
+    public static func isForTheConversation(
+        _ request: String, fastPath: FastPathEngine, locale: String, soundPlaying: Bool?, names: WakePhraseDetector
+    ) -> Bool {
+        if isForTheAssistant(request, fastPath: fastPath, locale: locale, soundPlaying: soundPlaying) { return true }
+        guard soundPlaying != false, case .match(_, _?) = names.evaluate(request, isFinal: true) else { return false }
+        return true
     }
 
     public func stopListening() async {

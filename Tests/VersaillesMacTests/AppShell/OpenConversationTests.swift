@@ -65,6 +65,9 @@ struct OpenConversationTests {
         private var holdNext = false
         private var gate: CheckedContinuation<Void, Never>?
 
+        /// Screen readings asked for.
+        private(set) var readings = 0
+        func beginSpeech(handsOverPartials: Bool) async { readings += 1 }
         func hold() { holdNext = true }
         func runTurn(transcript: Transcript) async {
             turns.append(transcript.text)
@@ -83,6 +86,7 @@ struct OpenConversationTests {
     private final class Keyboard {
         var taken = 0
         var released = 0
+        var front = "com.apple.Safari"
     }
 
     private struct Fixture {
@@ -104,13 +108,13 @@ struct OpenConversationTests {
                 present: {}, dismiss: {}, announce: { _ in },
                 releaseFocus: { [keyboard] in keyboard.released += 1 },
                 presentForVoice: {}, focusForTyping: { [keyboard] in keyboard.taken += 1 },
-                frontmostApplication: { "com.apple.Safari" })
+                frontmostApplication: { [keyboard] in keyboard.front })
             let fastPath = RoutingServices(registry: ProviderRegistry(),
                                            applications: InstalledAppsCatalog(initialApps: [])).fastPath
             controller.configureLiveSpeech(fastPath: fastPath)
             guard conversation else { return }
-            controller.configureConversation(window: OpenConversationTests.window) {
-                HeardVoice.isForTheAssistant($0, fastPath: fastPath, locale: "pt-BR")
+            controller.configureConversation(window: OpenConversationTests.window, soundPlaying: { false }) {
+                HeardVoice.isForTheAssistant($0, fastPath: fastPath, locale: "pt-BR", soundPlaying: $1)
             }
         }
 
@@ -307,6 +311,27 @@ struct OpenConversationTests {
         f.say("Agora rola pra cima.")
         await settle()
         #expect(await f.coordinator.turns.count == 2, "and its final does not run it again")
+        await f.controller.shutdown()
+    }
+
+    /// Read while the person speaks, as with the shortcut held, not after the final sentence.
+    @Test func theScreenIsReadWhenSpeechStartsAndWhenTheAppInFrontChanges() async {
+        let f = Fixture()
+        f.controller.open()
+        await wait { await f.coordinator.readings == 1 }
+        // The first words give the keyboard back, and the screen is read with their app in front.
+        f.say("hoje o dia", final: false)
+        await wait { await f.coordinator.readings == 2 }
+        #expect(f.keyboard.released == 1)
+        f.say("hoje o dia está", final: false)
+        await wait { await f.coordinator.readings == 3 }
+        #expect(f.keyboard.released == 1)
+        f.keyboard.front = "com.apple.Notes"
+        f.voice.emit(.transcript(Transcript(id: UUID(), text: "hoje o dia está bonito", isFinal: false,
+                                            locale: "pt-BR", startedAt: Date(), updatedAt: Date(), providerID: "test")))
+        await wait { await f.coordinator.readings == 4 }
+        #expect(await f.coordinator.readings == 4)
+        #expect(await f.coordinator.turns.isEmpty)
         await f.controller.shutdown()
     }
 

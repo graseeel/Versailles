@@ -190,7 +190,8 @@ final class AppComposition {
         controller.open = { [weak self] in self?.openForVoice($0) ?? false }
         controller.isForTheAssistant = { [installedApplications] request in
             let local = RoutingServices(registry: ProviderRegistry(), applications: installedApplications).fastPath
-            return HeardVoice.isForTheAssistant(request, fastPath: local, locale: WakeSettings.recognizerLocale())
+            return HeardVoice.isForTheAssistant(request, fastPath: local, locale: WakeSettings.recognizerLocale(),
+                                                soundPlaying: CoreAudioPlaybackProbe.anotherProcessIsAudible())
         }
         controller.personLeft = { [weak self] in
             // Called by voice and still listening: nobody is there to finish the sentence.
@@ -349,10 +350,16 @@ final class AppComposition {
                     // "Ativar escuta" asks to be listened to until told otherwise, whatever the open window after
                     // a call by name is set to. A held shortcut never becomes a conversation.
                     invocationWindow.isConversing = { [weak self] in self?.invocation?.isConversing == true }
-                    controller.configureConversation(window: WakeSettings.load().listeningDuration, isRequest: {
-                        HeardVoice.isForTheAssistant($0, fastPath: invoked.invocationFastPath,
-                                                     locale: WakeSettings.recognizerLocale())
-                    })
+                    let settings = WakeSettings.load(), names = WakePhraseDetector(settings: settings)
+                    // The first reading connects to the audio server: done now, away from the main thread.
+                    Task.detached(priority: .userInitiated) { _ = CoreAudioPlaybackProbe.anotherProcessIsAudible() }
+                    controller.configureConversation(
+                        window: settings.listeningDuration, soundPlaying: { CoreAudioPlaybackProbe.anotherProcessIsAudible() },
+                        isRequest: {
+                            HeardVoice.isForTheConversation($0, fastPath: invoked.invocationFastPath,
+                                                            locale: WakeSettings.recognizerLocale(), soundPlaying: $1,
+                                                            names: names)
+                        })
                 }
                 await controller.prepareVoice()
                 let stream = await events.subscribe()

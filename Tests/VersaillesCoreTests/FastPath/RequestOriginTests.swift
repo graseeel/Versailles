@@ -204,7 +204,7 @@ struct LiveSpeechUnreadClauseTests {
     func readClausesStillRunEarly() {
         var coordinator = make()
         let requests = speak(["take me to X, rola pra baixo, sobe"], into: &coordinator)
-        #expect(ran(requests).map(\.text) == ["take me to X", "rola pra baixo"])
+        #expect(ran(requests).map(\.text) == ["take me to X", "rola pra baixo", "sobe"])
         #expect(ran(requests).allSatisfy { $0.origin == .shortcut })
     }
 

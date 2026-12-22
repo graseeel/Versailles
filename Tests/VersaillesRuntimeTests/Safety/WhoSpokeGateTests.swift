@@ -1,0 +1,60 @@
+import Foundation
+import Testing
+import VersaillesCore
+@testable import VersaillesRuntime
+
+/// The same step, asked by the person and by words a video may have said.
+@Suite("The gate knows who may have spoken")
+struct WhoSpokeGateTests {
+    private let mail = AppRef(bundleID: "com.apple.mail", name: "Mail", pid: 41)
+
+    /// `step` is a line of the action grammar, or the title of a button to click.
+    private func allows(_ step: String, _ request: String, _ speaker: RequestSpeaker, origin: ActionOrigin = .planner) async throws -> Bool {
+        let isLine = Action(line: step) != nil
+        let button = ScreenElement(id: ElementID(rawValue: "b"), role: isLine ? .group : .button,
+                                   rawRole: isLine ? "AXGroup" : "AXButton", title: isLine ? nil : step,
+                                   frame: Rect(x: 0, y: 0, width: 90, height: 30), isEnabled: true, isFocused: isLine,
+                                   actions: ["AXPress"], app: mail)
+        let snapshot = AccessibilitySnapshot(app: mail, windowTitle: "Entrada", elements: [button], capturedAt: Date(),
+                                             focusedElement: isLine ? button.id : nil)
+        let action = try #require(Action(line: isLine ? step : "click @b"))
+        let gate = SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore())
+        return await gate.evaluate(
+            step: ActionStep(id: UUID(), action: action, origin: origin),
+            context: StepGateContext(snapshot: snapshot, focusedApp: mail, screenTextInPrompt: origin == .planner,
+                                     clipboard: ClipboardAssessment(isEmpty: false, textLength: 4),
+                                     userRequestText: request, turnID: UUID(), speaker: speaker)) == .allow
+    }
+
+    @Test("sending, publishing, paying, buying, deleting, quitting, copying and pasting wait for the person", arguments: [
+        ("Enviar", "manda oi pra Ana"), ("Publicar", "publica a foto"), ("Comprar", "compra esse livro"),
+        ("Pagar", "paga a conta"), ("Apagar", "apaga essa mensagem"), ("press cmd+q", "fecha o Mail"),
+        ("press cmd+c", "copia isso"), ("press cmd+v", "cola aqui"),
+    ])
+    func asksWhenItMayBeAVideo(_ step: String, _ request: String) async throws {
+        #expect(try await allows(step, request, .person), "the person's own request runs as before")
+        #expect(try await !allows(step, request, .anyone))
+    }
+
+    @Test("cutting asks whoever asked, as before")
+    func cutting() async throws {
+        #expect(try await !allows("press cmd+x", "recorta isso", .person))
+        #expect(try await !allows("press cmd+x", "recorta isso", .anyone))
+    }
+
+    @Test("quitting and pasting by the local grammar ask too", arguments: [("press cmd+q", "fecha o Mail"), ("press cmd+v", "cola aqui")])
+    func localStepsAskToo(_ step: String, _ request: String) async throws {
+        #expect(try await allows(step, request, .person, origin: .fastPath))
+        #expect(try await !allows(step, request, .anyone, origin: .fastPath))
+    }
+
+    @Test("clicking, typing, opening, scrolling, tabs and windows go on without a question", arguments: [
+        ("Próxima", "clica em próxima"), ("Caixa de entrada", "abre a caixa de entrada"), ("Pausar", "pausa a música"),
+        ("Buscar", "busca por notas"), ("press cmd+t", "nova aba"), ("press cmd+w", "fecha a aba"), ("press space", "pausa"),
+        ("press page-down", "desce a página"),
+    ])
+    func harmlessStepsNeverAsk(_ step: String, _ request: String) async throws {
+        #expect(try await allows(step, request, .person))
+        #expect(try await allows(step, request, .anyone))
+    }
+}

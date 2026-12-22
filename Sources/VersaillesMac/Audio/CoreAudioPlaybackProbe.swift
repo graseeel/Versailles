@@ -3,8 +3,12 @@ import CoreAudio
 import Foundation
 import VersaillesPlatform
 
-/// Asks Core Audio which processes are running output, the assistant's own, calls and games left out. Property
-/// reads only: no tap, no permission prompt and no sound.
+/// Asks Core Audio which processes are running output, the assistant's own left out. Property reads only: no tap, no
+/// permission prompt and no sound.
+///
+/// Two questions, with two answers. `isAudioPlaying`: is there something to pause? Calls and games are left out.
+/// `anotherProcessIsAudible`: could a voice in the microphone have come out of this Mac? Any process counts: whoever is
+/// on the other side of a call is not the person either.
 ///
 /// A call is a known call app, or any process that also has the microphone open (a meeting in a browser). A game
 /// is what says so in its category, or runs from Steam's folder.
@@ -15,13 +19,41 @@ public struct CoreAudioPlaybackProbe: MediaPlaybackProbing {
 
     public func isAudioPlaying() async -> Bool? {
         guard #available(macOS 14.2, *) else { return nil }
-        guard let processes = Self.processObjects() else { return nil }
-        let ownPID = ProcessInfo.processInfo.processIdentifier
-        return processes.contains { process in
-            Self.value(of: process, kAudioProcessPropertyIsRunningOutput) == UInt32(1)
-                && Self.value(of: process, kAudioProcessPropertyPID).map { pid_t(bitPattern: $0) } != ownPID
-                && Self.isMedia(process)
+        return Self.processObjects()?.contains { Self.counts(Self.output(of: $0), as: .media) { Self.isMedia($0) } }
+    }
+
+    /// Whether any process but this one is sending sound out, calls and games included; nil when the system cannot say.
+    /// Synchronous: about a millisecond, once the first reading of the process connected to the audio server.
+    public static func anotherProcessIsAudible() -> Bool? {
+        guard #available(macOS 14.2, *) else { return nil }
+        return processObjects()?.contains { counts(output(of: $0), as: .anySound) { isMedia($0) } }
+    }
+
+    enum Question { case media, anySound }
+
+    struct ProcessOutput {
+        var process: AudioObjectID = 0
+        var pid: pid_t?
+        var isRunning: Bool
+    }
+
+    /// Whether the output of one process answers yes. `isMedia` is only asked for `.media`: it looks the app up.
+    static func counts(
+        _ output: ProcessOutput, as question: Question,
+        ownPID: pid_t = ProcessInfo.processInfo.processIdentifier, isMedia: (AudioObjectID) -> Bool
+    ) -> Bool {
+        guard output.isRunning, output.pid != ownPID else { return false }
+        return switch question {
+        case .anySound: true
+        case .media: isMedia(output.process)
         }
+    }
+
+    @available(macOS 14.2, *)
+    private static func output(of process: AudioObjectID) -> ProcessOutput {
+        ProcessOutput(process: process,
+                      pid: value(of: process, kAudioProcessPropertyPID).map { pid_t(bitPattern: $0) },
+                      isRunning: value(of: process, kAudioProcessPropertyIsRunningOutput) == UInt32(1))
     }
 
     @available(macOS 14.2, *)

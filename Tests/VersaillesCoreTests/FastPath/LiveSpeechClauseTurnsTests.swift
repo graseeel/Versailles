@@ -175,14 +175,12 @@ struct LiveSpeechClauseTurnsTests {
         #expect(final[0].skippedClauses == 2)
     }
 
-    @Test func aScrollSaidLastRunsAfterAPause() {
+    @Test func aScrollSaidLastRunsOnceItsWordsHoldStill() {
         var (coordinator, advance) = makeCoordinator()
         _ = coordinator.ingest(transcript("rola pra baixo"))
         advance(LiveSpeechSegmenter.stabilityDelay)
-        #expect(coordinator.poll().isEmpty)
-        advance(LiveSpeechSegmenter.pauseDelay)
         let paused = coordinator.poll()
-        guard case let .immediate(scroll)? = paused.first?.kind else { Issue.record("no scroll after a pause"); return }
+        guard case let .immediate(scroll)? = paused.first?.kind else { Issue.record("no scroll"); return }
         #expect(scroll.text == "rola pra baixo")
         #expect(paused[0].clause == .scroll)
     }

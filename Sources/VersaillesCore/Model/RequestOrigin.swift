@@ -19,3 +19,20 @@ public enum RequestOrigin: String, Hashable, Codable, Sendable, CaseIterable {
     /// The person called the assistant for these words: they are a request, whatever their first word.
     public var isDeliberate: Bool { self != .openMicrophone }
 }
+
+/// Whether this Mac was playing sound while an open conversation heard some words.
+///
+/// The person opened that microphone and asked to be listened to, so in silence the words are theirs. While another
+/// process plays, they may be what the loudspeaker said.
+public enum ConversationSound: String, Hashable, Codable, Sendable {
+    case silence
+    case playing
+}
+
+/// Who the safety gate may take the words of a request for.
+public enum RequestSpeaker: String, Hashable, Codable, Sendable {
+    /// The person at this Mac.
+    case person
+    /// Possibly a video, a call or somebody else in the room.
+    case anyone
+}

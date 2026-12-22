@@ -212,6 +212,20 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
             return .steps(steps, metrics: metrics, route: .local)
         }
 
+        // A search and then an order on its results: the search page opens now and the loop goes on (`SearchThenOrder`).
+        if fast.route != .ignore, !fast.stop, fast.intent == nil, fast.clarification == nil,
+           let page = searchPage(before: transcript, fast: fast, on: snapshot),
+           SearchThenOrder(page: page, request: transcript.text) != nil {
+            let action = Action.openURL(page)
+            let step = ActionStep(
+                id: UUID(), action: action, rationale: SearchThenOrder.rationale, origin: .fastPath,
+                provenance: Self.provenance(for: action, snapshot: snapshot,
+                                            snapshotGeneration: context.snapshotGeneration)
+            )
+            metrics.totalDuration = started.duration(to: clock.now)
+            return .steps([step], metrics: metrics, route: .local)
+        }
+
         // Something to play, named: the video search opens now and the loop presses the result (`PlayByName`).
         if fast.route != .ignore, !fast.stop, fast.intent == nil,
            let play = PlayByName.read(transcript, front: snapshot?.app, windowTitle: snapshot?.windowTitle),
@@ -438,6 +452,34 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
             )]
         }
         return decisionBatchBuilder.localSteps(transcript: transcript, snapshot: snapshot, snapshotGeneration: generation)
+    }
+
+    /// The search of a named site that comes before a second order ("pesquisa X no <site> e clica …"); nil for any
+    /// other request. The words alone say it, so it needs no screen.
+    func siteSearch(before transcript: Transcript) -> URL? {
+        guard let split = NextOrder.split(transcript.text) else { return nil }
+        var head = transcript
+        head.text = split.head
+        let decision = fastPath.evaluate(transcript: head, sessionOpen: true, snapshot: nil, lastActionLine: nil)
+        guard decision.route == .local, decision.actions.count == 1, case let .openURL(page) = decision.actions[0],
+              SearchThenOrder(page: page, request: transcript.text) != nil else { return nil }
+        return page
+    }
+
+    /// The search results a request with a second order asks for first: of a site of the table, or of the web when
+    /// no site is named and the screen has no search of its own for it. Nil for any other request.
+    private func searchPage(
+        before transcript: Transcript, fast: FastPathDecision, on snapshot: AccessibilitySnapshot?
+    ) -> URL? {
+        guard let split = NextOrder.split(transcript.text) else { return nil }
+        if fast.actions.count == 1, case let .openURL(page) = fast.actions[0] { return page }
+        guard fast.actions.isEmpty else { return nil }
+        if let page = siteSearch(before: transcript) { return page }
+        var head = transcript
+        head.text = split.head
+        guard let query = fastPath.webSearchQuery(in: head),
+              case let .page(page) = WebSearchRouting.place(for: query, utterance: head.text, on: snapshot) else { return nil }
+        return page
     }
 
     // MARK: - Speculation

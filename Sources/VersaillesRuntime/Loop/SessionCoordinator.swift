@@ -2194,6 +2194,12 @@ public actor SessionCoordinator {
                             executedSteps: &executedSteps, generation: generation)
             return nil
         }
+        if let step = steps.first, step.rationale == SearchThenOrder.rationale, case let .openURL(page) = step.action,
+           let chain = SearchThenOrder(page: page, request: transcript.text) {
+            await searchThenOrder(chain, opening: step, transcript: transcript, turnDeadline: turnDeadline,
+                                  executedSteps: &executedSteps, generation: generation)
+            return nil
+        }
         // The tab a close by name is about, as it was on the screen the request was routed from.
         let tabToClose = steps.contains { $0.rationale == TabCommands.closeRationale }
             ? elementPressed(by: steps.first?.action) : nil
@@ -2385,6 +2391,95 @@ public actor SessionCoordinator {
         launchDetachedTeardownIfActive(generation: generation)
         await emitTiming(stage: .turnFinished, detail: "done")
         await transition(to: .idle, detail: nil, expectedGeneration: generation)
+    }
+
+    /// Opens the search, presses the result asked by position and hands the model only what has no local way.
+    private func searchThenOrder(
+        _ chain: SearchThenOrder, opening: ActionStep, transcript: Transcript,
+        turnDeadline: ContinuousClock.Instant, executedSteps: inout Int, generation: UInt64
+    ) async {
+        if !wasDoneWhileSpeaking(opening) {
+            let opened = await runSingleStep(
+                opening, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation,
+                reobserveAfter: false)
+            guard await goesOn(after: opened, generation: generation) else { return }
+        }
+
+        let pick = chain.pick
+        var watch = pick.map { SearchThenOrder.Watch(chain, $0.reference) }
+        let ceiling = min(turnDeadline, timeSource.now().advanced(by: SearchThenOrder.resultsWait))
+        var chosen: ElementID?
+        var readings = 0
+        watching: while canContinueGeneration(generation) {
+            if let update = try? await dependencies.observer.readNow(), canContinueGeneration(generation) {
+                currentObservation = update
+                readings += 1
+                switch watch?.read(update.snapshot) {
+                case let .chosen(element):
+                    chosen = element
+                    break watching
+                case .none?:
+                    break watching
+                case .waiting:
+                    break
+                case nil:
+                    // No position asked: the model only needs the page to be there.
+                    if chain.showsResults(update.snapshot) { break watching }
+                }
+            }
+            guard timeSource.now() < ceiling,
+                  (try? await timeSource.sleep(timeSource.now().advanced(by: SearchThenOrder.pollInterval))) != nil
+            else { break }
+        }
+        guard canContinueGeneration(generation) else { return }
+        let why = chosen == nil ? " reason=\(watch?.miss ?? "noPosition")" : ""
+        diagnose("search then order chosen=\(chosen == nil ? "no" : "yes") readings=\(readings)\(why)")
+
+        var left = chain.orders
+        if let chosen {
+            let pressed = await runSingleStep(
+                step(on: .click(target: .element(chosen), button: .left, count: 1), origin: .planner),
+                turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation,
+                reobserveAfter: false)
+            if case .failure(_, _, _, false) = pressed {
+                // The press did not happen and nothing refused it: the whole order is still to do.
+            } else {
+                guard await goesOn(after: pressed, generation: generation) else { return }
+                guard let after = pick?.after else {
+                    launchDetachedTeardownIfActive(generation: generation)
+                    await emitTiming(stage: .turnFinished, detail: "done")
+                    await transition(to: .idle, detail: nil, expectedGeneration: generation)
+                    return
+                }
+                left = after
+            }
+            _ = await readScreenAnew(generation: generation)
+            guard canContinueGeneration(generation) else { return }
+        }
+        var rest = transcript
+        rest.text = left
+        // What is left may have a local way of its own ("rola pra baixo", "em tela cheia").
+        if let steps = await localSteps(for: rest) {
+            _ = await executeBatchRoute(
+                transcript: rest, steps: steps, spokenReply: nil, turnDeadline: turnDeadline,
+                executedSteps: &executedSteps, mayRedecide: false, generation: generation)
+            return
+        }
+        await handOffToPlanner(transcript: rest, turnDeadline: turnDeadline, executedSteps: &executedSteps,
+                               generation: generation, note: SearchThenOrder.resultsNote)
+    }
+
+    /// The router's own steps for words that need no model, on the screen in hand; nil when they do.
+    private func localSteps(for transcript: Transcript) async -> [ActionStep]? {
+        guard let local = dependencies.router as? any LeftoverRouting, local.hasLocalPath(transcript) else { return nil }
+        let observation = currentObservation
+        let context = RoutingContext(
+            snapshot: typedIntoHiddenFields.annotating(observation?.snapshot), screenImage: observation?.image,
+            history: await currentTurnHistory(), sessionOpen: true, snapshotGeneration: observation?.generation,
+            screenImageFrameInPoints: observation?.imageFrameInPoints, observationMetadata: observation?.metadata)
+        guard case let .local(steps, _)? = try? await dependencies.router.route(
+            transcript: transcript, context: context), !steps.isEmpty else { return nil }
+        return steps
     }
 
     /// A step on the screen in hand.

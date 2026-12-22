@@ -58,4 +58,29 @@ struct HeardVoiceTests {
             #expect(!HeardVoice.isForTheAssistant(talk, fastPath: fast, locale: "pt-BR", soundPlaying: false), "\(talk)")
         }
     }
+
+    @Test("the open window goes on with the request before, over sound and in silence, and only with that", arguments: [true, false, nil] as [Bool?])
+    func theOpenWindowGoesOnWithTheLastRequest(playing: Bool?) {
+        let fast = FastPathEngine()
+        func passes(_ text: String, after line: String?, _ locale: String = "pt-BR") -> Bool {
+            HeardVoice.isForTheAssistant(text, fastPath: fast, locale: locale, soundPlaying: playing, lastActionLine: line)
+        }
+        for text in ["mais 10 segundos", "10 segundos pra frente", "menos 10 segundos"] { #expect(passes(text, after: nil), "\(text)") }
+        for text in ["another 10 seconds", "10 more seconds"] { #expect(passes(text, after: nil, "en-US"), "\(text)") }
+        for text in ["mais 10", "mais um minuto", "mais", "só mais um pouquinho", "de novo", "outra vez", "volta 5", "volta um pouco", "again", "a bit more"] {
+            #expect(passes(text, after: "skip 10"), "\(text)")
+        }
+        for line in ["volume 2", "press cmd+equal", "scroll focused 0,-400"] {
+            for text in ["mais", "mais um pouco", "de novo"] { #expect(passes(text, after: line), "\(text) after \(line)") }
+        }
+        for line in ["track next media", "press cmd+z", "tab switched"] {
+            for text in ["de novo", "mais uma", "mais uma vez"] { #expect(passes(text, after: line), "\(text) after \(line)") }
+        }
+        for text in ["mais", "mais um pouco", "de novo", "outra vez", "again", "mais 10", "mais uma"] { #expect(!passes(text, after: nil), "\(text)") }
+        for text in ["mais 10 reais", "mais um pouco de café?", "de novo isso", "mais uma pessoa vem hoje", "mais um pouco?"] {
+            for line in [nil, "skip 10", "volume 2", "press cmd+z", "scroll focused 0,-400"] as [String?] {
+                #expect(!passes(text, after: line), "\(text) after \(line ?? "nothing")")
+            }
+        }
+    }
 }

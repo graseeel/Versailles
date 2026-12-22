@@ -13,6 +13,10 @@ public enum OpenMicrophoneFilter {
         if words.count > 1, ["nao", "no"].contains(words[0]), text.dropFirst(words[0].count).first == "," { words.removeFirst() }
         while let first = words.first, words.count > 1, leadIns.contains(first) { words.removeFirst() }
         guard let first = words.first else { return false }
+        // "Quanto mais cedo melhor" is a saying, not a question.
+        if words.starts(with: ["quanto", "mais"]) { return false }
+        // Something to repeat makes it local; without it, "de novo" is part of a talk.
+        if FollowUpRequest.opensAsRepeat(words) { return route == .local || isAChangeOfSize(words) }
         let reading = StandaloneQuestion.reading(words.joined(separator: " ") + (text.hasSuffix("?") ? "?" : ""))
         if reading == .forTheAssistant { return true }
         let isDictation = dictating.contains(first)
@@ -61,6 +65,8 @@ public enum OpenMicrophoneFilter {
            next.hasSuffix("r") || first == "go" && ["get", "ask", "wash", "play", "outside", "upstairs", "downstairs", "home", "to"].contains(next) {
             return !["chover", "nevar", "ventar", "ter", "fazer"].contains(next) && Set(words).isDisjoint(with: screenThings)
         }
+        // A person comes back early or late; a page only goes back.
+        if ["volta", "volte"].contains(first), !Set(words).isDisjoint(with: ["cedo", "tarde"]) { return true }
         // "stop kicking the chair", but "stop scrolling".
         let stopped = first == "stop" ? next : first == "para" && next == "de" ? third : ""
         if stopped.hasSuffix("ing") || stopped.hasSuffix("r") {

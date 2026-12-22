@@ -36,7 +36,13 @@ enum MediaCommands {
     static func intent(words input: [String]) -> ScreenIntent? {
         let words = trimmingSoftTail(expandingFullScreen(input))
         guard !words.isEmpty else { return nil }
-        return continuousScroll(words) ?? fullScreen(words) ?? leaveMedia(words) ?? media(words)
+        // "só mais 10 segundos" and "just 10 more seconds" ask somebody to wait.
+        return order(words) ?? (["so", "just"].contains(input.first) ? nil : bareSkip(words))
+    }
+
+    /// The same, for what has a word of its own at the start.
+    private static func order(_ words: [String]) -> ScreenIntent? {
+        continuousScroll(words) ?? fullScreen(words) ?? leaveMedia(words) ?? media(words)
             ?? volume(words) ?? track(words) ?? seekTo(words) ?? skip(words) ?? seek(words)
     }
 
@@ -53,10 +59,14 @@ enum MediaCommands {
     }
 
     /// Whether speech starts with a screen command ("tela cheia, rola pra baixo"): such speech is for the
-    /// assistant in an open session, even if the rest is another command.
+    /// assistant in an open session, even if the rest is another command. A time with no verb counts only when it is
+    /// all that was said: "mais 10 segundos de paciência" starts with none.
     static func startsWithIntent(words: [String]) -> Bool {
         guard words.count >= 1 else { return false }
-        return (1...min(words.count, 8)).contains { intent(words: Array(words.prefix($0))) != nil }
+        return intent(words: words) != nil || (1...min(words.count, 8)).contains {
+            let start = trimmingSoftTail(expandingFullScreen(Array(words.prefix($0))))
+            return !start.isEmpty && order(start) != nil
+        }
     }
 
     // MARK: - Pieces
@@ -66,7 +76,7 @@ enum MediaCommands {
         words.flatMap { $0 == "fullscreen" ? ["full", "screen"] : [$0] }
     }
 
-    private static func trimmingSoftTail(_ words: [String]) -> [String] {
+    static func trimmingSoftTail(_ words: [String]) -> [String] {
         var result = words
         while let last = result.last, softTail.contains(last), result.count > 1 { result.removeLast() }
         // Lead-ins the engine does not strip ("just", "por favor" kept by a different order).
@@ -385,6 +395,48 @@ enum MediaCommands {
             return .skip(seconds: back ? -length.seconds : length.seconds)
         }
         return nil
+    }
+
+    enum Way { case forward, back, more, less }
+
+    /// A length of time with no verb, and what it says of the way: "mais 10 segundos", "10 more seconds", "menos um
+    /// minuto", "10 segundos pra frente". Nil without any ("10 segundos"), and for "10 minutos atrás", which tells when.
+    static func length(_ input: [String]) -> (seconds: Int, way: Way)? {
+        var words = input, way: Way?
+        if words.count >= 3, count(words[0]) != nil, words[1] == "more" {
+            way = .more
+            words.remove(at: 1)
+        } else if let first = words.first, words.count >= 2, ["mais", "menos", "another"].contains(first) {
+            way = first == "menos" ? .less : .more
+            // "another minute" is one.
+            if first == "another", unit(words[1]) != nil { words[0] = "one" } else { words.removeFirst() }
+        }
+        guard let length = duration(words, at: 0) else { return nil }
+        switch words[length.end...].joined(separator: " ") {
+        case "": break
+        case "a mais", "mais", "more": way = way ?? .more
+        case "a menos": way = .less
+        case "pra frente", "para frente", "para a frente", "adiante", "forward", "ahead": way = .forward
+        case "pra tras", "para tras", "back", "backward", "backwards": way = .back
+        default: return nil
+        }
+        return way.map { (length.seconds, $0) }
+    }
+
+    /// Fewer seconds than this, with no verb and nothing to go on with, are a way to ask for patience ("mais um segundo").
+    private static let shortestBareSkip = 5
+
+    /// "mais 10 segundos" and "10 segundos pra frente", said with nothing before them. "Mais cinco minutos" is what people
+    /// tell each other, so with no direction only seconds count; after a skip, `FollowUpRequest` takes any time.
+    private static func bareSkip(_ words: [String]) -> ScreenIntent? {
+        guard let length = length(words) else { return nil }
+        switch length.way {
+        case .forward: return .skip(seconds: length.seconds)
+        case .back: return .skip(seconds: -length.seconds)
+        case .more, .less:
+            guard length.seconds >= shortestBareSkip, words.allSatisfy({ (unit($0) ?? 1) == 1 }) else { return nil }
+            return .skip(seconds: length.way == .more ? length.seconds : -length.seconds)
+        }
     }
 
     /// "vai para 1:30", "vai para o minuto 2", "go to 1 minute 20".

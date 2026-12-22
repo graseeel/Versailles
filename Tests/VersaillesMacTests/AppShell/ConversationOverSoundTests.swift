@@ -55,8 +55,9 @@ struct ConversationOverSoundTests {
         let controller: InvocationPanelController
         let mac: Mac
 
-        /// `measured`: what the microphone says of each final.
-        @MainActor init(plays: Bool?, measured: @escaping (Transcript) -> MeasuredVoice? = { _ in nil }) {
+        /// `measured`: what the microphone says of each final. `recentLine`: what the request before left to go on with.
+        @MainActor init(plays: Bool?, measured: @escaping (Transcript) -> MeasuredVoice? = { _ in nil },
+                        recentLine: @escaping @Sendable () -> String? = { nil }) {
             let mac = Mac(plays)
             self.mac = mac
             let model = InvocationPanelModel()
@@ -70,11 +71,12 @@ struct ConversationOverSoundTests {
                 InstalledApp(displayName: "Notas", bundleID: "com.apple.Notes", path: "/System/Applications/Notes.app")
             ])).fastPath
             let names = WakePhraseDetector(phrases: ["Versailles"])
-            controller.configureLiveSpeech(fastPath: fast, applicationNames: { ["Notas"] })
+            controller.configureLiveSpeech(fastPath: fast, applicationNames: { ["Notas"] }, recentLine: recentLine)
             controller.configureConversation(window: .seconds(60), soundPlaying: { mac.playing() }, isRequest: {
-                HeardVoice.isForTheConversation($0, fastPath: fast, locale: "pt-BR", soundPlaying: $1, names: names)
+                HeardVoice.isForTheConversation($0, fastPath: fast, locale: "pt-BR", soundPlaying: $1, names: names, lastActionLine: recentLine())
             }, hintOverSound: {
-                HeardVoice.hintOverSound(for: $0, fastPath: fast, locale: "pt-BR", phrases: ["Versailles"], preferredLanguages: ["pt-BR"])
+                HeardVoice.hintOverSound(for: $0, fastPath: fast, locale: "pt-BR", phrases: ["Versailles"], preferredLanguages: ["pt-BR"],
+                                         lastActionLine: recentLine())
             }, saidByName: { names.wordsAfterTheName(in: $0) }, measure: measured)
         }
 
@@ -261,6 +263,29 @@ struct ConversationOverSoundTests {
                                                             updatedAt: now, providerID: "test"))
         #expect(answer.conversation == .playing && !answer.isJudgedRequest)
         #expect(answer.speaker(soundPlaying: false) == .loudspeaker)
+        await f.controller.shutdown()
+    }
+
+    @Test("a conversation goes on with the request before, over sound and in silence", arguments: [true, false])
+    func goingOnWithTheLastRequest(plays: Bool) async {
+        let f = Fixture(plays: plays, recentLine: { "skip 10" })
+        f.controller.open()
+        f.say("avança 10 segundos")
+        let said = ["mais 10 segundos", "mais 10", "volta 5", "de novo"]
+        for words in said { f.say(words) }
+        #expect(await f.turns().map(\.text) == ["avança 10 segundos"] + said)
+        for talk in ["mais 10 reais", "mais um pouco de café?", "de novo isso", "mais uma pessoa vem hoje", "mais um pouco?"] { f.say(talk) }
+        #expect(await f.turns().count == said.count + 1)
+        await f.controller.shutdown()
+    }
+
+    @Test("with nothing to go on with, a conversation leaves the same words alone")
+    func nothingToGoOnWith() async {
+        let f = Fixture(plays: false)
+        f.controller.open()
+        f.say("avança 10 segundos")
+        for words in ["mais", "mais um pouco", "de novo", "mais 10"] { f.say(words) }
+        #expect(await f.turns().map(\.text) == ["avança 10 segundos"])
         await f.controller.shutdown()
     }
 

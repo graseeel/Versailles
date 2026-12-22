@@ -71,7 +71,12 @@ final class AppComposition {
     private var requestMade = false
     /// Something else has the pill (the menu's demonstration): a call by voice does not open then.
     var acceptsVoiceCalls: () -> Bool = { true }
-    private lazy var openMicrophone = OpenMicrophoneIndicator(end: { [weak self] in self?.wake?.endWindow() })
+    /// Until when the open window listens; nil when there is none.
+    private var windowEnds: ContinuousClock.Instant?
+    private lazy var openMicrophone = OpenMicrophoneIndicator(end: { [weak self] in
+        self?.assembly.recentRequest.forget()
+        self?.wake?.endWindow()
+    })
     private let installedApplications = InstalledAppsCatalog()
     private lazy var applicationsMonitor = InstalledApplicationsMonitor(
         catalog: installedApplications, source: SpotlightInstalledApplicationSource())
@@ -301,10 +306,12 @@ final class AppComposition {
             soundPlaying: { CoreAudioPlaybackProbe.anotherProcessIsAudible() },
             closesMicrophoneFirst: UserDefaults.standard.bool(forKey: WakeController.closesMicrophoneFirstKey)))
         controller.open = { [weak self] in self?.openForVoice($0) ?? false }
-        controller.isForTheAssistant = { [installedApplications] request, playing in
+        controller.isForTheAssistant = { [installedApplications, recent = assembly.recentRequest] request, playing in
             let local = RoutingServices(registry: ProviderRegistry(), applications: installedApplications).fastPath
-            return HeardVoice.isForTheAssistant(request, fastPath: local, locale: WakeSettings.recognizerLocale(),
-                                                soundPlaying: playing)
+            return recent.accepts {
+                HeardVoice.isForTheAssistant(request, fastPath: local, locale: WakeSettings.recognizerLocale(),
+                                             soundPlaying: playing, lastActionLine: $0)
+            }
         }
         controller.measure = { VoiceInTheRoom.measure(inTheWindow: $0) }
         controller.personLeft = { [weak self] in
@@ -316,6 +323,9 @@ final class AppComposition {
             // Listening without the name, the music must never count as the person.
             WakeEngineAudioSource.openWindowChanged(isOpen: until != nil)
             guard let self else { return }
+            // It also closes for each request, which may go on with the one before; only its end takes that away.
+            if until == nil, let windowEnds, windowEnds <= .now { assembly.recentRequest.forget() }
+            windowEnds = until
             guard let until else { openMicrophone.hide(); return }
             openMicrophone.show(until: until, total: WakeSettings.load().followUpSeconds, belowPill: overlay.isPresenting,
                                 pillHeight: overlay.presentedHeight)
@@ -483,9 +493,10 @@ final class AppComposition {
                     microphoneCircumstances: { MicrophoneCircumstances.current() })
                 // Live speech acts while the shortcut is held, and there is no key to release here.
                 if activation == nil, said == nil, let invoked = router as? InvocationFastPathProviding {
+                    let recent = assembly.recentRequest
                     controller.configureLiveSpeech(fastPath: invoked.invocationFastPath, applicationNames: { [installedApplications] in
                         installedApplications.snapshot().map(\.displayName)
-                    })
+                    }, recentLine: { recent.line() })
                     // "Ativar escuta" asks to be listened to until told otherwise, whatever the open window after
                     // a call by name is set to. A held shortcut never becomes a conversation.
                     invocationWindow.isConversing = { [weak self] in self?.invocation?.isConversing == true }
@@ -494,14 +505,17 @@ final class AppComposition {
                     Task.detached(priority: .userInitiated) { _ = CoreAudioPlaybackProbe.anotherProcessIsAudible() }
                     controller.configureConversation(
                         window: settings.listeningDuration, soundPlaying: { CoreAudioPlaybackProbe.anotherProcessIsAudible() },
-                        isRequest: {
-                            HeardVoice.isForTheConversation($0, fastPath: invoked.invocationFastPath,
-                                                            locale: WakeSettings.recognizerLocale(), soundPlaying: $1,
-                                                            names: names)
+                        isRequest: { words, playing in
+                            recent.accepts {
+                                HeardVoice.isForTheConversation(words, fastPath: invoked.invocationFastPath,
+                                                                locale: WakeSettings.recognizerLocale(), soundPlaying: playing,
+                                                                names: names, lastActionLine: $0)
+                            }
                         },
                         hintOverSound: {
                             HeardVoice.hintOverSound(for: $0, fastPath: invoked.invocationFastPath,
-                                                     locale: WakeSettings.recognizerLocale(), phrases: settings.phrases)
+                                                     locale: WakeSettings.recognizerLocale(), phrases: settings.phrases,
+                                                     lastActionLine: recent.line())
                         },
                         saidByName: { names.wordsAfterTheName(in: $0) },
                         measure: { VoiceInTheRoom.measure($0) })
@@ -819,6 +833,7 @@ final class AppComposition {
         session = nil
         // A listening the person ended stays ended: no open window brings the microphone back.
         let endedListening = invocation?.closedConversation == true
+        if endedListening { assembly.recentRequest.forget() }
         invocation = nil
         invocationWindow.hide()
         stateChanged(.idle)

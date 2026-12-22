@@ -140,6 +140,8 @@ public actor SessionCoordinator {
         public var stopListener: (any StopOnlyListening)?
         /// Whether something is playing, for the system's play/pause key. Nil: that is never known.
         public var mediaPlayback: (any MediaPlaybackProbing)?
+        /// What the request before left to go on with. The app gives every session the same one.
+        public var recentRequest: RecentRequest
 
         public init(
             router: any TurnRouter,
@@ -156,9 +158,11 @@ public actor SessionCoordinator {
             frontWaiter: (any FrontApplicationWaiting)? = nil,
             newItemMenuProbe: (any NewItemMenuProbing)? = nil,
             stopListener: (any StopOnlyListening)? = nil,
-            mediaPlayback: (any MediaPlaybackProbing)? = nil
+            mediaPlayback: (any MediaPlaybackProbing)? = nil,
+            recentRequest: RecentRequest = RecentRequest()
         ) {
             self.router = router
+            self.recentRequest = recentRequest
             self.mediaPlayback = mediaPlayback
             self.gate = gate
             self.executor = executor
@@ -292,9 +296,11 @@ public actor SessionCoordinator {
     private var continuousGlide: ContinuousGlide?
     /// Where the last click of a request landed: a narrow list it was in is the one to scroll.
     private var lastClickPoint: Point?
-    /// The last scroll that ran, in any turn, and when (on `timeSource`): "mais" right after it scrolls again
-    /// (`ScrollFollowUp`).
-    private var lastScroll: (line: String, at: ContinuousClock.Instant)?
+    /// What this turn's request is, when the grammar closes it on the screen, and the line it leaves (`FollowUpRequest`).
+    private var turnIntent: ScreenIntent?
+    private var turnFollowUpLine: String?
+    /// Where the media was when this turn was routed, if better known than by the bar.
+    private var turnMediaPosition: Int?
     private var stateSequence: UInt64 = 0
 
     private var activeTurnID: UUID?
@@ -1241,6 +1247,11 @@ public actor SessionCoordinator {
         // M17: a request right after the model's question is its answer; the turn goes on with what was asked.
         openQuestion = nil
 
+        // "mais 10" right after a skip: from here on, the request is the whole one it stands for.
+        let heard = transcript
+        let transcript = continuedQuestion != nil || pausesPlayer ? heard : FastPathEngine().wholeRequest(
+            heard, after: dependencies.recentRequest.line(now: timeSource.now())) ?? heard
+
         // Only a new turn replaces the person's request: a "sim"/"não" to a confirmation, or a stop, is not a
         // request, and the turn's next steps keep being judged with the original words (rodada 4).
         // Every earlier answer goes with it: a "não" said two questions ago still takes the request back.
@@ -1294,6 +1305,7 @@ public actor SessionCoordinator {
             guard let self else { return }
             await self.executeTurn(
                 transcript: transcript,
+                heard: heard,
                 turnID: turnID,
                 generation: generation,
                 previousTurnTask: previousTurnTask,
@@ -1854,6 +1866,7 @@ public actor SessionCoordinator {
 
     private func executeTurn(
         transcript: Transcript,
+        heard: Transcript,
         turnID: UUID,
         generation: UInt64,
         previousTurnTask: Task<Void, Never>?,
@@ -1884,7 +1897,7 @@ public actor SessionCoordinator {
             if activeTurnGeneration == generation { currentSpeaker = transcript.speaker(soundPlaying: playing) }
         }
 
-        await dependencies.eventBus.publish(.transcript(transcript))
+        await dependencies.eventBus.publish(.transcript(heard))
 
         if let previousTurnTask {
             previousTurnTask.cancel()
@@ -2038,6 +2051,7 @@ public actor SessionCoordinator {
         turnUntoldFailure = nil
         turnIsAboutPlayer = false
         turnSkip = nil
+        noteWhatIsAsked(continuedQuestion == nil && !pausesPlayer ? transcript : nil)
         turnCreatedItemApplication = createdItemApplication
         // M17: the request this turn serves is the one the question was about, answered now.
         let requestText = continuedQuestion?.request ?? transcript.text
@@ -2328,9 +2342,10 @@ public actor SessionCoordinator {
         if PlayerControls.playsOrPauses(transcript) {
             routingContext.audioPlaying = await dependencies.mediaPlayback?.isAudioPlaying()
         }
-        // "mais" right after a scroll of an earlier turn scrolls again, for `ScrollFollowUp.window` only.
-        routingContext.recentScrollLine = ScrollFollowUp.line(lastScroll?.line, scrolledAt: lastScroll?.at,
-                                                              now: timeSource.now())
+        // "mais" right after a scroll of an earlier turn scrolls again, for `RecentRequest.window` only.
+        routingContext.recentRequestLine = dependencies.recentRequest.line(now: timeSource.now())
+        turnMediaPosition = await mediaPosition(on: observation.snapshot)
+        routingContext.mediaPosition = turnMediaPosition
 
         let route = try await dependencies.router.route(
             transcript: transcript,
@@ -4470,23 +4485,41 @@ public actor SessionCoordinator {
     /// What a page takes to come to rest after the wheel.
     private static let pageScrollPause: Duration = .milliseconds(250)
 
-    /// What a short follow-up of a later turn goes on from: a scroll ("mais") or a change of tab ("próxima"). A tab
-    /// is no longer followed up once something else was done.
+    /// What the words of a later turn may go on from: a scroll ("mais"), a change of tab ("próxima"), or this turn's
+    /// request when it is one to repeat ("de novo"). Once something else is done, nothing is.
     private func noteFollowUp(of step: ActionStep) {
         let line = try? step.action.line
-        if case .scroll = step.action, let line {
-            lastScroll = (line, timeSource.now())
-        } else if let line, TabCommands.isSwitchLine(line) {
-            lastScroll = (line, timeSource.now())
-        } else if step.rationale == TabCommands.switchRationale {
-            lastScroll = (TabCommands.switchedLine, timeSource.now())
-        } else if TabCommands.isSwitchLine(lastScroll?.line), !Self.isWait(step.action) {
-            lastScroll = nil
+        let done: String?
+        switch step.action {
+        case .scroll: done = line
+        // Waiting, and moving the pointer to bring a player's controls back, do nothing that was asked for.
+        case .wait where step.rationale != TabCommands.switchRationale: return
+        case .moveMouse: return
+        default:
+            done = if let line, TabCommands.isSwitchLine(line) { line } else if step.rationale == TabCommands.switchRationale {
+                TabCommands.switchedLine
+            } else { turnFollowUpLine }
         }
+        var seek: RecentRequest.Seek?
+        if case .click = step.action, step.origin == .fastPath, let turnIntent {
+            seek = ScreenIntentResolver.seek(for: turnIntent, on: currentObservation?.snapshot, from: turnMediaPosition)
+        }
+        dependencies.recentRequest.note(done, seek: seek, at: timeSource.now())
     }
 
-    private static func isWait(_ action: Action) -> Bool {
-        if case .wait = action { true } else { false }
+    private func noteWhatIsAsked(_ request: Transcript?) {
+        turnMediaPosition = nil
+        let decision = request.map { FastPathEngine().evaluate(transcript: $0, sessionOpen: true, snapshot: nil, lastActionLine: nil) }
+        turnIntent = decision?.intent
+        turnFollowUpLine = decision.flatMap { FollowUpRequest.line(of: $0, saying: request?.text ?? "") }
+    }
+
+    /// Where the media is, for a time forward or back asked for right after another: the bar may not have moved yet.
+    private func mediaPosition(on snapshot: AccessibilitySnapshot?) async -> Int? {
+        guard case .skip? = turnIntent, dependencies.recentRequest.hasSeek(now: timeSource.now()),
+              let reading = ScreenIntentResolver.mediaPosition(in: snapshot) else { return nil }
+        let playing = await dependencies.mediaPlayback?.isAudioPlaying()
+        return dependencies.recentRequest.mediaPosition(reading: reading, playing: playing, now: timeSource.now())
     }
 
     // MARK: - Continuous loop

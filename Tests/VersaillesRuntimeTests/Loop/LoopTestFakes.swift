@@ -744,7 +744,8 @@ struct LoopTestHarness {
         ),
         diagnostics: (@Sendable (String) -> Void)? = nil,
         mediaPlayback: (any MediaPlaybackProbing)? = nil,
-        newItemMenuProbe: (any NewItemMenuProbing)? = nil
+        newItemMenuProbe: (any NewItemMenuProbing)? = nil,
+        recentRequest: RecentRequest = RecentRequest()
     ) {
         let (activityStream, activityContinuation) = AsyncStream.makeStream(
             of: UserInputEvent.self,
@@ -775,7 +776,8 @@ struct LoopTestHarness {
                 userActivity: activityStream,
                 diagnostics: diagnostics,
                 newItemMenuProbe: newItemMenuProbe,
-                mediaPlayback: mediaPlayback
+                mediaPlayback: mediaPlayback,
+                recentRequest: recentRequest
             ),
             configuration: configuration,
             timeSource: time.source

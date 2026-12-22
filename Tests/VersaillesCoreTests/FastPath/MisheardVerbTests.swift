@@ -44,7 +44,7 @@ struct MisheardVerbTests {
 
     @Test(arguments: [
         // About a time, not an order.
-        "Faltam dez segundos.", "Falta dez segundos", "Dura dez segundos.", "Uns dez segundos.", "Mais dez segundos", "Só dez segundos",
+        "Faltam dez segundos.", "Falta dez segundos", "Dura dez segundos.", "Uns dez segundos.", "Só dez segundos",
         "Espera dez segundos.", "Last ten seconds", "It takes ten seconds", "Keep ten seconds",
         // A clear order of its own, and verbs with a consequence.
         "Corta dez segundos.", "Apaga dez segundos", "Envia a página para baixo", "Fecha a página para baixo", "Compra a página para baixo",

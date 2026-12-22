@@ -204,7 +204,7 @@ struct AgentTestAudioTests {
             Task { _ = try? await input.start(.init(voiceProcessing: true)) }
         }
         func pressShortcut() { open("press") }
-        func openByTap() { open("tap") }
+        func activateListening() { open("listen") }
         func releaseShortcut() {
             log.append(("release", input.positionMs))
             isIdle = true
@@ -245,21 +245,21 @@ struct AgentTestAudioTests {
         #expect(surface.log.last.map { (1_200...1_300).contains($0.1) } == true)
     }
 
-    @MainActor @Test func openCallsThePillAgainWhileThereIsSpeechToCome() async throws {
+    /// The script used to call the pill again after each request, and so hid that the listening did not stay open.
+    @MainActor @Test func openAsksForTheListeningOnlyOnce() async throws {
         let clock = ManualClock()
         let file = recording([(300, true), (2_000, false), (300, true), (200, false)])
         let surface = Surface(AgentTestAudioInput(recording: file, clock: clock))
         surface.requestMs = 1_200
         #expect(try await run(surface, mode: .open, clock: clock))
-        #expect(surface.log.map(\.0) == ["tap", "done", "tap", "done", "tap", "done"]
-                || surface.log.map(\.0) == ["tap", "done", "tap", "done"])
+        #expect(surface.log.map(\.0) == ["listen", "done"])
     }
 
     @MainActor @Test func openClosesAPillLeftListeningAfterTheFile() async throws {
         let clock = ManualClock()
         let surface = Surface(AgentTestAudioInput(recording: recording([(300, true)]), clock: clock))
         #expect(try await run(surface, mode: .open, clock: clock))
-        #expect(surface.log.map(\.0) == ["tap", "close"])
+        #expect(surface.log.map(\.0) == ["listen", "close"])
         #expect(surface.log.last.map { $0.1 >= 4_300 } == true)
     }
 

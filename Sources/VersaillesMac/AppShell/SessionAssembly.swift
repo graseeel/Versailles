@@ -222,10 +222,7 @@ struct InvokedRouter: TurnRouter, InvocationFastPathProviding, DirectTextWriting
     func route(transcript: Transcript, context: RoutingContext, preparedRoute: PreparedRoute?) async throws -> TurnRoute {
         guard transcript.isFinal else { return .ignore }
         let snapshot = Self.externalSnapshot(context.snapshot, metadata: context.observationMetadata)
-        let session = RouterSessionContext(sessionOpen: context.sessionOpen,
-            lastActionLine: context.history.last?.redactedLine ?? context.recentScrollLine, actionHistory: context.history,
-            snapshotGeneration: context.snapshotGeneration, screenImageFrameInPoints: context.screenImageFrameInPoints,
-            observationMetadata: context.observationMetadata, pictureCheck: context.pictureCheck)
+        let session = RouterSessionContext(context)
         // Keep the spoken explanation for an unavailable route.
         switch try await engine.route(transcript: transcript, snapshot: snapshot,
             screenImage: context.screenImage, context: session,

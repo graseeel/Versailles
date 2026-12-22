@@ -1,0 +1,34 @@
+import Foundation
+import Testing
+import VersaillesCore
+@testable import VersaillesRuntime
+
+@Suite("Router session context")
+struct RouterSessionContextTests {
+    /// The app's own router once rebuilt this by hand and forgot `audioPlaying`: "pausa a música" then never used
+    /// the media key there, while every test of the engine passed. A new field fails here until it is carried.
+    @Test func everyFieldOfTheLoopContextReachesTheRouter() {
+        var full = RoutingContext(
+            history: [JournalEntry(redactedLine: "press cmd+n", outcome: .success, duration: .zero,
+                                   undoStrategy: .none(reason: "test"))],
+            sessionOpen: true, snapshotGeneration: 3,
+            screenImageFrameInPoints: Rect(x: 0, y: 0, width: 10, height: 10),
+            observationMetadata: ObservationMetadata())
+        full.pictureCheck = ScreenPictureCheck { true }
+        full.audioPlaying = true
+
+        let blank = Mirror(reflecting: RouterSessionContext(RoutingContext())).children
+        let filled = Mirror(reflecting: RouterSessionContext(full)).children
+        #expect(blank.count == filled.count)
+        for (empty, carried) in zip(blank, filled) {
+            #expect(String(reflecting: empty.value) != String(reflecting: carried.value),
+                    "\(carried.label ?? "?") does not reach the router")
+        }
+    }
+
+    @Test func theScrollOfAnEarlierTurnStandsInForAMissingHistory() {
+        var context = RoutingContext()
+        context.recentScrollLine = "scroll down 3"
+        #expect(RouterSessionContext(context).lastActionLine == "scroll down 3")
+    }
+}

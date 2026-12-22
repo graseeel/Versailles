@@ -222,7 +222,7 @@ private final class AppAgentTestHost: AgentTestHost, AgentTestVoiceSurface {
 
     func pressShortcut() { if !stopped { app.pressShortcutForTest() } }
     func releaseShortcut() { app.releaseShortcutForTest() }
-    func openByTap() { if !stopped { app.toggleInvocation() } }
+    func activateListening() { if !stopped { app.toggleInvocation() } }
     var isIdle: Bool { app.recordingTestIsIdle }
     func isQuiet() async -> Bool { await app.recordingTestIsQuiet() }
     func close() { app.closeRecordingTestPill() }

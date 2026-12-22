@@ -72,6 +72,23 @@ public struct RouterSessionContext: Hashable, Sendable {
         self.screenImageFrameInPoints = screenImageFrameInPoints
         self.observationMetadata = observationMetadata
     }
+
+    /// The one way a loop context becomes a router context, for the engine and for the app's own router: a field
+    /// added here and not filled here is missing in both, and a test says so.
+    public init(_ context: RoutingContext) {
+        self.init(
+            sessionOpen: context.sessionOpen,
+            lastActionLine: context.history.last?.redactedLine ?? context.recentScrollLine,
+            actionHistory: context.history,
+            snapshotGeneration: context.snapshotGeneration,
+            screenImageFrameInPoints: context.screenImageFrameInPoints,
+            // Forwarded as it is: the secure and hidden element ids of this observation, which keep their
+            // placeholder text out of the decision evidence (`DecisionBatchBuilder` also derives them itself).
+            observationMetadata: context.observationMetadata,
+            pictureCheck: context.pictureCheck,
+            audioPlaying: context.audioPlaying
+        )
+    }
 }
 
 /// Tunables for the turn router.

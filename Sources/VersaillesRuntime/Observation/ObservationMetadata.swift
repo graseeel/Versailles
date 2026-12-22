@@ -41,6 +41,11 @@ public struct SettleDiagnostics: Hashable, Sendable {
     /// How long registering that app's notifications took, and how long the observation had been on.
     public var installMs: Int?
     public var since: Int?
+    /// When the first and the last of those notifications arrived, in milliseconds from the end of the action
+    /// (negative: while it ran), and their kinds, sorted.
+    public var firstMs: Int? = nil
+    public var lastMs: Int? = nil
+    public var kinds: [String] = []
 }
 
 public struct ObservationMeasurement: Hashable, Sendable {

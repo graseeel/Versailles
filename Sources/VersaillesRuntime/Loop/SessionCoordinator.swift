@@ -283,10 +283,13 @@ public actor SessionCoordinator {
     private var activeTurnClock: TurnClock?
     private var currentObservation: ObservationUpdate? {
         didSet {
+            observationIsPartial = false
             rememberPlannedScreen(currentObservation)
             readForSuspiciousPage(currentObservation)
         }
     }
+    /// `currentObservation` is the short check between two local steps: window and focus, not the screen.
+    private var observationIsPartial = false
     /// The page in front found carrying instructions aimed at the agent (`SuspiciousPagePolicy`): read from
     /// every observation, kept while that document is in front, across turns.
     private var suspiciousPage = SuspiciousPageGuard()
@@ -330,6 +333,8 @@ public actor SessionCoordinator {
     private var voiceErrorMonitorTask: Task<Void, Never>?
     private var activityMonitorTask: Task<Void, Never>?
     private var warmUpTask: Task<Void, Never>?
+    /// The read behind a request that already ended (`verifyBehind`).
+    private var verification: Task<Void, Never>?
     /// The turn whose observer teardown was already launched.
     private var tornDownGeneration: UInt64?
     /// Set while a panel listens for this session; nil with the panel closed, and then nothing below runs.
@@ -520,6 +525,7 @@ public actor SessionCoordinator {
         escapeHintTask = nil
         warmUpTask?.cancel()
         warmUpTask = nil
+        endVerification()
 
         resolvePendingConfirmation(.cancelled)
         await cancelActiveTurnAndWait()
@@ -548,6 +554,7 @@ public actor SessionCoordinator {
         // instead of being dropped as belonging to the expired turn, and a stale
         // `transition(expectedGeneration:)` from the old turn can no longer land.
         activeTurnGeneration &+= 1
+        endVerification()
         lastInterruptedGeneration = nil
         interruptedResetTask?.cancel()
         interruptedResetTask = nil
@@ -610,6 +617,7 @@ public actor SessionCoordinator {
     public func beginPanelSpeech(handsOverPartials: Bool) {
         guard !hasStopped, panelSpeech == nil else { return }
         panelSpeechWasCancelled = false
+        endVerification()
         var speech = PanelSpeech(handsOverPartials: handsOverPartials, hasScreen: activeTurnTask != nil)
         let id = speech.id
         let router = dependencies.router
@@ -715,6 +723,7 @@ public actor SessionCoordinator {
         warmUpTask = nil
 
         activeTurnGeneration &+= 1
+        endVerification()
         lastInterruptedGeneration = activeTurnGeneration
         // A plan drafted for a request that stops here is never used; without waiting for its end.
         pendingPreparedRoute = nil
@@ -1096,6 +1105,7 @@ public actor SessionCoordinator {
         warmUpTask = nil
 
         activeTurnGeneration &+= 1
+        endVerification()
         let generation = activeTurnGeneration
         let previousTurnTask = activeTurnTask
         // Reuse the speculative clock only when there is no prior root turn. During barge-in
@@ -1272,6 +1282,65 @@ public actor SessionCoordinator {
             return portableUpdate(from: try await detailed.currentDetailedObservation())
         }
         return try await dependencies.observer.currentObservation()
+    }
+
+    /// The next step is already decided and needs no element: wait only for what it needs. Nil to re-observe in
+    /// full (no application to wait for, or an observer that cannot tell).
+    private func awaitReady(
+        for next: Action, after action: Action, result: ActionExecutionResult, generation: UInt64
+    ) async -> StepFlowResult? {
+        let brought: AppRef? = if case let .activate(app) = action { app } else { result.openedApplication }
+        guard let app = brought else { return nil }
+        let typing = if case .typeText = next { true } else { false }
+        let started = ContinuousClock().now
+        guard let readiness = await dependencies.observer.readiness(of: app, forTyping: typing) else { return nil }
+        guard !Task.isCancelled, activeTurnGeneration == generation else { return .stopTurnInterrupted }
+        var screen: ObservationUpdate?
+        // Typing and opening an address are judged on the screen as it is (page instructions, payment fields): it is
+        // read, without the wait. A shortcut is judged on the application, window and focus alone.
+        var shortCheck = false
+        if case let .ready(update) = readiness, case let .press(combo) = next, SuspiciousPagePolicy.leavesThePage(combo) {
+            screen = update
+            shortCheck = true
+        } else {
+            screen = try? await currentObservationForLoop()
+        }
+        guard !Task.isCancelled, activeTurnGeneration == generation else { return .stopTurnInterrupted }
+        currentObservation = screen
+        observationIsPartial = shortCheck
+        let spent = started.duration(to: ContinuousClock().now).components
+        let milliseconds = Int(spent.seconds) * 1000 + Int(spent.attoseconds / 1_000_000_000_000_000)
+        let ready = if case .ready = readiness { "yes" } else { "no" }
+        diagnose("ready next=\(LoopDiagnostics.verb(of: next)) ready=\(ready) read=\(shortCheck ? "no" : "yes") ms=\(milliseconds)")
+        await emitTiming(stage: .snapshotUpdated, detail: "ready")
+        return screen == nil ? nil : .continueTurn
+    }
+
+    /// The last step of a local plan went out: the request ends now, and the screen is read behind it. Only a failure
+    /// is said, and a new request cancels this at once.
+    private func verifyBehind(_ action: Action, generation: UInt64) {
+        verification?.cancel()
+        // The screen read before the action is not the screen any more.
+        currentObservation = nil
+        verification = Task { [weak self] in await self?.verify(action, generation: generation) }
+    }
+
+    private func verify(_ action: Action, generation: UInt64) async {
+        do {
+            let updated = try await reobserveForLoop(after: action)
+            guard !Task.isCancelled, activeTurnGeneration == generation else { return }
+            currentObservation = updated
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled, activeTurnGeneration == generation else { return }
+            await presentFailure("Não consegui observar a tela depois dessa ação.", generation: generation)
+        }
+    }
+
+    private func endVerification() {
+        verification?.cancel()
+        verification = nil
     }
 
     private func reobserveForLoop(after action: Action) async throws -> ObservationUpdate {
@@ -1782,6 +1851,12 @@ public actor SessionCoordinator {
             guard !Task.isCancelled, activeTurnGeneration == generation else { return nil }
             if await shouldHandOffCommandNToPlanner(before: step, generation: generation) {
                 guard !Task.isCancelled, activeTurnGeneration == generation else { return nil }
+                // The planner is given a screen, waited for and read in full.
+                if observationIsPartial, index > 0,
+                   let updated = try? await reobserveForLoop(after: steps[index - 1].action) {
+                    guard !Task.isCancelled, activeTurnGeneration == generation else { return nil }
+                    currentObservation = updated
+                }
                 await handOffToPlanner(
                     transcript: transcript,
                     turnDeadline: turnDeadline,
@@ -1808,7 +1883,8 @@ public actor SessionCoordinator {
                 turnDeadline: turnDeadline,
                 executedSteps: &executedSteps,
                 generation: generation,
-                screenTextInPrompt: screenTextInPrompt
+                screenTextInPrompt: screenTextInPrompt,
+                afterwards: AfterStep(after: step, next: index + 1 < steps.count ? steps[index + 1] : nil)
             )
             switch result {
             case .continueTurn:
@@ -2754,7 +2830,8 @@ public actor SessionCoordinator {
         executedSteps: inout Int,
         generation: UInt64,
         screenTextInPrompt: Bool = false,
-        reobserveAfter: Bool = true
+        reobserveAfter: Bool = true,
+        afterwards: AfterStep = .reobserve
     ) async -> StepFlowResult {
         guard !Task.isCancelled, activeTurnGeneration == generation else {
             return .stopTurnInterrupted
@@ -3047,6 +3124,20 @@ public actor SessionCoordinator {
                 return .failure(reason: reason, userMessage: "Não consegui concluir essa ação.")
             }
             return .continueTurn
+        }
+        if executionResult.outcome == .success {
+            switch afterwards {
+            case .reobserve:
+                break
+            case let .awaitReady(next):
+                if let flow = await awaitReady(for: next, after: step.action, result: executionResult,
+                                               generation: generation) {
+                    return flow
+                }
+            case .verifyBehind:
+                verifyBehind(step.action, generation: generation)
+                return .continueTurn
+            }
         }
         do {
             let updated = try await reobserveForLoop(after: step.action)
@@ -4303,6 +4394,7 @@ public actor SessionCoordinator {
     private func triggerPostExecutionInterrupt(source: InterruptSource, generation: UInt64) async {
         guard activeTurnGeneration == generation else { return }
         activeTurnGeneration &+= 1
+        endVerification()
         interruptedResetTask?.cancel()
         interruptedResetTask = nil
         diagnose("interrupted source=\(source.rawValue) reason=duringAction")
@@ -4335,6 +4427,7 @@ public actor SessionCoordinator {
 
     private func cancelActiveTurnAndWait() async {
         activeTurnGeneration &+= 1
+        endVerification()
         let task = activeTurnTask
         activeTurnTask = nil
         resolvePendingConfirmation(.cancelled)

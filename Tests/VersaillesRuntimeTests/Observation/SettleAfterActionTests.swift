@@ -29,11 +29,13 @@ private struct Stage {
     let observer: ScreenObserver
 
     /// `ceiling` is far above the real 450 ms where a test must not depend on the machine's load.
-    static func make(ceiling: Duration = .seconds(3)) async throws -> Stage {
+    static func make(ceiling: Duration = .seconds(3), listeningAge: Duration = .seconds(60)) async throws -> Stage {
         let reader = FakeAccessibilityReader(snapshots: [screen("0")], frontmost: calc)
         let source = FakeScreenSource()
         var configuration = ScreenObserverConfiguration(settleTimeout: ceiling, ownProcessID: -1)
         configuration.streamsFrames = true
+        // A loaded machine may take seconds between the first reading and the action.
+        configuration.listeningSnapshotAge = listeningAge
         let observer = ScreenObserver(accessibilityReader: reader, screenSource: source, configuration: configuration)
         await observer.beginActiveObservation()
         _ = try await observer.currentDetailedObservation()
@@ -254,7 +256,7 @@ struct SettleAfterActionTests {
 
     @Test("an action planned on an old screen keeps the ordinary wait")
     func oldScreen() async throws {
-        let stage = try await Stage.make()
+        let stage = try await Stage.make(listeningAge: .seconds(1))
         try await Task.sleep(for: .milliseconds(1_100))
         await stage.observer.listenBeforeAction()
         stage.show(screen("7"))
@@ -439,6 +441,29 @@ struct LiveObservationTests {
         await observer.endActiveObservation()
         #expect(try await heard(by: observer, reader, from: calc) == 0, "idle after")
         #expect(source.recordedStreamConfigurations().isEmpty)
+        await observer.stop()
+    }
+
+    @Test("the log says when the first and the last notification came, and of which kinds")
+    func firstLastAndKinds() async throws {
+        let (reader, _, observer) = make()
+        await observer.beginActiveObservation()
+        _ = try await observer.currentDetailedObservation()
+        try await Task.sleep(for: .milliseconds(30))
+        let later = Task {
+            try? await Task.sleep(for: .milliseconds(40))
+            reader.emitChange(AccessibilityChange(kind: .windowCreated, app: calc, at: Date()))
+            try? await Task.sleep(for: .milliseconds(80))
+            reader.emitChange(AccessibilityChange(kind: .focusChanged, app: calc, at: Date()))
+        }
+        let observation = try await observer.reobserveDetailed(after: .openApplication(name: "x"))
+        await later.value
+        let seen = try #require(observation.measurement.settleDiagnostics)
+        let first = try #require(seen.firstMs), last = try #require(seen.lastMs)
+        #expect(first >= 0 && last > first, "first=\(first) last=\(last)")
+        #expect(seen.kinds == ["focusChanged", "windowCreated"])
+        let line = SettleListening.logLine(.openApplication(name: "x"), observation.measurement)
+        #expect(line.hasSuffix(" first=\(first) last=\(last) kinds=focusChanged,windowCreated"), "\(line)")
         await observer.stop()
     }
 

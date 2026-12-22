@@ -58,12 +58,24 @@ public protocol Observer: Sendable {
     func listenBeforeAction() async
     /// Re-observes the screen after executing an action.
     func reobserve(after action: Action) async throws -> ObservationUpdate
+    /// Before a step that needs no element of the screen: a cheap check, repeated, that `app` is in front with a
+    /// window and, to type, that a text field that is not a password has the focus. No tree is read. Nil when the
+    /// observer cannot tell, and the screen is re-observed as usual.
+    func readiness(of app: AppRef, forTyping: Bool) async -> StepReadiness?
     /// Asked right before the picture of `update` leaves the Mac: false when another application came to the front
     /// or the focus went into a secure field since. The tree is sent either way, only without the picture.
     func mayStillSendPicture(of update: ObservationUpdate) async -> Bool
 }
 
+public enum StepReadiness: Sendable {
+    /// What the gate judges the next step against: the application, its window and the focused element, no values.
+    case ready(ObservationUpdate)
+    /// Not by the usual ceiling: the screen is read as it is.
+    case notReady
+}
+
 public extension Observer {
+    func readiness(of app: AppRef, forTyping: Bool) async -> StepReadiness? { nil }
     func beginActiveObservation() async {}
     func listenBeforeAction() async {}
     func endActiveObservation() async {}

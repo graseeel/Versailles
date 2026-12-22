@@ -35,34 +35,38 @@ struct SpokenClock: Sendable {
             named = found
         }
 
-        func shown(_ pattern: String) -> String {
-            let formatter = DateFormatter()
-            formatter.locale = language
-            formatter.calendar = Calendar(identifier: .gregorian)
-            formatter.timeZone = there
-            formatter.amSymbol = "AM"
-            formatter.pmSymbol = "PM"
-            formatter.dateFormat = pattern
-            return formatter.string(from: now)
+        // Not a `DateFormatter`: on Linux, one set to a zone crashes without the system's zone files.
+        func shown(_ format: Date.FormatString) -> String {
+            now.formatted(Date.VerbatimFormatStyle(format: format, locale: language, timeZone: there,
+                                                   calendar: Calendar(identifier: .gregorian)))
         }
         func capitalized(_ text: String) -> String { text.prefix(1).uppercased() + text.dropFirst() }
 
         let what: String
         switch question.kind {
         case .time:
-            var time = shown(uses24Hour() ? "HH:mm" : "h:mm a")
             var calendar = Calendar(identifier: .gregorian)
             calendar.timeZone = here
             let today = calendar.dateComponents([.year, .month, .day], from: now)
             calendar.timeZone = there
+            var time: String
+            if uses24Hour() {
+                time = shown("\(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased)):\(minute: .twoDigits)")
+            } else {
+                time = shown("\(hour: .defaultDigits(clock: .twelveHour, hourCycle: .oneBased)):\(minute: .twoDigits)")
+                // Written here to be the same in both languages.
+                time += calendar.component(.hour, from: now) < 12 ? " AM" : " PM"
+            }
             if calendar.dateComponents([.year, .month, .day], from: now) != today {
-                time += (portuguese ? " de " : " on ") + shown("EEEE")
+                time += (portuguese ? " de " : " on ") + shown("\(weekday: .wide)")
             }
             what = time
         case .weekday:
-            what = capitalized(shown("EEEE"))
+            what = capitalized(shown("\(weekday: .wide)"))
         case .date:
-            what = capitalized(shown(portuguese ? "EEEE, d 'de' MMMM 'de' yyyy" : "EEEE, MMMM d, yyyy"))
+            what = capitalized(shown(portuguese
+                ? "\(weekday: .wide), \(day: .defaultDigits) de \(month: .wide) de \(year: .padded(4))"
+                : "\(weekday: .wide), \(month: .wide) \(day: .defaultDigits), \(year: .padded(4))"))
         }
 
         guard let named else { return what }
@@ -214,7 +218,7 @@ actor PlaceNames {
     nonisolated func name(of place: Place, language: String) -> String {
         let locale = Locale(identifier: language)
         if let region = place.region, let name = locale.localizedString(forRegionCode: region) { return name }
-        return Self.city(of: place.zones.first ?? "", formatter: Self.formatter(locale))
+        return Self.city(of: place.zones.first ?? "", locale: locale)
     }
 
     /// Without case, accents or punctuation: how a name is compared with what was heard.
@@ -225,17 +229,11 @@ actor PlaceNames {
             .split { !$0.isLetter && !$0.isNumber }.joined(separator: " ")
     }
 
-    private static func formatter(_ locale: Locale) -> DateFormatter {
-        let formatter = DateFormatter()
-        formatter.locale = locale
-        // The city the zone is named after.
-        formatter.dateFormat = "VVV"
-        return formatter
-    }
-
-    private static func city(of identifier: String, formatter: DateFormatter) -> String {
-        formatter.timeZone = TimeZone(identifier: identifier)
-        return formatter.string(from: Date(timeIntervalSince1970: 0))
+    /// The city the zone is named after. Not a `DateFormatter`, for the same reason as in the answer.
+    private static func city(of identifier: String, locale: Locale) -> String {
+        Date(timeIntervalSince1970: 0).formatted(Date.VerbatimFormatStyle(
+            format: "\(timeZone: .exemplarLocation)", locale: locale,
+            timeZone: TimeZone(identifier: identifier) ?? .gmt, calendar: Calendar(identifier: .gregorian)))
     }
 
     private func build(_ language: String) -> [String: Place] {
@@ -261,14 +259,13 @@ actor PlaceNames {
             place.region = place.region ?? region
             index[key] = place
         }
-        let formatters = locales.map(Self.formatter)
         for identifier in identifiers {
             let parts = identifier.split(separator: "/")
             // Left out: what is no city ("GMT"); the stations of Antarctica, named like people and places elsewhere;
             // and the provinces and small towns under a region ("America/…/San_Juan"), but for a country's main zone.
             guard parts.count >= 2, parts[0] != "Antarctica", parts.count == 2 || main.contains(identifier),
                   TimeZone(identifier: identifier) != nil else { continue }
-            for formatter in formatters { add(Self.city(of: identifier, formatter: formatter), zones: [identifier], region: nil) }
+            for locale in locales { add(Self.city(of: identifier, locale: locale), zones: [identifier], region: nil) }
         }
         for (code, zones) in countries {
             for locale in locales {

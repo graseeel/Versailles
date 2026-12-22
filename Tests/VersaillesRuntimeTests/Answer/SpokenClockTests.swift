@@ -142,6 +142,14 @@ struct SpokenClockTests {
             == "8:12 AM on Wednesday in Tokyo")
     }
 
+    @Test(arguments: [("pt-BR", "que horas são"), ("en-US", "what time is it")])
+    func noonAndMidnightAreTwelve(_ language: String, _ said: String) async {
+        let noon = testClock(language: language, uses24Hour: false, now: instant - 8 * 3600)
+        let midnight = testClock(language: language, uses24Hour: false, now: instant - 20 * 3600)
+        #expect(await noon.answer(said, locale: language) == "12:12 PM")
+        #expect(await midnight.answer(said, locale: language) == "12:12 AM")
+    }
+
     /// The day is named whenever it is another one there, before as well as after.
     @Test func theDayBeforeIsNamedToo() async {
         #expect(await testClock(zone: "Asia/Tokyo").answer("que horas são em Londres", locale: "pt-BR")

@@ -76,6 +76,22 @@ struct TabStripResolutionTests {
         #expect(resolve(.tab(.position(5)), screen) == .needsPlanner)
     }
 
+    /// Everything on screen was read, and tabs of the page out of sight were not: the last one read may not be the last.
+    @Test func theLastTabOfAPageIsNotGuessedWhenSomethingOutOfSightWasLeftOut() {
+        let editor = AppRef(bundleID: "com.example.editor", name: "Editor", pid: 44)
+        var page = snapshot(browserElements().filter { !["g", "t1", "t2", "t3", "t4"].contains($0.id.rawValue) }, app: editor)
+        #expect(resolve(.tab(.last), page) == pressed("p2"))
+        page.offscreenLeftOut = true
+        #expect(resolve(.tab(.last), page) == .needsPlanner)
+        #expect(resolve(.tab(.secondToLast), page) == .needsPlanner)
+        #expect(resolve(.tab(.position(2)), page) == pressed("p2"))
+        #expect(resolve(named("planilha 2"), page) == pressed("p2"))
+        // The window's own strip is outside the page: it is whole.
+        var window = snapshot(browserElements())
+        window.offscreenLeftOut = true
+        #expect(resolve(.tab(.last), window) == pressed("t4"))
+    }
+
     @Test func aNameIsFoundInTheTitleWhateverTheCaseAndTheAccents() {
         let screen = snapshot(browserElements())
         #expect(resolve(named("youtube"), screen) == pressed("t2"))

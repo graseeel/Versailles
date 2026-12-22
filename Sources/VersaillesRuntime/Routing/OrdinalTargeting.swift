@@ -220,6 +220,10 @@ public struct OrdinalTargeting: Sendable {
         let ads = Self.advertisementIndexes(in: list, snapshot: snapshot)
         let isLast = reference.position == OrdinalReference.last
         let position = isLast ? list.count : reference.position
+        // The rest of the page was not read: neither the last item nor how many there are is known.
+        if snapshot.offscreenLeftOut == true, isLast || position > list.count {
+            return ambiguous(clean(list), .unclear)
+        }
         guard position <= list.count else {
             let available = list.count - ads.count
             return available > 0 ? .tooFew(available: available) : ambiguous(list, .advertisement)

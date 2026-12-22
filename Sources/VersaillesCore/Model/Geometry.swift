@@ -246,6 +246,9 @@ public struct AccessibilitySnapshot: Hashable, Codable, Sendable {
     /// Which web page this is (`PageAddress`), when the application says. Only to tell one page from another: the
     /// address itself is not kept, and no model is shown this.
     public var pageFingerprint: UInt64?
+    /// True when everything the page shows is here (`truncated` says otherwise) and something outside it is not: the
+    /// last of a list or of a row of tabs may be another one.
+    public var offscreenLeftOut: Bool?
 
     public init(
         app: AppRef,

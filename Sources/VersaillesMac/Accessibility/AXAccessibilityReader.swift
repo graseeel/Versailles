@@ -74,9 +74,9 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
     private struct TraversalResult {
         var drafts: [AccessibilityDraftElement]
         var handles: [ElementID: AXUIElement]
-        var scannedNodes: Int
         var truncated: Bool
-        var elapsedMilliseconds: Double
+        var offscreenLeftOut: Bool
+        var report: AccessibilityReadingReport
         var focusedID: ElementID?
         var pageFingerprint: UInt64?
     }
@@ -84,12 +84,6 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
     private struct FocusedElement {
         var handle: AXUIElement
         var draft: AccessibilityDraftElement
-    }
-
-    private struct StackItem {
-        var element: AXUIElement
-        var depth: Int
-        var parent: ElementID?
     }
 
     private let state = MacLockedState(ReaderState())
@@ -105,6 +99,7 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
     private let nowNanoseconds: @Sendable () -> UInt64
     private let environment: AccessibilityProcessEnvironment
     private let webEngines: WebEngineAccessibility
+    private let requests: AccessibilityRequests
     private let ownProcessID = OwnProcessAccessibility.processID
 
     var testingSnapshotTimeBudgetMilliseconds: Double {
@@ -126,6 +121,9 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
             value.handles = handles
         }
     }
+
+    /// What the next step would be bound to.
+    var testingLatestSnapshot: AccessibilitySnapshot? { state.read { $0.latestSnapshot } }
 
     var testingMessagingTimeout: Float { axMessagingTimeout }
 
@@ -168,7 +166,8 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         logSink: any LogSink = StderrLogSink(),
         nowNanoseconds: @escaping @Sendable () -> UInt64,
         environment: AccessibilityProcessEnvironment = .live,
-        webEngines: WebEngineAccessibility = WebEngineAccessibility()
+        webEngines: WebEngineAccessibility = WebEngineAccessibility(),
+        requests: AccessibilityRequests = .live
     ) {
         let budgetMilliseconds = AccessibilitySnapshotLimits.clampedTimeBudgetMilliseconds(snapshotTimeBudgetMilliseconds)
         self.snapshotTimeBudgetNanos = UInt64(budgetMilliseconds * 1_000_000)
@@ -178,6 +177,7 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         self.nowNanoseconds = nowNanoseconds
         self.environment = environment
         self.webEngines = webEngines
+        self.requests = requests
     }
 
     deinit {
@@ -248,10 +248,16 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
 
         // Chromium and Electron build their tree only when asked (`WebEngineAccessibility`). Once per process,
         // before the time budget of the reading starts: the first reading of such an app may wait for it.
+        var query = query
+        var engineMilliseconds = 0
         if let target = try await webEngineTarget(query.app) {
+            // Asked once: the reading is of the application the engine was looked up for.
+            query.app = target
+            let started = nowNanoseconds()
             _ = await webEngines.prepare(target)
+            engineMilliseconds = Int((nowNanoseconds() - started) / 1_000_000)
         }
-        let snapshot = try await readTree(query)
+        let snapshot = try await readTree(query, engineMilliseconds: engineMilliseconds)
         // Not recognised from its bundle, but its window came back nearly empty: one try, then read again.
         let app = snapshot.app
         if app.pid != ownProcessID,
@@ -260,9 +266,8 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
                elementCount: snapshot.elements.count,
                hasWindow: snapshot.windowTitle != nil || snapshot.elements.contains { $0.rawRole == "AXWindow" }
            ) {
-            var again = query
-            again.app = app
-            return try await readTree(again)
+            query.app = app
+            return try await readTree(query, engineMilliseconds: engineMilliseconds)
         }
         return snapshot
     }
@@ -279,8 +284,10 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         webEngines.activation(for: pid)
     }
 
-    private func readTree(_ query: AccessibilityQuery) async throws -> AccessibilitySnapshot {
-        try await withSnapshotBudget(resolve: {
+    private func readTree(
+        _ query: AccessibilityQuery, engineMilliseconds: Int
+    ) async throws -> AccessibilitySnapshot {
+        try await withSnapshotBudget(waitsItsTurn: !query.isAside, resolve: {
             try await resolveApplication(query.app)
         }) { app, budget, snapshotStartedNanos in
             guard app.pid != ownProcessID else {
@@ -288,7 +295,8 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
             }
             let applicationElement = AXUIElementCreateApplication(app.pid)
             applyMessagingTimeout(to: applicationElement)
-            let attributes = AXAttributeReader(messagingTimeout: axMessagingTimeout, timeBudget: budget)
+            let attributes = AXAttributeReader(
+                messagingTimeout: axMessagingTimeout, timeBudget: budget, requests: requests, count: AccessibilityRequestCount())
 
             var selectionTruncated = false
             let rootWindow: AXUIElement?
@@ -314,9 +322,11 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
                     truncated: selectionTruncated,
                     focusedElement: nil
                 )
-                state.withValue { value in
-                    value.handles.removeAll()
-                    value.latestSnapshot = empty
+                if !query.isAside {
+                    state.withValue { value in
+                        value.handles.removeAll()
+                        value.latestSnapshot = empty
+                    }
                 }
                 recordMeasurement(SnapshotMeasurement(
                     milliseconds: Double(nowNanoseconds() - snapshotStartedNanos) / 1_000_000,
@@ -348,7 +358,7 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
                 truncated = true
             }
 
-            let snapshot = AccessibilitySnapshot(
+            var snapshot = AccessibilitySnapshot(
                 app: app,
                 windowTitle: named.title,
                 elements: pruneResult.elements + floatingElements,
@@ -358,14 +368,27 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
                 pageFingerprint: traversal.pageFingerprint
             )
 
-            state.withValue { value in
-                value.handles = traversal.handles.merging(floating.map { ($0.draft.id, $0.handle) }) { first, _ in first }
-                value.latestSnapshot = snapshot
+            if traversal.offscreenLeftOut { snapshot.offscreenLeftOut = true }
+
+            if !query.isAside {
+                state.withValue { value in
+                    value.handles = traversal.handles.merging(floating.map { ($0.draft.id, $0.handle) }) { first, _ in first }
+                    value.latestSnapshot = snapshot
+                }
             }
             let snapshotElapsedNanos = nowNanoseconds() - snapshotStartedNanos
+            // The short check of the window and the focus is made many times in a row: only readings are logged.
+            if query.maxDepth > 0 {
+                var report = traversal.report
+                report.milliseconds = Int(snapshotElapsedNanos / 1_000_000)
+                report.engineMilliseconds = engineMilliseconds
+                report.requests = attributes.count?.made ?? 0
+                report.cut = truncated
+                logSink.log(.info, category: "Accessibility", report.line)
+            }
             recordMeasurement(SnapshotMeasurement(
                 milliseconds: Double(snapshotElapsedNanos) / 1_000_000,
-                scannedNodes: traversal.scannedNodes,
+                scannedNodes: traversal.report.nodes,
                 emittedElements: snapshot.elements.count,
                 truncated: snapshot.truncated
             ))
@@ -1002,7 +1025,10 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
 
     /// Runs application resolution and the snapshot critical section under a single budget born
     /// before resolution begins, so resolve time and lock wait are charged end to end.
+    ///
+    /// `waitsItsTurn`: false for a reading that records nothing, which must not keep the next one waiting.
     func withSnapshotBudget<T>(
+        waitsItsTurn: Bool = true,
         resolve: () async throws -> AppRef,
         body: (AppRef, AccessibilityTimeBudget, UInt64) throws -> T
     ) async rethrows -> T {
@@ -1012,6 +1038,7 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         let budget = makeSnapshotBudget(startedNanoseconds: snapshotStartedNanos)
         let app = try await resolve()
 
+        guard waitsItsTurn else { return try body(app, budget, snapshotStartedNanos) }
         return try snapshotCriticalSection.withLock {
             try body(app, budget, snapshotStartedNanos)
         }
@@ -1162,112 +1189,39 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         return read.incomplete ? nil : FocusedElement(handle: handle, draft: read.draft)
     }
 
-    /// Reads the tree below `root`. When the walk ends without meeting `focused` (limits, time, another
-    /// window of the application), it is added at the end under the next id.
+    /// Reads the tree below `root` (`AccessibilityWindowWalk`). When the walk ends without meeting `focused` (limits,
+    /// time, another window of the application), it is added at the end under the next id.
     private func traverse(
         root: AXUIElement,
         query: AccessibilityQuery,
         focused: FocusedElement?,
         attributes: AXAttributeReader
     ) -> TraversalResult {
-        let startedNanos = DispatchTime.now().uptimeNanoseconds
-        var stack = [StackItem(element: root, depth: 0, parent: nil)]
-        var drafts: [AccessibilityDraftElement] = []
-        var handles: [ElementID: AXUIElement] = [:]
-        var scannedNodes = 0
-        var truncated = false
-        var ordinal = 0
-        var matchingElementCount = 0
-        var pageFingerprint: UInt64?
-        var metPage = false
-
-        while let item = stack.popLast() {
-            if (attributes.timeBudget?.isExhausted() ?? false) || scannedNodes >= maximumScanNodes {
-                truncated = true
-                break
-            }
-
-            scannedNodes += 1
-            ordinal += 1
-            let id = ElementID(rawValue: "e\(ordinal)")
-            var read = attributes.draftRead(
-                element: item.element,
-                id: id,
-                parent: item.parent,
-                depth: item.depth,
-                actionPolicy: query.interactiveOnly ? .interactiveQuery : .all
-            )
-            // A slider also says where its ends are, and often its value in words.
-            if read.draft.rawRole == "AXSlider" {
-                read.draft.minValue = attributes.stringValue(item.element, "AXMinValue").flatMap(Double.init)
-                read.draft.maxValue = attributes.stringValue(item.element, "AXMaxValue").flatMap(Double.init)
-                read.draft.valueDescription = attributes.string(item.element, "AXValueDescription")
-            }
-            drafts.append(read.draft)
-            handles[id] = item.element
-
-            if read.incomplete {
-                truncated = true
-                break
-            }
-            // One more request, on the first page of the window only: the ones inside it are its frames.
-            if !metPage, read.draft.rawRole == "AXWebArea" {
-                metPage = true
-                pageFingerprint = attributes.url(item.element, "AXURL").map(PageAddress.fingerprint)
-            }
-            if AccessibilityTreePruner.includes(read.draft, in: query) {
-                matchingElementCount += 1
-                if matchingElementCount >= max(0, query.maxElements) {
-                    truncated = true
-                    break
-                }
-            }
-            guard item.depth < query.maxDepth else { continue }
-            if attributes.timeBudget?.isExhausted() ?? false {
-                truncated = true
-                break
-            }
-            let children: [AXUIElement]
-            if let batchedChildren = read.batchedChildren {
-                children = batchedChildren
-            } else {
-                children = attributes.children(of: item.element)
-                if attributes.timeBudget?.isExhausted() ?? false {
-                    truncated = true
-                    break
-                }
-            }
-            for child in children.reversed() {
-                stack.append(StackItem(element: child, depth: item.depth + 1, parent: id))
-            }
-        }
-
-        if !stack.isEmpty {
-            truncated = true
-        }
+        var walk = AccessibilityWindowWalk(query: query, attributes: attributes, maximumNodes: maximumScanNodes)
+        walk.read(from: root)
+        var elements = walk.numbered()
 
         var focusedID: ElementID?
         if let focused {
-            if let met = handles.first(where: { CFEqual($0.value, focused.handle) }) {
-                focusedID = met.key
+            if let met = elements.first(where: { CFEqual($0.handle, focused.handle) }) {
+                focusedID = met.draft.id
             } else {
                 var draft = focused.draft
-                draft.id = ElementID(rawValue: "e\(ordinal + 1)")
-                drafts.append(draft)
-                handles[draft.id] = focused.handle
+                draft.id = ElementID(rawValue: "e\(elements.count + 1)")
+                elements.append((draft, focused.handle))
                 focusedID = draft.id
             }
         }
-
-        let elapsedNanos = DispatchTime.now().uptimeNanoseconds - startedNanos
+        var report = walk.report
+        report.cut = walk.truncated
         return TraversalResult(
-            drafts: drafts,
-            handles: handles,
-            scannedNodes: scannedNodes,
-            truncated: truncated,
-            elapsedMilliseconds: Double(elapsedNanos) / 1_000_000,
+            drafts: elements.map(\.draft),
+            handles: Dictionary(uniqueKeysWithValues: elements.map { ($0.draft.id, $0.handle) }),
+            truncated: walk.truncated,
+            offscreenLeftOut: walk.offscreenLeftOut,
+            report: report,
             focusedID: focusedID,
-            pageFingerprint: pageFingerprint
+            pageFingerprint: walk.pageFingerprint
         )
     }
 
@@ -1402,6 +1356,29 @@ struct AccessibilityDraftRead {
     var batchedChildren: [AXUIElement]?
 }
 
+/// What an element of a page answered in one request, before its place in the tree is known.
+struct AXPageElementValues {
+    let rawRole: String
+    let parent: AXUIElement?
+    let makeDraft: (_ depth: Int, _ actions: [String]) -> AccessibilityDraftElement
+
+    init(
+        rawRole: String, parent: AXUIElement?,
+        makeDraft: @escaping (_ depth: Int, _ actions: [String]) -> AccessibilityDraftElement
+    ) {
+        self.rawRole = rawRole
+        self.parent = parent
+        self.makeDraft = makeDraft
+    }
+
+    func draft(depth: Int, actions: [String]) -> AccessibilityDraftElement { makeDraft(depth, actions) }
+}
+
+/// Requests made in one reading, which is synchronous.
+final class AccessibilityRequestCount {
+    var made = 0
+}
+
 /// Controls when the extra AX round trip for action names is worthwhile.
 enum AccessibilityActionReadPolicy {
     case all
@@ -1429,10 +1406,17 @@ enum AccessibilityActionReadPolicy {
 struct AXAttributeReader {
     let messagingTimeout: Float
     let timeBudget: AccessibilityTimeBudget?
+    let requests: AccessibilityRequests
+    let count: AccessibilityRequestCount?
 
-    init(messagingTimeout: Float, timeBudget: AccessibilityTimeBudget? = nil) {
+    init(
+        messagingTimeout: Float, timeBudget: AccessibilityTimeBudget? = nil,
+        requests: AccessibilityRequests = .live, count: AccessibilityRequestCount? = nil
+    ) {
         self.messagingTimeout = messagingTimeout
         self.timeBudget = timeBudget
+        self.requests = requests
+        self.count = count
     }
 
     @discardableResult
@@ -1459,8 +1443,8 @@ struct AXAttributeReader {
         guard applyBudgetedTimeout(to: element) else {
             return AXAttributeCopyResult(value: nil, error: nil, skippedForBudget: true)
         }
-        var value: CFTypeRef?
-        let error = AXUIElementCopyAttributeValue(element, attribute as CFString, &value)
+        count?.made += 1
+        let (value, error) = requests.attribute(element, attribute)
         guard error == .success else {
             return AXAttributeCopyResult(value: nil, error: error, skippedForBudget: false)
         }
@@ -1544,9 +1528,8 @@ struct AXAttributeReader {
     func actionNames(_ element: AXUIElement) -> [String] {
         guard OwnProcessAccessibility.permitsRequest(to: element, operation: "read action names"),
               applyBudgetedTimeout(to: element) else { return [] }
-        var names: CFArray?
-        guard AXUIElementCopyActionNames(element, &names) == .success else { return [] }
-        return names as? [String] ?? []
+        count?.made += 1
+        return requests.actionNames(element) ?? []
     }
 
     func children(of element: AXUIElement) -> [AXUIElement] {
@@ -1581,24 +1564,59 @@ struct AXAttributeReader {
     func copyDraftAttributeValues(_ element: AXUIElement) -> [String: CFTypeRef]? {
         guard OwnProcessAccessibility.permitsRequest(to: element, operation: "read element attributes"),
               applyBudgetedTimeout(to: element) else { return nil }
-        var rawValues: CFArray?
-        guard AXUIElementCopyMultipleAttributeValues(
-            element,
-            Self.draftAttributes as CFArray,
-            [],
-            &rawValues
-        ) == .success,
-              let objects = rawValues as? [CFTypeRef] else {
-            return nil
-        }
+        count?.made += 1
+        return requests.attributes(element, Self.draftAttributes).values.map { usable($0, of: Self.draftAttributes) }
+    }
 
+    private func usable(_ objects: [CFTypeRef], of attributes: [String]) -> [String: CFTypeRef] {
         var values: [String: CFTypeRef] = [:]
-        for (index, attribute) in Self.draftAttributes.enumerated() where index < objects.count {
-            let object = objects[index]
-            guard isUsableBatchValue(object) else { continue }
+        for (attribute, object) in zip(attributes, objects) where isUsableBatchValue(object) {
             values[attribute] = object
         }
         return values
+    }
+
+    // MARK: Pages
+
+    /// The attributes of an element a page's search returned: its parent instead of its children, which are in the
+    /// answer of the search already.
+    private static let pageAttributes = draftAttributes.filter { $0 != "AXChildren" } + ["AXParent"]
+
+    enum PageElement {
+        case read(AXPageElementValues)
+        /// It is no longer in the page.
+        case gone
+        case unanswered
+    }
+
+    func pageElement(_ element: AXUIElement) -> PageElement {
+        guard OwnProcessAccessibility.permitsRequest(to: element, operation: "read element attributes"),
+              applyBudgetedTimeout(to: element) else { return .unanswered }
+        count?.made += 1
+        let answer = requests.attributes(element, Self.pageAttributes)
+        guard let objects = answer.values else { return answer.error == .invalidUIElement ? .gone : .unanswered }
+        let values = usable(objects, of: Self.pageAttributes)
+        // An element that dies between the search and this request may still answer, with nothing in it.
+        guard let role = string(from: values["AXRole"]) else { return .gone }
+        let parent = values["AXParent"].flatMap { CFGetTypeID($0) == AXUIElementGetTypeID() ? ($0 as! AXUIElement) : nil }
+        return .read(AXPageElementValues(rawRole: role, parent: parent) { depth, actions in
+            draft(from: values, id: ElementID(rawValue: ""), parent: nil, depth: depth, actions: actions)
+        })
+    }
+
+    func search(_ page: AXUIElement, _ search: WebPageSearch) -> (found: [AXUIElement]?, error: AXError) {
+        guard OwnProcessAccessibility.permitsRequest(to: page, operation: "search a page"),
+              applyBudgetedTimeout(to: page) else { return (nil, .cannotComplete) }
+        count?.made += 1
+        return requests.search(page, search)
+    }
+
+    /// A slider also says where its ends are, and often its value in words.
+    func addSliderRange(to draft: inout AccessibilityDraftElement, of element: AXUIElement) {
+        guard draft.rawRole == "AXSlider" else { return }
+        draft.minValue = stringValue(element, "AXMinValue").flatMap(Double.init)
+        draft.maxValue = stringValue(element, "AXMaxValue").flatMap(Double.init)
+        draft.valueDescription = string(element, "AXValueDescription")
     }
 
     private func isUsableBatchValue(_ object: CFTypeRef) -> Bool {
@@ -1652,6 +1670,28 @@ struct AXAttributeReader {
         draftRead(element: element, id: id, parent: parent, depth: depth).draft
     }
 
+    private func draft(
+        from values: [String: CFTypeRef], id: ElementID, parent: ElementID?, depth: Int, actions: [String]
+    ) -> AccessibilityDraftElement {
+        AccessibilityDraftElement(
+            id: id,
+            parent: parent,
+            depth: depth,
+            rawRole: string(from: values["AXRole"]) ?? "AXUnknown",
+            subrole: string(from: values["AXSubrole"]),
+            title: string(from: values["AXTitle"]),
+            label: string(from: values["AXDescription"]),
+            value: lossyString(from: values["AXValue"]),
+            placeholder: lossyString(from: values["AXPlaceholderValue"]),
+            help: string(from: values["AXHelp"]),
+            frame: frame(positionObject: values["AXPosition"], sizeObject: values["AXSize"]),
+            isEnabled: bool(from: values["AXEnabled"], default: true),
+            isFocused: bool(from: values["AXFocused"], default: false),
+            isSelected: bool(from: values["AXSelected"], default: false),
+            actions: actions
+        )
+    }
+
     func draftRead(
         element: AXUIElement,
         id: ElementID,
@@ -1693,23 +1733,7 @@ struct AXAttributeReader {
                 }
             }
             return AccessibilityDraftRead(
-                draft: AccessibilityDraftElement(
-                    id: id,
-                    parent: parent,
-                    depth: depth,
-                    rawRole: string(from: values["AXRole"]) ?? "AXUnknown",
-                    subrole: string(from: values["AXSubrole"]),
-                    title: string(from: values["AXTitle"]),
-                    label: string(from: values["AXDescription"]),
-                    value: lossyString(from: values["AXValue"]),
-                    placeholder: lossyString(from: values["AXPlaceholderValue"]),
-                    help: string(from: values["AXHelp"]),
-                    frame: frame(positionObject: values["AXPosition"], sizeObject: values["AXSize"]),
-                    isEnabled: bool(from: values["AXEnabled"], default: true),
-                    isFocused: bool(from: values["AXFocused"], default: false),
-                    isSelected: bool(from: values["AXSelected"], default: false),
-                    actions: actions
-                ),
+                draft: draft(from: values, id: id, parent: parent, depth: depth, actions: actions),
                 incomplete: incomplete,
                 batchedChildren: batchedChildren
             )

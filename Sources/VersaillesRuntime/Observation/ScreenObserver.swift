@@ -37,6 +37,13 @@ public struct ScreenObserverConfiguration: Hashable, Sendable {
     /// background, starting with its first observation. Nil turns the reading off.
     public var pageScanQuery: AccessibilityQuery?
 
+    /// Whether an active observation keeps the frame stream on. Off until its cost is measured: pictures are then
+    /// captured when a snapshot needs one.
+    public var streamsFrames = false
+    /// Whether the ordinary wait ends at the first accessibility notification. Off in the app: the first one is often
+    /// only the start of a change, so the wait runs to the ceiling and only `showsSettledChange` shortens it.
+    public var notificationsEndWait = true
+
     public init(
         snapshotQuery: AccessibilityQuery = AccessibilityQuery(
             maxElements: 500,
@@ -300,8 +307,9 @@ public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
     private var latestFrameReceptionSequence: UInt64 = 0
     private var frameMonitorTask: Task<Void, Never>?
     private var frameMonitorID: UInt64 = 0
-    private var accessibilityMonitorTask: Task<Void, Never>?
-    private var accessibilityMonitorID: UInt64 = 0
+    /// One change stream per application the requests touch, only while active.
+    private var accessibilityMonitors: [Int32: Task<Void, Never>] = [:]
+    private var activeSince: ContinuousClock.Instant?
     private var nextMonitorID: UInt64 = 0
     private var idleStopTask: Task<Void, Never>?
     private var stopped = false
@@ -350,7 +358,7 @@ public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
     deinit {
         inflightObservation?.task.cancel()
         frameMonitorTask?.cancel()
-        accessibilityMonitorTask?.cancel()
+        for task in accessibilityMonitors.values { task.cancel() }
         idleStopTask?.cancel()
         activityController.stop()
         pageScans.removeAll()
@@ -367,8 +375,11 @@ public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
         idleStopTask?.cancel()
         idleStopTask = nil
 
-        activityController.setActivity(.active)
-        startFrameMonitorIfNeeded()
+        activeSince = clock.now
+        if configuration.streamsFrames {
+            activityController.setActivity(.active)
+            startFrameMonitorIfNeeded()
+        }
         startAccessibilityMonitorIfNeeded()
         startSnapshotIfNeeded(kind: .prefetch)
     }
@@ -379,9 +390,7 @@ public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
         guard !stopped, isActive else { return }
         isActive = false
         activityController.setActivity(.idle)
-        accessibilityMonitorTask?.cancel()
-        accessibilityMonitorTask = nil
-        accessibilityMonitorID = 0
+        cancelAccessibilityMonitors()
         scheduleIdleStopIfNeeded()
     }
 
@@ -395,9 +404,7 @@ public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
         frameMonitorTask?.cancel()
         frameMonitorTask = nil
         frameMonitorID = 0
-        accessibilityMonitorTask?.cancel()
-        accessibilityMonitorTask = nil
-        accessibilityMonitorID = 0
+        cancelAccessibilityMonitors()
         idleStopTask?.cancel()
         idleStopTask = nil
         pageScans.removeAll()
@@ -523,6 +530,8 @@ public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
     /// actions that stay in the screen they act on: one that may open a window, a page or an app keeps the full wait.
     public func listenBeforeAction() async {
         guard !stopped, let latestObservation, !latestGenerationInvalidated else { return }
+        // A screen read long ago may differ for reasons of its own, which would pass for the action's effect.
+        guard let latestSnapshotInstant, latestSnapshotInstant.duration(to: clock.now) <= .seconds(1) else { return }
         listening = ActionListening(
             before: latestObservation.update.snapshot, generation: generation,
             frameSequence: latestFrameReceptionSequence, baseline: settleBaseline()
@@ -579,8 +588,14 @@ public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
             movedFrames: movedFrames - baseline.movedFrames,
             changed: before.map { Self.differs($0, after) },
             registeredBefore: baseline.registered, registeredAfter: accessibilityReader.observesChanges(of: after.app),
-            app: after.app.bundleID
+            app: after.app.bundleID,
+            installMs: accessibilityReader.observationInstallMilliseconds(of: after.app),
+            since: activeSince.map { Self.milliseconds($0.duration(to: clock.now)) }
         )
+    }
+
+    private static func milliseconds(_ duration: Duration) -> Int {
+        Int(duration.components.seconds) * 1000 + Int(duration.components.attoseconds / 1_000_000_000_000_000)
     }
 
     /// Element identifiers are left out: a new reading may number the same screen again.
@@ -722,7 +737,7 @@ public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
         let waited = settleStarted.duration(to: clock.now)
         let evidence = await waitForSettle(
             accessibilitySignalCutoff: listening?.readAt ?? accessibilitySignalCutoff,
-            ceiling: listening?.readAt == nil ? configuration.settleTimeout : configuration.settleTimeout - waited
+            ceiling: configuration.settleTimeout - waited
         )
         let settleDuration = settleStarted.duration(to: clock.now)
         if evidence == .cancelled {
@@ -747,14 +762,20 @@ public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
         operationStartedAt: ContinuousClock.Instant,
         staleFrameSequence: UInt64
     ) async throws -> ScreenObservation? {
-        guard listening?.lastSignalAt != nil else { return nil }
-        let cap = operationStartedAt.advanced(by: configuration.heardSettleCeiling)
-        while let heard = listening, let signal = heard.lastSignalAt, !heard.sawNewSurface {
-            let quiet = max(signal, operationStartedAt).advanced(by: configuration.heardQuietWindow)
-            let until = min(quiet, cap)
+        guard listening != nil else { return nil }
+        // Never past the ordinary ceiling, which this wait is part of.
+        let cap = operationStartedAt.advanced(by: min(configuration.heardSettleCeiling, configuration.settleTimeout))
+        while true {
+            guard let heard = listening, !heard.sawNewSurface else { return nil }
             let now = clock.now
-            if now >= until { break }
-            try await clock.sleep(for: now.duration(to: until))
+            // Signals still arriving at the cap, or none at all: in doubt, the ordinary wait.
+            var until = now.advanced(by: .milliseconds(10))
+            if let signal = heard.lastSignalAt {
+                until = max(signal, operationStartedAt).advanced(by: configuration.heardQuietWindow)
+                if now >= until { break }
+            }
+            if now >= cap { return nil }
+            try await clock.sleep(for: now.duration(to: min(until, cap)))
         }
         guard let heard = listening, !heard.sawNewSurface else { return nil }
         let readAt = Date()
@@ -775,25 +796,22 @@ public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
     }
 
     /// Whether the tree already shows the whole effect of `action`. Focus does not count: a pressed button may take
-    /// it before anything else happens. A scroll moves and replaces elements, so any other difference is its effect.
-    /// For the rest only new values do, on a text that shows what was done (a display, a field, a document): an
+    /// it before anything else happens. Only new values do, on a text that shows what was done (a display, a field, a document): an
     /// element that came, went, was renamed or disabled may be the first stage of something longer (a spinner, a
     /// sheet, suggestions), and a new selection or a search typed announce content that is yet to come. A press on
     /// anything but a button (a row, a cell, a tab) goes to other content too. All of those are waited for.
     static func showsSettledChange(
         from before: AccessibilitySnapshot, to after: AccessibilitySnapshot, after action: Action
     ) -> Bool {
-        guard before.app == after.app else { return false }
+        guard before.app == after.app, before.windowTitle == after.windowTitle else { return false }
+        // A scroll may still be gliding when it is first read.
+        if case .scroll = action { return false }
         let pairs = zip(before.elements, after.elements)
         let sameShape = before.elements.count == after.elements.count && pairs.allSatisfy { old, new in
             old.role == new.role && old.title == new.title && old.label == new.label
                 && old.placeholder == new.placeholder && old.isEnabled == new.isEnabled
                 // A new value may resize its own element (a longer number on a display), and nothing else.
                 && (old.frame == new.frame || old.value != new.value)
-        }
-        if case .scroll = action {
-            return before.elements.count != after.elements.count || !sameShape
-                || pairs.contains { $0.value != $1.value }
         }
         switch action {
         case let .click(.element(id), _, _), let .performElementAction(id, _):
@@ -802,8 +820,16 @@ public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
             break
         }
         guard sameShape, pairs.allSatisfy({ $0.isSelected == $1.isSelected }) else { return false }
-        let changed = pairs.filter { $0.value != $1.value }
-        return !changed.isEmpty && changed.allSatisfy { showsWhatWasDone($1) }
+        let changed = pairs.filter { $0.value != $1.value }.map(\.1)
+        if case let .typeText(text, _) = action, !changed.contains(where: { $0.value?.contains(text) == true }) {
+            return false
+        }
+        return !changed.isEmpty && changed.allSatisfy { showsWhatWasDone($0) && !changesByItself($0.value) }
+    }
+
+    /// A running time or a percentage: it moves whether or not the action did anything.
+    private static func changesByItself(_ value: String?) -> Bool {
+        value?.range(of: #"[0-9]:[0-9][0-9]|[0-9] ?%"#, options: .regularExpression) != nil
     }
 
     /// A text or a field whose new value is itself the effect. A search field is not: its results come after. The
@@ -929,6 +955,8 @@ public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
             imageFrameInPoints: imageFrameInPoints
         )
         latestObservation = observation
+        // The application this request opened or brought forward is listened to from its first reading on.
+        observeChanges(of: observation.update.snapshot.app)
         latestHitTestIndex = hitTestIndex
         latestSnapshotInstant = clock.now
         latestGenerationInvalidated = false
@@ -1129,19 +1157,32 @@ public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
         }
     }
 
+    /// Listens to the application in front, without keeping the caller waiting.
     private func startAccessibilityMonitorIfNeeded() {
-        guard accessibilityMonitorTask == nil, !stopped else { return }
-        nextMonitorID += 1
-        let monitorID = nextMonitorID
-        let stream = accessibilityReader.changes(for: nil)
-        accessibilityMonitorID = monitorID
-        accessibilityMonitorTask = Task { [weak self] in
+        if let latestObservation { observeChanges(of: latestObservation.update.snapshot.app) }
+        let reader = accessibilityReader
+        Task { [weak self] in
+            if let front = try? await reader.frontmostApplication() { await self?.observeChanges(of: front) }
+        }
+    }
+
+    private func observeChanges(of app: AppRef) {
+        guard isActive, !stopped, app.pid != configuration.ownProcessID, accessibilityMonitors[app.pid] == nil else {
+            return
+        }
+        let stream = accessibilityReader.changes(for: app)
+        accessibilityMonitors[app.pid] = Task { [weak self] in
             for await change in stream {
                 guard !Task.isCancelled else { break }
                 await self?.ingestAccessibilityChange(change)
             }
-            await self?.accessibilityMonitorFinished(id: monitorID)
         }
+    }
+
+    private func cancelAccessibilityMonitors() {
+        for task in accessibilityMonitors.values { task.cancel() }
+        accessibilityMonitors = [:]
+        activeSince = nil
     }
 
     private func ingestAccessibilityChange(_ change: AccessibilityChange) {
@@ -1153,13 +1194,7 @@ public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
         case .treeChanged, .focusChanged, .valueChanged:
             break
         }
-        settleCenter.handleAccessibilityChange(change)
-    }
-
-    private func accessibilityMonitorFinished(id: UInt64) {
-        guard accessibilityMonitorID == id else { return }
-        accessibilityMonitorTask = nil
-        accessibilityMonitorID = 0
+        if configuration.notificationsEndWait { settleCenter.handleAccessibilityChange(change) }
     }
 
     private func scheduleIdleStopIfNeeded() {

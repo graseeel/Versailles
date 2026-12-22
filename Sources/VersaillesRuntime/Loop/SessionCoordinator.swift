@@ -330,6 +330,8 @@ public actor SessionCoordinator {
     private var voiceErrorMonitorTask: Task<Void, Never>?
     private var activityMonitorTask: Task<Void, Never>?
     private var warmUpTask: Task<Void, Never>?
+    /// The turn whose observer teardown was already launched.
+    private var tornDownGeneration: UInt64?
     /// Set while a panel listens for this session; nil with the panel closed, and then nothing below runs.
     private var panelSpeech: PanelSpeech?
     /// The speech on the session's own microphone: each final ends one (`RoutingContext.speech`).
@@ -609,7 +611,14 @@ public actor SessionCoordinator {
         var speech = PanelSpeech(handsOverPartials: handsOverPartials, hasScreen: activeTurnTask != nil)
         let id = speech.id
         let router = dependencies.router
+        let observer = dependencies.observer
         speech.preparation = Task { [weak self] in
+            // On as the capsule opens, so it is ready by the time the person stops talking.
+            await observer.beginActiveObservation()
+            guard !Task.isCancelled else {
+                await self?.endObservationIfIdle()
+                return
+            }
             async let connections: Void = router.warmUp()
             await self?.readScreenForPanelSpeech(id)
             await connections
@@ -627,6 +636,12 @@ public actor SessionCoordinator {
         speech?.resuming?.cancel()
         pendingPreparedRoute = nil
         await dependencies.router.cancelSpeculation()
+        await endObservationIfIdle()
+    }
+
+    private func endObservationIfIdle() async {
+        guard activeTurnTask == nil, panelSpeech == nil else { return }
+        await dependencies.observer.endActiveObservation()
     }
 
     private func readScreenForPanelSpeech(_ id: UUID) async {
@@ -1325,6 +1340,10 @@ public actor SessionCoordinator {
 
         await emitSpeechEndedOnce(detail: "final")
 
+        // Every request listens to the screen, however it came in (the panel never goes through `beginListening`).
+        // Starting returns at once: nothing waits for the notifications to be registered.
+        await dependencies.observer.beginActiveObservation()
+
         // Non-cooperative watchdog: the turn body races its own deadline through unstructured
         // tasks feeding a stream, so the first finisher wins and the loser is abandoned
         // (cancelled, never awaited). At the limit the root is cancelled and the final state
@@ -1368,6 +1387,10 @@ public actor SessionCoordinator {
         turnBody.cancel()
         deadlineTask.cancel()
         raceContinuation.finish()
+        // However the turn ended (done, cancelled, failed), the observation ends with it, once.
+        defer {
+            if tornDownGeneration != generation { launchDetachedTeardownIfActive(generation: generation) }
+        }
 
         if expiredTurnGenerations.contains(generation), activeTurnGeneration == generation {
             activeTurnTask?.cancel()
@@ -4230,6 +4253,7 @@ public actor SessionCoordinator {
     }
 
     private func launchDetachedObserverTeardown(token: UInt64) {
+        tornDownGeneration = activeTurnGeneration
         let observer = dependencies.observer
         let budget = configuration.terminalCleanupTimeout
         trackTerminalCleanup(Task.detached(priority: .userInitiated) { [weak self] in

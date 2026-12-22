@@ -33,6 +33,12 @@ struct PictureInFrontTests {
                        configuration: .init(ownProcessID: 1))
     }
 
+    private static func streaming() -> ScreenObserverConfiguration {
+        var configuration = ScreenObserverConfiguration(snapshotReuseWindow: .zero, ownProcessID: 1)
+        configuration.streamsFrames = true
+        return configuration
+    }
+
     private static func frame() -> ScreenFrame {
         ScreenFrame(id: 1, display: DisplayID(rawValue: 1), capturedAt: Date(),
                     frameInPoints: Rect(x: 0, y: 0, width: 10, height: 10), scale: 1, image: picture)
@@ -71,7 +77,7 @@ struct PictureInFrontTests {
         let reader = FakeAccessibilityReader(snapshots: [Self.page(Self.vault), Self.page()], frontmost: Self.vault)
         let screen = CapturingScreen(onCapture: {}, frame: Self.frame(), streams: true)
         let observer = ScreenObserver(accessibilityReader: reader, screenSource: screen,
-                                      configuration: .init(snapshotReuseWindow: .zero, ownProcessID: 1))
+                                      configuration: Self.streaming())
         await observer.beginActiveObservation()
         try await Task.sleep(for: .milliseconds(100))
         reader.setSnapshots([Self.page()], frontmost: Self.safari)

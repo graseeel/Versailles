@@ -32,10 +32,9 @@ private struct Stage {
     static func make(ceiling: Duration = .seconds(3)) async throws -> Stage {
         let reader = FakeAccessibilityReader(snapshots: [screen("0")], frontmost: calc)
         let source = FakeScreenSource()
-        let observer = ScreenObserver(
-            accessibilityReader: reader, screenSource: source,
-            configuration: ScreenObserverConfiguration(settleTimeout: ceiling, ownProcessID: -1)
-        )
+        var configuration = ScreenObserverConfiguration(settleTimeout: ceiling, ownProcessID: -1)
+        configuration.streamsFrames = true
+        let observer = ScreenObserver(accessibilityReader: reader, screenSource: source, configuration: configuration)
         await observer.beginActiveObservation()
         _ = try await observer.currentDetailedObservation()
         return Stage(reader: reader, screenSource: source, observer: observer)
@@ -179,8 +178,13 @@ struct SettleAfterActionTests {
         #expect(!settled(screen("0"), key), "nothing changed yet")
         #expect(!settled(screen("0", focused: true), key), "focus alone")
         #expect(!settled(screen("7", extra: [extra]), key), "something new may be a first stage")
-        #expect(settled(screen("0", extra: [extra]), scroll))
+        #expect(!settled(screen("0", extra: [extra]), scroll), "a scroll may still be gliding")
         #expect(!settled(screen("0"), scroll))
+        var retitled = screen("7")
+        retitled.windowTitle = "Another page"
+        #expect(!settled(retitled, key), "a new window title is a new page")
+        #expect(!settled(screen("0:42"), key), "a running time moves by itself")
+        #expect(!settled(screen("42%"), key), "so does a percentage")
     }
 
     @Test("a selection, a search or a press on a row announce content that is still coming")
@@ -248,6 +252,18 @@ struct SettleAfterActionTests {
         await stage.observer.stop()
     }
 
+    @Test("an action planned on an old screen keeps the ordinary wait")
+    func oldScreen() async throws {
+        let stage = try await Stage.make()
+        try await Task.sleep(for: .milliseconds(1_100))
+        await stage.observer.listenBeforeAction()
+        stage.show(screen("7"))
+        try await stage.signalDuringAction()
+        let observation = try await stage.reobserve()
+        #expect(observation.measurement.settleEvidence != .heardDuringAction)
+        await stage.observer.stop()
+    }
+
     @Test("a window or a sheet that came up keeps the ordinary wait, so what is still coming is read", arguments: [
         50, 200, 400,
     ])
@@ -265,7 +281,7 @@ struct SettleAfterActionTests {
         await stage.observer.stop()
     }
 
-    @Test("a screen that keeps signalling is read at the short ceiling once it shows the change")
+    @Test("a screen that keeps signalling may still be changing: it keeps the ordinary wait")
     func continuousSignals() async throws {
         let stage = try await Stage.patient()
         await stage.observer.listenBeforeAction()
@@ -279,7 +295,7 @@ struct SettleAfterActionTests {
         }
         let observation = try await stage.reobserve()
         noise.cancel()
-        #expect(observation.measurement.settleEvidence == .heardDuringAction)
+        #expect(observation.measurement.settleEvidence != .heardDuringAction)
         let settle = try #require(observation.measurement.settleDuration)
         #expect(settle < SignalWait.limit, "\(settle), the ceiling")
         await stage.observer.stop()
@@ -383,5 +399,65 @@ struct ListeningInTheLoopTests {
         #expect(calls.first == "listen", "\(calls)")
         #expect(calls.filter { $0 == "listen" }.count == 2, "\(calls)")
         #expect(calls.count == 5 && calls[2] != "listen" && calls[3] == "listen", "\(calls)")
+    }
+}
+
+/// How the app configures the observer: one application at a time, no frame stream, nothing at all while idle.
+@Suite("The observation the app runs", .serialized)
+struct LiveObservationTests {
+    private let mail = AppRef(bundleID: "com.example.mail", name: "Mail", pid: 9)
+
+    private func make() -> (FakeAccessibilityReader, FakeScreenSource, ScreenObserver) {
+        let reader = FakeAccessibilityReader(snapshots: [screen("0")], frontmost: calc)
+        let source = FakeScreenSource()
+        var configuration = ScreenObserverConfiguration(settleTimeout: .milliseconds(450), ownProcessID: -1)
+        configuration.streamsFrames = false
+        configuration.notificationsEndWait = false
+        return (reader, source, ScreenObserver(accessibilityReader: reader, screenSource: source, configuration: configuration))
+    }
+
+    private func heard(by observer: ScreenObserver, _ reader: FakeAccessibilityReader, from app: AppRef) async throws -> Int? {
+        reader.setSnapshots([screen("0")], frontmost: calc)
+        let later = Task {
+            try? await Task.sleep(for: .milliseconds(100))
+            reader.emitChange(AccessibilityChange(kind: .valueChanged, app: app, at: Date()))
+        }
+        let observation = try await observer.reobserveDetailed(after: .wait(milliseconds: 0))
+        await later.value
+        return observation.measurement.settleDiagnostics?.heard
+    }
+
+    @Test("nothing is listened to or captured while idle, only the app in front while active")
+    func idleAndActive() async throws {
+        let (reader, source, observer) = make()
+        _ = try await observer.currentDetailedObservation()
+        #expect(try await heard(by: observer, reader, from: calc) == 0, "idle before")
+        await observer.beginActiveObservation()
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(try await heard(by: observer, reader, from: calc) == 1)
+        #expect(try await heard(by: observer, reader, from: mail) == 0, "another app is not listened to")
+        await observer.endActiveObservation()
+        #expect(try await heard(by: observer, reader, from: calc) == 0, "idle after")
+        #expect(source.recordedStreamConfigurations().isEmpty)
+        await observer.stop()
+    }
+
+    @Test("the first notification does not end the ordinary wait")
+    func firstNotificationDoesNotEndTheWait() async throws {
+        let (reader, _, observer) = make()
+        await observer.beginActiveObservation()
+        _ = try await observer.currentDetailedObservation()
+        try await Task.sleep(for: .milliseconds(30))
+        let later = Task {
+            try? await Task.sleep(for: .milliseconds(30))
+            reader.emitChange(AccessibilityChange(kind: .valueChanged, app: calc, at: Date()))
+            try? await Task.sleep(for: .milliseconds(270))
+            reader.setSnapshots([screen("late")], frontmost: calc)
+        }
+        let observation = try await observer.reobserveDetailed(after: .openApplication(name: "x"))
+        await later.value
+        #expect(Stage.shown(observation) == "late")
+        #expect(observation.measurement.settleEvidence == .timeout)
+        await observer.stop()
     }
 }

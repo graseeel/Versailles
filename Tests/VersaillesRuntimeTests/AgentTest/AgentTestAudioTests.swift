@@ -297,4 +297,54 @@ struct AgentTestAudioTests {
         #expect(report.utterances.last?.firstActionMs == nil)
         #expect(report.stops == [.init(atMs: 1_900, source: "voice", afterSpeechEndMs: 100)])
     }
+
+    /// A voice of 900 ms and then `after` ms of what was behind it, with the shortcut held to the end of the file.
+    private func heldRun(background: Double, after: Int, mode: AgentTestAudioMode = .hold) -> AgentTestAudioReport {
+        let levels = [(200, background), (900, 0.2), (after, background)]
+        var samples: [Int16] = []
+        for (ms, level) in levels {
+            for index in 0..<ms * 16 {
+                let wave: Double = sin(Double(index) * 2 * .pi * 220 / 16_000)
+                samples.append(Int16((level * 32_768 * wave).rounded()))
+            }
+        }
+        let end = 1_100 + after
+        var timeline = AgentTestVoiceTimeline()
+        timeline.heard("abre o exemplo.com", isFinal: false, atMs: 1_400)
+        timeline.heard("abre o exemplo.com", isFinal: true, atMs: end + 60)
+        for (stage, at) in [(LoopTimingStage.routeDecided, end + 150), (.actionStarted, end + 160)] {
+            timeline.record(LoopTimingEvent(turnID: UUID(), stage: stage, timestamp: .now, elapsedSinceTurnStart: .zero), atMs: at)
+        }
+        return timeline.report(options: .init(file: URL(fileURLWithPath: "/tmp/a.wav"), mode: mode), recording: AgentTestWAV(samples: samples),
+                               microphone: [.init(startMs: 0, endMs: end)])
+    }
+
+    /// The same app, as quick after the key comes up: how long the recording goes on, or what is behind the voice, does
+    /// not make it look slower.
+    @Test(arguments: [(0.0002, 1_000), (0.02, 1_000), (0.1, 1_000), (0.02, 200), (0.02, 3_000)])
+    func aHeldRunIsTimedFromTheRelease(background: Double, after: Int) {
+        let lines = heldRun(background: background, after: after).summary
+        #expect(lines.contains("audio release: \(1_100 + after) ms final=60 route=150 firstAction=160 (from release)"), "\(lines)")
+    }
+
+    @Test func withoutTheShortcutThereIsNoRelease() {
+        let report = heldRun(background: 0.02, after: 1_000, mode: .open)
+        #expect(!report.summary.contains { $0.contains("release") })
+        #expect(report.utterances.map(\.firstActionMs) == [1_160])
+    }
+
+    @Test("a sound as loud as a voice to the end of the file is said, noise under the voice is not", arguments: [(0.02, false), (0.1, true)])
+    func theEndOfSpeechThatCannotBeHeard(background: Double, hidden: Bool) {
+        let report = heldRun(background: background, after: 1_000)
+        #expect(report.summary.contains { $0.contains("may hide it") } == hidden)
+        #expect(report.utterances.last?.endMs == (hidden ? 2_100 : 1_100))
+    }
+
+    @Test func aReportFromBeforeTheReleaseWasNotedStillOpens() throws {
+        var report = heldRun(background: 0.02, after: 1_000)
+        report.release = nil
+        let data = try JSONEncoder().encode(report)
+        #expect(!String(decoding: data, as: UTF8.self).contains("firstActionMs\":160"))
+        #expect(try JSONDecoder().decode(AgentTestAudioReport.self, from: data) == report)
+    }
 }

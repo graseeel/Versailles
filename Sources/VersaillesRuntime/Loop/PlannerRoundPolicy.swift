@@ -446,6 +446,13 @@ enum PlannerRoundPolicy {
 
     // The messages of the new try after a late answer (M1) are in `TextModelRetry`.
 
+    /// Said when the model only waited, again and again, and nothing came.
+    static func waitedForNothingMessage(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        SpokenMessages.isPortuguese(preferredLanguages)
+            ? "Esperei, mas a tela não mudou. Parei sem terminar o pedido."
+            : "I waited, but the screen did not change. I stopped without finishing the request."
+    }
+
     /// Said when a step failed after the long text was written: the text is there, the rest is not.
     static func failedAfterWritingMessage(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
         SpokenMessages.isPortuguese(preferredLanguages)

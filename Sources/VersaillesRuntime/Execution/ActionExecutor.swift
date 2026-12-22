@@ -106,6 +106,8 @@ private enum TargetResolutionError: Error {
     /// place (see `ClickRoute`): nothing more was sent.
     case clickNotSent(ElementID, action: String, reason: String)
     case focusMoved(ElementID)
+    /// The progress bar was clicked twice and does not show the asked time.
+    case seekUnconfirmed
     case elementDisabled(ElementID)
     case noFocusedElement
     case noApprovedApplication
@@ -509,6 +511,14 @@ public struct ActionExecutor: Sendable {
                     tracker: tracker,
                     pointer: pointer
                 )
+                try await self.confirmSeek(step) {
+                    try await self.performAction(
+                        step.action, scrollPoint: scrollPoint, approvedTarget: approvedTarget,
+                        approvedDropTarget: approvedDropTarget, approvedApplication: approvedApplication,
+                        openURLWith: openURLWith, replacingAllowed: false, style: style, tracker: tracker,
+                        pointer: pointer
+                    )
+                }
             } catch let error as ApprovedElementError {
                 await tracker.markTargetChanged()
                 // A second check names the element by its private id; report the approved one instead.
@@ -663,6 +673,29 @@ public struct ActionExecutor: Sendable {
         else { throw VersaillesError.invalidInput(ApplicationOpenFailure.unresolvedReason(name)) }
         return bundleID
     }
+
+    /// After a click that moves the media to a time, the bar is read back, and clicked once more when it is not
+    /// there. A bar that cannot be read is taken at its word: there is nothing to check against.
+    private func confirmSeek(_ step: ActionStep, again: () async throws -> Void) async throws {
+        guard let target = ScreenIntentResolver.seekTarget(of: step.rationale),
+              case let .click(.point(point), _, _) = step.action else { return }
+        if try await barShows(target, at: point) { return }
+        try await again()
+        guard try await barShows(target, at: point) else { throw TargetResolutionError.seekUnconfirmed }
+    }
+
+    private func barShows(_ target: Int, at point: Point) async throws -> Bool {
+        for _ in 0..<Self.seekReads {
+            guard let bar = try? await accessibility.element(at: point), bar.role == .slider,
+                  let now = ScreenIntentResolver.position(of: bar) else { return true }
+            if abs(now - target) <= Self.seekTolerance { return true }
+            try await clock.sleep(for: Self.frontPoll)
+        }
+        return false
+    }
+
+    private static let seekReads = 20
+    private static let seekTolerance = 3
 
     private func performAction(
         _ action: Action,
@@ -1634,6 +1667,8 @@ public struct ActionExecutor: Sendable {
                 return "\(action) failed (\(reason)) and a real click was not allowed in its place: \(id.rawValue)"
             case let .focusMoved(id):
                 return "Keyboard focus left the approved element: \(id.rawValue)"
+            case .seekUnconfirmed:
+                return "The progress bar did not move to the asked time"
             case let .elementDisabled(id):
                 return "Element is disabled: \(id.rawValue)"
             case .noFocusedElement:

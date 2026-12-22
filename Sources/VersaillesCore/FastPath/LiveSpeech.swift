@@ -489,7 +489,7 @@ public struct LiveSpeechCoordinator: Sendable {
             guard !isStop, !isUnread else { return false }
             if let intent {
                 return switch intent {
-                case .fullScreen, .seek, .skip, .volume, .mute: true
+                case .fullScreen, .seek, .seekTo, .skip, .volume, .mute: true
                 // "próximo" alone may be the start of anything, and a step back is not always the step undone.
                 case let .media(command): command != .next && command != .previous
                 // Half a name ("aba do You") would pick another tab: it waits for the pause.

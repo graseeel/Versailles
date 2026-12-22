@@ -1190,13 +1190,19 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
             scannedNodes += 1
             ordinal += 1
             let id = ElementID(rawValue: "e\(ordinal)")
-            let read = attributes.draftRead(
+            var read = attributes.draftRead(
                 element: item.element,
                 id: id,
                 parent: item.parent,
                 depth: item.depth,
                 actionPolicy: query.interactiveOnly ? .interactiveQuery : .all
             )
+            // A slider also says where its ends are, and often its value in words.
+            if read.draft.rawRole == "AXSlider" {
+                read.draft.minValue = attributes.stringValue(item.element, "AXMinValue").flatMap(Double.init)
+                read.draft.maxValue = attributes.stringValue(item.element, "AXMaxValue").flatMap(Double.init)
+                read.draft.valueDescription = attributes.string(item.element, "AXValueDescription")
+            }
             drafts.append(read.draft)
             handles[id] = item.element
 

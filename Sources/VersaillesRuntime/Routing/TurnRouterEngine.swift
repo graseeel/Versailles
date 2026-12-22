@@ -1501,7 +1501,7 @@ public struct ScreenIntentReport: Hashable, Sendable {
         switch intent {
         case let .fullScreen(enter): enter ? "fullScreen" : "exitFullScreen"
         case let .media(command): "media.\(command.rawValue)"
-        case .seek: "seek"
+        case .seek, .seekTo: "seek"
         case .volume: "volume"
         case .mute: "mute"
         case .skip: "skip"
@@ -1537,7 +1537,10 @@ extension TurnRouterEngine {
         }
         func steps(_ actions: [Action]) -> RouteDecision {
             let steps = actions.map { action in
-                ActionStep(id: UUID(), action: action, rationale: Self.tabRationale(of: action, for: intent),
+                ActionStep(id: UUID(), action: action,
+                           rationale: Self.tabRationale(of: action, for: intent)
+                               ?? (actions.count == 1
+                                   ? ScreenIntentResolver.seekRationale(for: intent, on: snapshot) : nil),
                            origin: .fastPath,
                            provenance: Self.provenance(for: action, snapshot: snapshot,
                                                        snapshotGeneration: context.snapshotGeneration))

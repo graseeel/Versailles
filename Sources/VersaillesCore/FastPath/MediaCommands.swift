@@ -37,7 +37,7 @@ enum MediaCommands {
         let words = trimmingSoftTail(expandingFullScreen(input))
         guard !words.isEmpty else { return nil }
         return continuousScroll(words) ?? fullScreen(words) ?? leaveMedia(words) ?? media(words)
-            ?? volume(words) ?? track(words) ?? skip(words) ?? seek(words)
+            ?? volume(words) ?? track(words) ?? seekTo(words) ?? skip(words) ?? seek(words)
     }
 
     static let pauseVerbs: Set<String> = ["pausa", "pausar", "pause", "para", "pare", "parar", "stop"]
@@ -287,12 +287,8 @@ enum MediaCommands {
         }
     }
 
-    // MARK: Skip a time
+    // MARK: Skip a time, or go to one
 
-    private static let spokenNumbers: [String: Int] = [
-        "um": 1, "uma": 1, "one": 1, "dois": 2, "duas": 2, "two": 2, "cinco": 5, "five": 5, "dez": 10, "ten": 10,
-        "quinze": 15, "fifteen": 15, "vinte": 20, "twenty": 20, "trinta": 30, "thirty": 30,
-    ]
     private static let forwardVerbs: Set<String> = [
         "pula", "pular", "pule", "passa", "passar", "avanca", "avancar", "avance", "adianta", "adiantar", "adiante",
         "skip", "jump", "forward", "fast",
@@ -304,22 +300,106 @@ enum MediaCommands {
         "pra", "para", "pro", "frente", "tras", "atras", "adiante", "ahead", "back", "forward", "backward", "mais", "do",
         "da", "no", "na", "de", "the", "this", "of", "o", "a", "esse", "essa", "este", "esta",
     ]
+    /// Right before a time: it is where to go, not how far.
+    private static let destinationWords: Set<String> = ["para", "pra", "pro", "to", "ate", "ao", "em", "no", "at"]
 
-    /// "pula 10 segundos", "volta 30 segundos", "go back one minute".
+    private static func unit(_ word: String) -> Int? {
+        switch word {
+        case "segundo", "segundos", "second", "seconds": 1
+        case "minuto", "minutos", "minute", "minutes": 60
+        case "hora", "horas", "hour", "hours": 3600
+        default: nil
+        }
+    }
+
+    private static func count(_ word: String) -> Int? {
+        if ["um", "uma", "one", "a", "an"].contains(word) { return 1 }
+        return Int(word).flatMap { (1...600).contains($0) ? $0 : nil }
+    }
+
+    /// A length of time starting at `start`: "10 segundos", "meio minuto", "um minuto e meio", "1 minuto e 20",
+    /// "half a minute", "a minute and a half".
+    private static func duration(_ words: [String], at start: Int) -> (seconds: Int, end: Int)? {
+        func word(_ index: Int) -> String { words.indices.contains(index) ? words[index] : "" }
+        if ["meio", "meia"].contains(word(start)), let size = unit(word(start + 1)), size > 1 {
+            return (size / 2, start + 2)
+        }
+        if word(start) == "half", ["a", "an"].contains(word(start + 1)), let size = unit(word(start + 2)), size > 1 {
+            return (size / 2, start + 3)
+        }
+        var total = 0, index = start, last = 0
+        while let number = count(word(index)), let size = unit(word(index + 1)), last == 0 || size < last {
+            total += number * size
+            last = size
+            index += 2
+            let joined = ["e", "and"].contains(word(index))
+            if joined, ["meio", "meia"].contains(word(index + 1)) { return (total + size / 2, index + 2) }
+            if joined, word(index + 1) == "a", word(index + 2) == "half" { return (total + size / 2, index + 3) }
+            let next = joined ? index + 1 : index
+            if count(word(next)) != nil, unit(word(next + 1)) != nil {
+                index = next
+                continue
+            }
+            // "1 minuto e 20": the seconds go without saying.
+            if size == 60, let rest = Int(word(next)), (1...59).contains(rest) { return (total + rest, next + 1) }
+            break
+        }
+        return total > 0 ? (total, index) : nil
+    }
+
+    /// A time of the media: "1 30" (1:30 loses its colon), "minuto 2", or a length from the start.
+    private static func moment(_ words: [String], at start: Int) -> (seconds: Int, end: Int)? {
+        func word(_ index: Int) -> String { words.indices.contains(index) ? words[index] : "" }
+        func two(_ text: String) -> Int? { text.count == 2 ? Int(text).flatMap { $0 < 60 ? $0 : nil } : nil }
+        if let first = Int(word(start)), let second = two(word(start + 1)) {
+            if let third = two(word(start + 2)) { return (first * 3600 + second * 60 + third, start + 3) }
+            return (first * 60 + second, start + 2)
+        }
+        if ["minuto", "minute"].contains(word(start)), let minutes = Int(word(start + 1)) ?? count(word(start + 1)) {
+            var index = start + 2
+            let next = ["e", "and"].contains(word(index)) ? index + 1 : index
+            var seconds = 0
+            if let rest = Int(word(next)), (1...59).contains(rest) {
+                seconds = rest
+                index = unit(word(next + 1)) == 1 ? next + 2 : next + 1
+            }
+            return (minutes * 60 + seconds, index)
+        }
+        return duration(words, at: start)
+    }
+
+    /// "pula 10 segundos", "volta um minuto e meio", "go back one minute".
     private static func skip(_ words: [String]) -> ScreenIntent? {
         guard let verb = words.first,
-              forwardVerbs.contains(verb) || backwardVerbs.contains(verb) || ["vai", "va", "go"].contains(verb),
-              let unit = words.firstIndex(where: { timeUnits.contains($0) }), unit >= 2,
-              let count = Int(words[unit - 1]) ?? spokenNumbers[words[unit - 1]], (1...600).contains(count) else { return nil }
-        let rest = Array(words[1..<(unit - 1)] + words[(unit + 1)...])
-        guard only(rest, skipFiller.union(mediaNouns)) else { return nil }
-        let saysBack = rest.contains { ["tras", "atras", "back", "backward"].contains($0) }
-        let saysForward = rest.contains { ["frente", "adiante", "ahead", "forward"].contains($0) }
-        // "vai 10 segundos" goes no way by itself.
-        if ["vai", "va", "go"].contains(verb), !saysBack, !saysForward { return nil }
-        let back = saysBack || (backwardVerbs.contains(verb) && !saysForward)
-        let seconds = count * (words[unit].hasPrefix("minut") ? 60 : 1)
-        return .skip(seconds: back ? -seconds : seconds)
+              forwardVerbs.contains(verb) || backwardVerbs.contains(verb) || ["vai", "va", "go"].contains(verb)
+        else { return nil }
+        for start in words.indices.dropFirst() {
+            guard let length = duration(words, at: start) else { continue }
+            let rest = Array(words[1..<start] + words[length.end...])
+            guard only(rest, skipFiller.union(mediaNouns)) else { continue }
+            let saysBack = rest.contains { ["tras", "atras", "back", "backward"].contains($0) }
+            let saysForward = rest.contains { ["frente", "adiante", "ahead", "forward"].contains($0) }
+            // "vai 10 segundos" goes no way by itself.
+            if ["vai", "va", "go"].contains(verb), !saysBack, !saysForward { return nil }
+            let back = saysBack || (backwardVerbs.contains(verb) && !saysForward)
+            return .skip(seconds: back ? -length.seconds : length.seconds)
+        }
+        return nil
+    }
+
+    /// "vai para 1:30", "vai para o minuto 2", "go to 1 minute 20".
+    private static func seekTo(_ words: [String]) -> ScreenIntent? {
+        guard let verb = words.first, seekVerbs.contains(verb) else { return nil }
+        for start in words.indices.dropFirst() {
+            guard let time = moment(words, at: start) else { continue }
+            var before = Array(words[1..<start])
+            while let last = before.last, ["o", "the"].contains(last) { before.removeLast() }
+            guard let marker = before.last, destinationWords.contains(marker) else { continue }
+            let rest = before.dropLast() + words[time.end...]
+            guard only(Array(rest), seekFiller.union(mediaNouns).union(["back"])) else { continue }
+            return .seekTo(seconds: time.seconds)
+        }
+        return nil
     }
 
     // MARK: Seek

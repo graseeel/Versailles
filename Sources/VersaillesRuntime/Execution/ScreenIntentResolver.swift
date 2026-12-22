@@ -77,6 +77,8 @@ public struct ScreenIntentResolver: Sendable {
             return media(command, elements: elements, audioPlaying: audioPlaying)
         case let .seek(fraction):
             return seek(fraction: fraction, elements: elements)
+        case let .seekTo(seconds):
+            return seek(toSecond: seconds, elements: elements)
         case let .skip(seconds):
             return skip(seconds: seconds, elements: elements)
         case .volume, .mute:
@@ -104,7 +106,7 @@ public struct ScreenIntentResolver: Sendable {
         case .media(.next): [nextKey]
         case .media(.previous): [previousKey]
         case .media(.pause): audioPlaying == false ? [] : [mediaKey]
-        case .media, .fullScreen, .seek, .skip, .scrollContinuously, .leaveMedia, .tab, .closeTab: []
+        case .media, .fullScreen, .seek, .seekTo, .skip, .scrollContinuously, .leaveMedia, .tab, .closeTab: []
         }
     }
 
@@ -244,10 +246,15 @@ public struct ScreenIntentResolver: Sendable {
         return .actions([key])
     }
 
-    /// A time forward or back: the player's own skip button, pressed as many times as fit, or the click on the progress
-    /// bar that the time on screen puts there. With neither, whoever reads the screen decides.
+    /// A time forward or back: the click on the progress bar that the time on screen puts there, or, with no time
+    /// to read, the player's own skip button pressed as many times as fit. With neither, whoever reads the screen
+    /// decides.
     private func skip(seconds: Int, elements: [ScreenElement]) -> ScreenIntentResolution {
         guard seconds != 0 else { return .alreadyDone }
+        if case let .chosen(slider) = Self.progressSlider(in: elements),
+           let time = Self.timeShown(by: slider, in: elements) {
+            return click(slider, atSecond: time.current + seconds, of: time.total)
+        }
         let buttons = elements.compactMap { element -> (element: ScreenElement, step: Int)? in
             guard element.role == .button, element.isEnabled,
                   let step = Self.names(of: element).lazy.compactMap({ Self.skipStep($0, forward: seconds > 0) }).first,
@@ -255,18 +262,89 @@ public struct ScreenIntentResolver: Sendable {
             return (element, step)
         }
         // The largest step that fits takes the fewest presses.
-        if let largest = buttons.map(\.step).max() {
-            let fit = buttons.filter { $0.step == largest }
-            guard fit.count == 1 else { return .needsDecision(candidates: fit.map(\.element.id)) }
-            return .actions(Array(repeating: Self.press(fit[0].element), count: abs(seconds) / largest))
-        }
+        guard let largest = buttons.map(\.step).max() else { return .notScreenResolvable }
+        let fit = buttons.filter { $0.step == largest }
+        guard fit.count == 1 else { return .needsDecision(candidates: fit.map(\.element.id)) }
+        return .actions(Array(repeating: Self.press(fit[0].element), count: abs(seconds) / largest))
+    }
+
+    private func seek(toSecond second: Int, elements: [ScreenElement]) -> ScreenIntentResolution {
         guard case let .chosen(slider) = Self.progressSlider(in: elements),
               let time = Self.timeShown(by: slider, in: elements) else { return .notScreenResolvable }
-        let target = min(max(time.current + seconds, 0), time.total)
-        guard let click = Self.seekClick(on: slider, fraction: Double(target) / Double(time.total)) else {
+        return click(slider, atSecond: second, of: time.total)
+    }
+
+    private func click(_ slider: ScreenElement, atSecond second: Int, of total: Int) -> ScreenIntentResolution {
+        let target = min(max(second, 0), total)
+        guard let click = Self.seekClick(on: slider, fraction: Double(target) / Double(total)) else {
             return .notScreenResolvable
         }
         return .actions([click])
+    }
+
+    // MARK: - Reading the time of the media
+
+    private static let seekMark = "versailles.seek "
+
+    /// Marks a click that moves the media to a time, when the bar can be read back to check it.
+    static func seekRationale(for intent: ScreenIntent, on snapshot: AccessibilitySnapshot?) -> String? {
+        let elements = snapshot?.elements ?? []
+        guard case let .chosen(slider) = progressSlider(in: elements),
+              let time = timeShown(by: slider, in: elements),
+              let read = position(of: slider), abs(read - time.current) <= 2 else { return nil }
+        switch intent {
+        case let .seekTo(seconds): return seekMark + String(min(max(seconds, 0), time.total))
+        case let .skip(seconds): return seekMark + String(min(max(time.current + seconds, 0), time.total))
+        default: return nil
+        }
+    }
+
+    static func seekTarget(of rationale: String?) -> Int? {
+        rationale.flatMap { $0.hasPrefix(seekMark) ? Int($0.dropFirst(seekMark.count)) : nil }
+    }
+
+    /// Where a progress bar says the media is, in seconds: in its own words, or by its number between its ends.
+    static func position(of slider: ScreenElement) -> Int? {
+        for text in [slider.valueDescription, slider.value].compactMap({ $0 }) {
+            if let pair = timePair(text) { return pair.current }
+        }
+        guard let value = slider.value.flatMap(Double.init), value.isFinite, value >= 0, value <= 86_400 else {
+            return nil
+        }
+        return Int(value - (slider.minValue ?? 0))
+    }
+
+    /// "1:12 / 4:03", "1 minuto e 12 segundos de 4 minutos e 3 segundos": where the media is, and how long it is.
+    static func timePair(_ text: String) -> (current: Int, total: Int)? {
+        let clocks = text.split(separator: "/").map(String.init)
+        var sides = clocks.count == 2 ? clocks.compactMap(seconds) : []
+        if sides.count != 2 {
+            let words = TextNormalizer.words(TextNormalizer.normalize(text))
+            let halves = words.split(whereSeparator: { $0 == "de" || $0 == "of" })
+            sides = halves.count == 2 ? halves.compactMap { spokenSeconds(Array($0)) } : []
+        }
+        if sides.count != 2 {
+            sides = text.components(separatedBy: " de ").flatMap { $0.components(separatedBy: " of ") }
+                .compactMap(seconds)
+        }
+        guard sides.count == 2, sides[0] >= 0, sides[1] > 0, sides[0] <= sides[1] else { return nil }
+        return (sides[0], sides[1])
+    }
+
+    /// The whole of "1 hora, 2 minutos e 3 segundos", or nil.
+    private static func spokenSeconds(_ words: [String]) -> Int? {
+        let units = ["hora": 3600, "horas": 3600, "hour": 3600, "hours": 3600, "minuto": 60, "minutos": 60,
+                     "minute": 60, "minutes": 60, "segundo": 1, "segundos": 1, "second": 1, "seconds": 1]
+        var total = 0, index = 0, parts = 0
+        while index < words.count {
+            if ["e", "and"].contains(words[index]), parts > 0 { index += 1 }
+            guard index + 1 < words.count, let unit = units[words[index + 1]],
+                  let count = ["um", "uma", "one"].contains(words[index]) ? 1 : Int(words[index]) else { return nil }
+            total += count * unit
+            parts += 1
+            index += 2
+        }
+        return parts > 0 ? total : nil
     }
 
     /// The seconds a button named `name` skips in the asked direction ("avancar 10 segundos", "skip back 30
@@ -285,20 +363,35 @@ public struct ScreenIntentResolver: Sendable {
         return step
     }
 
-    /// Where the media is and how long it is, from the times written by the progress bar: "1:05 / 10:25", or two
-    /// times side by side (the second may be the time left, "-9:20").
+    /// Where the media is and how long it is: from what the progress bar says of itself, its ends, the line or
+    /// button beside it that says both ("1:05 / 10:25", "3 segundos de 4 minutos"), or two times side by side (the
+    /// second may be the time left, "-9:20").
     static func timeShown(by slider: ScreenElement, in elements: [ScreenElement]) -> (current: Int, total: Int)? {
+        for text in [slider.valueDescription, slider.value, slider.label, slider.title].compactMap({ $0 }) {
+            if let pair = timePair(text) { return pair }
+        }
+        // Ends of 0 to 1 or to 100 are a share of the whole, which says no time.
+        if let value = slider.value.flatMap(Double.init), let low = slider.minValue, let high = slider.maxValue,
+           high > low, high != 1, high != 100, high <= 86_400, (low...high).contains(value) {
+            return (Int(value - low), Int(high - low))
+        }
         guard let bar = slider.frame else { return nil }
-        let near = elements.compactMap { element -> (x: Double, text: String)? in
+        let beside = elements.filter { element in
+            guard element.role != .slider, let frame = element.frame else { return false }
+            return abs(frame.center.y - bar.center.y) <= timeReach
+                && frame.center.x >= bar.minX - timeReach && frame.center.x <= bar.maxX + timeReach
+        }
+        for element in beside {
+            for text in [element.value, element.label, element.title].compactMap({ $0 }) {
+                if let pair = timePair(text) { return pair }
+            }
+        }
+        let near = beside.compactMap { element -> (x: Double, text: String)? in
             guard element.role == .staticText, let frame = element.frame,
-                  abs(frame.center.y - bar.center.y) <= timeReach,
-                  frame.center.x >= bar.minX - timeReach, frame.center.x <= bar.maxX + timeReach,
                   let text = element.value ?? element.label ?? element.title else { return nil }
             return (frame.center.x, text.trimmingCharacters(in: .whitespacesAndNewlines))
         }.sorted { $0.x < $1.x }
-        let times = near.flatMap { entry in
-            entry.text.split(separator: "/").compactMap { Self.seconds(String($0)) }
-        }
+        let times = near.compactMap { Self.seconds($0.text) }
         guard times.count == 2, times[0] >= 0 else { return nil }
         let total = times[1] < 0 ? times[0] - times[1] : times[1]
         return total > 0 && times[0] <= total ? (times[0], total) : nil

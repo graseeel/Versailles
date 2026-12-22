@@ -5,6 +5,7 @@ public enum ScreenIntent: Hashable, Sendable, Codable {
     case mute                             // "muta": the system's mute key, which also unmutes
     case skip(seconds: Int)               // "pula 10 segundos"; negative goes back
     case seek(fraction: Double)           // "metade" = 0.5, "30%" = 0.3
+    case seekTo(seconds: Int)             // "vai para 1:30", "o minuto 2"
     case scrollContinuously(up: Bool)     // "continua rolando … até eu falar pare"
     case leaveMedia                       // "sai do vídeo": Escape, depois voltar
     case tab(TabTarget)                   // "aba 4", "a aba do X": uma aba da janela da frente
@@ -17,7 +18,7 @@ public enum ScreenIntent: Hashable, Sendable, Codable {
         switch self {
         case .volume, .mute: true
         case let .media(command): command != .play && command != .playPause
-        case .fullScreen, .seek, .skip, .scrollContinuously, .leaveMedia, .tab, .closeTab: false
+        case .fullScreen, .seek, .seekTo, .skip, .scrollContinuously, .leaveMedia, .tab, .closeTab: false
         }
     }
 }

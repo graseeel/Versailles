@@ -681,7 +681,7 @@ struct SafetyStepGateTests {
         #expect(await tracker.state() == .clean)
     }
 
-    // MARK: - Regression tests for La Bruyère's review probes (P1-P9)
+    // MARK: - Regression tests for the review probes (P1-P9)
 
     @Test("AB-02 P1/P2: snapshot.app fallback blocks SecurityAgent and macOS 27 dialogs")
     func snapshotAppFallbackBlocksSecurityDialogs() async {

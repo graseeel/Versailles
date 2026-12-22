@@ -83,12 +83,33 @@ struct MicrophonePermissionTests {
         // Neither layout exists: fall back to the remote path.
         #expect(TestHostPaths.resolvedRepoRootURL(homeDirectory: home) == remote)
 
-        // Only Gabriel's local layout exists: use it.
+        // Only the second layout exists: use it.
         try FileManager.default.createDirectory(at: local, withIntermediateDirectories: true)
         #expect(TestHostPaths.resolvedRepoRootURL(homeDirectory: home) == local)
 
         // Both exist: the remote layout wins, preserving remote behavior.
         try FileManager.default.createDirectory(at: remote, withIntermediateDirectories: true)
         #expect(TestHostPaths.resolvedRepoRootURL(homeDirectory: home) == remote)
+    }
+
+    @Test func repoRootFromTheEnvironmentNeedsAnAbsolutePackageFolder() throws {
+        let home = FileManager.default.temporaryDirectory
+            .appendingPathComponent("versailles-testhost-root-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let clone = home.appendingPathComponent("elsewhere", isDirectory: true)
+        try FileManager.default.createDirectory(at: clone, withIntermediateDirectories: true)
+        let standard = TestHostPaths.resolvedRepoRootURL(homeDirectory: home)
+        func resolved(_ value: String) -> URL {
+            TestHostPaths.resolvedRepoRootURL(homeDirectory: home, environment: [TestHostPaths.repoRootEnvironmentKey: value])
+        }
+
+        // No Package.swift yet, an empty value, a relative path and "/" are all ignored.
+        #expect(resolved(clone.path) == standard)
+        #expect(resolved("") == standard)
+        #expect(resolved("elsewhere") == standard)
+        #expect(resolved("/") == standard)
+
+        try Data().write(to: clone.appendingPathComponent("Package.swift"))
+        #expect(resolved(clone.path).path == clone.path)
     }
 }

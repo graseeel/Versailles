@@ -110,12 +110,12 @@ struct JevOnlyOptionTests {
     @Test func aLoginFormShowsLabelsOnlyForItsHiddenValueFields() throws {
         let snapshot = AccessibilitySnapshot(app: JevOnlyFixtures.browser, elements: [
             JevOnlyFixtures.element("e1", .textField, "Senha", rawRole: "AXSecureTextField", value: "hunter2"),
-            JevOnlyFixtures.element("e2", .textField, "Usuário", placeholder: "seu-usuario-aqui", value: "gabriel"),
+            JevOnlyFixtures.element("e2", .textField, "Usuário", placeholder: "seu-usuario-aqui", value: "marina"),
         ], capturedAt: Date())
         let options = builder.build(clause: "clica", snapshot: snapshot, metadata: nil, typedText: nil, fieldsOnly: false)
         let shown = options.map(\.label).joined(separator: "|")
         #expect(shown.contains("Usuário"))
-        #expect(!shown.contains("hunter2") && !shown.contains("gabriel") && !shown.contains("seu-usuario-aqui"))
+        #expect(!shown.contains("hunter2") && !shown.contains("marina") && !shown.contains("seu-usuario-aqui"))
     }
 
     @Test func theObserversHiddenValueIDsAreUsedAsTheyComeAndTheirPlaceholderNeverLeaves() throws {

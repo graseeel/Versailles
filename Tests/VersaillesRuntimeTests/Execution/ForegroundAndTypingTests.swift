@@ -128,7 +128,7 @@ struct FastTypingExecutorTests {
 
         #expect(result.outcome == .success)
         #expect(harness.typed() == phrase)
-        // Blocks of one keyboard event each, with no wait (orchestrator, 20/12/2026, round 2; it was one
+        // Blocks of one keyboard event each, with no wait (20/12/2026, round 2; it was one
         // character every 50 ms): "Não, você já fez a a" and "ção às 10h".
         #expect(harness.typeCalls() == 2)
         #expect(harness.clock.sleeps.isEmpty)

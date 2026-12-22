@@ -198,8 +198,8 @@ public struct ProviderConnectionTester: Sendable {
     // MARK: - Explicit paid Jev call
 
     /// Performs exactly one minimal paid Jev decision call. Only for `entry.type == .jev`;
-    /// any other type is refused without network I/O. This is the single entry point the
-    /// orchestrator approved for a paid check, and it must stay user-triggered only.
+    /// any other type is refused without network I/O. This is the single entry point for a
+    /// paid check, and it must stay user-triggered only.
     public func testJevWithRealCall(_ entry: ConfiguredProvider) async -> ProviderConnectionReport {
         guard entry.type == .jev else {
             return Self.report(

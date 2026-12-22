@@ -2,7 +2,7 @@ import Foundation
 
 /// The limits of typing.
 ///
-/// By default text goes out in blocks, one keyboard event each, with no wait between them (orchestrator,
+/// By default text goes out in blocks, one keyboard event each, with no wait between them (goal, set on
 /// 20/12/2026: a list of about 80 characters in under half a second). At 50 ms a character, 82 characters in one
 /// piece took 2.3 s in Notes, and 72 arriving in pieces from the model took 3.6 s.
 /// The executor still checks the focus and the application in front before every block, and every line break

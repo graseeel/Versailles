@@ -153,7 +153,7 @@ enum PermissionProbe {
             result.append("A SwiftPM debug binary is ad-hoc signed, so a TCC grant to the leaf binary would be brittle across rebuilds; a stable signed app bundle is safer for the production app.")
         }
         if parentChain.contains(where: { $0.command.contains("relay.js") }) {
-            result.append("The live chain contains Elyra's remote node relay (relay.js), not the Elyra app bundle. Granting permissions to the person's local Elyra app is therefore unlikely to cover this remote macmini process.")
+            result.append("The live chain contains a remote node relay (relay.js), not the local app bundle it belongs to. Granting permissions to that local app is therefore unlikely to cover this remote process.")
         }
         if parentChain.contains(where: { $0.command.contains("devin") }) {
             result.append("The live chain contains the Devin CLI executable, but Devin is still an intermediate leaf in the remote chain; the responsible subject is determined by macOS audit-token attribution, not by the visible parent list alone.")

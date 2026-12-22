@@ -69,7 +69,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
     public var onPlannerCall: (@Sendable (TextModelCallReport) -> Void)?
     /// Told how each decision call went (ids, ms, image metadata, outcome tag), for the log; never the utterance or screen content.
     public var onDecisionCall: (@Sendable (DecisionCallReport) -> Void)?
-    /// The "Jev only" step loop (`docs/pesquisa/so-jev.md`). Nil unless the internal switch is on; it only
+    /// The "Jev only" step loop (Jev picks each step). Nil unless the internal switch is on; it only
     /// steps requests when no text model is connected, so a configured generator is never bypassed.
     public var jevOnly: JevOnlyPlanner?
     /// Presses a menu item by title for a screen command ("tela cheia" → "Entrar em Tela Cheia"). Nil: the

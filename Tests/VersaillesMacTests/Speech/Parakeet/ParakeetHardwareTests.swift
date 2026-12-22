@@ -15,8 +15,7 @@ private let outputDirectory = home.appendingPathComponent("versailles-data/\(env
 /// Input WAVs are searched here, in order (read-only).
 private let audioDirectories: [URL] = [
     environment["VERSAILLES_PARAKEET_AUDIO"].map { URL(fileURLWithPath: $0) },
-    home.appendingPathComponent("versailles-data/lully/parakeet"),
-    home.appendingPathComponent("versailles-data/dangeau/parakeet"),
+    home.appendingPathComponent("versailles-data/parakeet"),
 ].compactMap { $0 }
 private let modelOverride: URL? = environment["VERSAILLES_PARAKEET_MODEL_DIR"].map { URL(fileURLWithPath: $0) }
 
@@ -44,12 +43,12 @@ struct ParakeetHardwareTests {
             ("clica-enviar", "Clica em enviar"),
             ("para", "Para"),
             ("versailles", "Versailles, abre o Safari e procura a documentação do projeto"),
-            ("frase", "Bom dia, Gabriel. Esta é uma transcrição local em português do Brasil"),
-            ("eddy-frase", "Bom dia, Gabriel. Esta é uma transcrição local em português do Brasil"),
+            ("frase", "Bom dia, Marina. Esta é uma transcrição local em português do Brasil"),
+            ("eddy-frase", "Bom dia, Marina. Esta é uma transcrição local em português do Brasil"),
             ("apps-numeros", "Versailles, abre o Safari e pesquisa a versão vinte e sete do macOS"),
             ("xcode-numeros", "Versailles, abre o Xcode, cria três arquivos e salva o projeto às quatorze horas e trinta minutos"),
             ("calculadora", "Versailles, abre a Calculadora e digita cento e vinte e cinco mais trinta e sete"),
-            ("longo", "Versailles, abre o Safari. Clica em enviar. Bom dia, Gabriel. Esta é uma transcrição local em português do Brasil. Procura a documentação do projeto. Confere o resultado e depois fecha a janela. Para"),
+            ("longo", "Versailles, abre o Safari. Clica em enviar. Bom dia, Marina. Esta é uma transcrição local em português do Brasil. Procura a documentação do projeto. Confere o resultado e depois fecha a janela. Para"),
         ]
         let provider = makeProvider()
         #expect(await ParakeetModelManager(modelDirectory: modelOverride).state == .ready)
@@ -157,7 +156,7 @@ struct ParakeetHardwareTests {
             _ = started
         }
         let line = "\(label)\tmode=\(mode)\tlatencies=\(latencies.joined(separator: " | "))\n"
-        let url = outputDirectory.appendingPathComponent("latency-bourdon.tsv")
+        let url = outputDirectory.appendingPathComponent("latency.tsv")
         let existing = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
         try (existing + line).write(to: url, atomically: true, encoding: .utf8)
         print(line)
@@ -182,7 +181,7 @@ struct ParakeetHardwareTests {
             await session.cancel()
         }
         let line = "apple\tmode=\(mode)\tmakeSession=\(times.joined(separator: " | "))\n"
-        let url = outputDirectory.appendingPathComponent("latency-bourdon.tsv")
+        let url = outputDirectory.appendingPathComponent("latency.tsv")
         let existing = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
         try (existing + line).write(to: url, atomically: true, encoding: .utf8)
         print(line)

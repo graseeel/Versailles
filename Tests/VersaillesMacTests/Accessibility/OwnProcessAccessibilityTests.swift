@@ -313,7 +313,7 @@ private struct ProbeWindow {
 
     /// Moves the window where the window server lists no other window that is smaller than the whole
     /// display, so a stray alert or another app (AB-02: a UserNotificationCenter alert sits at the screen
-    /// center on the imac) never covers the probe. Full-display windows, like the Dock's click-through
+    /// center on the test Mac) never covers the probe. Full-display windows, like the Dock's click-through
     /// layer, are kept: they are exactly the case the geometry policy must survive.
     func moveToFreeArea() throws {
         let screen = try #require(NSScreen.screens.first)

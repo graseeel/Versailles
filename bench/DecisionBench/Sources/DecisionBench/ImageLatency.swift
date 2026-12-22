@@ -12,7 +12,7 @@ import UniformTypeIdentifiers
 //
 // Hard cap: 40 Jev calls total per run. Zero Gemini calls. Zero OpenRouter calls.
 // Raw data and persistent call counter are written outside the repo to
-// `~/versailles-data/herault/` (no screenshots committed to the repo).
+// `~/versailles-data/image-latency/` (no screenshots committed to the repo).
 //
 // Usage:
 //   swift run --package-path bench/DecisionBench --scratch-path ~/.versailles-build/image-latency decision-bench image-latency --dry-run
@@ -448,7 +448,7 @@ func runImageLatency(dryRun: Bool, dataRoot: String) async {
         exit(2)
     }
 
-    let outDir = dataRoot + "/herault"
+    let outDir = dataRoot + "/image-latency"
     let fm = FileManager.default
     try? fm.createDirectory(atPath: outDir, withIntermediateDirectories: true)
     let counterPath = outDir + "/jev-calls.count"

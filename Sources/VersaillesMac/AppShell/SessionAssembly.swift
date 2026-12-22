@@ -48,7 +48,7 @@ public struct RoutingServices: Sendable {
         // session) hands the turn to the next instead of ending it.
         let generators = await registry.generatorProviders(requiring: [.textGeneration, .streamingOutput])
         let generator = GeneratorFallback.make(generators)
-        // Internal switch, off by default (`docs/pesquisa/so-jev.md`): with no text model, the Jev steps the
+        // Internal switch, off by default: with no text model, the Jev steps the
         // request over options built from the screen. The log line carries timings and counts only.
         let jevOnly = decision.flatMap { provider -> JevOnlyPlanner? in
             guard JevOnlySettings.isEnabled() else { return nil }

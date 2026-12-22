@@ -1748,7 +1748,7 @@ struct ScreenObserverTests {
         await observer.stop()
     }
 
-    // MARK: - La Bruyère re-review 2 probes (OBS2c, OBS2d, OBS6b)
+    // MARK: - Second re-review probes (OBS2c, OBS2d, OBS6b)
 
     @Test func flatNeighborhoodAndDeepAncestorsFailClosed() async throws {
         let secret = "s3cr3t-value"

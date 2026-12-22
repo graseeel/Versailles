@@ -16,7 +16,7 @@ import VersaillesProviders
 ///   session; otherwise it is reported as skipped with the reason, never
 ///   as a vacuous pass.
 /// - File transcription needs NO microphone: it runs only when the wav
-///   fixture exists under `~/versailles-data/lully/audio/`; otherwise it
+///   fixture exists under `~/versailles-data/audio/`; otherwise it
 ///   is reported as skipped with the reason, never as a failure.
 
 /// Live capture runs only with a Microphone grant for this process.
@@ -26,7 +26,7 @@ private let microphoneGrantedForLiveCapture: Bool =
 /// The pt01 fixture the file-transcription tests feed to the session.
 private let pt01FixturePath: String =
     FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("versailles-data/lully/audio/pt01_v1.wav")
+        .appendingPathComponent("versailles-data/audio/pt01_v1.wav")
         .path
 
 private var pt01FixtureExists: Bool {
@@ -95,7 +95,7 @@ struct AppleSpeechFileTranscriptionTests {
     }
 
     @Test("File transcription ends with finishInput and delivers a final (no microphone)",
-          .enabled(if: pt01FixtureExists, "Fixture ~/versailles-data/lully/audio/pt01_v1.wav not present on this machine."))
+          .enabled(if: pt01FixtureExists, "Fixture ~/versailles-data/audio/pt01_v1.wav not present on this machine."))
     @available(macOS 26, *)
     func fileTranscriptionSingleUtterance() async throws {
         // The .enabled(if:) trait skips this test when the fixture is
@@ -119,7 +119,7 @@ struct AppleSpeechFileTranscriptionTests {
     }
 
     @Test("Two utterances in one session: finishInput, then append more audio (P5)",
-          .enabled(if: pt01FixtureExists, "Fixture ~/versailles-data/lully/audio/pt01_v1.wav not present on this machine."))
+          .enabled(if: pt01FixtureExists, "Fixture ~/versailles-data/audio/pt01_v1.wav not present on this machine."))
     @available(macOS 26, *)
     func fileTranscriptionTwoUtterances() async throws {
         let url = try #require(fixtureURL)

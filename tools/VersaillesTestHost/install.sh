@@ -21,6 +21,15 @@ CERT_NAME="Versailles Local TestHost Signing"
 KEYCHAIN_PATH="${HOME}/Library/Keychains/versailles-signing.keychain-db"
 PASS_FILE="${CONFIG_DIR}/testhost-keychain.password"
 
+# Repository root allowed by the TestHost: VERSAILLES_REPO_ROOT, else the clone this script is in,
+# else ~/Developer/Versailles.
+REPO_ROOT="${VERSAILLES_REPO_ROOT:-}"
+if [[ -z "${REPO_ROOT}" ]]; then
+    REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+    [[ -f "${REPO_ROOT}/Package.swift" ]] || REPO_ROOT="${HOME}/Developer/Versailles"
+fi
+REPO_ROOT_XML="$(printf '%s' "${REPO_ROOT}" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g')"
+
 # 1. Ensure stable local code-signing identity exists.
 "${SCRIPT_DIR}/setup-signing.sh"
 
@@ -31,7 +40,7 @@ BUILD_ALLOW_ENTRY="${HOME}/.versailles-build/"
 if [[ ! -f "${ALLOWLIST_FILE}" ]]; then
     cat > "${ALLOWLIST_FILE}" <<EOF
 # Additional executable paths allowed by VersaillesTestHost (one per line).
-# Binaries inside ~/Developer/Versailles/ are already allowed automatically.
+# Binaries inside ${REPO_ROOT}/ are already allowed automatically.
 # Lines ending in / allow executables inside that directory subtree.
 /usr/bin/true
 ${BUILD_ALLOW_ENTRY}
@@ -101,6 +110,11 @@ cat > "${PLIST_DEST}" <<EOF
     <array>
         <string>${APP_DEST}/Contents/MacOS/VersaillesTestHost</string>
     </array>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>VERSAILLES_REPO_ROOT</key>
+        <string>${REPO_ROOT_XML}</string>
+    </dict>
     <key>LimitLoadToSessionType</key>
     <string>Aqua</string>
     <key>ProcessType</key>

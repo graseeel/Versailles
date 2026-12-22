@@ -212,12 +212,12 @@ echo "Test 1: usage errors -> exit 2"
 setup_case usage
 for bad in \
     "" \
-    "imac2" \
-    "imac2 '   '" \
-    "imac2 'abre' --launcher bogus" \
-    "imac2 'abre' --timeout 0" \
-    "imac2 'abre' --timeout 601" \
-    "imac2 'abre' --unknown"
+    "bench-mac" \
+    "bench-mac '   '" \
+    "bench-mac 'abre' --launcher bogus" \
+    "bench-mac 'abre' --timeout 0" \
+    "bench-mac 'abre' --timeout 601" \
+    "bench-mac 'abre' --unknown"
 do
     set +e
     # shellcheck disable=SC2086
@@ -233,7 +233,7 @@ setup_case ok_quote
 INJECT="$CASE_DIR/should-not-exist"
 SPECIAL_CMD="abre 'Safari' e \"Notas\"; touch $INJECT"
 set +e
-run_verify imac2 "$SPECIAL_CMD" --app "$FAKE_APP" --launcher open >/dev/null 2>&1
+run_verify bench-mac "$SPECIAL_CMD" --app "$FAKE_APP" --launcher open >/dev/null 2>&1
 RC=$?
 set -e
 assert_eq "exit code" "0" "$RC"
@@ -252,7 +252,7 @@ echo "Test 3: awaitingConfirmation -> exit 3"
 setup_case confirm
 export STUB_OUTCOME=awaitingConfirmation
 set +e
-run_verify imac2 "fecha janela" --app "$FAKE_APP" --launcher open >/dev/null 2>&1
+run_verify bench-mac "fecha janela" --app "$FAKE_APP" --launcher open >/dev/null 2>&1
 RC=$?
 set -e
 assert_eq "exit code" "3" "$RC"
@@ -264,7 +264,7 @@ echo "Test 4: other outcome / missing result / codesign fail -> exit 1"
 setup_case timedout
 export STUB_OUTCOME=timedOut
 set +e
-run_verify imac2 "espera" --app "$FAKE_APP" --launcher open >/dev/null 2>&1
+run_verify bench-mac "espera" --app "$FAKE_APP" --launcher open >/dev/null 2>&1
 RC=$?
 set -e
 assert_eq "timedOut exit code" "1" "$RC"
@@ -274,7 +274,7 @@ assert_true "pkill ran on timedOut" grep -q '^pkill: -f -- ' "$TRACE"
 setup_case missing_result
 export STUB_OUTCOME=NONE
 set +e
-run_verify imac2 "sem relatorio" --app "$FAKE_APP" --launcher open >/dev/null 2>&1
+run_verify bench-mac "sem relatorio" --app "$FAKE_APP" --launcher open >/dev/null 2>&1
 RC=$?
 set -e
 assert_eq "missing result exit code" "1" "$RC"
@@ -284,7 +284,7 @@ assert_true "pkill ran on missing result" grep -q '^pkill: -f -- ' "$TRACE"
 setup_case codesign_fail
 export STUB_CODESIGN_FAIL=1
 set +e
-run_verify imac2 "assinatura ruim" --app "$FAKE_APP" --launcher open >/dev/null 2>&1
+run_verify bench-mac "assinatura ruim" --app "$FAKE_APP" --launcher open >/dev/null 2>&1
 RC=$?
 set -e
 assert_eq "codesign fail exit code" "1" "$RC"
@@ -297,7 +297,7 @@ setup_case busy
 mkdir -p "$STUB_REMOTE_HOME/.versailles-build/verify/lock"
 printf 'other@host pid 999' > "$STUB_REMOTE_HOME/.versailles-build/verify/lock/owner"
 set +e
-run_verify imac2 "abre" --app "$FAKE_APP" --launcher open >/dev/null 2>&1
+run_verify bench-mac "abre" --app "$FAKE_APP" --launcher open >/dev/null 2>&1
 RC=$?
 set -e
 assert_eq "busy exit code" "4" "$RC"
@@ -318,7 +318,7 @@ env = os.environ.copy()
 env["HOME"] = home
 env["PATH"] = path
 # Start in a fresh session with default SIGINT handling (POSIX `&` in sh ignores SIGINT).
-proc = subprocess.Popen(["sh", script, "imac2", "demorado", "--app", app, "--launcher", "open"],
+proc = subprocess.Popen(["sh", script, "bench-mac", "demorado", "--app", app, "--launcher", "open"],
                         env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                         preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
 deadline = time.monotonic() + 5.0
@@ -348,7 +348,7 @@ FAKE_REPO="$CASE_DIR/fake_repo"
 mkdir -p "$FAKE_REPO"
 export STUB_SSH_CWD="$FAKE_REPO"
 set +e
-(cd "$FAKE_REPO" && run_verify imac2 "abre" --app "$FAKE_APP" --launcher open >/dev/null 2>&1)
+(cd "$FAKE_REPO" && run_verify bench-mac "abre" --app "$FAKE_APP" --launcher open >/dev/null 2>&1)
 RC=$?
 set -e
 assert_eq "repo isolation exit code" "0" "$RC"
@@ -360,7 +360,7 @@ assert_true "ssh trace uses absolute \$HOME/.versailles-build/verify path" grep 
 echo "Test 8: --keys flag forwarding"
 setup_case no_keys
 set +e
-run_verify imac2 "abre" --app "$FAKE_APP" --launcher open >/dev/null 2>&1
+run_verify bench-mac "abre" --app "$FAKE_APP" --launcher open >/dev/null 2>&1
 RC=$?
 set -e
 assert_eq "no-keys exit code" "0" "$RC"
@@ -368,7 +368,7 @@ assert_true "without --keys, --agent-test-keys is omitted" sh -c "! grep -q -- '
 
 setup_case with_keys
 set +e
-run_verify imac2 "abre" --app "$FAKE_APP" --launcher open --keys >/dev/null 2>&1
+run_verify bench-mac "abre" --app "$FAKE_APP" --launcher open --keys >/dev/null 2>&1
 RC=$?
 set -e
 assert_eq "with-keys exit code" "0" "$RC"
@@ -378,9 +378,9 @@ assert_true "with --keys, --agent-test-keys is forwarded" grep -q -- '--agent-te
 echo "Test 9: cached app exit code stays 0"
 setup_case cached_app
 set +e
-run_verify imac2 "primeira" --app "$FAKE_APP" --launcher open >/dev/null 2>&1
+run_verify bench-mac "primeira" --app "$FAKE_APP" --launcher open >/dev/null 2>&1
 RC1=$?
-run_verify imac2 "segunda" --app "$FAKE_APP" --launcher open --keys >/dev/null 2>&1
+run_verify bench-mac "segunda" --app "$FAKE_APP" --launcher open --keys >/dev/null 2>&1
 RC2=$?
 set -e
 assert_eq "first run (copies app) exits 0" "0" "$RC1"

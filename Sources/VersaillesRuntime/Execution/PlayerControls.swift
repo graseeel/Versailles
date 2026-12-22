@@ -26,7 +26,7 @@ enum PlayerControls {
         guard fast.addressed, !fast.stop else { return nil }
         switch fast.intent {
         case .seek: return .position
-        case .skip: return .relativePosition
+        case .skip, .seekTo: return .relativePosition
         case let .fullScreen(enter): return .fullScreen(enter: enter)
         case .some: return nil
         case nil: break

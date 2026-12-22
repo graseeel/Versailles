@@ -91,8 +91,8 @@ struct PlayerKeysTests {
             == .actions([.click(target: .point(Point(x: 70, y: 405)), button: .left, count: 1)]))
     }
 
-    @Test func thePlayersSkipButtonIsPreferred() {
-        let screen = Player.bar(extra: [
+    @Test func thePlayersSkipButtonServesWhenNoTimeIsRead() {
+        let screen = Player.bar(times: [], extra: [
             Player.element("f", .button, "Avançar 10 segundos", 300, 420),
             Player.element("b", .button, "Voltar 10 segundos", 350, 420),
         ])

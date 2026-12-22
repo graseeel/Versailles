@@ -173,6 +173,11 @@ public struct ScreenElement: Hashable, Codable, Sendable {
     /// the window being read.
     public static let floatingPlayerSubrole = "VersaillesFloatingPlayer"
 
+    /// What a slider says of itself besides its value, when the reader has it: its ends, and its value in words.
+    public var minValue: Double? = nil
+    public var maxValue: Double? = nil
+    public var valueDescription: String? = nil
+
     public var id: ElementID
     public var role: ElementRole
     public var rawRole: String

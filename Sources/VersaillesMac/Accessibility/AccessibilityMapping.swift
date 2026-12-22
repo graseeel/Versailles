@@ -131,6 +131,9 @@ struct AccessibilityDraftElement: Equatable, Sendable {
     var isFocused: Bool
     var isSelected: Bool
     var actions: [String]
+    var minValue: Double? = nil
+    var maxValue: Double? = nil
+    var valueDescription: String? = nil
 
     init(
         id: ElementID,
@@ -207,7 +210,7 @@ enum AccessibilityTreePruner {
         let includedIDs = Set(selected.map(\.id))
         let namesOfRows = Self.rowNames(in: drafts, app: app)
         let elements = selected.map { draft -> ScreenElement in
-            ScreenElement(
+            var element = ScreenElement(
                 id: draft.id,
                 role: AccessibilityRoleMapper.role(rawRole: draft.rawRole, subrole: draft.subrole),
                 rawRole: draft.rawRole,
@@ -226,6 +229,10 @@ enum AccessibilityTreePruner {
                 depth: draft.depth,
                 app: app
             )
+            element.minValue = draft.minValue
+            element.maxValue = draft.maxValue
+            element.valueDescription = draft.valueDescription
+            return element
         }
 
         return AccessibilityPruneResult(

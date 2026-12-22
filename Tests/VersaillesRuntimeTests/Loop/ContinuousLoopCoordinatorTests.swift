@@ -36,8 +36,11 @@ actor FakeStopListener: StopOnlyListening {
         continuation?.yield(.stop)
     }
 
-    /// The person says the name and an answer.
-    func hearAnswer(_ words: String) {
+    private(set) var answerBegan: ContinuousClock.Instant?
+
+    /// The person says the name and an answer. `since`: when the name was first heard.
+    func hearAnswer(_ words: String, since: ContinuousClock.Instant? = nil) {
+        answerBegan = since
         continuation?.yield(.answer(words))
     }
 

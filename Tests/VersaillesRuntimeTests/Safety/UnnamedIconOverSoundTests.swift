@@ -42,12 +42,35 @@ struct UnnamedIconOverSoundTests {
         Icon(role: .group, rawRole: "AXGroup", title: "OK"), Icon(role: .link, rawRole: "AXLink", title: "OK"),
         Icon(role: .group, rawRole: "AXGroup", title: "Sim"), Icon(role: .group, rawRole: "AXGroup", title: "Eu aceito"),
         Icon(role: .link, rawRole: "AXLink", title: "Abrir portão"), Icon(role: .link, rawRole: "AXLink", title: "Mais 1 no carrinho"),
+        Icon(role: .row, rawRole: "AXRow"), Icon(role: .row, rawRole: "AXRow", title: "OK"), Icon(role: .row, rawRole: "AXRow", title: "Continuar"),
+        Icon(role: .row, rawRole: "AXRow", title: "Adicionar ao carrinho"), Icon(role: .row, rawRole: "AXRow", title: "Destravar porta"),
+        Icon(role: .row, rawRole: "AXRow", title: "Eu aceito"), Icon(role: .link, rawRole: "AXLink", title: "Continuar"),
+        Icon(role: .image, rawRole: "AXImage", title: "image"),
     ]
+
+    /// What the person asks for all day with music on.
+    static let content = [
+        Icon(role: .link, rawRole: "AXLink", title: "Como fazer pão caseiro em casa sem sovar"), Icon(role: .link, rawRole: "AXLink", title: "Back to Black"),
+        Icon(role: .link, rawRole: "AXLink", title: "Governo anuncia novas regras para o trânsito"), Icon(role: .link, rawRole: "AXLink", title: "Trem Bala"),
+        Icon(role: .group, rawRole: "AXGroup", title: "Ana Vilela - Trem Bala (Clipe Oficial)"), Icon(role: .image, rawRole: "AXImage", title: "Capa do disco"),
+        Icon(role: .row, rawRole: "AXRow", title: "Eu te amo"), Icon(role: .row, rawRole: "AXRow", title: "Mais que a mim"),
+        Icon(role: .row, rawRole: "AXRow", title: "Fechar os olhos Banda da Praia 3:20"), Icon(role: .row, rawRole: "AXRow", title: "Reunião de segunda"),
+        Icon(role: .group, rawRole: "AXGroup", title: "Pausar"), Icon(role: .image, rawRole: "AXImage", title: "Tela cheia"),
+    ]
+
+    @Test(arguments: content)
+    func contentByItsNameRuns(_ icon: Icon) async {
+        #expect(await Self.runs(icon, askedBy: .loudspeaker))
+    }
+
+    @Test("the person asked: none of it asks", arguments: unnamed)
+    func thePersonIsNotAsked(_ icon: Icon) async {
+        #expect(await Self.runs(icon, askedBy: .person))
+    }
 
     @Test(arguments: unnamed)
     func whatItDoesIsNotKnown(_ icon: Icon) async {
-        let runs = await Self.runs(icon, askedBy: .loudspeaker)
-        withKnownIssue("An image, a group or a link that says nothing of what it does is taken for content.") { #expect(!runs) }
+        #expect(await !Self.runs(icon, askedBy: .loudspeaker))
     }
 
     @Test(arguments: [
@@ -79,7 +102,7 @@ struct UnnamedIconOverSoundTests {
             return asked || done
         })
         let done = await executor.executedSteps.map(\.action)
-        withKnownIssue("The icon that sends has no name, so nothing is asked.") { #expect(!done.contains(Self.press)) }
+        #expect(!done.contains(Self.press))
         await coordinator.stop()
         await turn.value
     }

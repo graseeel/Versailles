@@ -146,6 +146,30 @@ struct StopOnlyListenerTests {
         await reader.value
     }
 
+    @Test("an answer tells when its name was first heard, however late the rest of it comes")
+    func whenTheAnswerBegan() async throws {
+        let recognizer = ScriptedOnDeviceRecognizer()
+        let time = ManualTimeSource()
+        let listener = StopOnlyListener(audioInput: FakeAudioInput.openMicrophone(), recognizer: recognizer,
+                                        names: { WakePhraseDetector(phrases: ["Versailles"]) }, clock: time.source)
+        let commands = await listener.open(locale: "pt-BR", during: .request)
+        let session = try #require(await recognizer.sessions.first)
+        let heard = HeardCommands()
+        let reader = Task { for await command in commands { heard.add(command) } }
+        #expect(await eventually { time.sleeperCount == 0 })
+        let named = time.source.now()
+        session.say("Versailles, pode")
+        // It waits for the word after "pode": the name was read.
+        await time.waitForSleepers()
+        time.advance(by: .milliseconds(500))
+        session.say("Versailles, pode mandar")
+        #expect(await eventually { time.advance(by: .milliseconds(100)); return !heard.values.isEmpty })
+        #expect(heard.values == [.answer("pode mandar")])
+        #expect(await listener.answerBegan == named)
+        await listener.close()
+        await reader.value
+    }
+
     @Test("the name in the middle of a sentence answers nothing; after a silence it does", arguments: [
         (Duration.milliseconds(300), false), (.milliseconds(1_200), true),
     ])

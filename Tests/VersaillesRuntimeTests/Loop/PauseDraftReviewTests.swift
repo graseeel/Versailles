@@ -279,7 +279,7 @@ struct PauseDraftReviewTests {
         await session.observer.setObservation(screen([note], generation: 1))
         await session.coordinator.beginPanelSpeech(handsOverPartials: true)
         await session.coordinator.speculate(partial: spoken("não, arquiva a nota do mercado"))
-        #expect(await waitUntil(timeout: .seconds(3)) { session.generator.starts == 1 })
+        #expect(await waitUntil { session.generator.starts == 1 })
         await session.coordinator.runTurn(transcript: spoken("Não arquiva a nota do mercado.", final: true))
         #expect(await session.verbs.isEmpty, "\(session.log.events)")
     }
@@ -292,7 +292,7 @@ struct PauseDraftReviewTests {
         await session.observer.setObservation(screen([field], focus: "e1", generation: 1))
         await session.coordinator.beginPanelSpeech(handsOverPartials: true)
         await session.coordinator.speculate(partial: spoken(partial))
-        #expect(await waitUntil(timeout: .seconds(3)) { session.generator.starts == 1 })
+        #expect(await waitUntil { session.generator.starts == 1 })
         await session.coordinator.runTurn(transcript: spoken("Manda uma mensagem pra Ana falando: Bom dia! Até amanhã.", final: true))
         #expect(session.generator.prompts.last?.contains("Bom dia! Até amanhã.") == true, "the model never saw the final's text")
     }
@@ -304,8 +304,7 @@ struct PauseDraftReviewTests {
         await session.observer.setObservation(screen([button], generation: 1))
         await session.coordinator.beginPanelSpeech(handsOverPartials: true)
         await session.coordinator.speculate(partial: spoken())
-        #expect(await waitUntil { session.generator.starts == 1 })
-        try? await Task.sleep(for: .milliseconds(200))
+        #expect(await waitUntil { session.generator.ends == 1 }, "the call failed")
         await session.coordinator.runTurn(transcript: spoken(final: true))
         #expect(session.generator.starts == 2)
         #expect(await session.verbs == ["click"])
@@ -319,7 +318,7 @@ struct PauseDraftReviewTests {
         let session = makeSession([.text("press cmd+n\ndone\n")])
         await session.coordinator.beginPanelSpeech(handsOverPartials: true)
         await session.coordinator.speculate(partial: spoken(text))
-        let drafted = await waitUntil(timeout: .seconds(2)) { session.generator.starts == 1 }
+        let drafted = await waitUntil { session.generator.starts == 1 }
         await session.coordinator.runTurn(transcript: spoken(text, final: true))
         #expect(session.generator.starts == 1, "the final did reach the text model")
         #expect(drafted, "\(session.log.events.map(\.logLine))")
@@ -339,7 +338,7 @@ struct PauseDraftReviewTests {
             held = stream
             stream.cancel()
         }
-        #expect(await waitUntil(timeout: .seconds(3)) { generator.ends == 1 })
+        #expect(await waitUntil { generator.ends == 1 })
         #expect(held == nil)
     }
 }

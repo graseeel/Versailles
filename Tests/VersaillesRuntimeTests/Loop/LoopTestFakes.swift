@@ -192,6 +192,19 @@ actor FakeObserver: Observer {
     private var glanceAnswer: ObservationUpdate?
     func answerGlance(_ update: ObservationUpdate) { glanceAnswer = update }
     func glance() async -> ObservationUpdate? { glanceAnswer }
+    /// What `controls` answers; nil: the screen has to be read in full.
+    private var controlsAnswer: ObservationUpdate?
+    private(set) var controlsAsked = 0
+    func answerControls(_ update: ObservationUpdate) { controlsAnswer = update }
+    func controls() async -> ObservationUpdate? {
+        controlsAsked += 1
+        return controlsAnswer
+    }
+    private(set) var readsAhead: [Bool] = []
+    func beginActiveObservation(readingAhead: Bool) async {
+        readsAhead.append(readingAhead)
+        beginCount += 1
+    }
     private(set) var speechReadings = 0
     private(set) var speechReadingsDone = 0
     private var speechHold: LoopLatch?
@@ -240,6 +253,10 @@ actor FakeTurnRouter: TurnRouter, ScreenlessRouting {
     /// What each request needs to see.
     nonisolated let need: @Sendable (Transcript, RoutingContext) -> ScreenNeed
     nonisolated func screenNeed(_ transcript: Transcript, context: RoutingContext) -> ScreenNeed { need(transcript, context) }
+    nonisolated let settled: @Sendable (Transcript, AccessibilitySnapshot, RoutingContext) -> Bool
+    nonisolated func settles(_ transcript: Transcript, on snapshot: AccessibilitySnapshot, context: RoutingContext) -> Bool {
+        settled(transcript, snapshot, context)
+    }
 
     private(set) var warmUpCount = 0
     private(set) var speculatedTexts: [String] = []
@@ -259,8 +276,10 @@ actor FakeTurnRouter: TurnRouter, ScreenlessRouting {
         speculateHandler: @escaping @Sendable (Transcript, RoutingContext) async -> PreparedRoute? = { _, _ in nil },
         continueHandler: (@Sendable (Transcript, RoutingContext) async throws -> AsyncThrowingStream<PlannedStep, Error>?)? = nil,
         screenless: Bool = false,
-        need: (@Sendable (Transcript, RoutingContext) -> ScreenNeed)? = nil
+        need: (@Sendable (Transcript, RoutingContext) -> ScreenNeed)? = nil,
+        settled: @escaping @Sendable (Transcript, AccessibilitySnapshot, RoutingContext) -> Bool = { _, _, _ in false }
     ) {
+        self.settled = settled
         self.need = need ?? { _, _ in screenless ? .nothing : .wholeScreen }
         self.routeHandler = routeHandler
         self.speculateHandler = speculateHandler

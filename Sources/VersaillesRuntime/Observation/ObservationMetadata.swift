@@ -74,6 +74,9 @@ public struct ObservationMeasurement: Hashable, Sendable {
     /// Monotonic instant at which a cached observation was returned. The original operation instants
     /// remain unchanged so consumers can distinguish capture time from reuse time.
     public var reusedAt: ContinuousClock.Instant?
+    /// The tree alone, and what was still waited for after it: the picture and the checks on it.
+    public var treeDuration: Duration?
+    public var pictureWait: Duration?
     /// Only for the read after an action.
     public var settleDiagnostics: SettleDiagnostics?
 

@@ -117,7 +117,13 @@ struct AccessibilityWindowWalk {
         }
         guard !searchIsMissing else { return false }
         let limit = maximumNodes - report.nodes
-        let answer = attributes.search(entries[root].handle, WebPageSearch(visibleOnly: true, limit: limit))
+        let kind = query.controlsOnly ? WebPageSearch.Kind.controls : .everything
+        var answer = attributes.search(entries[root].handle, WebPageSearch(kind: kind, visibleOnly: true, limit: limit))
+        if query.controlsOnly, let controls = answer.found {
+            // A page's "next" is often a link drawn as a button.
+            answer = attributes.search(entries[root].handle, WebPageSearch(kind: .links, visibleOnly: true, limit: limit))
+            answer.found = answer.found.map { controls + $0 }
+        }
         guard let found = answer.found, !found.isEmpty else {
             let isMissing = [.parameterizedAttributeUnsupported, .attributeUnsupported, .notImplemented].contains(answer.error)
             // The frames of a page answer as the page does.
@@ -127,13 +133,14 @@ struct AccessibilityWindowWalk {
             }
             return false
         }
-        report.path = .search
+        report.path = query.controlsOnly ? .controls : .search
         report.reason = nil
         let before = entries.count
         let isWhole = read(found, under: root)
         report.visible += entries.count - before
         if isWhole, found.count >= limit { cut(.limit) }
-        guard !truncated else { return true }
+        if query.controlsOnly { offscreenLeftOut = true }
+        guard !truncated, !query.controlsOnly else { return true }
         pages.append(Page(root: root, visible: Set(found.map(AccessibilityHandle.init))))
         readFrames(from: before)
         return true
@@ -154,7 +161,8 @@ struct AccessibilityWindowWalk {
                 if isOffscreen { offscreenLeftOut = true } else { cut(.unanswered) }
             case let .read(values):
                 report.nodes += 1
-                let parent = place(of: values.parent, under: root)
+                // What holds a control is not looked for when only the controls are wanted.
+                let parent = query.controlsOnly ? root : place(of: values.parent, under: root)
                 guard add(handle, values, parent: parent) != nil else { continue }
                 if isOutOfTime { return stop(.time, isOffscreen) }
                 if matching >= max(0, query.maxElements) { return stop(.limit, isOffscreen) }

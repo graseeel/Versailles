@@ -59,6 +59,8 @@ final class WebEngineAccessibility: @unchecked Sendable {
         /// How many elements the application's focused window holds, counted up to a small limit.
         var treeSize: @Sendable (pid_t) -> Int
         var sleep: @Sendable (Duration) async -> Void
+        /// Whether the focused window already shows a page with something in it.
+        var showsPage: @Sendable (pid_t) -> Bool = { _ in false }
 
         static let live = Environment(
             processStart: { WebEngineAccessibility.processStartMicroseconds($0) },
@@ -70,7 +72,8 @@ final class WebEngineAccessibility: @unchecked Sendable {
                 return AXUIElementSetAttributeValue(application, attribute as CFString, kCFBooleanTrue)
             },
             treeSize: { WebEngineAccessibility.focusedWindowTreeSize(pid: $0) },
-            sleep: { try? await Task.sleep(for: $0) }
+            sleep: { try? await Task.sleep(for: $0) },
+            showsPage: { WebEngineAccessibility.focusedWindowShowsPage(pid: $0) }
         )
     }
 
@@ -114,10 +117,13 @@ final class WebEngineAccessibility: @unchecked Sendable {
             remember(.notNeeded, for: key)
             return .unchanged
         }
-        let before = environment.treeSize(app.pid)
+        // Switched on before Versailles started, or by another assistive technology: the tree is there, it will not
+        // grow, and waiting for it to grow would spend the whole limit.
+        let isBuilt = environment.showsPage(app.pid)
+        let before = isBuilt ? 0 : environment.treeSize(app.pid)
         let activation = enable(pid: app.pid, attributes: [Self.manualAttribute, Self.enhancedAttribute])
         remember(activation, for: key)
-        guard case let .enabled(attribute) = activation else { return .unchanged }
+        guard case let .enabled(attribute) = activation, !isBuilt else { return .unchanged }
         await settle(pid: app.pid, from: before)
         return .justEnabled(attribute: attribute)
     }
@@ -204,6 +210,27 @@ final class WebEngineAccessibility: @unchecked Sendable {
         guard sysctl(&mib, u_int(mib.count), &info, &size, nil, 0) == 0, size > 0 else { return nil }
         let start = info.kp_proc.p_un.__p_starttime
         return UInt64(start.tv_sec) * 1_000_000 + UInt64(start.tv_usec)
+    }
+
+    /// Whether the focused window of `pid` has a page with something in it, looking at no more than
+    /// `treeSizeProbeLimit` elements, breadth first. Without its tree, Chromium shows an empty page or none.
+    static func focusedWindowShowsPage(pid: pid_t, requests: AccessibilityRequests = .live) -> Bool {
+        let application = AXUIElementCreateApplication(pid)
+        _ = AXUIElementSetMessagingTimeout(application, 0.08)
+        guard let window = requests.attribute(application, "AXFocusedWindow").value,
+              CFGetTypeID(window) == AXUIElementGetTypeID() else { return false }
+        var queue = [window as! AXUIElement]
+        var next = 0
+        while next < queue.count, next < treeSizeProbeLimit {
+            let element = queue[next]
+            next += 1
+            _ = AXUIElementSetMessagingTimeout(element, 0.08)
+            guard let values = requests.attributes(element, ["AXRole", "AXChildren"]).values, values.count == 2 else { continue }
+            let children = values[1] as? [AXUIElement] ?? []
+            if values[0] as? String == "AXWebArea" { return !children.isEmpty }
+            queue.append(contentsOf: children)
+        }
+        return false
     }
 
     /// Counts the elements of the focused window of `pid`, breadth first, up to `treeSizeProbeLimit`.

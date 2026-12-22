@@ -194,6 +194,19 @@ public struct ScreenIntentResolver: Sendable {
         element.frame.map { $0.size.width > 0 && $0.size.height > 0 } ?? true
     }
 
+    private static func playerButtons(in elements: [ScreenElement]) -> [ScreenElement] {
+        buttons(in: elements, named: ScreenControlVocabulary.pause.union(ScreenControlVocabulary.play))
+    }
+
+    /// A player on screen: its play or pause button, or its progress bar, which stays when the buttons hide.
+    static func showsAPlayer(_ elements: [ScreenElement]) -> Bool {
+        !playerButtons(in: elements).isEmpty || elements.contains { element in
+            element.role == .slider
+                && ScreenControlVocabulary.mentions(ScreenControlVocabulary.progressWords, in: names(of: element))
+                && !ScreenControlVocabulary.mentions(ScreenControlVocabulary.volumeWords, in: names(of: element))
+        }
+    }
+
     /// The player's own next or previous button, or the system's key: one press, either way. "Next" alone on a screen
     /// whose "next" is no player's (a form, a list of pages), or with nothing that plays, is not closed here.
     private func track(
@@ -201,14 +214,9 @@ public struct ScreenIntentResolver: Sendable {
         unread: Bool
     ) -> ScreenIntentResolution {
         let key = forward ? Self.nextKey : Self.previousKey
-        // A player on screen: its play or pause button, or its progress bar, which stays when the buttons hide.
-        let player = Self.buttons(in: elements, named: ScreenControlVocabulary.pause.union(ScreenControlVocabulary.play))
+        let player = Self.playerButtons(in: elements)
         // With no screen read there is nothing in front to take the word for.
-        let hasPlayer = unread || !player.isEmpty || elements.contains { element in
-            element.role == .slider
-                && ScreenControlVocabulary.mentions(ScreenControlVocabulary.progressWords, in: Self.names(of: element))
-                && !ScreenControlVocabulary.mentions(ScreenControlVocabulary.volumeWords, in: Self.names(of: element))
-        }
+        let hasPlayer = unread || Self.showsAPlayer(elements)
         // What is heard is not the page in front. With no player here, "next" alone is about what is in front (slides,
         // a calendar, a form): only the media named makes it the song's.
         if namesTheMedia || hasPlayer,

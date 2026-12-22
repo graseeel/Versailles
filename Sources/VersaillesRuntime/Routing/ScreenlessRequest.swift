@@ -10,6 +10,10 @@ public enum ScreenNeed: Sendable, Equatable {
     case browserInFront
     /// The person goes somewhere else in the application in front: the glance is enough in most of them.
     case navigation(PersonNavigation)
+    /// One control of what is in front, which the words name: the player's button or its bar, or a tab by its title. The
+    /// controls are read without the texts around them and without the picture, and the whole screen only if that one is
+    /// not clearly there (`ScreenlessRouting.settles`).
+    case controls
     /// Everything else, and whatever is in doubt.
     case wholeScreen
 }
@@ -47,9 +51,13 @@ public enum PersonNavigation: Sendable, Equatable {
 /// A router that can tell, from the words alone, what a request needs to see.
 public protocol ScreenlessRouting: Sendable {
     func screenNeed(_ transcript: Transcript, context: RoutingContext) -> ScreenNeed
+    /// Whether the controls in `snapshot` hold the one the words name, with nothing left to choose or to guess.
+    func settles(_ transcript: Transcript, on snapshot: AccessibilitySnapshot, context: RoutingContext) -> Bool
 }
 
 extension ScreenlessRouting {
+    public func settles(_ transcript: Transcript, on snapshot: AccessibilitySnapshot, context: RoutingContext) -> Bool { false }
+
     public func needsNoScreen(_ transcript: Transcript, context: RoutingContext) -> Bool {
         screenNeed(transcript, context: context) == .nothing
     }
@@ -98,7 +106,34 @@ enum ScreenlessRequest {
         case .nothing: true
         case .browserInFront: showsABrowser(glance)
         case let .navigation(navigation): allows(navigation, on: glance)
-        case .wholeScreen: false
+        case .controls, .wholeScreen: false
+        }
+    }
+
+    /// Whether one control is all `intent` acts on.
+    static func namesAControl(_ intent: ScreenIntent) -> Bool {
+        switch intent {
+        case .fullScreen, .media, .skip, .seek, .seekTo, .tab(.named): true
+        case .volume, .mute, .scrollContinuously, .leaveMedia, .tab, .closeTab: false
+        }
+    }
+
+    /// Whether `actions`, resolved on the controls alone, would be the same on the whole screen: a control that is
+    /// there says so by itself; a key chosen because no control was found does not.
+    static func settles(_ intent: ScreenIntent, by actions: [Action], on snapshot: AccessibilitySnapshot) -> Bool {
+        guard !actions.isEmpty else { return false }
+        let presses = actions.allSatisfy { if case .performElementAction = $0 { true } else { false } }
+        let clicks = actions.count == 1 && actions.allSatisfy { if case .click = $0 { true } else { false } }
+        switch intent {
+        case .fullScreen, .tab(.named): return presses
+        case .media(.next), .media(.previous):
+            // "Next" may also be a form's or a list's: only a player on screen makes it the player's.
+            return presses && ScreenIntentResolver.showsAPlayer(snapshot.elements)
+        case .media: return presses
+        case .seek: return clicks
+        // With no time to read beside the bar the player's skip button would do, and the whole screen may have the time.
+        case .skip, .seekTo: return clicks
+        case .volume, .mute, .scrollContinuously, .leaveMedia, .tab, .closeTab: return false
         }
     }
 
@@ -146,11 +181,13 @@ enum ScreenlessRequest {
 
 extension TurnRouterEngine: ScreenlessRouting {
     public func screenNeed(_ transcript: Transcript, context: RoutingContext) -> ScreenNeed {
-        guard PlayerControls.need(of: transcript) == nil else { return .wholeScreen }
         // Without a snapshot: an answer that needs one is no answer here.
         let decision = fastPath.evaluate(
             transcript: transcript, sessionOpen: context.sessionOpen, snapshot: nil,
             lastActionLine: RouterSessionContext(context).lastActionLine)
+        let namesAControl = decision.route == .local && decision.clarification == nil && !decision.stop
+            && decision.actions.isEmpty && decision.intent.map(ScreenlessRequest.namesAControl) == true
+        guard PlayerControls.need(of: transcript) == nil else { return namesAControl ? .controls : .wholeScreen }
         // A named thing to play opens its search whatever is on screen (`PlayByName`), unless a player is in front.
         if decision.route != .ignore, decision.clarification == nil, !decision.stop, decision.intent == nil,
            let play = PlayByName.read(transcript, front: nil), play.namesTheKind, play.covers(decision.actions) {
@@ -165,12 +202,13 @@ extension TurnRouterEngine: ScreenlessRouting {
             if decision.actions.isEmpty, case let .tab(place) = intent, !ScreenlessRequest.saysKeys(words) {
                 switch place {
                 case .last, .position(1 ... 8): return .navigation(.tabByPlace)
+                case .named: return .controls
                 default: return .wholeScreen
                 }
             }
             let settled = decision.actions.isEmpty && ScreenlessRequest.allows(
                 intent, namesWhatIsHeard: fastPath.namesWhatIsHeard(transcript), audioPlaying: context.audioPlaying)
-            return settled ? .nothing : .wholeScreen
+            return settled ? .nothing : namesAControl ? .controls : .wholeScreen
         }
         if !decision.actions.isEmpty, decision.actions.allSatisfy(ScreenlessRequest.allows) { return .nothing }
         if decision.actions.count == 1,
@@ -181,6 +219,21 @@ extension TurnRouterEngine: ScreenlessRouting {
             return .navigation(navigation)
         }
         return .wholeScreen
+    }
+
+    public func settles(_ transcript: Transcript, on snapshot: AccessibilitySnapshot, context: RoutingContext) -> Bool {
+        let decision = fastPath.evaluate(
+            transcript: transcript, sessionOpen: context.sessionOpen, snapshot: snapshot,
+            lastActionLine: RouterSessionContext(context).lastActionLine)
+        guard decision.route == .local, decision.clarification == nil, !decision.stop, decision.actions.isEmpty,
+              let intent = decision.intent, ScreenlessRequest.namesAControl(intent) else { return false }
+        if let need = PlayerControls.need(of: transcript), PlayerControls.isMissing(need, in: snapshot) { return false }
+        // As `screenIntentDecision` asks it.
+        guard case let .actions(actions) = ScreenIntentResolver().resolve(
+            intent, on: snapshot, audioPlaying: context.audioPlaying,
+            namesWhatIsHeard: fastPath.namesWhatIsHeard(transcript),
+            namesTheMedia: fastPath.namesTheMedia(transcript)) else { return false }
+        return ScreenlessRequest.settles(intent, by: actions, on: snapshot)
     }
 
     private func navigation(_ actions: [Action], _ transcript: Transcript, _ context: RoutingContext) -> PersonNavigation? {

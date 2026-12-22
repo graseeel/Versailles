@@ -59,6 +59,8 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
     private struct ReaderState {
         var handles: [ElementID: AXUIElement] = [:]
         var latestSnapshot: AccessibilitySnapshot?
+        /// The last reading made beside it (`AccessibilityQuery.Record.beside`), whose ids are never the same.
+        var beside: (snapshot: AccessibilitySnapshot, handles: [ElementID: AXUIElement])?
         var nextHitIndex: UInt64 = 0
         /// Handles bound by `pin`, oldest first. Kept apart from `handles` so a later snapshot cannot
         /// make a pinned id name another control.
@@ -124,6 +126,9 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
 
     /// What the next step would be bound to.
     var testingLatestSnapshot: AccessibilitySnapshot? { state.read { $0.latestSnapshot } }
+
+    /// Whether a step can be bound to `element`.
+    func testingKnows(_ element: ElementID) -> Bool { (try? handle(for: element)) != nil }
 
     var testingMessagingTimeout: Float { axMessagingTimeout }
 
@@ -287,7 +292,7 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
     private func readTree(
         _ query: AccessibilityQuery, engineMilliseconds: Int
     ) async throws -> AccessibilitySnapshot {
-        try await withSnapshotBudget(waitsItsTurn: !query.isAside, resolve: {
+        try await withSnapshotBudget(waitsItsTurn: query.record == .steps, resolve: {
             try await resolveApplication(query.app)
         }) { app, budget, snapshotStartedNanos in
             guard app.pid != ownProcessID else {
@@ -322,12 +327,7 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
                     truncated: selectionTruncated,
                     focusedElement: nil
                 )
-                if !query.isAside {
-                    state.withValue { value in
-                        value.handles.removeAll()
-                        value.latestSnapshot = empty
-                    }
-                }
+                keep(empty, handles: [:], as: query.record)
                 recordMeasurement(SnapshotMeasurement(
                     milliseconds: Double(nowNanoseconds() - snapshotStartedNanos) / 1_000_000,
                     scannedNodes: 0,
@@ -370,12 +370,9 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
 
             if traversal.offscreenLeftOut { snapshot.offscreenLeftOut = true }
 
-            if !query.isAside {
-                state.withValue { value in
-                    value.handles = traversal.handles.merging(floating.map { ($0.draft.id, $0.handle) }) { first, _ in first }
-                    value.latestSnapshot = snapshot
-                }
-            }
+            var handles = traversal.handles.merging(floating.map { ($0.draft.id, $0.handle) }) { first, _ in first }
+            if query.record == .beside { Self.numberApart(&snapshot, &handles) }
+            keep(snapshot, handles: handles, as: query.record)
             let snapshotElapsedNanos = nowNanoseconds() - snapshotStartedNanos
             // The short check of the window and the focus is made many times in a row: only readings are logged.
             if query.maxDepth > 0 {
@@ -394,6 +391,33 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
             ))
             return snapshot
         }
+    }
+
+    private func keep(
+        _ snapshot: AccessibilitySnapshot, handles: [ElementID: AXUIElement], as record: AccessibilityQuery.Record
+    ) {
+        state.withValue { value in
+            switch record {
+            case .steps:
+                value.handles = handles
+                value.latestSnapshot = snapshot
+            case .beside:
+                value.beside = (snapshot, handles)
+            case .nothing:
+                break
+            }
+        }
+    }
+
+    /// `e1` becomes `beside-e1`: the reading steps point at has an `e1` of its own.
+    private static func numberApart(_ snapshot: inout AccessibilitySnapshot, _ handles: inout [ElementID: AXUIElement]) {
+        func apart(_ id: ElementID) -> ElementID { ElementID(rawValue: "beside-\(id.rawValue)") }
+        for index in snapshot.elements.indices {
+            snapshot.elements[index].id = apart(snapshot.elements[index].id)
+            snapshot.elements[index].parent = snapshot.elements[index].parent.map(apart)
+        }
+        snapshot.focusedElement = snapshot.focusedElement.map(apart)
+        handles = Dictionary(uniqueKeysWithValues: handles.map { (apart($0.key), $0.value) })
     }
 
     /// Hit test without a known target application.
@@ -513,12 +537,14 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
             if let pinned = value.pinned.first(where: { $0.recorded.id == approved.id }) {
                 return (pinned.recorded, pinned.handle, pinned.window, pinned.screen, pinned.origin, true)
             }
-            guard let screen = value.latestSnapshot?.elements,
+            let isBeside = value.beside?.handles[approved.id] != nil
+            let handles = isBeside ? value.beside?.handles ?? [:] : value.handles
+            guard let screen = isBeside ? value.beside?.snapshot.elements : value.latestSnapshot?.elements,
                   let recorded = screen.first(where: { $0.id == approved.id }),
-                  let handle = value.handles[approved.id] else { return nil }
+                  let handle = handles[approved.id] else { return nil }
             // The traversal starts at the window in front, so the first element is that window.
             let isWindow = ["AXWindow", "AXSheet"].contains(screen.first?.rawRole)
-            return (recorded, handle, isWindow ? screen.first.flatMap { value.handles[$0.id] } : nil, screen, recorded.id, false)
+            return (recorded, handle, isWindow ? screen.first.flatMap { handles[$0.id] } : nil, screen, recorded.id, false)
         }
         guard let entry else { throw ApprovedElementError.vanished(approved.id) }
         // The approved copy went through the observer, which redacts values.
@@ -625,6 +651,7 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         guard let app = approved.app, app.pid != ownProcessID, environment.isProcessTrusted() else { return nil }
         let handle = state.read { value -> AXUIElement? in
             value.pinned.first(where: { $0.recorded.id == approved.id })?.handle ?? value.handles[approved.id]
+                ?? value.beside?.handles[approved.id]
         }
         guard let handle else { return nil }
         let application = AXUIElementCreateApplication(app.pid)
@@ -1094,6 +1121,7 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         )
         state.withValue { value in
             value.handles.removeAll()
+            value.beside = nil
             value.pinned.removeAll()
             value.latestSnapshot = empty
         }
@@ -1242,7 +1270,7 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
 
     private func handle(for element: ElementID) throws -> AXUIElement {
         guard let handle = state.read({ value in
-            value.pinned.first { $0.recorded.id == element }?.handle ?? value.handles[element]
+            value.pinned.first { $0.recorded.id == element }?.handle ?? value.handles[element] ?? value.beside?.handles[element]
         }) else {
             throw VersaillesError.elementNotFound(element)
         }

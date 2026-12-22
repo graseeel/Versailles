@@ -45,6 +45,7 @@ struct WebPageSearch: Hashable, Sendable {
     enum Kind: String, Sendable {
         case everything = "AXAnyTypeSearchKey"
         case controls = "AXControlSearchKey"
+        case links = "AXLinkSearchKey"
     }
 
     var kind = Kind.everything

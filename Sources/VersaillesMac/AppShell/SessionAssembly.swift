@@ -141,6 +141,10 @@ struct InvokedRouter: TurnRouter, InvocationFastPathProviding, DirectTextWriting
         transcript.isFinal ? engine.screenNeed(transcript, context: context) : .wholeScreen
     }
 
+    func settles(_ transcript: Transcript, on snapshot: AccessibilitySnapshot, context: RoutingContext) -> Bool {
+        engine.settles(transcript, on: snapshot, context: context)
+    }
+
     /// Direct writing uses the planner's own split and text model, fallback and limits included.
     private var writer: DirectTextWriter {
         DirectTextWriter(fastPath: engine.fastPath, generator: engine.generator,

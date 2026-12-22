@@ -317,6 +317,8 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
     /// What was heard since just before the action now running (`listenBeforeAction`), until it is read.
     private var listening: ActionListening?
     private var latestObservation: ScreenObservation?
+    /// `latestObservation` came from `controls()`: steps may point at it, and nobody else is handed it as the screen.
+    private var latestIsControlsOnly = false
     private var latestHitTestIndex: RawHitTestIndex?
     private var latestSnapshotInstant: ContinuousClock.Instant?
     private var latestGenerationInvalidated = false
@@ -385,9 +387,13 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
 
     /// Starts active capture and prefetches one accessibility snapshot without awaiting either operation.
     public func beginActiveObservation() async {
+        await beginActiveObservation(readingAhead: true)
+    }
+
+    public func beginActiveObservation(readingAhead: Bool) async {
         guard !stopped else { return }
         guard !isActive else {
-            startSnapshotIfNeeded(kind: .prefetch)
+            if readingAhead { startSnapshotIfNeeded(kind: .prefetch) }
             return
         }
         isActive = true
@@ -400,7 +406,7 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
             startFrameMonitorIfNeeded()
         }
         startAccessibilityMonitorIfNeeded()
-        startSnapshotIfNeeded(kind: .prefetch)
+        if readingAhead { startSnapshotIfNeeded(kind: .prefetch) }
     }
 
     /// Drops capture to idle and schedules stream shutdown outside the session.
@@ -605,7 +611,7 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
     /// Starts listening right before an action, so that a change that arrives while it runs is not lost. Only for
     /// actions that stay in the screen they act on: one that may open a window, a page or an app keeps the full wait.
     public func listenBeforeAction() async {
-        guard !stopped, let latestObservation, !latestGenerationInvalidated else { return }
+        guard !stopped, let latestObservation, !latestGenerationInvalidated, !latestIsControlsOnly else { return }
         // A screen read long ago may differ for reasons of its own, which would pass for the action's effect.
         guard let latestSnapshotInstant, latestSnapshotInstant.duration(to: clock.now) <= configuration.listeningSnapshotAge
         else { return }
@@ -646,13 +652,29 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
         return await probe(front, forTyping: false)
     }
 
+    /// The window around a page and the controls the page shows, without the picture: enough for a step the person's
+    /// words already decide. Nil when a whole reading is at hand or on its way, which serves better.
+    public func controls() async -> ObservationUpdate? {
+        guard !stopped, inflightObservation == nil, reusableCachedObservation() == nil, speechReading == nil else { return nil }
+        var query = configuration.snapshotQuery
+        query.controlsOnly = true
+        let read = try? await captureSnapshotBody(
+            kind: .current, operationStartedAt: clock.now, settleDuration: nil, settleEvidence: nil,
+            staleFrameSequence: nil, query: query)
+        guard let read else { return nil }
+        var update = read.update
+        update.generation = read.generation
+        update.metadata = read.metadata
+        return update
+    }
+
     private func probe(_ app: AppRef, forTyping: Bool) async -> ObservationUpdate? {
         // Two elements: the window and, when there is one, the focused element, which a real reader puts in even
         // when the limit is reached.
         guard let front = try? await accessibilityReader.frontmostApplication(),
               front.pid == app.pid, front.pid != configuration.ownProcessID,
               let tree = try? await accessibilityReader.snapshot(AccessibilityQuery(
-                  app: front, maxElements: 2, maxDepth: 0, interactiveOnly: false, includeOffscreen: false
+                  shortCheckOf: front
               )),
               tree.app.pid == front.pid,
               var window = tree.elements.first(where: { $0.rawRole == "AXWindow" }),
@@ -706,7 +728,8 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
         let operationID = nextObservationOperationID
         let operationStartedAt = clock.now
         let accessibilitySignalCutoff = Date()
-        let before = latestObservation?.update.snapshot
+        // The controls alone against a whole screen would pass for a change.
+        let before = latestIsControlsOnly ? nil : latestObservation?.update.snapshot
         // Listening left over from an action that was never re-observed says nothing about this one.
         if listening?.generation != generation { listening = nil }
         // A frame that arrived while the action ran is the screen as it is now, not a stale one.
@@ -819,7 +842,7 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
     }
 
     private func reusableCachedObservation() -> ScreenObservation? {
-        guard !latestGenerationInvalidated,
+        guard !latestGenerationInvalidated, !latestIsControlsOnly,
               let latestObservation,
               let latestSnapshotInstant,
               latestSnapshotInstant.duration(to: clock.now) <= configuration.snapshotReuseWindow else {
@@ -1168,7 +1191,8 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
         operationStartedAt: ContinuousClock.Instant,
         settleDuration: Duration?,
         settleEvidence: ObservationSettleEvidence?,
-        staleFrameSequence: UInt64?
+        staleFrameSequence: UInt64?,
+        query: AccessibilityQuery? = nil
     ) async throws -> ScreenObservation {
         let operationEpoch = invalidationEpoch
         let snapshotStarted = clock.now
@@ -1177,10 +1201,20 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
             timeout: configuration.frontmostLookupTimeout,
             clock: clock
         )
-        let rawSnapshot = try await accessibilityReader.snapshot(configuration.snapshotQuery)
+        // The picture is taken while the tree is read: it used to start when the tree was done, and everyone waited for
+        // one after the other. The controls alone go to no model, so they go without it.
+        let wantsPicture = query?.controlsOnly != true
+        let needsCapture = wantsPicture && frameMonitorTask == nil
+            && (latestFrame == nil || staleFrameSequence.map { $0 == latestFrameReceptionSequence } == true)
+        let (screenSource, captureConfiguration) = (screenSource, configuration.captureConfiguration)
+        let picture = needsCapture ? Task { try? await screenSource.capture(captureConfiguration) } : nil
+        defer { picture?.cancel() }
+        let rawSnapshot = try await accessibilityReader.snapshot(query ?? configuration.snapshotQuery)
+        let treeDuration = snapshotStarted.duration(to: clock.now)
         // The document's whole tree is read once, beside this observation and without delaying it.
         startPageScanIfNeeded(for: rawSnapshot)
         var frontmost = await frontmostLookup.value()
+        let frontAtStart = frontmost
         if case let .ownProcess(own) = frontmost, rawSnapshot.app.pid != own.pid {
             // The lookup started before the snapshot, so an own-process answer may predate an external
             // snapshot (Versailles just handed the focus back). Ask again now that the snapshot is done;
@@ -1195,14 +1229,21 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
         try Task.checkCancellation()
         guard operationEpoch == invalidationEpoch else { throw CancellationError() }
 
-        var frame = latestFrame
+        let pictureWaitStarted = clock.now
+        var frame = wantsPicture ? latestFrame : nil
         var frameFront: FrontmostResolution? = latestFrameFront
         if let staleFrameSequence, latestFrameReceptionSequence == staleFrameSequence {
             frame = nil
         }
-        if frame == nil, frameMonitorTask == nil {
-            frame = try? await screenSource.capture(configuration.captureConfiguration)
-            frameFront = nil
+        if frame == nil, wantsPicture, frameMonitorTask == nil {
+            // What was in front when it was taken must be the application of the tree, as for a frame that arrived by
+            // itself. Not known: it is taken again, now that the tree says whose it is.
+            if frontAtStart != .unknown, let taken = await picture?.value {
+                (frame, frameFront) = (taken, frontAtStart)
+            } else {
+                frame = try? await screenSource.capture(configuration.captureConfiguration)
+                frameFront = nil
+            }
         }
         // The tree says one application and the picture may show another, one that came forward in between: a
         // password manager, say. Then only the tree goes on.
@@ -1250,7 +1291,7 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
             imageFrameInPoints: imageFrameInPoints
         )
         let snapshotFinishedAt = clock.now
-        let measurement = ObservationMeasurement(
+        var measurement = ObservationMeasurement(
             kind: kind,
             generation: generation,
             operationStartedAt: operationStartedAt,
@@ -1266,6 +1307,8 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
             frameID: frame?.id,
             reusedSnapshot: false
         )
+        measurement.treeDuration = treeDuration
+        measurement.pictureWait = pictureWaitStarted.duration(to: snapshotFinishedAt)
         let observation = ScreenObservation(
             update: update,
             generation: generation,
@@ -1274,6 +1317,7 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
             imageFrameInPoints: imageFrameInPoints
         )
         latestObservation = observation
+        latestIsControlsOnly = query?.controlsOnly == true
         // The application this request opened or brought forward is listened to from its first reading on.
         observeChanges(of: observation.update.snapshot.app)
         latestHitTestIndex = hitTestIndex

@@ -95,7 +95,8 @@ struct SpokenStopTests {
         #expect(await scroll.coordinator.continuousRun?.listeningForStop == true)
 
         try #require(await recognizer.sessions.last).say("para de descer")
-        #expect(await ContinuousTestTime.pump(scroll.time) { await scroll.coordinator.state == .idle })
+        // Required: after a give-up nobody moves the time, and the turn would never end.
+        try #require(await ContinuousTestTime.pump(scroll.time) { await scroll.coordinator.state == .idle })
         await scroll.turn.value
         #expect(await !scroll.overlay.states.contains { $0.0 == .error })
     }
@@ -106,7 +107,8 @@ struct SpokenStopTests {
         let scroll = await startScroll(listener(recognizer))
         let before = await scroll.count()
         try #require(await recognizer.sessions.first).die()
-        #expect(await ContinuousTestTime.pump(scroll.time) { await scroll.coordinator.state == .idle })
+        // Required: after a give-up nobody moves the time, and the turn would never end.
+        try #require(await ContinuousTestTime.pump(scroll.time) { await scroll.coordinator.state == .idle })
         await scroll.turn.value
         #expect(await scroll.count() < before + 10)
         #expect(await scroll.overlay.states.contains {
@@ -127,7 +129,7 @@ struct SpokenStopTests {
         #expect(await !scroll.overlay.states.contains { $0.1 == SpokenMessages.continuousScrolling() })
 
         await scroll.coordinator.handleUserInputEvent(.escapePressed(Date()))
-        #expect(await ContinuousTestTime.pump(scroll.time) { await scroll.coordinator.continuousRun == nil })
+        try #require(await ContinuousTestTime.pump(scroll.time) { await scroll.coordinator.continuousRun == nil })
         await scroll.turn.value
     }
 

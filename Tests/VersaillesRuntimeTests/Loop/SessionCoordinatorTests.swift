@@ -221,7 +221,7 @@ struct SessionCoordinatorTests {
     }
 
     @Test("Planner enforces turnTimeLimit, speaks, and stops")
-    func plannerTimeLimit() async {
+    func plannerTimeLimit() async throws {
         let router = FakeTurnRouter { _, _ in
             let steps: [PlannedStep] = (0..<10).map { _ in
                 .action(LoopTestFixtures.step(.wait(milliseconds: 5)))
@@ -241,7 +241,8 @@ struct SessionCoordinatorTests {
 
         let turn = Task { await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("tarefa demorada")) }
         await time.waitForSleepers(2)
-        _ = await time.advanceUntil { await harness.coordinator.state == .idle }
+        // Required: after a give-up nobody moves the time, and the turn would never end.
+        try #require(await time.advanceUntil { await harness.coordinator.state == .idle })
         await turn.value
 
         let executed = await executor.executedSteps.count

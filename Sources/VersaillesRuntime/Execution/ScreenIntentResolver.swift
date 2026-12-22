@@ -47,15 +47,19 @@ public protocol MenuCommandPressing: Sendable {
 public struct ScreenIntentResolver: Sendable {
     public init() {}
 
+    /// `namesWhatIsHeard`: the request said "música" or "som", so what sounds is meant, not what is on screen.
     /// `audioPlaying`: whether another process is sending sound out right now; nil when that cannot be known.
     public func resolve(
-        _ intent: ScreenIntent, on snapshot: AccessibilitySnapshot?, audioPlaying: Bool? = nil
+        _ intent: ScreenIntent, on snapshot: AccessibilitySnapshot?, audioPlaying: Bool? = nil,
+        namesWhatIsHeard: Bool = false
     ) -> ScreenIntentResolution {
         let elements = snapshot?.elements ?? []
         switch intent {
         case let .fullScreen(enter):
             return fullScreen(enter: enter, elements: elements)
         case let .media(command):
+            // A Pause button on screen may belong to a muted video of a feed: the key reaches what is sounding.
+            if command == .pause, namesWhatIsHeard, audioPlaying == true { return .actions([Self.mediaKey]) }
             return media(command, elements: elements, audioPlaying: audioPlaying)
         case let .seek(fraction):
             return seek(fraction: fraction, elements: elements)

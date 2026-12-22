@@ -36,11 +36,13 @@ enum AccessibilityReplacement {
 
     /// Whether what was recorded is enough to tell the control apart from any other that could now be in its place.
     ///
-    /// A scroll area, a long text or a list is where it is. Anything else needs a name, and no other element of the
-    /// recorded screen may pass as it from the same place: the "Archive" of the next row moves up into the place of
-    /// the one that left. A secure field is never replaced.
+    /// A scroll area or a list is where it is. Anything else needs a name, and no other element of the recorded screen
+    /// may pass as it from the same place: the "Archive" of the next row moves up into the place of the one that left.
+    /// A field that takes text is never replaced: the box of another conversation has the same name, place and
+    /// neighbors. What this cannot see, a twin that was not on the screen, `AccessibilitySurroundings` tells apart.
     static func mayReplace(_ recorded: ScreenElement, on screen: [ScreenElement]) -> Bool {
         guard let frame = recorded.frame, recorded.app != nil, !recorded.rawRole.isEmpty, recorded.rawRole != "AXUnknown",
+              !textInputRoles.contains(recorded.role),
               !WrittenFieldReading.isSecure(rawRole: recorded.rawRole, subrole: recorded.subrole) else { return false }
         if containerRoles.contains(recorded.role) { return true }
         var names = [recorded.title, recorded.label, recorded.placeholder, recorded.help]
@@ -54,13 +56,15 @@ enum AccessibilityReplacement {
         }
     }
 
-    private static let containerRoles: Set<ElementRole> = [.scrollArea, .textArea, .list]
+    static let containerRoles: Set<ElementRole> = [.scrollArea, .list]
+    private static let textInputRoles: Set<ElementRole> = [.textField, .textArea, .comboBox]
     private static let valueNamedRoles: Set<ElementRole> = [.staticText, .link, .cell, .menuItem]
 
     /// The one node, from `hit` upwards, that is the recorded element, inside the recorded window.
     ///
     /// Nil when the walk does not reach that window (another window or application is at the point), when none or
-    /// more than one node matches, and when the time ran out before that could be told.
+    /// more than one node matches, when its neighbors are not shown to be the recorded ones, and when the time ran
+    /// out before that could be told.
     static func find<Node>(
         from hit: Node,
         window: Node,
@@ -69,7 +73,8 @@ enum AccessibilityReplacement {
         isSame: (Node, Node) -> Bool,
         role: (Node) -> String?,
         matches: (Node) -> Bool,
-        isOutOfTime: () -> Bool
+        isOutOfTime: () -> Bool,
+        isBetweenTheSameNeighbors: (Node) -> Bool = { _ in false }
     ) -> Node? {
         var chain: [Node] = []
         var current = hit
@@ -92,6 +97,7 @@ enum AccessibilityReplacement {
             guard found == nil else { return nil }
             found = node
         }
-        return isOutOfTime() ? nil : found
+        guard let found, isBetweenTheSameNeighbors(found), !isOutOfTime() else { return nil }
+        return found
     }
 }

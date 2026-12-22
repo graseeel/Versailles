@@ -1439,7 +1439,8 @@ extension TurnRouterEngine {
             return .steps(steps, metrics: metrics, route: .local)
         }
 
-        switch ScreenIntentResolver().resolve(intent, on: snapshot, audioPlaying: context.audioPlaying) {
+        switch ScreenIntentResolver().resolve(intent, on: snapshot, audioPlaying: context.audioPlaying,
+                                              namesWhatIsHeard: FastPathEngine().namesWhatIsHeard(transcript)) {
         case .notScreenResolvable:
             return nil
         case let .actions(actions):

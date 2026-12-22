@@ -194,9 +194,15 @@ public protocol AccessibilityReader: Sendable {
     func focusedElementNow(in app: AppRef) async throws -> ScreenElement?
     /// Whether `readWrittenField` can read at all; without it, nothing waits to read a field after writing.
     var readsWrittenFields: Bool { get }
+
+    /// Whether the change notifications of `app` are registered now; nil when the reader cannot tell. For the log
+    /// of why a wait ran out: it decides nothing.
+    func observesChanges(of app: AppRef) -> Bool?
 }
 
 extension AccessibilityReader {
+    public func observesChanges(of app: AppRef) -> Bool? { nil }
+
     /// Default for readers that cannot recognize their own process: nil from `frontmostApplication()`
     /// is unknown.
     public func frontmostResolution() async throws -> FrontmostResolution {

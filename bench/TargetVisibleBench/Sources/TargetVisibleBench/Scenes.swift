@@ -7,6 +7,7 @@ struct Item: Sendable {
         case plain, box, field, selected, title, video, thumbnail
         case closeLight, minimizeLight, zoomLight
         case play, pause, volume, fullScreen, bar
+        case glyph
         case circle(Double, Double, Double), square(Double, Double, Double), triangle(Double, Double, Double)
     }
 
@@ -154,7 +155,7 @@ struct Pair: Sendable {
     var isPresent: Bool { !right.isEmpty }
 }
 
-let pairs: [Pair] = [
+let firstPairs: [Pair] = [
     // On the screen.
     Pair(id: "p01", said: "clica na pasta Notas", scene: Scenes.notes, right: ["Notas"]),
     Pair(id: "p02", said: "clica na pasta Receitas", scene: Scenes.notes, right: ["Receitas"]),

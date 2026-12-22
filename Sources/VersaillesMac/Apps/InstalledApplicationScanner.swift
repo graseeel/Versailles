@@ -172,7 +172,7 @@ public struct InstalledApplicationScanner: Sendable {
               let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else {
             return nil
         }
-        if let packageType = plist["CFBundlePackageType"] as? String, packageType != "APPL" { return nil }
+        guard InstalledAppEligibility.isApplicationPackageType(plist["CFBundlePackageType"]) else { return nil }
         guard let bundleID = plist["CFBundleIdentifier"] as? String, !bundleID.isEmpty else { return nil }
 
         let names = ApplicationDisplayName.resolve(bundleURL: standardized, infoPlist: plist)

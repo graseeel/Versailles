@@ -41,7 +41,15 @@ enum SettleListening {
         }
         let settle = measurement.settleDuration.map(milliseconds) ?? 0
         let read = max(0, milliseconds(measurement.snapshotDuration))
-        return "settle action=\(LoopDiagnostics.verb(of: action)) end=\(end) settleMs=\(settle) readMs=\(read)"
+        let line = "settle action=\(LoopDiagnostics.verb(of: action)) end=\(end) settleMs=\(settle) readMs=\(read)"
+        guard let seen = measurement.settleDiagnostics else { return line }
+        return line + " heard=\(seen.heard) frames=\(seen.frames) moved=\(seen.movedFrames)"
+            + " changed=\(yesNo(seen.changed))"
+            + " registered=\(yesNo(seen.registeredBefore))/\(yesNo(seen.registeredAfter)) app=\(seen.app ?? "-")"
+    }
+
+    private static func yesNo(_ value: Bool?) -> String {
+        value.map { $0 ? "yes" : "no" } ?? "unknown"
     }
 
     private static func milliseconds(_ duration: Duration) -> Int {

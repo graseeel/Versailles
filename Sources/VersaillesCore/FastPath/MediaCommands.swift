@@ -12,6 +12,10 @@ enum MediaCommands {
         "video", "videos", "filme", "musica", "audio", "podcast", "episodio", "faixa", "cancao", "reproducao",
         "player", "movie", "music", "song", "track", "episode", "playback", "clip",
     ]
+    /// "o som" names what is heard, only for play and pause: elsewhere "som" is the volume ("fecha o som").
+    static let soundNouns: Set<String> = ["som", "sound"]
+    /// The words that name what is heard rather than what is seen.
+    static let heardNouns: Set<String> = ["musica", "musicas", "cancao", "music", "song", "som", "sound"]
     /// Determiners allowed between a verb and the media ("pausa esse vídeo", "pause the video").
     static let determiners: Set<String> = [
         "o", "a", "os", "as", "esse", "essa", "este", "esta", "aquele", "aquela", "the", "this", "that", "my",
@@ -44,7 +48,7 @@ enum MediaCommands {
         guard let verb = words.first, pauseVerbs.contains(verb) else { return false }
         var index = 1
         while index < words.count, determiners.contains(words[index]) { index += 1 }
-        return index < words.count && mediaNouns.contains(words[index])
+        return index < words.count && (mediaNouns.contains(words[index]) || soundNouns.contains(words[index]))
     }
 
     /// Whether speech starts with a screen command ("tela cheia, rola pra baixo"): such speech is for the
@@ -161,7 +165,8 @@ enum MediaCommands {
             ["play", "it"], ["play", "again"],
         ]
         if barePlay.contains(words) { return .media(.play) }
-        guard let verb = words.first, words.count >= 2, let last = words.last, mediaNouns.contains(last) else {
+        guard let verb = words.first, words.count >= 2, let last = words.last,
+              mediaNouns.contains(last) || soundNouns.contains(last) else {
             return nil
         }
         guard only(Array(words.dropFirst().dropLast()), determiners) else { return nil }
@@ -290,5 +295,13 @@ extension FastPathEngine {
         if let first = words.first, config.wakeWordVariants.contains(first) { words.removeFirst() }
         let body = Self.stripRequestLeadIns(words.joined(separator: " "))
         return MediaCommands.asksForRelativePosition(words: TextNormalizer.words(body))
+    }
+}
+
+public extension FastPathEngine {
+    /// Whether the request names the music or the sound ("pausa a música"), not the video on screen.
+    func namesWhatIsHeard(_ transcript: Transcript) -> Bool {
+        TextNormalizer.words(TextNormalizer.normalize(transcript.text))
+            .contains { MediaCommands.heardNouns.contains($0) }
     }
 }

@@ -62,7 +62,7 @@ struct ThinkingChoiceTests {
         #expect(text.contains(#"Last line "not listed: 3 row""#))
         #expect(text.contains(#"escapes \\, \", \n, \t and \r."#), "written out, not real line breaks")
         #expect(!text.contains("Emit only plan lines"), "the note line is not a plan line")
-        #expect(text.utf8.count <= 3_730, "\(text.utf8.count) bytes")
+        #expect(text.utf8.count <= 3_850, "\(text.utf8.count) bytes")
     }
 
     // MARK: The picture

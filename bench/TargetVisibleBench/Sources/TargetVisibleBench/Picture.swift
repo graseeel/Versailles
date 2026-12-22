@@ -45,6 +45,8 @@ private func draw(_ item: Item, in context: CGContext) {
     switch item.look {
     case .plain: text(17)
     case .title: text(26)
+    case .glyph:
+        fill(1, 1, 1); context.fill(r); text(22, 0.1, inset: 8)
     case .selected:
         fill(0.78, 0.86, 0.98); context.fill(r); text(17)
     case .box, .field:
@@ -63,7 +65,10 @@ private func draw(_ item: Item, in context: CGContext) {
         fill(0.6, 0.6, 0.6); context.fill(r)
         fill(0.9, 0.1, 0.1); context.fill(CGRect(x: r.minX, y: r.minY, width: r.width * 0.3, height: r.height))
     case .play:
-        fill(1, 1, 1); triangle(r)
+        fill(1, 1, 1)
+        context.beginPath()
+        context.move(to: CGPoint(x: r.minX + 4, y: r.minY)); context.addLine(to: CGPoint(x: r.minX + 4, y: r.maxY))
+        context.addLine(to: CGPoint(x: r.maxX, y: r.midY)); context.closePath(); context.fillPath()
     case .pause:
         fill(1, 1, 1)
         context.fill(CGRect(x: r.minX + 4, y: r.minY + 3, width: 7, height: 22)); context.fill(CGRect(x: r.minX + 17, y: r.minY + 3, width: 7, height: 22))

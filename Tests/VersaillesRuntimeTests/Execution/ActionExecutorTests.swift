@@ -943,3 +943,42 @@ struct OpenURLWithApplicationTests {
         #expect(apps.recordedOpenedURLsWithApplication().isEmpty)
     }
 }
+
+/// A system application may be missing from the catalog while it is running: its identifier still names it.
+@Suite("Executor: identity of a running application the catalog does not list")
+struct RunningApplicationIdentityTests {
+    private struct EmptyCatalog: FastPathApplicationResolving {
+        func resolveApplication(named name: String) -> FastPathApplication? { nil }
+        func resolveExactApplication(named name: String) -> FastPathApplication? { nil }
+    }
+
+    private let system = AppRef(bundleID: "com.example.system.files", name: "Arquivos", pid: 90)
+
+    private func open(_ name: String, running: [AppRef]) async -> (ActionExecutionResult, [String]) {
+        let apps = FakeApplicationController(runningApplications: running)
+        let executor = ActionExecutor(
+            input: FakeInputDriver(), applications: apps, accessibility: FakeAccessibilityReader(),
+            eventBus: EventBus(), configuration: ActionExecutorConfiguration(), applicationResolver: EmptyCatalog(),
+            clock: RecordingClock(), style: { ActionStyle(typingMode: .fastTyping, visibility: .background) }
+        )
+        let result = await executor.executeStep(
+            ActionStep(id: UUID(), action: .openApplication(name: name), origin: .fastPath),
+            approvedTarget: nil, approvedDropTarget: nil, approvedApplication: nil
+        )
+        return (result, apps.recordedOpenedApplications())
+    }
+
+    @Test func itsIdentifierOpensIt() async {
+        let (result, opened) = await open("com.example.system.files", running: [system])
+        #expect(result.outcome == .success)
+        #expect(opened == ["com.example.system.files"])
+    }
+
+    @Test func anIdentifierOrNameOfNothingRunningIsStillRefused() async {
+        for (name, running) in [("com.example.system.files", []), ("Arquivos", [system]), ("com.example.other", [system])] {
+            let (result, opened) = await open(name, running: running)
+            #expect(result.outcome != .success, "\(name)")
+            #expect(opened.isEmpty, "\(name)")
+        }
+    }
+}

@@ -86,6 +86,18 @@ struct InstalledApplicationScannerTests {
         }
     }
 
+    /// The system's file manager declares "FNDR", not "APPL", and is an application all the same.
+    @Test func keepsAnApplicationThatDeclaresTheFileManagerPackageType() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try makeApp(root, "Arquivos", "test.files", packageType: "FNDR", icon: true)
+        try makeApp(root, "Plugin", "test.plugin", packageType: "BNDL", icon: true)
+
+        let apps = try await InstalledApplicationScanner().scanFolders(roots: [root], spotlightApps: [])
+
+        #expect(apps.map(\.bundleID) == ["test.files"])
+    }
+
     @Test(.timeLimit(.minutes(1))) func liveSourcePublishesChangedCatalog() async throws {
         try await withTemporaryDirectory { root in
             let folder = try makeDirectory(root, "Applications")

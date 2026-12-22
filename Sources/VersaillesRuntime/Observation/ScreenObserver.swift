@@ -279,6 +279,10 @@ public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
     private let activityController: CaptureActivityController
     private let stableFrameRatio: Double
 
+    /// Notifications and changed frames received since the observer exists; only for the log.
+    private var heardChanges = 0
+    private var movedFrames = 0
+
     private var isActive = false
     private var generation: UInt64 = 0
     private var invalidationEpoch: UInt64 = 0
@@ -286,8 +290,6 @@ public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
     private var inflightObservation: InflightObservation?
     /// What was heard since just before the action now running (`listenBeforeAction`), until it is read.
     private var listening: ActionListening?
-    /// Notifications and changed frames taken in since the start, listening or not.
-    private var signalsHeard = 0
     private var latestObservation: ScreenObservation?
     private var latestHitTestIndex: RawHitTestIndex?
     private var latestSnapshotInstant: ContinuousClock.Instant?
@@ -425,7 +427,7 @@ public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
     }
 
     /// Notifications and changed frames taken in so far.
-    func testingSignalsHeard() -> Int { signalsHeard }
+    func testingSignalsHeard() -> Int { heardChanges + movedFrames }
 
     // MARK: Whole-page reading for suspicious instructions
 
@@ -523,7 +525,7 @@ public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
         guard !stopped, let latestObservation, !latestGenerationInvalidated else { return }
         listening = ActionListening(
             before: latestObservation.update.snapshot, generation: generation,
-            frameSequence: latestFrameReceptionSequence
+            frameSequence: latestFrameReceptionSequence, baseline: settleBaseline()
         )
     }
 
@@ -540,6 +542,7 @@ public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
         let operationID = nextObservationOperationID
         let operationStartedAt = clock.now
         let accessibilitySignalCutoff = Date()
+        let before = latestObservation?.update.snapshot
         // Listening left over from an action that was never re-observed says nothing about this one.
         if listening?.generation != generation { listening = nil }
         // A frame that arrived while the action ran is the screen as it is now, not a stale one.
@@ -553,8 +556,42 @@ public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
                 accessibilitySignalCutoff: accessibilitySignalCutoff
             )
         }
+        let baseline = listening?.baseline ?? settleBaseline()
         inflightObservation = InflightObservation(id: operationID, task: task)
-        return try await value(of: task, operationID: operationID)
+        var observation = try await value(of: task, operationID: operationID)
+        observation.measurement.settleDiagnostics = settleDiagnostics(since: baseline, before: before,
+                                                                     after: observation.update.snapshot)
+        return observation
+    }
+
+    private func settleBaseline() -> SettleBaseline {
+        SettleBaseline(
+            heard: heardChanges, frames: latestFrameReceptionSequence, movedFrames: movedFrames,
+            registered: latestObservation.flatMap { accessibilityReader.observesChanges(of: $0.update.snapshot.app) }
+        )
+    }
+
+    private func settleDiagnostics(
+        since baseline: SettleBaseline, before: AccessibilitySnapshot?, after: AccessibilitySnapshot
+    ) -> SettleDiagnostics {
+        SettleDiagnostics(
+            heard: heardChanges - baseline.heard, frames: Int(latestFrameReceptionSequence - baseline.frames),
+            movedFrames: movedFrames - baseline.movedFrames,
+            changed: before.map { Self.differs($0, after) },
+            registeredBefore: baseline.registered, registeredAfter: accessibilityReader.observesChanges(of: after.app),
+            app: after.app.bundleID
+        )
+    }
+
+    /// Element identifiers are left out: a new reading may number the same screen again.
+    private static func differs(_ before: AccessibilitySnapshot, _ after: AccessibilitySnapshot) -> Bool {
+        before.app != after.app || before.windowTitle != after.windowTitle
+            || before.elements.count != after.elements.count
+            || zip(before.elements, after.elements).contains { old, new in
+                old.role != new.role || old.title != new.title || old.label != new.label || old.value != new.value
+                    || old.frame != new.frame || old.isEnabled != new.isEnabled
+                    || old.isSelected != new.isSelected || old.isFocused != new.isFocused
+            }
     }
 
     private func value(of task: Task<ScreenObservation, Error>, operationID: UInt64) async throws -> ScreenObservation {
@@ -739,8 +776,10 @@ public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
 
     /// Whether the tree already shows the whole effect of `action`. Focus does not count: a pressed button may take
     /// it before anything else happens. A scroll moves and replaces elements, so any other difference is its effect.
-    /// For the rest only new values do (a display, the text of a field): an element that came, went, was renamed or
-    /// disabled may be the first stage of something longer (a spinner, a sheet, suggestions), which is waited for.
+    /// For the rest only new values do, on a text that shows what was done (a display, a field, a document): an
+    /// element that came, went, was renamed or disabled may be the first stage of something longer (a spinner, a
+    /// sheet, suggestions), and a new selection or a search typed announce content that is yet to come. A press on
+    /// anything but a button (a row, a cell, a tab) goes to other content too. All of those are waited for.
     static func showsSettledChange(
         from before: AccessibilitySnapshot, to after: AccessibilitySnapshot, after action: Action
     ) -> Bool {
@@ -756,7 +795,27 @@ public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
             return before.elements.count != after.elements.count || !sameShape
                 || pairs.contains { $0.value != $1.value }
         }
-        return sameShape && pairs.contains { $0.value != $1.value || $0.isSelected != $1.isSelected }
+        switch action {
+        case let .click(.element(id), _, _), let .performElementAction(id, _):
+            guard before.elements.first(where: { $0.id == id })?.role == .button else { return false }
+        default:
+            break
+        }
+        guard sameShape, pairs.allSatisfy({ $0.isSelected == $1.isSelected }) else { return false }
+        let changed = pairs.filter { $0.value != $1.value }
+        return !changed.isEmpty && changed.allSatisfy { showsWhatWasDone($1) }
+    }
+
+    /// A text or a field whose new value is itself the effect. A search field is not: its results come after. The
+    /// words are matched loosely on purpose, because taking a field for a search field only costs the ordinary wait.
+    private static func showsWhatWasDone(_ element: ScreenElement) -> Bool {
+        guard [.staticText, .textField, .textArea].contains(element.role), element.subrole != "AXSearchField",
+              element.rawRole != "AXSearchField" else { return false }
+        guard element.role != .staticText else { return true }
+        let hints = TextNormalizer.normalize(
+            [element.label, element.title, element.placeholder, element.help].compactMap { $0 }.joined(separator: " ")
+        )
+        return !["search", "find", "filter", "pesquis", "busc", "procur", "filtr"].contains { hints.contains($0) }
     }
 
     private func captureSnapshotBody(
@@ -1050,8 +1109,8 @@ public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
         latestFrameFront = front
         latestFrameReceptionSequence += 1
         if frame.changeRatio != 0 {
-            signalsHeard += 1
             listening?.lastSignalAt = clock.now
+            movedFrames += 1
         }
         settleCenter.handleFrame(
             frame,
@@ -1086,7 +1145,7 @@ public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
     }
 
     private func ingestAccessibilityChange(_ change: AccessibilityChange) {
-        signalsHeard += 1
+        heardChanges += 1
         listening?.lastSignalAt = clock.now
         switch change.kind {
         case .windowCreated, .windowClosed, .applicationActivated, .applicationDeactivated:
@@ -1156,11 +1215,20 @@ public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
 }
 
 /// The signals heard since just before an action.
+/// The counters when the wait after an action started to count (`SettleDiagnostics`).
+private struct SettleBaseline {
+    var heard: Int
+    var frames: UInt64
+    var movedFrames: Int
+    var registered: Bool?
+}
+
 private struct ActionListening {
     /// The tree the action was planned on, and its generation.
     var before: AccessibilitySnapshot
     var generation: UInt64
     var frameSequence: UInt64
+    var baseline: SettleBaseline
     var lastSignalAt: ContinuousClock.Instant?
     /// A window, a sheet or another app came or went: the full wait applies.
     var sawNewSurface = false

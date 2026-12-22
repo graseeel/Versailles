@@ -332,6 +332,11 @@ final class AccessibilityChangeCenter: @unchecked Sendable {
         }
     }
 
+    /// Whether the observer of this process is installed.
+    func isObserving(_ pid: pid_t) -> Bool {
+        state.read { $0.observers[pid] != nil }
+    }
+
     func makeStream(for app: AppRef?) -> AsyncStream<AccessibilityChange> {
         guard !state.read({ $0.stopped }) else {
             return AsyncStream { continuation in

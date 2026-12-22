@@ -6,9 +6,12 @@ import VersaillesRuntime
 // target-visible-bench: does the decision model know when what was asked is not on the screen?
 //
 //   target-visible-bench --pictures DIR                       the invented screens, as JPEG; no call
-//   scripts/with-keys.sh target-visible-bench --run OUT.jsonl [--without-question] [--set tune|holdout|all] [--wordings]
+//   scripts/with-keys.sh target-visible-bench --run OUT.jsonl [--without-question] [--set tune|holdout|all] [--ids a,z05,…] [--wordings]
 //   scripts/with-keys.sh target-visible-bench --compare WITH.jsonl WITHOUT.jsonl    both requests, taking turns, for the time
 //   scripts/with-keys.sh target-visible-bench --planner       "go back to X and …" with and without the line that names X
+//   scripts/with-keys.sh target-visible-bench --closer OUT.jsonl --ids a,b,… [--first SAVED.jsonl,…] [--sizes 0.33,0.5]
+//                                                             a second look at an enlarged part; saved first answers are reused
+//   target-visible-bench --closer-grade OUT.jsonl             the ways compared over saved answers; no call
 //   target-visible-bench --grade OUT.jsonl                    the app's rule over saved answers; no call
 //
 // One call per pair, never retried. `--without-question` sends the request without `target_visible`, as before.
@@ -138,6 +141,15 @@ if let folder = value(after: "--pictures") {
     for pair in pairs { try picture(of: pair.scene).data.write(to: URL(fileURLWithPath: "\(folder)/\(pair.id).jpg")) }
 } else if arguments.contains("--planner") {
     await comparePlanner()
+} else if arguments.contains("--targets") {
+    let targets = pairs.filter { $0.isPresent && !$0.id.hasPrefix("z") }.compactMap { pair in
+        pair.scene.items.first { $0.key == pair.right[0] }.map { (pair.id, [$0.frame.minX, $0.frame.minY, $0.frame.maxX, $0.frame.maxY]) }
+    }
+    print(String(decoding: try JSONEncoder().encode(Dictionary(uniqueKeysWithValues: targets)), as: UTF8.self))
+} else if let file = value(after: "--closer") {
+    try await lookCloser(file)
+} else if let file = value(after: "--closer-grade") {
+    try gradeCloser(file)
 } else if let file = value(after: "--grade") {
     let decoder = JSONDecoder()
     grade(try String(contentsOfFile: file, encoding: .utf8).split(separator: "\n").map { try decoder.decode(Row.self, from: Data($0.utf8)) })
@@ -149,7 +161,10 @@ if let folder = value(after: "--pictures") {
     let provider = JevDecisionProvider(configuration: .init(apiKey: Secret(key)))
     await provider.warmUp()
     let set = value(after: "--set") ?? "all"
-    let chosen = pairs.filter { set == "all" || $0.holdout == (set == "holdout") }
+    let only = value(after: "--ids")?.split(separator: ",").map(String.init)
+    let chosen = pairs.filter { pair in
+        only.map { $0.contains(pair.id) || $0.contains(String(pair.id.prefix(1))) } ?? (set == "all" || pair.holdout == (set == "holdout"))
+    }
     if arguments.contains("--compare") {
         guard let other = arguments.firstIndex(of: "--compare").flatMap({ $0 + 2 < arguments.count ? arguments[$0 + 2] : nil }) else { exit(64) }
         var (with, without): ([Row], [Row]) = ([], [])

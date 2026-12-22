@@ -62,8 +62,10 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         var nextHitIndex: UInt64 = 0
         /// Handles bound by `pin`, oldest first. Kept apart from `handles` so a later snapshot cannot
         /// make a pinned id name another control.
-        /// `window` and `screen` are what a replacement is looked for with, should the handle die.
-        var pinned: [(recorded: ScreenElement, handle: AXUIElement, window: AXUIElement?, screen: [ScreenElement])] = []
+        /// `window`, `screen` and `origin` (the element's id on it) are what a replacement is looked for with,
+        /// should the handle die.
+        var pinned: [(recorded: ScreenElement, handle: AXUIElement, window: AXUIElement?, screen: [ScreenElement],
+                      origin: ElementID)] = []
         var nextPinIndex: UInt64 = 0
         var measurements: [SnapshotMeasurement] = []
         var changeCenter: AccessibilityChangeCenter?
@@ -487,17 +489,17 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
             throw VersaillesError.permissionDenied(.accessibility)
         }
         typealias Entry = (recorded: ScreenElement, handle: AXUIElement, window: AXUIElement?, screen: [ScreenElement],
-                           isPinned: Bool)
+                           origin: ElementID, isPinned: Bool)
         let entry = state.read { value -> Entry? in
             if let pinned = value.pinned.first(where: { $0.recorded.id == approved.id }) {
-                return (pinned.recorded, pinned.handle, pinned.window, pinned.screen, true)
+                return (pinned.recorded, pinned.handle, pinned.window, pinned.screen, pinned.origin, true)
             }
             guard let screen = value.latestSnapshot?.elements,
                   let recorded = screen.first(where: { $0.id == approved.id }),
                   let handle = value.handles[approved.id] else { return nil }
             // The traversal starts at the window in front, so the first element is that window.
             let isWindow = ["AXWindow", "AXSheet"].contains(screen.first?.rawRole)
-            return (recorded, handle, isWindow ? screen.first.flatMap { value.handles[$0.id] } : nil, screen, false)
+            return (recorded, handle, isWindow ? screen.first.flatMap { value.handles[$0.id] } : nil, screen, recorded.id, false)
         }
         guard let entry else { throw ApprovedElementError.vanished(approved.id) }
         // The approved copy went through the observer, which redacts values.
@@ -512,7 +514,7 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         var handle = entry.handle
         if try isDead(handle, recorded: entry.recorded, approvedID: approved.id) {
             guard let center = entry.recorded.frame?.center, let other = replacement(
-                for: entry.recorded, on: entry.screen, in: entry.window, at: center
+                for: entry.recorded, origin: entry.origin, on: entry.screen, in: entry.window, at: center
             ) else { throw ApprovedElementError.vanished(approved.id) }
             handle = other
         }
@@ -539,7 +541,7 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
             }
             value.nextPinIndex += 1
             pinned.id = ElementID(rawValue: "pin-\(value.nextPinIndex)")
-            value.pinned.append((pinned, handle, entry.window, entry.screen))
+            value.pinned.append((pinned, handle, entry.window, entry.screen, entry.origin))
             if value.pinned.count > Self.maximumPinnedHandles { value.pinned.removeFirst() }
             return pinned
         }
@@ -684,11 +686,15 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
     /// The node that took the place of a dead or detached handle: asked of the application at `point`, walking up,
     /// inside the recorded window (`AccessibilityReplacement`). Nil when there is not exactly one.
     private func replacement(
-        for recorded: ScreenElement, on screen: [ScreenElement], in window: AXUIElement?, at point: Point,
+        for recorded: ScreenElement, origin: ElementID, on screen: [ScreenElement], in window: AXUIElement?, at point: Point,
         budget given: AccessibilityTimeBudget? = nil
     ) -> AXUIElement? {
+        // A pinned element has an id of its own: the rules about the screen are asked about the element as read there.
         guard let window, let app = recorded.app, app.pid != ownProcessID,
-              AccessibilityReplacement.mayReplace(recorded, on: screen) else { return nil }
+              let original = screen.first(where: { $0.id == origin }),
+              AccessibilityReplacement.mayReplace(original, on: screen) else { return nil }
+        let isContainer = AccessibilityReplacement.containerRoles.contains(original.role)
+        let neighbors = isContainer ? nil : AccessibilitySurroundings.levels(of: origin, on: screen)
         let budget = given ?? AccessibilityTimeBudget(
             limitNanoseconds: Self.replacementNanoseconds, nowNanoseconds: nowNanoseconds
         )
@@ -711,7 +717,19 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
                 liveElement(at: node, id: recorded.id, recorded: recorded, attributes: attributes)
                     .map { ElementIdentity.mismatch(approved: recorded, live: $0) == nil } ?? false
             },
-            isOutOfTime: { budget.isExhausted() }
+            isOutOfTime: { budget.isExhausted() },
+            isBetweenTheSameNeighbors: { node in
+                isContainer || AccessibilitySurroundings.isSame(recorded: neighbors, live: AccessibilitySurroundings.levels(
+                    of: node,
+                    parent: { attributes.element($0, "AXParent") },
+                    read: { handle in
+                        let read = attributes.draftRead(element: handle, id: origin, parent: nil, depth: 0)
+                        return read.incomplete ? nil : ScreenElement(draft: read.draft, app: app)
+                    },
+                    children: { attributes.children(of: $0) },
+                    isSame: { CFEqual($0, $1) }
+                ))
+            }
         )
     }
 
@@ -794,7 +812,7 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
             isSame: { CFEqual($0, $1) }
         )
         guard isOrphan, let other = replacement(
-            for: entry.recorded, on: entry.screen, in: entry.window, at: point, budget: budget
+            for: entry.recorded, origin: entry.origin, on: entry.screen, in: entry.window, at: point, budget: budget
         ), !CFEqual(other, entry.handle) else { return nil }
         state.withValue { value in
             if let index = value.pinned.firstIndex(where: { $0.recorded.id == live.id }) {
@@ -928,6 +946,10 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
             }
         }
         return changeCenter().makeStream(for: app)
+    }
+
+    public func observesChanges(of app: AppRef) -> Bool? {
+        state.read { $0.changeCenter }?.isObserving(app.pid) ?? false
     }
 
     /// Returns aggregate latency measurements for successful snapshots.

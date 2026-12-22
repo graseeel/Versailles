@@ -34,7 +34,8 @@ struct AccessibilityReplacementTests {
                 isOutOfTime: {
                     asked += 1
                     return asked > outOfTimeAfter
-                })
+                },
+                isBetweenTheSameNeighbors: { _ in true })
         }
     }
 
@@ -85,8 +86,15 @@ struct AccessibilityReplacementTests {
         #expect(tree.find(from: 4, recorded: Self.element(), outOfTimeAfter: 5) == nil)
     }
 
+    @Test("a field that takes text is never replaced, secure or not", arguments: ["AXTextField", "AXTextArea", "AXComboBox"])
+    func noTextInput(_ rawRole: String) {
+        let role: ElementRole = rawRole == "AXTextField" ? .textField : rawRole == "AXTextArea" ? .textArea : .comboBox
+        let field = Self.element(role: role, rawRole: rawRole, title: "Escreva uma mensagem")
+        #expect(!AccessibilityReplacement.mayReplace(field, on: [field]))
+    }
+
     @Test func aSecureFieldIsNeverReplaced() {
-        var field = Self.element(role: .textField, rawRole: "AXTextField", title: "Senha")
+        var field = Self.element(role: .button, rawRole: "AXButton", title: "Senha")
         #expect(AccessibilityReplacement.mayReplace(field, on: [field]))
         field.subrole = "AXSecureTextField"
         #expect(!AccessibilityReplacement.mayReplace(field, on: [field]))
@@ -133,5 +141,71 @@ struct AccessibilityReplacementTests {
         #expect(isOrphan(parent: 2, children: [4, 6]))
         #expect(isOrphan(parent: nil, children: nil))
         #expect(!isOrphan(parent: 2, children: nil))
+    }
+
+    // MARK: The neighbors
+
+    private static func node(
+        _ id: String, _ role: ElementRole, _ rawRole: String, _ text: String?, in parent: String? = nil, value: String? = nil
+    ) -> ScreenElement {
+        var node = element(id, role: role, rawRole: rawRole, title: text)
+        node.value = value
+        node.parent = parent.map(ElementID.init(rawValue:))
+        return node
+    }
+
+    /// A list of messages, each a plain group with its texts and, in a group of their own, its buttons.
+    private static func mail(_ sender: String, age: String = "há 2 min") -> [ScreenElement] {
+        [node("w", .window, "AXWindow", "Correio"), node("l", .list, "AXList", nil, in: "w"),
+         node("item", .group, "AXGroup", nil, in: "l"),
+         node("from", .staticText, "AXStaticText", nil, in: "item", value: sender),
+         node("age", .staticText, "AXStaticText", nil, in: "item", value: age),
+         node("acts", .group, "AXGroup", "Ações", in: "item"),
+         node("archive", .button, "AXButton", "Arquivar", in: "acts"),
+         node("delete", .button, "AXButton", "Excluir", in: "acts")]
+    }
+
+    private static func accepted(_ id: String, was: [ScreenElement], now: [ScreenElement]) -> Bool {
+        AccessibilitySurroundings.isSame(
+            recorded: AccessibilitySurroundings.levels(of: ElementID(rawValue: id), on: was),
+            live: AccessibilitySurroundings.levels(of: ElementID(rawValue: id), on: now))
+    }
+
+    @Test func aButtonOfARowCountsOnlyWhileTheRowSaysTheSame() {
+        let was = Self.mail("Propaganda")
+        #expect(Self.accepted("delete", was: was, now: Self.mail("Propaganda")))
+        #expect(Self.accepted("delete", was: was, now: Self.mail("Propaganda", age: "há 3 min")), "an age is not a text")
+        #expect(!Self.accepted("delete", was: was, now: Self.mail("Contrato assinado")))
+    }
+
+    @Test func aRowNamedOnlyByItselfIsComparedByItsName() {
+        func row(_ name: String) -> [ScreenElement] {
+            [Self.node("w", .window, "AXWindow", "Correio"), Self.node("r", .row, "AXRow", name, in: "w"),
+             Self.node("b", .button, "AXButton", "Excluir", in: "r")]
+        }
+        #expect(Self.accepted("b", was: row("Propaganda"), now: row("Propaganda")))
+        #expect(!Self.accepted("b", was: row("Propaganda"), now: row("Contrato assinado")))
+    }
+
+    /// The controls of a player, rebuilt in place: a clock and a percentage move on, the neighbors stay.
+    @Test func theControlsOfAPlayerStayTheirs() {
+        func player(_ clock: String, _ volume: String, title: String = "Como fazer pão") -> [ScreenElement] {
+            [Self.node("w", .window, "AXWindow", "YouTube"), Self.node("page", .other, "AXWebArea", nil, in: "w"),
+             Self.node("player", .group, "AXGroup", "Player de vídeo", in: "page"),
+             Self.node("title", .link, "AXLink", title, in: "player"),
+             Self.node("bar", .group, "AXGroup", nil, in: "player"),
+             Self.node("play", .button, "AXButton", "Pausar", in: "bar"),
+             Self.node("next", .button, "AXButton", "Próximo vídeo", in: "bar"),
+             Self.node("clock", .staticText, "AXStaticText", nil, in: "bar", value: clock),
+             Self.node("volume", .staticText, "AXStaticText", nil, in: "bar", value: volume)]
+        }
+        let was = player("0:10 / 3:00", "45%")
+        #expect(Self.accepted("next", was: was, now: player("0:12 / 3:00", "50%")))
+        #expect(!Self.accepted("next", was: was, now: player("0:12 / 3:00", "50%", title: "Outro vídeo")))
+    }
+
+    @Test func nothingAroundToCompareIsNoMatch() {
+        let alone = [Self.node("w", .window, "AXWindow", "Janela"), Self.node("b", .button, "AXButton", "Enviar", in: "w")]
+        #expect(!Self.accepted("b", was: alone, now: alone))
     }
 }

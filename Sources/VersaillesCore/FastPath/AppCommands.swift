@@ -111,6 +111,8 @@ extension CommandGrammar {
         // with a verb that quits.
         switch namedApplication(rest.joined(separator: " "), byEar: quits) {
         case let .one(app):
+            // The file manager does not quit: Cmd+Q does nothing there, so the words are read as before.
+            guard app.bundleID != Self.fileManagerBundleID else { return nil }
             switch appResolver?.isApplicationRunning(bundleID: app.bundleID) {
             case true?:
                 guard let combo = try? KeyCombo(key: "q", modifiers: [.command]) else { return nil }

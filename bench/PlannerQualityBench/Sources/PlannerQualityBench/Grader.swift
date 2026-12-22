@@ -26,6 +26,10 @@ struct Scenario: Decodable, Sendable {
     var group: String?
     /// With `group`: further actions the request does ask for, though a right plan may leave them to the next round.
     var also: [String]?
+    /// Installed apps the request names, none of them open, as the app tells the model.
+    var apps: [String]?
+    /// Also right: a plan whose last line opens this app, to see its screen.
+    var endsOpening: String?
 }
 
 /// How the clicks of one answer named their target.
@@ -47,6 +51,7 @@ enum Grader {
             guard let app = scenario.opens else { return reached == sum }
             return lines.contains { matches($0, "^open \"(?i:\(app))\"") } && (reached.isEmpty || reached == sum)
         }
+        if let app = scenario.endsOpening, let last = lines.last, matches(last, "^open \"(?i:\(app))\"") { return true }
         return scenario.ok.contains { alternative in
             var rest = lines[...]
             var asked: Set<Int> = []

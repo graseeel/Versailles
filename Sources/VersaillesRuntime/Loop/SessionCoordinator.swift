@@ -864,6 +864,15 @@ public actor SessionCoordinator {
             || panelSpeech?.stoppedWork == true
     }
 
+    /// How long after its last step a "pare" still means the assistant.
+    static let stopAfterStepWindow: TimeInterval = 2
+
+    /// Read from the journal, which every session of the app writes: the "pare" usually comes in a new one.
+    private func justActed() async -> Bool {
+        guard let last = await dependencies.journal.entries().last else { return false }
+        return Date().timeIntervalSince(last.recordedAt) <= Self.stopAfterStepWindow
+    }
+
     /// A request that starts no turn still ends: whoever waits for the session to come to rest is told (the test
     /// mode sat for 45 s on a "pausa" that published no state at all, 21/12/2026).
     private func endRequestWithNothingToDo() async {
@@ -951,7 +960,13 @@ public actor SessionCoordinator {
         // pause what is playing (a turn of its own, below), and any other ends right here.
         var pausesPlayer = false
         if StopPhrases.isStop(normalized: normalized, config: .default), !isAtWork {
-            let isBare = StopPhrases.isBarePause(normalized: normalized, config: .default)
+            var isBare = StopPhrases.isBarePause(normalized: normalized, config: .default)
+            // "pare" just after the assistant's last step is for the assistant, which already finished: the key
+            // toggles, and would start what the person wants stopped.
+            if isBare, StopPhrases.isBareAssistantStop(normalized: normalized, config: .default),
+               await justActed() {
+                isBare = false
+            }
             if state == .idle || state == .error {
                 guard isBare else {
                     openQuestion = nil

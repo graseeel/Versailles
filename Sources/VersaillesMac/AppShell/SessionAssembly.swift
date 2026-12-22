@@ -27,7 +27,8 @@ public struct RoutingServices: Sendable {
             config: config,
             appResolver: applications.map {
                 DefaultBrowserApplicationResolver(base: $0, defaultBrowser: DefaultBrowser.current,
-                                                  knownSite: { sites.site(named: $0) })
+                                                  knownSite: { sites.site(named: $0) },
+                                                  isRunning: RunningApplication.isRunning)
             }
         )
     }

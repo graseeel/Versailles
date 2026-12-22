@@ -967,3 +967,122 @@ private extension EventCollector {
         }
     }
 }
+
+private let browserInFront = AppRef(bundleID: "com.example.browser", name: "Browser", pid: 11)
+
+private func running(_ name: String, _ bundleID: String, pid: Int32) -> AppRef {
+    AppRef(bundleID: bundleID, name: name, pid: pid)
+}
+
+private struct RunningCatalog: FastPathApplicationResolving {
+    let spoken: String
+    let opened: AppRef
+    var isRunning = true
+
+    func resolveApplication(named name: String) -> FastPathApplication? {
+        TextNormalizer.normalize(name) == spoken
+            ? FastPathApplication(displayName: opened.name, bundleID: opened.bundleID ?? "") : nil
+    }
+
+    func resolveExactApplication(named name: String) -> FastPathApplication? { resolveApplication(named: name) }
+    func isApplicationRunning(bundleID: String) -> Bool? { isRunning }
+}
+
+/// "fecha a calculadora" through the whole loop: the app comes to the front, Cmd+Q goes to it, and the gate does not
+/// ask, because the person named it.
+@Suite("Closing an app by name, end to end", .serialized)
+struct CloseByNameTests {
+    private func run(
+        _ text: String, catalog: RunningCatalog, inFrontAfter elements: [ScreenElement] = [],
+        startingIn start: (app: AppRef, elements: [ScreenElement]) = (browserInFront, [])
+    ) async -> (steps: [ActionStep], confirmations: Int) {
+        let generator = FakeGeneratorProvider(events: [
+            .textDelta("done\n"),
+            .finished(GenerationUsage(model: "m", inputTokens: 0, outputTokens: 1, total: .zero)),
+        ])
+        let engine = TurnRouterEngine(fastPath: FastPathEngine(appResolver: catalog), generator: generator)
+        let opened = catalog.opened
+        let executor = FakeStepExecutor(customHandler: { step in
+            let result: AppRef? = if case .openApplication = step.action { opened } else { nil }
+            return ActionExecutionResult(step: step, outcome: .success, duration: .zero, openedApplication: result)
+        })
+        let observer = ScriptedObserver(
+            initial: observation(app: start.app, front: .external(start.app), elements: start.elements, generation: 1),
+            afterAction: { _, _ in
+                observation(app: opened, front: .external(opened), elements: elements, generation: 2)
+            }
+        )
+        let overlay = LoopFakeOverlay()
+        let coordinator = SessionCoordinator(
+            dependencies: .init(
+                router: engine, gate: realGate(), executor: executor, observer: observer, voice: FakeVoiceIO(),
+                overlay: overlay, journal: ActionJournal(), eventBus: EventBus()
+            ),
+            configuration: SessionCoordinatorConfiguration(
+                interruptedDisplayDuration: .milliseconds(50), confirmationTimeout: .milliseconds(200),
+                speakReplies: false
+            ),
+            applicationResolver: catalog
+        )
+        await coordinator.runTurn(transcript: typed(text))
+        let result = (await executor.executedSteps, await overlay.confirmationRequests.count)
+        await coordinator.stop()
+        return result
+    }
+
+    @Test("Cmd+Q goes to the named app with no question, even under a shorter or another name", arguments: [
+        ("fecha a calculadora", "calculadora", running("Calculadora", "com.apple.calculator", pid: 21)),
+        ("fecha os ajustes", "ajustes", running("Ajustes do Sistema", "com.apple.systempreferences", pid: 22)),
+        ("sai do editor", "editor", running("Visual Studio Code", "com.microsoft.VSCode", pid: 23)),
+        ("fecha o vscode", "vscode", running("Visual Studio Code", "com.microsoft.VSCode", pid: 23)),
+        ("quit the calculator", "calculator", running("Calculadora", "com.apple.calculator", pid: 21)),
+    ])
+    func closesWithoutAsking(text: String, spoken: String, opened: AppRef) async throws {
+        let result = await run(text, catalog: RunningCatalog(spoken: spoken, opened: opened))
+        #expect(result.steps.map(\.action) == [
+            .openApplication(name: opened.name), .press(try KeyCombo(key: "q", modifiers: [.command])),
+        ], "\(result.steps.map(\.action))")
+        #expect(result.confirmations == 0)
+    }
+
+    @Test("a system folder opens with the file manager's shortcut and no question", arguments: [
+        ("abre a pasta Downloads", "press option+cmd+l"), ("abre a pasta Documentos", "press shift+cmd+o"),
+        ("abre a pasta Mesa", "press shift+cmd+d"), ("open the applications folder", "press shift+cmd+a"),
+    ])
+    func opensFolder(text: String, shortcut: String) async throws {
+        let files = running("Finder", "com.apple.finder", pid: 24)
+        // A file window comes with its list in focus.
+        let list = ScreenElement(id: ElementID(rawValue: "e1"), role: .other, rawRole: "AXOutline", label: "lista",
+                                 frame: Rect(x: 0, y: 0, width: 400, height: 300), isFocused: true, app: files)
+        let result = await run(text, catalog: RunningCatalog(spoken: "-", opened: files), inFrontAfter: [list])
+        #expect(result.steps.map(\.action) == [
+            .openApplication(name: "com.apple.finder"), try #require(Action(line: shortcut)),
+        ], "\(result.steps.map(\.action))")
+        #expect(result.confirmations == 0)
+    }
+
+    @Test("the end of a list in the file manager is one key, with no question")
+    func fileManagerEnd() async throws {
+        let files = running("Finder", "com.apple.finder", pid: 24)
+        let list = ScreenElement(id: ElementID(rawValue: "e1"), role: .other, rawRole: "AXOutline", label: "lista",
+                                 frame: Rect(x: 0, y: 0, width: 400, height: 300), isFocused: true, app: files)
+        let result = await run("desce até o fim", catalog: RunningCatalog(spoken: "-", opened: files),
+                               inFrontAfter: [list], startingIn: (files, [list]))
+        #expect(result.steps.map(\.action) == [try #require(Action(line: "press end"))], "\(result.steps.map(\.action))")
+        #expect(result.confirmations == 0)
+    }
+
+    @Test("an app that is not running gets a sentence and nothing runs")
+    func notRunning() async {
+        var catalog = RunningCatalog(spoken: "calculadora", opened: running("Calculadora", "com.apple.calculator", pid: 21))
+        catalog.isRunning = false
+        let result = await run("fecha a calculadora", catalog: catalog)
+        #expect(result.steps.isEmpty, "\(result.steps.map(\.action))")
+        let fast = FastPathEngine(appResolver: catalog).evaluate(
+            transcript: typed("fecha a calculadora"), sessionOpen: true, snapshot: nil, lastActionLine: nil)
+        let said = fast.clarification.map { SpokenMessages.clarification($0, preferredLanguages: ["pt-BR"]) }
+        #expect(said == "O app “Calculadora” não está aberto.")
+        let english = fast.clarification.map { SpokenMessages.clarification($0, preferredLanguages: ["en-US"]) }
+        #expect(english == "The app “Calculadora” is not open.")
+    }
+}

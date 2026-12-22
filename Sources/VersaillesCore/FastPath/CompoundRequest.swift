@@ -34,7 +34,10 @@ enum CompoundRequest {
         original: String?,
         parse: (_ normalizedPrefix: String, _ originalPrefix: String?) -> CommandMatch
     ) -> (actions: [Action], itemKinds: [NewItemKind?], remainder: String?, directWriteTitle: String?)? {
-        guard let verb = words.first, ["abre", "abra", "abrir", "open"].contains(verb), words.count >= 4 else {
+        // "volta pro X e …" splits like "abre X e …": the parse of the first part must still be one opening.
+        let openingVerbs = ["abre", "abra", "abrir", "open", "volta", "volte", "vai", "va", "muda", "troca",
+                            "switch", "go"]
+        guard let verb = words.first, openingVerbs.contains(verb), words.count >= 4 else {
             return nil
         }
         let alignment = OriginalAlignment(words: words, original: original)

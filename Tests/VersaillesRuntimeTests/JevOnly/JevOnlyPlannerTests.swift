@@ -170,7 +170,7 @@ struct JevOnlyPlannerTests {
     @Test func aStepNoElementAnswersCanBeAShortcutFromTheFixedMenu() async throws {
         let jev = JevOnlyFixtures.jev(picks: nil, exists: 0.03, shortcut: "close the current tab")
         let planner = JevOnlyFixtures.planner(jev)
-        let planned = await round(planner, JevOnlyFixtures.transcript("fecha essa aba"), JevOnlyFixtures.resultsPage())
+        let planned = await round(planner, JevOnlyFixtures.transcript("some com essa aba"), JevOnlyFixtures.resultsPage())
         let steps = JevOnlyFixtures.steps(planned)
         #expect(steps.count == 1)
         guard case let .press(combo) = steps[0].action else {
@@ -209,7 +209,7 @@ struct JevOnlyPlannerTests {
     @Test func aShortcutBelowItsHigherConfidenceBarIsNotUsed() async throws {
         let jev = JevOnlyFixtures.jev(picks: nil, exists: 0.03, shortcut: "close the current tab", shortcutConfidence: 0.88)
         let planner = JevOnlyFixtures.planner(jev)
-        let planned = await round(planner, JevOnlyFixtures.transcript("fecha essa aba"), JevOnlyFixtures.resultsPage())
+        let planned = await round(planner, JevOnlyFixtures.transcript("some com essa aba"), JevOnlyFixtures.resultsPage())
         #expect(JevOnlyFixtures.steps(planned).isEmpty)
         guard case .cannot? = JevOnlyFixtures.controls(planned).first else {
             Issue.record("expected a reason")

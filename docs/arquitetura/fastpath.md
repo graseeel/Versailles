@@ -142,6 +142,22 @@ Ações de janela do app da frente. Rolar emite `scroll` com delta em pontos (§
 
 (Os nomes de tecla seguem o vocabulário de `KeyCombo` de §3: `"return"`, `"escape"`, `"pageup"`, `"pagedown"`, `"plus"` etc. — a tabela definitiva de nomes é do Le Vau; esta fase propõe, a Fase 1b confirma contra o enum.)
 
+Comandos cujo alvo a fala nomeia (nunca vão para a escolha de um item da tela):
+
+| Fala | Resultado |
+|---|---|
+| fecha a janela / fecha essa aba / close the window | `press cmd+w` |
+| fecha X / sai do X / encerra o X / quit X / close X, com X um app instalado e rodando | `open "X"` e `press cmd+q` |
+| o mesmo, com X instalado e não rodando | frase "O app X não está aberto."; nada abre |
+| volta para o X / vai pro X / muda para o X / troca para o X / switch to X / go back to X | `open "X"`; com "e faz Y", como "abre X e faz Y" |
+| vai para o topo, o começo, o início / go to the top | `press cmd+up` |
+| vai para o fim, o final da página / desce até o fim / go to the bottom | `press cmd+down` |
+| abre a pasta Downloads / Documentos / Mesa / Aplicativos / open the X folder | abre o Finder e usa o atalho do menu Ir (`⌥⌘L`, `⇧⌘O`, `⇧⌘D`, `⇧⌘A`); Imagens e outras pastas → `planner` |
+
+- No Finder (ou sem saber qual é o app da frente), topo e fim são `press home` e `press end`: ali Cmd+↓ abriria o item selecionado.
+- "fecha o aviso / a mensagem / o menu / isso" continua sendo da tela (`decision`).
+- Com "fecha"/"close", só um nome que o catálogo resolve fecha um app; o nome "de ouvido" vale apenas com "sai", "encerra" e "quit" (e para voltar), e só para um app rodando.
+
 ### 3.4 Pressionar teclas e digitar
 
 ```

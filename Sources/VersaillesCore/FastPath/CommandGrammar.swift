@@ -22,7 +22,7 @@ public enum CommandMatch: Sendable, Equatable {
 public struct CommandGrammar: Sendable {
     /// Current config snapshot (aliases are looked up per call so tests can vary them).
     public var config: FastPathConfig
-    private let appResolver: (any FastPathApplicationResolving)?
+    let appResolver: (any FastPathApplicationResolving)?
 
     public init(
         config: FastPathConfig = .default,
@@ -75,6 +75,14 @@ public struct CommandGrammar: Sendable {
         // --- composite guard: two action verbs joined by "e"/"and" -> planner/decision
         if isComposite(words) { return .noMatch(.compositeCommand) }
 
+        // "vai para o fim da página", "volta para o topo": before the scroll phrases, which would read "desce a
+        // pagina ate o fim" as one short scroll.
+        if let action = pageEndAction(words: words, front: snapshot?.app) { return .local([action]) }
+
+        // "volta para o X", "switch to X": before the scroll phrases, which would take "muda pro X e rola pra
+        // baixo" for one scroll.
+        if let result = switchCommand(words: words) { return result }
+
         // Volume phrases map to the corpus's legacy tokens; KeyName has no
         // volume keys yet (contract drift, a known contract gap). Emit the
         // canonical Action when a volume key exists; otherwise the harness
@@ -114,7 +122,7 @@ public struct CommandGrammar: Sendable {
             || joined == "again" || joined == "repeat that" || joined == "repete isso"
             || joined == "repete isso por favor" || joined == "outra vez por favor" {
             if let last = lastActionLine {
-                if let action = Action(line: last) { return .local([action]) }
+                if let action = Action(line: last) { return .local([Self.repeated(action, front: snapshot?.app)]) }
                 // Legacy corpus spelling (e.g. "press pagedown"): normalize to the
                 // current KeyName raw value before parsing.
                 let normalized = normalizeLegacyPressLine(last)
@@ -131,7 +139,9 @@ public struct CommandGrammar: Sendable {
         if joined == "fecha tudo" || joined == "close everything" || joined == "close all" {
             return .noMatch(.openEndedTask)
         }
-        // --- close app (named app close is not a canonical line) -> decision
+        // --- close or quit a named app, a window or a tab
+        if let result = closeCommand(words: words) { return result }
+        // --- close something else (a thing on the screen) -> decision
         if words.first == "fecha", words.count >= 2, !isTabClose(words) {
             return .decision(.unresolvedTarget)
         }
@@ -519,6 +529,9 @@ public struct CommandGrammar: Sendable {
 
         // "abre o site da X", "a página do X", "the X website": a site by its name, never an app of that name.
         if let site = siteNamed(rest: rest, object: object) { return site }
+
+        // "abre a pasta Downloads": a folder of the system, in the file manager; any other folder is the planner's.
+        if let folder = folderNamed(rest: rest) { return folder }
 
         // "abre uma aba nova" / quantified tabs.
         if object == "aba nova" || object == "nova aba" || object == "uma aba nova" || object == "new tab" {

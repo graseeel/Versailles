@@ -37,6 +37,9 @@ public protocol FastPathApplicationResolving: Sendable {
     /// written as normalized words ("x", "mercado livre"); nil when none does. Only for a name that is no
     /// installed app: "abre o X" opens the site the person visits, with no list of sites in the product.
     func knownSite(named name: String) -> URL?
+    /// Whether the app is running now; nil when the platform does not say. Closing an app that is not running
+    /// must not open it.
+    func isApplicationRunning(bundleID: String) -> Bool?
 }
 
 public extension FastPathApplicationResolving {
@@ -46,6 +49,7 @@ public extension FastPathApplicationResolving {
     func tiedApplications(for name: String) -> [FastPathApplication] { [] }
     func defaultBrowser() -> FastPathApplication? { nil }
     func knownSite(named name: String) -> URL? { nil }
+    func isApplicationRunning(bundleID: String) -> Bool? { nil }
 }
 
 /// `base`, plus the system's default web browser and the sites its history knows, which only the platform can read.
@@ -53,19 +57,26 @@ public struct DefaultBrowserApplicationResolver: FastPathApplicationResolving {
     private let base: any FastPathApplicationResolving
     private let platformDefaultBrowser: @Sendable () -> FastPathApplication?
     private let platformKnownSite: (@Sendable (String) -> URL?)?
+    private let platformIsRunning: (@Sendable (String) -> Bool?)?
 
     public init(
         base: any FastPathApplicationResolving,
         defaultBrowser: @escaping @Sendable () -> FastPathApplication?,
-        knownSite: (@Sendable (String) -> URL?)? = nil
+        knownSite: (@Sendable (String) -> URL?)? = nil,
+        isRunning: (@Sendable (String) -> Bool?)? = nil
     ) {
         self.base = base
         self.platformDefaultBrowser = defaultBrowser
         self.platformKnownSite = knownSite
+        self.platformIsRunning = isRunning
     }
 
     public func knownSite(named name: String) -> URL? {
         platformKnownSite?(name) ?? base.knownSite(named: name)
+    }
+
+    public func isApplicationRunning(bundleID: String) -> Bool? {
+        platformIsRunning?(bundleID) ?? base.isApplicationRunning(bundleID: bundleID)
     }
 
     /// The default browser as the catalog names it, so the step opens the same app the catalog would.

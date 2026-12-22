@@ -13,9 +13,10 @@ keys or subscriptions. It is written in Swift 6.
 
 - **Voice or text.** Hold ⌥Space to talk, or tap it to type. Optionally, call it
   by name ("Versailles, open YouTube"). It can hear you over music your Mac is
-  playing through speakers. It also turns that sound down while you hold the
-  shortcut, or speak after calling its name (not with headphones). You can
-  switch this off in Settings › Voice.
+  playing through speakers: allowed to hear that sound, it takes it out of the
+  microphone. When it is not, it turns the sound down instead while you hold the
+  shortcut, or speak after calling its name (not with headphones). Settings ›
+  Voice has a switch for turning it down, and your choice there always wins.
 - **Acts on the screen.** Opens and closes apps, clicks, types, scrolls and
   works through requests with several steps.
 - **Browser.** Opens sites by name, switches tabs, and searches YouTube, Google,
@@ -85,7 +86,7 @@ in System Settings.
 | Permission | Why | Required |
 |---|---|---|
 | Accessibility | Read what is on screen and act on it | Yes |
-| Screen & System Audio Recording | See images on the screen, and take the sound your Mac plays out of the microphone | No. Without it, the app only knows the text and buttons that apps report, and music on the speakers can cover your voice. For the music alone, macOS 14.2 or later can allow just the sound: click **Allow** on this line |
+| Screen & System Audio Recording | See images on the screen, and take the sound your Mac plays out of the microphone | No. Without it, the app only knows the text and buttons that apps report, and music on the speakers can cover your voice, so the app turns it down while you speak. For the music alone, macOS 14.2 or later can allow just the sound: click **Allow** on this line |
 | Input Monitoring | Notice when you take over | Yes |
 | Microphone, Speech Recognition | Voice | Only for voice |
 

@@ -48,6 +48,54 @@ private final class FakeOutputs: SoundOutput {
 
     private func near(_ value: Float?, _ expected: Float) -> Bool { value.map { abs($0 - expected) < 0.001 } ?? false }
 
+    /// A volume that asks the rule of the app, with the choice and the permission of the test.
+    private func ruled(by defaults: UserDefaults, separatesVoice: @escaping @Sendable () -> Bool) -> ListeningVolume {
+        ListeningVolume(output: outputs, anotherAppIsAudible: { true },
+                        isEnabled: ListeningVolume.rule(defaults: defaults, separatesVoice: separatesVoice),
+                        record: .init(load: { [written] in written.withLock { $0 } },
+                                      save: { [written] all in written.withLock { $0 = all } }),
+                        sleep: { _ in })
+    }
+
+    /// Whether a listening lowered the sound; it is given back before this returns.
+    private func lowersOnce(_ volume: ListeningVolume) async -> Bool {
+        let before = outputs.history.count
+        volume.listeningBegan()
+        await volume.settled()
+        let lowered = outputs.history.count > before
+        volume.listeningEnded()
+        await volume.settled()
+        return lowered
+    }
+
+    @Test(arguments: [true, false, nil] as [Bool?], [true, false])
+    func theChoiceRulesAndWithoutOneThePermissionDoes(choice: Bool?, separatesVoice: Bool) async throws {
+        let suite = "Versailles.ListeningVolumeTests." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        if let choice { defaults.set(choice, forKey: ListeningVolume.enabledKey) }
+        let asked = OSAllocatedUnfairLock(initialState: 0)
+        let volume = ruled(by: defaults) { asked.withLock { $0 += 1 }; return separatesVoice }
+
+        #expect(await lowersOnce(volume) == (choice ?? !separatesVoice))
+        #expect(outputs.speakers == 0.5)
+        #expect(asked.withLock { $0 } == (choice == nil ? 1 : 0), "asked as the listening begins, and only if needed")
+    }
+
+    @Test func thePermissionIsAskedAgainAtEachListening() async throws {
+        let suite = "Versailles.ListeningVolumeTests." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let allowed = OSAllocatedUnfairLock(initialState: false)
+        let volume = ruled(by: defaults) { allowed.withLock { $0 } }
+
+        #expect(await lowersOnce(volume))
+        allowed.withLock { $0 = true }
+        #expect(await !lowersOnce(volume))
+        allowed.withLock { $0 = false }
+        #expect(await lowersOnce(volume))
+    }
+
     @Test func goesDownToAFifthInSmallStepsAndBack() async {
         let volume = make()
         volume.listeningBegan()

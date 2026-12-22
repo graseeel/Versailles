@@ -92,7 +92,7 @@ private struct ContinuousVoicePipelineClock: VoicePipelineClock {
 /// Every `start` reads the person's choice ("Reduzir ruído") from
 /// ``Dependencies/voiceInput``, which by default is the value saved in
 /// `UserDefaults` (see ``VoiceInputSettings``), and opens the microphone with
-/// the matching `voiceProcessing` flag. With it off, nothing cancels the echo of the
+/// the matching `voiceProcessing` flag. With it off, the default, nothing cancels the echo of the
 /// assistant's own voice, so barge-in depends only on the level threshold and
 /// the echo-suppression window above.
 ///

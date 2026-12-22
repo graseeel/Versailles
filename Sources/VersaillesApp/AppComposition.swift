@@ -559,9 +559,10 @@ final class AppComposition {
 
     /// Background, low priority, a little after launch so it never competes with startup.
     ///
-    /// The microphone first: turning on the system voice processing took about a second on 20/12/2026 (1.08 s of
-    /// the 1.40 s to open the microphone), and a press of the shortcut should start listening at once. Preparing
-    /// it never prompts and never opens the microphone (see `EngineAudioInput.prepare`).
+    /// The microphone first: a press of the shortcut should start listening at once, and with "Reduzir ruído" on
+    /// (off by default) turning on the system voice processing took about a second on 20/12/2026 (1.08 s of the
+    /// 1.40 s to open the microphone). Preparing it never prompts and never opens the microphone (see
+    /// `EngineAudioInput.prepare`).
     func warmSpeechCacheIfNeeded() async {
         try? await Task.sleep(for: .seconds(3))
         if model.ready, model.state.currentStep == .completed, model.state.selectedSpeechEngine != nil,

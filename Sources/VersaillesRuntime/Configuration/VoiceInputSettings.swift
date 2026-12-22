@@ -23,13 +23,12 @@ public struct VoiceInputSettings: Hashable, Sendable {
 
     /// What "Reduzir ruído" is until the person chooses.
     ///
-    /// **Provisional.** The issue asks for it on by default only if a measurement with the
-    /// system voice processing confirms it pays off, and starting off if it makes recognition
-    /// worse in a quiet room. That measurement needs the real microphone and has not been made
-    /// Until it is, the default is the behaviour
-    /// the pipeline already had, which always asked for voice processing. If the real test
-    /// shows a loss in a quiet room, changing this constant is the whole change.
-    public static let defaultReduceNoise = true
+    /// Off, because of what it does to the other apps: while an engine with the system voice processing
+    /// exists, even one only prepared and not listening, they receive the microphone about 27 dB lower
+    /// (measured). It is a known macOS defect: https://bugs.webkit.org/show_bug.cgi?id=294623
+    /// and https://bugzilla.mozilla.org/show_bug.cgi?id=1922313. Recognition worked well without it on the
+    /// Mac where the app was used for real.
+    public static let defaultReduceNoise = false
 
     /// Whether the microphone input runs the system voice processing.
     public var reduceNoise: Bool

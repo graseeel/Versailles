@@ -26,15 +26,15 @@ private struct ScratchDefaults {
 
 @Suite("VoiceInputSettings")
 struct VoiceInputSettingsTests {
-    /// "Reduzir ruído" is on until a real-microphone comparison says otherwise
-    ///. Changing the default is a product decision:
+    /// On, "Reduzir ruído" lowers the microphone of the other apps while Versailles is open, so only the person
+    /// turns it on (docs/arquitetura/notas/ruido-na-escuta.md). Changing the default is a product decision:
     /// update this test together with that note.
-    @Test func reduceNoiseStartsOnWhenNothingWasChosen() {
+    @Test func reduceNoiseStartsOffWhenNothingWasChosen() {
         let scratch = ScratchDefaults()
         defer { scratch.remove() }
 
-        #expect(VoiceInputSettings.load(from: scratch.defaults).reduceNoise == true)
-        #expect(VoiceInputSettings().reduceNoise == true)
+        #expect(VoiceInputSettings.load(from: scratch.defaults).reduceNoise == false)
+        #expect(VoiceInputSettings().reduceNoise == false)
     }
 
     /// Reads back through a second handle on the same domain, which is what the next launch would
@@ -50,15 +50,15 @@ struct VoiceInputSettingsTests {
         #expect(VoiceInputSettings.load(from: scratch.defaults).reduceNoise == true)
     }
 
-    @Test func switchingItOffIsNotMistakenForNeverHavingChosen() {
+    @Test func switchingItOnIsNotMistakenForNeverHavingChosen() {
         let scratch = ScratchDefaults()
         defer { scratch.remove() }
 
-        VoiceInputSettings(reduceNoise: false).save(to: scratch.defaults)
+        VoiceInputSettings(reduceNoise: true).save(to: scratch.defaults)
 
-        // `false` is stored, so it must win over the default (`true`).
-        #expect(scratch.defaults.object(forKey: VoiceInputSettings.reduceNoiseKey) as? Bool == false)
-        #expect(VoiceInputSettings.load(from: scratch.defaults) == VoiceInputSettings(reduceNoise: false))
+        // `true` is stored, so it must win over the default (`false`).
+        #expect(scratch.defaults.object(forKey: VoiceInputSettings.reduceNoiseKey) as? Bool == true)
+        #expect(VoiceInputSettings.load(from: scratch.defaults) == VoiceInputSettings(reduceNoise: true))
     }
 
     @Test func anUnreadableStoredValueFallsBackToTheDefault() {
@@ -67,7 +67,7 @@ struct VoiceInputSettingsTests {
 
         scratch.defaults.set("sim", forKey: VoiceInputSettings.reduceNoiseKey)
 
-        #expect(VoiceInputSettings.load(from: scratch.defaults).reduceNoise == true)
+        #expect(VoiceInputSettings.load(from: scratch.defaults).reduceNoise == false)
     }
 
     @Test func productionDefaultReadsTheStandardDomainWithoutChangingIt() {
@@ -147,8 +147,8 @@ struct VoicePipelineMicrophoneProcessingTests {
 @Suite("VoicePipeline saved microphone choice")
 struct VoicePipelineSavedChoiceTests {
 
-    /// Off, on, off again, then nothing saved (which means the default, on): the flag has to flip both
-    /// ways, so a pipeline that ignored the saved value (always on, like the old hard-coded one) fails.
+    /// On, off, on again, then nothing saved (which means the default, off): the flag has to flip both
+    /// ways, so a pipeline that ignored the saved value (always on or always off) fails.
     @Test(.timeLimit(.minutes(1)))
     func aPipelineWithNoExplicitChoiceFollowsWhatIsSavedAtEveryStart() async throws {
         let scratch = ScratchDefaults()
@@ -165,7 +165,7 @@ struct VoicePipelineSavedChoiceTests {
             )
         )
 
-        for saved in [false, true, false, nil] as [Bool?] {
+        for saved in [true, false, true, nil] as [Bool?] {
             if let saved {
                 scratch.defaults.set(saved, forKey: VoiceInputSettings.reduceNoiseKey)
             } else {
@@ -175,6 +175,6 @@ struct VoicePipelineSavedChoiceTests {
             await pipeline.stop()
         }
 
-        #expect(input.recordedConfigurations().map(\.voiceProcessing) == [false, true, false, true])
+        #expect(input.recordedConfigurations().map(\.voiceProcessing) == [true, false, true, false])
     }
 }

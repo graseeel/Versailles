@@ -242,8 +242,17 @@ public enum ConfirmationCategoryPolicy {
     /// What a video could say on top of that: a button not known to be harmless (`HarmlessClick`), an installer, an archive.
     private static func mayCommitUnseen(_ step: ActionStep, context: SafetyContext) -> Bool {
         if case let .openURL(url) = step.action { return HarmlessClick.startsADownload(url) }
-        guard isClickLike(step.action), !closesOnlyASurface(step.action, target: context.target) else { return false }
+        guard isClickLike(step.action), !closesOnlyASurface(step.action, target: context.target),
+              !isOnThePlayer(step, context: context) else { return false }
         return !HarmlessClick.isHarmless(context.target.element, isInsidePage: context.target.isInsidePage)
+    }
+
+    /// What the local grammar found in a player for a request about the media, whatever the player calls it. A point may have
+    /// something else drawn over it by now: there, only the progress bar counts.
+    private static func isOnThePlayer(_ step: ActionStep, context: SafetyContext) -> Bool {
+        guard step.origin == .fastPath, step.movesThePlayer else { return false }
+        if case .click(.point, _, _) = step.action { return context.target.element?.role == .slider }
+        return true
     }
 
     /// Pressing a tab only shows what is in it, whatever its title says ("Pagamento", "Excluir conta - Ajuda"). A page draws
@@ -264,7 +273,7 @@ public enum ConfirmationCategoryPolicy {
         guard isClickLike(action) else { return false }
         if target.element?.subrole == "AXCloseButton" { return true }
         let label = SafetyTextAnalysis.elementText(target.element)
-        let words = RequestIntent.words(withoutShortcut(SafetyTextAnalysis.visibleLabel(target.element)))
+        let words = RequestIntent.words(SafetyTextAnalysis.visibleName(target.element))
         guard !isDiscardLabel(label), !SafetyTextAnalysis.containsAnyTerm(label, RiskClassifier.signOutLabelTerms),
               words.contains(where: ActionVerbs.close.contains), !words.contains(where: ActionVerbs.quit.contains) else {
             return false
@@ -278,7 +287,7 @@ public enum ConfirmationCategoryPolicy {
     /// "Comprar agora" on it) is asked for by the one that says so; when neither does, the place makes it serious, and both count.
     private static func committingNames(of step: ActionStep, category wanted: ConfirmationCategory, context: SafetyContext) -> [String] {
         guard let element = context.target.element else { return [] }
-        let names = [element.title, element.label].compactMap { $0.map(withoutShortcut) }.filter { !$0.isEmpty }
+        let names = [element.title, element.label].compactMap { $0.map(ShortcutHint.removed) }.filter { !$0.isEmpty }
         guard Set(names.map(SafetyTextAnalysis.normalized)).count > 1 else { return names }
         let committing = names.filter { name in
             var alone = context
@@ -386,7 +395,7 @@ public enum ConfirmationCategoryPolicy {
         if SafetyTextAnalysis.containsAnyTerm(label, RiskClassifier.signOutLabelTerms) {
             return intent.acts.contains(.signOut)
         }
-        let words = RequestIntent.words(withoutShortcut(SafetyTextAnalysis.visibleLabel(target.element)))
+        let words = RequestIntent.words(SafetyTextAnalysis.visibleName(target.element))
         let object = Set(words.filter { !ActionVerbs.close.contains($0) && !ActionVerbs.quit.contains($0) })
         if words.contains(where: ActionVerbs.quit.contains) {
             // "Sair" quits an app or leaves an account; the words say which, or say just "sai".
@@ -394,12 +403,6 @@ public enum ConfirmationCategoryPolicy {
         }
         // "Fechar conta" is not "Fechar".
         return RequestIntent.isSurface(object) ? intent.asksToClose(app: target.app) : intent.asksToClose(named: object)
-    }
-
-    /// "Fechar (⌘W)" says "Fechar".
-    private static func withoutShortcut(_ label: String) -> String {
-        label.replacingOccurrences(of: #"\(?[⌘⌥⌃⇧]+\s?[\p{L}\p{N}]+\)?|\((ctrl|cmd|command|alt|shift)\s?\+[^)]*\)"#,
-                                   with: " ", options: .regularExpression)
     }
 
     /// Cmd+W or Cmd+Q.

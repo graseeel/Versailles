@@ -1059,10 +1059,11 @@ public actor SessionCoordinator {
             detail = "done"
         }
         for action in steps {
-            let step = ActionStep(
+            var step = ActionStep(
                 id: UUID(), action: action, origin: .fastPath,
                 provenance: TurnRouterEngine.provenance(
                     for: action, snapshot: observation?.snapshot, snapshotGeneration: observation?.generation))
+            step.movesThePlayer = ScreenIntentResolver.movesThePlayer(action, for: .media(.pause), on: observation?.snapshot)
             let result = await runSingleStep(
                 step, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation)
             guard case .continueTurn = result else {

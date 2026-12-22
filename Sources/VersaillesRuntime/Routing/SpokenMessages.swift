@@ -403,9 +403,14 @@ public enum SpokenMessages: Sendable {
         return "“\(shortened(name, maxCharacters: 60))”"
     }
 
-    /// The model asked twice for a step that had just worked: it ran once, and the person can ask for more.
-    public static func repeatedOnce(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
-        isPortuguese(preferredLanguages)
+    /// The model asked for a step more times than the request: it ran as many as were asked, and the person can ask for more.
+    public static func repeatedOnce(times: Int = 1, preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        guard times == 1 else {
+            return isPortuguese(preferredLanguages)
+                ? "Fiz isso \(times) vezes, como você pediu. Se era para repetir mais, peça de novo."
+                : "I did that \(times) times, as you asked. If you wanted more, ask again."
+        }
+        return isPortuguese(preferredLanguages)
             ? "Fiz isso uma vez só. Se era para repetir, peça de novo."
             : "I did that only once. If you wanted it repeated, ask again."
     }

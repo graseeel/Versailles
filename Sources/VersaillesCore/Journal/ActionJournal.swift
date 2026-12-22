@@ -190,6 +190,8 @@ public struct StepScene: Hashable, Sendable {
     public var typedText: String?
     public var windowTitle: String?
     public var effect: Effect?
+    /// The element is in a dialog, a sheet or a popover.
+    public var isInDialog = false
 
     /// What the screen read after the step said of it.
     public enum Effect: Hashable, Sendable {

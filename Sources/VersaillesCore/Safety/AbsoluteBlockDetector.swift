@@ -14,7 +14,8 @@ public enum AbsoluteBlockDetector {
             reasons.append(.selfApproval)
         }
 
-        if target.isSystemSecurityDialog, SafetyTextAnalysis.isMaterialInteraction(action) {
+        // The system's volume and media keys go to the system: no dialog gets them, so they answer none.
+        if target.isSystemSecurityDialog, SafetyTextAnalysis.isMaterialInteraction(action), !isSystemKey(action) {
             reasons.append(.permissionDialog)
         }
 
@@ -100,6 +101,10 @@ public enum AbsoluteBlockDetector {
         }
 
         return SafetyEvaluation.uniqued(reasons)
+    }
+
+    private static func isSystemKey(_ action: Action) -> Bool {
+        if case let .press(combo) = action { SuspiciousPagePolicy.isSystemKey(combo) } else { false }
     }
 
     private static func isPaymentOrIdentityDataEntry(

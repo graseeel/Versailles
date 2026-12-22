@@ -2355,7 +2355,7 @@ public actor SessionCoordinator {
         /// The last step that acted; a wait does not count.
         var lastActed: Action?
         // The same step with where it was taken, so that a new round does not do it again.
-        var lastWorked: RepeatedStepGuard.Worked?
+        var worked: [RepeatedStepGuard.Worked] = []
         var repeatRefused = false
         // The screen before the last page was opened, and whether its results were already waited for.
         var screenBeforeOpening: AccessibilitySnapshot?
@@ -2608,21 +2608,22 @@ public actor SessionCoordinator {
                         }
                         if step.origin == .planner, !keptStepIDs.contains(step.id), RepeatedStepGuard.refuses(
                             step.action, scene: scene(of: step.action, on: currentObservation),
-                            focusTakesText: focusTakesText, after: lastWorked, round: iteration, request: transcript.text
+                            focusTakesText: focusTakesText, after: worked.last, before: worked.dropLast(), round: iteration,
+                            request: transcript.text
                         ) {
                             // Never run and never in the journal: the history already has the step, as done.
                             let verb = LoopDiagnostics.verb(of: step.action)
                             if repeatRefused {
                                 // Asked once more, the model still sees nothing else to do: the request ends, and the person is told.
                                 diagnose("step refused action=\(verb) reason=repeated again; turn finished")
-                                await presentNotice(SpokenMessages.repeatedOnce(), generation: generation, state: .acting)
+                                await presentNotice(SpokenMessages.repeatedOnce(times: RepeatedStepGuard.timesAsked(transcript.text) ?? 1), generation: generation, state: .acting)
                                 sawTerminal = true
                                 break
                             }
                             repeatRefused = true
                             diagnose("step refused action=\(verb) reason=repeated; one new round")
                             pendingPlannerNote = PlannerRoundPolicy.joinedNotes(
-                                pendingPlannerNote, RepeatedStepGuard.note(for: step.action)
+                                pendingPlannerNote, RepeatedStepGuard.note(for: step.action, request: transcript.text)
                             )
                             shouldReplan = true
                             break
@@ -2674,10 +2675,10 @@ public actor SessionCoordinator {
                                 waitedThisAnswer = true
                             } else {
                                 lastActed = step.action
-                                lastWorked = RepeatedStepGuard.Worked(
+                                worked.append(RepeatedStepGuard.Worked(
                                     action: step.action, scene: turnScenes[step.id] ?? StepScene(),
-                                    changedScreen: lastStepChangedScreen, round: iteration
-                                )
+                                    changedScreen: lastStepChangedScreen, round: iteration, byModel: step.origin != .fastPath
+                                ))
                                 actedThisAnswer = true
                             }
                             switch step.action {
@@ -2795,6 +2796,13 @@ public actor SessionCoordinator {
             // Release the consumed stream promptly before starting the next iteration.
             currentStream = nil
             answer?.stop()
+
+            // The same key over and over: what was asked is done, and the model does not see it. Nothing to tell the person.
+            if !sawTerminal, !shouldReplan, unreadableLines.isEmpty,
+               RepeatedStepGuard.onlyRepeatsAKey(worked, round: iteration, request: transcript.text) {
+                diagnose("planner round=\(iteration) the same key alone again; turn finished")
+                sawTerminal = true
+            }
 
             if !unreadableLines.isEmpty, !sawTerminal, !shouldReplan {
                 let heldActions = heldAfterUnreadable.filter { if case .action = $0 { true } else { false } }
@@ -3266,6 +3274,7 @@ public actor SessionCoordinator {
         guard let element, !SurfaceClassifier.isSecureTextField(element),
               observation?.metadata?.secureElementIDs.contains(element.id) != true else { return scene }
         scene.targetRole = element.role
+        scene.isInDialog = snapshot.map { DialogText.holds(element, in: $0) } ?? false
         scene.targetName = [element.label, element.title, element.placeholder, element.role == .staticText ? element.value : nil]
             .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty }
         switch action {
@@ -3499,8 +3508,7 @@ public actor SessionCoordinator {
         }
 
         // The glance may only let a step go. Held, refused or asked about, it is judged again on the whole screen.
-        if observationIsGlance, !Self.isAllow(decision)
-            || !ScreenlessRequest.isSettledOnGlance(step.action, front: currentObservation?.snapshot.app) {
+        if observationIsGlance, !Self.isAllow(decision) {
             diagnose("glance held; reading the screen")
             guard let whole = try? await currentObservationForLoop() else {
                 guard !Task.isCancelled, activeTurnGeneration == generation else { return .stopTurnInterrupted }

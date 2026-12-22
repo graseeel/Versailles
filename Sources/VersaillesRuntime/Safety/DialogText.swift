@@ -34,6 +34,18 @@ enum DialogText {
         return text.isEmpty ? nil : String(text.prefix(limit))
     }
 
+    /// Whether `element` is inside a dialog, a sheet or a popover of `snapshot`.
+    static func holds(_ element: ScreenElement, in snapshot: AccessibilitySnapshot) -> Bool {
+        let byID = Dictionary(snapshot.elements.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var parent = element.parent
+        for _ in 0..<snapshot.elements.count {
+            guard let holder = parent.flatMap({ byID[$0] }) else { return false }
+            if isDialog(holder) { return true }
+            parent = holder.parent
+        }
+        return false
+    }
+
     private static func isDialog(_ element: ScreenElement) -> Bool {
         ["AXSheet", "AXPopover"].contains(element.rawRole)
             || ["AXDialog", "AXSystemDialog", "AXApplicationAlert", "AXApplicationAlertDialog", "AXApplicationDialog"].contains(element.subrole ?? "")

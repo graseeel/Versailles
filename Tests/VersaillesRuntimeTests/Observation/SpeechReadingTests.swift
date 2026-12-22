@@ -30,13 +30,15 @@ struct SpeechReadingTests {
     }
 
     /// Nothing is reused for being recent (`snapshotReuseWindow` of zero): what is reused is the reading of the speech.
-    private func stage(announces: Bool?, window: Duration = SignalWait.limit) async throws -> Stage {
+    private func stage(announces: Bool?, window: Duration = SignalWait.limit,
+                       clock: any ObservationClock = ContinuousObservationClock()) async throws -> Stage {
         let reader = FakeAccessibilityReader(snapshots: [screen("Antes")], frontmost: notes)
         reader.setAnnouncesChanges(announces)
         var configuration = ScreenObserverConfiguration(snapshotReuseWindow: .zero, ownProcessID: -1)
         configuration.notificationsEndWait = false
         configuration.speechReuseWindow = window
-        let observer = ScreenObserver(accessibilityReader: reader, screenSource: FakeScreenSource(), configuration: configuration)
+        let observer = ScreenObserver(accessibilityReader: reader, screenSource: FakeScreenSource(), configuration: configuration,
+                                      observationClock: clock)
         await observer.beginActiveObservation()
         _ = try await observer.currentDetailedObservation()
         // The reading of the opening may still be the recent one: a change makes the next one needed.
@@ -53,7 +55,8 @@ struct SpeechReadingTests {
     }
 
     @Test func theRequestFindsTheScreenRead() async throws {
-        let stage = try await stage(announces: true)
+        // A stalled machine must not make the screen read here an old one.
+        let stage = try await stage(announces: true, clock: TickingClock())
         let before = stage.readings
         #expect(try await stage.label() == "Antes")
         #expect(stage.readings == before, "no other reading")
@@ -158,4 +161,19 @@ struct SpeechReadingTests {
         #expect(await observer.speechReadings == 2)
         await harness.coordinator.stop()
     }
+}
+
+/// Moves a microsecond each time it is read: what happens in order has ordered instants, and next to nothing gets old.
+private final class TickingClock: ObservationClock, @unchecked Sendable {
+    private let lock = NSLock()
+    private var instant = ContinuousClock.now
+
+    var now: ContinuousClock.Instant {
+        lock.withLock {
+            instant = instant.advanced(by: .microseconds(1))
+            return instant
+        }
+    }
+
+    func sleep(for duration: Duration) async throws { try await Task.sleep(for: duration) }
 }

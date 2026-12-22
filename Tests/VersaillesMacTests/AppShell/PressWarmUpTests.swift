@@ -42,8 +42,8 @@ struct PressWarmUpTests {
         await registry.register(decision, priority: 1)
         let press = PressedRouter.prepare { await RoutingServices(registry: registry).makeRouter() }
         let router = await press.value
-        await pollWhile { transport.warmed.isEmpty }
-        await pollWhile { await !decision.isAsked }
+        await waitWhile { transport.warmed.isEmpty }
+        await waitWhile { await !decision.isAsked }
         #expect(transport.warmed.count == 1, "nobody but the press asked")
         let session = Task { await router.warmUp() }
         await decision.answer()
@@ -66,9 +66,9 @@ struct PressWarmUpTests {
         await registry.register(decision, priority: 1)
         let router = await RoutingServices(registry: registry).makeRouter()
         let warming = Task { await router.warmUp() }
-        await pollWhile { transport.warmed.isEmpty }
+        await waitWhile { transport.warmed.isEmpty }
         #expect(transport.warmed.count == 1)
-        await pollWhile { await !decision.isAsked }
+        await waitWhile { await !decision.isAsked }
         await decision.answer()
         await warming.value
     }

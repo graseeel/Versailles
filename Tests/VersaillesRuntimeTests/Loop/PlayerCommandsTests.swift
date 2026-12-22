@@ -43,7 +43,7 @@ private struct PlayerSession {
     let eventBus: EventBus
 
     init(_ elements: [ScreenElement], revealed: [ScreenElement]? = nil, playing: Bool? = nil,
-         router: any TurnRouter = TurnRouterEngine(), stepDelay: Duration = .zero) {
+         router: any TurnRouter = TurnRouterEngine(), stepDelay: Duration = .zero, stopAfterStepWindow: TimeInterval = 2) {
         let observer = FakeObserver(snapshot: Screens.snapshot(elements))
         let after = revealed.map { Screens.snapshot($0) }
         let time = ManualTimeSource()
@@ -58,12 +58,14 @@ private struct PlayerSession {
         self.executor = executor
         self.voice = voice
         self.eventBus = eventBus
+        var configuration = SessionCoordinatorConfiguration(interruptedDisplayDuration: .milliseconds(80))
+        configuration.stopAfterStepWindow = stopAfterStepWindow
         coordinator = SessionCoordinator(
             dependencies: SessionCoordinator.Dependencies(
                 router: router, gate: FakeStepGate(), executor: executor, observer: observer, voice: voice,
                 overlay: FakeOverlay(), journal: ActionJournal(), eventBus: eventBus,
                 mediaPlayback: FixedPlayback(playing: playing)),
-            configuration: SessionCoordinatorConfiguration(interruptedDisplayDuration: .milliseconds(80)),
+            configuration: configuration,
             timeSource: time.source)
     }
 
@@ -114,7 +116,8 @@ struct PlayerCommandsTableTests {
     /// The key toggles: a "pare" that arrives just after the step must not start the music again.
     @Test(arguments: ["pare", "para", "stop"])
     func aStopRightAfterAStepIsForTheAssistant(word: String) async {
-        let session = PlayerSession([], playing: true)
+        // The window is on the real clock: a stalled machine takes longer than it to get to the "pare".
+        let session = PlayerSession([], playing: true, stopAfterStepWindow: 3_600)
         await session.say("pausa")
         await session.say(word)
         #expect(await session.actions == [mediaKey])

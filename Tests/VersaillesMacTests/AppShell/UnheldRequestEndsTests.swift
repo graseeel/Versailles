@@ -8,7 +8,7 @@ import VersaillesRuntime
 
 /// The live finding of 21/12/2026: opened without the key held, the pill ran the request and then stayed open, its
 /// microphone on, deaf to everything said next.
-@Suite("AppShell request with no key held")
+@Suite("AppShell request with no key held", .timeLimit(.minutes(2)))
 @MainActor
 struct UnheldRequestEndsTests {
     private actor Voice: InvocationVoiceControlling {
@@ -43,7 +43,7 @@ struct UnheldRequestEndsTests {
         voice.emit(.transcript(Transcript(id: UUID(), text: "Rola pra baixo.", isFinal: true, locale: "pt-BR",
                                           startedAt: now, updatedAt: now, providerID: "test")))
         voice.emit(.endpointReached)
-        await pollWhile { controller.isActive }
+        await waitWhile { controller.isActive }
         #expect(await coordinator.turns == ["Rola pra baixo."])
         #expect(!controller.isActive)
         await controller.shutdown()

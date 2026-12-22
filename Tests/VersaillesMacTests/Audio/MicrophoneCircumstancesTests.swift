@@ -56,7 +56,7 @@ import VersaillesRuntime
 }
 
 @MainActor
-@Suite struct MicrophoneFailureCauseTests {
+@Suite(.timeLimit(.minutes(2))) struct MicrophoneFailureCauseTests {
     private let lidClosed = MicrophoneCircumstances(lidClosed: true, defaultInputIsBuiltIn: true)
 
     @Test func aHeldShortcutWithTheLidClosedSaysWhyAndHowToType() async {
@@ -132,11 +132,11 @@ import VersaillesRuntime
     }
 
     private func waitUntil(_ condition: () -> Bool) async {
-        await pollWhile { !condition() }
+        await waitWhile { !condition() }
     }
 
     private func waitUntilAsync(_ condition: () async -> Bool) async {
-        await pollWhile { !(await condition()) }
+        await waitWhile { !(await condition()) }
     }
 }
 

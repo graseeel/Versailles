@@ -111,9 +111,28 @@ public struct FastPathEngine: Sendable {
             && grammar.couldNameASite(Array(words.dropFirst()))
     }
 
-    /// Evaluates one transcript against the local grammar.
+    /// Evaluates one transcript against the local grammar. An order that is denied ("não rola pra baixo") is never done here,
+    /// whatever part of the grammar read it.
     public func evaluate(
         transcript: Transcript,
+        sessionOpen: Bool,
+        snapshot: AccessibilitySnapshot?,
+        lastActionLine: String?
+    ) -> FastPathDecision {
+        let decision = read(transcript, sessionOpen: sessionOpen, snapshot: snapshot, lastActionLine: lastActionLine)
+        guard !decision.stop, !decision.actions.isEmpty || decision.intent != nil else { return decision }
+        let stripped = Addressing.stripWake(normalized: TextNormalizer.normalize(transcript.text), original: transcript.text, config: config)
+        let said = originalRemainderAfterWake(original: transcript.text, stripped: stripped, bodyNormalized: stripped.words.joined(separator: " "))
+        guard let denied = said.flatMap(DeniedOrder.reading) else { return decision }
+        switch denied {
+        case .alone: return FastPathDecision(addressed: decision.addressed, stop: false, route: .ignore, reason: .trivialFragment)
+        // "não rola pra baixo, rola pra cima": the rest is for the model, which reads the two.
+        case .withMoreAfter: return FastPathDecision(addressed: decision.addressed, stop: false, route: .planner, reason: .compositeCommand)
+        }
+    }
+
+    private func read(
+        _ transcript: Transcript,
         sessionOpen: Bool,
         snapshot: AccessibilitySnapshot?,
         lastActionLine: String?

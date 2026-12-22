@@ -193,6 +193,28 @@ public struct ScreenIntentResolver: Sendable {
         return .actions([Self.mediaKey])
     }
 
+    /// Whether `action`, which `resolve` gave for `intent`, acts on a player's own control, so the safety gate need not know
+    /// it by name (`ActionStep.movesThePlayer`). A button counts when no name it has says more than a player's control and a
+    /// key: "Reproduzir (pago)" is found, and the gate reads it. A bar counts by being the one the media moves on.
+    static func movesThePlayer(_ action: Action, for intent: ScreenIntent, on snapshot: AccessibilitySnapshot?) -> Bool {
+        let isAboutTheMedia = switch intent {
+        case .fullScreen, .media, .skip, .seek, .seekTo: true
+        case .volume, .mute, .scrollContinuously, .leaveMedia, .tab, .closeTab, .close: false
+        }
+        guard isAboutTheMedia, let elements = snapshot?.elements else { return false }
+        switch action {
+        case let .click(.point(point), .left, 1):
+            guard case let .chosen(bar) = progressSlider(in: elements), bar.frame?.contains(point) == true else { return false }
+            return !names(of: bar).isEmpty || !playerButtons(in: elements).isEmpty
+        case let .performElementAction(id, _):
+            guard let button = elements.first(where: { $0.id == id }) else { return false }
+            let names = [button.title, button.label, button.help].compactMap { $0 }.map(ScreenControlVocabulary.nameWithoutKey).filter { !$0.isEmpty }
+            return !names.isEmpty && names.allSatisfy(ScreenControlVocabulary.isOnlyAPlayersControl)
+        default:
+            return false
+        }
+    }
+
     private static func isOnScreen(_ element: ScreenElement) -> Bool {
         element.frame.map { $0.size.width > 0 && $0.size.height > 0 } ?? true
     }
@@ -573,18 +595,45 @@ enum ScreenControlVocabulary {
     ]
     static let volumeWords: [String] = ["volume", "som", "sound", "mudo", "mute"]
 
-    /// Lower case, no accents, no trailing shortcut hint ("Pausar (k)", "Play keyboard shortcut k"), single spaces.
-    static func normalize(_ text: String) -> String {
-        var folded = text.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
-            .lowercased()
-        // A trailing hint names the keyboard shortcut, not the control: "(k)", "atalho do teclado k".
-        while let open = folded.lastIndex(of: "("), folded.hasSuffix(")") {
-            folded = String(folded[..<open])
+    /// What only a player has.
+    static let player = enterFullScreen.union(exitFullScreen).union(pause).union(play).union(nextMedia).union(previousMedia)
+
+    private static let skipWords: Set<String> = [
+        "avancar", "adiantar", "pular", "voltar", "retroceder", "forward", "ahead", "skip", "seek", "back", "backward", "rewind", "replay",
+        "s", "segundo", "segundos", "second", "seconds",
+    ]
+
+    /// `name`, from `nameWithoutKey`, says a player's control and nothing else: "avancar 10 segundos", not "pular 10 segundos e assinar".
+    static func isOnlyAPlayersControl(_ name: String) -> Bool {
+        if player.contains(name) { return true }
+        let words = name.split(separator: " ").map(String.init)
+        return words.contains { $0.allSatisfy(\.isNumber) } && words.allSatisfy { skipWords.contains($0) || $0.allSatisfy(\.isNumber) }
+    }
+
+    /// Lower case, no accents, no key at the end (`ShortcutHint`), no aside, single spaces.
+    static func normalize(_ text: String) -> String { words(of: withoutAside(folded(text))) }
+
+    /// The same with the aside kept: "reproduzir pago".
+    static func nameWithoutKey(_ text: String) -> String { words(of: folded(text)) }
+
+    private static func folded(_ text: String) -> String {
+        ShortcutHint.removed(from: text)
+            .folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil).lowercased()
+    }
+
+    private static func words(of text: String) -> String {
+        text.split { !$0.isLetter && !$0.isNumber }.joined(separator: " ")
+    }
+
+    /// Wider than what the safety gate does, on purpose: to find a button, whatever is in parentheses at the end is left out
+    /// ("Play (opens in a new window)"). The gate reads the whole name and asks when the aside says more than a key.
+    private static func withoutAside(_ text: String) -> String {
+        var text = text
+        while text.hasSuffix(")"), let open = text.lastIndex(of: "(") {
+            text = String(text[..<open])
+            while text.last?.isWhitespace == true { text.removeLast() }
         }
-        folded = folded.replacingOccurrences(
-            of: #"[ ,–-]*\b(?:atalho do teclado|keyboard shortcut)\s+\S+\s*$"#, with: "", options: .regularExpression)
-        let words = folded.split { !$0.isLetter && !$0.isNumber }
-        return words.joined(separator: " ")
+        return text
     }
 
     /// Whether any of `words` appears in one of `names` as a whole word or phrase.

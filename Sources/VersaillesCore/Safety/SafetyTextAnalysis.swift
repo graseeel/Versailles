@@ -395,6 +395,13 @@ enum SafetyTextAnalysis {
             .compactMap { $0 }.joined(separator: " ")).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// `visibleLabel` without the keys its texts end with: "Fechar (⌘W)" says "Fechar".
+    static func visibleName(_ element: ScreenElement?) -> String {
+        guard let element else { return "" }
+        return normalized([element.title, element.label, element.value, element.help]
+            .compactMap { $0.map(ShortcutHint.removed) }.joined(separator: " "))
+    }
+
     /// Whether the label carries an amount of money: "R$ 90,00", "$9.99".
     static func namesAnAmount(_ element: ScreenElement) -> Bool {
         let label = [element.title, element.label].compactMap { $0 }.joined(separator: " ")

@@ -1674,13 +1674,14 @@ extension TurnRouterEngine {
         }
         func steps(_ actions: [Action]) -> RouteDecision {
             let steps = actions.map { action in
-                ActionStep(id: UUID(), action: action,
-                           rationale: Self.tabRationale(of: action, for: intent)
-                               ?? (actions.count == 1
-                                   ? ScreenIntentResolver.seekRationale(for: intent, on: snapshot) : nil),
-                           origin: .fastPath,
-                           provenance: Self.provenance(for: action, snapshot: snapshot,
-                                                       snapshotGeneration: context.snapshotGeneration))
+                var step = ActionStep(
+                    id: UUID(), action: action,
+                    rationale: Self.tabRationale(of: action, for: intent)
+                        ?? (actions.count == 1 ? ScreenIntentResolver.seekRationale(for: intent, on: snapshot) : nil),
+                    origin: .fastPath,
+                    provenance: Self.provenance(for: action, snapshot: snapshot, snapshotGeneration: context.snapshotGeneration))
+                step.movesThePlayer = ScreenIntentResolver.movesThePlayer(action, for: intent, on: snapshot)
+                return step
             }
             metrics.totalDuration = started.duration(to: clock.now)
             return .steps(steps, metrics: metrics, route: .local)

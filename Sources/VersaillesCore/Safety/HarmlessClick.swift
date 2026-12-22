@@ -47,23 +47,44 @@ enum HarmlessClick {
 
     private static func labels(_ element: ScreenElement) -> [[String]] {
         // A text says itself in its value.
-        [element.title, element.label, element.role == .staticText ? element.value : nil].compactMap { $0 }.map { RequestIntent.words(SafetyTextAnalysis.normalized($0)) }.filter { !$0.isEmpty }
+        [element.title, element.label, element.role == .staticText ? element.value : nil].compactMap { $0 }.map { RequestIntent.words(SafetyTextAnalysis.normalized(ShortcutHint.removed(from: $0))) }.filter { !$0.isEmpty }
     }
 
     /// Every label it has says something harmless; one with none says nothing.
     private static func saysHarmless(_ element: ScreenElement) -> Bool {
         let labels = labels(element)
-        return !labels.isEmpty && labels.allSatisfy(isHarmless)
+        return !labels.isEmpty && labels.allSatisfy(isHarmless) && !showsAPrice(element)
+    }
+
+    /// "Reproduzir ($)": it costs, and the words alone do not say so.
+    private static func showsAPrice(_ element: ScreenElement) -> Bool {
+        [element.title, element.label].contains { $0?.unicodeScalars.contains { $0.properties.generalCategory == .currencySymbol } == true }
+    }
+
+    /// Whether all its names only turn on or off the way something is shown ("Sair da tela cheia").
+    static func onlySwitchesTheView(_ element: ScreenElement?) -> Bool {
+        guard let element else { return false }
+        let labels = labels(element)
+        return !labels.isEmpty && labels.allSatisfy(switchesTheView)
     }
 
     private static func isHarmless(_ words: [String]) -> Bool {
         let joined = words.joined(separator: " ")
-        if wholeLabels.contains(joined) { return true }
+        if wholeLabels.contains(joined) || switchesTheView(words) { return true }
+        // "Música anterior": in Portuguese the word that says where may come last.
+        if let last = words.last, words.count > 1, ["anterior", "seguinte"].contains(last), words.dropLast().allSatisfy(things.contains) { return true }
         guard let first = words.first, verbs.contains(first) else { return false }
         // "Abrir conta", "Ver e aceitar", "Reproduzir e gravar", "Mais 1".
         let rest = words.dropFirst().filter { !joining.contains($0) }
         return rest.allSatisfy { verbs.contains($0) || things.contains($0) || $0.allSatisfy(\.isNumber) }
             && (rest.isEmpty || rest.contains { !$0.allSatisfy(\.isNumber) })
+    }
+
+    /// "Entrar em tela cheia", "Exit full screen mode": it turns on or off only the way a thing is shown.
+    /// What it turns on is what counts: "Ativar som" may open a microphone in a call, and waits.
+    private static func switchesTheView(_ words: [String]) -> Bool {
+        let named = words.drop { switching.contains($0) || joining.contains($0) || modes.contains($0) }.filter { !modes.contains($0) }
+        return views.contains(named.joined(separator: " "))
     }
 
     /// A tab named after what it shows: "Comentários", "Fotos e vídeos".
@@ -135,11 +156,17 @@ enum HarmlessClick {
     ]).union([
         "ver", "veja", "ler", "leia", "ir", "reproduzir", "reproduza", "open", "view", "see", "show", "read", "search", "find", "filter",
         "reload", "refresh", "play", "pause", "skip", "replay", "scroll", "expand", "collapse", "close", "dismiss", "hide", "browse",
-        "explore", "back", "next", "previous", "proximo", "proxima", "anterior", "mais", "more", "zoom", "aba", "tab", "tabs", "abas",
+        "explore", "back", "next", "previous", "proximo", "proxima", "anterior", "seguinte", "mais", "more", "zoom", "aba", "tab", "tabs", "abas",
     ])
 
+    private static let switching: Set<String> = ActionVerbs.forms(["ativar", "desativar", "alternar", "entrar", "sair"]).union([
+        "enter", "exit", "leave", "toggle", "turn", "on", "off",
+    ])
+    private static let modes: Set<String> = ["modo", "mode"]
+    private static let views: Set<String> = ["tela cheia", "tela inteira", "full screen", "fullscreen"]
+
     private static let directions: Set<String> = [
-        "back", "next", "previous", "proximo", "proxima", "anterior", "mais", "more", "zoom", "aba", "tab", "tabs", "abas",
+        "back", "next", "previous", "proximo", "proxima", "anterior", "seguinte", "mais", "more", "zoom", "aba", "tab", "tabs", "abas",
     ]
 
     private static let seeingOrHearing: Set<String> = ActionVerbs.forms(["assistir", "tocar", "escutar", "visualizar"]).union([
@@ -184,8 +211,7 @@ enum HarmlessClick {
     private static let ageWords: Set<String> = ["ja", "sou", "tenho", "i", "over"]
 
     private static let wholeLabels: Set<String> = [
-        "ok entendi", "entendi", "got it", "agora nao", "not now", "depois", "later", "maybe later", "cancelar", "cancel", "x", "×", "tela cheia",
-        "sair da tela cheia", "full screen", "fullscreen", "exit full screen", "enter full screen", "nova aba", "new tab", "nova janela",
+        "ok entendi", "entendi", "got it", "agora nao", "not now", "depois", "later", "maybe later", "cancelar", "cancel", "x", "×", "nova aba", "new tab", "nova janela",
         "new window", "inicio", "home", "menu", "caixa de entrada", "inbox", "rascunhos", "drafts", "enviados", "favoritos", "favorites",
         "biblioteca", "library", "historico", "history", "ajuda", "help", "detalhes", "details", "saiba mais", "learn more", "legendas",
         "captions", "subtitles", "volume", "go back", "go forward", "topo", "go to top", "calendario", "calendar", "hoje", "today",
@@ -209,7 +235,7 @@ enum HarmlessClick {
         "recent", "novo", "nova", "novos", "novas", "new", "detalhe", "detalhes", "details", "descricao", "description", "informacoes", "info",
         "information", "opcoes", "options", "filtro", "filtros", "filters", "aviso", "avisos", "alerta", "banner", "dica", "dicas", "tip", "tips",
         "popup", "notificacao", "notificacoes", "notification", "notifications", "anuncio", "anuncios", "ad", "ads", "abertura", "introducao", "intro",
-        "creditos", "credits", "resumo", "recap", "video", "videos", "musica", "musicas", "song", "songs", "faixa", "track", "album", "albuns",
+        "creditos", "credits", "resumo", "recap", "video", "videos", "musica", "musicas", "cancao", "cancoes", "song", "songs", "faixa", "track", "album", "albuns",
         "playlist", "playlists", "episodio", "episodios", "episode", "episodes", "capitulo", "capitulos", "chapter", "chapters", "temporada", "season",
         "trailer", "letra", "letras", "lyrics", "foto", "fotos", "photo", "photos", "imagem", "imagens", "image", "images", "mapa", "map", "segundo",
         "segundos", "seconds", "minuto", "minutos", "minutes", "comentario", "comentarios", "comment", "comments", "resposta", "respostas", "reply",

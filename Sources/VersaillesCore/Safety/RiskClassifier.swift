@@ -649,7 +649,10 @@ public enum RiskClassifier {
             return (.low, [])
         }
 
-        if containsAny(text, closeLabelTerms) || ActionVerbs.opens(context.target.element, with: .close), context.target.element?.subrole != "AXCloseButton" {
+        // "Sair da tela cheia" closes nothing.
+        let leavesOnlyAView = HarmlessClick.onlySwitchesTheView(context.target.element) && !containsAny(text, signOutLabelTerms)
+        if containsAny(text, closeLabelTerms) || ActionVerbs.opens(context.target.element, with: .close), !leavesOnlyAView,
+           context.target.element?.subrole != "AXCloseButton" {
             // Closing a window or a session, or signing out, can lose work or a login. The
             // window's own close button (title bar) keeps its rule: it is the escape that N1 allows (SG-170).
             return (.medium, [.possibleDataLoss])

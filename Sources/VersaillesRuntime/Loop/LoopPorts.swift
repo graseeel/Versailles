@@ -136,6 +136,8 @@ public struct RoutingContext: Sendable {
     public var speech: UUID? = nil
     /// Asked before `screenImage` is sent anywhere; nil when there is nothing to ask.
     public var pictureCheck: ScreenPictureCheck? = nil
+    /// The answer already asked for on the screen right after the last action (`EarlyRoundPlanning`).
+    public var earlyRound: EarlyPlannerRound? = nil
 
     public init(
         snapshot: AccessibilitySnapshot? = nil,

@@ -31,6 +31,7 @@ public final class FakeAccessibilityReader: AccessibilityReader, @unchecked Send
         var actions: [RecordedAccessibilityAction] = []
         var selectable: Set<ElementID> = []
         var queries: [AccessibilityQuery] = []
+        var announcesChanges: Bool?
     }
 
     private let state: LockedState<State>
@@ -95,6 +96,15 @@ public final class FakeAccessibilityReader: AccessibilityReader, @unchecked Send
     /// Every snapshot query received, in order.
     public func recordedQueries() -> [AccessibilityQuery] {
         state.withValue { $0.queries }
+    }
+
+    /// What `observesChanges` answers; nil by default, as a reader that cannot tell.
+    public func setAnnouncesChanges(_ value: Bool?) {
+        state.withValue { $0.announcesChanges = value }
+    }
+
+    public func observesChanges(of app: AppRef) -> Bool? {
+        state.withValue { $0.announcesChanges }
     }
 
     /// Emits a scripted accessibility change to subscribers.

@@ -129,7 +129,7 @@ private final class OnceTask: Sendable {
 }
 
 /// Preserve the invocation's privacy boundary during speculation and final routing.
-struct InvokedRouter: TurnRouter, InvocationFastPathProviding, DirectTextWriting {
+struct InvokedRouter: TurnRouter, InvocationFastPathProviding, DirectTextWriting, EarlyRoundPlanning {
     let engine: TurnRouterEngine
     private let warming = OnceTask()
 
@@ -280,6 +280,12 @@ struct InvokedRouter: TurnRouter, InvocationFastPathProviding, DirectTextWriting
         var outbound = context
         outbound.snapshot = Self.externalSnapshot(context.snapshot, metadata: context.observationMetadata)
         return try await engine.continuePlanner(transcript: transcript, context: outbound)
+    }
+
+    func earlyRound(transcript: Transcript, context: RoutingContext) async -> EarlyPlannerRound? {
+        var outbound = context
+        outbound.snapshot = Self.externalSnapshot(context.snapshot, metadata: context.observationMetadata)
+        return await engine.earlyRound(transcript: transcript, context: outbound)
     }
 }
 

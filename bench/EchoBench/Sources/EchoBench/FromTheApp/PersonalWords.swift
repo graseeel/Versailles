@@ -1,0 +1,1 @@
+../../../../../Sources/VersaillesMac/Speech/PersonalWords.swift

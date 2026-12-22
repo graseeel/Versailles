@@ -68,6 +68,7 @@ public final class AppleSpeechSession: SpeechToTextSession, @unchecked Sendable 
     /// Upper bound for one utterance's finalize; exceeding it throws
     /// `VersaillesError.providerUnavailable` instead of hanging forever.
     private let finalizeTimeout: Duration
+    private let contextualStrings: [String]
 
     private let lock = NSLock()
     private var state: State
@@ -86,7 +87,7 @@ public final class AppleSpeechSession: SpeechToTextSession, @unchecked Sendable 
     public var transcripts: AsyncThrowingStream<Transcript, Error> { stream }
 
     /// Creates the session and prepares the analyzer (kept "hot" per the spike).
-    /// `contextualStrings`: words to lean toward in the first utterance (the wake phrases).
+    /// `contextualStrings`: words to lean toward in every utterance (the wake phrases, the person's own words).
     public init(locale: String, format: AudioFormat, providerRawID: String = "apple-speech", finalizeTimeout: Duration = .seconds(10),
                 contextualStrings: [String] = []) async throws {
         self.format = format
@@ -118,18 +119,22 @@ public final class AppleSpeechSession: SpeechToTextSession, @unchecked Sendable 
         } catch {
             throw VersaillesError.providerUnavailable("SpeechAnalyzer prepare failed: \(error.localizedDescription)")
         }
-        if !contextualStrings.isEmpty {
-            // Only a hint: a recognizer that refuses it still works.
-            let context = AnalysisContext()
-            context.contextualStrings[.general] = contextualStrings
-            try? await analyzer.setContext(context)
-        }
+        self.contextualStrings = contextualStrings
+        await Self.lean(analyzer, toward: contextualStrings)
 
         withState { state in
             state.analyzer = analyzer
             state.transcriber = transcriber
         }
         startAnalysis()
+    }
+
+    /// Only a hint: a recognizer that refuses it still works.
+    private static func lean(_ analyzer: SpeechAnalyzer, toward words: [String]) async {
+        guard !words.isEmpty else { return }
+        let context = AnalysisContext()
+        context.contextualStrings[.general] = words
+        try? await analyzer.setContext(context)
     }
 
     private func startAnalysis() {
@@ -413,6 +418,7 @@ public final class AppleSpeechSession: SpeechToTextSession, @unchecked Sendable 
             failSession(err)
             throw err
         }
+        await Self.lean(newAnalyzer, toward: contextualStrings)
         let stillActive = withState { state -> Bool in
             guard !state.cancelled, !state.failed else { return false }
             state.analyzer = newAnalyzer

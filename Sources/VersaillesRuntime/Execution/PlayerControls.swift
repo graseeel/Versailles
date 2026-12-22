@@ -26,6 +26,7 @@ enum PlayerControls {
         guard fast.addressed, !fast.stop else { return nil }
         switch fast.intent {
         case .seek: return .position
+        case .skip: return .relativePosition
         case let .fullScreen(enter): return .fullScreen(enter: enter)
         case .some: return nil
         case nil: break
@@ -37,7 +38,7 @@ enum PlayerControls {
     static func playsOrPauses(_ transcript: Transcript) -> Bool {
         if case .media = FastPathEngine().evaluate(transcript: transcript, sessionOpen: true, snapshot: nil,
                                                    lastActionLine: nil).intent { return true }
-        return false
+        return FastPathEngine().saysPlayOrPause(transcript)
     }
 
     /// Whether the snapshot lacks what `need` acts on.

@@ -7,13 +7,16 @@ import VersaillesCore
 // Both act locally only when nothing is ambiguous. Otherwise they say so, and the normal route (the Jev, with a
 // shorter list for an ordinal) decides.
 
-/// "o primeiro resultado", "the second video": which item of a list the person means, by position.
+/// "o primeiro resultado", "the second video", "a última foto": which item of a list the person means, by position.
 public struct OrdinalReference: Hashable, Sendable {
     public enum Noun: String, Hashable, Sendable {
-        case result, video, link
+        case result, video, link, photo, item
     }
 
-    /// 1-based.
+    /// The position of "último"/"last": counted from the end of the list.
+    public static let last = -1
+
+    /// 1-based, or `last`.
     public var position: Int
     public var noun: Noun
 
@@ -22,7 +25,7 @@ public struct OrdinalReference: Hashable, Sendable {
         self.noun = noun
     }
 
-    /// The reference, when the whole request is "[verb] [the] <ordinal> <result|video|link>" in Portuguese or
+    /// The reference, when the whole request is "[verb] [the] <ordinal> <result|video|photo|item|link>" in Portuguese or
     /// English, with courtesy words around it. Nil for anything else ("fecha o primeiro vídeo", "clica no resultado",
     /// two requests in one).
     public static func parse(_ text: String) -> OrdinalReference? {
@@ -49,7 +52,8 @@ public struct OrdinalReference: Hashable, Sendable {
         "no", "na", "em", "o", "a", "ao", "pro", "pra", "para", "on", "the", "to", "in", "into",
     ]
     private static let nouns: [String: Noun] = [
-        "resultado": .result, "result": .result, "video": .video, "link": .link,
+        "resultado": .result, "result": .result, "video": .video, "link": .link, "item": .item,
+        "foto": .photo, "imagem": .photo, "photo": .photo, "picture": .photo, "image": .photo,
     ]
     private static let trailingPlaces: Set<[String]> = [
         ["da", "lista"], ["da", "pagina"], ["da", "busca"], ["da", "pesquisa"],
@@ -59,6 +63,7 @@ public struct OrdinalReference: Hashable, Sendable {
         "primeiro": 1, "primeira": 1, "segundo": 2, "segunda": 2, "terceiro": 3, "terceira": 3,
         "quarto": 4, "quarta": 4, "quinto": 5, "quinta": 5,
         "first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5,
+        "ultimo": last, "ultima": last, "last": last,
     ]
 
     /// "primeiro", "first", "1º", "2o", "3rd".
@@ -99,6 +104,9 @@ public enum OrdinalAmbiguity: String, Hashable, Sendable {
 /// title, in the column that holds most of them, in reading order (rows first, then left to right), keeping only
 /// the larger titles when the list mixes titles with smaller links (source, channel) under them.
 ///
+/// A list of videos or photos is read by its pictures first: large links or images repeated at one size, each with
+/// the title beside or under it (`mediaItems`). There the title, the picture and the lines around are one item.
+///
 /// Pure: no accessibility call, no clock. The rule is "local only without doubt". An ad at or above the asked item,
 /// a grid, two lists alike, a list that does not look like results, a cut tree: all go to the Jev with a clean
 /// list (no ad, no page-level link). A list shorter than the position asked is said, not guessed.
@@ -111,17 +119,78 @@ public struct OrdinalTargeting: Sendable {
     }
 
     struct Candidate {
+        /// What is clicked.
         var element: ScreenElement
+        /// Where the item sits in the list: the picture of a media item, the link of any other.
         var frame: Rect
         var text: String
         var index: Int
+        /// The picture of a media item.
+        var picture: ScreenElement?
+        /// The title of a media item, when it has one.
+        var title: ScreenElement?
+
+        /// The picture and the title together: what is next to it belongs to the item.
+        var extent: Rect {
+            guard let other = title?.frame else { return frame }
+            let x = min(frame.minX, other.minX), y = min(frame.minY, other.minY)
+            return Rect(x: x, y: y, width: max(frame.maxX, other.maxX) - x, height: max(frame.maxY, other.maxY) - y)
+        }
+
+        /// Where a click means this item.
+        var areas: [Rect] { [frame, element.frame, picture?.frame, title?.frame].compactMap { $0 } }
     }
 
     public func resolve(_ reference: OrdinalReference, on snapshot: AccessibilitySnapshot) -> OrdinalTargetResolution {
+        items(reference, on: snapshot).resolution
+    }
+
+    /// The areas of the items a click may mean for this reference: the one chosen, or those left to choose from.
+    func clickAreas(_ reference: OrdinalReference, on snapshot: AccessibilitySnapshot) -> [Rect] {
+        let (resolution, list) = items(reference, on: snapshot)
+        let chosen: Set<ElementID>
+        switch resolution {
+        case let .target(id): chosen = [id]
+        case let .ambiguous(candidates, _): chosen = Set(candidates)
+        case .tooFew, .noCandidates: return []
+        }
+        return list.filter { chosen.contains($0.element.id) }.flatMap(\.areas)
+    }
+
+    private func items(
+        _ reference: OrdinalReference, on snapshot: AccessibilitySnapshot
+    ) -> (resolution: OrdinalTargetResolution, list: [Candidate]) {
+        let media = Self.mediaItems(in: snapshot)
+        func byPictures() -> (OrdinalTargetResolution, [Candidate]) {
+            (close(reference, media, isStructured: true, on: snapshot), media)
+        }
+        // Pictures with no sign of video among them are banners or photos, not the list asked for.
+        if reference.noun == .photo { return media.isEmpty ? (.noCandidates, []) : byPictures() }
+        if reference.noun == .video, media.contains(where: { Self.hasMediaSignal($0, in: media, snapshot: snapshot) }) {
+            return byPictures()
+        }
         let all = Self.readingOrder(Self.titleLinks(in: snapshot))
-        guard !all.isEmpty else { return .noCandidates }
+        // Titles are drawn larger than the source or channel links under them.
+        let (titles, twoLevels) = Self.larger(all)
+        let byTitles = close(reference, titles, isStructured: twoLevels, on: snapshot)
+        if case .target = byTitles { return (byTitles, titles) }
+        // Cards that all carry a title are a results list too, however the links alone look.
+        if reference.noun != .video, !media.isEmpty, media.allSatisfy({ $0.title != nil }) || titles.isEmpty {
+            return byPictures()
+        }
+        return (byTitles, titles)
+    }
+
+    /// The asked item of one list: the main column of `found`, local only without doubt.
+    private func close(
+        _ reference: OrdinalReference, _ found: [Candidate], isStructured: Bool, on snapshot: AccessibilitySnapshot
+    ) -> OrdinalTargetResolution {
+        guard !found.isEmpty else { return .noCandidates }
         func ambiguous(_ list: [Candidate], _ reason: OrdinalAmbiguity) -> OrdinalTargetResolution {
-            .ambiguous(candidates: list.prefix(max(1, maxCandidates)).map(\.element.id), reason: reason)
+            // "Last" chooses from the end of a long list.
+            let kept = reference.position == OrdinalReference.last
+                ? Array(list.suffix(max(1, maxCandidates))) : Array(list.prefix(max(1, maxCandidates)))
+            return .ambiguous(candidates: kept.map(\.element.id), reason: reason)
         }
         /// The list without its ads: what the Jev is shown.
         func clean(_ list: [Candidate]) -> [Candidate] {
@@ -130,31 +199,34 @@ public struct OrdinalTargeting: Sendable {
             return kept.isEmpty ? list : kept
         }
 
-        // Titles are drawn larger than the source or channel links under them.
-        let (titles, twoLevels) = Self.larger(all)
-        if Self.isGrid(titles) { return ambiguous(clean(titles), .grid) }
-        // The main list is the column holding most title links. A second column of comparable weight makes it unclear.
-        let columns = Self.columns(titles).sorted { $0.count > $1.count }
+        let ordered = Self.readingOrder(found)
+        if Self.isGrid(ordered) { return ambiguous(clean(ordered), .grid) }
+        // The main list is the column holding most items. A second column of comparable weight makes it unclear.
+        let columns = Self.columns(ordered).sorted { $0.count > $1.count }
         if columns.count > 1, columns[1].count >= 2, columns[1].count * 2 > columns[0].count {
-            return ambiguous(clean(titles), .competingLists)
+            return ambiguous(clean(ordered), .competingLists)
         }
         let list = Self.readingOrder(columns[0])
         if zip(list, list.dropFirst()).contains(where: { Self.sameRow($0.frame, $1.frame) }) {
             return ambiguous(clean(list), .grid)
         }
         let ads = Self.advertisementIndexes(in: list, snapshot: snapshot)
-        let position = reference.position
+        let isLast = reference.position == OrdinalReference.last
+        let position = isLast ? list.count : reference.position
         guard position <= list.count else {
             let available = list.count - ads.count
             return available > 0 ? .tooFew(available: available) : ambiguous(list, .advertisement)
         }
         // An ad at or above the asked place: the asked item is not the one the person sees as "the Nth result".
-        if ads.contains(where: { $0 < position }) { return ambiguous(clean(list), .advertisement) }
+        // Counted from the end, only an ad in that very place matters.
+        if ads.contains(where: { isLast ? $0 == position - 1 : $0 < position }) {
+            return ambiguous(clean(list), .advertisement)
+        }
         // A truncated tree may lack the markers, the first items or the ad above them.
         if snapshot.truncated { return ambiguous(clean(list), .unclear) }
         // Without a title-and-source structure nothing tells a result from a page link ("Skip to content", a cookie
         // banner): the Jev reads them.
-        guard twoLevels, Self.spacingIsEven(list) else { return ambiguous(clean(list), .unclear) }
+        guard isStructured, Self.spacingIsEven(list) else { return ambiguous(clean(list), .unclear) }
         let target = list[position - 1]
         if reference.noun == .video, !Self.hasMediaSignal(target, in: list, snapshot: snapshot) {
             return ambiguous(clean(list), .unclear)
@@ -188,6 +260,59 @@ public struct OrdinalTargeting: Sendable {
             result.append(Candidate(element: element, frame: frame, text: text, index: index))
         }
         return result
+    }
+
+    /// The items of a list of videos or photos: large links or images outside the page's own parts, two or more of
+    /// one size in a column or a row, each with the title beside or under it. Empty when the page has no such list.
+    static func mediaItems(in snapshot: AccessibilitySnapshot) -> [Candidate] {
+        let byID = Dictionary(snapshot.elements.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var blocks: [(element: ScreenElement, frame: Rect, index: Int)] = []
+        for (index, element) in snapshot.elements.enumerated() {
+            guard element.role == .link || element.role == .image, element.isEnabled, let frame = element.frame,
+                  frame.size.width >= 100, frame.size.height >= (reads(asTitle: element) && element.role == .link ? 80 : 56),
+                  !isInPageLevelPart(element, byID: byID) else { continue }
+            blocks.append((element, frame, index))
+        }
+        // An image drawn inside a link is that link.
+        blocks = blocks.filter { block in
+            block.element.role == .link || !blocks.contains { $0.element.role == .link && $0.frame.contains(block.frame.center) }
+        }
+        func alike(_ lhs: Double, _ rhs: Double) -> Bool { min(lhs, rhs) >= 0.75 * max(lhs, rhs) }
+        let repeated = blocks.filter { block in
+            blocks.contains { other in
+                other.element.id != block.element.id
+                    && alike(other.frame.size.width, block.frame.size.width)
+                    && alike(other.frame.size.height, block.frame.size.height)
+                    && (abs(other.frame.minX - block.frame.minX) <= 24 || sameRow(other.frame, block.frame))
+            }
+        }
+        guard repeated.count >= 2 else { return [] }
+        let pictures = Set(repeated.map(\.element.id))
+        let titles = titleLinks(in: snapshot).filter { !pictures.contains($0.element.id) }
+        return repeated.map { block in
+            let near = titles.filter { isTitle($0.frame, of: block.frame) }
+            let title = near.min { ($0.frame.minY, $0.frame.minX) < ($1.frame.minY, $1.frame.minX) }
+            return Candidate(
+                element: title?.element ?? block.element, frame: block.frame,
+                text: title?.text ?? LocalTargetWords.visibleText(block.element) ?? "",
+                index: block.index, picture: block.element, title: title?.element
+            )
+        }
+    }
+
+    /// Beside the picture, within its height; or right under it, within its width.
+    private static func isTitle(_ title: Rect, of picture: Rect) -> Bool {
+        let beside = title.center.y >= picture.minY && title.center.y <= picture.maxY
+            && max(title.minX - picture.maxX, picture.minX - title.maxX) >= -8
+            && max(title.minX - picture.maxX, picture.minX - title.maxX) <= 60
+        let under = title.minY - picture.maxY >= -8 && title.minY - picture.maxY <= 80
+            && title.center.x >= picture.minX && title.minX <= picture.maxX
+        return beside || under
+    }
+
+    private static func reads(asTitle element: ScreenElement) -> Bool {
+        guard let text = LocalTargetWords.visibleText(element) else { return false }
+        return TextNormalizer.words(TextNormalizer.normalize(text)).count >= 3 || text.count >= 15
     }
 
     static func isInPageLevelPart(_ element: ScreenElement, byID: [ElementID: ScreenElement]) -> Bool {
@@ -274,14 +399,15 @@ public struct OrdinalTargeting: Sendable {
     /// within 60 points, or every item whose frame they touch (a group around several).
     static func owned(by list: [Candidate], snapshot: AccessibilitySnapshot) -> [Int: [ScreenElement]] {
         let items = Set(list.map(\.element.id))
+        let extents = list.map(\.extent)
         var owned: [Int: [ScreenElement]] = [:]
         for element in snapshot.elements where !items.contains(element.id) {
             guard let frame = element.frame, frame.size.width > 0, frame.size.height > 0 else { continue }
             var best: (index: Int, gap: Double)?
             var touching: [Int] = []
-            for (index, item) in list.enumerated() {
-                guard frame.maxX > item.frame.minX - 40, frame.minX < item.frame.maxX + 40 else { continue }
-                let gap = max(0, frame.minY - item.frame.maxY, item.frame.minY - frame.maxY)
+            for (index, item) in extents.enumerated() {
+                guard frame.maxX > item.minX - 40, frame.minX < item.maxX + 40 else { continue }
+                let gap = max(0, frame.minY - item.maxY, item.minY - frame.maxY)
                 if gap == 0 { touching.append(index) }
                 if best == nil || gap < best!.gap || (gap == best!.gap && index > best!.index) { best = (index, gap) }
             }
@@ -343,7 +469,11 @@ public struct OrdinalTargeting: Sendable {
     /// article.
     static func hasMediaSignal(_ item: Candidate, in list: [Candidate], snapshot: AccessibilitySnapshot) -> Bool {
         guard let position = list.firstIndex(where: { $0.element.id == item.element.id }) else { return false }
-        let texts = [item.text] + (owned(by: list, snapshot: snapshot)[position] ?? []).compactMap(LocalTargetWords.visibleText)
+        let own = [item.picture].compactMap { $0 } + (owned(by: list, snapshot: snapshot)[position] ?? [])
+        // A duration drawn on a picture is often a static text, whose words are its value.
+        let texts = [item.text] + own.compactMap {
+            LocalTargetWords.visibleText($0) ?? ($0.role == .staticText ? $0.value : nil)
+        }
         return texts.contains { text in
             if TextNormalizer.words(TextNormalizer.normalize(text)).contains(where: { ["video", "videos", "watch"].contains($0) }) {
                 return true
@@ -578,6 +708,14 @@ public enum LocalScreenTargets {
         guard let snapshot, let reference = OrdinalReference.parse(utterance),
               case let .tooFew(available) = OrdinalTargeting().resolve(reference, on: snapshot) else { return nil }
         return available
+    }
+
+    /// Where a click may mean one of the items an ordinal is about: the title or the picture of each. Nil when the
+    /// request is no ordinal; empty when the screen shows no such item.
+    static func ordinalClickAreas(for utterance: String, on snapshot: AccessibilitySnapshot?) -> [Rect]? {
+        guard let reference = OrdinalReference.parse(utterance) else { return nil }
+        guard let snapshot else { return [] }
+        return OrdinalTargeting().clickAreas(reference, on: snapshot)
     }
 
     /// For an ordinal the screen cannot settle: the few candidates the Jev should choose from. Nil otherwise.

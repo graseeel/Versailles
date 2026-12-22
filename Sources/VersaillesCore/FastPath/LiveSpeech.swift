@@ -489,7 +489,9 @@ public struct LiveSpeechCoordinator: Sendable {
             guard !isStop, !isUnread else { return false }
             if let intent {
                 return switch intent {
-                case .fullScreen, .media, .seek: true
+                case .fullScreen, .seek, .skip, .volume, .mute: true
+                // "próximo" alone may be the start of anything, and a step back is not always the step undone.
+                case let .media(command): command != .next && command != .previous
                 // Half a name ("aba do You") would pick another tab: it waits for the pause.
                 case .leaveMedia, .scrollContinuously, .tab, .closeTab: false
                 }
@@ -949,6 +951,8 @@ public struct LiveSpeechCoordinator: Sendable {
             return Reading(kind: .other)
         }
         if decision.actions.isEmpty, let intent = decision.intent { return Reading(kind: .screen, intent: intent) }
+        // An opening and a command in one clause go to the session together.
+        if decision.intent != nil { return Reading(kind: .other) }
         guard decision.actions.count == 1 else { return Reading(kind: .other) }
         let action = decision.actions[0]
         switch action {

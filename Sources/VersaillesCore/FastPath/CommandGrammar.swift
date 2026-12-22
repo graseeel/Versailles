@@ -4,9 +4,6 @@ import Foundation
 public enum CommandMatch: Sendable, Equatable {
     /// Exactly one command closes locally.
     case local([Action])
-    /// Local volume intent with no serializable canonical action yet
-    /// (`KeyName` has no volume keys — documented contract drift).
-    case localVolume(FastPathReason)
     /// Grammar matched but the target is ambiguous/unresolved.
     case decision(FastPathReason)
     /// Grammar matched and the answer is a sentence, not an action: nothing is clicked and no model is asked
@@ -82,13 +79,6 @@ public struct CommandGrammar: Sendable {
         // "volta para o X", "switch to X": before the scroll phrases, which would take "muda pro X e rola pra
         // baixo" for one scroll.
         if let result = switchCommand(words: words) { return result }
-
-        // Volume phrases map to the corpus's legacy tokens; KeyName has no
-        // volume keys yet (contract drift, a known contract gap). Emit the
-        // canonical Action when a volume key exists; otherwise the harness
-        // compares against the legacy token — route stays local either way
-        // by returning a press the codec can serialize if available.
-        if let volume = volumeAction(joined: joined, words: words) { return volume }
 
         // --- scroll (a scroll with a trailing task tail -> decision, corpus #95/#171)
         if hasScrollTail(words) { return .decision(.openEndedTask) }
@@ -203,17 +193,6 @@ public struct CommandGrammar: Sendable {
     /// volume reason and no action; the corpus harness maps the legacy
     /// `volup`/`voldn`/`volumute` line from the reason (documented drift,
     /// contract requests). Never emits a key the codec rejects.
-    private func volumeAction(joined: String, words: [String]) -> CommandMatch? {
-        _ = words
-        let up = ["aumenta o volume", "turn the volume up"]
-        let down = ["abaixa o volume", "turn the volume down"]
-        let mute = ["tira o som", "mute the sound"]
-        if up.contains(joined) { return .localVolume(.volumeUp) }
-        if down.contains(joined) { return .localVolume(.volumeDown) }
-        if mute.contains(joined) { return .localVolume(.volumeMute) }
-        return nil
-    }
-
     /// Normalizes a legacy corpus action line ("press pagedown") to the
     /// current KeyName spellings so `Action(line:)` can parse it.
     private func normalizeLegacyPressLine(_ line: String) -> String {

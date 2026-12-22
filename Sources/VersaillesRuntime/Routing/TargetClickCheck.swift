@@ -17,6 +17,12 @@ import VersaillesCore
 ///
 /// Part of a name counts when only one element has it ("a conversa da oficina" for "Oficina do Zé").
 ///
+/// An ordinal ("o primeiro vídeo") names a place in a list, not words: the click lands on the title or the picture of
+/// one of the items the screen shows (`LocalScreenTargets.ordinalClickAreas`), whatever they are called.
+///
+/// A control that starts with a verb nobody asked for does another thing, whatever noun it shares ("Recusar convite"
+/// for "aceitar o convite"): it is not a known target (`doesAnotherThing`).
+///
 /// A target that is only in the picture is not clicked from here at all: with a look-alike beside it the model's box was
 /// right 7 times in 32, and asking it again on an enlarged part does not aim better (`bench/TargetVisibleBench`). The
 /// planner reads the picture. `mayBeKnown` tells so before the call, and the planner starts without waiting for it.
@@ -49,12 +55,13 @@ public struct TargetClickCheck: Hashable, Sendable {
     }
 
     /// Whether a known, enabled element may be what the request names: it has the name, or a word of it that decides, or
-    /// it is one of those an ordinal chooses from ("o primeiro resultado"). False when the target can only be in the
+    /// it is one of the items an ordinal is about ("o primeiro resultado"). False when the target can only be in the
     /// picture (or nowhere); an icon with no name of its own is in the picture.
     public static func mayBeKnown(_ requestText: String, on snapshot: AccessibilitySnapshot?) -> Bool {
-        guard let snapshot else { return false }
+        guard var snapshot else { return false }
+        if let areas = LocalScreenTargets.ordinalClickAreas(for: requestText, on: snapshot) { return !areas.isEmpty }
+        snapshot.elements.removeAll { doesAnotherThing($0, than: requestText) }
         if !elementsNamed(in: requestText, on: snapshot).isEmpty { return true }
-        if LocalScreenTargets.ordinalCandidates(for: requestText, on: snapshot) != nil { return true }
         let asked = decidingWords(of: requestText)
         return snapshot.elements.contains { element in
             guard element.frame != nil, element.isEnabled else { return false }
@@ -66,30 +73,38 @@ public struct TargetClickCheck: Hashable, Sendable {
     /// The point to click for this request, or nil when it must not be clicked.
     ///
     /// `visible` is nil when the model did not answer the question: no click then. With `onlyKnown`, the click lands on
-    /// a known element that has the asked name or part of it, or nowhere.
+    /// a known element that has the asked name or part of it, or on an item an ordinal is about, or nowhere.
     public func clickPoint(
         for requestText: String, at point: Point, visible: Double?, boxConfidence: Double?,
         on snapshot: AccessibilitySnapshot?, onlyKnown: Bool = false
     ) -> Point? {
+        if let areas = LocalScreenTargets.ordinalClickAreas(for: requestText, on: snapshot) {
+            guard isSure(visible: visible, boxConfidence: boxConfidence) else { return nil }
+            if areas.contains(where: { $0.contains(point) }) { return point }
+            if onlyKnown { return nil }
+        }
         guard let place = clickPoint(
             for: requestText, at: point, visible: visible, boxConfidence: boxConfidence, among: snapshot
         ) else { return nil }
-        guard onlyKnown else { return place }
-        if let candidates = LocalScreenTargets.ordinalCandidates(for: requestText, on: snapshot) {
-            let isCandidate = snapshot?.elements.contains { candidates.contains($0.id) && $0.frame?.contains(place) == true }
-            return isCandidate == true ? place : nil
-        }
-        let isKnown = Self.decidingWords(of: requestText, at: place, on: snapshot) > 0
-            || Self.elementsNamed(in: requestText, on: snapshot).contains { $0.contains(place) }
+        guard onlyKnown, var known = snapshot else { return onlyKnown ? nil : place }
+        guard !Self.landsOnAnotherThing(place, for: requestText, on: known) else { return nil }
+        known.elements.removeAll { Self.doesAnotherThing($0, than: requestText) }
+        let isKnown = Self.decidingWords(of: requestText, at: place, on: known) > 0
+            || Self.elementsNamed(in: requestText, on: known).contains { $0.contains(place) }
         return isKnown ? place : nil
+    }
+
+    private func isSure(visible: Double?, boxConfidence: Double?) -> Bool {
+        guard let visible, visible.isFinite, visible >= minimumVisible else { return false }
+        if let boxConfidence, !(boxConfidence >= minimumBoxConfidence) { return false }
+        return true
     }
 
     private func clickPoint(
         for requestText: String, at point: Point, visible: Double?, boxConfidence: Double?,
         among snapshot: AccessibilitySnapshot?
     ) -> Point? {
-        guard let visible, visible.isFinite, visible >= minimumVisible else { return nil }
-        if let boxConfidence, !(boxConfidence >= minimumBoxConfidence) { return nil }
+        guard let visible, isSure(visible: visible, boxConfidence: boxConfidence) else { return nil }
         let evidence = Self.textEvidence(for: requestText, at: point, on: snapshot)
         if Self.carriesARefusedWord(of: requestText, at: point, on: snapshot) { return nil }
         // "Fecha X" with X in front: what is named is the application, and nothing in its window is it, unless
@@ -113,6 +128,77 @@ public struct TargetClickCheck: Hashable, Sendable {
         case .contradicts: return named.isEmpty && partly == nil && visible >= minimumVisibleAgainstText ? point : nil
         }
     }
+
+    // MARK: - What a control does
+
+    /// Whether the control under the point (the smallest one there) does another thing than what was asked.
+    private static func landsOnAnotherThing(
+        _ point: Point, for requestText: String, on snapshot: AccessibilitySnapshot
+    ) -> Bool {
+        let under = snapshot.elements.compactMap { element -> (element: ScreenElement, area: Double)? in
+            guard [.button, .link, .menuItem, .popUpButton].contains(element.role),
+                  let frame = element.frame, frame.contains(point) else { return nil }
+            return (element, frame.size.width * frame.size.height)
+        }
+        guard let smallest = under.map(\.area).min() else { return false }
+        return under.filter { $0.area <= smallest }.allSatisfy { doesAnotherThing($0.element, than: requestText) }
+    }
+
+    /// Whether `element` is a control that starts with a verb, the request asks for something with a verb of its own,
+    /// and the control's name has none of what was asked. Pointing verbs ("clica", "aperta") ask for nothing.
+    static func doesAnotherThing(_ element: ScreenElement, than requestText: String) -> Bool {
+        let name = TextNormalizer.words(TextNormalizer.normalize(element.label ?? element.title ?? ""))
+        switch element.role {
+        case .button, .menuItem, .popUpButton: break
+        // A short link is a button drawn as a link; a long one is a title.
+        case .link where name.count <= 3: break
+        default: return false
+        }
+        guard let first = name.first, verbFamilies[first] != nil else { return false }
+        let asked = Set(wordsMarkingRefusals(in: requestText).compactMap { verbFamilies[$0] })
+        return !asked.isEmpty && !name.contains { verbFamilies[$0].map(asked.contains) == true }
+    }
+
+    /// The forms of a verb a control or a request starts with, Portuguese and English, by what they do (normalized).
+    private static let verbFamilies: [String: Int] = {
+        let families = [
+            "aceitar aceita aceite accept", "recusar recusa recuse rejeitar rejeita rejeite negar nega negue decline reject deny",
+            "responder responda responde reply answer", "bloquear bloqueia bloqueie block",
+            "desbloquear desbloqueia desbloqueie unblock", "arquivar arquiva arquive archive",
+            "desarquivar desarquiva desarquive unarchive", "silenciar silencia silencie mutar muta mute",
+            "excluir exclui exclua apagar apaga apague remover remove remova deletar deleta delete erase",
+            "descartar descarta descarte discard", "salvar salva salve guardar guarda guarde save",
+            "enviar envia envie reenviar reenvia reenvie mandar manda mande send resend",
+            "encaminhar encaminha encaminhe forward", "cancelar cancela cancele cancel", "confirmar confirma confirme confirm",
+            "adicionar adiciona adicione criar cria crie add create", "editar edita edite edit", "renomear renomeia renomeie rename",
+            "duplicar duplica duplique duplicate", "mover mova move", "copiar copia copie copy", "colar cola cole paste",
+            "baixar baixa baixe download", "exportar exporta exporte export", "importar importa importe import",
+            "compartilhar compartilha compartilhe share", "publicar publica publique postar posta poste publish post",
+            "comprar compra compre buy", "pagar paga pague pay", "assinar assina assine inscrever inscreva subscribe",
+            "desinscrever unsubscribe", "renovar renova renove renew", "manter mantem mantenha keep",
+            "sair saia sai leave exit quit logout", "entrar entra entre participar participa participe join",
+            "seguir siga segue follow", "deixar unfollow", "curtir curta curte like", "denunciar denuncia denuncie report",
+            "ocultar oculta oculte esconder esconde esconda hide", "fixar fixa fixe pin", "desafixar desafixa desafixe unpin",
+            "marcar desmarcar mark unmark", "instalar instala instale install", "desinstalar desinstala desinstale uninstall",
+            "atualizar atualiza atualize update refresh", "reiniciar reinicia reinicie restart", "parar para pare stop pausar pausa pause",
+            "continuar continua continue retomar retoma retome resume", "iniciar inicia inicie comecar comeca comece start",
+            "ligar liga ligue ativar ativa ative enable call", "desligar desliga desligue desativar desativa desative disable",
+            "permitir permita permite aprovar aprova aprove allow approve", "reprovar reprova reprove",
+            "fechar fecha feche encerrar encerra encerre close end dismiss",
+            "abrir abre abra ver veja mostrar mostra mostre acessar acessa acesse open view show",
+            "restaurar restaura restaure restore", "limpar limpa limpe esvaziar esvazia esvazie clear empty",
+            "finalizar finaliza finalize concluir conclui conclua finish", "transferir transfere transfira transfer",
+            "autorizar autoriza autorize authorize",
+        ]
+        var result: [String: Int] = [:]
+        for (family, forms) in families.enumerated() {
+            for form in forms.split(separator: " ") { result[String(form)] = family }
+        }
+        // "marca a opcao" is a way of pointing, and "para" is the preposition: only the control's own "Marcar" and
+        // "Parar" count.
+        result["para"] = nil
+        return result
+    }()
 
     // MARK: - The words on the screen
 

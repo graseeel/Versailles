@@ -288,12 +288,6 @@ public enum SpokenMessages: Sendable {
             : "I started writing, but the text model stopped answering. Check what was written."
     }
 
-    public static func volumeNotSupported(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
-        isPortuguese(preferredLanguages)
-            ? "Ainda não consigo mudar o volume. Use as teclas de volume do teclado."
-            : "I cannot change the volume yet. Use the volume keys on the keyboard."
-    }
-
     /// What the pill says after a web search opened in the browser because the screen could not be read.
     public static func searchedInBrowser(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
         isPortuguese(preferredLanguages) ? "Pesquisei no navegador" : "Searched in the browser"

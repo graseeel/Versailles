@@ -136,10 +136,21 @@ struct AppCommandsTests {
         #expect(lines(decision) == [try opening(app)], "\(text): \(decision.actions)")
     }
 
+    @Test("a system key after the app closes with it", arguments: [
+        ("volta pro Safari e pausa a música", "Safari"), ("switch to Safari and pause the music", "Safari"),
+        ("vai pro Safari e pausa o vídeo", "Safari"),
+    ])
+    func switchingAndPausing(text: String, app: String) throws {
+        let decision = evaluate(text)
+        #expect(decision.route == .local, "\(text): \(decision.route)")
+        #expect(lines(decision) == [try opening(app)], "\(text): \(decision.actions)")
+        #expect(decision.intent == .media(.pause), "\(text)")
+        #expect(decision.remainder == nil, "\(text)")
+    }
+
     @Test("more after the app goes on as after an opening", arguments: [
-        ("volta pro Safari e pausa a música", "Safari"), ("volta para o Notas e escreve uma lista", "Notas"),
-        ("switch to Safari and pause the music", "Safari"), ("go back to Notes and write a list", "Notas"),
-        ("vai pro Safari e pausa o vídeo", "Safari"), ("muda pro Safari e rola pra baixo", "Safari"),
+        ("volta para o Notas e escreve uma lista", "Notas"), ("go back to Notes and write a list", "Notas"),
+        ("muda pro Safari e rola pra baixo", "Safari"), ("volta pro Safari e coloca em tela cheia", "Safari"),
     ])
     func switchingThenMore(text: String, app: String) throws {
         let decision = evaluate(text)

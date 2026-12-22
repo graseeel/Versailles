@@ -1,11 +1,14 @@
 import ApplicationServices
 import Foundation
+import os
 import Testing
 import VersaillesCore
 import VersaillesPlatform
 @testable import VersaillesMac
 
-/// Reading what a page shows through the page's own search, against a browser that is not there.
+/// Reading what a page shows through the page's own search, against a browser that is not there. One at a time: at the start of a
+/// full run every test competes for the same few threads, and the pages here are long.
+@Suite(.serialized)
 struct VisiblePageReadingTests {
     /// What tells one reading from another, with the place of each element in the tree.
     private func shape(_ snapshot: AccessibilitySnapshot) -> [String] {
@@ -198,21 +201,32 @@ struct VisiblePageReadingTests {
         #expect(reader.testingLatestSnapshot == read)
     }
 
+    /// Whether `query` is answered while another reading holds the lock. A thread of its own holds it: held on one of the
+    /// threads the tests share, waiting for a task queued behind all of them, it slowed every other suite down. A reading
+    /// that does wait is let go in the end, and told by the answer.
+    private func answersWhileTheLockIsHeld(_ reader: AXAccessibilityReader, _ query: AccessibilityQuery) async throws -> Bool {
+        let answered = DispatchSemaphore(value: 0)
+        let gaveUp = OSAllocatedUnfairLock(initialState: false)
+        await withCheckedContinuation { held in
+            Thread.detachNewThread {
+                reader.testingWithSnapshotLock {
+                    held.resume()
+                    if answered.wait(timeout: .now() + 30) == .timedOut { gaveUp.withLock { $0 = true } }
+                }
+            }
+        }
+        defer { answered.signal() }
+        _ = try await reader.snapshot(query)
+        return !gaveUp.withLock { $0 }
+    }
+
     @Test func aReadingAsideDoesNotHoldTheNextOne() async throws {
         let browser = FakePageBrowser()
         longPage(browser, count: 5, visible: 0..<5)
         let reader = browser.reader()
         var aside = FakePageBrowser.observation
         aside.record = .nothing
-        // Would never return if it waited for the lock held here.
-        reader.testingWithSnapshotLock {
-            let done = DispatchSemaphore(value: 0)
-            _ = Task.detached { [aside] in
-                _ = try await reader.snapshot(aside)
-                done.signal()
-            }
-            #expect(done.wait(timeout: .now() + 10) == .success)
-        }
+        #expect(try await answersWhileTheLockIsHeld(reader, aside))
     }
 
     // MARK: Only the controls
@@ -262,14 +276,7 @@ struct VisiblePageReadingTests {
         // Both can still be found by a step.
         let ids = try [#require(beside.elements.first).id, #require(read.elements.last).id]
         #expect(ids.allSatisfy(reader.testingKnows))
-        reader.testingWithSnapshotLock {
-            let done = DispatchSemaphore(value: 0)
-            _ = Task.detached {
-                _ = try await reader.snapshot(check)
-                done.signal()
-            }
-            #expect(done.wait(timeout: .now() + 10) == .success)
-        }
+        #expect(try await answersWhileTheLockIsHeld(reader, check))
     }
 
     @Test func aPageAlreadyThereIsTold() {

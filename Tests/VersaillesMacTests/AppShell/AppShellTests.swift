@@ -1370,11 +1370,11 @@ struct AppShellTests {
         #expect(control.status == .missing)
     }
 
-    @Test func lostShortcutReleaseExpiresWithoutActivation() async throws {
+    @Test(.timeLimit(.minutes(1))) func lostShortcutReleaseExpiresWithoutActivation() async throws {
         let feedback = GlobalShortcut.Feedback()
         feedback.update(true, lifetime: .milliseconds(20))
         #expect(feedback.pressed)
-        await pollWhile(every: .milliseconds(10)) { feedback.pressed }
+        await waitWhile(every: .milliseconds(10)) { feedback.pressed }
         #expect(!feedback.pressed)
     }
 

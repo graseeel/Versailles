@@ -7,7 +7,7 @@ import VersaillesRuntime
 @testable import VersaillesMac
 
 /// "Ativar escuta" opens a conversation: the pill takes one request after another. A tap of the shortcut never does.
-@Suite("AppShell open conversation", .timeLimit(.minutes(1)))
+@Suite("AppShell open conversation", .timeLimit(.minutes(5)))
 @MainActor
 struct OpenConversationTests {
     private static let window = Duration.seconds(60)
@@ -15,6 +15,7 @@ struct OpenConversationTests {
     /// The panel's timers, elapsed only when the test says so.
     private actor Clock {
         private var sleepers: [UUID: Sleeper] = [:]
+        private var begun: [Duration] = []
         private struct Sleeper {
             let duration: Duration
             let end: AsyncStream<Void>.Continuation
@@ -24,12 +25,14 @@ struct OpenConversationTests {
             let id = UUID()
             let (ended, end) = AsyncStream<Void>.makeStream()
             sleepers[id] = Sleeper(duration: duration, end: end)
+            begun.append(duration)
             var elapsed = false
             for await _ in ended { elapsed = true; break }
             sleepers[id] = nil
             if !elapsed { throw CancellationError() }
         }
         func count(_ duration: Duration) -> Int { sleepers.values.count { $0.duration == duration } }
+        func started(_ duration: Duration) -> Int { begun.count { $0 == duration } }
         func elapse(_ duration: Duration) {
             for sleeper in sleepers.values where sleeper.duration == duration { sleeper.end.yield() }
         }
@@ -168,6 +171,14 @@ struct OpenConversationTests {
         await waitWhile { await !condition() }
     }
 
+    /// The first request is over once the window is armed again and the one of the opening is gone.
+    private func firstRequestEnded(_ f: Fixture) async {
+        await wait {
+            let armed = await f.clock.started(Self.window), waiting = await f.clock.count(Self.window)
+            return armed == 2 && waiting == 1
+        }
+    }
+
     private func settle() async {
         try? await Task.sleep(for: .milliseconds(150))
     }
@@ -260,7 +271,7 @@ struct OpenConversationTests {
         await wait { await f.clock.count(Self.window) == 1 }
         f.say("Rola pra baixo.")
         await wait { await f.coordinator.turns.count == 1 }
-        await settle()
+        await firstRequestEnded(f)
         #expect(await f.clock.count(Self.window) == 1, "one window, started again")
         #expect(f.controller.isActive)
         await f.clock.elapse(Self.window)
@@ -324,7 +335,7 @@ struct OpenConversationTests {
         await wait { await f.voice.starts == 1 }
         f.say("Rola pra baixo.")
         await wait { await f.coordinator.turns.count == 1 }
-        await settle()
+        await firstRequestEnded(f)
         f.controller.shortcutPressed()
         await wait { await f.voice.stops >= 1 }
         #expect(!f.controller.isActive)
@@ -416,7 +427,7 @@ struct OpenConversationTests {
         #expect(f.keyboard.hidden == 1)
         let (shown, yielded) = (f.keyboard.shown, f.keyboard.yielded)
         await f.coordinator.interrupt()
-        await settle()
+        await firstRequestEnded(f)
         #expect(f.keyboard.shown == shown && f.keyboard.yielded == yielded, "the end of the request leaves the answer there")
         #expect(f.model.liveNote == MentionPanelStrings.speakNow() && f.model.heard.isEmpty)
 

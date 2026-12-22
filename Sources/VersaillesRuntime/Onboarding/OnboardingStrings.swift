@@ -135,8 +135,8 @@ public enum OnboardingStrings: Sendable {
         switch (permission, locale) {
         case (.accessibility, .ptBR): return "Lê botões e campos da janela atual e executa cliques seguros."
         case (.accessibility, .en): return "Reads buttons and fields in the active window and performs safe clicks."
-        case (.screenRecording, .ptBR): return "Vê a tela quando um comando precisa de contexto visual."
-        case (.screenRecording, .en): return "Sees the screen when a command needs visual context."
+        case (.screenRecording, .ptBR): return "Vê a tela quando um comando precisa de contexto visual e ouve você melhor com música tocando no Mac."
+        case (.screenRecording, .en): return "Sees the screen when a command needs visual context, and hears you better while music plays on your Mac."
         case (.inputMonitoring, .ptBR): return "Detecta Esc×2, mouse e teclado para parar na hora."
         case (.inputMonitoring, .en): return "Detects Esc×2, mouse, and keyboard so you can stop immediately."
         case (.microphone, .ptBR): return "Ouve seus comandos de voz quando você aciona o app."

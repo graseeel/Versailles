@@ -22,7 +22,7 @@ struct WakeAudioSourceTests {
                     throw VersaillesError.providerUnavailable("no device")
                 }
                 self.log.update { $0.append("open") }
-                self.taps.update { $0.append(onBuffer) }
+                self.taps.update { $0.append({ onBuffer($0, nil) }) }
                 self.changes.update { $0.append(onChange) }
                 return .init(close: { self.log.update { $0.append("close") } })
             })

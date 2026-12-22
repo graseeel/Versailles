@@ -169,6 +169,8 @@ public final class EngineAudioInput: AudioInput, @unchecked Sendable {
         var targetFormat: AVAudioFormat?
         var desiredFormat = AudioFormat(sampleRate: 16_000, channelCount: 1, encoding: .pcmInt16)
         var continuation: AsyncThrowingStream<AudioChunk, Error>.Continuation?
+        /// The capture's way through the music filter, closed before its stream ends.
+        var lane: MicrophoneLane?
         var generation: UInt64 = 0
         /// Generation that owns the in-flight `start` slot, while a `start`
         /// is between claiming the slot and publishing the engine. Guards
@@ -267,6 +269,8 @@ public final class EngineAudioInput: AudioInput, @unchecked Sendable {
     private let levelBroadcast = LevelBroadcast()
     private let permissionProbe: PermissionProbe
     private let driver: EngineDriver
+    /// Takes the music out of what is heard; nil leaves the microphone as it is.
+    private let musicFilter: MusicFilter?
 
     /// `UserDefaults` key that, set to `true`, plays replies through a running capture with voice processing (#29).
     /// Read once, when the input is created. Off by default (`repliesThroughCaptureEngineByDefault`).
@@ -281,16 +285,20 @@ public final class EngineAudioInput: AudioInput, @unchecked Sendable {
     /// The only queue that creates, configures, starts or stops an engine.
     private let engineQueue = DispatchQueue(label: "dev.versailles.audio.engine", qos: .userInitiated)
 
-    public init() {
+    /// `filtersMusic`: takes what this Mac is playing out of what the microphone hears (``MusicFilter``).
+    public init(filtersMusic: Bool = false) {
         permissionProbe = .live
         driver = .live
+        musicFilter = filtersMusic ? .shared : nil
         sharesReplies = UserDefaults.standard.object(forKey: Self.replyThroughCaptureEngineKey) as? Bool
             ?? Self.repliesThroughCaptureEngineByDefault
         VoiceProcessingRoute.shared.register(self)
     }
 
-    init(permissionProbe: PermissionProbe, sharesReplies: Bool = true, driver: EngineDriver = .live) {
+    init(permissionProbe: PermissionProbe, sharesReplies: Bool = true, driver: EngineDriver = .live,
+         musicFilter: MusicFilter? = nil) {
         self.permissionProbe = permissionProbe
+        self.musicFilter = musicFilter
         self.driver = driver
         self.sharesReplies = sharesReplies
     }
@@ -439,10 +447,12 @@ public final class EngineAudioInput: AudioInput, @unchecked Sendable {
     /// observes the bumped generation and aborts before the engine starts.
     public func stop() async {
         ShortcutTrace.log("stop", category: "audio")
-        let snapshot: (engine: AVAudioEngine?, prepared: PreparedEngine?,
+        let snapshot: (engine: AVAudioEngine?, prepared: PreparedEngine?, lane: MicrophoneLane?,
                        continuation: AsyncThrowingStream<AudioChunk, Error>.Continuation?) = withState { state in
             state.generation += 1
-            let snapshot = (engine: state.engine, prepared: state.prepared, continuation: state.continuation)
+            let snapshot = (engine: state.engine, prepared: state.prepared, lane: state.lane,
+                            continuation: state.continuation)
+            state.lane = nil
             state.engine = nil
             state.prepared = nil
             state.converter = nil
@@ -469,6 +479,8 @@ public final class EngineAudioInput: AudioInput, @unchecked Sendable {
                 }
             }
         }
+        // What still waited for the reference goes out first: the end of the last word.
+        snapshot.lane?.close()
         snapshot.continuation?.finish()
     }
 
@@ -1114,7 +1126,7 @@ public final class EngineAudioInput: AudioInput, @unchecked Sendable {
         // An engine still running a reply is not one that never started.
         prepared.setUpWithoutStarting = !engine.isRunning
         installCaptureTap(on: input, of: engine, format: hardwareFormat, generation: generation,
-                          continuation: streamContinuation)
+                          voiceProcessing: voiceProcessing, continuation: streamContinuation)
 
         // Last checkpoint before the hardware starts: a stop() that landed
         // after the tap was installed must remove the tap and abort.
@@ -1221,10 +1233,23 @@ public final class EngineAudioInput: AudioInput, @unchecked Sendable {
     /// current and `engine` is the capture's engine. Engine queue only.
     private func installCaptureTap(
         on input: AVAudioInputNode, of engine: AVAudioEngine, format: AVAudioFormat, generation: UInt64,
-        continuation: AsyncThrowingStream<AudioChunk, Error>.Continuation
+        voiceProcessing: Bool, continuation: AsyncThrowingStream<AudioChunk, Error>.Continuation
     ) {
         let levelBroadcast = self.levelBroadcast
-        driver.installTap(input, format) { [weak self] buffer, _ in
+        let deliver: @Sendable (AudioChunk, Float) -> Void = { chunk, level in
+            levelBroadcast.yield(level)
+            continuation.yield(chunk)
+        }
+        let lane = musicFilter?.lane(for: .request, voiceProcessing: voiceProcessing, emit: deliver)
+        // The one of the engine before, after a restart: its last audio goes out before the new engine's.
+        let previous: MicrophoneLane? = withState { state in
+            guard state.generation == generation else { return nil }
+            defer { state.lane = lane }
+            return state.lane
+        }
+        previous?.close()
+        let clock = MacLockedState(ResamplerClock())
+        driver.installTap(input, format) { [weak self] buffer, time in
             guard let self else { return }
             self.lock.lock()
             let isCurrent = self.state.generation == generation && self.state.engine === engine
@@ -1237,16 +1262,21 @@ public final class EngineAudioInput: AudioInput, @unchecked Sendable {
             guard isCurrent else { return }
 
             let rawLevel = RMSLevel.level(of: buffer)
-            levelBroadcast.yield(rawLevel)
 
             var outputBuffer = buffer
             if let converter {
                 var conversionError: NSError?
-                guard let converted = Self.convert(buffer, with: converter, error: &conversionError) else { return }
+                guard let converted = Self.convert(buffer, with: converter, error: &conversionError) else {
+                    return levelBroadcast.yield(rawLevel)
+                }
                 if conversionError != nil, logFirstBuffer {
                     ShortcutTrace.log("conversion failed on the first buffer", level: .error, category: "audio")
                 }
                 outputBuffer = converted
+            }
+            let begin = clock.withValue {
+                $0.time(of: buffer, at: MicrophoneLane.seconds(of: time), output: outputBuffer.frameLength,
+                        rate: desiredFormat.sampleRate)
             }
 
             // Numbers only: the first buffer, and the first with sound (raw level above 0.01), with the level of
@@ -1261,13 +1291,14 @@ public final class EngineAudioInput: AudioInput, @unchecked Sendable {
                     level: sound && convertedLevel == 0 ? .error : .info, category: "audio")
             }
 
-            guard outputBuffer.frameLength > 0 else { return }
+            guard outputBuffer.frameLength > 0 else { return levelBroadcast.yield(rawLevel) }
             let chunk = AudioChunk(
                 format: desiredFormat,
                 data: PCMDataEncoder.data(from: outputBuffer, format: desiredFormat),
                 hostTimeNanos: Self.hostTimeNanos()
             )
-            continuation.yield(chunk)
+            guard let lane else { return deliver(chunk, rawLevel) }
+            lane.take(chunk, level: rawLevel, at: begin)
         }
     }
 
@@ -1332,7 +1363,7 @@ public final class EngineAudioInput: AudioInput, @unchecked Sendable {
             return
         }
         installCaptureTap(on: input, of: fresh.engine, format: format, generation: generation,
-                          continuation: continuation)
+                          voiceProcessing: fresh.voiceProcessing, continuation: continuation)
         do {
             try driver.start(fresh.engine, fresh.voiceProcessing)
         } catch {

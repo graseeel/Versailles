@@ -99,7 +99,8 @@ public final class ShellModel {
         self.runDemo = runDemo
         self.onMute = onMute
         self.appleSpeechAssets = appleSpeechAssets
-        silent = defaults.bool(forKey: "Versailles.silent")
+        // Not `bool(forKey:)`: whoever never chose hears no spoken replies.
+        silent = defaults.object(forKey: "Versailles.silent") as? Bool ?? true
         reduceNoise = VoiceInputSettings.load(from: defaults).reduceNoise
         speechLanguage = .current(in: defaults)
         factory = ProviderFactory(secretStore: secrets, transport: transport, platformFactories: factories,

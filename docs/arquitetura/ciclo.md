@@ -70,7 +70,7 @@ Tudo o que compõe protocolos de plataforma fica no alvo portátil `VersaillesRu
 5. **Ciclo do planejador.** Para tarefas de vários passos, o planejador segue em iterações observar → agir:
    - com o snapshot novo e o histórico curto, até `done`, até `ask "…"` (que vira pergunta falada e reabre a escuta) ou até o limite;
    - o limite padrão é de 12 passos e 90 s por turno; ao atingi-lo, o agente fala e para.
-6. **Resposta.** Uma frase curta falada no fim, ou quando há algo a dizer. Ela respeita o modo silencioso e para na hora se o usuário falar.
+6. **Resposta.** Uma frase curta falada no fim, ou quando há algo a dizer. Ela respeita o modo silencioso, que vem ligado até a pessoa escolher, e para na hora se o usuário falar.
 
 ## 3. Concorrência e interrupção
 

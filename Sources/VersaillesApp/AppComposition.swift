@@ -164,7 +164,7 @@ final class AppComposition {
          transport: any HTTPTransport = URLSessionTransport(),
          usesTestKeys: Bool = false,
          recording: (any AudioInput)? = nil) {
-        self.microphone = recording ?? EngineAudioInput()
+        self.microphone = recording ?? EngineAudioInput(filtersMusic: true)
         self.recordedMicrophone = recording != nil
         self.stateChanged = stateChanged
         self.activated = activated
@@ -311,6 +311,8 @@ final class AppComposition {
             invocation?.cancel()
         }
         controller.windowChanged = { [weak self] until in
+            // Listening without the name, the music must never count as the person.
+            WakeEngineAudioSource.openWindowChanged(isOpen: until != nil)
             guard let self else { return }
             guard let until else { openMicrophone.hide(); return }
             openMicrophone.show(until: until, total: WakeSettings.load().followUpSeconds, belowPill: overlay.isPresenting,

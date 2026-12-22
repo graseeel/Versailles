@@ -54,6 +54,14 @@ public struct ActionExecutionResult: Hashable, Sendable {
     /// How the step reached the screen: the most intrusive of accessibility, keystrokes and the real mouse.
     /// Nil when it touched none of them (waiting, opening an application).
     public var inputLevel: InputLevel?
+    /// The windows over a target that they hide whole, which had no other way to be pressed: empty otherwise.
+    public var hiddenBehind: [Rect] = []
+
+    /// Refused before anything reached the screen: it is as it was, and nothing on it is waited for.
+    public var wasRefusedUntouched: Bool {
+        if case .failed = outcome { return targetChanged && !effectApplied }
+        return false
+    }
 
     /// True when cancellation arrived after the action's effect had already been applied.
     public var interruptedAfterApply: Bool {
@@ -106,6 +114,9 @@ public extension ActionJournal {
 }
 
 private enum TargetResolutionError: Error {
+    /// Another window is over the place, and there is no free one to use instead. `hidden`: the windows, when they hide
+    /// all of the target, or leave only other controls of it in sight.
+    case underWindow(ElementID, hidden: [Rect])
     case targetNotApproved(ElementID)
     /// The accessibility action failed in a way that is not a refusal, and a real click was not allowed in its
     /// place (see `ClickRoute`): nothing more was sent.
@@ -160,6 +171,7 @@ private struct StepExecutionMetadata: Sendable {
     var effectApplied = false
     var targetChanged = false
     var inputLevel: InputLevel?
+    var hiddenBehind: [Rect] = []
 }
 
 private actor StepMetadataTracker {
@@ -188,6 +200,10 @@ private actor StepMetadataTracker {
     /// Only while nothing has been applied: after that, deciding the request again would repeat it.
     func markTargetChanged() {
         if !metadata.effectApplied { metadata.targetChanged = true }
+    }
+
+    func hidden(behind windows: [Rect]) {
+        metadata.hiddenBehind = windows
     }
 
     /// Keeps the most intrusive level the step has used so far.
@@ -508,27 +524,36 @@ public struct ActionExecutor: Sendable {
         let pointer = StepPointer()
         let executionTask = Task<Void, Error> {
             do {
-                try await self.performAction(
-                    step.action,
-                    scrollPoint: scrollPoint,
-                    approvedTarget: approvedTarget,
-                    approvedDropTarget: approvedDropTarget,
-                    approvedApplication: approvedApplication,
-                    openURLWith: openURLWith,
-                    replacingAllowed: step.userAskedToReplaceText,
-                    replacesFieldText: step.replacesFieldText,
-                    readsBackText: step.rationale != ActionStep.directWriteRationale,
-                    style: style,
-                    tracker: tracker,
-                    pointer: pointer
-                )
-                try await self.confirmSeek(step) {
+                do {
                     try await self.performAction(
-                        step.action, scrollPoint: scrollPoint, approvedTarget: approvedTarget,
-                        approvedDropTarget: approvedDropTarget, approvedApplication: approvedApplication,
-                        openURLWith: openURLWith, replacingAllowed: false, style: style, tracker: tracker,
+                        step.action,
+                        scrollPoint: scrollPoint,
+                        approvedTarget: approvedTarget,
+                        approvedDropTarget: approvedDropTarget,
+                        approvedApplication: approvedApplication,
+                        openURLWith: openURLWith,
+                        replacingAllowed: step.userAskedToReplaceText,
+                        replacesFieldText: step.replacesFieldText,
+                        readsBackText: step.rationale != ActionStep.directWriteRationale,
+                        style: style,
+                        tracker: tracker,
                         pointer: pointer
                     )
+                    try await self.confirmSeek(step) {
+                        try await self.performAction(
+                            step.action, scrollPoint: scrollPoint, approvedTarget: approvedTarget,
+                            approvedDropTarget: approvedDropTarget, approvedApplication: approvedApplication,
+                            openURLWith: openURLWith, replacingAllowed: false, style: style, tracker: tracker,
+                            pointer: pointer
+                        )
+                    }
+                } catch where Self.isCover(error) {
+                    // The place on the progress bar cannot be clicked: the bar's own steps take the media there.
+                    guard let goal = ScreenIntentResolver.barGoal(of: step.rationale), let bar = approvedTarget,
+                          bar.role == .slider,
+                          try await self.moveMedia(by: bar, to: goal, context: StepContext(
+                              style: style, approvedTarget: bar, approvedDropTarget: nil, tracker: tracker, pointer: pointer
+                          )) else { throw error }
                 }
             } catch let error as ApprovedElementError {
                 await tracker.markTargetChanged()
@@ -549,6 +574,11 @@ public struct ActionExecutor: Sendable {
                 throw TargetResolutionError.textNotKept(approvedTarget?.id ?? id)
             } catch let error as TargetResolutionError {
                 if case .appLeftFront = error { await tracker.markTargetChanged() }
+                if case let .underWindow(id, hidden) = error {
+                    await tracker.markTargetChanged()
+                    await tracker.hidden(behind: hidden)
+                    throw TargetResolutionError.underWindow(approvedTarget?.id ?? id, hidden: hidden)
+                }
                 throw error
             }
         }
@@ -612,7 +642,7 @@ public struct ActionExecutor: Sendable {
         if let eventBus {
             await eventBus.publish(.stepFinished(step, outcome))
         }
-        return ActionExecutionResult(
+        var result = ActionExecutionResult(
             step: step,
             outcome: outcome,
             duration: duration,
@@ -625,6 +655,8 @@ public struct ActionExecutor: Sendable {
             inputLevel: metadata.inputLevel,
             writtenField: outcome == .success ? metadata.writtenField : nil
         )
+        result.hiddenBehind = metadata.hiddenBehind
+        return result
     }
 
     /// What one step needs while it runs: the person's choices and the element the safety check approved.
@@ -759,8 +791,16 @@ public struct ActionExecutor: Sendable {
         case let .scroll(.focused, dx, dy) where scrollPoint != nil && approvedTarget == nil && approvedApplication != nil:
             // The application did not answer in time: the wheel goes to its window, in front of all others by the
             // system's own list, and nothing is asked of it here either.
-            guard let point = scrollPoint, let app = approvedApplication else { return }
+            guard var point = scrollPoint, let app = approvedApplication else { return }
             guard await isFrontmost(app) else { throw TargetResolutionError.appLeftFront(app.name) }
+            if let cover = await accessibility.windowCover(overFrontWindowOf: app),
+               let over = cover.windows.first(where: { $0.frame.contains(point) }) {
+                logCover(by: "window", role: nil, app: over.app)
+                guard Self.mayGoAround(cover, on: cover.home), let free = FreePart.places(
+                    in: cover.home, under: cover.windows.map(\.frame), near: point).first
+                else { throw TargetResolutionError.underWindow(ElementID(rawValue: "window"), hidden: []) }
+                point = free
+            }
             await awaitPointer(at: point, pulse: false, context: context)
             try Task.checkCancellation()
             guard await accessibility.windowInFront(of: app, at: point) != nil else {
@@ -779,7 +819,8 @@ public struct ActionExecutor: Sendable {
                 try await resolvePoint(for: target, approvedTarget: approvedTarget)
             }
             try Task.checkCancellation()
-            try await mouse(.scroll(at: point, dx: dx, dy: dy), at: point, on: element, pulse: false, context: context)
+            try await mouse({ .scroll(at: $0, dx: dx, dy: dy) }, at: point, orElse: .anywhere, on: element, pulse: false,
+                            context: context)
             await tracker.markEffectApplied()
 
         case let .typeText(text, target):
@@ -970,17 +1011,55 @@ public struct ActionExecutor: Sendable {
         pulse: Bool,
         context: StepContext
     ) async throws -> ScreenElement? {
+        try await mouse({ _ in primitive }, at: point, orElse: .nowhere, on: element, pulse: pulse, context: context)
+    }
+
+    /// Where else the mouse may act when another window is over the point.
+    private enum Elsewhere {
+        /// A place chosen by the person, by a picture or by what it means (a time on a bar) is that place or none.
+        case nowhere
+        /// Any part of the element does the same: its largest free one.
+        case freePart
+        /// Any place of the area turns the same wheel.
+        case anywhere
+    }
+
+    @discardableResult
+    private func mouse(
+        _ primitive: (Point) -> InputPrimitive,
+        at wanted: Point,
+        orElse elsewhere: Elsewhere,
+        on element: ScreenElement?,
+        pulse: Bool,
+        context: StepContext
+    ) async throws -> ScreenElement? {
+        var point = wanted
         try await bringTargetToFront(context.approvedTarget)
         await awaitPointer(at: point, pulse: pulse, context: context)
         try Task.checkCancellation()
         let live: ScreenElement?
-        do {
+        covered: do {
             live = try await confirmPoint(point, reaches: element)
-        } catch ApprovedElementError.covered(let id) where element != nil && Self.revealsByHovering(primitive) {
+        } catch ApprovedElementError.covered(let id) {
+            guard let element else { throw ApprovedElementError.covered(id) }
+            let pinned = try? await accessibility.pin(element)
+            let cover = if let pinned { await accessibility.windowCover(over: pinned) } else { WindowCover?.none }
+            let window = cover?.windows.first { $0.frame.contains(point) }
+            let hit = window == nil ? try? await accessibility.element(at: point) : nil
+            logCover(by: window == nil ? "element" : "window", role: hit?.rawRole, app: window == nil ? hit?.app : window?.app)
+            if let cover, window != nil || elsewhere == .anywhere {
+                let free = try await freePoint(of: pinned ?? element, instead: point, elsewhere, under: cover, id: id)
+                await awaitPointer(at: free, pulse: pulse, context: context)
+                try Task.checkCancellation()
+                // The same check, at the new place: what it refuses there is refused.
+                live = try await confirmPoint(free, reaches: element)
+                point = free
+                break covered
+            }
+            guard Self.revealsByHovering(primitive(point)) else { throw ApprovedElementError.covered(id) }
             // Only a passive surface of the same app that holds the control (the video under its own progress
             // bar) is worth a hover; a button, a field or a dialog in front means the target is really covered.
-            guard let element, let hit = try? await accessibility.element(at: point),
-                  Self.mayHideControls(hit, over: element) else { throw ApprovedElementError.covered(id) }
+            guard let hit, Self.mayHideControls(hit, over: element) else { throw ApprovedElementError.covered(id) }
             // Players and toolbars hide their controls until the pointer is over them: the progress bar of a video
             // is in the tree, but the hit test reaches the video above it (field test of 21/12/2026, 15h25: the
             // seek failed twice as "covered"). The pointer goes there first, with no button down, and the same
@@ -998,8 +1077,173 @@ public struct ActionExecutor: Sendable {
         }
         try Task.checkCancellation()
         await context.tracker.use(.mouse)
-        try await input.execute(primitive)
+        try await input.execute(primitive(point))
         return live
+    }
+
+    /// Another place of `element` for the mouse, out from under the windows over `point`. Throws when there is none, or
+    /// when one of them asks for an answer: that one is dealt with first, by the person.
+    private func freePoint(
+        of element: ScreenElement, instead point: Point, _ elsewhere: Elsewhere, under cover: WindowCover, id: ElementID
+    ) async throws -> Point {
+        let windows = cover.windows.map(\.frame)
+        guard let area = element.frame?.intersection(cover.home), Self.mayGoAround(cover, on: area) else {
+            throw TargetResolutionError.underWindow(id, hidden: [])
+        }
+        switch elsewhere {
+        case .nowhere:
+            break
+        case .freePart:
+            if let free = FreePart.point(of: area, under: windows),
+               !(await accessibility.isAnotherControl(at: free, inside: element)) { return free }
+            throw TargetResolutionError.underWindow(id, hidden: windows.filter { $0.intersection(area) != nil })
+        case .anywhere:
+            for place in FreePart.places(in: area, under: windows, near: point) {
+                try Task.checkCancellation()
+                if (try? await accessibility.pin(element, at: place)) != nil { return place }
+            }
+        }
+        guard windows.contains(where: { $0.contains(point) }) else { throw ApprovedElementError.covered(id) }
+        throw TargetResolutionError.underWindow(id, hidden: [])
+    }
+
+    /// Whether what is over `area` only floats there. A permission or password dialog, a password manager and anything
+    /// that waits for an answer stop the step, as before.
+    static func mayGoAround(_ cover: WindowCover, on area: Rect) -> Bool {
+        !cover.windows.contains { window in
+            window.frame.intersection(area) != nil && (window.asksForAnAnswer
+                || SurfaceClassifier.isSystemSecurityDialog(owner: window.app)
+                || SurfaceClassifier.isPasswordManagerSurface(app: window.app))
+        }
+    }
+
+    private static func isCover(_ error: any Error) -> Bool {
+        if case .covered? = error as? ApprovedElementError { return true }
+        if case .underWindow? = error as? TargetResolutionError { return true }
+        return false
+    }
+
+    /// Who is over the place, never what it says.
+    private func logCover(by what: String, role: String?, app: AppRef?) {
+        logSink?.log(.info, category: "ActionExecutor",
+                     "covered by=\(what) role=\(role ?? "-") app=\(app?.bundleID ?? app?.name ?? "-")")
+    }
+
+    // MARK: The media, by its bar
+
+    private static let barRead = Duration.milliseconds(25)
+    private static let barReads = 12
+
+    /// Takes the media to `goal` seconds by the steps of its progress bar: the bar's own increment, or an arrow key with
+    /// the focus on it. One step is sent, its size read, and the rest go together, never past what was asked. False with
+    /// the media where it was: the bar does not say or does not move, or the way is too long for steps.
+    private func moveMedia(by bar: ScreenElement, to goal: Int, context: StepContext) async throws -> Bool {
+        guard var live = try? await accessibility.pin(bar), let start = ScreenIntentResolver.position(of: live) else { return false }
+        var now = start
+        if abs(goal - now) > ProgressBarSteps.far {
+            guard let place = await freePlace(on: live, near: goal, from: now) else { return false }
+            try await mouse(.click(button: .left, at: place.point, count: 1), at: place.point, on: bar, pulse: true, context: context)
+            await context.tracker.markEffectApplied()
+            guard let read = try await position(of: bar, when: { abs($0 - place.second) <= place.slack }) else {
+                throw TargetResolutionError.seekUnconfirmed
+            }
+            now = read
+            live = try await accessibility.pin(bar)
+        }
+        if abs(goal - now) <= 1 { return true }
+        let forward = goal > now
+        let before = now
+        do {
+            try await step(live, of: bar, forward: forward, context: context)
+        } catch let error where !(error is CancellationError) && !Task.isCancelled {
+            // Not sent: the bar took neither.
+            logSink?.log(.info, category: "ActionExecutor", "bar steps sent=no")
+            if await context.tracker.snapshot().effectApplied { throw error }
+            return false
+        }
+        guard let read = try await position(of: bar, when: { ProgressBarSteps.size(from: before, to: $0, forward: forward) != nil }),
+              let size = ProgressBarSteps.size(from: before, to: read, forward: forward) else {
+            logSink?.log(.info, category: "ActionExecutor", "bar steps moved=no")
+            if await context.tracker.snapshot().effectApplied { throw TargetResolutionError.seekUnconfirmed }
+            return false
+        }
+        switch ProgressBarSteps.next(at: read, goal: goal, step: size, forward: forward) {
+        case .takeBack:
+            try await step(live, of: bar, forward: !forward, context: context)
+            logSink?.log(.info, category: "ActionExecutor", "bar steps size=\(size) taken back")
+            // After the click on the bar this is as near as its steps go.
+            return await context.tracker.snapshot().effectApplied
+        case let .go(more):
+            await context.tracker.markEffectApplied()
+            for _ in 0..<more {
+                try Task.checkCancellation()
+                try await step(live, of: bar, forward: forward, context: context)
+            }
+            let end = read + (forward ? 1 : -1) * more * size
+            guard try await position(of: bar, when: { forward ? $0 >= end - 1 : $0 <= end + 1 + more }) != nil else {
+                throw TargetResolutionError.seekUnconfirmed
+            }
+            logSink?.log(.info, category: "ActionExecutor", "bar steps size=\(size) count=\(more + 1)")
+            return true
+        }
+    }
+
+    /// The place of the bar nearest to `goal` that no window covers, when it is nearer than where the media is.
+    private func freePlace(on bar: ScreenElement, near goal: Int, from now: Int) async -> (point: Point, second: Int, slack: Int)? {
+        guard let frame = bar.frame, frame.size.width > 2,
+              let total = ScreenIntentResolver.timeShown(by: bar, in: [bar])?.total, total > 0,
+              let cover = await accessibility.windowCover(over: bar), Self.mayGoAround(cover, on: frame),
+              let point = FreePart.along(
+                  frame, nearest: frame.minX + Double(goal) / Double(total) * frame.size.width, under: cover.windows.map(\.frame))
+        else { return nil }
+        let second = Int(((point.x - frame.minX) / frame.size.width * Double(total)).rounded())
+        guard abs(goal - second) < abs(goal - now), abs(goal - second) <= ProgressBarSteps.far else { return nil }
+        // Two points of the bar, and the second or two the media plays meanwhile.
+        return (point, second, 3 + Int(2 * Double(total) / frame.size.width))
+    }
+
+    /// Reads the bar until it says what is expected; nil when it does not in time, or no longer can be read.
+    private func position(of bar: ScreenElement, when expected: (Int) -> Bool) async throws -> Int? {
+        for read in 0..<Self.barReads {
+            if read > 0 { try await clock.sleep(for: Self.barRead) }
+            try Task.checkCancellation()
+            guard let live = try? await accessibility.pin(bar), let now = ScreenIntentResolver.position(of: live) else { return nil }
+            if expected(now) { return now }
+        }
+        return nil
+    }
+
+    /// One step of the bar. A bar that offers none gets the arrow key, and only while it holds the focus.
+    private func step(_ live: ScreenElement, of bar: ScreenElement, forward: Bool, context: StepContext) async throws {
+        let action = forward ? "AXIncrement" : "AXDecrement"
+        if live.actions.contains(action) {
+            await context.tracker.use(.accessibility)
+            do {
+                return try await accessibility.perform(action, on: live.id)
+            } catch VersaillesError.timeout {
+                return // It may have worked: the bar says.
+            } catch AccessibilityActionError.unconfirmed {
+                return
+            } catch VersaillesError.unsupported {
+                // Offered and refused: the key.
+            }
+        }
+        try await bringTargetToFront(bar)
+        var focused = try await accessibility.pin(bar)
+        if !(await holdsFocus(focused)) {
+            await context.tracker.use(.accessibility)
+            try await accessibility.focus(focused.id)
+            for _ in 0..<Self.focusPolls {
+                focused = try await accessibility.pin(bar)
+                if await holdsFocus(focused) { break }
+                try await clock.sleep(for: Self.frontPoll)
+            }
+        }
+        guard await holdsFocus(focused) else { throw TargetResolutionError.focusMoved(bar.id) }
+        try await requireFront(bar)
+        try Task.checkCancellation()
+        await context.tracker.use(.keys)
+        try await input.execute(.press(KeyCombo(key: forward ? "right" : "left")))
     }
 
     /// How long a hover gets to bring hidden controls back before the click is checked again.
@@ -1178,8 +1422,9 @@ public struct ActionExecutor: Sendable {
         )
         try Task.checkCancellation()
         try await mouse(
-            .click(button: button, at: point, count: count),
+            { .click(button: button, at: $0, count: count) },
             at: point,
+            orElse: .freePart,
             on: element,
             pulse: true,
             context: context
@@ -1605,6 +1850,9 @@ public struct ActionExecutor: Sendable {
     /// The click was not sent because something else is drawn where it would land.
     static func isCovered(_ reason: String) -> Bool { reason.hasPrefix(coveredReason) }
     private static let coveredReason = "Approved element is covered at the click position"
+    /// The same, by another window: the pointer over the target would bring nothing back.
+    static func isUnderWindow(_ reason: String) -> Bool { reason.hasPrefix(coveredReason + byWindow) }
+    private static let byWindow = " by another window"
 
     /// Whether `reason` is the failure of `confirmWritten`.
     static func isTextNotKept(_ reason: String) -> Bool {
@@ -1832,6 +2080,8 @@ public struct ActionExecutor: Sendable {
         }
         if let resolutionError = error as? TargetResolutionError {
             switch resolutionError {
+            case let .underWindow(id, _):
+                return "\(coveredReason)\(byWindow): \(id.rawValue)"
             case let .targetNotApproved(id):
                 return "Element was not approved for this action: \(id.rawValue)"
             case let .clickNotSent(id, action, reason):

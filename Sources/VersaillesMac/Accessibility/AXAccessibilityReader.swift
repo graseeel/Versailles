@@ -219,6 +219,57 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         return front.frame
     }
 
+    public func windowCover(over element: ScreenElement) async -> WindowCover? {
+        guard let app = element.app, app.pid != ownProcessID, let handle = try? handle(for: element.id) else { return nil }
+        let attributes = AXAttributeReader(messagingTimeout: axMessagingTimeout)
+        let window = attributes.string(handle, "AXRole") == "AXWindow" ? handle : attributes.element(handle, "AXWindow")
+        guard let home = window.flatMap({ attributes.frame(of: $0) }) else { return nil }
+        return await windowCover(of: app) { $0.ownerPID == app.pid && WindowStack.isSame($0.frame, home) }
+    }
+
+    public func windowCover(overFrontWindowOf app: AppRef) async -> WindowCover? {
+        guard app.pid != ownProcessID else { return nil }
+        return await windowCover(of: app) { $0.layer == 0 && $0.alpha > 0 && $0.ownerPID == app.pid }
+    }
+
+    public func isAnotherControl(at point: Point, inside element: ScreenElement) async -> Bool {
+        guard let app = element.app, app.pid != ownProcessID, let handle = try? handle(for: element.id),
+              let hit = try? copyHit(AXUIElementCreateApplication(app.pid), at: point) else { return true }
+        let attributes = AXAttributeReader(messagingTimeout: axMessagingTimeout)
+        return AccessibilityAncestry.isOfAnotherControl(
+            hit, inside: handle, parent: { attributes.element($0, "AXParent") }, isSame: { CFEqual($0, $1) },
+            isControl: { AccessibilityRoleMapper.role(rawRole: attributes.string($0, "AXRole")).isControl })
+    }
+
+    private func windowCover(
+        of app: AppRef, home isHome: (OwnProcessAccessibility.WindowInfo) -> Bool
+    ) async -> WindowCover? {
+        guard let windows = await environment.windowsFrontToBack(), let index = windows.firstIndex(where: isHome) else { return nil }
+        let home = windows[index]
+        let over = await WindowStack.takingTheMouse(
+            over: home.frame, in: Array(windows[..<index]), below: Array(windows[index...]),
+            screens: await environment.displayFrames(), ownPID: ownProcessID, mouseTarget: environment.windowTakingTheMouse)
+        // Our own ones that take the mouse count wherever they are, as in the check of the point.
+        let own = await environment.clickableOwnWindows().filter { $0.frame.intersection(home.frame) != nil }
+        let attributes = AXAttributeReader(messagingTimeout: axMessagingTimeout)
+        lazy var known = attributes.elements(AXUIElementCreateApplication(app.pid), "AXWindows").map { window in
+            (frame: attributes.frame(of: window), isModal: attributes.bool(window, "AXModal", default: false),
+             subrole: attributes.string(window, "AXSubrole"))
+        }
+        return WindowCover(home: home.frame, windows: over.map { window in
+            var asks = window.layer == WindowStack.modalLayer
+            if window.ownerPID == app.pid, !asks {
+                // Over its own page an application shows floating windows, and also sheets and dialogs. A sheet is not
+                // among the windows it names; what is neither named nor floating is taken for one.
+                let named = known.first { $0.frame.map { WindowStack.isSame($0, window.frame) } == true }
+                asks = named?.isModal == true || named?.subrole == "AXSystemDialog"
+                    || (window.layer == 0 && (named == nil || named?.subrole == "AXDialog"))
+            }
+            let owner = WindowStack.owner(of: window)
+            return WindowCover.Window(frame: window.frame, app: owner, asksForAnAnswer: asks || owner == nil)
+        } + own.map { WindowCover.Window(frame: $0.frame, app: nil) })
+    }
+
     /// Returns the frontmost application, reporting Versailles itself as `.ownProcess` rather than nil.
     public func frontmostResolution() async throws -> FrontmostResolution {
         await resolveFrontmost()

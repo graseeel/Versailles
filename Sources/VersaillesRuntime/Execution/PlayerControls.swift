@@ -121,6 +121,9 @@ enum PlayerControls {
                              app: snapshot.app)
     }
 
+    static let underWindowNote = "Another window is drawn over the player's control, so it cannot be clicked, and the control "
+        + "did not move by itself. Nothing was changed. Find another way, or say it cannot be done."
+
     /// For the model that takes the request over.
     static let coveredNote = "The click on the player's control was refused twice because something else is drawn over it, also "
         + "after moving the pointer over the player. Nothing was changed. Find another way, or say it cannot be done."

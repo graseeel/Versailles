@@ -293,6 +293,8 @@ public struct ScreenIntentResolver: Sendable {
     // MARK: - Reading the time of the media
 
     private static let seekMark = "versailles.seek "
+    /// A part of the whole ("metade"): known in seconds too, but a click there is not read back.
+    private static let placeMark = "versailles.place "
 
     /// Marks a click that moves the media to a time, when the bar can be read back to check it.
     static func seekRationale(for intent: ScreenIntent, on snapshot: AccessibilitySnapshot?) -> String? {
@@ -303,12 +305,26 @@ public struct ScreenIntentResolver: Sendable {
         switch intent {
         case let .seekTo(seconds): return seekMark + String(min(max(seconds, 0), time.total))
         case let .skip(seconds): return seekMark + String(min(max(time.current + seconds, 0), time.total))
+        case let .seek(fraction) where fraction.isFinite:
+            return placeMark + String(Int((min(max(fraction, 0), 1) * Double(time.total)).rounded()))
         default: return nil
         }
     }
 
+    /// Where the one progress bar on screen says the media is.
+    static func mediaPosition(in snapshot: AccessibilitySnapshot?) -> Int? {
+        let elements = snapshot?.elements ?? []
+        guard case let .chosen(slider) = progressSlider(in: elements) else { return nil }
+        return timeShown(by: slider, in: elements)?.current
+    }
+
     static func seekTarget(of rationale: String?) -> Int? {
         rationale.flatMap { $0.hasPrefix(seekMark) ? Int($0.dropFirst(seekMark.count)) : nil }
+    }
+
+    /// The second a click on the bar is for, whether or not it is read back.
+    static func barGoal(of rationale: String?) -> Int? {
+        seekTarget(of: rationale) ?? rationale.flatMap { $0.hasPrefix(placeMark) ? Int($0.dropFirst(placeMark.count)) : nil }
     }
 
     /// Where a progress bar says the media is, in seconds: in its own words, or by its number between its ends.

@@ -1182,6 +1182,10 @@ public struct ActionExecutor: Sendable {
     /// the media where it was: the bar does not say or does not move, or the way is too long for steps.
     private func moveMedia(by bar: ScreenElement, to goal: Int, context: StepContext) async throws -> Bool {
         guard var live = try? await accessibility.pin(bar), let start = ScreenIntentResolver.position(of: live) else { return false }
+        // Over the bar, what waits for an answer comes first, and a key could be meant for it.
+        if let frame = live.frame, let cover = await accessibility.windowCover(over: live), !Self.mayGoAround(cover, on: frame) {
+            return false
+        }
         var now = start
         if abs(goal - now) > ProgressBarSteps.far {
             guard let place = await freePlace(on: live, near: goal, from: now) else { return false }
@@ -1821,14 +1825,20 @@ public struct ActionExecutor: Sendable {
     /// Selects everything in `field`, so that the next text typed takes its place. The same checks as for any key come right
     /// before it: elsewhere the shortcut would select a page or a whole list.
     /// Returns the field where it was done.
-    private func selectAll(in field: ScreenElement, context: StepContext) async throws -> ScreenElement {
+    /// `isReplacement`: `field` is already the one the page put in the place of the approved one.
+    private func selectAll(
+        in field: ScreenElement, isReplacement: Bool = false, context: StepContext
+    ) async throws -> ScreenElement {
         // B: `write` refuses it too, but that is after the shortcut.
         guard context.approvedTarget?.app != nil else { throw TargetResolutionError.noApplicationForField }
         try await bringTargetToFront(context.approvedTarget)
         let focused = try await awaitFocus(field, sameElement: true)
-        // The step was judged on a field that looked empty: nobody was asked about a text that shows up now. Only a search on
-        // one line is typed over all the time.
-        if context.approvedTarget?.value?.isEmpty == true, focused.value?.isEmpty == false,
+        // The step was judged on a field that looked empty, or on another field's text: nobody was asked about a text that
+        // shows up now. Only a search on one line is typed over all the time.
+        let seen = context.approvedTarget?.value
+        let isAnotherText = (isReplacement || focused.id != field.id)
+            && !ElementIdentity.isSameValue(seen, focused.value, approvedIsRedacted: true)
+        if focused.value?.isEmpty == false, seen?.isEmpty == true || isAnotherText,
            !FieldFinder.isSearch(focused) || ExistingTextProtection.isMultiline(focused) {
             throw VersaillesError.invalidInput(ExistingTextProtection.unseenTextReason)
         }
@@ -1987,7 +1997,7 @@ public struct ActionExecutor: Sendable {
         let acts = groups.contains { $0.contains(where: \.isWhitespace) }
         var focused = try await awaitFocus(field, sameElement: acts)
         if Self.needsSelecting(focused, insteadOf: field, replaces: replaces) {
-            focused = try await selectAll(in: focused, context: context)
+            focused = try await selectAll(in: focused, isReplacement: true, context: context)
         }
         await context.tracker.use(.keys)
         for (index, group) in groups.enumerated() {

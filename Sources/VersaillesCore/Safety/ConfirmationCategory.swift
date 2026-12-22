@@ -225,6 +225,11 @@ public enum ConfirmationCategoryPolicy {
         }
         // A value that was not read may be there.
         if step.replacesFieldText, field.value?.isEmpty != true { return true }
+        return isPaymentDetail(field)
+    }
+
+    /// Whether a field says how much is paid, or to whom, by its own name.
+    public static func isPaymentDetail(_ field: ScreenElement) -> Bool {
         let names = SafetyTextAnalysis.normalized([field.title, field.label, field.placeholder].compactMap { $0 }.joined(separator: " "))
         return SafetyTextAnalysis.containsAnyTerm(names, paymentFields)
     }

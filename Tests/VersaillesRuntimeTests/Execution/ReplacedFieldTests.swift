@@ -246,6 +246,46 @@ struct ReplacedFieldTests {
         }
     }
 
+    /// The approved field held something else, or could not be read: what the new one holds is still a text nobody saw.
+    @Test("nor is a text other than the one the approved field showed", arguments: [String?.none, "Oi"], [TypingMode.fastTyping, .paste])
+    func anotherTextIsKept(_ before: String?, mode: TypingMode) async {
+        let old = Self.field("old", "Assunto", subrole: nil, value: before)
+        var new = old
+        (new.id, new.value) = (ElementID(rawValue: "new"), "Contrato de aluguel")
+        let page = FieldSwappingPage(old, becomes: new, .onFocus)
+        #expect(await Self.run(page, old, mode: mode).outcome != .success)
+        #expect(page.keys.isEmpty && page.value(of: "new") == "Contrato de aluguel")
+    }
+
+    /// The same text is the one that was seen, also when the screen reading had hidden a part of it.
+    @Test("the text the approved field showed is typed over", arguments: ["Oi", "Falar com ana@example.com"])
+    func theSameTextIsReplaced(_ text: String) async {
+        let old = Self.field("old", "Assunto", subrole: nil, value: PrivacyRedactor().redactText(text).text)
+        var new = old
+        (new.id, new.value) = (ElementID(rawValue: "new"), text)
+        let page = FieldSwappingPage(old, becomes: new, .onFocus)
+        #expect(await Self.run(page, old).outcome == .success)
+        #expect(page.value(of: "new") == "cachorro")
+    }
+
+    /// How much is paid, and to whom: only the field that was asked for by that name.
+    @Test("a payment's field takes the place of no other one", arguments: [
+        "Valor", "Valor do Pix", "Quantia", "Agência", "Favorecido", "Amount",
+    ])
+    func paymentFieldIsNoSuccessor(_ label: String) async {
+        for old in [Self.field("old", "Comentário", subrole: nil), Self.old, Self.field("old", "Número da conta", subrole: nil)] {
+            let page = FieldSwappingPage(old, becomes: Self.field("new", label, subrole: nil), .onFocus)
+            #expect(await Self.run(page, old).outcome != .success)
+            #expect(page.keys.isEmpty && page.value(of: "new") == "")
+        }
+        let same = Self.field("old", label, subrole: nil)
+        var next = same
+        next.id = ElementID(rawValue: "new")
+        let page = FieldSwappingPage(same, becomes: next, .onFocus)
+        #expect(await Self.run(page, same, text: "500").outcome == .success)
+        #expect(page.value(of: "new") == "500")
+    }
+
     static let refused: [ScreenElement] = [
         field("new", "Assunto", frame: elsewhere),
         field("new", subrole: "AXSecureTextField"),

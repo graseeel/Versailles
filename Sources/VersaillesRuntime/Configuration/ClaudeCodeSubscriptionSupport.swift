@@ -117,7 +117,7 @@ enum ClaudeCodeSubscriptionSupport {
     static func report(_ entry: ConfiguredProvider, error: ClaudeCodeError) -> ProviderConnectionReport {
         ProviderConnectionReport(
             providerID: entry.id, isSuccess: false, failure: failure(for: error),
-            messagePtBR: error.message(preferredLanguages: ["pt-BR"])
+            messagePtBR: error.message()
         )
     }
 
@@ -132,7 +132,7 @@ enum ClaudeCodeSubscriptionSupport {
         case .ready:
             return ProviderConnectionReport(
                 providerID: entry.id, isSuccess: true,
-                messagePtBR: "O Claude Code está instalado e conectado."
+                messagePtBR: appText("O Claude Code está instalado e conectado.", "Claude Code is installed and connected.")
             )
         }
     }

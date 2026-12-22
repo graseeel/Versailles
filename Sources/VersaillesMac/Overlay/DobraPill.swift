@@ -400,23 +400,23 @@ struct DobraButtons: View {
                 Button { respond(false) } label: {
                     RoundedRectangle(cornerRadius: 3).frame(width: 12, height: 12).frame(width: 36)
                 }
-                .accessibilityLabel("Parar")
+                .accessibilityLabel(PillButtons.stop)
                 .opacity(visible ? 1 : 0)
             case .dismiss:
                 Button { respond(false) } label: {
                     Image(systemName: "xmark").frame(width: 36)
                 }
-                .accessibilityLabel("Fechar")
+                .accessibilityLabel(PillButtons.close)
                 .opacity(visible ? 1 : 0)
             case .retry:
                 Group {
-                    Button("Tentar de novo") { respond(true) }
+                    Button(PillButtons.retry) { respond(true) }
                         .buttonStyle(PillButton(width: 124, palette: palette))
                     Button { respond(false) } label: {
                         Image(systemName: "xmark").frame(width: 36)
                     }
                     .buttonStyle(PillButton(width: 36, palette: palette))
-                    .accessibilityLabel("Fechar")
+                    .accessibilityLabel(PillButtons.close)
                 }
                 .opacity(visible ? 1 : 0)
             case .confirmation(let summary):
@@ -440,10 +440,10 @@ struct DobraButtons: View {
                     }
                 }
                 Group {
-                    Text("Cancelar")
+                    Text(PillButtons.cancel)
                         .modifier(PillLabel(width: 90, palette: palette))
                         .overlay { ConfirmationClick { respond(false) } }
-                    Text("Confirmar")
+                    Text(PillButtons.confirm)
                         .modifier(PillLabel(width: 100, primary: true, palette: palette))
                         .overlay { ConfirmationClick { respond(true) } }
                 }
@@ -488,4 +488,13 @@ private struct PillLabel: ViewModifier {
             .contentShape(Capsule())
             .onHover { hover = $0 }
     }
+}
+
+/// Read once: the pill redraws many times a second.
+private enum PillButtons {
+    static let stop = appText("Parar", "Stop")
+    static let close = appText("Fechar", "Close")
+    static let retry = appText("Tentar de novo", "Try Again")
+    static let cancel = appText("Cancelar", "Cancel")
+    static let confirm = appText("Confirmar", "Confirm")
 }

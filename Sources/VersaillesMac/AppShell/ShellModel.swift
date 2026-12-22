@@ -32,8 +32,9 @@ public final class ShellModel {
     private let appleSpeechAssets: AppleSpeechAssets
     /// Set once the Apple model for the voice language was seen installed, so the shortcut does not ask the system every time.
     private var appleModelVerified = false
-    /// The language the recognizer is asked for today (the same one `prewarmVoice` and the invocation use).
-    private static let voiceLanguage = "pt-BR"
+    /// The language the recognizer is asked for (the same one `prewarmVoice` and the invocation use).
+    private var voiceLanguage: String { speechLanguage.locale() }
+    private(set) var speechLanguage: SpeechLanguage
     private(set) var rows: [PermissionItemState] = []
     private(set) var recommendation: SpeechRecommendation?
     private(set) var descriptor: OnboardingStepDescriptor?
@@ -88,6 +89,7 @@ public final class ShellModel {
         self.onMute = onMute
         self.appleSpeechAssets = appleSpeechAssets
         silent = defaults.bool(forKey: "Versailles.silent")
+        speechLanguage = .current(in: defaults)
         factory = ProviderFactory(secretStore: secrets, transport: transport, platformFactories: factories,
                                   claudeCodeConsent: ClaudeCodeRiskConsent(defaults: defaults))
         flow = OnboardingFlow(permissions: permissions, hardware: hardware, secretStore: secrets,
@@ -106,6 +108,8 @@ public final class ShellModel {
         do {
             configuration = try store.loadIfPresent() ?? .defaults
             _ = try await flow.restoreIfPresent()
+            // The system language, never the one a past launch saved.
+            await flow.setLocale(.system())
             if configuration.providers.contains(where: { $0.type == .chatGPTSubscription }) {
                 await chatGPT.load()
             }
@@ -123,7 +127,7 @@ public final class ShellModel {
                 do { try shortcut.register(state.globalShortcut) }
                 catch {
                     ShortcutTrace.log("load: shortcut not registered: \(ShortcutTrace.describe(error))", level: .error)
-                    notice = "Atalho indisponível. Escolha outra combinação."
+                    notice = appText("Atalho indisponível. Escolha outra combinação.", "Shortcut unavailable. Choose another combination.")
                 }
             } else {
                 ShortcutTrace.log("load: shortcut not registered: onboarding before the shortcut step", level: .warning)
@@ -133,7 +137,7 @@ public final class ShellModel {
             ShortcutTrace.log("load failed: \(ShortcutTrace.describe(error))", level: .error)
             ready = false
             await FailureReportingModel.shared.recordSettingsFailure(code: "settings.load")
-            notice = "Não foi possível ler os ajustes. Confira os arquivos de configuração e tente novamente."
+            notice = appText("Não foi possível ler os ajustes. Confira os arquivos de configuração e tente novamente.", "Couldn't read the settings. Check the configuration files and try again.")
         }
     }
 
@@ -179,10 +183,9 @@ public final class ShellModel {
 
     /// Short line shown when a request came back without granting, in the system language.
     static func silentRequestNotice(preferredLanguages: [String]) -> String {
-        if preferredLanguages.first?.lowercased().hasPrefix("pt") == true {
-            return "O macOS não mostrou o aviso. Remova o Versailles antigo da lista com − e adicione de novo com +."
-        }
-        return "macOS did not show the prompt. Remove the old Versailles from the list with − and add it again with +."
+        appText("O macOS não mostrou o aviso. Remova o Versailles antigo da lista com − e adicione de novo com +.",
+                "macOS did not show the prompt. Remove the old Versailles from the list with − and add it again with +.",
+                preferredLanguages: preferredLanguages)
     }
 
     func perform(_ work: @escaping @MainActor () async throws -> Void) {
@@ -195,10 +198,10 @@ public final class ShellModel {
                 try await work()
                 try await flow.persist()
             } catch is GlobalShortcut.ShortcutError {
-                notice = "Atalho inválido ou em uso. Tente outra combinação."
+                notice = appText("Atalho inválido ou em uso. Tente outra combinação.", "Shortcut invalid or already in use. Try another combination.")
             } catch {
                 await FailureReportingModel.shared.recordSettingsFailure(code: "settings.save")
-                notice = "Não foi possível salvar. Confira os dados, as permissões e o acesso às Chaves."
+                notice = appText("Não foi possível salvar. Confira os dados, as permissões e o acesso às Chaves.", "Couldn't save. Check the details, the permissions, and access to the keychain.")
             }
             await update()
         }
@@ -220,7 +223,7 @@ public final class ShellModel {
         if state.currentStep == .providers { await inspectProviders() }
         if state.currentStep == .shortcutAndDemo {
             do { try shortcut.register(state.globalShortcut) }
-            catch { notice = "Atalho indisponível. Escolha outra combinação." }
+            catch { notice = appText("Atalho indisponível. Escolha outra combinação.", "Shortcut unavailable. Choose another combination.") }
         }
     }
 
@@ -238,13 +241,13 @@ public final class ShellModel {
         if option == .parakeetLocal {
             do { try await parakeet.prepare() }
             catch is CancellationError {
-                notice = "Preparação cancelada. O modelo continua neste Mac."
+                notice = appText("Preparação cancelada. O modelo continua neste Mac.", "Preparation canceled. The model is still on this Mac.")
                 return
             } catch ParakeetControl.PreparationError.timedOut {
-                notice = "A preparação passou de um minuto. Tente de novo ou escolha outra voz."
+                notice = appText("A preparação passou de um minuto. Tente de novo ou escolha outra voz.", "Preparation took more than a minute. Try again or choose another voice.")
                 return
             } catch {
-                notice = "Não foi possível preparar o Parakeet Ultra. Confira o modelo e tente novamente."
+                notice = appText("Não foi possível preparar o Parakeet Ultra. Confira o modelo e tente novamente.", "Couldn't prepare Parakeet Ultra. Check the model and try again.")
                 return
             }
         }
@@ -258,15 +261,15 @@ public final class ShellModel {
     /// The person just picked the Apple voice: if the model for the language is not installed, asks the system
     /// to download it the normal way. The choice stays either way; the notice says what happened.
     private func prepareAppleModel() async {
-        let language = Self.voiceLanguage
+        let language = voiceLanguage
         switch await appleSpeechAssets.readiness(language) {
         case .needsDownload:
-            notice = "Baixando o modelo da Apple para \(language)…"
+            notice = appText("Baixando o modelo da Apple para \(language)…", "Downloading Apple's model for \(language)…")
             do {
                 let result = try await appleSpeechAssets.install(language)
                 appleModelVerified = result == .ready
                 notice = result == .ready || result == .unknown
-                    ? "Modelo da Apple para \(language) pronto."
+                    ? appText("Modelo da Apple para \(language) pronto.", "Apple's model for \(language) is ready.")
                     : VoiceProblem.appleModelDownloadFailed(language).message()
             } catch {
                 notice = VoiceProblem.appleModelDownloadFailed(language).message()
@@ -281,6 +284,17 @@ public final class ShellModel {
         case .unknown:
             break
         }
+    }
+
+    /// Saved at once; the next request, answer and call by voice use it.
+    func setSpeechLanguage(_ language: SpeechLanguage) async {
+        let before = voiceLanguage
+        speechLanguage = language
+        defaults.set(language.rawValue, forKey: SpeechLanguage.defaultsKey)
+        guard voiceLanguage != before else { return }
+        appleModelVerified = false
+        if state.selectedSpeechEngine == .appleSpeech, !state.skippedSteps.contains(.voice) { await prepareAppleModel() }
+        wake.speechLanguageChanged()
     }
 
     func mute(_ enabled: Bool) {
@@ -306,7 +320,7 @@ public final class ShellModel {
             throw error
         }
         await update()
-        notice = "Atalho ativo."
+        notice = appText("Atalho ativo.", "Shortcut on.")
     }
 
     func testDemo() async throws {
@@ -325,7 +339,7 @@ public final class ShellModel {
         }
         try await flow.markDemoCompleted()
         await update()
-        notice = "A Calculadora foi aberta pelo Versailles."
+        notice = appText("A Calculadora foi aberta pelo Versailles.", "Versailles opened Calculator.")
     }
 
     func skipDemo() async throws {
@@ -334,7 +348,7 @@ public final class ShellModel {
         }
         try await flow.skipDemo()
         await update()
-        notice = "Teste pulado. Você pode refazê-lo em Ajustes, na aba Atalho."
+        notice = appText("Teste pulado. Você pode refazê-lo em Ajustes, na aba Atalho.", "Test skipped. You can run it again in Settings, on the Shortcut tab.")
     }
 
     private func chatGPTAccountChanged() async {
@@ -345,7 +359,7 @@ public final class ShellModel {
         await refreshConnectionStatuses()
         await inspectProviders()
         do { try await flow.persist() }
-        catch { notice = "Não foi possível atualizar o estado da conexão do ChatGPT." }
+        catch { notice = appText("Não foi possível atualizar o estado da conexão do ChatGPT.", "Couldn't update the ChatGPT connection status.") }
     }
 
     func availableModels(_ entry: ConfiguredProvider, key: Secret?) async -> [String] {
@@ -363,7 +377,7 @@ public final class ShellModel {
         case .unavailable(let report):
             notice = report.messagePtBR
         default:
-            notice = "Lista indisponível. Digite o modelo."
+            notice = appText("Lista indisponível. Digite o modelo.", "List unavailable. Enter the model.")
         }
         if configuration.providers.contains(where: { $0.id == entry.id }) {
             modelListErrors[entry.id] = notice
@@ -393,7 +407,7 @@ public final class ShellModel {
 
     func presentConnectionReport(_ report: ProviderConnectionReport?) async {
         await refreshConnectionStatuses()
-        notice = report?.messagePtBR ?? "Provedor indisponível."
+        notice = report?.messagePtBR ?? appText("Provedor indisponível.", "Provider unavailable.")
         guard let report, report.failure != .cancelled, report.failure != .noFreeEndpoint else { return }
         modelListErrors[report.providerID] = nil
         connectionErrors[report.providerID] = report.isSuccess ? nil : report.messagePtBR
@@ -442,7 +456,7 @@ public final class ShellModel {
         await refreshConnectionStatuses(afterSaving: entry.id)
         modelListErrors[entry.id] = nil
         await inspectProviders()
-        notice = "Ajustes do provedor salvos."
+        notice = appText("Ajustes do provedor salvos.", "Provider settings saved.")
     }
 
     func test(_ entry: ConfiguredProvider) async {
@@ -450,10 +464,10 @@ public final class ShellModel {
         await refreshConnectionStatuses()
         switch result {
         case .passed:
-            notice = "Provedor pronto na verificação local. A API não foi consultada."
+            notice = appText("Provedor pronto na verificação local. A API não foi consultada.", "Provider ready in the local check. The API wasn't contacted.")
             if connectionStatuses[entry.id]?.state != .failed { connectionErrors[entry.id] = nil }
         default:
-            notice = "Provedor indisponível. Confira a chave e se ele está ativo."
+            notice = appText("Provedor indisponível. Confira a chave e se ele está ativo.", "Provider unavailable. Check the key and whether it's turned on.")
             connectionErrors[entry.id] = notice
         }
     }
@@ -472,10 +486,10 @@ public final class ShellModel {
 
     /// Starts getting the chosen recognizer ready (model load, assets). Called the moment the
     /// shortcut is pressed so it overlaps with permission checks and the person speaking.
-    public func prewarmVoice(locale: String = "pt-BR") async {
+    public func prewarmVoice() async {
         guard let providers = try? await resolveVoiceProviders(),
               let speech = providers.0 as? any SpeechPrewarming, !Task.isCancelled else { return }
-        await speech.prepareForListening(locale: locale)
+        await speech.prepareForListening(locale: voiceLanguage)
     }
 
     /// The press that prepared the recognizer did not become speech (a tap that types, or a microphone that is not
@@ -539,7 +553,7 @@ public final class ShellModel {
 
     private func requireAppleModel() async throws {
         guard !appleModelVerified else { return }
-        let language = Self.voiceLanguage
+        let language = voiceLanguage
         switch await appleSpeechAssets.readiness(language) {
         case .ready: appleModelVerified = true
         case .unknown: break

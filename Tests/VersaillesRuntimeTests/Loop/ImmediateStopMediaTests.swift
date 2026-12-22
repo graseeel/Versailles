@@ -21,7 +21,7 @@ struct ImmediateStopMediaTests {
     }
 
     static func voiceInterrupted(_ harness: LoopTestHarness) async -> Bool {
-        await harness.overlay.states.contains { $0.0 == .interrupted && $0.1 == "Interrompido (voz)" }
+        await harness.overlay.states.contains { $0.0 == .interrupted && $0.1 == appText("Interrompido (voz)", "Interrupted (voice)") }
     }
 
     static func say(_ text: String, to harness: LoopTestHarness) async {

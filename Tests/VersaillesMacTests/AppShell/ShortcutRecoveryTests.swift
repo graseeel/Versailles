@@ -110,8 +110,8 @@ struct ShortcutRecoveryTests {
         controller.open()
         await waitUntil { model.phase == .failed }
         #expect(model.phase == .failed)
-        #expect(model.announcement == "Não foi possível abrir o microfone.")
-        #expect(reported == "Não foi possível abrir o microfone.")
+        #expect(model.announcement == appText("Não foi possível abrir o microfone.", "Couldn't open the microphone."))
+        #expect(reported == appText("Não foi possível abrir o microfone.", "Couldn't open the microphone."))
         #expect(controller.isActive)
         #expect(controller.isShowingFailure)
         #expect(!controller.hasIdleTimer)
@@ -176,7 +176,7 @@ struct ShortcutRecoveryTests {
         // Reopening works, the error is gone, and a new opening forgets the stopped session.
         controller.open(voiceSkippedInOnboarding: true)
         #expect(model.phase == .typing)
-        #expect(model.announcement != "Não foi possível abrir o microfone.")
+        #expect(model.announcement != appText("Não foi possível abrir o microfone.", "Couldn't open the microphone."))
         controller.cancel()
     }
 
@@ -194,7 +194,7 @@ struct ShortcutRecoveryTests {
         voice.emit(.endpointReached)
         await waitUntil { model.phase == .failed }
         #expect(model.phase == .failed)
-        #expect(model.announcement == "Não entendi o pedido. Tente de novo.")
+        #expect(model.announcement == appText("Não entendi o pedido. Tente de novo.", "I didn't understand the request. Try again."))
         #expect(await coordinator.turns == 0)
         // Late voice events cannot reopen anything while the error shows.
         voice.emit(.userSpeechStarted)
@@ -218,7 +218,7 @@ struct ShortcutRecoveryTests {
             present: {}, dismiss: { dismissed += 1 }, announce: { _ in })
         controller.open()
         await waitUntil { model.phase == .failed }
-        #expect(model.announcement == "Não ouvi nenhum pedido. Segure o atalho e fale de novo.")
+        #expect(model.announcement == appText("Não ouvi nenhum pedido. Segure o atalho e fale de novo.", "I didn't hear a request. Hold the shortcut and speak again."))
         await hold.expireAll()
         await waitUntil { model.phase == .hidden }
         #expect(model.phase == .hidden)
@@ -248,7 +248,7 @@ struct ShortcutRecoveryTests {
         voice.emit(.userSpeechStarted)
         await waitUntil { model.phase == .failed }
         #expect(model.phase == .failed)
-        #expect(model.announcement == "A transcrição não respondeu. Tente de novo.")
+        #expect(model.announcement == appText("A transcrição não respondeu. Tente de novo.", "Transcription didn't respond. Try again."))
         controller.shortcutPressed()
         #expect(model.phase == .typing)
         controller.cancel()
@@ -269,7 +269,7 @@ struct ShortcutRecoveryTests {
         // The start hangs; the limit runs out now, however slow the machine is.
         await clock.expireAll()
         await waitUntil { model.phase == .failed }
-        #expect(model.announcement == "O microfone não respondeu. Tente de novo.")
+        #expect(model.announcement == appText("O microfone não respondeu. Tente de novo.", "The microphone didn't respond. Try again."))
         controller.shortcutPressed()
         #expect(model.phase == .typing)
         controller.cancel()
@@ -284,7 +284,7 @@ struct ShortcutRecoveryTests {
             watchdogSleep: UnexercisedClocks.watchdogSleep, present: {}, dismiss: {}, announce: { _ in })
         controller.open()
         await waitUntil { model.phase == .failed }
-        #expect(model.announcement == "O microfone não abriu. Tente de novo.")
+        #expect(model.announcement == appText("O microfone não abriu. Tente de novo.", "The microphone didn't open. Try again."))
         controller.cancel()
         #expect(model.phase == .hidden)
     }
@@ -302,7 +302,7 @@ struct ShortcutRecoveryTests {
         await waitUntil { controller.microphoneListeningForTesting }
         await clock.expireAll()
         await waitUntil { model.phase == .failed }
-        #expect(model.announcement == "O microfone não está mandando som. Confira a entrada de áudio.")
+        #expect(model.announcement == appText("O microfone não está mandando som. Confira a entrada de áudio.", "No sound is coming from the microphone. Check the audio input."))
         controller.cancel()
     }
 

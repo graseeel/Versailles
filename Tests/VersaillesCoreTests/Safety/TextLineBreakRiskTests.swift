@@ -58,11 +58,11 @@ private func evaluate(_ action: Action, origin: ActionOrigin, flows: Set<Sensiti
 @Test func confirmationSaysReturnWillBePressedAndHowManyTimes() {
     let field = messagingField().id
     let once = evaluate(.typeText(text: "oi\n", into: .element(field)), origin: .planner)
-    #expect(once.summary.contains("apertar Return"))
-    #expect(!once.summary.contains("vezes"))
+    #expect(once.summary.contains(localizedText("apertar Return", "press Return")))
+    #expect(!once.summary.contains(localizedText("vezes", "times")))
 
     let thrice = evaluate(.typeText(text: "a\nb\r\nc\r", into: .element(field)), origin: .planner)
-    #expect(thrice.summary.contains("apertar Return 3 vezes"))
+    #expect(thrice.summary.contains(localizedText("apertar Return 3 vezes", "press Return 3 times")))
     // The text is shown on one line, never with its line breaks.
     #expect(!thrice.summary.contains("a\nb"))
 }

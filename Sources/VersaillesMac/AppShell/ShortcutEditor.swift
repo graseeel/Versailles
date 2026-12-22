@@ -35,14 +35,14 @@ struct ShortcutEditor: View {
                        optionDown: scene.optionDown, reduced: reduced)
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Ativar ou parar a escuta").font(.headline)
+                Text(appText("Ativar ou parar a escuta", "Start or stop listening")).font(.headline)
                 Spacer(minLength: 4)
                 if model.shortcutRegistered {
                     Label(current.components(separatedBy: "+").map(keyLegend).joined(separator: " "),
                           systemImage: live ? "pause.circle" : "checkmark.circle.fill")
                         .labelStyle(DobraLabel())
                         .font(.callout.weight(.medium)).fixedSize()
-                        .accessibilityLabel((live ? "Atalho anterior " : "Atalho ativo ") + ShortcutRules.spoken(current))
+                        .accessibilityLabel((live ? appText("Atalho anterior ", "Previous shortcut ") : appText("Atalho ativo ", "Current shortcut ")) + ShortcutRules.spoken(current))
                 }
             }
             Button(action: toggleRecording) {
@@ -76,8 +76,8 @@ struct ShortcutEditor: View {
                 SetupWarning(message: notice)
             }
             Text(recorder.phase == .recording
-                 ? "Pressione Esc ou clique de novo para manter o atalho anterior."
-                 : "Combine Option, Command ou Control com uma tecla, ou segure duas modificadoras e solte, como Fn + Control. F1 a F20 servem sozinhas. A mudança é imediata.")
+                 ? appText("Pressione Esc ou clique de novo para manter o atalho anterior.", "Press Esc or click again to keep the previous shortcut.")
+                 : appText("Combine Option, Command ou Control com uma tecla, ou segure duas modificadoras e solte, como Fn + Control. F1 a F20 servem sozinhas. A mudança é imediata.", "Combine Option, Command, or Control with a key, or hold two modifier keys and release, such as Fn + Control. F1 to F20 work on their own. The change takes effect right away."))
                 .font(.callout).foregroundStyle(.primary.opacity(0.8))
                 .fixedSize(horizontal: false, vertical: true)
         }.dobraSurface()
@@ -92,7 +92,7 @@ struct ShortcutEditor: View {
         switch recorder.phase {
         case .idle: ShortcutStrings.idleTitle
         case .recording: ShortcutStrings.recordingTitle
-        case .captured, .applying: "Aplicando atalho…"
+        case .captured, .applying: appText("Aplicando atalho…", "Applying shortcut…")
         }
     }
 
@@ -143,7 +143,7 @@ struct ShortcutKeyRow: View {
     var body: some View {
         let live = recorder.isRecording
         let parts = (live ? recorder.liveKeys : current.components(separatedBy: "+")).map(keyLegend)
-        let compact = parts.count >= 4 || (parts.count == 3 && parts.last == "Espaço")
+        let compact = parts.count >= 4 || (parts.count == 3 && parts.last == ShortcutRules.space)
         HStack(spacing: compact ? 8 : 14) {
             if parts.isEmpty {
                 DobraIcon(systemName: "keyboard").font(.system(size: 36, weight: .light))
@@ -169,7 +169,7 @@ private func keyLegend(_ value: String) -> String {
     case "control", "ctrl": "⌃"
     case "shift": "⇧"
     case "fn", "function": "Fn"
-    case "space", "espaço": "Espaço"
+    case "space", "espaço": ShortcutRules.space
     case "up": "↑"
     case "down": "↓"
     case "left": "←"
@@ -196,7 +196,7 @@ private struct ShortcutKeycap: View {
     var body: some View {
         let dark = scheme == .dark
         let face = RoundedRectangle(cornerRadius: compact ? 14 : 20)
-        let space = legend == "Espaço"
+        let space = legend == ShortcutRules.space
         let width: CGFloat = space ? (compact ? 100 : 210) : (compact ? 51 : 88)
         let depressed = down && (landed || reduced)
         let top = Color(dobra: down ? 0x2559b1 : dark ? 0x373f50 : 0xfafcff)

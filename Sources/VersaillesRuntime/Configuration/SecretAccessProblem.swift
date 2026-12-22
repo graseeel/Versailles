@@ -43,9 +43,9 @@ public enum SecretAccessProblem: Hashable, Sendable {
     /// Short label for a provider row.
     public var shortLabelPtBR: String {
         switch self {
-        case .savedByAnotherBuild: return "Chave de outra versão"
-        case .keychainUnavailable: return "Chaves trancadas"
-        case .cancelled, .other: return "Sem acesso à chave"
+        case .savedByAnotherBuild: return appText("Chave de outra versão", "Key from another version")
+        case .keychainUnavailable: return appText("Chaves trancadas", "Keychain locked")
+        case .cancelled, .other: return appText("Sem acesso à chave", "No access to the key")
         }
     }
 
@@ -53,18 +53,30 @@ public enum SecretAccessProblem: Hashable, Sendable {
     public var messagePtBR: String {
         switch self {
         case .savedByAnotherBuild:
-            return "A chave está salva nas Chaves do macOS, mas foi gravada por outra versão do Versailles, "
-                + "e o macOS não deixa esta versão lê-la sem a sua senha. Cole a chave de novo em Ajustes › "
-                + "Provedores: ela passa a valer para esta versão. (Chaves, código \(code))"
+            return appText(
+                "A chave está salva nas Chaves do macOS, mas foi gravada por outra versão do Versailles, "
+                    + "e o macOS não deixa esta versão lê-la sem a sua senha. Cole a chave de novo em Ajustes › "
+                    + "Provedores: ela passa a valer para esta versão. (Chaves, código \(code))",
+                "The key is saved in the macOS keychain, but another version of Versailles saved it, and macOS "
+                    + "won't let this version read it without your password. Paste the key again in Settings › "
+                    + "Providers to use it with this version. (Keychain, code \(code))")
         case .keychainUnavailable:
-            return "O macOS não liberou as Chaves agora (Chaves trancadas ou sessão sem tela). Desbloqueie o "
-                + "Mac e abra o Versailles de novo; a chave salva continua lá. (Chaves, código \(code))"
+            return appText(
+                "O macOS não liberou as Chaves agora (Chaves trancadas ou sessão sem tela). Desbloqueie o "
+                    + "Mac e abra o Versailles de novo; a chave salva continua lá. (Chaves, código \(code))",
+                "macOS didn't allow access to the keychain right now (it's locked, or the session has no screen). "
+                    + "Unlock your Mac and open Versailles again; the saved key is still there. (Keychain, code \(code))")
         case .cancelled:
-            return "O pedido de acesso às Chaves foi cancelado; a chave salva continua lá. Abra o Versailles "
-                + "de novo para tentar outra vez. (Chaves, código \(code))"
+            return appText(
+                "O pedido de acesso às Chaves foi cancelado; a chave salva continua lá. Abra o Versailles "
+                    + "de novo para tentar outra vez. (Chaves, código \(code))",
+                "The keychain access request was canceled; the saved key is still there. Open Versailles again "
+                    + "to retry. (Keychain, code \(code))")
         case .other:
-            return "Não foi possível ler a chave nas Chaves do macOS; ela pode continuar salva. "
-                + "(Chaves, código \(code))"
+            return appText(
+                "Não foi possível ler a chave nas Chaves do macOS; ela pode continuar salva. "
+                    + "(Chaves, código \(code))",
+                "The key couldn't be read from the macOS keychain; it may still be saved. (Keychain, code \(code))")
         }
     }
 }

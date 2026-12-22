@@ -1,4 +1,5 @@
 import SwiftUI
+import VersaillesCore
 import VersaillesRuntime
 
 /// Settings section for selecting the Dobra pill visual theme with immediate persistence.
@@ -13,8 +14,8 @@ struct PillThemePicker: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("Tema da barra").font(.headline)
-                Text("Escolha a aparência da pílula Dobra enquanto o Versailles está ativo. A mudança é imediata.")
+                Text(appText("Tema da barra", "Pill Theme")).font(.headline)
+                Text(appText("Escolha a aparência da pílula Dobra enquanto o Versailles está ativo. A mudança é imediata.", "Choose how the Dobra pill looks while Versailles is active. The change takes effect right away."))
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -56,7 +57,7 @@ struct PillThemePicker: View {
                 }
             }
 
-            Text("Com Reduzir Transparência ativado nos Ajustes do Sistema, Liquid Glass e Claro usam fundo sólido.")
+            Text(appText("Com Reduzir Transparência ativado nos Ajustes do Sistema, Liquid Glass e Claro usam fundo sólido.", "With Reduce Transparency on in System Settings, Liquid Glass and Light use a solid background."))
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -100,7 +101,7 @@ private struct PillThemePreview: View {
                 DobraRibbon()
                     .scaleEffect(0.62)
                     .frame(width: 20, height: 20)
-                Text("Ouvindo")
+                Text(AgentState.listening.dobraTitle)
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(palette.primaryText)
                 Spacer(minLength: 4)

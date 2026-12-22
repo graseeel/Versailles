@@ -378,7 +378,7 @@ public actor VoicePipeline {
     /// barge-in) stops playback immediately.
     ///
     /// In silent mode this is a no-op that returns immediately.
-    public func speak(_ text: String, voice: String? = nil, locale: String = "pt-BR") async throws {
+    public func speak(_ text: String, voice: String? = nil, locale: String = SpeechLanguage.currentLocale()) async throws {
         guard !isMuted else { return }
         guard let tts = dependencies.textToSpeech, let output = dependencies.audioOutput else {
             throw VersaillesError.unsupported("VoicePipeline was created without TTS/audio output")

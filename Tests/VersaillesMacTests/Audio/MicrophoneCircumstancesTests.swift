@@ -15,7 +15,7 @@ import VersaillesRuntime
         let circumstances = MicrophoneCircumstances(lidClosed: lid, defaultInputIsBuiltIn: builtIn)
         #expect(circumstances.lidDisconnectsInput == named)
         for languages in [["pt-BR"], ["en-US"]] {
-            #expect((circumstances.message(preferredLanguages: languages) != MicrophoneCircumstances.genericFailure) == named)
+            #expect((circumstances.message(preferredLanguages: languages) != MicrophoneCircumstances.genericFailure(in: languages)) == named)
         }
         #expect(circumstances.logLine.hasPrefix(named ? "mic unavailable reason=lidClosed " : "mic unavailable reason=unknown "))
     }
@@ -36,7 +36,7 @@ import VersaillesRuntime
         #expect(other.message(preferredLanguages: ["pt-BR"]) == "Outro app pode estar usando o microfone.")
         #expect(other.message(preferredLanguages: ["en-US"]) == "Another app may be using the microphone.")
         let nobody = MicrophoneCircumstances(lidClosed: false, defaultInputIsBuiltIn: true, otherAppUsesInput: false)
-        #expect(nobody.message(preferredLanguages: ["pt-BR"]) == MicrophoneCircumstances.genericFailure)
+        #expect(nobody.message(preferredLanguages: ["pt-BR"]) == MicrophoneCircumstances.genericFailure(in: ["pt-BR"]))
         // The closed lid stays the cause named first.
         let lid = MicrophoneCircumstances(lidClosed: true, defaultInputIsBuiltIn: true, otherAppUsesInput: true)
         #expect(lid.message(preferredLanguages: ["pt-BR"]).hasPrefix("Microfone desligado com a tampa fechada"))

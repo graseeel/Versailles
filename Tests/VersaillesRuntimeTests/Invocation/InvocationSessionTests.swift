@@ -45,7 +45,7 @@ struct InvocationSessionTests {
         #expect(session.remainingTimeout == .seconds(10))
         #expect(effects == [
             .openMicrophone,
-            .announce("Pronto. Fale ou digite."),
+            .announce(appText("Pronto. Fale ou digite.", "Ready. Speak or type.")),
         ])
     }
 
@@ -93,7 +93,7 @@ struct InvocationSessionTests {
         #expect(session.state == .text)
         #expect(!session.isMicrophoneOpen)
         #expect(!effects.contains(.openMicrophone))
-        #expect(effects == [.announce("Pronto. Digite.")])
+        #expect(effects == [.announce(appText("Pronto. Digite.", "Ready. Type."))])
     }
 
     @Test("textOnly mode never requests the microphone and ignores speech events")
@@ -108,7 +108,7 @@ struct InvocationSessionTests {
         #expect(session.state == .text)
         #expect(!session.isMicrophoneOpen)
         #expect(!startEffects.contains(.openMicrophone))
-        #expect(startEffects == [.announce("Pronto. Digite.")])
+        #expect(startEffects == [.announce(appText("Pronto. Digite.", "Ready. Type."))])
 
         #expect(session.handle(.userSpeechStarted).isEmpty)
         #expect(session.handle(.endpointReached).isEmpty)
@@ -129,7 +129,7 @@ struct InvocationSessionTests {
         #expect(session.isMicrophoneOpen)
         #expect(startEffects == [
             .openMicrophone,
-            .announce("Pronto. Fale."),
+            .announce(appText("Pronto. Fale.", "Ready. Speak.")),
         ])
 
         #expect(session.handle(.keyPressed).isEmpty)
@@ -158,7 +158,7 @@ struct InvocationSessionTests {
         #expect(session.state == .text)
         #expect(!session.isMicrophoneOpen)
         #expect(!effects.contains(.openMicrophone))
-        #expect(effects == [.announce("Pronto. Digite.")])
+        #expect(effects == [.announce(appText("Pronto. Digite.", "Ready. Type."))])
     }
 
     // MARK: - Voice flow

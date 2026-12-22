@@ -11,7 +11,7 @@ import VersaillesCore
 public struct ChatGPTSubscriptionGenerator: GeneratorProvider, Sendable {
     public struct Configuration: Sendable {
         public static let defaultID = ProviderID(rawValue: "chatgpt")
-        public static let defaultDisplayName = "ChatGPT (seu plano)"
+        public static let defaultDisplayName = localizedText("ChatGPT (seu plano)", "ChatGPT (your plan)")
         // Invariant: static compile-time URL literal.
         public static let defaultBaseURL = URL(string: "https://api.openai.com/v1")!
 

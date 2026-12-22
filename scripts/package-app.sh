@@ -168,6 +168,11 @@ cat > "$APP_DEST/Contents/Info.plist" <<'PLIST'
     <string>dev.versailles.app</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
+    <key>CFBundleLocalizations</key>
+    <array>
+        <string>en</string>
+        <string>pt-BR</string>
+    </array>
     <key>CFBundleName</key>
     <string>Versailles</string>
     <key>CFBundlePackageType</key>
@@ -181,9 +186,9 @@ cat > "$APP_DEST/Contents/Info.plist" <<'PLIST'
     <key>LSUIElement</key>
     <true/>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Ouvir seus comandos quando você ativa a escuta.</string>
+    <string>To hear your commands when you start listening.</string>
     <key>NSSpeechRecognitionUsageDescription</key>
-    <string>Transcrever comandos de voz para o Versailles.</string>
+    <string>To transcribe voice commands for Versailles.</string>
 </dict>
 </plist>
 PLIST
@@ -191,8 +196,6 @@ PLIST
 if [ -n "${VERSAILLES_VERSION:-}" ]; then
     /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSAILLES_VERSION}" "$APP_DEST/Contents/Info.plist"
 fi
-
-plutil -lint "$APP_DEST/Contents/Info.plist"
 
 # A file meant for download must not carry this Mac's paths: they show the
 # account name. Before signing, because both commands change the binary.
@@ -209,6 +212,20 @@ if [ -n "${VERSAILLES_VERSION:-}" ]; then
             esac
         done
 fi
+
+# macOS shows these two sentences in the permission requests, in the person's language.
+mkdir -p "$APP_DEST/Contents/Resources/en.lproj" "$APP_DEST/Contents/Resources/pt-BR.lproj"
+cat > "$APP_DEST/Contents/Resources/en.lproj/InfoPlist.strings" <<'STRINGS'
+"NSMicrophoneUsageDescription" = "To hear your commands when you start listening.";
+"NSSpeechRecognitionUsageDescription" = "To transcribe voice commands for Versailles.";
+STRINGS
+cat > "$APP_DEST/Contents/Resources/pt-BR.lproj/InfoPlist.strings" <<'STRINGS'
+"NSMicrophoneUsageDescription" = "Ouvir seus comandos quando você ativa a escuta.";
+"NSSpeechRecognitionUsageDescription" = "Transcrever comandos de voz para o Versailles.";
+STRINGS
+
+plutil -lint "$APP_DEST/Contents/Info.plist" "$APP_DEST/Contents/Resources/en.lproj/InfoPlist.strings" \
+    "$APP_DEST/Contents/Resources/pt-BR.lproj/InfoPlist.strings"
 PLIST_ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_DEST/Contents/Info.plist")
 if [ "$PLIST_ID" != "$BUNDLE_ID" ]; then
     echo "[package-app] ERROR: CFBundleIdentifier is '$PLIST_ID', expected '$BUNDLE_ID'" >&2

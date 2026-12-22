@@ -33,8 +33,8 @@ struct ActionStyleSettingsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             section(
-                title: "Como escrever",
-                footnote: "Textos acima de 800 caracteres e apps que bloqueiam a inserção entram de uma vez pelo teclado."
+                title: appText("Como escrever", "How to Type"),
+                footnote: appText("Textos acima de 800 caracteres e apps que bloqueiam a inserção entram de uma vez pelo teclado.", "Text longer than 800 characters, and apps that block insertion, get the text all at once from the keyboard.")
             ) {
                 ForEach(TypingMode.allCases, id: \.self) { mode in
                     optionRow(
@@ -50,8 +50,8 @@ struct ActionStyleSettingsView: View {
             }
 
             section(
-                title: "Onde agir",
-                footnote: "Se a ação precisar de teclado ou mouse, o app vem para a frente. Mexer no mouse ou teclado pausa o Versailles."
+                title: appText("Onde agir", "Where to Act"),
+                footnote: appText("Se a ação precisar de teclado ou mouse, o app vem para a frente. Mexer no mouse ou teclado pausa o Versailles.", "If an action needs the keyboard or mouse, the app comes to the front. Using the mouse or keyboard pauses Versailles.")
             ) {
                 ForEach(ActionVisibility.allCases, id: \.self) { visibility in
                     optionRow(
@@ -106,7 +106,7 @@ struct ActionStyleSettingsView: View {
                         Text(title)
                             .font(.system(size: 13.5, weight: .semibold))
                         if isDefault {
-                            Text("Padrão")
+                            Text(appText("Padrão", "Default"))
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(Color.setupAccent)
                                 .padding(.horizontal, 6)
@@ -144,7 +144,7 @@ struct ActionStyleSettingsView: View {
             .contentShape(RoundedRectangle(cornerRadius: 12))
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(title)\(isDefault ? " (padrão)" : ""). \(summary)")
+        .accessibilityLabel("\(title)\(isDefault ? appText(" (padrão)", " (default)") : ""). \(summary)")
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
@@ -152,15 +152,15 @@ struct ActionStyleSettingsView: View {
 extension TypingMode {
     var settingsTitlePtBR: String {
         switch self {
-        case .fastTyping: "Digitar rápido"
-        case .paste: "Só colar"
+        case .fastTyping: appText("Digitar rápido", "Type Quickly")
+        case .paste: appText("Só colar", "Paste Only")
         }
     }
 
     var settingsSummaryPtBR: String {
         switch self {
-        case .fastTyping: "Escreve na tela em ritmo rápido para você acompanhar o texto aparecendo."
-        case .paste: "Insere o texto de uma vez sem digitar nem alterar sua área de transferência."
+        case .fastTyping: appText("Escreve na tela em ritmo rápido para você acompanhar o texto aparecendo.", "Types on screen at a fast pace so you can watch the text appear.")
+        case .paste: appText("Insere o texto de uma vez sem digitar nem alterar sua área de transferência.", "Inserts the text all at once, without typing or changing your clipboard.")
         }
     }
 
@@ -175,15 +175,15 @@ extension TypingMode {
 extension ActionVisibility {
     var settingsTitlePtBR: String {
         switch self {
-        case .foreground: "Agir na frente da tela"
-        case .background: "Preferir segundo plano"
+        case .foreground: appText("Agir na frente da tela", "Act in the Foreground")
+        case .background: appText("Preferir segundo plano", "Prefer the Background")
         }
     }
 
     var settingsSummaryPtBR: String {
         switch self {
-        case .foreground: "Traz o app para a frente e mostra o cursor azul antes de clicar."
-        case .background: "Age sem tirar o foco da sua janela nem mostrar o cursor sempre que possível."
+        case .foreground: appText("Traz o app para a frente e mostra o cursor azul antes de clicar.", "Brings the app to the front and shows the blue pointer before clicking.")
+        case .background: appText("Age sem tirar o foco da sua janela nem mostrar o cursor sempre que possível.", "Acts without taking focus from your window or showing the pointer whenever possible.")
         }
     }
 

@@ -19,18 +19,18 @@ public enum ChatGPTSignInError: Error, Hashable, Sendable {
     /// No local port could be opened for the browser to come back to.
     case callbackUnavailable
 
-    /// Ready-to-show message in Brazilian Portuguese.
+    /// Ready-to-show message in the person's language.
     public var messagePtBR: String {
         switch self {
-        case .cancelled: return "Login cancelado."
-        case .timedOut: return "O login passou de 5 minutos e foi encerrado. Tente de novo."
-        case .declined: return "O acesso não foi autorizado no ChatGPT."
+        case .cancelled: return localizedText("Login cancelado.", "Sign-in canceled.")
+        case .timedOut: return localizedText("O login passou de 5 minutos e foi encerrado. Tente de novo.", "Sign-in took longer than 5 minutes and was ended. Try again.")
+        case .declined: return localizedText("O acesso não foi autorizado no ChatGPT.", "Access wasn't authorized in ChatGPT.")
         case .planUseNotGranted: return ChatGPTSubscriptionError.planUseNotGranted.messagePtBR
-        case .wrongAccount: return "Você entrou com outra conta do ChatGPT. Para trocar, saia e escolha “Usar outra conta”."
-        case .invalidResponse: return "A resposta do login não passou na verificação de segurança. Tente de novo."
-        case .exchangeFailed: return "O ChatGPT não concluiu o login. Confira sua internet e tente de novo."
-        case .browserUnavailable: return "Não foi possível abrir o navegador."
-        case .callbackUnavailable: return "Não foi possível preparar o retorno do navegador. Tente de novo."
+        case .wrongAccount: return localizedText("Você entrou com outra conta do ChatGPT. Para trocar, saia e escolha “Usar outra conta”.", "You signed in with a different ChatGPT account. To switch, sign out and choose “Use Another Account”.")
+        case .invalidResponse: return localizedText("A resposta do login não passou na verificação de segurança. Tente de novo.", "The sign-in response didn't pass the security check. Try again.")
+        case .exchangeFailed: return localizedText("O ChatGPT não concluiu o login. Confira sua internet e tente de novo.", "ChatGPT didn't complete the sign-in. Check your internet connection and try again.")
+        case .browserUnavailable: return localizedText("Não foi possível abrir o navegador.", "Couldn't open the browser.")
+        case .callbackUnavailable: return localizedText("Não foi possível preparar o retorno do navegador. Tente de novo.", "Couldn't prepare the return from the browser. Try again.")
         }
     }
 }

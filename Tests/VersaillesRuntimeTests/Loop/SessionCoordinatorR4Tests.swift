@@ -343,7 +343,7 @@ struct SessionCoordinatorR4Tests {
         // The terminal notice is spoken by the detached bounded cleanup, so it may land a
         // tick after `runTurn` returns; poll instead of racing it (L-R5-6).
         let spokeLimit = await waitUntil(timeout: .seconds(5).ceilingOnCI) {
-            await harness.voice.spokenTexts.contains("Atingi o limite de tempo deste turno.")
+            await harness.voice.spokenTexts.contains(appText("Atingi o limite de tempo deste turno.", "I reached the time limit for this request."))
         }
         #expect(spokeLimit)
         #expect(await harness.coordinator.state == .idle)

@@ -272,7 +272,7 @@ struct ChatGPTSignInFlowTests {
         model.cancel()
         await model.settle()
         #expect(model.phase == .signedOut(lastEmail: nil))
-        #expect(model.message == "Login cancelado.")
+        #expect(model.message == appText("Login cancelado.", "Sign-in canceled."))
     }
 
     private func makeFlow(

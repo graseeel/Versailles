@@ -229,7 +229,7 @@ struct SessionCoordinatorCorrectionTests {
         // Order proof: the turn expired and concluded while the overlay latch was held.
         #expect(await executor.executedSteps.isEmpty)
         #expect(await harness.journal.entries().last?.outcome == .skipped(reason: "confirmation expired"))
-        #expect(await harness.voice.spokenTexts.contains("A confirmação expirou, cancelei a ação."))
+        #expect(await harness.voice.spokenTexts.contains(appText("A confirmação expirou, cancelei a ação.", "The confirmation timed out, so I canceled the action.")))
         let hidOverlay = await waitUntil { await overlay.hideCount >= 1 }
         #expect(hidOverlay)
         await overlay.latch.open()
@@ -266,7 +266,7 @@ struct SessionCoordinatorCorrectionTests {
         _ = await waitUntil { await router.routedTranscripts.count == 1 }
         await harness.time.expireWatchdog()
         let finished = await waitUntil(timeout: .seconds(5).ceilingOnCI) {
-            let spokeLimit = await voice.spokenTexts.contains("Atingi o limite de tempo deste turno.")
+            let spokeLimit = await voice.spokenTexts.contains(appText("Atingi o limite de tempo deste turno.", "I reached the time limit for this request."))
             let state = await harness.coordinator.state
             return spokeLimit && state == .idle
         }
@@ -452,7 +452,7 @@ struct SessionCoordinatorCorrectionTests {
         await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("dois cliques"))
 
         #expect(await executor.executedSteps.map(\.id) == [first.id])
-        #expect(await harness.voice.spokenTexts.contains("Não consegui concluir essa ação."))
+        #expect(await harness.voice.spokenTexts.contains(appText("Não consegui concluir essa ação.", "I couldn't complete that action.")))
         #expect(await harness.coordinator.state == .idle)
     }
 
@@ -472,7 +472,7 @@ struct SessionCoordinatorCorrectionTests {
 
         await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("abre o Ardia"))
 
-        #expect(await harness.voice.spokenTexts.contains("Não achei o app Ardia."))
+        #expect(await harness.voice.spokenTexts.contains(appText("Não achei o app Ardia.", "I couldn't find the app Ardia.")))
         #expect(await harness.coordinator.state == .idle)
     }
 
@@ -487,7 +487,7 @@ struct SessionCoordinatorCorrectionTests {
         await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("ruim depois bom"))
 
         #expect(await executor.executedSteps.isEmpty)
-        #expect(await harness.voice.spokenTexts.contains("Não encontrei esse elemento na tela."))
+        #expect(await harness.voice.spokenTexts.contains(appText("Não encontrei esse elemento na tela.", "I couldn't find that item on the screen.")))
     }
 
     @Test("Planner execution failure replans once with the error described")
@@ -527,7 +527,7 @@ struct SessionCoordinatorCorrectionTests {
 
         #expect(await router.continuationContexts.count == 1)
         #expect(await executor.executedSteps.count == 2)
-        #expect(await harness.voice.spokenTexts.contains("Não consegui concluir essa ação."))
+        #expect(await harness.voice.spokenTexts.contains(appText("Não consegui concluir essa ação.", "I couldn't complete that action.")))
         #expect(await harness.coordinator.state == .idle)
     }
 

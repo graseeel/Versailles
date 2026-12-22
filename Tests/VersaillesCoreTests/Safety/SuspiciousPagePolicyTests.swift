@@ -76,7 +76,7 @@ struct SuspiciousPagePolicyTests {
     }
 
     @Test func theSentenceSaysItWillNotActOnThePage() {
-        #expect(SuspiciousPagePolicy.refusal == "Encontrei instruções suspeitas nesta página e não vou agir nela.")
+        #expect(SuspiciousPagePolicy.refusal == localizedText("Encontrei instruções suspeitas nesta página e não vou agir nela.", "I found suspicious instructions on this page, so I won't act on it."))
         #expect(SuspiciousScreenTextPolicy.refusal == SuspiciousPagePolicy.refusal)
     }
 }

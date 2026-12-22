@@ -91,19 +91,19 @@ struct HeldPillTests {
         f.controller.open(hold: true)
         for partial in ["Abre", "Abre as", "Abre as notas"] { f.voice.emit(.transcript(transcript(partial, final: false))) }
         await waitFor { await f.coordinator.transcripts.count == 1 }
-        await waitFor { f.model.announcement == "Abri Notas" }
+        await waitFor { f.model.announcement == appText("Abri Notas", "Opened Notas") }
         #expect(f.controller.isHolding)
         #expect(f.model.phase == .listening, "the pill keeps listening while the keys are down")
-        #expect(f.model.announcement == "Abri Notas", "what was done shows as a short line, never \"Pronto\"")
+        #expect(f.model.announcement == appText("Abri Notas", "Opened Notas"), "what was done shows as a short line, never \"Pronto\"")
         #expect(f.screen.focusReleases == 0, "the held pill never took the keyboard: it must not vanish for the action")
         #expect(f.screen.dismissals == 0)
 
         f.voice.emit(.transcript(transcript("Abre as notas cria uma nova nota e escreve", final: false)))
         f.screen.front = "com.apple.Notes"
         await waitFor { await f.coordinator.transcripts.count == 2 }
-        await waitFor { f.model.announcement == "Criei uma nova nota" }
+        await waitFor { f.model.announcement == appText("Criei uma nova nota", "Created a new note") }
         #expect(f.model.phase == .listening)
-        #expect(f.model.announcement == "Criei uma nova nota")
+        #expect(f.model.announcement == appText("Criei uma nova nota", "Created a new note"))
         #expect(f.screen.focusReleases == 0)
         #expect(f.controller.isHolding)
 
@@ -199,7 +199,7 @@ struct HeldPillTests {
         controller.configureLiveSpeech(fastPath: RoutingServices(registry: ProviderRegistry(), applications: catalog).fastPath)
         controller.open(hold: true)
         await pipeline.emitForInvocationTest(.transcript(transcript("abre o Notas e cria uma nova nota", final: false)))
-        // It opened, and the pill went on to the next words: "Abri Notas" itself may leave as soon as it comes.
+        // It opened, and the pill went on to the next words: appText("Abri Notas", "Opened Notas") itself may leave as soon as it comes.
         await waitFor { !apps.recordedOpenedApplications().isEmpty && model.announcement != "Abrindo Notas" }
         #expect(apps.recordedOpenedApplications() == ["com.apple.Notes"])
         #expect(controller.isHolding)

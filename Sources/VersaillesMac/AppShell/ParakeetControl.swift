@@ -4,6 +4,7 @@ import VersaillesCore
 import VersaillesProviders
 import protocol VersaillesRuntime.ParakeetModelAvailabilityProvider
 import enum VersaillesRuntime.ParakeetModelState
+import func VersaillesRuntime.appText
 
 /// The model belongs to the application, so leaving the voice page never
 /// restarts a transfer. Only the explicit download button starts a request.
@@ -154,7 +155,7 @@ final class ParakeetControl {
             } catch {
                 if Task.isCancelled { status = await service.current() }
                 else if case .failed = status { return }
-                else { status = .failed("O download foi interrompido. Tente novamente.") }
+                else { status = .failed(appText("O download foi interrompido. Tente novamente.", "The download was interrupted. Try again.")) }
             }
         }
     }
@@ -174,7 +175,7 @@ final class ParakeetControl {
                 try await service.remove()
                 status = await service.current()
             } catch {
-                status = .failed("Não foi possível remover o modelo.")
+                status = .failed(appText("Não foi possível remover o modelo.", "Couldn't remove the model."))
             }
         }
     }

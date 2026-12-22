@@ -62,7 +62,7 @@ struct PlannerCannotTests {
         _ = await waitUntil { await harness.coordinator.state == .idle }
 
         let messages = await harness.overlay.states.filter { $0.0 == .error }.compactMap(\.1)
-        #expect(messages == ["Não encontrei esse elemento na tela."])
+        #expect(messages == [appText("Não encontrei esse elemento na tela.", "I couldn't find that item on the screen.")])
         await harness.coordinator.stop()
     }
 

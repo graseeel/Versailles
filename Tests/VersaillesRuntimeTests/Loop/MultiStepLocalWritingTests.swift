@@ -836,7 +836,7 @@ struct DirectWriteBufferTests {
     }
 
     @Test func blockMessagesMapToStableCodes() {
-        #expect(LoopDiagnostics.blockCode(forMessage: "Não posso digitar em campos de senha nem usar dados secretos.") == "secureField")
+        #expect(LoopDiagnostics.blockCode(forMessage: appText("Não posso digitar em campos de senha nem usar dados secretos.", "I can't type in password fields or use secret data.")) == "secureField")
         #expect(LoopDiagnostics.blockCode(forMessage: "Não posso usar o teclado na janela do próprio Versailles.") == "selfApproval")
         #expect(LoopDiagnostics.blockCode(forMessage: ControlCharacterPolicy.refusal) == "controlCharacter")
     }

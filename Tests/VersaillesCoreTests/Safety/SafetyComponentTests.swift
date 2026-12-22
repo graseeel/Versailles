@@ -797,7 +797,7 @@ private func probeEvaluation(
         #expect(eval.verdict == .confirm)
         #expect(eval.risk == .high)
         #expect(eval.reasons.contains(.unknownTarget))
-        #expect(eval.summary.contains("campo de destino desconhecido"))
+        #expect(eval.summary.contains(localizedText("campo de destino desconhecido", "unknown target field")))
     }
 }
 

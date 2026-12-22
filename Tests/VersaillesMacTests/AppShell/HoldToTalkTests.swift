@@ -239,7 +239,7 @@ struct HoldToTalkTests {
         await waitUntil { await voice.isListening }
         controller.endHold(.talk)
         await waitUntil { model.phase == .failed }
-        #expect(model.announcement == "Não entendi o pedido. Tente de novo.")
+        #expect(model.announcement == appText("Não entendi o pedido. Tente de novo.", "I didn't understand the request. Try again."))
         #expect(await coordinator.transcripts.isEmpty)
     }
 

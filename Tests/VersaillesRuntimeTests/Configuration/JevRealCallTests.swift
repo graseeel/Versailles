@@ -96,17 +96,17 @@ struct JevRealCallTests {
         let r422 = await tester.testJevWithRealCall(jev(baseURL: server.url("/v1")))
         #expect(r422.failure == .requestRejected)
         #expect(r422.httpStatus == nil || r422.httpStatus == 422)
-        #expect(r422.messagePtBR.hasPrefix("O provedor recusou o pedido de teste (422): "))
+        #expect(r422.messagePtBR.hasPrefix(appText("O provedor recusou o pedido de teste (422): ", "The provider rejected the test request (422): ")))
         #expect(r422.messagePtBR.contains("questions.ping.noul.criteria"))
         #expect(r422.messagePtBR.contains("Input should be a valid dictionary"))
-        #expect(!r422.messagePtBR.contains("Tente de novo"))
+        #expect(!r422.messagePtBR.contains(appText("Tente de novo", "Try again")))
         #expect(!r422.messagePtBR.contains("SENSITIVE-INPUT-ECHO"), "never echo the request input")
         #expect(r422.performedPaidCall)
         assertNoKey(r422)
 
         let r400 = await tester.testJevWithRealCall(jev(baseURL: server.url("/bad400")))
         #expect(r400.failure == .requestRejected)
-        #expect(r400.messagePtBR == "O provedor recusou o pedido de teste (400): Invalid image request")
+        #expect(r400.messagePtBR == appText("O provedor recusou o pedido de teste (400): Invalid image request", "The provider rejected the test request (400): Invalid image request"))
     }
 
     @Test func status429And503AreTransient() async throws {
@@ -121,12 +121,12 @@ struct JevRealCallTests {
         let r429 = await tester.testJevWithRealCall(jev(baseURL: server.url("/slow-down")))
         #expect(r429.failure == .rateLimited)
         #expect(r429.messagePtBR.contains("(429)"))
-        #expect(r429.messagePtBR.contains("Tente de novo em instantes"))
+        #expect(r429.messagePtBR.contains(appText("Tente de novo em instantes", "Try again in a moment")))
 
         let r503 = await tester.testJevWithRealCall(jev(baseURL: server.url("/v1")))
         #expect(r503.failure == .serverError)
         #expect(r503.messagePtBR.contains("(503)"))
-        #expect(r503.messagePtBR.contains("Tente de novo em instantes"))
+        #expect(r503.messagePtBR.contains(appText("Tente de novo em instantes", "Try again in a moment")))
         assertNoKey(r429)
         assertNoKey(r503)
     }
@@ -137,7 +137,7 @@ struct JevRealCallTests {
         let impatient = try await tester(LoopbackRedirect(server), timeout: .milliseconds(300))
         let report = await impatient.testJevWithRealCall(jev(baseURL: server.baseURL))
         #expect(report.failure == .timeout)
-        #expect(report.messagePtBR.contains("Tente de novo em instantes"))
+        #expect(report.messagePtBR.contains(appText("Tente de novo em instantes", "Try again in a moment")))
     }
 
     /// The request's own `timeoutInterval` equals the tester's deadline, so URLSession can give
@@ -146,7 +146,7 @@ struct JevRealCallTests {
         let transport = StubTransport { _ in throw URLError(.timedOut) }
         let report = await (try await tester(transport)).testJevWithRealCall(ConfiguredProvider.jev())
         #expect(report.failure == .timeout)
-        #expect(report.messagePtBR.contains("Tente de novo em instantes"))
+        #expect(report.messagePtBR.contains(appText("Tente de novo em instantes", "Try again in a moment")))
     }
 
     @Test func okResponseWithUnreadableBodyIsADecodingFailure() async throws {
@@ -181,7 +181,7 @@ struct JevRealCallTests {
         for body in ["", "<html><body>Bad Request</body></html>"] {
             let transport = StubTransport { _ in HTTPResponse(statusCode: 422, body: Data(body.utf8)) }
             let report = await (try await tester(transport)).testJevWithRealCall(ConfiguredProvider.jev())
-            #expect(report.messagePtBR == "O provedor recusou o pedido de teste (422).")
+            #expect(report.messagePtBR == appText("O provedor recusou o pedido de teste (422).", "The provider rejected the test request (422)."))
         }
     }
 
@@ -232,15 +232,15 @@ struct JevRealCallTests {
         let initial = await flow.connectionStatuses(in: config)
         #expect(initial[jevID]?.state == .keySaved)
         #expect(initial[quebraID]?.state == .keySaved)
-        #expect(initial[jevID]?.labelPtBR == "Chave salva")
+        #expect(initial[jevID]?.labelPtBR == appText("Chave salva", "Key saved"))
 
         // 422 → failed with a closed code; the other provider is untouched.
         _ = await flow.testProviderWithRealCall(providerID: jevID, in: config)
         let failed = await flow.connectionStatus(for: jevID)
         #expect(failed.state == .failed)
         #expect(failed.code == "request_rejected")
-        #expect(failed.labelPtBR == "Falhou no último teste")
-        #expect(failed.detailPtBR == "O provedor recusou o pedido de teste.")
+        #expect(failed.labelPtBR == appText("Falhou no último teste", "Failed the last test"))
+        #expect(failed.detailPtBR == appText("O provedor recusou o pedido de teste.", "The provider rejected the test request."))
         let untouched = await flow.connectionStatus(for: quebraID)
         #expect(untouched.state == .keySaved)
 

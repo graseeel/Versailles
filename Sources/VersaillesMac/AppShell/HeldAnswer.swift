@@ -106,7 +106,7 @@ public final class HeldAnswer {
         await voice.setManualEndpointing(true)
         do {
             try await voice.startListening(
-                locale: "pt-BR", format: AudioFormat(sampleRate: 16_000, channelCount: 1, encoding: .pcmInt16))
+                locale: SpeechLanguage.currentLocale(), format: AudioFormat(sampleRate: 16_000, channelCount: 1, encoding: .pcmInt16))
         } catch {
             return fail(error)
         }
@@ -117,7 +117,7 @@ public final class HeldAnswer {
         if released { await voice.finishUtterance() }
     }
 
-    static let speakNow = "Pode falar"
+    static let speakNow = appText("Pode falar", "Go ahead")
 
     private func fail(_ error: any Error) {
         guard !isOver else { return }
@@ -149,8 +149,8 @@ public final class HeldAnswer {
     private func deliver() async {
         guard let question else { return finish(.dropped) }
         let now = Date()
-        let said = words ?? Transcript(id: UUID(), text: "", isFinal: true, locale: "pt-BR", startedAt: now, updatedAt: now,
-                                       providerID: "shortcut", origin: .shortcut)
+        let said = words ?? Transcript(id: UUID(), text: "", isFinal: true, locale: SpeechLanguage.currentLocale(), startedAt: now,
+                                       updatedAt: now, providerID: "shortcut", origin: .shortcut)
         let ending = await session.answer(said, to: question)
         ShortcutTrace.log("answer: ended as \(ending)")
         switch ending {

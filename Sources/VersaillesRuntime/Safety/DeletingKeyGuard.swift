@@ -85,5 +85,8 @@ enum DeletingKeyGuard {
     static let reason = "Delete key not sent: the focus is not on the item this request acted on, nor on the list "
         + "where that item is selected. Prefer the item's own accessibility action, or select the item (it must show "
         + "as selected, with its list focused) and use the app's menu or the key."
-    static let userMessage = "Não apertei a tecla de apagar: o item do pedido não estava selecionado."
+    static var userMessage: String {
+        appText("Não apertei a tecla de apagar: o item do pedido não estava selecionado.",
+                "I didn't press the delete key: the item you asked about wasn't selected.")
+    }
 }

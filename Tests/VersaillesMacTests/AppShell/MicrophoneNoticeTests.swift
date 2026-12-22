@@ -109,7 +109,7 @@ struct MicrophoneNoticeTests {
         await waitWhile { await f.voice.starts < 1 || f.limits.waiting < 1 }
         f.limits.expireAll()
         await waitWhile { f.model.phase != .failed }
-        #expect(f.model.announcement == "O microfone não respondeu. Tente de novo.")
+        #expect(f.model.announcement == appText("O microfone não respondeu. Tente de novo.", "The microphone didn't respond. Try again."))
         f.controller.cancel()
     }
 }

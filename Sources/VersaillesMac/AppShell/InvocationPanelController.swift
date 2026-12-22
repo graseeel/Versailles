@@ -710,7 +710,7 @@ public final class InvocationPanelController {
                 } else {
                     // The recognizer closed the utterance without text: say so instead of vanishing.
                     ShortcutTrace.log("voice endpoint without a final transcript")
-                    fail("Não entendi o pedido. Tente de novo.")
+                    fail(appText("Não entendi o pedido. Tente de novo.", "I didn't understand the request. Try again."))
                 }
             case .cancelSubmission:
                 submissionTask?.cancel()
@@ -741,7 +741,7 @@ public final class InvocationPanelController {
             do { try await watchdogSleep(microphoneLimit) } catch { return }
             guard !Task.isCancelled else { return }
             ShortcutTrace.log("microphone start did not return within \(microphoneLimit)", level: .error)
-            self?.failWithoutMicrophone("O microfone não respondeu. Tente de novo.")
+            self?.failWithoutMicrophone(appText("O microfone não respondeu. Tente de novo.", "The microphone didn't respond. Try again."))
         }
         microphoneWatchdog = watchdog
         microphoneTask = Task { [weak self, voice, audioLimit, watchdogSleep, microphoneCircumstances] in
@@ -749,7 +749,7 @@ public final class InvocationPanelController {
             await voice.setManualEndpointing(manualEndpointing)
             do {
                 try await voice.startListening(
-                    locale: "pt-BR",
+                    locale: SpeechLanguage.currentLocale(),
                     format: AudioFormat(sampleRate: 16_000, channelCount: 1, encoding: .pcmInt16))
             } catch is CancellationError {
                 return
@@ -777,7 +777,7 @@ public final class InvocationPanelController {
             guard !Task.isCancelled else { return }
             guard listens else {
                 ShortcutTrace.log("microphone start returned without listening", level: .error)
-                failWithoutMicrophone("O microfone não abriu. Tente de novo.")
+                failWithoutMicrophone(appText("O microfone não abriu. Tente de novo.", "The microphone didn't open. Try again."))
                 return
             }
             ShortcutTrace.log("microphone started in \(elapsed)")
@@ -793,7 +793,7 @@ public final class InvocationPanelController {
                 do { try await watchdogSleep(audioLimit) } catch { return }
                 guard let self, isOpen, !heardAudio, !holdReleased, microphoneTask != nil else { return }
                 ShortcutTrace.log("no audio level within \(audioLimit) of the microphone opening", level: .error)
-                failWithoutMicrophone("O microfone não está mandando som. Confira a entrada de áudio.")
+                failWithoutMicrophone(appText("O microfone não está mandando som. Confira a entrada de áudio.", "No sound is coming from the microphone. Check the audio input."))
             }
         }
     }
@@ -857,7 +857,7 @@ public final class InvocationPanelController {
                 guard !Task.isCancelled else { break }
                 ShortcutTrace.log("listening error: \(ShortcutTrace.describe(error))", level: .error)
                 guard self?.isTyping != true else { continue }
-                self?.fail("A escuta foi interrompida por um erro.")
+                self?.fail(appText("A escuta foi interrompida por um erro.", "An error interrupted listening."))
             }
         }
     }
@@ -1100,7 +1100,7 @@ public final class InvocationPanelController {
             presentForVoice?()
         }
         model.update(phase: model.phase, mode: model.mode,
-                     announcement: ignored ? Self.ignoredClauseDetail : "Pode falar", audioLevel: model.audioLevel)
+                     announcement: ignored ? Self.ignoredClauseDetail : HeldAnswer.speakNow, audioLevel: model.audioLevel)
         let listens = await voice.isListeningNow
         if !listens, conversing, isOpen, !answering, failureTask == nil { startMicrophone() }
     }
@@ -1392,9 +1392,9 @@ public final class InvocationPanelController {
     }
 
     /// What the pill says when the session ignored a clause said while holding.
-    nonisolated static let ignoredClauseDetail = "Não entendi um trecho; ele não foi feito"
+    nonisolated static let ignoredClauseDetail = appText("Não entendi um trecho; ele não foi feito", "I didn't understand one part, so I didn't do it")
     /// What the end of the request says when a clause was ignored: never "Pedido concluído".
-    nonisolated static let ignoredClauseFinal = "Não entendi parte do pedido; essa parte não foi feita. Tente de novo."
+    nonisolated static let ignoredClauseFinal = appText("Não entendi parte do pedido; essa parte não foi feita. Tente de novo.", "I didn't understand part of the request, so that part wasn't done. Try again.")
 
     /// "para" said while holding: the turn running stops now, from the voice, and the clauses said before the stop
     /// that did not start yet never do. The microphone stays open: the person still talks, and what comes after the
@@ -1408,7 +1408,7 @@ public final class InvocationPanelController {
         liveSpeechCreatedItem = nil
         liveSpeechIgnoredRequest = nil
         if holding, isOpen, failureTask == nil {
-            model.update(phase: model.phase, mode: model.mode, announcement: "Parei", audioLevel: model.audioLevel)
+            model.update(phase: model.phase, mode: model.mode, announcement: appText("Parei", "Stopped"), audioLevel: model.audioLevel)
         }
         let previous = liveSpeechStopTask
         let keepsMicrophone = holding || conversing
@@ -1532,7 +1532,7 @@ public final class InvocationPanelController {
             id: UUID(),
             text: text,
             isFinal: true,
-            locale: "pt-BR",
+            locale: SpeechLanguage.currentLocale(),
             startedAt: now,
             updatedAt: now,
             providerID: providerID,
@@ -1632,7 +1632,7 @@ public final class InvocationPanelController {
         voiceWatchdog = Task { [weak self, voiceLimit] in
             do { try await Task.sleep(for: voiceLimit) } catch { return }
             ShortcutTrace.log("voice watchdog: no end of speech or transcript in time", level: .error)
-            self?.fail("A transcrição não respondeu. Tente de novo.")
+            self?.fail(appText("A transcrição não respondeu. Tente de novo.", "Transcription didn't respond. Try again."))
         }
     }
 
@@ -1658,7 +1658,7 @@ public final class InvocationPanelController {
             ShortcutTrace.log("panel timed out without speech")
             // `fail` stops the microphone and closes after showing the message.
             execute(effects.filter { $0 != .closePanel && $0 != .closeMicrophone }, synchronizeState: false)
-            fail("Não ouvi nenhum pedido. Segure o atalho e fale de novo.")
+            fail(appText("Não ouvi nenhum pedido. Segure o atalho e fale de novo.", "I didn't hear a request. Hold the shortcut and speak again."))
         }
     }
 
@@ -1746,7 +1746,7 @@ public final class InvocationPanelController {
 
     /// What an early clause did, for the listening pill: short, and never "Pronto", since the person still talks.
     static func doneDetail(for request: LiveSpeechRequest) -> String {
-        if case .clauseTurn = request.kind { return "Trecho feito; pode continuar" }
+        if case .clauseTurn = request.kind { return appText("Trecho feito; pode continuar", "Part done; go on") }
         return LiveSpeechRequest.doneSummary(clause: request.clause, application: request.application) ?? request.detail
     }
 

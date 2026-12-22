@@ -6,54 +6,77 @@ import Foundation
 /// Versailles`). It says what the gate did, not why, and means nothing to someone who only asked to open an app.
 /// This says what happened and, when the person can do something about it, what.
 public enum SafetyBlockMessage {
-    public static func message(for evaluation: SafetyEvaluation, step: ActionStep, applicationDisplayName: String? = nil) -> String {
+    public static func message(
+        for evaluation: SafetyEvaluation, step: ActionStep, applicationDisplayName: String? = nil,
+        preferredLanguages languages: [String] = Locale.preferredLanguages
+    ) -> String {
         let reasons = Set(evaluation.reasons)
         if reasons.contains(.controlCharacter) {
-            return ControlCharacterPolicy.refusal
+            return ControlCharacterPolicy.refusal(in: languages)
         }
         if reasons.contains(.selfApproval) {
-            return "Não posso \(ownWindowAction(step.action)) do próprio Versailles."
+            return ownWindowRefusal(step.action, languages)
         }
         if reasons.contains(.permissionDialog) {
-            return "Não posso mexer em um pedido de permissão do sistema. Isso é com você."
+            return localizedText(
+                "Não posso mexer em um pedido de permissão do sistema. Isso é com você.",
+                "I can't touch a system permission request. That's up to you.", languages)
         }
         if reasons.contains(.paymentOrIdentityData) {
-            return paymentOrIdentityDataRefusal
+            return paymentOrIdentityDataRefusal(in: languages)
         }
         if reasons.contains(.suspiciousScreenText) {
-            return SuspiciousScreenTextPolicy.refusal
+            return SuspiciousScreenTextPolicy.refusal(in: languages)
         }
         if !reasons.isDisjoint(with: [.secureField, .secretPayload, .secretExfiltration, .clipboardSecret]) {
-            return "Não posso digitar em campos de senha nem usar dados secretos."
+            return localizedText(
+                "Não posso digitar em campos de senha nem usar dados secretos.",
+                "I can't type in password fields or use secret data.", languages)
         }
         if reasons.contains(.dangerousURLScheme) {
-            return "Não abro esse tipo de link, por segurança."
+            return localizedText(
+                "Não abro esse tipo de link, por segurança.",
+                "For your safety, I don't open that kind of link.", languages)
         }
         if !reasons.isDisjoint(with: [.catastrophicDestruction, .securityTampering]) {
-            return "Não faço isso: pode danificar o computador ou as proteções dele."
+            return localizedText(
+                "Não faço isso: pode danificar o computador ou as proteções dele.",
+                "I won't do that: it could damage the computer or its protections.", languages)
         }
         if reasons.contains(.unknownTarget) {
-            return "Não consegui saber em que app essa ação ia acontecer, então não fiz."
+            return localizedText(
+                "Não consegui saber em que app essa ação ia acontecer, então não fiz.",
+                "I couldn't tell which app this would happen in, so I didn't do it.", languages)
         }
-        let action = SafetyTextAnalysis.actionDescription(step.action, applicationDisplayName: applicationDisplayName)
-        return "Não posso \(action): a segurança do Versailles bloqueou essa ação."
+        let action = SafetyTextAnalysis.actionDescription(
+            step.action, applicationDisplayName: applicationDisplayName, preferredLanguages: languages)
+        return localizedText(
+            "Não posso \(action): a segurança do Versailles bloqueou essa ação.",
+            "I can't \(action): Versailles blocked that action for safety.", languages)
     }
 
     /// Spoken when the agent would type or paste a card number, security code, card expiry, CPF, CNPJ, RG,
     /// passport or bank account (IBAN).
-    public static let paymentOrIdentityDataRefusal =
-        "Dados de cartão, CPF, CNPJ, RG, passaporte e conta bancária eu não preencho, por segurança. Essa parte fica com você."
+    public static var paymentOrIdentityDataRefusal: String { paymentOrIdentityDataRefusal(in: Locale.preferredLanguages) }
 
-    /// "clicar na janela" / "digitar na janela" ..., always followed by "do próprio Versailles".
-    private static func ownWindowAction(_ action: Action) -> String {
-        switch action {
-        case .click: "clicar na janela"
-        case .typeText, .setValue: "digitar na janela"
-        case .press: "usar o teclado na janela"
-        case .drag: "arrastar na janela"
-        case .scroll: "rolar a janela"
-        case .performElementAction: "mexer em um controle da janela"
-        default: "agir na janela"
+    package static func paymentOrIdentityDataRefusal(in languages: [String]) -> String {
+        localizedText(
+            "Dados de cartão, CPF, CNPJ, RG, passaporte e conta bancária eu não preencho, por segurança. Essa parte fica com você.",
+            "For your security, I don't fill in card, CPF, CNPJ, ID, passport, or bank account details. That part is up to you.",
+            languages)
+    }
+
+    private static func ownWindowRefusal(_ action: Action, _ languages: [String]) -> String {
+        let (portuguese, english) = switch action {
+        case .click: ("clicar na janela", "click in")
+        case .typeText, .setValue: ("digitar na janela", "type in")
+        case .press: ("usar o teclado na janela", "use the keyboard in")
+        case .drag: ("arrastar na janela", "drag in")
+        case .scroll: ("rolar a janela", "scroll")
+        case .performElementAction: ("mexer em um controle da janela", "use a control in")
+        default: ("agir na janela", "act in")
         }
+        return localizedText(
+            "Não posso \(portuguese) do próprio Versailles.", "I can't \(english) Versailles's own window.", languages)
     }
 }

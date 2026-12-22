@@ -375,7 +375,7 @@ struct InvocationPanelControllerTests {
         await waitUntil("microphone start") { await voice.starts == 1 }
         #expect(model.phase == .ready)
         #expect(model.mode == .unified)
-        #expect(model.announcement == "Pronto. Fale ou digite.")
+        #expect(model.announcement == appText("Pronto. Fale ou digite.", "Ready. Speak or type."))
         #expect(controller.hasIdleTimer)
         controller.cancel()
     }
@@ -471,7 +471,7 @@ struct InvocationPanelControllerTests {
             present: {}, dismiss: {}, announce: { _ in }, onFailure: { message = $0 })
         controller.open()
         await waitUntil("microphone failure report") { message != nil }
-        #expect(message == "Não foi possível abrir o microfone.")
+        #expect(message == appText("Não foi possível abrir o microfone.", "Couldn't open the microphone."))
         await waitUntil("panel to close after microphone failure") { model.phase == .hidden }
     }
 

@@ -266,11 +266,11 @@ public struct SafetyGate: Sendable {
 
     private func riskName(_ risk: RiskLevel) -> String {
         switch risk {
-        case .none: return "nenhum"
-        case .low: return "baixo"
-        case .medium: return "médio"
-        case .high: return "alto"
-        case .blocked: return "bloqueado"
+        case .none: return localizedText("nenhum", "none")
+        case .low: return localizedText("baixo", "low")
+        case .medium: return localizedText("médio", "medium")
+        case .high: return localizedText("alto", "high")
+        case .blocked: return localizedText("bloqueado", "blocked")
         }
     }
 
@@ -318,13 +318,13 @@ public struct SafetyGate: Sendable {
             // An app open is about the named app, never the frontmost one, so no "em <target>" is added.
             switch verdict {
             case .allow:
-                return "Permitir \(action)"
+                return localizedText("Permitir \(action)", "Allow \(action)")
             case .confirm:
-                // A question the person can answer with a yes or no, e.g. "Abrir o app Calculadora?".
+                // A question the person can answer with a yes or no, e.g. "Open the app Calculator?".
                 let first = action.prefix(1).uppercased()
                 return "\(first)\(action.dropFirst())?"
             case .block:
-                return "Bloquear \(action)"
+                return localizedText("Bloquear \(action)", "Block \(action)")
             }
         }
         if verdict == .confirm {
@@ -335,17 +335,19 @@ public struct SafetyGate: Sendable {
         if verdict != .block,
            SafetyTextAnalysis.isFocusedKeyboardAction(step.action),
            context.target.element == nil {
-            target = "campo de destino desconhecido"
+            target = localizedText("campo de destino desconhecido", "unknown target field")
         } else {
             target = SafetyTextAnalysis.targetDescription(context)
         }
         switch verdict {
         case .allow:
-            return "Permitir \(action) em \(target)"
+            return localizedText("Permitir \(action) em \(target)", "Allow \(action) in \(target)")
         case .confirm:
-            return "Confirmar ação de risco \(riskName(risk)): \(action) em \(target)"
+            return localizedText(
+                "Confirmar ação de risco \(riskName(risk)): \(action) em \(target)",
+                "Confirm action of risk \(riskName(risk)): \(action) in \(target)")
         case .block:
-            return "Bloquear \(action) em \(target)"
+            return localizedText("Bloquear \(action) em \(target)", "Block \(action) in \(target)")
         }
     }
 }

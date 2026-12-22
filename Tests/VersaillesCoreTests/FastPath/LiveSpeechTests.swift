@@ -45,7 +45,7 @@ struct LiveSpeechTests {
         advance(.milliseconds(300))
         let opening = coordinator.poll()
         #expect(opening.count == 1)
-        #expect(opening[0].detail == "Abrindo Notas")
+        #expect(opening[0].detail == localizedText("Abrindo Notas", "Opening Notas"))
         guard case let .immediate(first) = opening[0].kind else { Issue.record("opening was not immediate"); return }
         #expect(first.text == "abre o Notas")
         _ = coordinator.ingest(transcript("abre o Notas e cria uma nova nota e preenche"))

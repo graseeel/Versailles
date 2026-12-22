@@ -122,7 +122,7 @@ struct SessionCoordinatorR7Tests {
         }
         #expect(sawFailure)
         let displayed = await waitUntil(timeout: .seconds(2).ceilingOnCI) {
-            await overlay.states.contains { $0.0 == .error && $0.1 == "Confira sua conexão com a internet." }
+            await overlay.states.contains { $0.0 == .error && $0.1 == appText("Confira sua conexão com a internet.", "Check your internet connection.") }
         }
         #expect(displayed)
         await collector.stop()

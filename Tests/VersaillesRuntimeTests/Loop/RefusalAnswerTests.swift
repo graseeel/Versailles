@@ -96,7 +96,7 @@ struct RefusalAnswerTests {
         let result = await answer([words]) { [Self.send, .control(.done)] }
         #expect(result.planned == 0)
         #expect(result.sent == 0)
-        #expect(result.said.contains("Ok, não fiz isso."), "\(result.said)")
+        #expect(result.said.contains(appText("Ok, não fiz isso.", "OK, I didn't do that.")), "\(result.said)")
     }
 
     @Test("a bare \"não\", or one with something else, goes to the model, without the old release", arguments: [

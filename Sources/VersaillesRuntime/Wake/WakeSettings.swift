@@ -73,9 +73,12 @@ public struct WakeSettings: Hashable, Sendable {
         return suggestedPhrasesByLanguage[code] ?? suggestedPhrasesByLanguage["en"] ?? []
     }
 
-    /// The recognizer locale for the wake check, following the system language.
-    public static func recognizerLocale(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
-        languageCode(preferredLanguages) == "pt" ? "pt-BR" : "en-US"
+    /// The recognizer locale for the wake check: the speech language, since the request may come in the same breath.
+    public static func recognizerLocale(
+        language: SpeechLanguage = .current(), preferredLanguages: [String] = Locale.preferredLanguages,
+        region: String? = Locale.current.region?.identifier
+    ) -> String {
+        language.locale(preferredLanguages: preferredLanguages, region: region)
     }
 
     static func languageCode(_ preferredLanguages: [String]) -> String {

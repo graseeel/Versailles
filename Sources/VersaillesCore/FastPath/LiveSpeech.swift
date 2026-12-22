@@ -375,16 +375,16 @@ public struct LiveSpeechRequest: Hashable, Sendable {
         self.skippedClauses = skippedClauses
     }
 
-    /// What an early clause did, in the person's terms ("Abri Notas"); nil when there is no short way to say it.
+    /// What an early clause did, in the person's terms ("Opened Notes"); nil when there is no short way to say it.
     public static func doneSummary(clause: LiveSpeechClauseKind, application: FastPathApplication?) -> String? {
         switch clause {
-        case .open: application.map { "Abri \($0.displayName)" }
-        case .newNote: "Criei uma nova nota"
-        case .newWindow: "Abri uma nova janela"
-        case .newTab: "Abri uma nova aba"
-        case .newItem: "Criei um item novo"
-        case .search: "Abri a busca"
-        case .scroll: "Rolei a página"
+        case .open: application.map { localizedText("Abri \($0.displayName)", "Opened \($0.displayName)") }
+        case .newNote: localizedText("Criei uma nova nota", "Created a new note")
+        case .newWindow: localizedText("Abri uma nova janela", "Opened a new window")
+        case .newTab: localizedText("Abri uma nova aba", "Opened a new tab")
+        case .newItem: localizedText("Criei um item novo", "Created a new item")
+        case .search: localizedText("Abri a busca", "Opened the search")
+        case .scroll: localizedText("Rolei a página", "Scrolled the page")
         case .screen, .navigation, .other: nil
         }
     }
@@ -596,7 +596,7 @@ public struct LiveSpeechCoordinator: Sendable {
     /// request it is, the same way in every partial and in the final.
     public mutating func ingest(_ transcript: Transcript) -> [LiveSpeechRequest] {
         guard !finished else { return [] }
-        source = Source(origin: transcript.origin, conversation: transcript.conversation)
+        source = Source(origin: transcript.origin, conversation: transcript.conversation, locale: transcript.locale)
         var transcript = transcript
         transcript.text = SpokenImperatives.canonical(transcript.text)
         if transcript.isFinal { return finish(transcript) }
@@ -682,39 +682,39 @@ public struct LiveSpeechCoordinator: Sendable {
         if hasDeferred {
             // The planner needs the screen left by the previous turn. Queue this clause until release;
             // the serial controller then runs it in order with the normal safety checks.
-            return LiveSpeechRequest(kind: .deferred(segment.text), detail: "Na fila para o fim da fala", clause: clause.kind)
+            return LiveSpeechRequest(kind: .deferred(segment.text), detail: localizedText("Na fila para o fim da fala", "Queued until you finish speaking"), clause: clause.kind)
         }
         if Self.closesOrDeletes(segment, clause: clause) {
             // "fecha a janela… não, cancela": what it does is not undone by the words that take it back, so it never
             // runs before the final, which reads both.
             hasDeferred = true
-            return LiveSpeechRequest(kind: .deferred(segment.text), detail: "Aguardando o fim da fala", clause: clause.kind)
+            return LiveSpeechRequest(kind: .deferred(segment.text), detail: localizedText("Aguardando o fim da fala", "Waiting for you to finish speaking"), clause: clause.kind)
         }
         if clause.kind == .search, siteClauseWaits(for: next) {
             // The page must open in the app this request opened, or what comes next ("e coloca X") is part of
             // the same request to the site: only the whole request, read after the release from the opening on,
             // does that. Run early, this clause would open the home page in the default browser.
             hasDeferred = true
-            return LiveSpeechRequest(kind: .deferred(segment.text), detail: "Aguardando o fim da fala", clause: .search)
+            return LiveSpeechRequest(kind: .deferred(segment.text), detail: localizedText("Aguardando o fim da fala", "Waiting for you to finish speaking"), clause: .search)
         }
         if clause.isUnread {
             // Alone it may be half of what is being said ("do começo"), and as a turn of its own it would become a
             // request the person never made. It waits, and the final turn reads it with what follows.
             hasDeferred = true
-            return LiveSpeechRequest(kind: .deferred(segment.text), detail: "Aguardando o fim da fala", clause: clause.kind)
+            return LiveSpeechRequest(kind: .deferred(segment.text), detail: localizedText("Aguardando o fim da fala", "Waiting for you to finish speaking"), clause: clause.kind)
         }
         if case .scrollContinuously? = clause.intent {
             // A loop until "pare" would hold the queue, and the microphone, while the person still speaks: it
             // and what follows wait for the release.
             hasDeferred = true
-            return LiveSpeechRequest(kind: .deferred(segment.text), detail: "Aguardando o fim da fala", clause: .screen)
+            return LiveSpeechRequest(kind: .deferred(segment.text), detail: localizedText("Aguardando o fim da fala", "Waiting for you to finish speaking"), clause: .screen)
         }
         if let immediate = immediate(segment, clause: clause) { return immediate }
         // Risky or for the model, but a request by itself: a turn of its own, with the safety gate, after the ones before it.
         let transcript = Self.transcript(Self.canonical(segment.text), like: source)
         acted.append(Acted(segment: segment, clause: clause.kind, transcriptID: transcript.id, action: clause.action,
                            intent: clause.intent, lineBefore: lastLocalActionLine))
-        return LiveSpeechRequest(kind: .clauseTurn(transcript), detail: "Fazendo este trecho", clause: clause.kind)
+        return LiveSpeechRequest(kind: .clauseTurn(transcript), detail: localizedText("Fazendo este trecho", "Doing this part"), clause: clause.kind)
     }
 
     /// Closing a tab, a window or an app, leaving it, or deleting: by the shortcut the grammar reads in the clause, or
@@ -744,7 +744,7 @@ public struct LiveSpeechCoordinator: Sendable {
             acted.append(Acted(segment: segment, clause: .other, transcriptID: transcript.id, action: nil, intent: nil,
                                lineBefore: lastLocalActionLine))
         }
-        return LiveSpeechRequest(kind: .stop(transcript), detail: "Parando", clause: .other)
+        return LiveSpeechRequest(kind: .stop(transcript), detail: localizedText("Parando", "Stopping"), clause: .other)
     }
 
     private mutating func immediate(_ segment: LiveSpeechSegment, clause: Reading) -> LiveSpeechRequest? {
@@ -754,7 +754,7 @@ public struct LiveSpeechCoordinator: Sendable {
             guard let intent = clause.intent, !intent.isContinuous else { return nil }
             acted.append(Acted(segment: segment, clause: .screen, transcriptID: transcript.id, intent: intent,
                                lineBefore: lastLocalActionLine))
-            return LiveSpeechRequest(kind: .immediate(transcript), detail: "Ajustando a tela", clause: .screen)
+            return LiveSpeechRequest(kind: .immediate(transcript), detail: localizedText("Ajustando a tela", "Adjusting the screen"), clause: .screen)
         }
         switch action {
         case let .openApplication(name):
@@ -764,15 +764,15 @@ public struct LiveSpeechCoordinator: Sendable {
             openedApplication = app
             acted.append(Acted(segment: segment, clause: .open, transcriptID: transcript.id, action: action, application: app,
                                lineBefore: lastLocalActionLine))
-            return LiveSpeechRequest(kind: .immediate(transcript), detail: "Abrindo \(app.displayName)",
+            return LiveSpeechRequest(kind: .immediate(transcript), detail: localizedText("Abrindo \(app.displayName)", "Opening \(app.displayName)"),
                                      clause: .open, application: app)
         // Both run in the session's turn, through its safety gate with the real target, like any early clause.
         // A scroll is low risk by the classifier's own table; a navigation key moves, never types.
         case let .press(combo) where combo.modifiers.isEmpty && Self.navigationKeys.contains(combo.key):
             return localAction(segment, action: action, transcript: transcript, clause: .navigation,
-                               detail: "Apertando a tecla")
+                               detail: localizedText("Apertando a tecla", "Pressing the key"))
         case .scroll:
-            return localAction(segment, action: action, transcript: transcript, clause: .scroll, detail: "Rolando a página")
+            return localAction(segment, action: action, transcript: transcript, clause: .scroll, detail: localizedText("Rolando a página", "Scrolling the page"))
         case let .press(combo):
             // Only creation, never arbitrary shortcuts (send/delete/close/save are turns), and only in the app
             // this request opened: Cmd+N must never land in whatever happened to be in front.
@@ -781,16 +781,16 @@ public struct LiveSpeechCoordinator: Sendable {
             acted.append(Acted(segment: segment, clause: clause.kind, transcriptID: transcript.id, action: action,
                                application: app, lineBefore: lastLocalActionLine))
             let detail = switch clause.kind {
-            case .newTab: "Criando uma nova aba"
-            case .newItem: "Criando um item novo"
-            default: "Criando uma nova nota ou janela"
+            case .newTab: localizedText("Criando uma nova aba", "Creating a new tab")
+            case .newItem: localizedText("Criando um item novo", "Creating a new item")
+            default: localizedText("Criando uma nova nota ou janela", "Creating a new note or window")
             }
             return LiveSpeechRequest(kind: .immediate(transcript), detail: detail, clause: clause.kind, application: app)
         case let .openURL(url):
             guard ["http", "https"].contains(url.scheme?.lowercased()) else { return nil }
             acted.append(Acted(segment: segment, clause: .search, transcriptID: transcript.id, action: action,
                                lineBefore: lastLocalActionLine))
-            return LiveSpeechRequest(kind: .immediate(transcript), detail: "Abrindo a busca", clause: .search)
+            return LiveSpeechRequest(kind: .immediate(transcript), detail: localizedText("Abrindo a busca", "Opening the search"), clause: .search)
         default:
             return nil
         }
@@ -984,11 +984,12 @@ public struct LiveSpeechCoordinator: Sendable {
     private struct Source {
         var origin: RequestOrigin
         var conversation: ConversationSound?
+        var locale = "pt-BR"
     }
 
     private static func transcript(_ text: String, like source: Source) -> Transcript {
         let now = Date()
-        return Transcript(id: UUID(), text: text, isFinal: true, locale: "pt-BR",
+        return Transcript(id: UUID(), text: text, isFinal: true, locale: source.locale,
                           startedAt: now, updatedAt: now, providerID: clauseProviderID, origin: source.origin,
                           conversation: source.conversation)
     }
@@ -1005,10 +1006,10 @@ public struct LiveSpeechCoordinator: Sendable {
         // Not when it ran as a request while held: a second one could start the player again.
         if acted.first.map({ Self.isPlayerPause($0.segment.words) && $0.intent != nil }) != true,
            StopPhrases.isBarePause(normalized: TextNormalizer.normalize(transcript.text), config: .default) {
-            return [LiveSpeechRequest(kind: .finalTurn(transcript), detail: "Concluindo o pedido")]
+            return [LiveSpeechRequest(kind: .finalTurn(transcript), detail: localizedText("Concluindo o pedido", "Finishing the request"))]
         }
         // Nothing ran early: the unchanged final flow sees every word, including deferred risky clauses.
-        if acted.isEmpty { return [LiveSpeechRequest(kind: .finalTurn(transcript), detail: "Concluindo o pedido")] }
+        if acted.isEmpty { return [LiveSpeechRequest(kind: .finalTurn(transcript), detail: localizedText("Concluindo o pedido", "Finishing the request"))] }
         let tokens = LiveSpeechTokens(transcript.text)
         let words = tokens.words
         var cursor = 0
@@ -1017,7 +1018,7 @@ public struct LiveSpeechCoordinator: Sendable {
             while cursor < words.count, LiveSpeechSegmenter.connectors.contains(words[cursor]) { cursor += 1 }
             // The final stops before what already ran: nothing is left to do, and nothing it says contradicts it.
             guard cursor < words.count else {
-                return [LiveSpeechRequest(kind: .finalHandled, detail: "Pedido concluído", skippedClauses: acted.count)]
+                return [LiveSpeechRequest(kind: .finalHandled, detail: localizedText("Pedido concluído", "Request finished"), skippedClauses: acted.count)]
             }
             let end: Int
             if words[cursor...].starts(with: clause.segment.words) {
@@ -1039,16 +1040,16 @@ public struct LiveSpeechCoordinator: Sendable {
         let restStart = cursor
         while cursor < words.count, LiveSpeechSegmenter.connectors.contains(words[cursor]) { cursor += 1 }
         guard cursor < words.count else {
-            return [LiveSpeechRequest(kind: .finalHandled, detail: "Pedido concluído", skippedClauses: acted.count)]
+            return [LiveSpeechRequest(kind: .finalHandled, detail: localizedText("Pedido concluído", "Request finished"), skippedClauses: acted.count)]
         }
         let remaining = LiveSpeechSegment(text: tokens.text(from: restStart), words: Array(words[restStart...]))
         if asksForNothingMore(remaining.words) {
-            return [LiveSpeechRequest(kind: .finalHandled, detail: "Pedido concluído", skippedClauses: acted.count)]
+            return [LiveSpeechRequest(kind: .finalHandled, detail: localizedText("Pedido concluído", "Request finished"), skippedClauses: acted.count)]
         }
         if let completion = completed(remaining) {
             var tail = transcript
             tail.text = completion.text
-            return [LiveSpeechRequest(kind: .finalTurn(tail), detail: "Concluindo o pedido", skippedClauses: acted.count)]
+            return [LiveSpeechRequest(kind: .finalTurn(tail), detail: localizedText("Concluindo o pedido", "Finishing the request"), skippedClauses: acted.count)]
         }
         var skipped = acted.count
         // The rest keeps the connector the person said before it ("e preencha uma lista"): the session's local
@@ -1075,14 +1076,14 @@ public struct LiveSpeechCoordinator: Sendable {
             let reading = classify(whole, lastActionLine: acted[continued].lineBefore)
             let done = acted[continued...].last { $0.action != nil || $0.intent != nil }
             if reading.action != nil || reading.intent != nil, reading.action == done?.action, reading.intent == done?.intent {
-                return [LiveSpeechRequest(kind: .finalHandled, detail: "Pedido concluído", skippedClauses: acted.count)]
+                return [LiveSpeechRequest(kind: .finalHandled, detail: localizedText("Pedido concluído", "Request finished"), skippedClauses: acted.count)]
             }
             start = starts[continued]
             skipped = continued
             tail.continuesLastAction = true
         }
         tail.text = tokens.text(from: start)
-        return [LiveSpeechRequest(kind: .finalTurn(tail), detail: "Concluindo o pedido", skippedClauses: skipped)]
+        return [LiveSpeechRequest(kind: .finalTurn(tail), detail: localizedText("Concluindo o pedido", "Finishing the request"), skippedClauses: skipped)]
     }
 
     /// The clause that ran early and that `rest` goes on with: `rest` is no request by itself, and nothing but words
@@ -1122,11 +1123,15 @@ public struct LiveSpeechCoordinator: Sendable {
     private func correctionDetail() -> String {
         let done = acted.compactMap { LiveSpeechRequest.doneSummary(clause: $0.clause, application: $0.application) }
         guard let first = done.first else {
-            return "A fala final mudou um trecho que já tinha feito. Parei aqui; confira o que foi feito."
+            return localizedText(
+                "A fala final mudou um trecho que já tinha feito. Parei aqui; confira o que foi feito.",
+                "Your final words changed a part I had already done. I stopped here; check what was done.")
         }
         let rest = done.dropFirst().map { $0.prefix(1).lowercased() + $0.dropFirst() }
-        let list = rest.isEmpty ? first : ([first] + rest.dropLast()).joined(separator: ", ") + " e " + rest.last!
-        return "\(list), mas a fala final mudou esse trecho. Parei aqui."
+        let list = rest.isEmpty ? first : ([first] + rest.dropLast()).joined(separator: ", ") + localizedText(" e ", " and ") + rest.last!
+        return localizedText(
+            "\(list), mas a fala final mudou esse trecho. Parei aqui.",
+            "\(list), but your final words changed that part. I stopped here.")
     }
 }
 

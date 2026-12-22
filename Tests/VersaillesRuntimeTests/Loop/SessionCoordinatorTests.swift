@@ -215,7 +215,7 @@ struct SessionCoordinatorTests {
         await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("faz várias coisas"))
 
         #expect(await harness.executor.executedSteps.count == 3)
-        #expect(await harness.voice.spokenTexts.contains { $0.contains("limite de passos") })
+        #expect(await harness.voice.spokenTexts.contains { $0.contains(appText("limite de passos", "step limit")) })
         #expect(await harness.coordinator.state == .idle)
         await harness.coordinator.stop()
     }
@@ -249,7 +249,7 @@ struct SessionCoordinatorTests {
         // The terminal notice now speaks from a bounded detached cleanup (L-R4-2, rodada 5):
         // wait for it instead of requiring it to have landed before `runTurn` returned.
         let spokeLimit = await waitUntil(timeout: .seconds(2).ceilingOnCI) {
-            await harness.voice.spokenTexts.contains { $0.contains("limite de tempo") }
+            await harness.voice.spokenTexts.contains { $0.contains(appText("limite de tempo", "time limit")) }
         }
         #expect(spokeLimit)
         #expect(await harness.coordinator.state == .idle)

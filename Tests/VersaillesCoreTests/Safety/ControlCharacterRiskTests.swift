@@ -64,7 +64,7 @@ private let forbidden: [String] = ["oi\u{3}", "\u{0}", "a\u{1B}b", "x\u{7F}", "a
 @Test func blockedControlCharacterIsExplainedInPortuguese() {
     let evaluation = evaluate(.typeText(text: "oi\u{3}", into: .element(chatField().id)), origin: .planner)
     #expect(evaluation.summary == ControlCharacterPolicy.refusal)
-    #expect(evaluation.summary.contains("caractere de controle"))
+    #expect(evaluation.summary.contains(localizedText("caractere de controle", "control character")))
     #expect(!evaluation.summary.contains("\u{3}"))
 }
 

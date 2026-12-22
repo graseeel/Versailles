@@ -97,16 +97,16 @@ struct OpenUnregisteredApplicationTests {
         #expect(open("abre o ardia por favor") == [.openApplication(name: "Ardia")])
     }
 
-    @Test func failureSentencesAreInPortugueseAndSayWhy() {
+    @Test func failureSentencesSayWhy() {
         let missing = ApplicationOpenFailure.userMessage(
             appName: "Ardia", reason: ApplicationOpenFailure.notFoundReason("com.ardia.browser"))
-        #expect(missing == "Não achei o app Ardia.")
+        #expect(missing == appText("Não achei o app Ardia.", "I couldn't find the app Ardia."))
         let unresolved = ApplicationOpenFailure.userMessage(
             appName: "Ardia", reason: ApplicationOpenFailure.unresolvedReason("Ardia"))
-        #expect(unresolved == "Não achei o app Ardia.")
+        #expect(unresolved == appText("Não achei o app Ardia.", "I couldn't find the app Ardia."))
         let launch = ApplicationOpenFailure.userMessage(
             appName: "Ardia", reason: ApplicationOpenFailure.launchFailedReason("com.ardia.browser", detail: "x"))
-        #expect(launch == "Achei o app Ardia, mas o macOS não deixou abrir.")
+        #expect(launch == appText("Achei o app Ardia, mas o macOS não deixou abrir.", "I found the app Ardia, but macOS didn't let it open."))
         #expect(ApplicationOpenFailure.userMessage(appName: "Ardia", reason: "Element not found: e1") == nil)
     }
 

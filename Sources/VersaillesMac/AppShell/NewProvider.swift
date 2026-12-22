@@ -4,15 +4,17 @@ import VersaillesProviders
 import VersaillesRuntime
 
 enum NewProvider: String, CaseIterable {
-    case chatGPT = "ChatGPT (seu plano)"
-    case claudeCode = "Claude (sua assinatura)"
-    case quebraGalho = "QuebraGalho"
-    case quebraGalhoAnthropic = "QuebraGalho (formato Anthropic)"
-    case openAI = "Compatível com OpenAI"
-    case anthropic = "Compatível com Anthropic"
+    case chatGPT, claudeCode, quebraGalho, quebraGalhoAnthropic, openAI, anthropic
 
     var title: String {
-        self == .claudeCode && !SpokenMessages.isPortuguese() ? "Claude (your subscription)" : rawValue
+        switch self {
+        case .chatGPT: appText("ChatGPT (seu plano)", "ChatGPT (your plan)")
+        case .claudeCode: appText("Claude (sua assinatura)", "Claude (your subscription)")
+        case .quebraGalho: "QuebraGalho"
+        case .quebraGalhoAnthropic: appText("QuebraGalho (formato Anthropic)", "QuebraGalho (Anthropic format)")
+        case .openAI: appText("Compatível com OpenAI", "OpenAI Compatible")
+        case .anthropic: appText("Compatível com Anthropic", "Anthropic Compatible")
+        }
     }
 
     var preset: ConfiguredProvider? {
@@ -46,9 +48,9 @@ struct NewProviderEditor: View {
     private var standardEditor: some View {
         VStack(alignment: .leading, spacing: 11) {
             HStack {
-                Text(kind.rawValue).font(.headline)
+                Text(kind.title).font(.headline)
                 Spacer()
-                Button(kind == .chatGPT ? "Voltar" : "Cancelar") { done(nil) }
+                Button(kind == .chatGPT ? appText("Voltar", "Back") : appText("Cancelar", "Cancel")) { done(nil) }
             }
             if kind == .chatGPT {
                 ChatGPTSignInControl(model: model.chatGPT)
@@ -56,18 +58,18 @@ struct NewProviderEditor: View {
                 if let endpoint = kind.preset?.baseURL?.absoluteString {
                     Text(verbatim: endpoint).foregroundStyle(.secondary)
                 } else {
-                    TextField("Nome do provedor", text: $title)
-                    TextField("Endereço da API", text: $address)
+                    TextField(appText("Nome do provedor", "Provider name"), text: $title)
+                    TextField(appText("Endereço da API", "API address"), text: $address)
                 }
-                SecureField("Chave de API", text: $key).privacySensitive().onSubmit(save)
-                Text("Ao listar modelos, a chave é enviada ao endereço acima. Confira o endereço antes de continuar.")
+                SecureField(appText("Chave de API", "API key"), text: $key).privacySensitive().onSubmit(save)
+                Text(appText("Ao listar modelos, a chave é enviada ao endereço acima. Confira o endereço antes de continuar.", "Listing models sends the key to the address above. Check the address before you continue."))
                     .font(.caption).foregroundStyle(.secondary)
             }
             ProviderModelField(model: model, name: $selected, canList: true,
                                listingEnabled: kind != .chatGPT || model.chatGPT.isConnected) {
                 (try entry(listing: true), draftKey)
             }.id(kind == .chatGPT ? String(model.chatGPT.isConnected) : address + "|" + title)
-            Button("Salvar provedor", action: save)
+            Button(appText("Salvar provedor", "Save Provider"), action: save)
                 .buttonStyle(SetupButtonStyle(prominent: kind != .chatGPT || model.chatGPT.isConnected))
                 .disabled(selected.isEmpty)
         }
@@ -81,12 +83,12 @@ struct NewProviderEditor: View {
     private func save() {
         guard model.ready, !model.busy else { return }
         guard !selected.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            model.notice = "Escolha ou digite o modelo antes de salvar."
+            model.notice = appText("Escolha ou digite o modelo antes de salvar.", "Choose or enter the model before saving.")
             return
         }
         let secret = draftKey
         if secret != nil && key.trimmingCharacters(in: .whitespacesAndNewlines).count < OnboardingFlow.minimumAPIKeyLength {
-            model.notice = "A chave é curta demais. Confira e tente novamente."
+            model.notice = appText("A chave é curta demais. Confira e tente novamente.", "The key is too short. Check it and try again.")
             return
         }
         do {
@@ -96,7 +98,7 @@ struct NewProviderEditor: View {
                 try await model.save(provider, key: secret)
                 done(provider.id)
             }
-        } catch { model.notice = "Confira o nome, o endereço e o modelo do provedor." }
+        } catch { model.notice = appText("Confira o nome, o endereço e o modelo do provedor.", "Check the provider's name, address, and model.") }
     }
 
     private func entry(listing: Bool) throws -> ConfiguredProvider {
@@ -135,7 +137,7 @@ final class ModelListing {
                 else { catalog = Catalog(names: names) }
             }
         } catch {
-            self.error = "Confira o nome e o endereço do provedor antes de listar os modelos."
+            self.error = appText("Confira o nome e o endereço do provedor antes de listar os modelos.", "Check the provider's name and address before listing models.")
             model.notice = self.error
         }
     }
@@ -160,22 +162,22 @@ struct ProviderModelField: View {
         @Bindable var state = listing
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                TextField("Modelo", text: $name)
+                TextField(appText("Modelo", "Model"), text: $name)
                 if canList {
                     Button {
                         listing.load(model: model, draft: draft)
                     } label: {
-                        Label("Listar modelos", systemImage: "list.bullet").labelStyle(DobraLabel())
+                        Label(appText("Listar modelos", "List Models"), systemImage: "list.bullet").labelStyle(DobraLabel())
                             .opacity(listing.loading ? 0 : 1)
                     }
                     .buttonStyle(SetupButtonStyle()).fixedSize()
                     .disabled(!listingEnabled || listing.loading || model.busy)
-                    .accessibilityLabel(listing.loading ? "Carregando…" : "Listar modelos")
+                    .accessibilityLabel(listing.loading ? appText("Carregando…", "Loading…") : appText("Listar modelos", "List Models"))
                     .overlay {
                         if listing.loading {
                             HStack(spacing: 7) {
                                 MareProgress()
-                                Text("Carregando…").font(.system(size: 13, weight: .medium))
+                                Text(appText("Carregando…", "Loading…")).font(.system(size: 13, weight: .medium))
                             }
                             .allowsHitTesting(false).accessibilityHidden(true)
                         }

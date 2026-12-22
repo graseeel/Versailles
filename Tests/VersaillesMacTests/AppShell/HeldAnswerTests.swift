@@ -426,7 +426,7 @@ struct HeldAnswerTests {
         #expect(hold.release(at: at(3_000)) == .passThrough, "with no question, a busy press is what it was")
     }
 
-    @Test(arguments: [("Fn+Control", "Fn+Control"), ("Option+Space", "Option+Espaço"), ("Ctrl+Cmd+k", "⌃⌘K"), ("Control+Option+Space", "⌃⌥Espaço")])
+    @Test(arguments: [("Fn+Control", "Fn+Control"), ("Option+Space", "Option+\(ShortcutRules.space)"), ("Ctrl+Cmd+k", "⌃⌘K"), ("Control+Option+Space", "⌃⌥\(ShortcutRules.space)")])
     func theShortcutInASentence(stored: String, written: String) {
         #expect(ShortcutRules.written(stored) == written)
     }

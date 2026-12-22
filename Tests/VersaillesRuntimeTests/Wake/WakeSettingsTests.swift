@@ -42,9 +42,9 @@ struct WakeSettingsTests {
     }
 
     @Test func recognizerLocaleFollowsTheSystemLanguage() {
-        #expect(WakeSettings.recognizerLocale(preferredLanguages: ["pt-BR"]) == "pt-BR")
-        #expect(WakeSettings.recognizerLocale(preferredLanguages: ["en-US"]) == "en-US")
-        #expect(WakeSettings.recognizerLocale(preferredLanguages: ["de-DE"]) == "en-US")
+        #expect(WakeSettings.recognizerLocale(language: .automatic, preferredLanguages: ["pt-BR"], region: nil) == "pt-BR")
+        #expect(WakeSettings.recognizerLocale(language: .automatic, preferredLanguages: ["en-US"], region: "US") == "en-US")
+        #expect(WakeSettings.recognizerLocale(language: .automatic, preferredLanguages: ["de-DE"], region: "DE") == "en-US")
     }
 
     @Test func choicesAreRememberedByTheNextLaunch() {

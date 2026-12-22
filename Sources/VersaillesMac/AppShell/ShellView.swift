@@ -124,7 +124,7 @@ struct ShellView: View {
                 DobraIcon(systemName: "xmark").font(.system(size: 12, weight: .medium))
                     .frame(width: 28, height: 28).background(.primary.opacity(0.07), in: Circle())
             }
-            .buttonStyle(.plain).accessibilityLabel("Fechar").keyboardShortcut("w", modifiers: .command)
+            .buttonStyle(.plain).accessibilityLabel(appText("Fechar", "Close")).keyboardShortcut("w", modifiers: .command)
             HStack(spacing: 7) {
                 DobraRibbon().accessibilityHidden(true)
                 Text("Versailles").font(.system(size: 17, weight: .semibold)).tracking(-0.6)
@@ -137,7 +137,7 @@ struct ShellView: View {
                 }
             }
             .accessibilityElement()
-            .accessibilityLabel(step == .completed ? "Tudo pronto" : "Etapa \(pageIndex + 1) de 7")
+            .accessibilityLabel(step == .completed ? appText("Tudo pronto", "All set") : appText("Etapa \(pageIndex + 1) de 7", "Step \(pageIndex + 1) of 7"))
         }
         .frame(height: 34)
         .padding(.horizontal, 34).padding(.vertical, 20)
@@ -146,14 +146,14 @@ struct ShellView: View {
     }
 
     private var confirmationLocale: OnboardingLocale {
-        Locale.preferredLanguages.first?.hasPrefix("pt") == true ? .ptBR : .en
+        .system()
     }
 
     private var settingsTabs: some View {
-        SetupTabs(options: [(.providers, "Provedores"), (.voice, "Voz"),
-                            (.shortcut, "Atalho"), (.actions, "Ações"),
+        SetupTabs(options: [(.providers, appText("Provedores", "Providers")), (.voice, appText("Voz", "Voice")),
+                            (.shortcut, appText("Atalho", "Shortcut")), (.actions, appText("Ações", "Actions")),
                             (.confirmations, ConfirmationPreferencesStrings.tabTitle(locale: confirmationLocale)),
-                            (.appearance, "Aparência"), (.permissions, "Permissões"),
+                            (.appearance, appText("Aparência", "Appearance")), (.permissions, appText("Permissões", "Permissions")),
                             (.privacy, FailureCopy().text("Privacidade", "Privacy"))],
                   selection: $tab).padding(20)
             .disabled(model.busy).onChange(of: tab) { model.notice = nil }
@@ -170,7 +170,7 @@ struct ShellView: View {
 
     @ViewBuilder private func page(wide: Bool) -> some View {
         if !model.ready {
-            Button("Tentar de novo") { Task { await model.load() } }
+            Button(appText("Tentar de novo", "Try Again")) { Task { await model.load() } }
         } else if onboarding, let descriptor = model.descriptor {
             let columns = wide ? AnyLayout(HStackLayout(alignment: .center, spacing: 28))
                                : AnyLayout(VStackLayout(alignment: .leading, spacing: 20))
@@ -186,17 +186,17 @@ struct ShellView: View {
 
     private func story(_ descriptor: OnboardingStepDescriptor) -> some View {
         let large = step == .welcome
-        let title = demo ? "Teste final" : shortcut ? "Atalho" : step == .voice ? "Sua voz." : descriptor.title
+        let title = demo ? appText("Teste final", "Final test") : shortcut ? appText("Atalho", "Shortcut") : step == .voice ? appText("Sua voz.", "Your voice.") : descriptor.title
         return VStack(alignment: .leading, spacing: 17) {
             Text(title + (large || step == .completed ? "." : ""))
                 .font(.system(size: large ? 50 : storyWidth < 260 ? 37 : 44, weight: .bold))
                 .tracking(large ? -2 : -1.5).accessibilityAddTraits(.isHeader).accessibilityFocused($headingFocused)
             if large {
-                storyBody("Fale ou digite um pedido. O Versailles vê sua tela e age por você.")
-                Text("Ações de risco sempre pedem confirmação. Você também pode interromper por voz ou mouse.").font(.callout).foregroundStyle(.secondary)
+                storyBody(appText("Fale ou digite um pedido. O Versailles vê sua tela e age por você.", "Say or type a request. Versailles sees your screen and acts for you."))
+                Text(appText("Ações de risco sempre pedem confirmação. Você também pode interromper por voz ou mouse.", "Risky actions always ask for confirmation. You can also interrupt by voice or mouse.")).font(.callout).foregroundStyle(.secondary)
             } else if demo {
-                storyBody("Abra a Calculadora pelo Versailles. O teste é local e dispensa microfone e rede.")
-                Button("Testar “\(OnboardingStrings.demoCommand(locale: model.state.locale))”") {
+                storyBody(appText("Abra a Calculadora pelo Versailles. O teste é local e dispensa microfone e rede.", "Open Calculator with Versailles. The test runs on your Mac and needs no microphone or network."))
+                Button(appText("Testar", "Test") + " “\(OnboardingStrings.demoCommand(locale: model.state.locale))”") {
                     model.perform { try await model.testDemo() }
                 }
                 .disabled(!model.shortcutRegistered || model.shortcutDraft != model.state.globalShortcut)
@@ -211,13 +211,13 @@ struct ShellView: View {
             }
             if step == .permissions {
                 PermissionDial(model: model)
-                Button("Verificar novamente") { Task { await model.refreshPermissions() } }
+                Button(appText("Verificar novamente", "Check Again")) { Task { await model.refreshPermissions() } }
             }
             if step == .voice, let recommendation = model.recommendation {
                 Text(recommendation.hardwareSummary).font(.callout).foregroundStyle(.secondary)
             }
             if step == .providers {
-                Text("Provedores de decisão e geração podem receber seu comando, textos e imagens da tela.")
+                Text(appText("Provedores de decisão e geração podem receber seu comando, textos e imagens da tela.", "Decision and text providers may receive your command, text, and screen images."))
                     .font(.callout).foregroundStyle(.secondary)
             }
         }.fixedSize(horizontal: false, vertical: true)
@@ -246,7 +246,10 @@ struct ShellView: View {
                 case .permissions: PermissionRows(model: model, onboarding: onboarding)
                 case .voice:
                     VoiceChoices(model: model, active: active && scene.key && onboarding, onboarding: onboarding)
-                    if !onboarding { WakeSettingsView(status: model.wake).padding(.top, 8) }
+                    if !onboarding {
+                        SpeechLanguageRow(model: model)
+                        WakeSettingsView(status: model.wake).padding(.top, 8)
+                    }
                 case .providers: ProviderList(model: model, selection: scene.providers, onboarding: onboarding)
                 case .shortcutAndDemo:
                     if demo {
@@ -254,7 +257,7 @@ struct ShellView: View {
                     } else {
                         ShortcutEditor(model: model, scene: scene)
                         if !onboarding {
-                            Button("Testar abertura da Calculadora") {
+                            Button(appText("Testar abertura da Calculadora", "Test Opening Calculator")) {
                                 model.perform { try await model.testDemo() }
                             }
                             .disabled(!model.shortcutRegistered || model.shortcutDraft != model.state.globalShortcut)
@@ -280,15 +283,15 @@ struct ShellView: View {
                         else { model.perform { try await model.back() } }
                     } label: {
                         DobraIcon(systemName: "arrow.left").font(.system(size: 17)).frame(width: 18, height: 46)
-                    }.accessibilityLabel("Voltar").help("Voltar").keyboardShortcut("[", modifiers: .command)
+                    }.accessibilityLabel(appText("Voltar", "Back")).help(appText("Voltar", "Back")).keyboardShortcut("[", modifiers: .command)
                 } else if onboarding && step == .welcome {
                     HStack(spacing: 5) {
                         ForEach(0..<2) { _ in
                             Text("esc").padding(.horizontal, 6).padding(.vertical, 3)
                                 .background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 5))
                         }
-                        Text(" para interromper")
-                    }.font(.callout).foregroundStyle(.secondary).help("Você também pode interromper por voz ou mouse.")
+                        Text(appText(" para interromper", " to interrupt"))
+                    }.font(.callout).foregroundStyle(.secondary).help(appText("Você também pode interromper por voz ou mouse.", "You can also interrupt by voice or mouse."))
                 }
                 if model.busy && !model.parakeet.preparing { MareProgress() }
                 Spacer()
@@ -301,7 +304,7 @@ struct ShellView: View {
                     }
                     primary
                 } else {
-                    Button("Fechar", action: close).buttonStyle(SetupButtonStyle(prominent: true))
+                    Button(appText("Fechar", "Close"), action: close).buttonStyle(SetupButtonStyle(prominent: true))
                 }
             }.controlSize(.large).disabled(model.busy)
         }
@@ -309,7 +312,7 @@ struct ShellView: View {
     }
 
     @ViewBuilder private var primary: some View {
-        let label = shortcut ? "Ir ao teste" : model.descriptor?.primaryActionLabel ?? "Continuar"
+        let label = shortcut ? appText("Ir ao teste", "Go to Test") : model.descriptor?.primaryActionLabel ?? appText("Continuar", "Continue")
         Button {
             if shortcut { scene.showingDemo = true; model.notice = nil }
             else { model.perform { try await model.next() } }

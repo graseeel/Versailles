@@ -102,7 +102,7 @@ struct OpenApplicationConfirmationTests {
         let result = gate.evaluate(step: step, context: SafetyContext(target: frontmost, now: now), taint: .clean,
                                    bundleIdentifier: "com.ardia.browser", applicationDisplayName: "Ardia")
         #expect(result.verdict == .confirm)
-        #expect(result.summary == "Abrir o app Ardia?")
+        #expect(result.summary == localizedText("Abrir o app Ardia?", "Open the app Ardia?"))
         #expect(!result.sessionRememberAllowed)
     }
 
@@ -166,8 +166,8 @@ struct OpenApplicationConfirmationTests {
                               rationale: ApplicationClarification.rationale, origin: .planner)
         let result = gate.evaluate(step: step, context: SafetyContext(target: frontmost, now: now), taint: .clean,
                                    bundleIdentifier: "com.apple.calculator")
-        #expect(result.summary == "Abrir o app Calculadora?")
-        #expect(result.summary.contains("Calculadora"))
+        #expect(result.summary == localizedText("Abrir o app Calculadora?", "Open the app Calculator?"))
+        #expect(result.summary.contains(localizedText("Calculadora", "Calculator")))
         #expect(!result.summary.contains("Finder"))
         #expect(!result.summary.contains("com.apple.calculator"))
         #expect(!result.summary.contains(" em "))
@@ -182,7 +182,7 @@ struct OpenApplicationConfirmationTests {
 
     @Test func bareBundleIdentifierWithoutKnownNameIsNotShown() {
         let result = evaluate("com.example.unknownapp", origin: .user, bundleIdentifier: nil)
-        #expect(result.summary.contains("abrir um app"))
+        #expect(result.summary.contains(localizedText("abrir um app", "open an app")))
         #expect(!result.summary.contains("com.example"))
         #expect(!result.summary.contains("Finder"))
     }
@@ -191,6 +191,6 @@ struct OpenApplicationConfirmationTests {
         #expect(SafetyTextAnalysis.isBundleIdentifierLike("com.apple.calculator"))
         #expect(!SafetyTextAnalysis.isBundleIdentifierLike("Safari"))
         #expect(!SafetyTextAnalysis.isBundleIdentifierLike("Ajustes do Sistema"))
-        #expect(SafetyTextAnalysis.openApplicationDescription(name: "Safari", displayName: nil) == "abrir o app Safari")
+        #expect(SafetyTextAnalysis.openApplicationDescription(name: "Safari", displayName: nil, preferredLanguages: ["pt-BR"]) == "abrir o app Safari")
     }
 }

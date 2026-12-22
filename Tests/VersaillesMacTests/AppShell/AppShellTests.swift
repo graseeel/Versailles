@@ -854,7 +854,7 @@ struct AppShellTests {
         tree.elements = [
             ScreenElement(id: labeledID, role: .textField, rawRole: "AXTextField",
                 label: "Obs", value: "META_VAL", placeholder: "META_PLACEHOLDER",
-                help: "META_HELP", isFocused: true, app: tree.app),
+                help: "META_HELP", frame: Rect(x: 0, y: 0, width: 80, height: 28), isFocused: true, app: tree.app),
             ScreenElement(id: unlabeledID, role: .textField, rawRole: "AXTextField",
                 title: nil, label: nil, value: "META_VAL_2", placeholder: "META_PLACEHOLDER_2",
                 help: "META_HELP_2", app: tree.app),
@@ -877,7 +877,7 @@ struct AppShellTests {
         let session = try assembly.makeSession(router: router, speech: FakeSpeechToText(),
             synthesis: nil, silent: true, events: EventBus())
         await session.start()
-        _ = await TurnCompletion.run(transcript("acha o botão de enviar"), using: session)
+        _ = await TurnCompletion.run(transcript("acha o campo obs"), using: session)
         await session.stop()
 
         let secrets = [
@@ -935,7 +935,7 @@ struct AppShellTests {
         tree.elements = [
             ScreenElement(id: secureID, role: .textField, rawRole: "AXTextField", subrole: "AXSecureTextField",
                 label: "Senha", value: "SECRET_VALUE", placeholder: "SECRET_PLACEHOLDER",
-                help: "SECRET_HELP", isFocused: true, app: tree.app),
+                help: "SECRET_HELP", frame: Rect(x: 0, y: 0, width: 80, height: 28), isFocused: true, app: tree.app),
             ScreenElement(id: hiddenID, role: .textField, rawRole: "AXTextField",
                 label: "Campo", value: "HIDDEN_VALUE", placeholder: "HIDDEN_PLACEHOLDER",
                 help: "HIDDEN_HELP", app: tree.app),
@@ -957,7 +957,7 @@ struct AppShellTests {
         await services.registry.register(decision, priority: 1)
         await services.registry.register(generator, priority: 1)
         let router = await services.makeRouter()
-        _ = try await router.route(transcript: transcript("acha o botão de enviar"),
+        _ = try await router.route(transcript: transcript("acha o campo de senha"),
                                    context: .init(snapshot: tree, sessionOpen: true))
         let batch = try #require(await decision.recordedRequests().first)
         for item in batch.evidence {
@@ -1184,7 +1184,11 @@ struct AppShellTests {
         await services.registry.register(generator, priority: 1)
         let router = await services.makeRouter()
         let image = ImagePayload(data: Data([2]), mimeType: "image/jpeg", pixelWidth: 64, pixelHeight: 64)
-        let context = RoutingContext(snapshot: snapshot, screenImage: image, sessionOpen: true)
+        // A known "Enviar": the decision model is asked first, then the planner.
+        var tree = snapshot
+        tree.elements = [ScreenElement(id: ElementID(rawValue: "e1"), role: .button, rawRole: "AXButton", title: "Enviar",
+                                       frame: Rect(x: 0, y: 0, width: 80, height: 28), app: tree.app)]
+        let context = RoutingContext(snapshot: tree, screenImage: image, sessionOpen: true)
         _ = try await router.route(transcript: transcript("acha o botão de enviar"), context: context)
         let batch = try #require(await decision.recordedRequests().first)
         #expect(batch.questions["target_box"] == nil)

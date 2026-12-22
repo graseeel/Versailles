@@ -188,14 +188,16 @@ public struct DecisionBatchBuilder: Sendable {
     /// cannot be turned into a global click point, so a `local_command` goes
     /// to the planner and never clicks blind.
     ///
-    /// `requestText` is what the person asked, for the words under the point (`TargetClickCheck`).
+    /// `requestText` is what the person asked, for the words under the point (`TargetClickCheck`). With `onlyKnown`, only
+    /// an element accessibility knows by the asked name is clicked.
     public func steps(
         from response: DecisionResponse,
         requestText: String,
         snapshot: AccessibilitySnapshot?,
         screenImageFrameInPoints: Rect? = nil,
         snapshotGeneration: UInt64? = nil,
-        addressedProbabilityThreshold: Double = 0.5
+        addressedProbabilityThreshold: Double = 0.5,
+        onlyKnown: Bool = false
     ) -> DecisionOutcome {
         if let answer = response.answers[QuestionKey.addressed],
            case let .noul(probability) = answer,
@@ -217,7 +219,8 @@ public struct DecisionBatchBuilder: Sendable {
                 requestText: requestText,
                 snapshot: snapshot,
                 screenImageFrameInPoints: screenImageFrameInPoints,
-                snapshotGeneration: snapshotGeneration
+                snapshotGeneration: snapshotGeneration,
+                onlyKnown: onlyKnown
             ), !steps.isEmpty else {
                 // A local command without a located target is not success with
                 // zero steps: it goes to the planner instead of clicking blind.
@@ -238,7 +241,8 @@ public struct DecisionBatchBuilder: Sendable {
         requestText: String,
         snapshot: AccessibilitySnapshot?,
         screenImageFrameInPoints: Rect?,
-        snapshotGeneration: UInt64?
+        snapshotGeneration: UInt64?,
+        onlyKnown: Bool
     ) -> [ActionStep]? {
         guard let answer = response.answers[QuestionKey.targetBox],
               case let .box(rect, boxConfidence) = answer,
@@ -248,7 +252,8 @@ public struct DecisionBatchBuilder: Sendable {
         var visible: Double?
         if case let .noul(probability)? = response.answers[QuestionKey.targetVisible] { visible = probability }
         guard let point = clickCheck.clickPoint(
-            for: requestText, at: located, visible: visible, boxConfidence: boxConfidence, on: snapshot
+            for: requestText, at: located, visible: visible, boxConfidence: boxConfidence, on: snapshot,
+            onlyKnown: onlyKnown
         ) else { return nil }
         let action: Action = .click(target: .point(point), button: .left, count: 1)
         let provenance = StepProvenance(

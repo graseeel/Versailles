@@ -284,6 +284,39 @@ struct HeldStopAndEscapeTests {
         await f.controller.shutdown()
     }
 
+    /// Voice test of 21/12/2026, 15h25: the opening was set aside and "cria uma nova nota" ran alone in the browser.
+    @Test func whatDependsOnAnIgnoredClauseGoesWithItToTheFinalTurn() async {
+        let f = fixture(holdFirst: false, ignored: ["take me to X"])
+        f.controller.open(hold: true)
+        f.voice.emit(.transcript(transcript("take me to X, cria uma nota, rola", final: false)))
+        await f.coordinator.wait { $0.contains("end:take me to X") }
+        await settle()
+        f.controller.endHold(.talk)
+        f.voice.emit(.transcript(transcript("Take me to X, cria uma nota.", final: true)))
+        f.voice.emit(.endpointReached)
+        await f.coordinator.wait { $0.contains("end:Take me to X, cria uma nota.") }
+        #expect(await f.coordinator.started == ["take me to X", "Take me to X, cria uma nota."])
+        f.controller.escapePressed()
+        await f.controller.shutdown()
+    }
+
+    /// The same with the final already cut: only the rest was left for it.
+    @Test func aFinalThatDependsOnAnIgnoredClauseIsReadWhole() async {
+        let f = fixture(ignored: ["take me to X"])
+        f.controller.open(hold: true)
+        f.voice.emit(.transcript(transcript("take me to X, cria", final: false)))
+        await f.coordinator.wait { $0.contains("start:take me to X") }
+        f.controller.endHold(.talk)
+        f.voice.emit(.transcript(transcript("Take me to X, cria uma nota.", final: true)))
+        f.voice.emit(.endpointReached)
+        await settle()
+        await f.coordinator.release()
+        await f.coordinator.wait { $0.contains("end:Take me to X, cria uma nota.") }
+        #expect(await f.coordinator.started == ["take me to X", "Take me to X, cria uma nota."])
+        f.controller.escapePressed()
+        await f.controller.shutdown()
+    }
+
     @Test func clausesThatAllRanStillCloseQuietly() async {
         let f = fixture(holdFirst: false)
         f.controller.open(hold: true)

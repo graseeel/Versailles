@@ -720,12 +720,15 @@ final class ManualTimeSource: @unchecked Sendable {
         let id = lock.withLock { () -> Int in nextID += 1; return nextID }
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                let due = lock.withLock { () -> Bool in
-                    if wake <= offset { return true }
+                let answer = lock.withLock { () -> Result<Void, Error>? in
+                    // Cancelled before it slept: `onCancel` already ran and found nobody, so it would never wake.
+                    // The real clock throws here too.
+                    if Task.isCancelled { return .failure(CancellationError()) }
+                    if wake <= offset { return .success(()) }
                     sleepers.append(Sleeper(id: id, wake: wake, continuation: continuation))
-                    return false
+                    return nil
                 }
-                if due { continuation.resume() }
+                if let answer { continuation.resume(with: answer) }
             }
         } onCancel: {
             let cancelled = lock.withLock { () -> Sleeper? in

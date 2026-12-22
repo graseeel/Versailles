@@ -377,6 +377,56 @@ public struct LiveSpeechRequest: Hashable, Sendable {
         guard case .immediate = kind else { return false }
         return clause.createsItem
     }
+
+    /// Creating an item or writing happens in the app the clause before it named ("Abre as notas. Cria uma nova
+    /// nota"): with that clause set aside, running this one alone would act on whatever app is in front.
+    public var dependsOnThePreviousClause: Bool {
+        if clause.createsItem { return true }
+        switch kind {
+        case let .immediate(transcript), let .clauseTurn(transcript), let .finalTurn(transcript):
+            let opening = LiveSpeechTokens(transcript.text).words.first { !LiveSpeechSegmenter.connectors.contains($0) }
+            return opening.map { Self.createVerbs.contains($0) || DirectWriteRequest.writeVerbs.contains($0) } ?? false
+        case .deferred, .finalHandled, .corrected, .stop:
+            return false
+        }
+    }
+
+    private static let createVerbs: Set<String> = ["cria", "crie", "criar", "create"]
+}
+
+/// First-person verbs the on-device recognizer writes for a spoken imperative ("Abro as notas. Crio uma nota.
+/// E escrevo um resumo", field test of 21/12/2026, 15h25), turned back into the imperative
+/// at the start of a clause. Nobody gives the assistant a command in the first person, so at a clause start
+/// these words are the request; anywhere else they are left alone.
+public enum SpokenImperatives {
+    static let firstPerson: [String: String] = [
+        "abro": "abre", "crio": "cria", "escrevo": "escreve", "fecho": "fecha", "clico": "clica",
+        "digito": "digita", "coloco": "coloca", "pesquiso": "pesquisa", "procuro": "procura", "busco": "busca",
+        "toco": "toca", "aperto": "aperta", "mando": "manda", "envio": "envia", "copio": "copia",
+        "entro": "entra", "acesso": "acessa", "pauso": "pausa", "preencho": "preenche", "apago": "apaga",
+    ]
+    /// Words after which a new clause starts ("…, e escrevo…", "…, depois abro…").
+    static let clauseOpeners: Set<String> = LiveSpeechSegmenter.connectors.union(["agora", "por", "favor", "pode"])
+
+    /// `text` with each first-person verb that opens a clause (the first word, a word after punctuation or after a
+    /// connector) written as the imperative, in the case the recognizer wrote it. Everything else is kept as is.
+    public static func canonical(_ text: String) -> String {
+        let tokens = LiveSpeechTokens(text)
+        var result = ""
+        var cursor = text.startIndex
+        for (index, token) in tokens.tokens.enumerated() {
+            guard let imperative = firstPerson[token.word] else { continue }
+            let opens = index == 0 || tokens.tokens[index - 1].punctuationAfter
+                || clauseOpeners.contains(tokens.tokens[index - 1].word)
+            guard opens else { continue }
+            result += text[cursor..<token.range.lowerBound]
+            result += text[token.range].first?.isUppercase == true
+                ? imperative.prefix(1).uppercased() + imperative.dropFirst() : imperative
+            cursor = token.range.upperBound
+        }
+        result += text[cursor...]
+        return result
+    }
 }
 
 /// Reconciles partial clauses with the recognizer's final correction.
@@ -469,8 +519,14 @@ public struct LiveSpeechCoordinator: Sendable {
     public var actedCount: Int { acted.count }
 
     /// Records a changed partial; only `poll`, after 300 ms, may dispatch its completed clauses.
+    ///
+    /// Partials and the final are read with the recognizer's first-person verbs at the start of a clause
+    /// turned into the imperative (`SpokenImperatives`), so "Abro as notas, crio uma nova nota" is read as the
+    /// request it is, the same way in every partial and in the final.
     public mutating func ingest(_ transcript: Transcript) -> [LiveSpeechRequest] {
         guard !finished else { return [] }
+        var transcript = transcript
+        transcript.text = SpokenImperatives.canonical(transcript.text)
         if transcript.isFinal { return finish(transcript) }
         if transcript.text != lastPartial {
             lastPartial = transcript.text
@@ -502,12 +558,17 @@ public struct LiveSpeechCoordinator: Sendable {
         return requests
     }
 
-    /// The panel could not run `request` (its app never came to the front): it and every clause after it go
-    /// to the final turn instead. When the final already arrived, returns its requests recomputed, to replace
-    /// the ones that assumed `request` ran.
+    /// The panel could not run `request` (its app never came to the front), or the session set a clause turn
+    /// aside without doing anything and the next clause depends on it: it and every clause after it go to the final turn
+    /// instead, which reads them whole, with what was said around them. When the final already arrived, returns
+    /// its requests recomputed, to replace the ones that assumed `request` ran.
     @discardableResult
     public mutating func revoke(_ request: LiveSpeechRequest) -> [LiveSpeechRequest]? {
-        guard case let .immediate(transcript) = request.kind else { return nil }
+        let transcript: Transcript
+        switch request.kind {
+        case let .immediate(ran), let .clauseTurn(ran): transcript = ran
+        default: return nil
+        }
         if let index = acted.lastIndex(where: { $0.transcriptID == transcript.id }) {
             acted.removeSubrange(index...)
         }

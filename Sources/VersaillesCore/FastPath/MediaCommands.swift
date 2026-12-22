@@ -213,25 +213,38 @@ enum MediaCommands {
 
     // MARK: Continuous scroll
 
+    /// Words of scrolling. "enrolando"/"enrolar" are how the on-device recognizer writes "rolando"/"rolar" after
+    /// "continue" (field test of 21/12/2026, 15h27: "continue enrolando a tela até eu mudar para").
+    static let continuousScrollWords: Set<String> = [
+        "rola", "rolar", "rolando", "role", "scroll", "scrolling", "desce", "descendo", "descer", "sobe",
+        "subindo", "subir", "enrolando", "enrolar",
+    ]
+    /// Verbs that say "keep on" before a gerund ("continua rolando", "segue descendo", "keep scrolling").
+    static let keepOnVerbs: Set<String> = [
+        "continua", "continue", "continuar", "fica", "fique", "vai", "va", "segue", "siga", "keep",
+    ]
+    static let scrollGerunds: Set<String> = ["rolando", "enrolando", "descendo", "subindo", "scrolling"]
+
     private static func continuousScroll(_ words: [String]) -> ScreenIntent? {
-        let scrollWords: Set<String> = [
-            "rola", "rolar", "rolando", "role", "scroll", "scrolling", "desce", "descendo", "descer", "sobe",
-            "subindo", "subir",
-        ]
-        guard words.contains(where: { scrollWords.contains($0) }) else { return nil }
+        guard words.contains(where: { continuousScrollWords.contains($0) }) else { return nil }
         let markers: [[String]] = [
             ["sem", "parar"], ["continuamente"], ["continuously"], ["nonstop"], ["non", "stop"],
-            ["keep", "scrolling"], ["keep", "on", "scrolling"], ["continue", "scrolling"],
-            ["continua", "rolando"], ["continue", "rolando"], ["continuar", "rolando"], ["fica", "rolando"],
-            ["vai", "rolando"], ["segue", "rolando"], ["continua", "descendo"], ["continua", "subindo"],
-            ["fica", "descendo"], ["fica", "subindo"], ["until", "i", "say"], ["until", "i", "tell"],
-            ["ate", "eu", "falar"], ["ate", "eu", "dizer"], ["ate", "eu", "mandar"], ["ate", "eu", "pedir"],
+            ["keep", "on", "scrolling"], ["until", "i"], ["ate", "eu"], ["ate", "que", "eu"],
         ]
-        guard markers.contains(where: { contains(words, $0) }) else { return nil }
-        // Another clause in the same speech ("… e clica no primeiro") is not one continuous scroll.
-        let otherVerbs = clauseVerbs.subtracting(["rola", "rolar", "scroll", "desce", "sobe", "continua", "vai"])
-        guard !words.contains(where: { otherVerbs.contains($0) }) else { return nil }
-        let up = words.contains { ["cima", "up", "sobe", "subindo", "subir"].contains($0) }
+        // "continua rolando", "continue enrolando", "keep scrolling": a keep-on verb right before a scroll gerund.
+        let keepsOn = words.indices.dropLast().contains { keepOnVerbs.contains(words[$0]) && scrollGerunds.contains(words[$0 + 1]) }
+        guard keepsOn || markers.contains(where: { contains(words, $0) }) else { return nil }
+        // Another clause in the same speech ("… e clica no primeiro") is not one continuous scroll. What the person
+        // says the stop will be ("até eu mandar parar", "até eu falar pare") is no clause of its own.
+        let otherVerbs = clauseVerbs.subtracting(["rola", "rolar", "scroll", "desce", "sobe", "continua", "vai", "manda"])
+        let untilIndex = words.indices.first { words[$0] == "ate" || words[$0] == "until" } ?? words.endIndex
+        // "a tela" is what scrolls ("rola a tela até eu falar pare"); only "tela cheia" asks for something else.
+        let anotherClause = words[..<untilIndex].indices.contains { index in
+            guard words[index] == "tela" else { return otherVerbs.contains(words[index]) }
+            return words.indices.contains(index + 1) && ["cheia", "inteira"].contains(words[index + 1])
+        }
+        guard !anotherClause else { return nil }
+        let up = words[..<untilIndex].contains { ["cima", "up", "sobe", "subindo", "subir"].contains($0) }
         return .scrollContinuously(up: up)
     }
 }

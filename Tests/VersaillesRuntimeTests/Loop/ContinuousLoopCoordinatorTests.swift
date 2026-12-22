@@ -10,13 +10,15 @@ actor FakeStopListener: StopOnlyListening {
     private(set) var closeCount = 0
     private(set) var isOpen = false
     private(set) var locales: [String] = []
-    private var continuation: AsyncStream<Void>.Continuation?
+    private var continuation: AsyncStream<ContinuousVoiceCommand>.Continuation?
 
-    func open(locale: String) async -> AsyncStream<Void> {
+    func open(locale: String) async -> AsyncStream<ContinuousVoiceCommand> {
         openCount += 1
         locales.append(locale)
         isOpen = true
-        let (stream, continuation) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
+        let (stream, continuation) = AsyncStream.makeStream(
+            of: ContinuousVoiceCommand.self, bufferingPolicy: .bufferingNewest(1)
+        )
         self.continuation = continuation
         return stream
     }
@@ -30,7 +32,12 @@ actor FakeStopListener: StopOnlyListening {
 
     /// The person says "pare".
     func hearStop() {
-        continuation?.yield(())
+        continuation?.yield(.stop)
+    }
+
+    /// The person says "agora role para cima" (up) or "desce" (down).
+    func hearDirection(up: Bool) {
+        continuation?.yield(.direction(up: up))
     }
 }
 
@@ -75,6 +82,16 @@ struct ContinuousLoopHarness {
         return turn
     }
 
+    /// Whether the loop's status is cleared. A cancelled turn answers before its abandoned body has finished
+    /// cleaning up (the watchdog race of `SessionCoordinator`), so this waits for it.
+    func runCleared() async -> Bool {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        while await coordinator.continuousRun != nil, ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(1))
+        }
+        return await coordinator.continuousRun == nil
+    }
+
     /// Lets the loop run on until the turn ends; false if it did not within `realTimeout`.
     func runUntilDone(_ turn: Task<Void, Never>, realTimeout: Duration = .seconds(20)) async -> Bool {
         let finished = Finished()
@@ -116,7 +133,7 @@ struct ContinuousLoopCoordinatorTests {
 
         #expect(await !harness.listener.isOpen)
         #expect(await harness.listener.closeCount >= 1)
-        #expect(await harness.coordinator.continuousRun == nil)
+        #expect(await harness.runCleared())
         #expect(await harness.coordinator.state == .idle)
         // Nothing scrolls after the loop ended.
         harness.time.advance(by: .seconds(5))
@@ -126,6 +143,32 @@ struct ContinuousLoopCoordinatorTests {
         #expect(await harness.executor.maxConcurrentExecutions == 1)
     }
 
+    @Test("'agora role para cima' heard while scrolling down turns the loop up; 'pare' then ends it (15h27)")
+    func directionTurnsTheLoopThenStopEndsIt() async throws {
+        let harness = ContinuousLoopHarness()
+        let turn = await harness.startLoop(steps: 2)
+        let down = Action.scroll(target: .focused, dx: 0, dy: -300)
+        let up = Action.scroll(target: .focused, dx: 0, dy: 300)
+        #expect(await ContinuousScrollRequestTests.scrolls(harness.executor).allSatisfy { $0 == down })
+
+        await harness.listener.hearDirection(up: true)
+        let before = await harness.scrollCount()
+        let turned = await ContinuousTestTime.pump(harness.time, realTimeout: .seconds(10)) {
+            let scrolls = await ContinuousScrollRequestTests.scrolls(harness.executor)
+            return scrolls.count >= before + 2 && scrolls.last == up
+        }
+        #expect(turned)
+        #expect(await harness.coordinator.continuousRun?.action == up)
+        #expect(await harness.listener.isOpen)
+
+        await harness.listener.hearStop()
+        #expect(await harness.runUntilDone(turn))
+        #expect(await !harness.listener.isOpen)
+        #expect(await harness.coordinator.state == .idle)
+        let scrolls = await ContinuousScrollRequestTests.scrolls(harness.executor)
+        #expect(scrolls.first == down && scrolls.last == up)
+    }
+
     @Test("one Esc ends the loop at once and closes the microphone")
     func escapeStops() async throws {
         let harness = ContinuousLoopHarness()
@@ -133,7 +176,7 @@ struct ContinuousLoopCoordinatorTests {
         await harness.coordinator.handleUserInputEvent(.escapePressed(Date()))
         #expect(await harness.runUntilDone(turn))
         #expect(await !harness.listener.isOpen)
-        #expect(await harness.coordinator.continuousRun == nil)
+        #expect(await harness.runCleared())
     }
 
     @Test("the person's own mouse ends the loop (the kill switch)")
@@ -143,7 +186,7 @@ struct ContinuousLoopCoordinatorTests {
         await harness.coordinator.handleUserInputEvent(.mouseClicked)
         #expect(await harness.runUntilDone(turn))
         #expect(await !harness.listener.isOpen)
-        #expect(await harness.coordinator.continuousRun == nil)
+        #expect(await harness.runCleared())
     }
 
     @Test("a page that stops moving ends the loop after two steps (end of the page)")
@@ -174,7 +217,7 @@ struct ContinuousLoopCoordinatorTests {
         #expect(harness.time.elapsed == .seconds(60))
         #expect(await harness.scrollCount() == 120)
         #expect(await !harness.listener.isOpen)
-        #expect(await harness.coordinator.continuousRun == nil)
+        #expect(await harness.runCleared())
     }
 
     @Test("a new request while the loop runs ends it first: never two loops, one microphone")
@@ -202,7 +245,7 @@ struct ContinuousLoopCoordinatorTests {
         await harness.listener.hearStop()
         #expect(await harness.runUntilDone(second))
         #expect(await !harness.listener.isOpen)
-        #expect(await harness.coordinator.continuousRun == nil)
+        #expect(await harness.runCleared())
     }
 
     @Test("closing the session closes the stop-only microphone")
@@ -212,6 +255,6 @@ struct ContinuousLoopCoordinatorTests {
         await harness.coordinator.stop()
         await turn.value
         #expect(await !harness.listener.isOpen)
-        #expect(await harness.coordinator.continuousRun == nil)
+        #expect(await harness.runCleared())
     }
 }

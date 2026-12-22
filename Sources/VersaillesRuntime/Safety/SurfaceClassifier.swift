@@ -167,7 +167,7 @@ public enum SurfaceClassifier {
         return securityDialogProcessNames.contains(owner.name.lowercased())
     }
 
-    static func isUserNotificationCenter(_ owner: AppRef) -> Bool {
+    private static func isUserNotificationCenter(_ owner: AppRef) -> Bool {
         if let bundleID = owner.bundleID?.lowercased(),
            matchesDotBoundary(bundleID, prefix: "com.apple.usernotificationcenter") {
             return true
@@ -175,7 +175,7 @@ public enum SurfaceClassifier {
         return owner.name.lowercased() == "usernotificationcenter"
     }
 
-    static func isAppleSystemBundle(_ owner: AppRef) -> Bool {
+    private static func isAppleSystemBundle(_ owner: AppRef) -> Bool {
         guard let bundleID = owner.bundleID?.lowercased() else { return false }
         return bundleID.hasPrefix("com.apple.")
     }

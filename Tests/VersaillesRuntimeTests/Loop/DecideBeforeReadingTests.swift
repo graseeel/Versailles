@@ -101,10 +101,8 @@ struct DecideBeforeReadingTests {
         }
     }
 
-    @Test("A system application may be showing a security dialog the glance does not see", arguments: [
-        ("test.player", 0), ("com.apple.Safari", 1),
-    ])
-    func theVolumeKeysGoOneAfterTheOther(front: String, readings: Int) async throws {
+    @Test(arguments: ["test.player", "com.apple.Safari"])
+    func theVolumeKeysGoOneAfterTheOther(front: String) async throws {
         let observer = FakeObserver()
         var seen = Self.glance
         seen.snapshot.app = AppRef(bundleID: front, name: "Front", pid: 50)
@@ -116,9 +114,31 @@ struct DecideBeforeReadingTests {
             executor: FakeStepExecutor())
         await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("aumenta o volume"))
         #expect(await harness.executor.executedSteps.count == 4)
-        #expect(await observer.currentCount == readings)
+        #expect(await observer.currentCount == 0)
         #expect(await SignalWait.poll { await observer.reobserveActions.count == 1 }, "one reading, behind the last")
         await harness.coordinator.stop()
+    }
+
+    /// The system's keys go to the system, not to the dialog. Every key the dialog could get stays refused.
+    @Test func onlyTheSystemKeysPassAnOpenSecurityDialog() async throws {
+        let app = AppRef(bundleID: "com.apple.finder", name: "Finder", pid: 50)
+        let sheet = ScreenElement(id: ElementID(rawValue: "s"), role: .window, rawRole: "AXSheet", subrole: "AXDialog", app: app)
+        let allow = ScreenElement(id: ElementID(rawValue: "a"), role: .button, rawRole: "AXButton", label: "Permitir",
+                                  isFocused: true, parent: sheet.id, app: app)
+        let snapshot = AccessibilitySnapshot(app: app, windowTitle: "Finder", elements: [sheet, allow], capturedAt: Date())
+        func verdict(_ key: String, _ modifiers: Set<Modifier> = []) async throws -> StepGateDecision {
+            await SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore()).evaluate(
+                step: LoopTestFixtures.step(.press(try KeyCombo(key: key, modifiers: modifiers)), origin: .fastPath),
+                context: StepGateContext(snapshot: snapshot, focusedApp: app))
+        }
+        for key in ["volume-up", "volume-down", "volume-mute", "media-play-pause", "media-next", "media-previous"] {
+            #expect(try await verdict(key) == .allow, "\(key)")
+        }
+        for key in ["space", "return", "escape", "tab", "left", "right", "up", "down", "a"] {
+            let decision = try await verdict(key)
+            guard case .block = decision else { Issue.record("\(key) was not refused: \(decision)"); continue }
+        }
+        guard case .block = try await verdict("return", [.command]) else { Issue.record("cmd+return"); return }
     }
 
     /// The real gate, over every kind of surface the tree can reveal: what it holds on the whole screen, it never lets go
@@ -133,6 +153,7 @@ struct DecideBeforeReadingTests {
         let actions: [Action] = [.openApplication(name: "Mapas"), .openApplication(name: "Terminal"),
                                  .openURL(URL(string: "https://exemplo.com")!),
                                  .press(try KeyCombo(key: "volume-up")), .press(try KeyCombo(key: "media-play-pause"))]
+        let space = Action.press(try KeyCombo(key: "space"))
         let elements = [
             ScreenElement(id: ElementID(rawValue: "w"), role: .window, rawRole: "AXWindow"),
             ScreenElement(id: ElementID(rawValue: "s"), role: .textField, rawRole: "AXTextField", subrole: "AXSecureTextField"),
@@ -142,9 +163,8 @@ struct DecideBeforeReadingTests {
         var held = 0
         for bundle in apps {
             let app = AppRef(bundleID: bundle, name: bundle, pid: 50)
-            for action in actions {
-                #expect(ScreenlessRequest.allows(action) && !SuspiciousPagePolicy.actsOnPage(action))
-                let settled = ScreenlessRequest.isSettledOnGlance(action, front: app)
+            for action in actions + [space] {
+                #expect((ScreenlessRequest.allows(action) && !SuspiciousPagePolicy.actsOnPage(action)) == (action != space))
                 let step = LoopTestFixtures.step(action, origin: .fastPath)
                 func verdict(_ elements: [ScreenElement], _ flows: Set<SensitiveFlow>, web: Bool) async -> Bool {
                     let snapshot = AccessibilitySnapshot(app: app, windowTitle: "Pagamento", elements: elements, capturedAt: Date())
@@ -156,15 +176,18 @@ struct DecideBeforeReadingTests {
                     return await gate.evaluate(step: step, context: context) == .allow
                 }
                 let onGlance = await verdict([elements[0]], [], web: false)
-                if !onGlance { held += 1 }
                 for flow in flows.map({ Set([$0]) }) + [Set(flows)] {
                     for web in [false, true] {
                         let onWhole = await verdict(elements, flow, web: web)
-                        #expect(onWhole || !onGlance || !settled, "\(bundle) \(action) \(flow.map(\.rawValue)) web=\(web)")
+                        guard action != space else {
+                            if !onWhole { held += 1 }
+                            continue
+                        }
+                        #expect(onWhole || !onGlance, "\(bundle) \(action) \(flow.map(\.rawValue)) web=\(web)")
                     }
                 }
             }
         }
-        #expect(held > 0, "the gate still judges on the glance")
+        #expect(held > 0, "the same trees do hold a key that reaches the application")
     }
 }

@@ -18,15 +18,6 @@ enum ScreenlessRequest {
         }
     }
 
-    /// Whether the glance shows all that the gate judges `action` by. A key is held while a system application shows a
-    /// security dialog, and that dialog may be anywhere in its tree (`SurfaceClassifier.isSystemSecurityDialog`).
-    static func isSettledOnGlance(_ action: Action, front: AppRef?) -> Bool {
-        guard allows(action) else { return false }
-        guard case .press = action else { return true }
-        guard let front, front.bundleID != nil else { return false }
-        return !SurfaceClassifier.isAppleSystemBundle(front) && !SurfaceClassifier.isUserNotificationCenter(front)
-    }
-
     /// Whether `ScreenIntentResolver` answers with a system key whatever the tree holds. A pause or another track is one
     /// only for the sound the person named and that is heard: "pausa o vídeo" may be a button on screen.
     static func allows(_ intent: ScreenIntent, namesWhatIsHeard: Bool, audioPlaying: Bool?) -> Bool {

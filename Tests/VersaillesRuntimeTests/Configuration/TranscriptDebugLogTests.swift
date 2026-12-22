@@ -54,10 +54,13 @@ struct TranscriptDebugLogTests {
         #expect(lines[1].message.hasPrefix("transcript stage=grammar "))
         // One utterance, one line: quotes and line breaks are escaped.
         #expect(lines[2].message == #"transcript stage=planner chars=42 text="cria uma nova nota e escreve \"lista\"\nleite""#)
+        log.record(.wake, "o time do Versailles", reason: "words")
+        #expect(sink.all.last?.message == "transcript stage=wake by=words chars=20 text=\"o time do Versailles\"")
         // Turned off again: the next line is not written.
         defaults.set(false, forKey: TranscriptDebugLog.defaultsKey)
         log.record(.final, "pare")
-        #expect(sink.all.count == 3)
+        log.record(.wake, "o time do Versailles", reason: "words")
+        #expect(sink.all.count == 4)
     }
 
     @Test("the router tells the grammar's and the planner's text only to whoever asked")

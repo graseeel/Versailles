@@ -37,7 +37,7 @@ public struct WakeListenerConfiguration: Sendable {
 /// "open in speech mode". Carries out the effects of ``WakeListeningMachine`` on the ports
 /// the Mac side provides.
 ///
-/// Privacy: audio goes only to the gate, the pre-roll buffer (memory, about a second) and a
+/// Privacy: audio goes only to the gate, the pre-roll buffer (memory, four seconds) and a
 /// recognizer that says it runs on this device; a recognizer that does not is never started.
 /// Nothing is stored and nothing leaves the device before the phrase; after it, the request
 /// text goes to the app like a typed command.
@@ -45,6 +45,8 @@ public actor WakeListener {
     private enum RecognitionStage {
         case starting(pending: [AudioChunk], finishRequested: Bool)
         case running(any SpeechToTextSession)
+        /// Its input is closed and its final text is on the way: the microphone goes on, and none of it is for this one.
+        case finishing(any SpeechToTextSession)
     }
 
     private struct Recognition {
@@ -61,6 +63,7 @@ public actor WakeListener {
     private let locale: String
     private let onReport: @Sendable (WakeListenerReport) -> Void
     private let soundPlaying: (@Sendable () async -> Bool?)?
+    private let onRefusal: (@Sendable (WakeRefusal) -> Void)?
 
     private var machine: WakeListeningMachine
     private var gate: WakeVoiceGate
@@ -75,6 +78,7 @@ public actor WakeListener {
     private var tickTask: Task<Void, Never>?
     private var started = false
     private var reportedState = WakeListeningState.disabled
+    private var reportedSince: ContinuousClock.Instant?
     /// The last moment this Mac was known to play sound, or could not tell.
     private var lastSound: ContinuousClock.Instant?
     private var lastSoundReading: ContinuousClock.Instant?
@@ -92,10 +96,12 @@ public actor WakeListener {
         configuration: WakeListenerConfiguration = WakeListenerConfiguration(),
         clock: any WakeClock = ContinuousWakeClock(),
         soundPlaying: (@Sendable () async -> Bool?)? = nil,
+        onRefusal: (@Sendable (WakeRefusal) -> Void)? = nil,
         onReport: @escaping @Sendable (WakeListenerReport) -> Void = { _ in }
     ) {
         self.soundPlaying = soundPlaying
         self.onReport = onReport
+        self.onRefusal = onRefusal
         self.audio = audio
         self.recognizer = recognizer
         self.handler = handler
@@ -106,7 +112,7 @@ public actor WakeListener {
             settings: settings, timings: configuration.timings, lexicon: configuration.lexicon, clock: clock
         )
         self.gate = WakeVoiceGate(configuration: configuration.gate)
-        self.preRoll = WakePreRollBuffer(capacity: configuration.preRoll)
+        self.preRoll = WakePreRollBuffer(capacity: max(configuration.preRoll, configuration.timings.lookBack + .milliseconds(500)))
     }
 
     // MARK: Public API
@@ -169,9 +175,14 @@ public actor WakeListener {
 
     private func perform(_ effects: [WakeEffect]) async {
         if machine.state != reportedState {
+            let now = clock.now
+            onReport(.left(reportedState, by: machine.changedBy, after: now - (reportedSince ?? now), levels: gate.levels))
             reportedState = machine.state
+            reportedSince = now
             onReport(.state(reportedState))
         }
+        let refusals = machine.takeRefusals()
+        if let onRefusal { refusals.forEach(onRefusal) }
         for effect in effects {
             switch effect {
             case .startListening:
@@ -179,7 +190,9 @@ public actor WakeListener {
             case .stopListening:
                 stopListening()
             case .startRecognizer:
-                await startRecognizer()
+                await startRecognizer(with: preRoll.last(quietBeforeVoice()))
+            case .startRecognizerFrom(let moment):
+                await startRecognizer(with: preRoll.last(clock.now - moment + Self.beforeRise))
             case .finishRecognizer:
                 await finishRecognizer()
             case .cancelRecognizer:
@@ -271,6 +284,7 @@ public actor WakeListener {
     private func receive(_ frame: WakeAudioFrame, generation: Int) async {
         guard generation == listeningGeneration else { return }
         lastFormat = frame.chunk.format
+        preRoll.append(frame.chunk)
 
         if var current = recognition {
             switch current.stage {
@@ -284,17 +298,31 @@ public actor WakeListener {
                 } catch {
                     await recognitionFailed(generation: current.generation)
                 }
+            case .finishing:
+                break
             }
-        } else {
-            preRoll.append(frame.chunk)
         }
 
         let change = gate.process(level: frame.level, at: clock.now)
         if change == .voiceStarted { voiceSince = clock.now }
         noticeSound(speaking: change == .voiceStarted || recognition != nil)
-        if let change {
-            await send(change == .voiceStarted ? .voiceStarted : .voiceEnded)
+        switch change {
+        case .voiceStarted: await send(.voiceStarted)
+        case .voiceEnded: await send(.voiceEnded)
+        case .voiceRose(let rise):
+            if machine.state == .ignoring { voiceSince = rise.since }
+            await send(.voiceRose(rise))
+        case nil: break
         }
+    }
+
+    /// The soft first consonant, before the level rose.
+    private static let beforeRise: Duration = .milliseconds(100)
+
+    /// The pre-roll never reaches back into what was said before the silence.
+    private func quietBeforeVoice() -> Duration {
+        guard let quietSince = gate.quietSince else { return configuration.preRoll }
+        return min(configuration.preRoll, clock.now - quietSince)
     }
 
     // MARK: Sound of this Mac
@@ -333,7 +361,7 @@ public actor WakeListener {
 
     // MARK: Recognizer
 
-    private func startRecognizer() async {
+    private func startRecognizer(with pending: [AudioChunk]) async {
         recognitionGeneration += 1
         let generation = recognitionGeneration
         guard recognizer.isOnDevice else {
@@ -341,7 +369,6 @@ public actor WakeListener {
             await send(.recognizerFailed)
             return
         }
-        let pending = preRoll.drain()
         recognition = Recognition(generation: generation, stage: .starting(pending: pending, finishRequested: false))
         let format = pending.first?.format ?? lastFormat ?? configuration.fallbackFormat
         let recognizer = self.recognizer
@@ -391,9 +418,11 @@ public actor WakeListener {
                 try await session.append(chunk)
             } catch {
                 await recognitionFailed(generation: generation)
-                return
+                break
             }
         }
+        // Given up while it was still being fed: nobody else knows this session.
+        await session.cancel()
     }
 
     private func transcriptArrived(_ transcript: Transcript, generation: Int) async {
@@ -414,10 +443,14 @@ public actor WakeListener {
             recognition = current
         case .running(let session):
             await finish(session, generation: current.generation)
+        case .finishing:
+            break
         }
     }
 
     private func finish(_ session: any SpeechToTextSession, generation: Int) async {
+        guard recognition?.generation == generation else { return }
+        recognition?.stage = .finishing(session)
         do {
             try await session.finishInput()
         } catch {
@@ -430,8 +463,9 @@ public actor WakeListener {
         recognition = nil
         recognitionGeneration += 1
         current.transcriptTask?.cancel()
-        if case .running(let session) = current.stage {
-            await session.cancel()
+        switch current.stage {
+        case .running(let session), .finishing(let session): await session.cancel()
+        case .starting: break
         }
     }
 

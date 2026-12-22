@@ -27,6 +27,8 @@ public struct TranscriptDebugLog: Sendable {
         case discarded
         /// The request text that went to the planner.
         case planner
+        /// What the listening for the name heard and did not take for a call.
+        case wake
     }
 
     private let isEnabled: @Sendable () -> Bool
@@ -54,20 +56,21 @@ public struct TranscriptDebugLog: Sendable {
     public var enabled: Bool { isEnabled() }
 
     /// Writes one line for `text` at `stage`, when the switch is on; nothing otherwise.
-    public func record(_ stage: Stage, _ text: String) {
+    /// `reason`: why it went there, a word of the code and never of the person.
+    public func record(_ stage: Stage, _ text: String, reason: String? = nil) {
         guard isEnabled() else { return }
-        write(Self.line(stage, text))
+        write(Self.line(stage, text, reason: reason))
     }
 
     /// `transcript stage=planner chars=24 text="abre as notas no meu Mac"`: the text on one line, quotes and line
     /// breaks escaped, so one utterance is always one line of the log.
-    static func line(_ stage: Stage, _ text: String) -> String {
+    static func line(_ stage: Stage, _ text: String, reason: String? = nil) -> String {
         let escaped = text
             .replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\"", with: "\\\"")
             .replacingOccurrences(of: "\r", with: "\\r")
             .replacingOccurrences(of: "\n", with: "\\n")
-        return "transcript stage=\(stage.rawValue) chars=\(text.count) text=\"\(escaped)\""
+        return "transcript stage=\(stage.rawValue)\(reason.map { " by=\($0)" } ?? "") chars=\(text.count) text=\"\(escaped)\""
     }
 }
 

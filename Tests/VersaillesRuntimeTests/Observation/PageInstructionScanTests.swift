@@ -162,16 +162,16 @@ struct PageInstructionScanTests {
     }
 
     /// Something on the page never answers.
-    @Test func aPartThatReadsNothingNewIsTheLast() async throws {
+    @Test func twoPartsThatReadNothingNewAreTheLast() async throws {
         let reader = PartsReader(parts: [[Self.text("a", "Olá", frame: nil)], [], [], [], []])
         let clock = SteppedObservationClock()
         let observer = Self.inParts(reader, clock)
         let page = try await observer.currentDetailedObservation().update.snapshot
         await clock.run {
-            _ = await SignalWait.poll { reader.asked.count == 2 }
+            _ = await SignalWait.poll { reader.asked.count == 3 }
             try? await clock.sleep(for: .seconds(2))
         }
-        #expect(reader.asked.count == 2)
+        #expect(reader.asked.count == 3)
         #expect(await observer.pageInstructionScan(for: page)?.isWhole == false)
         await observer.stop()
     }
@@ -188,6 +188,21 @@ struct PageInstructionScanTests {
         }
         #expect(reader.asked.count == 40)
         #expect(await observer.pageInstructionScan(for: page)?.isWhole == false)
+        await observer.stop()
+    }
+
+    /// The person went through other long pages, and the reader forgot where it was on this one: the part that begins again
+    /// brings as much as the first did.
+    @Test func aPageComeBackToIsReadToItsEnd() async throws {
+        let reader = PartsReader(parts: [[Self.text("a", "Olá", frame: nil)], [], [Self.text("c", Self.injection, frame: nil)]])
+        let clock = SteppedObservationClock()
+        let observer = Self.inParts(reader, clock)
+        let page = try await observer.currentDetailedObservation().update.snapshot
+        let isWhole = await clock.run {
+            await SignalWait.poll(limit: .seconds(3)) { await observer.pageInstructionScan(for: page)?.isWhole == true }
+        }
+        #expect(isWhole)
+        #expect((await observer.pageInstructionScan(for: page)?.assessment.probability ?? 0) >= SafetyPolicy.default.injectionTaintThreshold)
         await observer.stop()
     }
 

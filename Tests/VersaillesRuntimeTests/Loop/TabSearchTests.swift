@@ -320,7 +320,8 @@ struct TabSearchTests {
     }
 
     /// The page in front is about the site and is not it: saying "done" there would leave the person on the wrong tab.
-    @Test(arguments: ["Como crescer no YouTube - Blog da Ana", "O fim do YouTube? | Jornal da Tarde", "Ana no YouTube"])
+    @Test(arguments: ["Como crescer no YouTube - Blog da Ana", "O fim do YouTube? | Jornal da Tarde", "Ana no YouTube",
+                      "YouTube sai do ar | Jornal da Tarde", "YouTube aumenta o preço do plano"])
     func aTitleThatOnlyMentionsTheNameIsNotTheTab(front: String) async throws {
         for tabs in [[front, "Caixa de entrada", "YouTube"], [front, "Gatos dormindo - YouTube"]] {
             let app = SearchBrowser(tabs)

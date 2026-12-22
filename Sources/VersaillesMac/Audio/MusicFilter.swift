@@ -11,7 +11,8 @@ import VersaillesRuntime
 ///   the name was heard 0 times in 6 in the raw sound. While the capture runs the system shows its recording sign.
 /// - **Nothing in silence.** The system says when the output starts playing; until then there is no timer.
 /// - **Never in the way.** Without the permission, on a failure or while the capture starts, the microphone goes on as
-///   it was. Nothing here asks for a permission.
+///   it was. Nothing here asks for a permission. A tap that was refused gives zeros: it is turned off and left alone for
+///   a while (``SystemAudioTapPermission``).
 /// - **It remembers.** What the canceller learned of the room stays from one listening to the next, while the
 ///   loudspeaker and the microphone are the same.
 ///
@@ -73,6 +74,8 @@ final class MusicFilter: @unchecked Sendable {
     static let startLimit = 3.0
     static let retryDelay = 5.0
     static let failuresAllowed = 3
+    /// Only zeros for this long, with another app sounding all the while: the capture was not allowed.
+    static let zerosLimit = 4.0
     /// A capture with nothing new for this long is not waited for.
     static let stalledAfter = 0.25
 
@@ -112,6 +115,8 @@ final class MusicFilter: @unchecked Sendable {
     private(set) var looksAgain = false
     private var unwantedSince: Double?
     private var lastSound: Double?
+    /// Since when another app sounds and the capture gives only zeros.
+    private var zerosSince: Double?
     private var lastAudio = -Double.infinity
     private var retryAfter = -Double.infinity
     private var failures = 0
@@ -293,12 +298,18 @@ final class MusicFilter: @unchecked Sendable {
         switch phase {
         case .off:
             guard sounds, output?.isHeadphones == false, now >= retryAfter, failures < Self.failuresAllowed else { return }
-            guard reference.mayCapture else { return sayWhyNot("screen recording not allowed") }
+            guard reference.mayCapture else { return sayWhyNot(reference.whyNot) }
             turnOn(now)
         case .starting(let since):
             if now - since >= Self.startLimit { failed("took too long") }
         case .on:
-            if now - (lastSound ?? now) >= Self.silenceLimit { turnOff("silence") }
+            if now - (lastSound ?? now) >= Self.silenceLimit { return turnOff("silence") }
+            guard sounds, reference.maybeRefused else { return zerosSince = nil }
+            if zerosSince == nil { zerosSince = now }
+            guard now - (zerosSince ?? now) >= Self.zerosLimit else { return }
+            reference.refused()
+            turnOff("only zeros")
+            sayWhyNot(reference.whyNot)
         }
     }
 
@@ -310,6 +321,7 @@ final class MusicFilter: @unchecked Sendable {
 
     private func turnOn(_ now: Double) {
         phase = .starting(since: now)
+        zerosSince = nil
         reference.start { [weak self] event in
             guard let self else { return }
             queue.async { self.referenceSaid(event) }

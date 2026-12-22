@@ -15,6 +15,8 @@ final class FakeMusicMac: @unchecked Sendable {
     let opensFail = Locked(false)
     /// Holds the capture's opening until it is false.
     let opensSlowly = Locked(false)
+    /// The capture is a tap nobody allowed: it opens and gives only zeros.
+    let givesZeros = Locked(false)
     let log = Locked<[String]>([])
     let soundReadings = Locked(0)
     let opened = Locked(0)
@@ -48,7 +50,7 @@ final class FakeMusicMac: @unchecked Sendable {
                     if self.opensFail.value { throw VersaillesError.providerUnavailable("no capture") }
                     self.onAudio.value = onAudio
                     self.onStop.value = onStop
-                    return .init(close: {
+                    return .init(givesZerosWhenRefused: true, close: {
                         self.onAudio.value = nil
                         self.closed.update { $0 += 1 }
                     })
@@ -106,8 +108,9 @@ final class FakeMusicMac: @unchecked Sendable {
             let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames))!
             buffer.frameLength = AVAudioFrameCount(frames)
             for index in 0..<frames {
-                buffer.floatChannelData![0][index] = Self.music(first + index)
-                buffer.floatChannelData![1][index] = Self.music(first + index)
+                let sample = givesZeros.value ? 0 : Self.music(first + index)
+                buffer.floatChannelData![0][index] = sample
+                buffer.floatChannelData![1][index] = sample
             }
             onAudio.value?(buffer, Double(first) / 16_000)
             first += frames

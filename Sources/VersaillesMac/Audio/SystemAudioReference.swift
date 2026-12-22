@@ -114,12 +114,15 @@ final class ReferenceRing: @unchecked Sendable {
     }
 }
 
-/// What this Mac is playing, captured with ScreenCaptureKit and kept in a ``ReferenceRing``.
+/// What this Mac is playing, captured and kept in a ``ReferenceRing``.
 ///
-/// It runs only with Screen Recording already allowed and never asks for it. The sound of this app is included: a
+/// By ScreenCaptureKit with Screen Recording already allowed; if not, by a tap (``SystemAudioTap``) once the person
+/// asked for it (``SystemAudioTapPermission``). It never asks for a permission. The sound of this app is included: a
 /// spoken reply is echo in the microphone too. Every failure is reported and leaves the microphone as it is.
 final class SystemAudioReference: @unchecked Sendable {
     struct Capture: Sendable {
+        /// Without its permission this capture opens all the same and gives only zeros.
+        var givesZerosWhenRefused = false
         var close: @Sendable () -> Void
     }
 
@@ -127,6 +130,8 @@ final class SystemAudioReference: @unchecked Sendable {
     struct Driver: Sendable {
         /// Reads the permission; never asks.
         var mayCapture: @Sendable () -> Bool
+        /// For the log, when it may not.
+        var whyNot: @Sendable () -> String = { "screen recording not allowed" }
         /// Gets ready what a start needs, capturing nothing.
         var prepare: @Sendable () async -> Void
         /// Starts capturing. `onAudio` gets each buffer with the host time of its first sample, `onStop` why the
@@ -135,6 +140,8 @@ final class SystemAudioReference: @unchecked Sendable {
             _ onAudio: @escaping @Sendable (AVAudioPCMBuffer, Double) -> Void,
             _ onStop: @escaping @Sendable (String) -> Void
         ) async throws -> Capture
+        /// The capture gave only zeros while something played: the person did not allow it.
+        var refused: @Sendable () -> Void = {}
     }
 
     enum Event: Equatable, Sendable {
@@ -148,10 +155,18 @@ final class SystemAudioReference: @unchecked Sendable {
     private let lock = NSLock()
     private var generation = 0
     private var capture: Capture?
+    /// Whether this capture gave anything but zeros.
+    private var heard = false
 
     init(driver: Driver) { self.driver = driver }
 
     var mayCapture: Bool { driver.mayCapture() }
+    var whyNot: String { driver.whyNot() }
+
+    /// Zeros so far, from a capture that gives them when it was not allowed. With nothing playing they mean nothing.
+    var maybeRefused: Bool { lock.withLock { capture?.givesZerosWhenRefused == true && !heard } }
+
+    func refused() { driver.refused() }
 
     func prepare() {
         guard mayCapture else { return }
@@ -162,6 +177,7 @@ final class SystemAudioReference: @unchecked Sendable {
     func start(onEvent: @escaping @Sendable (Event) -> Void) {
         let current = lock.withLock { () -> Int in
             generation += 1
+            heard = false
             return generation
         }
         ring.clear()
@@ -173,6 +189,7 @@ final class SystemAudioReference: @unchecked Sendable {
                     guard let self, isCurrent(current), let (audio, time) = converter.convert(buffer, at: time)
                     else { return }
                     guard let samples = audio.floatChannelData else { return }
+                    listen(to: audio, of: current)
                     ring.write(left: samples[0], right: samples[1], frames: Int(audio.frameLength), at: time)
                     onEvent(.audio)
                 }, { [weak self] reason in
@@ -188,7 +205,8 @@ final class SystemAudioReference: @unchecked Sendable {
                 if !kept { opened.close() }
             } catch {
                 guard isCurrent(current) else { return }
-                onEvent(.failed("did not start: \(ShortcutTrace.describe(error)) \((error as NSError).code)"))
+                let what = (error as? SystemAudioTap.Failure)?.step ?? ShortcutTrace.describe(error)
+                onEvent(.failed("did not start: \(what) \((error as NSError).code)"))
             }
         }
     }
@@ -202,7 +220,23 @@ final class SystemAudioReference: @unchecked Sendable {
         open?.close()
     }
 
+    private func listen(to audio: AVAudioPCMBuffer, of value: Int) {
+        guard !lock.withLock({ heard }), audio.hasSound else { return }
+        lock.withLock { if generation == value { heard = true } }
+    }
+
     private func isCurrent(_ value: Int) -> Bool { lock.withLock { generation == value } }
+}
+
+extension AVAudioPCMBuffer {
+    /// Whether any sample is not zero. Of float audio only.
+    var hasSound: Bool {
+        guard let channels = floatChannelData else { return false }
+        let length = Int(frameLength) * (format.isInterleaved ? Int(format.channelCount) : 1)
+        return (0..<(format.isInterleaved ? 1 : Int(format.channelCount))).contains { channel in
+            (0..<length).contains { channels[channel][$0] != 0 }
+        }
+    }
 }
 
 /// 48 kHz stereo to the 16 kHz of the ring. Used serially, from the queue of one capture.
@@ -231,10 +265,51 @@ private final class ReferenceConverter: @unchecked Sendable {
     }
 }
 
+// MARK: - Which capture
+
+extension SystemAudioReference.Driver {
+    static let live = choosing(screen: .screen, tap: .tap(permission: .shared))
+
+    /// Screen Recording when it is allowed; if not, the tap when it may be used.
+    static func choosing(screen: Self, tap: Self) -> Self {
+        // Looked at again at every use: the person can change it at any moment.
+        let chosen: @Sendable () -> Self = { screen.mayCapture() ? screen : tap }
+        return Self(
+            mayCapture: { chosen().mayCapture() },
+            whyNot: { chosen().whyNot() },
+            prepare: { await chosen().prepare() },
+            open: { onAudio, onStop in try await chosen().open(onAudio, onStop) },
+            refused: { tap.refused() })
+    }
+
+    static func tap(permission: SystemAudioTapPermission) -> Self {
+        Self(
+            mayCapture: { permission.mayCapture },
+            whyNot: { permission.whyNot },
+            prepare: {},
+            open: { onAudio, onStop in
+                guard permission.mayCapture else { throw VersaillesError.permissionDenied(.screenRecording) }
+                return try await SystemAudioTap.capture(onAudio: onAudio, onStop: onStop)
+            },
+            refused: { permission.refused() })
+    }
+}
+
+extension SystemAudioTap {
+    /// The first time in the life of the app, this makes macOS ask the person.
+    static func capture(
+        onAudio: @escaping OnAudio, onStop: @escaping @Sendable (String) -> Void
+    ) async throws -> SystemAudioReference.Capture {
+        guard #available(macOS 14.2, *) else { throw VersaillesError.unsupported("no audio tap before macOS 14.2") }
+        let tap = try await open(system: .live, onAudio: onAudio, onStop: onStop)
+        return .init(givesZerosWhenRefused: true, close: { tap.close() })
+    }
+}
+
 // MARK: - ScreenCaptureKit
 
 extension SystemAudioReference.Driver {
-    static let live: Self = {
+    static let screen: Self = {
         let filters = SystemAudioFilter()
         return Self(
             mayCapture: { CGPreflightScreenCaptureAccess() },

@@ -20,7 +20,7 @@ private actor StepScript {
     }
 }
 
-@Suite("ContinuousActionRunner: when the loop ends")
+@Suite("ContinuousActionRunner: when the loop ends", .timeLimit(.minutes(5)))
 struct ContinuousActionRunnerTests {
     static let request = ContinuousActionRequest(action: .scroll(target: .focused, dx: 0, dy: 300))
 
@@ -42,8 +42,9 @@ struct ContinuousActionRunnerTests {
             return reason
         }
         var fired = false
-        let deadline = ContinuousClock.now.advanced(by: .seconds(20))
-        while !done.isSet, ContinuousClock.now < deadline {
+        // No real deadline: giving up here would leave the loop asleep on manual time for ever. Only the suite's
+        // time limit cancels this wait, and the loop is then cancelled too, so the test fails instead of hanging.
+        while !done.isSet, !Task.isCancelled {
             if !fired, let condition, await condition() {
                 fired = true
                 action?()
@@ -52,6 +53,7 @@ struct ContinuousActionRunnerTests {
             // What was done ends the loop by itself: moving time on would let steps run before it is heard.
             if !fired, time.sleeperCount >= 1 { time.advanceToNextWake() } else { await Task.yield() }
         }
+        if !done.isSet { loop.cancel() }
         return (await watcher.value, time.elapsed)
     }
 
@@ -89,10 +91,10 @@ struct ContinuousActionRunnerTests {
             done.set()
             return reason
         }
-        let deadline = ContinuousClock.now.advanced(by: .seconds(20))
-        while !done.isSet, ContinuousClock.now < deadline {
+        while !done.isSet, !Task.isCancelled {
             if !time.advanceToNextWake() { await Task.yield() }
         }
+        if !done.isSet { loop.cancel() }
         #expect(await loop.value == expected)
     }
 
@@ -125,7 +127,7 @@ struct ContinuousActionRunnerTests {
         let loop = Task {
             await runner.run(Self.request, step: { await script.script.next() }, stopHeard: stream)
         }
-        while await script.script.count < 2 {
+        while await script.script.count < 2, !Task.isCancelled {
             if time.sleeperCount >= 1 { time.advanceToNextWake() } else { await Task.yield() }
         }
         loop.cancel()

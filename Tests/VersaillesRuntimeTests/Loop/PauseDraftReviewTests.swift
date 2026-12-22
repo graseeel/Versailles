@@ -260,7 +260,10 @@ struct PauseDraftReviewTests {
                 reader.setSnapshots([page], frontmost: vault)
                 capture.yield()
             }
-        let observer = ScreenObserver(accessibilityReader: reader, screenSource: source, configuration: .init(ownProcessID: 1))
+        // These two limits run on the real clock. Past the reuse window a stalled machine reads the screen again, now with
+        // the password manager in front, and no draft ever starts on such a screen.
+        let observer = ScreenObserver(accessibilityReader: reader, screenSource: source, configuration: .init(
+            snapshotReuseWindow: .seconds(3_600), ownProcessID: 1, frontmostLookupTimeout: .seconds(3_600)))
         let generator = PausePlanner([.never])
         let engine = TurnRouterEngine(generator: generator, plannerSpeculationEnabled: true)
         let coordinator = SessionCoordinator(dependencies: SessionCoordinator.Dependencies(

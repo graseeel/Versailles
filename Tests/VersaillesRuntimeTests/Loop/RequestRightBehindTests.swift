@@ -28,9 +28,11 @@ struct RequestRightBehindTests {
     @Test(arguments: [60, 150, 300])
     func startsFromTheScreenTheFirstLeft(delay: Int) async throws {
         let reader = FakeAccessibilityReader(snapshots: [page("Contrato")], frontmost: browser)
-        var configuration = ScreenObserverConfiguration(ownProcessID: -1)
+        var configuration = ScreenObserverConfiguration(ownProcessID: -1, frontmostLookupTimeout: .seconds(60))
         configuration.notificationsEndWait = false // as the app sets it
-        let observer = ScreenObserver(accessibilityReader: reader, screenSource: FakeScreenSource(), configuration: configuration)
+        let time = SteppedObservationClock()
+        let observer = ScreenObserver(accessibilityReader: reader, screenSource: FakeScreenSource(), configuration: configuration,
+                                      observationClock: time)
         let close = LoopTestFixtures.step(.press(try KeyCombo(key: "w", modifiers: [.command])), origin: .fastPath)
         let seen = Seen()
         let router = FakeTurnRouter { transcript, context in
@@ -39,17 +41,16 @@ struct RequestRightBehindTests {
             return .local(steps: [], spokenReply: nil)
         }
         let executor = FakeStepExecutor { step in
-            Task {
-                try? await Task.sleep(for: .milliseconds(delay))
-                reader.setSnapshots([page("Propaganda")], frontmost: browser)
-            }
+            time.after(.milliseconds(delay)) { reader.setSnapshots([page("Propaganda")], frontmost: browser) }
             return ActionExecutionResult(step: step, outcome: .success, duration: .zero, effectApplied: true)
         }
         let coordinator = SessionCoordinator(dependencies: SessionCoordinator.Dependencies(
             router: router, gate: FakeStepGate { _, _ in .allow }, executor: executor, observer: observer, voice: FakeVoiceIO(),
             overlay: LoopFakeOverlay(), journal: ActionJournal(), eventBus: EventBus()))
-        await coordinator.runTurn(transcript: LoopTestFixtures.transcript("primeiro"))
-        await coordinator.runTurn(transcript: LoopTestFixtures.transcript("segundo"))
+        await time.run {
+            await coordinator.runTurn(transcript: LoopTestFixtures.transcript("primeiro"))
+            await coordinator.runTurn(transcript: LoopTestFixtures.transcript("segundo"))
+        }
         await coordinator.stop()
         await observer.stop()
         #expect(await seen.titles == ["Propaganda"])

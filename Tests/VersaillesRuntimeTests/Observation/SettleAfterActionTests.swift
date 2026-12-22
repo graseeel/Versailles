@@ -418,23 +418,33 @@ struct ListeningInTheLoopTests {
 struct LiveObservationTests {
     private let mail = AppRef(bundleID: "com.example.mail", name: "Mail", pid: 9)
 
+    private let time = SteppedObservationClock()
+
     private func make() -> (FakeAccessibilityReader, FakeScreenSource, ScreenObserver) {
         let reader = FakeAccessibilityReader(snapshots: [screen("0")], frontmost: calc)
         let source = FakeScreenSource()
-        var configuration = ScreenObserverConfiguration(settleTimeout: .milliseconds(450), ownProcessID: -1)
+        var configuration = ScreenObserverConfiguration(settleTimeout: .milliseconds(450), ownProcessID: -1, frontmostLookupTimeout: .seconds(60))
         configuration.streamsFrames = false
         configuration.notificationsEndWait = false
-        return (reader, source, ScreenObserver(accessibilityReader: reader, screenSource: source, configuration: configuration))
+        return (reader, source, ScreenObserver(accessibilityReader: reader, screenSource: source, configuration: configuration, observationClock: time))
     }
 
-    private func heard(by observer: ScreenObserver, _ reader: FakeAccessibilityReader, from app: AppRef) async throws -> Int? {
+    /// Announces `kind` and comes back once the observer has it.
+    private func announce(_ kind: AccessibilityChange.Kind, _ reader: FakeAccessibilityReader, to observer: ScreenObserver) async {
+        let before = await observer.testingSignalsHeard()
+        reader.emitChange(AccessibilityChange(kind: kind, app: calc, at: Date()))
+        #expect(await SignalWait.poll(every: .milliseconds(1)) { await observer.testingSignalsHeard() > before })
+    }
+
+    private func heard(by observer: ScreenObserver, _ reader: FakeAccessibilityReader, from app: AppRef, listening: Bool = false) async throws -> Int? {
         reader.setSnapshots([screen("0")], frontmost: calc)
-        let later = Task {
-            try? await Task.sleep(for: .milliseconds(100))
+        time.after(.milliseconds(100)) {
+            if listening { return await announce(.valueChanged, reader, to: observer) }
             reader.emitChange(AccessibilityChange(kind: .valueChanged, app: app, at: Date()))
+            // Time for it to be heard, if anybody listened.
+            try? await Task.sleep(for: .milliseconds(30))
         }
-        let observation = try await observer.reobserveDetailed(after: .wait(milliseconds: 0))
-        await later.value
+        let observation = try await time.run { try await observer.reobserveDetailed(after: .wait(milliseconds: 0)) }
         return observation.measurement.settleDiagnostics?.heard
     }
 
@@ -444,8 +454,7 @@ struct LiveObservationTests {
         _ = try await observer.currentDetailedObservation()
         #expect(try await heard(by: observer, reader, from: calc) == 0, "idle before")
         await observer.beginActiveObservation()
-        try await Task.sleep(for: .milliseconds(30))
-        #expect(try await heard(by: observer, reader, from: calc) == 1)
+        #expect(try await heard(by: observer, reader, from: calc, listening: true) == 1)
         #expect(try await heard(by: observer, reader, from: mail) == 0, "another app is not listened to")
         await observer.endActiveObservation()
         #expect(try await heard(by: observer, reader, from: calc) == 0, "idle after")
@@ -458,18 +467,12 @@ struct LiveObservationTests {
         let (reader, _, observer) = make()
         await observer.beginActiveObservation()
         _ = try await observer.currentDetailedObservation()
-        try await Task.sleep(for: .milliseconds(30))
-        let later = Task {
-            try? await Task.sleep(for: .milliseconds(40))
-            reader.emitChange(AccessibilityChange(kind: .windowCreated, app: calc, at: Date()))
-            try? await Task.sleep(for: .milliseconds(80))
-            reader.emitChange(AccessibilityChange(kind: .focusChanged, app: calc, at: Date()))
-        }
-        let observation = try await observer.reobserveDetailed(after: .openApplication(name: "x"))
-        await later.value
+        time.after(.milliseconds(40)) { await announce(.windowCreated, reader, to: observer) }
+        time.after(.milliseconds(120)) { await announce(.focusChanged, reader, to: observer) }
+        let observation = try await time.run { try await observer.reobserveDetailed(after: .openApplication(name: "x")) }
         let seen = try #require(observation.measurement.settleDiagnostics)
         let first = try #require(seen.firstMs), last = try #require(seen.lastMs)
-        #expect(first >= 0 && last > first, "first=\(first) last=\(last)")
+        #expect(first == 40 && last == 120, "first=\(first) last=\(last)")
         #expect(seen.kinds == ["focusChanged", "windowCreated"])
         let line = SettleListening.logLine(.openApplication(name: "x"), observation.measurement)
         #expect(line.hasSuffix(" first=\(first) last=\(last) kinds=focusChanged,windowCreated"), "\(line)")
@@ -481,15 +484,9 @@ struct LiveObservationTests {
         let (reader, _, observer) = make()
         await observer.beginActiveObservation()
         _ = try await observer.currentDetailedObservation()
-        try await Task.sleep(for: .milliseconds(30))
-        let later = Task {
-            try? await Task.sleep(for: .milliseconds(30))
-            reader.emitChange(AccessibilityChange(kind: .valueChanged, app: calc, at: Date()))
-            try? await Task.sleep(for: .milliseconds(270))
-            reader.setSnapshots([screen("late")], frontmost: calc)
-        }
-        let observation = try await observer.reobserveDetailed(after: .openApplication(name: "x"))
-        await later.value
+        time.after(.milliseconds(30)) { await announce(.valueChanged, reader, to: observer) }
+        time.after(.milliseconds(300)) { reader.setSnapshots([screen("late")], frontmost: calc) }
+        let observation = try await time.run { try await observer.reobserveDetailed(after: .openApplication(name: "x")) }
         #expect(Stage.shown(observation) == "late")
         #expect(observation.measurement.settleEvidence == .timeout)
         await observer.stop()

@@ -40,7 +40,7 @@ private actor QuietCoordinator: InvocationTurnCoordinating {
     func interrupt() async {}
 }
 
-@Suite @MainActor
+@Suite(.timeLimit(.minutes(2))) @MainActor
 struct InvocationVoiceReleaseTests {
     private func controller(voice: any InvocationVoiceControlling, model: InvocationPanelModel,
                             releases: Releases) -> InvocationPanelController {
@@ -101,6 +101,6 @@ struct InvocationVoiceReleaseTests {
     }
 
     private func waitUntil(_ condition: () -> Bool) async {
-        await pollWhile { !condition() }
+        await waitWhile { !condition() }
     }
 }

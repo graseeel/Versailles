@@ -11,17 +11,31 @@ import VersaillesRuntime
 public struct CalledVoice: InvocationVoiceControlling {
     private let base: any InvocationVoiceControlling
     private let origin: RequestOrigin
+    private let sound: SoundWatch?
 
-    public init(_ base: any InvocationVoiceControlling, origin: RequestOrigin) {
+    /// `soundPlaying`: read the whole time the microphone is open, for words nobody held a key for; every transcript says
+    /// whether it was true at any moment. `soundBefore`: the same for the call that opened it.
+    public init(
+        _ base: any InvocationVoiceControlling, origin: RequestOrigin,
+        soundPlaying: (@Sendable () async -> Bool?)? = nil, soundBefore: Bool? = nil
+    ) {
         self.base = base
         self.origin = origin
+        sound = soundPlaying.map { SoundWatch(reading: $0, heard: soundBefore == true) }
     }
 
     /// Single consumer, like the stream it wraps: when the reader stops, the source is released too.
     public var events: AsyncStream<VoiceEvent> {
         let (events, marked) = AsyncStream<VoiceEvent>.makeStream()
-        let forwarding = Task { [source = base.events, origin] in
-            for await event in source { marked.yield(Self.mark(event, origin: origin)) }
+        let forwarding = Task { [source = base.events, origin, sound] in
+            for await event in source {
+                var event = Self.mark(event, origin: origin)
+                if let sound, case var .transcript(transcript) = event {
+                    transcript.soundWhileSaid = await sound.heardSoFar()
+                    event = .transcript(transcript)
+                }
+                marked.yield(event)
+            }
             marked.finish()
         }
         marked.onTermination = { _ in forwarding.cancel() }
@@ -39,10 +53,50 @@ public struct CalledVoice: InvocationVoiceControlling {
     public var isListeningNow: Bool { get async { await base.isListeningNow } }
 
     public func startListening(locale: String, format: AudioFormat) async throws {
+        await sound?.start()
         try await base.startListening(locale: locale, format: format)
     }
 
-    public func stopListening() async { await base.stopListening() }
+    public func stopListening() async {
+        await sound?.stop()
+        await base.stopListening()
+    }
     public func setManualEndpointing(_ manual: Bool) async { await base.setManualEndpointing(manual) }
     public func finishUtterance() async { await base.finishUtterance() }
+}
+
+/// Remembers whether this Mac played sound at any moment since it began to watch.
+actor SoundWatch {
+    static let interval: Duration = .milliseconds(150)
+    private let reading: @Sendable () async -> Bool?
+    private var heard: Bool
+    private var watching: Task<Void, Never>?
+
+    init(reading: @escaping @Sendable () async -> Bool?, heard: Bool) {
+        self.reading = reading
+        self.heard = heard
+    }
+
+    deinit { watching?.cancel() }
+
+    func start() {
+        guard watching == nil else { return }
+        watching = Task { [weak self] in
+            // Once is enough: nothing takes it back.
+            while !Task.isCancelled, await self?.heardSoFar() == false {
+                try? await Task.sleep(for: Self.interval)
+            }
+        }
+    }
+
+    func stop() {
+        watching?.cancel()
+        watching = nil
+    }
+
+    /// Reads once more, so words that arrive between two readings are not missed.
+    func heardSoFar() async -> Bool {
+        if !heard, await reading() != false { heard = true }
+        return heard
+    }
 }

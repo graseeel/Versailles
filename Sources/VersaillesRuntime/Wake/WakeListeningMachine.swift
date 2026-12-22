@@ -54,11 +54,16 @@ public struct WakeActivation: Hashable, Sendable {
     public var phrase: String?
     /// What came after the phrase ("abre o YouTube"); `nil` when the person only called.
     public var request: String?
+    /// Whether this Mac played sound at some moment of the utterance, or just before it; nil when nobody watched.
+    public var soundWhileSaid: Bool?
+    /// The words had no name and were judged to be for the assistant.
+    public var isJudgedRequest = false
 
-    public init(source: WakeActivationSource, phrase: String?, request: String?) {
+    public init(source: WakeActivationSource, phrase: String?, request: String?, soundWhileSaid: Bool? = nil) {
         self.source = source
         self.phrase = phrase
         self.request = request
+        self.soundWhileSaid = soundWhileSaid
     }
 
     /// How the router should take the words: a call by name is a request; words heard in the open window

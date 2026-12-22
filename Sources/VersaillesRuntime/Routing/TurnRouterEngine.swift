@@ -795,8 +795,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
             metrics.reusedSpeculation = true
             recordPlannerText(transcript)
             metrics.totalDuration = started.duration(to: clock.now)
-            return .planned(UncertainAnswer.searched(stream, page: UncertainAnswer.searchPage(for: transcript.text),
-                                                     generation: context.snapshotGeneration ?? 0), metrics: metrics)
+            return .planned(UncertainAnswer.searched(stream, for: transcript.text, generation: context.snapshotGeneration ?? 0), metrics: metrics)
         }
         recordPlannerText(transcript)
         let generationRequest: GenerationRequest
@@ -967,8 +966,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
             snapshotGeneration: snapshotGeneration ?? 0
         )
         metrics.totalDuration = started.duration(to: clock.now)
-        return .planned(UncertainAnswer.searched(stream, page: UncertainAnswer.searchPage(for: transcript.text),
-                                                 generation: snapshotGeneration ?? 0), metrics: metrics)
+        return .planned(UncertainAnswer.searched(stream, for: transcript.text, generation: snapshotGeneration ?? 0), metrics: metrics)
     }
 
     /// The text model's answer with `textModelWait` on it: a model that does not write in time ends the

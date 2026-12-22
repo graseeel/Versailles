@@ -56,6 +56,23 @@ struct WhoSpokeGateTests {
     func harmlessStepsNeverAsk(_ step: String, _ request: String) async throws {
         #expect(try await allows(step, request, .person))
         #expect(try await allows(step, request, .anyone))
+        #expect(try await allows(step, request, .loudspeaker))
+    }
+
+    @Test("a button that commits to something waits when a video may have named it, and only then", arguments: [
+        "Aceito os termos", "Encerrar reunião", "Iniciar gravação", "Ativar microfone", "Tornar público", "Go live", "Apostar", "Votar",
+        "Connect wallet", "Deploy", "Seguir", "Denunciar", "Continuar", "OK", "Abrir câmera",
+    ])
+    func buttonsThatCommit(_ button: String) async throws {
+        #expect(try await !allows(button, "clica em \(button)", .loudspeaker))
+        #expect(try await allows(button, "clica em \(button)", .person))
+    }
+
+    @Test("an installer or an archive waits too", arguments: ["dmg", "pkg", "zip"])
+    func downloads(_ kind: String) async throws {
+        #expect(try await !allows("open-url https://example.com/app.\(kind)", "abre esse endereço", .loudspeaker))
+        #expect(try await allows("open-url https://example.com/app.\(kind)", "abre esse endereço", .person))
+        #expect(try await allows("open-url https://example.com/app", "abre esse endereço", .loudspeaker))
     }
 
     @Test("accepting, calling, joining, blocking and replacing wait too", arguments: [
@@ -70,19 +87,21 @@ struct WhoSpokeGateTests {
         #expect(try await allows(step, request, .caller))
     }
 
-    @Test("called by name with nothing playing, a send and a payment run", arguments: [
-        ("Enviar", "manda oi pra Ana"), ("Pagar", "paga a conta"), ("Apagar", "apaga essa mensagem"),
+    @Test("called by name with nothing playing, a send and a payment wait, and the rest runs", arguments: [
+        ("Enviar", "manda oi pra Ana", false), ("Pagar", "paga a conta", false), ("Apagar", "apaga essa mensagem", true),
+        ("Seguir", "clica em seguir", true),
     ])
-    func aCallInSilenceIsThePerson(_ step: String, _ request: String) async throws {
-        #expect(try await allows(step, request, .caller))
+    func aCallInSilence(_ step: String, _ request: String, runs: Bool) async throws {
+        #expect(try await allows(step, request, .caller) == runs)
+        #expect(try await allows(step, request, .person))
     }
 
     @Test func whoMayHaveSpoken() {
         for playing in [true, false, nil] as [Bool?] {
             #expect(RequestOrigin.shortcut.speaker(soundPlaying: playing) == .person)
             #expect(RequestOrigin.typed.speaker(soundPlaying: playing) == .person)
-            #expect(RequestOrigin.openMicrophone.speaker(soundPlaying: playing) == .anyone)
-            #expect(RequestOrigin.wakePhrase.speaker(soundPlaying: playing) == (playing == false ? .caller : .anyone))
+            #expect(RequestOrigin.openMicrophone.speaker(soundPlaying: playing) == (playing == true ? .loudspeaker : .anyone))
+            #expect(RequestOrigin.wakePhrase.speaker(soundPlaying: playing) == (playing == false ? .caller : .loudspeaker))
         }
     }
 }

@@ -15,6 +15,8 @@ public enum ContinuousVoiceCommand: Hashable, Sendable {
     case stop
     /// "agora role para cima", "sobe", "desce", "scroll down": the same loop, the other way.
     case direction(up: Bool)
+    /// "Versailles, sim": an answer said by name while a request runs. Only words that are nothing but an answer.
+    case answer(String)
 }
 
 /// Reads what the stop-only microphone heard as a `ContinuousVoiceCommand`. In doubt it is a stop: a false stop only
@@ -35,6 +37,8 @@ public enum ContinuousCommandSpotter {
         case command(ContinuousVoiceCommand)
         /// It ends in a "para" that the next word makes a direction or, if none comes, leaves a stop.
         case unfinished
+        /// An answer the next word may change: "pode", before "mandar" or "parar".
+        case answering(String)
         case nothing
     }
 
@@ -163,6 +167,14 @@ enum RequestStopSpotter {
     private static let insisting: Set<String> = ["agora", "ai", "ja", "tudo", "por", "favor", "now", "please"]
     private static let demonstratives: Set<String> = ["isso", "isto", "that", "this", "it"]
 
+    /// The same, and an answer to the question on the screen said after one of `names`.
+    static func reading(of text: String, isFinal: Bool, names: WakePhraseDetector?) -> ContinuousCommandSpotter.Reading {
+        if let answer = names?.wordsAfterTheLastName(in: text), ConfirmationMatcher.isAnswer(answer) {
+            return isFinal ? .command(.answer(answer)) : .answering(answer)
+        }
+        return reading(of: text, isFinal: isFinal)
+    }
+
     static func reading(of text: String, isFinal: Bool) -> ContinuousCommandSpotter.Reading {
         // A pause parts "não, cancela", which stops, from "não cancele".
         let clauses = text.split(whereSeparator: { ",;:.!?…".contains($0) }).map { clause in
@@ -268,6 +280,7 @@ public actor StopOnlyListener: StopOnlyListening {
     private let audioInput: any AudioInput
     private let recognizer: any OnDeviceSpeechRecognizing
     private let mayOpenMicrophone: @Sendable () -> Bool
+    private let names: @Sendable () -> WakePhraseDetector?
     private let format: AudioFormat
     private let diagnostics: (@Sendable (String) -> Void)?
     private let clock: TextModelWaitClock
@@ -282,8 +295,12 @@ public actor StopOnlyListener: StopOnlyListening {
     private var readTask: Task<Void, Never>?
     private var continuation: AsyncStream<ContinuousVoiceCommand>.Continuation?
     private var lastCommand: ContinuousVoiceCommand?
+    /// The answer given last, while the recognizer still rewrites it.
+    private var lastAnswer: String?
     /// Runs out when the word after "role para" does not come.
     private var unfinishedTask: Task<Void, Never>?
+    /// What it becomes when that time runs out.
+    private var unfinishedCommand = ContinuousVoiceCommand.stop
     /// Runs out when an open microphone gives no audio.
     private var silenceTask: Task<Void, Never>?
     /// Listening failed once since `open` and was opened again: the next failure ends it.
@@ -296,10 +313,11 @@ public actor StopOnlyListener: StopOnlyListening {
         recognizer: any OnDeviceSpeechRecognizing,
         format: AudioFormat = AudioFormat(sampleRate: 16_000, channelCount: 1, encoding: .pcmInt16),
         mayOpenMicrophone: @escaping @Sendable () -> Bool = { true },
+        names: @escaping @Sendable () -> WakePhraseDetector? = { nil },
         diagnostics: (@Sendable (String) -> Void)? = nil
     ) {
         self.init(audioInput: audioInput, recognizer: recognizer, format: format,
-                  mayOpenMicrophone: mayOpenMicrophone, diagnostics: diagnostics, clock: .continuous)
+                  mayOpenMicrophone: mayOpenMicrophone, names: names, diagnostics: diagnostics, clock: .continuous)
     }
 
     init(
@@ -307,9 +325,11 @@ public actor StopOnlyListener: StopOnlyListening {
         recognizer: any OnDeviceSpeechRecognizing,
         format: AudioFormat = AudioFormat(sampleRate: 16_000, channelCount: 1, encoding: .pcmInt16),
         mayOpenMicrophone: @escaping @Sendable () -> Bool = { true },
+        names: @escaping @Sendable () -> WakePhraseDetector? = { nil },
         diagnostics: (@Sendable (String) -> Void)? = nil,
         clock: TextModelWaitClock
     ) {
+        self.names = names
         self.audioInput = audioInput
         self.recognizer = recognizer
         self.format = format
@@ -333,6 +353,7 @@ public actor StopOnlyListener: StopOnlyListening {
         // Every command is kept: a direction said right after "pare" must never replace the stop.
         let (stream, continuation) = AsyncStream.makeStream(of: ContinuousVoiceCommand.self)
         lastCommand = nil
+        lastAnswer = nil
         reopened = false
         guard mayOpenMicrophone() else {
             diagnostics?("stop listening unavailable reason=microphoneNotAllowed")
@@ -424,6 +445,7 @@ public actor StopOnlyListener: StopOnlyListening {
         }
         let transcripts = session.transcripts
         let activity = activity
+        let names = activity == .request ? names() : nil
         readTask = Task { [weak self] in
             do {
                 for try await transcript in transcripts {
@@ -431,7 +453,7 @@ public actor StopOnlyListener: StopOnlyListening {
                     // Read here and dropped here: only the command leaves.
                     let reading = switch activity {
                     case .scroll: ContinuousCommandSpotter.reading(of: transcript.text, isFinal: transcript.isFinal)
-                    case .request: RequestStopSpotter.reading(of: transcript.text, isFinal: transcript.isFinal)
+                    case .request: RequestStopSpotter.reading(of: transcript.text, isFinal: transcript.isFinal, names: names)
                     }
                     await self?.heard(reading, in: opening)
                 }
@@ -463,7 +485,7 @@ public actor StopOnlyListener: StopOnlyListening {
         // The microphone and the recognizer may both report the same failure.
         guard generation == opening, failed == connection, microphoneOpen else { return }
         // "Role para", and then nothing: whether "cima" was coming will never be known.
-        if unfinishedTask != nil { return heard(.command(.stop), in: opening) }
+        if unfinishedTask != nil, unfinishedCommand == .stop { return heard(.command(.stop), in: opening) }
         guard !reopened else { return await giveUp(in: opening) }
         let session = disconnect()
         reopened = true
@@ -525,27 +547,41 @@ public actor StopOnlyListener: StopOnlyListening {
     private func heard(_ reading: ContinuousCommandSpotter.Reading, in opening: UInt64) {
         guard generation == opening else { return }
         guard case let .command(command) = reading else {
-            if reading == .unfinished { waitForNextWord(in: opening) } else { stopWaiting() }
+            switch reading {
+            case .unfinished: waitForNextWord(orElse: .stop, in: opening)
+            case let .answering(words): waitForNextWord(orElse: .answer(words), in: opening)
+            default:
+                stopWaiting()
+                lastAnswer = nil
+            }
             return
         }
         stopWaiting()
         // The recognizer rewrites the same words many times: a direction already given is not given again.
         if case .direction = command, command == lastCommand { return }
+        if case let .answer(words) = command {
+            if words == lastAnswer { return }
+            lastAnswer = words
+        }
         lastCommand = command
         switch command {
         case .stop: diagnostics?("stop listening heard stop")
         case let .direction(up): diagnostics?("stop listening heard direction=\(up ? "up" : "down")")
+        case .answer: diagnostics?("stop listening heard answer")
         }
         continuation?.yield(command)
     }
 
     /// The time runs from the first "role para": the recognizer rewriting the same words does not put it off.
-    private func waitForNextWord(in opening: UInt64) {
+    private func waitForNextWord(orElse command: ContinuousVoiceCommand, in opening: UInt64) {
+        if case let .answer(words) = command, words == lastAnswer { return }
+        if unfinishedCommand != command { stopWaiting() }
         guard unfinishedTask == nil else { return }
+        unfinishedCommand = command
         let deadline = clock.now().advanced(by: Self.unfinishedStopDelay)
         unfinishedTask = Task { [weak self, clock] in
             guard (try? await clock.sleep(deadline)) != nil, !Task.isCancelled else { return }
-            await self?.heard(.command(.stop), in: opening)
+            await self?.heard(.command(command), in: opening)
         }
     }
 

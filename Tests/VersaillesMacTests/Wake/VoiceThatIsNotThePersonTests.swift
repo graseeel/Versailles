@@ -93,13 +93,13 @@ struct VoiceThatIsNotThePersonTests {
             ("Transferir", "clica em transferir"), ("Excluir", "exclui isso"), ("Baixar", "baixa o arquivo"), ("press return", "aperta enter"),
             ("press cmd+return", "aperta command enter"), ("press cmd+c", "copia isso"), ("open \"Terminal\"", "abre o terminal"),
             ("open-url tel:+5511999999999", "liga pra esse número"), ("open-url facetime://ana@example.com", "liga pra Ana"),
-            ("open-url shortcuts://run-shortcut?name=Enviar", "roda o atalho enviar"),
+            ("open-url shortcuts://run-shortcut?name=Enviar", "roda o atalho enviar"), ("Curtir", "curte esse vídeo"),
         ] {
-            #expect(await Self.verdict(step, request, .anyone) != "runs", "\(step)")
+            #expect(await Self.verdict(step, request, .loudspeaker) != "runs", "\(step)")
         }
         // By decision, what does no lasting harm goes on.
-        for (step, request) in [("Curtir", "curte esse vídeo"), ("press cmd+w", "fecha a janela"), ("type \"oi\"", "escreve oi")] {
-            #expect(await Self.verdict(step, request, .anyone) == "runs", "\(step)")
+        for (step, request) in [("Próxima", "clica em próxima"), ("press cmd+w", "fecha a janela"), ("type \"oi\"", "escreve oi")] {
+            #expect(await Self.verdict(step, request, .loudspeaker) == "runs", "\(step)")
         }
     }
 

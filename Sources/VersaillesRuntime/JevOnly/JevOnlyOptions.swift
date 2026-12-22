@@ -117,7 +117,7 @@ public struct JevOnlyOptionBuilder: Sendable {
                 let action = Action.typeText(text: typedText, into: .element(item.element.id))
                 return JevOnlyOption(
                     key: "id_\(offset)",
-                    label: "type \(Self.quoted(Self.shortened(typedText, 40))) into \(role)\(shown)\(focus)",
+                    label: "type \(Self.quoted(Self.shortened(redactor.redactText(typedText).text, 40))) into \(role)\(shown)\(focus)",
                     action: action
                 )
             }

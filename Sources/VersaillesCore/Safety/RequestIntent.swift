@@ -223,6 +223,24 @@ struct RequestIntent {
         "space": ["espaco"], "escape": ["esc"],
     ]
 
+    /// Everything the person asked to delete is a piece of a text: "apaga a palavra livro", "delete the last sentence". It is
+    /// done in the text; no "Apagar" of a message or of a file was asked for.
+    var deletesOnlyWords: Bool {
+        let deleting = clauses.filter { !$0.negated && $0.head.map(ActionVerbs.delete.contains) == true }
+        return !deleting.isEmpty && deleting.allSatisfy { clause in
+            clause.afterHead.first { !Self.determiners.contains($0) && !Self.whichOne.contains($0) && Self.digitWords[$0] == nil && Int($0) == nil }
+                .map(Self.piecesOfText.contains) == true
+        }
+    }
+    private static let piecesOfText: Set<String> = [
+        "palavra", "palavras", "letra", "letras", "frase", "frases", "paragrafo", "paragrafos", "silaba", "virgula", "caractere", "caracteres",
+        "word", "words", "letter", "letters", "sentence", "sentences", "paragraph", "paragraphs", "comma", "character", "characters",
+    ]
+    private static let whichOne: Set<String> = [
+        "primeira", "primeiro", "primeiras", "primeiros", "ultima", "ultimo", "ultimas", "ultimos", "segunda", "segundo", "proxima", "proximo",
+        "first", "second", "last", "next",
+    ]
+
     /// The person named this very control: "clica em enviar", "aperta o botão comprar agora". `names` are what it may be
     /// called, and the whole name must be said: "clica em excluir" is not "Excluir conta", and "clica em enviar pra todos"
     /// is not "Enviar". A request that denies or puts off anything names nothing here.
@@ -231,7 +249,8 @@ struct RequestIntent {
         let names = names.map { Self.words(Self.normalize($0)) }.filter { !$0.isEmpty }
         return clauses.contains { clause in
             guard let head = clause.head, let index = clause.headIndex, Self.pressVerbs.contains(head),
-                  !RequestTiming.isForLater(clause.tokens, head: index, buys: false) else { return false }
+                  !RequestTiming.isForLater(clause.tokens, head: index, buys: false),
+                  !Self.playingVerbs.contains(head) || Self.touches(clause.afterHead) else { return false }
             let said = clause.afterHead.drop { Self.beforeAControl.contains($0) }
             return names.contains { name in
                 guard said.starts(with: name) else { return false }
@@ -241,6 +260,11 @@ struct RequestIntent {
         }
     }
     private static let pressVerbs = ActionVerbs.forms(["clicar", "apertar", "tocar", "pressionar"]).union(["click", "press", "tap", "hit"])
+    /// "Toca Send in the Clowns" plays a song; "toca em enviar" and "toca o botão enviar" touch a control.
+    private static let playingVerbs = ActionVerbs.forms(["tocar"])
+    private static func touches(_ said: ArraySlice<String>) -> Bool {
+        said.first.map(["em", "no", "na", "nos", "nas", "botao"].contains) == true || said.dropFirst().first == "botao"
+    }
     private static let beforeAControl: Set<String> = [
         "em", "no", "na", "nos", "nas", "o", "a", "os", "as", "de", "do", "da", "esse", "essa", "este", "esta", "aquele", "aquela",
         "botao", "opcao", "link", "icone", "uma", "duas", "vez", "vezes", "on", "the", "this", "that", "button", "option", "icon",
@@ -407,7 +431,10 @@ struct RequestIntent {
             let isSession = object.allSatisfy { sessionWords.contains($0) || surfaceWords.contains($0) || $0 == "out" }
             return isSession ? Asked(acts: [.signOut]) : Asked(closeNames: [Set(object)])
         }
-        if ["joga", "jogar", "jogue"].contains(head), clause.next == "fora" { return Asked(acts: [.deleteRecoverably]) }
+        if ["joga", "jogar", "jogue"].contains(head), clause.next == "fora" || (clause.tokens.last == "fora" && clause.tokens.dropLast().last != "la") {
+            return Asked(acts: [.deleteRecoverably])
+        }
+        if throwingVerbs.contains(head), goesIntoTheTrash(clause.afterHead) { return Asked(acts: [.deleteRecoverably]) }
 
         var result = Asked()
         if ActionVerbs.forward.contains(head) || ActionVerbs.send.contains(head) {
@@ -433,6 +460,22 @@ struct RequestIntent {
         if ActionVerbs.paste.contains(head) { result.acts.insert(.paste) }
         if ActionVerbs.install.contains(head) { result.acts.insert(.install) }
         return result
+    }
+
+    private static let throwingVerbs: Set<String> = ActionVerbs.forms(["jogar", "colocar", "botar", "mover", "passar", "arrastar", "levar"])
+        .union(["poe", "ponha", "ponham", "move", "put", "throw", "toss", "drag"])
+
+    /// "No lixo", "pra lixeira", "into the trash": not "do lixo", nor the junk of an e-mail.
+    private static func goesIntoTheTrash(_ said: ArraySlice<String>) -> Bool {
+        let said = Array(said)
+        return said.indices.contains { index in
+            guard index > 0, trashWords.contains(said[index]) || said[index] == "bin" else { return false }
+            let after = index + 1 < said.count ? said[index + 1] : ""
+            guard !["eletronico", "folder", "de"].contains(after) else { return false }
+            let before = said[index - 1]
+            if ["no", "na", "pro", "pra", "ao"].contains(before) { return true }
+            return index > 1 && ["o", "a", "the"].contains(before) && ["para", "pra", "to", "in", "into"].contains(said[index - 2])
+        }
     }
 
     /// "Compra de ontem", "reserva do hotel", "order history", "message from Bob": the word names a thing.

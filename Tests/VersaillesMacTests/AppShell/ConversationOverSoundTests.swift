@@ -68,7 +68,7 @@ struct ConversationOverSoundTests {
                 HeardVoice.isForTheConversation($0, fastPath: fast, locale: "pt-BR", soundPlaying: $1, names: names)
             }, hintOverSound: {
                 HeardVoice.hintOverSound(for: $0, fastPath: fast, locale: "pt-BR", phrases: ["Versailles"], preferredLanguages: ["pt-BR"])
-            })
+            }, saidByName: { names.wordsAfterTheName(in: $0) })
         }
 
         func hear(_ text: String, final: Bool = true, pause: Bool = false) {
@@ -162,8 +162,26 @@ struct ConversationOverSoundTests {
             let turn = try #require(await f.turns().first, "called by name, it passes over sound")
             #expect(turn.origin == .openMicrophone)
             #expect(turn.conversation == (plays ? .playing : .silence))
-            #expect(turn.speaker(soundPlaying: nil) == (plays ? .anyone : .person))
+            #expect(turn.speaker(soundPlaying: nil) == (plays ? .loudspeaker : .person))
             #expect(turn.isDeliberate == !plays, "in silence it is read as it always was")
+            await f.controller.shutdown()
+        }
+    }
+
+    @Test("an answer said with the name says so, and one without it says what it was heard over")
+    func howAnAnswerIsMarked() async {
+        for plays in [true, false] {
+            let f = Fixture(plays: plays)
+            f.controller.open()
+            let now = Date()
+            func answer(_ text: String) -> Transcript {
+                f.controller.markedAsAnswer(Transcript(id: UUID(), text: text, isFinal: true, locale: "pt-BR", startedAt: now, updatedAt: now,
+                                                       providerID: "test", origin: .shortcut))
+            }
+            let sound: ConversationSound = plays ? .playing : .silence
+            let named = answer("Versailles, pode mandar"), bare = answer("sim")
+            #expect(named.text == "pode mandar" && named.origin == .wakePhrase && named.conversation == sound)
+            #expect(bare.text == "sim" && bare.origin == .openMicrophone && bare.conversation == sound)
             await f.controller.shutdown()
         }
     }
@@ -218,6 +236,23 @@ struct ConversationOverSoundTests {
         for talk in ["abre às nove da manhã", "vai receber uma exposição", "olha só que legal", "hoje eu vou mostrar três receitas",
                      "deixa o seu like", "é uma das maiores do mundo", "recebeu dez milhões de visitantes", "obrigado", "sim"] {
             #expect(hint(talk) == nil, "\(talk)")
+        }
+    }
+
+    @Test("after the first request, a question that stands by itself is answered in silence, and only there")
+    func questionsInTheConversation() async {
+        for plays in [false, true] {
+            let f = Fixture(plays: plays)
+            f.controller.open()
+            _ = await f.turns()
+            f.say("qual é a capital da Austrália")
+            f.say("que horas você chega")
+            f.say("quem é")
+            f.say("37 vezes 48")
+            f.say("Versailles, quem foi Santos Dumont")
+            let asked = ["qual é a capital da Austrália", "37 vezes 48", "Versailles, quem foi Santos Dumont"]
+            #expect(await f.turns().map(\.text) == (plays ? [asked[2]] : asked))
+            await f.controller.shutdown()
         }
     }
 

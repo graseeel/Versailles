@@ -125,7 +125,8 @@ struct WakeListenerTests {
 
     private func listener(
         enabled: Bool = true,
-        recognizer: FakeWakeRecognizer = FakeWakeRecognizer()
+        recognizer: FakeWakeRecognizer = FakeWakeRecognizer(),
+        soundPlaying: (@Sendable () async -> Bool?)? = nil
     ) -> WakeListener {
         WakeListener(
             settings: WakeSettings(isEnabled: enabled, phrases: ["Versailles", "Oi Versailles"], preferredLanguages: ["pt-BR"]),
@@ -137,8 +138,47 @@ struct WakeListenerTests {
                 gate: WakeVoiceGateConfiguration(minimumVoiceDuration: .zero, hangover: .zero),
                 tickInterval: nil
             ),
-            clock: clock
+            clock: clock,
+            soundPlaying: soundPlaying
         )
+    }
+
+    @Test("what played while the request was said goes with it, though it is over by the end", arguments: [
+        (true as Bool?, true), (nil, true), (false, false),
+    ])
+    func soundDuringTheSentence(plays: Bool?, counts: Bool) async throws {
+        let playing = Box<Bool?>(plays), reads = Box(0)
+        let recognizer = FakeWakeRecognizer()
+        let listener = listener(recognizer: recognizer, soundPlaying: { reads.update { $0 += 1 }; return playing.value })
+        await listener.start()
+        #expect(await eventually { audio.isOpen })
+        let session = try #require(await speakUntilRecognizing(recognizer))
+        #expect(await eventually { reads.value > 0 })
+        try? await Task.sleep(for: .milliseconds(20))
+        playing.value = false
+        clock.advance(by: .seconds(1))
+        session.say("Versailles, manda oi pra Ana", isFinal: true)
+        #expect(await eventually { handler.activations.value.count == 1 })
+        #expect(handler.activations.value.first?.soundWhileSaid == counts)
+        await listener.shutdown()
+    }
+
+    @Test("a sound just before the voice counts, and one long before does not", arguments: [(Duration.milliseconds(1_500), true), (.seconds(5), false)])
+    func soundBeforeTheSentence(gap: Duration, counts: Bool) async throws {
+        let playing = Box<Bool?>(true), reads = Box(0)
+        let recognizer = FakeWakeRecognizer()
+        let listener = listener(recognizer: recognizer, soundPlaying: { reads.update { $0 += 1 }; return playing.value })
+        await listener.start()
+        #expect(await eventually { audio.isOpen })
+        #expect(await eventually { audio.send(level: 0.001); return reads.value > 0 })
+        try? await Task.sleep(for: .milliseconds(20))
+        playing.value = false
+        clock.advance(by: gap)
+        let session = try #require(await speakUntilRecognizing(recognizer))
+        session.say("Versailles, manda oi pra Ana", isFinal: true)
+        #expect(await eventually { handler.activations.value.count == 1 })
+        #expect(handler.activations.value.first?.soundWhileSaid == counts)
+        await listener.shutdown()
     }
 
     /// Speaks loud buffers until the recognizer has a session.

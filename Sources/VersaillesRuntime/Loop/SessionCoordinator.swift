@@ -1057,6 +1057,13 @@ public actor SessionCoordinator {
 
         // 2. Check pending confirmation rule ("sim"/"não") BEFORE treating a final utterance as barge-in.
         if let pending = pendingConfirmation {
+            var transcript = transcript
+            // Said with the name, in a microphone that heard the name too: the rest is the answer, whatever plays.
+            if transcript.origin == .openMicrophone,
+               let words = WakePhraseDetector(settings: .load()).wordsAfterTheName(in: transcript.text), ConfirmationMatcher.isAnswer(words) {
+                transcript.text = words
+                transcript.origin = .wakePhrase
+            }
             let classification = ConfirmationMatcher.classify(
                 transcript.text,
                 evaluation: pending.evaluation,
@@ -1196,6 +1203,7 @@ public actor SessionCoordinator {
     private func mayBeThisMacsOwnSound(_ transcript: Transcript) async -> Bool {
         guard transcript.origin == .openMicrophone else { return false }
         if let conversation = transcript.conversation { return conversation == .playing }
+        if transcript.soundWhileSaid == true { return true }
         guard let playback = dependencies.mediaPlayback else { return false }
         return await playback.isAnySoundPlaying() != false
     }
@@ -2494,7 +2502,7 @@ public actor SessionCoordinator {
                         shouldAskAndListen = true
                         // N2: never ask for what is never filled in; what is left of the question, or the notice.
                         let asked = withheldDataFiltered(question)
-                        let shown = asked.map(withheldDataPrefixed) ?? withheldDataAlone()
+                        let shown = AnswerText.withoutPasswords(asked.map(withheldDataPrefixed) ?? withheldDataAlone())
                         askedQuestion = shown
                         // M17: the next request is the answer to this question.
                         openQuestion = OpenQuestion(
@@ -2508,7 +2516,7 @@ public actor SessionCoordinator {
 
                     case let .control(.cannot(reason)):
                         sawTerminal = true
-                        cannotReason = Self.visiblePlannerReason(reason)
+                        cannotReason = AnswerText.withoutPasswords(Self.visiblePlannerReason(reason))
                         break
 
                     case let .control(.answer(answer)):
@@ -3261,11 +3269,16 @@ public actor SessionCoordinator {
         scene.targetName = [element.label, element.title, element.placeholder, element.role == .staticText ? element.value : nil]
             .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty }
         switch action {
-        case let .typeText(text, _) where turnWithheldKinds.isEmpty: scene.typedText = String(text.prefix(80))
-        case let .setValue(_, value) where turnWithheldKinds.isEmpty: scene.typedText = String(value.prefix(80))
+        case let .typeText(text, _) where turnWithheldKinds.isEmpty: scene.typedText = Self.typedInScene(text)
+        case let .setValue(_, value) where turnWithheldKinds.isEmpty: scene.typedText = Self.typedInScene(value)
         default: break
         }
         return scene
+    }
+
+    /// Hidden first, then cut: half of a key or of a document number is no longer recognized as one.
+    private static func typedInScene(_ text: String) -> String {
+        String(PrivacyRedactor().redactText(text).text.prefix(80))
     }
 
     private var focusTakesText: Bool {
@@ -3758,14 +3771,27 @@ public actor SessionCoordinator {
                 await listener.close()
                 return
             }
-            for await command in commands where command == .stop {
-                guard let self, await self.obeysStop(of: generation) else { continue }
+            for await command in commands {
+                if case let .answer(words) = command { await self?.answerPendingConfirmation(words, of: generation) }
+                guard command == .stop, let self, await self.obeysStop(of: generation) else { continue }
                 // A task of its own: interrupting ends this one.
                 Task { await self.interrupt(source: .voice) }
                 return
             }
         }
         requestStop = (generation, task)
+    }
+
+    /// The name was said with the words, so they answer whatever plays. What voice may not approve still waits for the
+    /// button, and an answer to nothing is nothing.
+    private func answerPendingConfirmation(_ words: String, of generation: UInt64) {
+        guard activeTurnGeneration == generation, let pending = pendingConfirmation else { return }
+        switch ConfirmationMatcher.classify(words, evaluation: pending.evaluation, voiceAllowed: pending.voiceAllowed,
+                                            expectedTerms: pending.expectedTerms) {
+        case .approve: resolvePendingConfirmation(.approved)
+        case .reject: resolvePendingConfirmation(.declined)
+        case .nonAuthorizingAffirmative, .bargeIn: diagnose("confirmation answer ignored reason=notByVoice")
+        }
     }
 
     private func obeysStop(of generation: UInt64) -> Bool {

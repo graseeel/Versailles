@@ -201,6 +201,7 @@ public final class WakeController {
         return WakeListener(
             settings: settings, audio: environment.makeAudio(), recognizer: environment.makeRecognizer(),
             handler: Handler(controller: self), locale: locale, clock: environment.clock,
+            soundPlaying: environment.soundPlaying,
             onReport: { [weak self] report in
                 switch report {
                 case .state(let state):
@@ -321,6 +322,7 @@ public final class WakeController {
     }
 
     func called(_ activation: WakeActivation) async {
+        var activation = activation
         // Turned off while the call was on its way. The listener is being released; one that stays (off and on again)
         // goes back to waiting.
         guard settings.isActive else {
@@ -334,7 +336,7 @@ public final class WakeController {
         requestRunning = true
         if activation.origin == .openMicrophone, let request = activation.request {
             let started = requestsStarted
-            let playing = await environment.soundPlaying()
+            let playing = activation.soundWhileSaid == true ? true : await environment.soundPlaying()
             // The shortcut was pressed meanwhile: its request goes first, and ends as its own.
             guard started == requestsStarted else { return }
             guard settings.isActive else {
@@ -346,6 +348,7 @@ public final class WakeController {
                 finishRequest(madeRequest: false)
                 return
             }
+            activation.isJudgedRequest = playing == false
         }
         guard presence.confirmPresent() else {
             ShortcutTrace.log("call refused: nobody at the Mac", level: .warning, category: "wake")

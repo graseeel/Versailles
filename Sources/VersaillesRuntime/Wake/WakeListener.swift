@@ -60,6 +60,7 @@ public actor WakeListener {
     private let configuration: WakeListenerConfiguration
     private let locale: String
     private let onReport: @Sendable (WakeListenerReport) -> Void
+    private let soundPlaying: (@Sendable () async -> Bool?)?
 
     private var machine: WakeListeningMachine
     private var gate: WakeVoiceGate
@@ -74,6 +75,11 @@ public actor WakeListener {
     private var tickTask: Task<Void, Never>?
     private var started = false
     private var reportedState = WakeListeningState.disabled
+    /// The last moment this Mac was known to play sound, or could not tell.
+    private var lastSound: ContinuousClock.Instant?
+    private var lastSoundReading: ContinuousClock.Instant?
+    private var soundReading: Task<Void, Never>?
+    private var voiceSince: ContinuousClock.Instant?
     /// Returns when the request's microphone is open; the wake microphone closes only then.
     private var handover: (@Sendable () async -> Void)?
 
@@ -85,8 +91,10 @@ public actor WakeListener {
         locale: String = WakeSettings.recognizerLocale(),
         configuration: WakeListenerConfiguration = WakeListenerConfiguration(),
         clock: any WakeClock = ContinuousWakeClock(),
+        soundPlaying: (@Sendable () async -> Bool?)? = nil,
         onReport: @escaping @Sendable (WakeListenerReport) -> Void = { _ in }
     ) {
+        self.soundPlaying = soundPlaying
         self.onReport = onReport
         self.audio = audio
         self.recognizer = recognizer
@@ -180,7 +188,8 @@ public actor WakeListener {
                 await handler.prepareVoiceMode()
             case .dismissPreparedVoiceMode:
                 await handler.dismissPreparedVoiceMode()
-            case .openVoiceMode(let activation):
+            case .openVoiceMode(var activation):
+                activation.soundWhileSaid = await heardSound()
                 await handler.openVoiceMode(activation)
             case .followUpOpened(let until):
                 await handler.followUpWindowChanged(isOpen: true, until: until)
@@ -280,9 +289,46 @@ public actor WakeListener {
             preRoll.append(frame.chunk)
         }
 
-        if let change = gate.process(level: frame.level, at: clock.now) {
+        let change = gate.process(level: frame.level, at: clock.now)
+        if change == .voiceStarted { voiceSince = clock.now }
+        noticeSound(speaking: change == .voiceStarted || recognition != nil)
+        if let change {
             await send(change == .voiceStarted ? .voiceStarted : .voiceEnded)
         }
+    }
+
+    // MARK: Sound of this Mac
+
+    /// How long before the voice a sound still counts: the name may come right after what a loudspeaker said.
+    static let soundBeforeVoice: Duration = .seconds(2)
+    /// Between two readings while somebody speaks, and at rest, where one within `soundBeforeVoice` is enough.
+    private static let soundReadingInterval = (speaking: Duration.milliseconds(100), resting: Duration.seconds(1))
+
+    /// Reads, beside the audio and never holding it up, whether this Mac plays sound now.
+    private func noticeSound(speaking: Bool) {
+        guard let soundPlaying, soundReading == nil else { return }
+        let now = clock.now
+        let interval = speaking ? Self.soundReadingInterval.speaking : Self.soundReadingInterval.resting
+        if let lastSoundReading, now - lastSoundReading < interval { return }
+        lastSoundReading = now
+        soundReading = Task { [weak self] in
+            let playing = await soundPlaying()
+            await self?.soundRead(playing, at: now)
+        }
+    }
+
+    private func soundRead(_ playing: Bool?, at moment: ContinuousClock.Instant) {
+        soundReading = nil
+        if playing != false { lastSound = moment }
+    }
+
+    /// Whether sound was playing at some moment since just before the voice of this utterance.
+    private func heardSound() async -> Bool? {
+        guard soundPlaying != nil else { return nil }
+        let since = voiceSince ?? clock.now
+        await soundReading?.value
+        guard let lastSound else { return false }
+        return lastSound >= since - Self.soundBeforeVoice
     }
 
     // MARK: Recognizer

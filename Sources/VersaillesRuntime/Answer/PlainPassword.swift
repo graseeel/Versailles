@@ -1,0 +1,90 @@
+import Foundation
+import VersaillesCore
+
+/// "A senha é abacate": a password that is a common word, or several. Nothing in the word tells it from "a senha é
+/// obrigatória", so everything after the verb goes, except what is known to describe a password.
+enum PlainPassword {
+    static func hidden(in text: String, by mask: String) -> String {
+        var text = text
+        for (pattern, isWritten) in [(password, false), (code, false), (written, true)] {
+            guard let pattern else { continue }
+            for match in pattern.matches(in: text, range: NSRange(text.startIndex..., in: text)).reversed() {
+                guard let name = Range(match.range(at: 1), in: text), let rest = Range(match.range(at: 2), in: text),
+                      let secret = secret(in: text[rest], isCode: isCode(text[name]), isWritten: isWritten) else { continue }
+                text.replaceSubrange(secret, with: mask)
+            }
+        }
+        return text
+    }
+
+    /// The part of what follows the verb, or the colon, that may be the password.
+    private static func secret(in rest: Substring, isCode: Bool, isWritten: Bool) -> Range<Substring.Index>? {
+        let words = TextNormalizer.words(TextNormalizer.normalize(String(rest)))
+        // "Para trocar a senha: abra os Ajustes e…" goes on; "senha: abacate" ends there.
+        guard !words.isEmpty, !isWritten || words.count <= 2 else { return nil }
+        guard describes(words, isCode: isCode) else { return rest.startIndex..<rest.endIndex }
+        // "É fácil: abacate", "é a mesma, abacate".
+        guard let mark = rest.lastIndex(where: { ":,".contains($0) }) else { return nil }
+        let tail = rest[rest.index(after: mark)...].drop(while: \.isWhitespace)
+        let last = Array(TextNormalizer.words(TextNormalizer.normalize(String(tail))).drop(while: goingOn.contains))
+        guard !last.isEmpty, last.count <= 2, !describes(last, isCode: isCode) else { return nil }
+        return tail.startIndex..<tail.endIndex
+    }
+
+    private static func describes(_ words: [String], isCode: Bool) -> Bool {
+        guard let index = words.firstIndex(where: { !beforeAnAdjective.contains($0) }) else { return false }
+        let first = words[index]
+        if describing.contains(first) { return true }
+        guard isCode else { return false }
+        if ["um", "uma", "an"].contains(first) || (index > 0 && words[index - 1] == "a" && !first.isEmpty && words.count > index + 2) {
+            guard let next = words.dropFirst(index + 1).first else { return false }
+            return !digits.contains(next) && Int(next) == nil
+        }
+        return aboutCode.contains(first) || ["ado", "ada", "ido", "ida"].contains { first.count > 5 && first.hasSuffix($0) }
+    }
+
+    /// Spelled out, "um" is a digit of a PIN; before another word it is an article, as for a program ("o código é um app").
+    private static func isCode(_ name: Substring) -> Bool { ["c", "pi"].contains { name.lowercased().hasPrefix($0) } }
+
+    private static let passwordNames = "senha|(?<!de )senhas|passwords?|passcodes?|passphrases?|pin"
+    private static let codeNames = #"(?:c[oó]digo|code)(?: d[eo] (?:acesso|verifica[cç][aã]o|seguran[cç]a|confirma[cç][aã]o|desbloqueio|cofre|port[aã]o|alarme|wi-?fi))?"#
+    private static let start = #"(?i)(?<![\p{L}\d-])"#
+    private static let verb = #"\s(?:é|eh|era|são|is|was|are)\s+"#
+    private static let rest = #"(\S.*?)(?=[.!?…]+(?:\s|$)|$)"#
+    /// "A senha que a Ana mandou é …": what stands between may belong to the password, but not another subject ("e a conta é").
+    private static let password = try? NSRegularExpression(
+        pattern: start + "(" + passwordNames + #")(?![\p{L}\d-])(?! (?:managers?|fields?|length|polic))(?:(?!\s(?:e|and|mas|but)\s(?:o|a|os|as|the|sua|seu|your)\s(?!d[aeo]\s))[^.!?;:,]){0,40}?"# + verb + rest)
+    private static let code = try? NSRegularExpression(pattern: start + "(" + codeNames + #")(?![\p{L}\d-])"# + verb + rest)
+    private static let written = try? NSRegularExpression(
+        pattern: start + "(" + passwordNames + "|" + codeNames + #")(?: (?:d[aeo]|for|for the) [\p{L}\d-]+)?:\s+"# + rest)
+
+    /// "Não é difícil, é abacate", "it's not hard, it's sunflower".
+    private static let goingOn: Set<String> = ["e", "eh", "mas", "it", "its", "s", "is", "and", "but"]
+    private static let beforeAnAdjective: Set<String> = [
+        "muito", "bem", "mais", "menos", "tao", "sempre", "so", "nao", "ja", "ainda", "tambem", "provavelmente", "o", "a", "os", "as",
+        "too", "very", "not", "always", "also", "now", "still", "probably", "the", "case", "currently",
+    ]
+    private static let digits: Set<String> = [
+        "zero", "um", "dois", "tres", "quatro", "cinco", "seis", "sete", "oito", "nove", "meia",
+        "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
+    ]
+    private static let describing: Set<String> = [
+        "obrigatoria", "obrigatorio", "necessaria", "necessario", "opcional", "invalida", "invalido", "valida", "valido", "incorreta", "incorreto",
+        "correta", "correto", "errada", "errado", "certa", "certo", "curta", "curto", "longa", "longo", "fraca", "fraco", "forte", "segura", "seguro",
+        "simples", "facil", "dificil", "igual", "diferente", "diferentes", "mesma", "mesmo", "secreta", "secreto", "sensivel", "pessoal", "pedida",
+        "pedido", "solicitada", "solicitado", "exigida", "exigido", "usada", "usado", "salva", "salvo", "guardada", "guardado", "criada", "criado",
+        "gerada", "gerado", "enviada", "enviado", "trocada", "alterada", "redefinida", "digitada", "digitado", "mostrada", "exibida", "exibido",
+        "escondida", "protegida", "criptografada", "importante", "temporaria", "temporario", "unica", "unico", "vazia", "vazio", "que", "para",
+        "campo", "clique", "clica", "toque", "abra", "veja", "digite", "nenhuma", "nenhum", "perigoso", "rapido", "possivel", "impossivel",
+        "required", "needed", "necessary", "optional", "invalid", "valid", "incorrect", "wrong", "short", "long", "weak", "strong",
+        "secure", "simple", "easy", "hard", "different", "same", "stored", "saved", "hidden", "sent", "set", "reset", "used", "encrypted", "sensitive",
+        "unique", "missing", "empty", "expired", "temporary", "none", "what", "for", "field", "click", "visible", "protected", "asked", "requested",
+        "compartilhada", "compartilhado", "alfanumerica", "alfanumerico", "numerica", "numerico", "copiada", "copiado", "util", "uteis",
+        "alphanumeric", "numeric", "shared", "copied", "at", "useful",
+    ]
+    /// Of a program: "o código é aberto", "the code is written in Swift".
+    private static let aboutCode: Set<String> = [
+        "aberto", "escrito", "feito", "livre", "publico", "privado", "de", "do", "da", "em", "este", "esse", "open", "written", "in", "on", "from",
+        "public", "private", "free", "compiled", "available", "this", "here", "licensed", "maintained",
+    ]
+}

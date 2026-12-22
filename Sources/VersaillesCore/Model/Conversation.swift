@@ -31,6 +31,12 @@ public struct Transcript: Hashable, Codable, Sendable {
     /// Set for the words of a conversation the person opened to be listened to, and for no others: whether this Mac was
     /// playing sound while they were said.
     public var conversation: ConversationSound?
+    /// Whether this Mac was playing sound at some moment while these words were said, or just before; nil when nobody
+    /// watched. A voice message that ends with its own sentence is silent by the time the words are read.
+    public var soundWhileSaid: Bool?
+    /// Words of a microphone left open that whoever opened it already judged to be for the assistant. It says what they
+    /// are, not who said them (`speaker(soundPlaying:)`).
+    public var isJudgedRequest: Bool
     /// A partial published because the person stopped talking: the words so far are a whole stretch, and the planner
     /// may start on them at once. False when the recognizer does not say.
     public var endsSegment: Bool
@@ -51,7 +57,9 @@ public struct Transcript: Hashable, Codable, Sendable {
         mentionedApplications: [MentionedApplication] = [],
         origin: RequestOrigin? = nil,
         conversation: ConversationSound? = nil,
-        endsSegment: Bool = false
+        endsSegment: Bool = false,
+        soundWhileSaid: Bool? = nil,
+        isJudgedRequest: Bool = false
     ) {
         self.id = id
         self.text = text
@@ -65,19 +73,22 @@ public struct Transcript: Hashable, Codable, Sendable {
         self.endsSegment = endsSegment
         self.origin = origin ?? Self.defaultOrigin(providerID: providerID)
         self.conversation = conversation
+        self.soundWhileSaid = soundWhileSaid
+        self.isJudgedRequest = isJudgedRequest
     }
 
     /// The person called the assistant for these words, so they are a request whatever their first word: a deliberate
-    /// origin, or a conversation the person opened, with nothing else on this Mac to be heard.
-    public var isDeliberate: Bool { origin.isDeliberate || conversation == .silence }
+    /// origin, or a conversation the person opened, with nothing else on this Mac to be heard. Words already judged count too.
+    public var isDeliberate: Bool { origin.isDeliberate || conversation == .silence || isJudgedRequest }
 
     /// Who may have said the words, for the safety gate. A conversation the person opened knows what it heard them
-    /// over; for the rest, `soundPlaying` as in `RequestOrigin.speaker(soundPlaying:)`.
+    /// over; for the rest, `soundPlaying` as in `RequestOrigin.speaker(soundPlaying:)`. Sound heard while they were said
+    /// counts even when it is over by now.
     public func speaker(soundPlaying: Bool?) -> RequestSpeaker {
         switch conversation {
         case .silence: .person
-        case .playing: .anyone
-        case nil: origin.speaker(soundPlaying: soundPlaying)
+        case .playing: .loudspeaker
+        case nil: origin.speaker(soundPlaying: soundWhileSaid == true ? true : soundPlaying)
         }
     }
 
@@ -87,7 +98,7 @@ public struct Transcript: Hashable, Codable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, text, isFinal, locale, confidence, startedAt, updatedAt, providerID, mentionedApplications, origin
-        case conversation, endsSegment, continuesLastAction
+        case conversation, endsSegment, continuesLastAction, soundWhileSaid, isJudgedRequest
     }
 
     public init(from decoder: any Decoder) throws {
@@ -106,6 +117,8 @@ public struct Transcript: Hashable, Codable, Sendable {
         origin = try container.decodeIfPresent(RequestOrigin.self, forKey: .origin)
             ?? Self.defaultOrigin(providerID: providerID)
         conversation = try container.decodeIfPresent(ConversationSound.self, forKey: .conversation)
+        soundWhileSaid = try container.decodeIfPresent(Bool.self, forKey: .soundWhileSaid)
+        isJudgedRequest = try container.decodeIfPresent(Bool.self, forKey: .isJudgedRequest) ?? false
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -127,6 +140,8 @@ public struct Transcript: Hashable, Codable, Sendable {
         try container.encodeIfPresent(conversation, forKey: .conversation)
         if endsSegment { try container.encode(endsSegment, forKey: .endsSegment) }
         if continuesLastAction { try container.encode(true, forKey: .continuesLastAction) }
+        try container.encodeIfPresent(soundWhileSaid, forKey: .soundWhileSaid)
+        if isJudgedRequest { try container.encode(isJudgedRequest, forKey: .isJudgedRequest) }
     }
 }
 

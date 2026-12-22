@@ -36,6 +36,11 @@ actor FakeStopListener: StopOnlyListening {
         continuation?.yield(.stop)
     }
 
+    /// The person says the name and an answer.
+    func hearAnswer(_ words: String) {
+        continuation?.yield(.answer(words))
+    }
+
     /// The microphone dies and does not come back: the stream finishes, as `StopOnlyListener`'s does.
     func loseListening() {
         isOpen = false

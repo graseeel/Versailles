@@ -120,6 +120,32 @@ struct StopOnlyListenerTests {
         #expect(heard.values == [.direction(up: true), .stop])
     }
 
+    @Test("while a request runs, an answer comes out only with the name, once the words settle, and once each time it is said")
+    func answersByName() async throws {
+        let audio = FakeAudioInput.openMicrophone()
+        let recognizer = ScriptedOnDeviceRecognizer()
+        let time = ManualTimeSource()
+        let listener = StopOnlyListener(audioInput: audio, recognizer: recognizer, names: { WakePhraseDetector(phrases: ["Versailles"]) },
+                                        clock: time.source)
+        let commands = await listener.open(locale: "pt-BR", during: .request)
+        let session = try #require(await recognizer.sessions.first)
+        let heard = HeardCommands()
+        let reader = Task { for await command in commands { heard.add(command) } }
+        session.say("sim")
+        session.say("Versailles, abre as Notas")
+        session.say("Versailles, pode")
+        session.say("Versailles, pode mandar")
+        #expect(await eventually { time.advance(by: .milliseconds(100)); return !heard.values.isEmpty })
+        #expect(heard.values == [.answer("pode mandar")])
+        session.say("Versailles, pode mandar")
+        session.say("Versailles, pode mandar, e agora")
+        session.say("Versailles, pode mandar, e agora Versailles, não")
+        #expect(await eventually { time.advance(by: .milliseconds(100)); return heard.values.count > 1 })
+        #expect(heard.values == [.answer("pode mandar"), .answer("não")])
+        await listener.close()
+        await reader.value
+    }
+
     @Test("close stops the microphone, cancels recognition and finishes the stream")
     func closeClosesEverything() async throws {
         let audio = FakeAudioInput.openMicrophone()

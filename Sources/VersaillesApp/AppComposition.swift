@@ -303,11 +303,14 @@ final class AppComposition {
                     return
                 }
                 let voice: any InvocationVoiceControlling = if let activation, let heard {
-                    HeardVoice(request: heard, origin: activation.origin, locale: WakeSettings.recognizerLocale())
+                    HeardVoice(request: heard, origin: activation.origin, locale: WakeSettings.recognizerLocale(),
+                               soundWhileSaid: activation.soundWhileSaid, isJudgedRequest: activation.isJudgedRequest)
                 } else {
                     // The panel opened because the person called: what it hears is a request, not side conversation.
                     CalledVoice(await InvocationVoiceAdapter(pipeline: pipeline),
-                                origin: activation == nil ? .shortcut : .wakePhrase)
+                                origin: activation == nil ? .shortcut : .wakePhrase,
+                                soundPlaying: activation == nil ? nil : { @Sendable in CoreAudioPlaybackProbe.anotherProcessIsAudible() },
+                                soundBefore: activation?.soundWhileSaid)
                 }
                 let watched = voiceTest?.voice?(voice) ?? voice
                 // Called by voice, the person's hands are elsewhere: the pill does not take the keyboard.
@@ -372,7 +375,8 @@ final class AppComposition {
                         hintOverSound: {
                             HeardVoice.hintOverSound(for: $0, fastPath: invoked.invocationFastPath,
                                                      locale: WakeSettings.recognizerLocale(), phrases: settings.phrases)
-                        })
+                        },
+                        saidByName: { names.wordsAfterTheName(in: $0) })
                 }
                 await controller.prepareVoice()
                 let stream = await events.subscribe()

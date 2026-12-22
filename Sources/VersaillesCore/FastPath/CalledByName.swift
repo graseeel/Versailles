@@ -33,11 +33,12 @@ public enum CalledByName {
         guard let first = words.first else { return .request }
         let next = words.count > 1 ? words[1] : ""
 
+        if isAboutTheScreenOrTheMac(words) || asksAboutSomebody(words, paused: paused, asks: asks) { return .request }
         if opensWish(words) || opensQuestion(words, paused: paused, asks: asks) || opensCommandWithoutVerb(words, paused: paused) {
             return .request
         }
         if imperatives.contains(first) {
-            return !asks && tells(words) ? .about : .request
+            return !asks && (tells(words) || isWhatThePlaceDoes(words)) ? .about : .request
         }
         if paused, asks { return .request }
         // "Versailles, a antiga residência…", "Versailles, símbolo do poder, …".
@@ -50,6 +51,87 @@ public enum CalledByName {
         if subjectFollowers.contains(first) || isPast(first) { return .about }
         return .unclear
     }
+
+    /// Requests that name a thing of this Mac, or of the day, and no verb: "battery level", "modo não perturbe", "brightness
+    /// down", "e o tempo amanhã", "any new emails", "lembrete pra regar as plantas".
+    private static func isAboutTheScreenOrTheMac(_ words: [String]) -> Bool {
+        var rest = words[...]
+        if ["e", "and", "any", "algum", "alguma", "o", "a", "the", "what", "about", "new", "novo", "nova", "novos", "novas", "tem"].contains(rest.first ?? ""),
+           rest.count > 1 {
+            let opened = rest.first ?? ""
+            rest = rest.drop { ["e", "and", "any", "algum", "alguma", "o", "a", "the", "what", "about", "new", "novo", "nova", "novos", "novas", "tem"].contains($0) }
+            // "a agenda do palácio" is the palace's; "e a agenda de hoje" asks.
+            if ["o", "a", "the"].contains(opened), rest.count != 1 { return false }
+        }
+        guard let first = rest.first, macNouns.contains(first), words.count <= 8 else { return false }
+        return !rest.dropFirst().contains { isPast($0) || subjectVerbs.contains($0) }
+    }
+
+    /// Verbs that make the noun before them the subject of a statement.
+    private static let subjectVerbs: Set<String> = ["is", "are", "was", "were", "has", "foi", "era", "sao", "tem", "fica"]
+    private static let macNouns: Set<String> = [
+        "battery", "bateria", "volume", "brightness", "brilho", "modo", "mode", "lembrete", "reminder", "alarme", "alarm", "timer", "cronometro",
+        "wifi", "wi-fi", "bluetooth", "weather", "clima", "tempo", "previsao", "forecast", "noticias", "news", "agenda", "calendario", "calendar",
+        "screenshot", "email", "emails", "e-mail", "e-mails", "mail", "mensagem", "mensagens", "message", "messages", "notificacoes", "notifications",
+        "dolar", "euro", "placar", "score", "cotacao", "tela", "screen", "microfone", "microphone", "dark",
+    ]
+
+    /// A question about somebody or something with no question word in front: "o Paulo já confirmou presença?", "já chegou o
+    /// e-mail da Ana", "did Marcus write back". After a pause an article goes on about the name ("Versailles, a residência que
+    /// abrigou…"), so only a question mark tells it apart.
+    private static func asksAboutSomebody(_ words: [String], paused: Bool, asks: Bool) -> Bool {
+        let first = words[0], next = words.count > 1 ? words[1] : "", third = words.count > 2 ? words[2] : ""
+        if ["cade", "kd"].contains(first) { return !next.isEmpty }
+        if first == "did" { return words.count > 2 && !["not", "indeed", "eventually", "so", "much", "little"].contains(next) }
+        // The subject comes after the verb, so it is not the name.
+        if first == "ja" || first == "ainda", arrivals.contains(next) {
+            return ["o", "a", "os", "as", "algum", "alguma", "meu", "minha", "meus", "minhas", "alguem", "um", "uma"].contains(third)
+        }
+        guard ["o", "a", "os", "as"].contains(first), words.count > 2 else { return false }
+        if asks { return true }
+        return !paused && words.dropFirst(2).prefix(2).contains { isPast($0) && !["era", "foi"].contains($0) } && !words.contains("que")
+    }
+
+    private static let arrivals: Set<String> = [
+        "chegou", "chegaram", "saiu", "sairam", "caiu", "cairam", "veio", "vieram", "terminou", "terminaram", "acabou", "acabaram", "comecou",
+        "comecaram", "respondeu", "responderam", "baixou", "carregou",
+    ]
+
+    /// An order in form that says what the palace, the town or the team does: in Portuguese the third person is written the
+    /// same. What it does it to belongs to such a place, or the sentence says to the world, why or since when, as news do.
+    private static func isWhatThePlaceDoes(_ words: [String]) -> Bool {
+        let rest = words.dropFirst()
+        guard let last = words[0].last, last == "a" || last == "e", !rest.isEmpty,
+              Set(rest).isDisjoint(with: forTheAssistant) else { return false }
+        if searches.contains(words[0]) { return false }
+        if !Set(rest).isDisjoint(with: placeNouns) { return true }
+        let joined = " " + rest.joined(separator: " ") + " "
+        return newsTurns.contains { joined.contains(" \($0) ") }
+    }
+
+    /// Words of somebody who asks for something, or of a thing on this Mac.
+    private static let forTheAssistant: Set<String> = [
+        "me", "mim", "meu", "minha", "meus", "minhas", "aqui", "isso", "esse", "essa", "esses", "essas", "este", "esta", "arquivo", "arquivos",
+        "pasta", "pastas", "nota", "notas", "foto", "fotos", "documento", "documentos", "planilha", "site", "pagina", "aba", "janela", "app",
+        "aplicativo", "mensagem", "e-mail", "email", "video", "musica", "texto", "linha", "tela", "link", "lista", "lembrete", "reuniao", "google",
+        "youtube", "wikipedia", "safari", "maps",
+    ]
+    private static let searches: Set<String> = [
+        "pesquisa", "pesquise", "procura", "procure", "busca", "busque", "acha", "ache", "explica", "explique", "resume", "resuma", "traduz",
+        "traduza", "lista", "liste", "calcula", "calcule", "anota", "anote", "toca", "toque",
+    ]
+    private static let placeNouns: Set<String> = [
+        "palacio", "castelo", "jardim", "jardins", "parque", "visitante", "visitantes", "turista", "turistas", "publico", "exposicao", "exposicoes",
+        "restauro", "restauracao", "obra", "obras", "quadro", "quadros", "tapecaria", "tapecarias", "estatua", "estatuas", "escultura", "esculturas",
+        "fonte", "fontes", "rei", "reis", "rainha", "nobreza", "corte", "museu", "leilao", "seculo", "torcida", "torcedores", "jogador", "atacante",
+        "zagueiro", "goleiro", "tecnico", "elenco", "time", "gol", "gols", "campeonato", "lideranca", "temporada", "rodada", "partida", "tratado",
+        "patrimonio", "franca", "frances", "francesa", "franceses", "paris", "prefeitura", "moradores", "bilheteria", "cerimonia", "galeria",
+        "espelhos", "salao", "saloes", "portoes", "monumento",
+    ]
+    private static let newsTurns: [String] = [
+        "ao mundo", "a partir de", "por causa", "em leilao", "da sua historia", "de sua historia", "sua historia", "apos", "pela primeira vez",
+        "ao publico", "de novo as portas", "preco da entrada", "precos da entrada",
+    ]
 
     /// Whether `text`, heard after the name, only goes on telling about it ("recebeu dez milhões de visitantes"): its
     /// first word is a verb in the past and nothing is asked.
@@ -110,9 +192,9 @@ public enum CalledByName {
         case "onde", "quando", "como", "when", "where":
             // "Versailles, onde viveu Luís XIV" is a relative clause.
             return asks || next == "did" || (["was", "were"].contains(next) && ["i", "my", "it", "the", "we", "you"].contains(third))
-                || ["fica", "ficam", "esta", "estao", "e", "faco", "faz", "eu", "encontro", "vai", "is", "are", "do",
+                || ["fica", "ficam", "esta", "estao", "e", "se", "faco", "faz", "eu", "encontro", "vai", "is", "are", "do",
                             "does", "can", "will"].contains(next)
-        case "is", "are", "do", "does", "did", "will", "am", "was":
+        case "is", "are", "do", "does", "will", "am", "was":
             return ["it", "there", "i", "you", "my", "we", "anyone", "they"].contains(next)
         // "será que vai chover" asks; "será palco de uma cúpula" tells.
         case "sera": return next == "que"
@@ -140,7 +222,7 @@ public enum CalledByName {
     /// cidade da França").
     private static func isUnknownImperative(_ word: String, before next: String) -> Bool {
         guard word.count > 3, !functionWords.contains(word), !isPast(word) else { return false }
-        if ["o", "a", "os", "as", "um", "uma", "esse", "essa", "este", "esta", "isso", "meu", "minha", "meus", "minhas",
+        if ["o", "a", "os", "as", "esse", "essa", "este", "esta", "isso", "meu", "minha", "meus", "minhas",
             "tudo"].contains(next) {
             // "-dade" only makes nouns: "Versailles, cidade a oeste de Paris".
             return (word.hasSuffix("a") || word.hasSuffix("e")) && !word.hasSuffix("dade")
@@ -209,7 +291,7 @@ public enum CalledByName {
     }
 
     /// Words in lowercase, without accents, an apostrophe kept inside ("let's").
-    private static func words(_ text: String) -> [String] {
+    static func words(_ text: String) -> [String] {
         text.replacingOccurrences(of: "\u{2019}", with: "'")
             .split(whereSeparator: { !$0.isLetter && !$0.isNumber && $0 != "'" && $0 != "-" })
             .map { $0.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil) }
@@ -220,6 +302,7 @@ public enum CalledByName {
     /// Said before a request without being part of it, or before a statement ("hoje abre às nove").
     private static let courtesy: Set<String> = [
         "agora", "entao", "ai", "hoje", "ok", "ei", "oi", "now", "so", "just", "rapido", "bom",
+        "socorro", "actually",
     ]
     private static let bareCommands: Set<String> = [
         "proxima", "proximo", "anterior", "mais", "next", "previous", "again", "repeat", "zoom", "undo", "redo", "mute",
@@ -273,13 +356,15 @@ public enum CalledByName {
             "instalar", "encerrar", "iniciar", "comecar", "terminar", "completar", "preencher", "esvaziar", "limpar",
             "ordenar", "filtrar", "listar", "gravar", "tentar", "chamar", "avisar", "escutar", "silenciar", "alternar",
             "travar", "destravar", "bloquear", "puxar", "levar", "guardar", "juntar", "girar", "ampliar", "reduzir", "navegar", "visitar", "assistir",
+            "acordar", "destacar", "sublinhar", "realcar", "esconder", "ocultar", "duplicar", "agrupar", "inserir", "conectar", "emparelhar",
+            "soletrar", "formatar", "alinhar", "centralizar", "cronometrar", "descartar",
         ])
         let irregular: Set<String> = [
             "sobe", "suba", "subir", "desce", "desca", "descer", "le", "leia", "ler", "ve", "veja", "ver", "vai", "va", "ir",
             "faz", "faca", "fazer", "diz", "diga", "dizer", "poe", "ponha", "por", "sai", "saia", "sair", "desfaz", "desfaca",
             "desfazer", "refaz", "refaca", "refazer", "ouve", "ouca", "ouvir", "traz", "traga", "trazer", "da", "de", "dar",
             "mantem", "mantenha", "segue", "siga", "seguir", "sugere", "sugira", "traduz", "traduza", "reduz", "reduza",
-            "pede", "peca", "pedir", "confere", "confira", "conferir", "forca", "force", "chega", "cancela", "aguenta",
+            "pede", "peca", "pedir", "renomeia", "renomeie", "bloqueia", "bloqueie", "confere", "confira", "conferir", "forca", "force", "chega", "cancela", "aguenta",
         ]
         let english: Set<String> = [
             "open", "close", "scroll", "click", "type", "write", "press", "select", "undo", "redo", "reload", "refresh",
@@ -293,6 +378,8 @@ public enum CalledByName {
             "restart", "shut", "lower", "raise", "increase", "decrease", "summarize", "summarise", "dim", "brighten", "sort", "filter", "list",
             "look", "watch", "listen", "record", "join", "fill", "clear", "empty", "do", "try", "repeat", "organize",
             "organise", "note", "draft", "answer", "ask", "say", "speak", "rewind", "navigate", "draw", "count", "define",
+            "lock", "unlock", "spell", "highlight", "underline", "hide", "eject", "connect", "disconnect", "wake", "snooze", "duplicate", "insert",
+            "replace", "crop", "rotate", "resize", "shrink", "enlarge", "export", "import", "pin", "unpin", "shuffle", "silence", "reboot", "bold",
         ]
         // Words that are something else far more often: "de" and "por" open what the name is, "da" too.
         return regular.union(irregular).union(english).subtracting(["de", "da", "por", "ordem", "do"])

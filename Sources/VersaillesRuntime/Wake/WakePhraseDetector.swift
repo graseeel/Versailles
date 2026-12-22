@@ -241,6 +241,33 @@ public struct WakePhraseDetector: Sendable {
         return couldStillMatch && !isFinal ? .pending : .noMatch
     }
 
+    /// The words after a wake phrase that opens `text`, whatever they are; nil without one, or with nothing after it. For
+    /// an answer to a question on the screen, which is no request ("Versailles, sim").
+    public func wordsAfterTheName(in text: String) -> String? {
+        let tokens = WakeText.tokens(in: text)
+        for start in 0...lexicon.maximumLeadIns where start < tokens.count {
+            if let words = words(afterPhraseAt: start, in: tokens, text: text) { return words }
+            guard lexicon.leadIns.contains(tokens[start].normalized) else { break }
+        }
+        return nil
+    }
+
+    /// The same for the last wake phrase anywhere in `text`: a recognizer that goes on for a whole request keeps in one
+    /// text everything said since it began.
+    func wordsAfterTheLastName(in text: String) -> String? {
+        let tokens = WakeText.tokens(in: text)
+        return tokens.indices.reversed().lazy.compactMap { words(afterPhraseAt: $0, in: tokens, text: text) }.first
+    }
+
+    private func words(afterPhraseAt start: Int, in tokens: [WakeToken], text: String) -> String? {
+        for phrase in phrases {
+            if case let .matched(end) = matchPhrase(phrase, in: tokens, at: start, isFinal: true) {
+                return request(after: end, in: tokens, text: text)
+            }
+        }
+        return nil
+    }
+
     /// Strips a wake phrase from the start of `text`, if one is there, and returns the rest.
     /// Used in the open window, where the name is optional.
     public func removingLeadingPhrase(from text: String) -> String {

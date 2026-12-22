@@ -170,7 +170,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
 
         let fastPathStarted = clock.now
         onStageText?(.grammar, transcript.text)
-        let fast = fastPath.evaluate(
+        let fast = await fastPath.evaluateKnowingSites(
             transcript: transcript,
             sessionOpen: context.sessionOpen,
             snapshot: snapshot,
@@ -273,11 +273,9 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
             return .planned(Self.stream(of: planned), metrics: metrics)
 
         case .planner:
-            // An ordinal the screen settles ("clica no segundo resultado") or a search in the page's own field
-            // ("pesquisa X") closes here, without a model. Anything less than clear goes on as before.
-            if let local = decisionBatchBuilder.localSteps(
-                transcript: transcript, snapshot: snapshot, snapshotGeneration: context.snapshotGeneration
-            ) {
+            // An ordinal the screen settles ("clica no segundo resultado") or a search ("pesquisa X") closes here,
+            // without a model. Anything less than clear goes on as before.
+            if let local = localScreenSteps(transcript, on: snapshot, generation: context.snapshotGeneration) {
                 metrics.totalDuration = started.duration(to: clock.now)
                 return .steps(local, metrics: metrics, route: .local)
             }
@@ -309,11 +307,9 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
             )
 
         case .decision:
-            // An ordinal the screen settles ("clica no segundo resultado") or a search in the page's own field
-            // ("pesquisa X") closes here, without a model. Anything less than clear goes on as before.
-            if let local = decisionBatchBuilder.localSteps(
-                transcript: transcript, snapshot: snapshot, snapshotGeneration: context.snapshotGeneration
-            ) {
+            // An ordinal the screen settles ("clica no segundo resultado") or a search ("pesquisa X") closes here,
+            // without a model. Anything less than clear goes on as before.
+            if let local = localScreenSteps(transcript, on: snapshot, generation: context.snapshotGeneration) {
                 metrics.totalDuration = started.duration(to: clock.now)
                 return .steps(local, metrics: metrics, route: .local)
             }
@@ -362,6 +358,21 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
                 clock: clock
             )
         }
+    }
+
+    /// The steps of a request that needs no model: an ordinal the screen settles, or a search that names no site.
+    private func localScreenSteps(
+        _ transcript: Transcript, on snapshot: AccessibilitySnapshot?, generation: UInt64?
+    ) -> [ActionStep]? {
+        if let query = fastPath.webSearchQuery(in: transcript),
+           case let .page(page) = WebSearchRouting.place(for: query, utterance: transcript.text, on: snapshot) {
+            let action = Action.openURL(page)
+            return [ActionStep(
+                id: UUID(), action: action, rationale: SearchSites.browserSearchRationale, origin: .fastPath,
+                provenance: Self.provenance(for: action, snapshot: snapshot, snapshotGeneration: generation)
+            )]
+        }
+        return decisionBatchBuilder.localSteps(transcript: transcript, snapshot: snapshot, snapshotGeneration: generation)
     }
 
     // MARK: - Speculation
@@ -1294,9 +1305,7 @@ extension TurnRouterEngine: TurnRouter {
             // readable in front opens in the browser. A draft of any of them would be paid for and thrown away.
             guard transcript.mentionedApplications.isEmpty,
                   evaluate(partial: transcript, context: context).actions.isEmpty,
-                  decisionBatchBuilder.localSteps(
-                      transcript: transcript, snapshot: snapshot, snapshotGeneration: context.snapshotGeneration
-                  ) == nil,
+                  localScreenSteps(transcript, on: snapshot, generation: context.snapshotGeneration) == nil,
                   !snapshot.elements.isEmpty || SearchSites.webSearchPage(forUtterance: transcript.text) == nil else {
                 return .localRoute
             }

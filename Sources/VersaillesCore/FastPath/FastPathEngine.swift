@@ -32,6 +32,74 @@ public struct FastPathEngine: Sendable {
         appResolver?.isApplicationNameContinued(name)
     }
 
+    /// The request without the wake word and the lead-ins ("por favor", "pode"), normalized and as it was written.
+    private func body(of transcript: Transcript) -> (words: [String], original: String?) {
+        let normalized = TextNormalizer.normalize(transcript.text)
+        let stripped = Addressing.stripWake(normalized: normalized, original: transcript.text, config: config)
+        let body = Self.stripRequestLeadIns(stripped.words.joined(separator: " "))
+        return (TextNormalizer.words(body),
+                originalRemainderAfterWake(original: transcript.text, stripped: stripped, bodyNormalized: body))
+    }
+
+    /// What a request with no site asks to search on the web, in the person's own words; nil for any other request, and
+    /// when its end names an installed app or a site the browser knows ("… no Slack"): that is where to search.
+    public func webSearchQuery(in transcript: Transcript) -> String? {
+        let (words, original) = body(of: transcript)
+        guard let query = SearchSites.webSearchQuery(words: words, original: original) else { return nil }
+        let asked = TextNormalizer.words(TextNormalizer.normalize(query))
+        for index in asked.indices.dropLast() where SearchSites.sitePrepositions.contains(asked[index]) && asked.count - index <= 4 {
+            let name = TextNormalizer.stripLeadingArticle(asked[(index + 1)...].joined(separator: " "))
+            if appResolver?.resolveExactApplication(named: name) != nil || appResolver?.knownSite(named: name) != nil { return nil }
+        }
+        return query
+    }
+
+    /// "Abriu um X.", "Abreu o Google.", "Abriu x.com", when the person called the assistant for these words: the verb is
+    /// "abre" when all that follows is an address, or the whole name of an installed app, of a site of the table or of one
+    /// the browser's history knows. "Abriu a loja ontem" is none, and goes on as any other sentence.
+    private func misheardOpening(
+        _ transcript: Transcript, sessionOpen: Bool, snapshot: AccessibilitySnapshot?, lastActionLine: String?
+    ) -> FastPathDecision? {
+        guard transcript.origin.isDeliberate, !transcript.text.contains("?") else { return nil }
+        let words = body(of: transcript).words
+        guard let verb = words.first, SpokenImperatives.soundsLikeOpen(verb) else { return nil }
+        if let action = grammar.wholeNameOpening(Array(words.dropFirst())) {
+            return FastPathDecision(addressed: true, stop: false, route: .local, actions: [action])
+        }
+        guard let heard = LiveSpeechTokens(transcript.text).tokens.first(where: { $0.word == verb }) else { return nil }
+        var asked = transcript
+        asked.text = transcript.text.replacingCharacters(in: heard.range, with: "abre")
+        let decision = evaluate(transcript: asked, sessionOpen: sessionOpen, snapshot: snapshot, lastActionLine: lastActionLine)
+        guard decision.route == .local, decision.clarification == nil, decision.remainder == nil,
+              decision.actions.count == 1, case .openURL = decision.actions[0] else { return nil }
+        return decision
+    }
+
+    /// `evaluate`, except right after the app opened, while the browser's history is being read for the first time: an
+    /// opening whose name is no installed app and no known site waits for it, a moment at most, and is read again.
+    /// Any other request is answered at once.
+    public func evaluateKnowingSites(
+        transcript: Transcript,
+        sessionOpen: Bool,
+        snapshot: AccessibilitySnapshot?,
+        lastActionLine: String?
+    ) async -> FastPathDecision {
+        let decision = evaluate(transcript: transcript, sessionOpen: sessionOpen, snapshot: snapshot, lastActionLine: lastActionLine)
+        guard let appResolver, decision.actions.isEmpty, !decision.stop, asksForUnknownName(transcript),
+              await appResolver.firstKnownSitesArrived() else { return decision }
+        return evaluate(transcript: transcript, sessionOpen: sessionOpen, snapshot: snapshot, lastActionLine: lastActionLine)
+    }
+
+    /// "Abre o X", with an X that could be a site's name and is nothing known yet.
+    private func asksForUnknownName(_ transcript: Transcript) -> Bool {
+        let words = body(of: transcript).words
+        guard let verb = words.first else { return false }
+        let isMisheard = SpokenImperatives.soundsLikeOpen(verb) && transcript.origin.isDeliberate
+        guard isMisheard || ["abre", "abra", "abrir", "open"].contains(verb) else { return false }
+        return grammar.wholeNameOpening(Array(words.dropFirst())) == nil
+            && grammar.couldNameASite(Array(words.dropFirst()))
+    }
+
     /// Evaluates one transcript against the local grammar.
     public func evaluate(
         transcript: Transcript,
@@ -39,6 +107,9 @@ public struct FastPathEngine: Sendable {
         snapshot: AccessibilitySnapshot?,
         lastActionLine: String?
     ) -> FastPathDecision {
+        if let opening = misheardOpening(transcript, sessionOpen: sessionOpen, snapshot: snapshot, lastActionLine: lastActionLine) {
+            return opening
+        }
         let original = transcript.text
         let normalized = TextNormalizer.normalize(original)
         let words = TextNormalizer.words(normalized)

@@ -293,45 +293,144 @@ extension SearchSites {
 // MARK: - A search with no site
 
 extension SearchSites {
-    /// Marks the one step of a search opened in the browser because the screen could not be read; the app shell
-    /// shows "Pesquisei no navegador" on the pill for it.
+    /// Marks the one step of a search opened in the browser; the app shell shows "Pesquisei no navegador" on the pill.
     public static let browserSearchRationale = "versailles.browser-search"
-
-    /// Words that point the search at the screen in front rather than at the web.
-    static let screenReferences: Set<String> = [
-        "pagina", "tela", "janela", "aqui", "site", "campo", "barra", "app", "aplicativo", "page", "screen", "window", "here",
-    ]
 
     /// The page for a request that only asks to search the web and names no site ("pesquisa lançamento do
     /// Skydive da OpenAI"), or nil when the request is anything else. The search page is the table's own
     /// `Google` row, so no address is written twice.
-    ///
-    /// Clearly a search only: it starts with a search verb, has text to search, names no site of the table (those
-    /// are `request(words:original:)`'s) and carries no second step ("… e abre o primeiro", "… depois …").
-    static func webSearchPage(words: [String], original: String?) -> URL? {
-        guard let verb = words.first, searchVerbs.contains(verb), words.count >= 2 else { return nil }
-        let rest = Array(words.dropFirst())
-        guard !rest.contains(where: sequencers.contains) else { return nil }
-        let actions = enterVerbs.union(playVerbs).union(searchVerbs)
-        for (index, word) in rest.enumerated() where connectors.contains(word) {
-            if index + 1 < rest.count, actions.contains(rest[index + 1]) { return nil }
-        }
-        // A search aimed at what is on the screen ("procura voos na página", "pesquisa aqui") is the screen's, and
-        // with the screen unreadable it is not a web search.
-        guard !rest.contains(where: screenReferences.contains) else { return nil }
-        // A site of the table spoken after a preposition ("… no youtube") is a site request, not this.
-        for index in rest.indices where site(at: index, in: rest) != nil { return nil }
-        var lead = 1
-        if lead < words.count, queryIntroducers.contains(words[lead]) { lead += 1 }
-        guard lead < words.count else { return nil }
-        let alignment = OriginalAlignment(words: words, original: original)
-        let text = (alignment.originalText(wordRange: lead..<words.count) ?? words[lead...].joined(separator: " "))
-            .trimmingCharacters(in: CharacterSet(charactersIn: " ,;.!?").union(.whitespacesAndNewlines))
-        return standard.first { $0.names.contains("Google") }?.searchURL(for: text)
+    public static func webSearchPage(forUtterance text: String) -> URL? {
+        webSearchQuery(words: TextNormalizer.words(TextNormalizer.normalize(text)), original: text).flatMap(webSearchPage(for:))
     }
 
-    /// The same, for a whole utterance as the router receives it.
-    public static func webSearchPage(forUtterance text: String) -> URL? {
-        webSearchPage(words: TextNormalizer.words(TextNormalizer.normalize(text)), original: text)
+    /// The web search page for these words.
+    public static func webSearchPage(for query: String) -> URL? {
+        standard.first { $0.names.contains("Google") }?.searchURL(for: query)
     }
+
+    /// The site of the table whose page has this window title: its name is the first or one of the last parts ("Jazz -
+    /// YouTube", "(3) YouTube - Navegador"). A page that only writes about the site is another page.
+    public static func site(ofPageTitled title: String?) -> SearchSite? {
+        guard let title else { return nil }
+        var parts = [title]
+        for separator in [" - ", " – ", " — ", " | ", " · ", ": "] { parts = parts.flatMap { $0.components(separatedBy: separator) } }
+        let named = parts.map { Array(TextNormalizer.words(TextNormalizer.normalize($0)).drop { $0.allSatisfy(\.isNumber) }) }
+        for part in [named.first].compactMap({ $0 }) + named.suffix(2) {
+            guard let found = site(at: 0, in: part) else { continue }
+            // "Amazon.com.br": the rest of the address.
+            if part.dropFirst(found.count).allSatisfy(["com", "br", "org"].contains) { return found.site }
+        }
+        return nil
+    }
+
+    /// What to search on the web, in the person's own words; nil unless the request is clearly that and nothing more.
+    ///
+    /// "Pesquisa", "search for" and "look up" ask for it by themselves. "Procura", "busca" and "find" are also said of
+    /// things on the screen, so an article or the name of a kind of thing after them leaves the request to the model
+    /// ("procura o contrato"). For any verb it does too when the words point at a place here ("nesta página", "na
+    /// pasta"), name a site of the table (`request(words:original:)` reads those) or ask for a second step.
+    static func webSearchQuery(words: [String], original: String?) -> String? {
+        guard let verb = words.first else { return nil }
+        let looksUp = verb == "look" && words.dropFirst().first == "up"
+        guard searchVerbs.contains(verb) || looksUp else { return nil }
+        var isClear = looksUp || !["procura", "procure", "procurar", "busca", "busque", "buscar", "find"].contains(verb)
+        var lower = looksUp ? 2 : 1
+        var upper = words.count
+
+        func skip(_ phrases: [[String]]) -> Bool {
+            guard let phrase = phrases.first(where: { words[lower..<upper].starts(with: $0) }) else { return false }
+            lower += phrase.count
+            return true
+        }
+        func trim(_ phrases: [[String]]) -> Bool {
+            guard let phrase = phrases.first(where: { upper - lower > $0.count && Array(words[lower..<upper].suffix($0.count)) == $0 }) else {
+                return false
+            }
+            upper -= phrase.count
+            return true
+        }
+        while skip(forMe) {}
+        if skip(theWeb) { isClear = true }
+        if skip(queryIntroducers.map { [$0] }) { isClear = true }
+        while true {
+            if trim(theWeb) { isClear = true } else if !trim(querySofteners + forMe) { break }
+        }
+        let rest = Array(words[lower..<upper])
+        guard let first = rest.first, !nonQueryStarts.contains(first), !rest.contains(where: sequencers.contains),
+              !pointsAtTheScreen(rest), !rest.contains("aqui"), !rest.contains("here") else { return nil }
+        if articles.contains(first), !isClear || rest.dropFirst().first.map(placeNouns.contains) == true { return nil }
+        if !isClear, rest.prefix(2).contains(where: { placeNouns.contains($0) || thingNouns.contains($0) }) { return nil }
+        for index in rest.indices.dropFirst() where sitePrepositions.contains(rest[index - 1]) && site(at: index, in: rest) != nil {
+            return nil
+        }
+        // "… no Finder o contrato": where to search is said first. "… o nome dele": of someone the words do not name.
+        if sitePrepositions.contains(first) || rest.last.map(pointersBack.contains) == true { return nil }
+        // A second step: "… e abre o primeiro", "… e me diz o preço".
+        for (index, word) in rest.enumerated() where connectors.contains(word) && index + 1 < rest.count {
+            if secondSteps.contains(rest[index + 1]) || ["me", "ai"].contains(rest[index + 1]) { return nil }
+        }
+        // "…, abre o primeiro", "…. Não, …".
+        let tokens = (original ?? "").split(whereSeparator: \.isWhitespace)
+        for (token, next) in zip(tokens, tokens.dropFirst()) where token.last.map(",;.!?".contains) == true {
+            guard let word = TextNormalizer.words(TextNormalizer.normalize(String(next))).first else { continue }
+            let isStillTheOpening = TextNormalizer.words(TextNormalizer.normalize(String(next))).first == verb
+            if !isStillTheOpening, secondSteps.contains(word) || takeBacks.contains(word) { return nil }
+        }
+        let text = OriginalAlignment(words: words, original: original).originalText(wordRange: lower..<upper)
+            ?? rest.joined(separator: " ")
+        let query = text.trimmingCharacters(in: CharacterSet(charactersIn: " ,;.!?").union(.whitespacesAndNewlines))
+        return query.isEmpty ? nil : query
+    }
+
+    /// "Na página", "nesta janela", "in the folder": a place in front, two words at most after the preposition.
+    private static func pointsAtTheScreen(_ words: [String]) -> Bool {
+        words.indices.contains { index in
+            guard placeNouns.contains(words[index]) else { return false }
+            return words[max(0, index - 2)..<index].contains(where: placePrepositions.contains)
+        }
+    }
+
+    private static let forMe: [[String]] = [["pra", "mim"], ["para", "mim"], ["for", "me"], ["ai"]]
+    private static let theWeb: [[String]] = [
+        ["na", "internet"], ["na", "web"], ["no", "navegador"], ["on", "the", "web"], ["on", "the", "internet"],
+        ["in", "the", "browser"], ["the", "web"], ["the", "internet"],
+    ]
+    private static let articles: Set<String> = ["o", "a", "os", "as", "um", "uma", "uns", "umas", "the", "an"]
+    /// Words that point at something said or shown, or that make a noun of the verb ("pesquisa de satisfação").
+    private static let nonQueryStarts: Set<String> = [
+        "isso", "isto", "aquilo", "esse", "essa", "esses", "essas", "este", "esta", "estes", "estas", "aquele", "aquela",
+        "ele", "ela", "meu", "minha", "meus", "minhas", "this", "that", "these", "those", "it", "my", "de", "da", "do",
+    ]
+    private static let pointersBack: Set<String> = [
+        "dele", "dela", "deles", "delas", "disso", "disto", "daquilo", "dessa", "desse", "it", "him", "them", "this", "that",
+    ]
+    private static let placePrepositions: Set<String> = [
+        "na", "no", "nas", "nos", "em", "nesta", "neste", "nessa", "nesse", "desta", "deste", "dessa", "desse", "naquela",
+        "naquele", "dentro", "in", "on", "within", "inside",
+    ]
+    /// Where things are on this computer.
+    private static let placeNouns: Set<String> = [
+        "pagina", "tela", "janela", "site", "campo", "barra", "app", "aplicativo", "pasta", "pastas", "arquivo", "arquivos",
+        "documento", "documentos", "nota", "notas", "conversa", "conversas", "mensagem", "mensagens", "email", "emails", "mail",
+        "aba", "abas", "lista", "menu", "computador", "mac", "texto", "planilha", "historico", "favoritos", "agenda",
+        "page", "screen", "window", "folder", "folders", "file", "files", "document", "documents", "note", "notes",
+        "conversation", "chat", "message", "messages", "inbox", "tab", "tabs", "list", "computer", "text", "spreadsheet",
+        "history", "bookmarks",
+    ]
+    /// Things people look for with their eyes.
+    private static let thingNouns: Set<String> = [
+        "botao", "botoes", "link", "links", "icone", "opcao", "opcoes", "foto", "fotos", "imagem", "contato", "contatos",
+        "button", "buttons", "icon", "option", "options", "photo", "photos", "contact", "contacts",
+    ]
+    private static let secondSteps: Set<String> = enterVerbs.union(playVerbs).union(searchVerbs)
+        .union(ActionVerbs.open).union(ActionVerbs.send).union(ActionVerbs.forward).union(ActionVerbs.pay)
+        .union(ActionVerbs.delete).union(ActionVerbs.close).union(ActionVerbs.copy).union(ActionVerbs.paste)
+        .union(ActionVerbs.forms(["clicar", "apertar", "digitar", "escrever", "anotar", "salvar", "mostrar", "resumir", "ler",
+                                  "traduzir", "comparar", "selecionar", "escolher", "rolar", "voltar", "adicionar", "criar"]))
+        .union(["ve", "veja", "diz", "diga", "fala", "fale", "faz", "faca", "conta", "le", "leia", "click", "press", "tap",
+                "type", "write", "save", "show", "tell", "read", "summarize", "translate", "compare", "select", "choose",
+                "pick", "scroll", "add", "create"])
+        .subtracting(["text", "post", "comment", "order", "book", "release", "transfer", "message", "comenta"])
+    /// The person changes their mind: what counts is for the model to tell.
+    private static let takeBacks: Set<String> = ["nao", "alias", "melhor", "quer", "digo", "cancela", "no", "actually"]
 }

@@ -72,7 +72,7 @@ struct OrdinalRouterWiringTests {
         let decider = jev()
         let writer = generator()
         let router = TurnRouterEngine(decisionProvider: decider, generator: writer)
-        let decision = try await route(router, "pesquisa receita de bolo", OrdinalFixtures.resultList())
+        let decision = try await route(router, "pesquisa receita de bolo", OrdinalFixtures.inAnApp(OrdinalFixtures.resultList()))
         guard case let .steps(steps, _, route) = decision else {
             Issue.record("expected local steps, got \(decision)")
             return
@@ -101,7 +101,7 @@ struct OrdinalRouterWiringTests {
         let router = TurnRouterEngine(decisionProvider: jev(), generator: writer)
         let field = OrdinalFixtures.element("s2", .textField, nil, x: 300, y: 140, width: 400,
                                             placeholder: "Pesquisar receitas", value: "bolo de milho")
-        let decision = try await route(router, "pesquisa receita de bolo", OrdinalFixtures.page([field]))
+        let decision = try await route(router, "pesquisa receita de bolo", OrdinalFixtures.inAnApp(OrdinalFixtures.page([field])))
         if case .steps(_, _, .local) = decision {
             Issue.record("a field with old words is left to the planner, got \(decision)")
         }

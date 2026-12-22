@@ -50,6 +50,8 @@ final class MenuController: NSObject, NSApplicationDelegate {
                 activated: {}, recording: recording)
         }
         Task { await app.startInstalledApplications() }
+        // Read now, so the first "abre o X" finds the sites the person visits. In the background.
+        BrowserHistorySites.shared.refreshIfStale()
         Task(priority: .utility) { await app.warmSpeechCacheIfNeeded() }
         let menu = NSMenu()
         listen.target = self

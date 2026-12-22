@@ -37,6 +37,9 @@ public protocol FastPathApplicationResolving: Sendable {
     /// written as normalized words ("x", "mercado livre"); nil when none does. Only for a name that is no
     /// installed app: "abre o X" opens the site the person visits, with no list of sites in the product.
     func knownSite(named name: String) -> URL?
+    /// Waits, a moment at most, for the first reading of the browsers' history when it is still going on. True when it
+    /// arrived meanwhile, and `knownSite` may answer now what it could not before; false at once in any other case.
+    func firstKnownSitesArrived() async -> Bool
     /// Whether the app is running now; nil when the platform does not say. Closing an app that is not running
     /// must not open it.
     func isApplicationRunning(bundleID: String) -> Bool?
@@ -53,6 +56,7 @@ public extension FastPathApplicationResolving {
     func tiedApplications(for name: String) -> [FastPathApplication] { [] }
     func defaultBrowser() -> FastPathApplication? { nil }
     func knownSite(named name: String) -> URL? { nil }
+    func firstKnownSitesArrived() async -> Bool { false }
     func isApplicationRunning(bundleID: String) -> Bool? { nil }
     func application(wholeNamed name: String) -> FastPathApplication? { resolveExactApplication(named: name) }
 }
@@ -62,22 +66,30 @@ public struct DefaultBrowserApplicationResolver: FastPathApplicationResolving {
     private let base: any FastPathApplicationResolving
     private let platformDefaultBrowser: @Sendable () -> FastPathApplication?
     private let platformKnownSite: (@Sendable (String) -> URL?)?
+    private let platformSitesArrived: (@Sendable () async -> Bool)?
     private let platformIsRunning: (@Sendable (String) -> Bool?)?
 
     public init(
         base: any FastPathApplicationResolving,
         defaultBrowser: @escaping @Sendable () -> FastPathApplication?,
         knownSite: (@Sendable (String) -> URL?)? = nil,
+        firstKnownSitesArrived: (@Sendable () async -> Bool)? = nil,
         isRunning: (@Sendable (String) -> Bool?)? = nil
     ) {
         self.base = base
         self.platformDefaultBrowser = defaultBrowser
         self.platformKnownSite = knownSite
+        self.platformSitesArrived = firstKnownSitesArrived
         self.platformIsRunning = isRunning
     }
 
     public func knownSite(named name: String) -> URL? {
         platformKnownSite?(name) ?? base.knownSite(named: name)
+    }
+
+    public func firstKnownSitesArrived() async -> Bool {
+        guard let platformSitesArrived else { return await base.firstKnownSitesArrived() }
+        return await platformSitesArrived()
     }
 
     public func isApplicationRunning(bundleID: String) -> Bool? {

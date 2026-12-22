@@ -1,0 +1,78 @@
+import Foundation
+
+/// What an address carries away besides where it goes: an encoded block, or a long text the person never said.
+///
+/// The words of the request do not count, however the address writes them ("receita+de+bolo", "receita%20de%20bolo",
+/// "receita-de-bolo"): searching for what the person asked is no leak. What is left is judged by its look:
+///
+/// - Encoded: letters mixed with digits, capitals inside a word, letters with no vowel. Cut in pieces by "+", "-" or a
+///   space it is still encoded, because the pieces are added up.
+/// - Plain words: a problem only when they are many and the session has read the screen, as when a page asks to have an
+///   e-mail copied into a link. A model that adds two or three words to a search is not that.
+enum URLPayload {
+    /// A part of the address shorter than this carries too little to ask about.
+    private static let longPart = 32
+    /// Encoded characters, the person's own words set aside, that make a block: 12 bytes of base64.
+    private static let encodedBlock = 16
+
+    /// - Parameters:
+    ///   - requestText: The person's own words for this turn; nil when unknown, and then nothing was said.
+    ///   - screenWasRead: Whether text of the screen may have reached whoever wrote the address.
+    static func carriesData(_ url: URL, requestText: String?, screenWasRead: Bool) -> Bool {
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return false }
+        let said = words(of: requestText ?? "").map(normalized)
+        let open = [components.percentEncodedQuery, components.percentEncodedFragment].compactMap { $0 }.flatMap(pieces)
+        let path = pieces(of: components.percentEncodedPath)
+        return (open.map { ($0, true) } + path.map { ($0, false) }).contains { piece, holdsText in
+            let isCompact = piece.allSatisfy { $0.isLetter || $0.isNumber || "+-_".contains($0) }
+            // A name in the path of a page ("a-long-headline.html") is an address, not a text; a blank in it is a text.
+            guard holdsText || isCompact || piece.contains("%20") else { return false }
+            let text = decoded(piece).replacingOccurrences(of: "+", with: " ")
+            guard text.count >= longPart else { return false }
+            let unsaid = words(of: text).filter { !isSaid(normalized($0), in: said) }
+            if unsaid.filter(looksEncoded).map(\.count).reduce(0, +) >= encodedBlock { return true }
+            // Blanks count, as in the length of the part.
+            return screenWasRead && unsaid.map { $0.count + 1 }.reduce(-1, +) >= longPart
+        }
+    }
+
+    private static func pieces(of part: String) -> [String] {
+        part.split(whereSeparator: { "=&#/?".contains($0) }).map(String.init)
+    }
+
+    /// Decoded as many times as it was encoded, within reason.
+    private static func decoded(_ piece: String) -> String {
+        var text = piece
+        for _ in 0..<3 {
+            guard let next = text.removingPercentEncoding, next != text else { break }
+            text = next
+        }
+        return text
+    }
+
+    private static func words(of text: String) -> [String] {
+        text.split { !$0.isLetter && !$0.isNumber }.map(String.init)
+    }
+
+    private static func normalized(_ word: String) -> String {
+        word.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+    }
+
+    /// The word, or another ending of it: "restaurante" and "restaurantes".
+    private static func isSaid(_ word: String, in said: [String]) -> Bool {
+        said.contains { other in
+            if other == word { return true }
+            let shared = zip(word, other).prefix { $0 == $1 }.count
+            return shared >= 4 && max(word.count, other.count) - shared <= 2 && word.allSatisfy(\.isLetter)
+        }
+    }
+
+    private static func looksEncoded(_ word: String) -> Bool {
+        if word.contains(where: \.isNumber) { return true }
+        if word.count > 24 { return true }
+        // A script with no capitals has words with no Latin vowel.
+        guard word.allSatisfy(\.isASCII) else { return false }
+        if word.dropFirst().contains(where: \.isUppercase), word.contains(where: \.isLowercase) { return true }
+        return word.count >= 4 && !word.lowercased().contains { "aeiouy".contains($0) }
+    }
+}

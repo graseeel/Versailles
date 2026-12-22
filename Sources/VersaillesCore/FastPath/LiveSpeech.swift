@@ -420,6 +420,12 @@ public enum SpokenImperatives {
     /// Words after which a new clause starts ("…, e escrevo…", "…, depois abro…").
     static let clauseOpeners: Set<String> = LiveSpeechSegmenter.connectors.union(["agora", "por", "favor", "pode"])
 
+    /// Whether `word` (normalized) is "abre" with its ending heard as another: "abriu", "abreu", "abri", "abro". Some are
+    /// ordinary words, so the caller also needs a name that can be opened after it.
+    static func soundsLikeOpen(_ word: String) -> Bool {
+        word.hasPrefix("abr") && (4...5).contains(word.count) && !["abre", "abra", "abrir"].contains(word)
+    }
+
     /// `text` with each first-person verb that opens a clause (the first word, a word after punctuation or after a
     /// connector) written as the imperative, in the case the recognizer wrote it. Everything else is kept as is.
     public static func canonical(_ text: String) -> String {

@@ -64,8 +64,8 @@ struct BrowserSearchFallbackTests {
         }
     }
 
-    @Test func aReadableWindowStillGoesToThePlanner() async throws {
-        let decision = try await route("pesquisa receita de bolo", snapshot: OrdinalFixtures.resultList())
+    @Test func anAppWithASearchFieldKeepsItsOwnSearch() async throws {
+        let decision = try await route("pesquisa receita de bolo", snapshot: OrdinalFixtures.inAnApp(OrdinalFixtures.resultList()))
         if case let .steps(steps, _, _) = decision, steps.first?.rationale == SearchSites.browserSearchRationale {
             Issue.record("a readable window keeps its own search")
         }

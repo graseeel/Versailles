@@ -504,6 +504,13 @@ public struct SearchFieldTargeting: Sendable {
         return own.count <= 2 && own.contains { searchNouns.contains($0) }
     }
 
+    /// A button that says only "Buscar", "Search": it shows the app's search field.
+    static func isSearchButton(_ element: ScreenElement) -> Bool {
+        guard element.role == .button || element.role == .menuItem || element.role == .popUpButton else { return false }
+        let words = TextNormalizer.words(TextNormalizer.normalize(element.label ?? element.title ?? ""))
+        return words.count == 1 && (searchWords.contains(words[0]) || searchNouns.contains(words[0]))
+    }
+
     /// Whole words: "search", "pesquisar", "buscar", "procurar", "rechercher", "suchen", "cercare", "zoeken".
     private static let searchWords: Set<String> = [
         "search", "pesquisar", "pesquise", "buscar", "busque", "procurar", "procure", "rechercher", "recherchez",

@@ -99,6 +99,8 @@ final class EchoCanceller {
     private var head = 0
     private var blocksLearned = 0
     private var blocksWithMusic = 0
+    /// In a row, up to now, with the microphone and the reference.
+    private var blocksHeard = 0
     /// Blocks from the reference to the first partition; nil until the delay is found.
     private var delayBlocks: Int?
     private var candidate: Int?
@@ -156,6 +158,7 @@ final class EchoCanceller {
         vDSP_vclr(memory, 1, vDSP_Length(memoryCount))
         head = 0
         blocksWithMusic = 0
+        blocksHeard = 0
         blocksLearned = 0
         delayBlocks = nil
         candidate = nil
@@ -174,6 +177,17 @@ final class EchoCanceller {
         vDSP_vsmul(microphoneFrames, 1, &amplitude, microphoneFrames, 1, vDSP_Length(Self.historyBlocks * Self.blockSize))
     }
 
+    /// Blocks played before the next one that the filter still needs: the longest delay and the room after it.
+    static let pastBlocks = lagBlocks + partitions + 2
+
+    /// One block that was played while the microphone was not heard (it closed and opened again). Its echo is still to
+    /// come: without it the next third of a second would go out with the music, and the room would be learned wrong.
+    func playedUnheard(left: UnsafePointer<Float>, right: UnsafePointer<Float>) {
+        guard Self.isUsable(left), Self.isUsable(right) else { return }
+        _ = pushReference(left: left, right: right)
+        blocksHeard = 0
+    }
+
     /// Blocks of ``blockSize`` samples. `left` and `right`: what the Mac was playing at the same time of the
     /// computer's clock. The echo arrives 0 to 300 ms after the reference; the canceller finds that delay.
     func process(microphone: UnsafePointer<Float>, left: UnsafePointer<Float>, right: UnsafePointer<Float>,
@@ -186,6 +200,7 @@ final class EchoCanceller {
             return Report(remaining: 0, echo: 0, personSpeaking: false)
         }
         let playing = pushReference(left: left, right: right)
+        blocksHeard += 1
         memcpy(microphoneFrames + head * block, microphone, block * MemoryLayout<Float>.size)
         if playing { followDelay(microphone: microphone) }
 
@@ -385,7 +400,7 @@ final class EchoCanceller {
     /// The first moments of music are few: go over them again with what is known now.
     private func learnAgain(delay: Int) {
         let block = Self.blockSize
-        let available = min(blocksWithMusic, Self.historyBlocks - Self.partitions - Self.lagBlocks) - 1
+        let available = min(blocksWithMusic, blocksHeard, Self.historyBlocks - Self.partitions - Self.lagBlocks) - 1
         guard available > 4 else { return }
         for lesson in 0..<Self.lessons {
             let ago = 1 + (blocksLearned * 7 + lesson * available / Self.lessons) % available

@@ -17,6 +17,8 @@ final class FakeMusicMac: @unchecked Sendable {
     let opensSlowly = Locked(false)
     /// The capture is a tap nobody allowed: it opens and gives only zeros.
     let givesZeros = Locked(false)
+    /// A capture allowed to hear, whose zeros are silence.
+    let saysWhenRefused = Locked(false)
     let log = Locked<[String]>([])
     let soundReadings = Locked(0)
     let opened = Locked(0)
@@ -50,7 +52,7 @@ final class FakeMusicMac: @unchecked Sendable {
                     if self.opensFail.value { throw VersaillesError.providerUnavailable("no capture") }
                     self.onAudio.value = onAudio
                     self.onStop.value = onStop
-                    return .init(givesZerosWhenRefused: true, close: {
+                    return .init(givesZerosWhenRefused: !self.saysWhenRefused.value, close: {
                         self.onAudio.value = nil
                         self.closed.update { $0 += 1 }
                     })
@@ -146,6 +148,8 @@ final class PerfectCanceller: EchoCancelling, @unchecked Sendable {
     let gain = Locked<Float>(0.5)
     let factors = Locked<[Float]>([])
     let resets = Locked(0)
+    /// What was played while the microphone was not heard.
+    let unheard = Locked<[[Float]]>([])
     let blocks = Locked(0)
     let personSpeaking = Locked(true)
     let voice = Locked(EchoCanceller.VoiceTrace())
@@ -158,6 +162,10 @@ final class PerfectCanceller: EchoCancelling, @unchecked Sendable {
         let gain = leavesTheMusic.value ? 0 : gain.value
         for index in 0..<EchoCanceller.blockSize { output[index] = microphone[index] - gain * left[index] }
         return .init(remaining: 0, echo: 0.1, personSpeaking: personSpeaking.value, voice: voice.value)
+    }
+    func playedUnheard(left: UnsafePointer<Float>, right: UnsafePointer<Float>) {
+        let block = Array(UnsafeBufferPointer(start: left, count: EchoCanceller.blockSize))
+        unheard.update { $0.append(block) }
     }
     func outputGainChanged(by factor: Float) {
         factors.update { $0.append(factor) }

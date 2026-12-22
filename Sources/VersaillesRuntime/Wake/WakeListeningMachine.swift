@@ -79,6 +79,10 @@ public struct WakeActivation: Hashable, Sendable {
     public var soundWhileSaid: Bool?
     /// The words had no name and were judged to be for the assistant.
     public var isJudgedRequest = false
+    /// When the words were said, as `Transcript.wordTimes`; nil when the recognizer did not say.
+    public var wordTimes: [UInt64]?
+    /// As `Transcript.measured`.
+    public var measured: MeasuredVoice?
 
     public init(source: WakeActivationSource, phrase: String?, request: String?, soundWhileSaid: Bool? = nil) {
         self.source = source

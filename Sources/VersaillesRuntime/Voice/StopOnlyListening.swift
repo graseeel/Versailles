@@ -308,6 +308,9 @@ public actor StopOnlyListener: StopOnlyListening {
     /// When each of `words` was first there.
     private var arrivals: [ContinuousClock.Instant] = []
     public private(set) var answerBegan: ContinuousClock.Instant?
+    /// `Transcript.wordTimes` of the text the last answer came in: with them the microphone can say who spoke.
+    public private(set) var answerWordTimes: [UInt64]?
+    private var wordTimes: [UInt64]?
     private var pauses: Set<Int> = []
     /// Runs out when the word after "role para" does not come.
     private var unfinishedTask: Task<Void, Never>?
@@ -470,7 +473,7 @@ public actor StopOnlyListener: StopOnlyListening {
                     switch activity {
                     case .scroll: reading = ContinuousCommandSpotter.reading(of: transcript.text, isFinal: transcript.isFinal)
                     case .request:
-                        guard let pauses = await self?.pauses(in: transcript.text) else { return }
+                        guard let pauses = await self?.pauses(in: transcript.text, saidAt: transcript.wordTimes) else { return }
                         reading = RequestStopSpotter.reading(of: transcript.text, isFinal: transcript.isFinal, names: names, pauses: pauses)
                     }
                     await self?.heard(reading, in: opening)
@@ -567,7 +570,8 @@ public actor StopOnlyListener: StopOnlyListening {
 
     /// After how many words of `text`, the newest there is, the person was silent. Rewriting the last words, or adding a
     /// mark to them, is no new word.
-    private func pauses(in text: String) -> Set<Int> {
+    private func pauses(in text: String, saidAt times: [UInt64]?) -> Set<Int> {
+        wordTimes = times
         let now = clock.now(), heard = WakeText.tokens(in: text).map(\.normalized)
         guard heard != words else { return pauses }
         if heard.count > words.count, !words.isEmpty, let lastWordAt, now - lastWordAt >= Self.speechPause { pauses.insert(words.count) }
@@ -609,6 +613,7 @@ public actor StopOnlyListener: StopOnlyListening {
             if words == lastAnswer { return }
             lastAnswer = words
             answerBegan = arrival(ofTheNameBefore: words)
+            answerWordTimes = wordTimes
         }
         lastCommand = command
         switch command {

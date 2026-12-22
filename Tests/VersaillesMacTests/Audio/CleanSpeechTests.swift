@@ -24,8 +24,10 @@ private final class LearningCanceller: EchoCancelling, @unchecked Sendable {
         for index in 0..<count { output[index] = microphone[index] - (knows ? room * left[index] : 0) }
         let isLoud = knows && (0..<count).contains { abs(output[$0]) > 0.04 }
         loud = isLoud ? loud + 1 : 0
-        return .init(remaining: 0, echo: knows ? 0.1 : 0, personSpeaking: loud >= 3)
+        return .init(remaining: 0, echo: knows ? 0.1 : 0, personSpeaking: loud >= 3, voice: .init(loudness: isLoud ? 18 : 0))
     }
+    var unheard = 0
+    func playedUnheard(left: UnsafePointer<Float>, right: UnsafePointer<Float>) { unheard += 1 }
     func outputGainChanged(by factor: Float) {
         factors.append(factor)
         room *= factor
@@ -131,6 +133,45 @@ struct CleanSpeechTests {
         let nothing = [Float](repeating: 0, count: 256)
         for _ in 0..<200 { _ = speech.take(.init(microphone: nothing, reference: (nothing, nothing), volume: 1)) }
         #expect(!room.isKnown)
+    }
+
+    // MARK: Somebody near
+
+    /// Whether each block may be somebody, in a room that is known.
+    private func near(_ blocks: Int, _ block: (Int) -> CleanSpeech.Block) -> [Bool] {
+        let speech = CleanSpeech(room: knownRoom(), rehearses: false, evidence: VoiceEvidence(), tellsWhoIsNear: true)
+        return ((0..<blocks).flatMap { speech.take(block($0)) } + speech.finish()).map(\.mayBeSomebodyNear)
+    }
+
+    @Test func aVoiceOverMusicIsSomebodyAndMusicIsNot() {
+        #expect(near(100) { block($0, speaking: false) }.allSatisfy { !$0 })
+        let voice = near(100) { block($0, speaking: $0 >= 40) }
+        #expect(voice[..<36].allSatisfy { !$0 } && voice[50...].allSatisfy { $0 })
+    }
+
+    /// The canceller lost the room, and what is left is as loud as a person.
+    @Test func whatIsLeftOfTheMusicIsNotSomebodyHoweverLoud() {
+        let speech = CleanSpeech(room: knownRoom(), rehearses: false, evidence: VoiceEvidence(), tellsWhoIsNear: true)
+        for index in 0..<30 { _ = speech.take(block(index, speaking: false)) }
+        canceller.room = 0.1
+        let ready = (30..<150).flatMap { speech.take(block($0, speaking: false)) }
+        #expect(ready.contains { $0.after > 0.05 } && ready.allSatisfy { !$0.mayBeSomebodyNear })
+    }
+
+    @Test func withNothingToTellByItMayBeSomebody() {
+        #expect(near(30) { var block = block($0, speaking: false); block.reference = nil; return block }.allSatisfy { $0 })
+        #expect(near(30) { quietBlock($0) }.allSatisfy { $0 }, "nothing plays")
+        let unknown = CleanSpeech(room: EchoRoom(canceller), rehearses: false, evidence: VoiceEvidence(), tellsWhoIsNear: true)
+        canceller.reset()
+        #expect((0..<30).flatMap { unknown.take(block($0, speaking: false)) }.allSatisfy { $0.mayBeSomebodyNear })
+    }
+
+    @Test func whatPlayedBetweenTwoListeningsReachesTheCanceller() {
+        let speech = CleanSpeech(room: knownRoom(), rehearses: false)
+        var first = block(0, speaking: false)
+        first.playedBefore = [(first.microphone, first.microphone), (first.microphone, first.microphone)]
+        _ = speech.take(first)
+        #expect(canceller.unheard == 2)
     }
 
     // MARK: An output that is open and plays nothing

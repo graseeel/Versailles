@@ -12,13 +12,17 @@ public struct CalledVoice: InvocationVoiceControlling {
     private let base: any InvocationVoiceControlling
     private let origin: RequestOrigin
     private let sound: SoundWatch?
+    private let measure: @Sendable (Transcript) -> MeasuredVoice?
 
     /// `soundPlaying`: read the whole time the microphone is open, for words nobody held a key for; every transcript says
-    /// whether it was true at any moment. `soundBefore`: the same for the call that opened it.
+    /// whether it was true at any moment. `soundBefore`: the same for the call that opened it. `measure`: what the microphone
+    /// says of a final heard over sound (`Transcript.measured`).
     public init(
         _ base: any InvocationVoiceControlling, origin: RequestOrigin,
-        soundPlaying: (@Sendable () async -> Bool?)? = nil, soundBefore: Bool? = nil
+        soundPlaying: (@Sendable () async -> Bool?)? = nil, soundBefore: Bool? = nil,
+        measure: @escaping @Sendable (Transcript) -> MeasuredVoice? = { _ in nil }
     ) {
+        self.measure = measure
         self.base = base
         self.origin = origin
         sound = soundPlaying.map { SoundWatch(reading: $0, heard: soundBefore == true) }
@@ -27,11 +31,12 @@ public struct CalledVoice: InvocationVoiceControlling {
     /// Single consumer, like the stream it wraps: when the reader stops, the source is released too.
     public var events: AsyncStream<VoiceEvent> {
         let (events, marked) = AsyncStream<VoiceEvent>.makeStream()
-        let forwarding = Task { [source = base.events, origin, sound] in
+        let forwarding = Task { [source = base.events, origin, sound, measure] in
             for await event in source {
                 var event = Self.mark(event, origin: origin)
                 if let sound, case var .transcript(transcript) = event {
                     transcript.soundWhileSaid = await sound.heardSoFar()
+                    if transcript.isFinal, transcript.soundWhileSaid == true { transcript.measured = measure(transcript) }
                     event = .transcript(transcript)
                 }
                 marked.yield(event)

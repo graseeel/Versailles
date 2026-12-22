@@ -60,6 +60,25 @@ struct CalledVoiceTests {
         }
         await voice.stopListening()
     }
+
+    @Test("the words after the name, over sound, are the caller's when the microphone says somebody near said them", arguments: [
+        (MeasuredVoice.room as MeasuredVoice?, RequestSpeaker.caller), (.silence, .caller), (nil, .loudspeaker),
+    ])
+    func whoSaidTheRequest(measured: MeasuredVoice?, speaker: RequestSpeaker) async throws {
+        let (events, feed) = AsyncStream<VoiceEvent>.makeStream()
+        let voice = CalledVoice(Source(events: events), origin: .wakePhrase, soundPlaying: { true }, measure: { _ in measured })
+        let now = Date()
+        for final in [false, true] {
+            feed.yield(.transcript(Transcript(id: UUID(), text: "fecha o YouTube", isFinal: final, locale: "pt-BR", startedAt: now, updatedAt: now,
+                                              providerID: "apple")))
+        }
+        feed.finish()
+        for await event in voice.events {
+            guard case let .transcript(transcript) = event else { continue }
+            #expect(transcript.soundWhileSaid == true)
+            #expect(transcript.speaker(soundPlaying: true) == (transcript.isFinal ? speaker : .loudspeaker), "a partial is not measured")
+        }
+    }
 }
 
 private final class LockedFlag: @unchecked Sendable {

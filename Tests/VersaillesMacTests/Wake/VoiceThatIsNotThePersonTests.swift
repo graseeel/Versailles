@@ -69,6 +69,30 @@ struct VoiceThatIsNotThePersonTests {
         for text in ["aumenta o volume", "nova aba", "volta"] { #expect(passes(text), "\(text)") }
     }
 
+    /// The words of the open window, as the panel hands them on.
+    @Test("measured to be in the room, the gate asks as in silence", arguments: [
+        ("press cmd+w", "fecha a aba", "runs"), ("press page-down", "rola pra baixo", "runs"), ("Próxima", "clica em próxima", "runs"),
+        ("Enviar", "manda a mensagem", "asks"), ("Publicar", "publica o post", "asks"), ("Pagar", "paga a conta", "asks"),
+        ("Excluir", "exclui isso", "asks"), ("press cmd+q", "fecha o Chrome", "asks"),
+    ])
+    func whatTheRoomAsksFor(step: String, request: String, verdict: String) async throws {
+        for origin in [RequestOrigin.openMicrophone, .wakePhrase] {
+            let voice = HeardVoice(request: request, origin: origin, locale: "pt-BR", soundWhileSaid: true, isJudgedRequest: true, measured: .room)
+            try await voice.startListening(locale: "pt-BR", format: AudioFormat(sampleRate: 16_000, channelCount: 1, encoding: .pcmInt16))
+            for await event in voice.events {
+                guard case let .transcript(heard) = event else { continue }
+                #expect(heard.speaker(soundPlaying: true) == (origin == .wakePhrase ? .caller : .anyone))
+                #expect(heard.isDeliberate && !heard.mayBeTheLoudspeaker)
+                let quiet = Transcript(id: UUID(), text: request, isFinal: true, locale: "pt-BR", startedAt: heard.startedAt, updatedAt: heard.updatedAt,
+                                       providerID: "test", origin: origin)
+                let measured = await Self.verdict(step, request, heard.speaker(soundPlaying: true))
+                #expect(await Self.verdict(step, request, quiet.speaker(soundPlaying: false)) == measured, "as in silence")
+                if origin == .openMicrophone { #expect(measured == verdict, "\(step)") }
+                break
+            }
+        }
+    }
+
     // MARK: The open conversation, with a video playing
 
     @Test(arguments: ["clica no botão de inscrever", "manda esse vídeo para um amigo", "abre o link na descrição"])

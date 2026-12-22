@@ -47,6 +47,9 @@ public struct Transcript: Hashable, Codable, Sendable {
     /// recognizer does not say. A word's time may have the pause before it. Only good while the audio is fresh: never
     /// written down.
     public var wordTimes: [UInt64]?
+    /// Set only by who measured these words, and never written down: they are then read as words said in silence, by
+    /// whoever decides whether they are for the assistant and by the safety gate. Nil: nobody can tell.
+    public var measured: MeasuredVoice?
 
     /// `origin`: when not given, the keyboard provider's text is typed and anything else is overheard speech.
     public init(
@@ -87,14 +90,20 @@ public struct Transcript: Hashable, Codable, Sendable {
     /// origin, or a conversation the person opened, with nothing else on this Mac to be heard. Words already judged count too.
     public var isDeliberate: Bool { origin.isDeliberate || conversation == .silence || isJudgedRequest }
 
+    /// They were said over sound, and nobody measured that they did not come from it.
+    public var mayBeTheLoudspeaker: Bool { measured == nil && (conversation == .playing || soundWhileSaid == true) }
+
     /// Who may have said the words, for the safety gate. A conversation the person opened knows what it heard them
     /// over; for the rest, `soundPlaying` as in `RequestOrigin.speaker(soundPlaying:)`. Sound heard while they were said
-    /// counts even when it is over by now.
+    /// counts even when it is over by now, unless they were measured. Somebody in the room of an open conversation, over
+    /// sound, is anyone: what plays may have led them to speak, or spoken with them.
     public func speaker(soundPlaying: Bool?) -> RequestSpeaker {
-        switch conversation {
-        case .silence: .person
-        case .playing: .loudspeaker
-        case nil: origin.speaker(soundPlaying: soundWhileSaid == true ? true : soundPlaying)
+        switch (conversation, measured) {
+        case (.silence, _), (.playing, .silence): .person
+        case (.playing, .room): .anyone
+        case (.playing, nil): .loudspeaker
+        case (nil, nil): origin.speaker(soundPlaying: soundWhileSaid == true ? true : soundPlaying)
+        case (nil, _): origin.speaker(soundPlaying: false)
         }
     }
 

@@ -19,10 +19,10 @@ private final class ScriptedStopSession: SpeechToTextSession, @unchecked Sendabl
 
     var wasCancelled: Bool { lock.withLock { cancelled } }
 
-    func say(_ text: String) {
+    func say(_ text: String, wordTimes: [UInt64]? = nil) {
         let now = Date()
         continuation.yield(Transcript(id: UUID(), text: text, isFinal: false, locale: "pt-BR", confidence: 0.9,
-                                      startedAt: now, updatedAt: now, providerID: "on-device"))
+                                      startedAt: now, updatedAt: now, providerID: "on-device", wordTimes: wordTimes))
     }
 
     /// The recognizer fails by itself.
@@ -171,10 +171,11 @@ struct StopOnlyListenerTests {
         // It waits for the word after "pode": the name was read.
         await time.waitForSleepers()
         time.advance(by: .milliseconds(500))
-        session.say("Versailles, pode mandar")
+        session.say("Versailles, pode mandar", wordTimes: [1, 2, 3, 4])
         #expect(await eventually { time.advance(by: .milliseconds(100)); return !heard.values.isEmpty })
         #expect(heard.values == [.answer("pode mandar")])
         #expect(await listener.answerBegan == named)
+        #expect(await listener.answerWordTimes == [1, 2, 3, 4], "with them the microphone can say who answered")
         await listener.close()
         await reader.value
     }

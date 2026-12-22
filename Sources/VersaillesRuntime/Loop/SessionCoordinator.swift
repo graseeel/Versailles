@@ -1392,7 +1392,7 @@ public actor SessionCoordinator {
     /// Whether words said without the name, in an open microphone, may be what this Mac is playing. Only read when an
     /// answer arrives; a Mac that cannot tell counts as playing.
     private func mayBeThisMacsOwnSound(_ transcript: Transcript) async -> Bool {
-        guard transcript.origin == .openMicrophone else { return false }
+        guard transcript.origin == .openMicrophone, transcript.measured == nil else { return false }
         if let conversation = transcript.conversation { return conversation == .playing }
         if transcript.soundWhileSaid == true { return true }
         guard let playback = dependencies.mediaPlayback else { return false }

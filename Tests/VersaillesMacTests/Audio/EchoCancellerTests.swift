@@ -161,6 +161,30 @@ struct EchoCancellerTests {
         #expect(taken(recording, knows, after) > taken(recording, surprised, after) + 6)
     }
 
+    /// The microphone closes at 2 s and opens at 3 s, with the music going on.
+    @Test func whatPlayedWhileTheMicrophoneWasClosedIsNotLeftInItsFirstAudio() {
+        let recording = Recording(seconds: 4, delay: 752)
+        func reopened(isTold: Bool) -> Float {
+            let canceller = EchoCanceller(), block = Self.block, opens = 3 * Self.rate / block
+            var output = [Float](repeating: 0, count: recording.microphone.count)
+            for index in 0..<(recording.microphone.count / block) where index < 2 * Self.rate / block || index >= opens {
+                func piece(_ samples: [Float], _ at: Int) -> [Float] { Array(samples[at * block..<(at + 1) * block]) }
+                if index == opens, isTold {
+                    for past in opens - EchoCanceller.pastBlocks..<opens {
+                        canceller.playedUnheard(left: piece(recording.left, past), right: piece(recording.right, past))
+                    }
+                }
+                var clean = [Float](repeating: 0, count: block)
+                _ = canceller.process(microphone: piece(recording.microphone, index), left: piece(recording.left, index),
+                                      right: piece(recording.right, index), output: &clean)
+                output.replaceSubrange(index * block..<(index + 1) * block, with: clean)
+            }
+            return taken(recording, Result(output: output, reports: []), 3.02..<3.12)
+        }
+        #expect(reopened(isTold: true) > 15)
+        #expect(reopened(isTold: true) > reopened(isTold: false) + 6)
+    }
+
     @Test("reset starts from nothing, exactly like a new canceller")
     func resetForgets() {
         let used = EchoCanceller()

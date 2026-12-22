@@ -55,8 +55,8 @@ struct ConversationOverSoundTests {
         let controller: InvocationPanelController
         let mac: Mac
 
-        /// `inTheRoom`: the finals measured to be somebody near the Mac.
-        @MainActor init(plays: Bool?, inTheRoom: @escaping (Transcript) -> Bool = { _ in false }) {
+        /// `measured`: what the microphone says of each final.
+        @MainActor init(plays: Bool?, measured: @escaping (Transcript) -> MeasuredVoice? = { _ in nil }) {
             let mac = Mac(plays)
             self.mac = mac
             let model = InvocationPanelModel()
@@ -75,7 +75,7 @@ struct ConversationOverSoundTests {
                 HeardVoice.isForTheConversation($0, fastPath: fast, locale: "pt-BR", soundPlaying: $1, names: names)
             }, hintOverSound: {
                 HeardVoice.hintOverSound(for: $0, fastPath: fast, locale: "pt-BR", phrases: ["Versailles"], preferredLanguages: ["pt-BR"])
-            }, saidByName: { names.wordsAfterTheName(in: $0) }, isVoiceInTheRoom: inTheRoom)
+            }, saidByName: { names.wordsAfterTheName(in: $0) }, measure: measured)
         }
 
         func hear(_ text: String, final: Bool = true, pause: Bool = false) {
@@ -193,9 +193,9 @@ struct ConversationOverSoundTests {
         }
     }
 
-    @Test("somebody near the Mac needs no name, and the gate still hears a loudspeaker", arguments: [true, nil] as [Bool?])
+    @Test("somebody near the Mac needs no name, and the gate hears somebody in the room", arguments: [true, nil] as [Bool?])
     func aVoiceInTheRoomIsARequest(plays: Bool?) async {
-        let f = Fixture(plays: plays, inTheRoom: { _ in true })
+        let f = Fixture(plays: plays, measured: { _ in .room })
         f.controller.open()
         f.say("abre as Notas")
         f.say("manda esse vídeo para um amigo")
@@ -204,15 +204,26 @@ struct ConversationOverSoundTests {
         for turn in turns {
             #expect(turn.isJudgedRequest && turn.isDeliberate)
             #expect(turn.origin == .openMicrophone && turn.conversation == .playing)
-            #expect(turn.speaker(soundPlaying: false) == .loudspeaker, "sending and deleting ask as before")
+            #expect(turn.measured == .room && turn.speaker(soundPlaying: true) == .anyone, "sending and deleting ask, closing a tab does not")
         }
         #expect(f.model.announcement != Self.hint)
         await f.controller.shutdown()
     }
 
+    @Test("an output left open that plays nothing is silence")
+    func aPausedVideoIsSilence() async {
+        let f = Fixture(plays: true, measured: { _ in .silence })
+        f.controller.open()
+        f.say("fecha o YouTube")
+        let turns = await f.turns()
+        #expect(turns.map { $0.text.lowercased() } == ["fecha o youtube"])
+        #expect(turns.first?.conversation == .silence && turns.first?.speaker(soundPlaying: true) == .person)
+        await f.controller.shutdown()
+    }
+
     @Test("talk near the Mac is still nobody's request, and earns no hint")
     func talkInTheRoom() async {
-        let f = Fixture(plays: true, inTheRoom: { _ in true })
+        let f = Fixture(plays: true, measured: { _ in .room })
         f.controller.open()
         f.say("o jogo de ontem foi bom demais")
         f.say("que horas você chega")
@@ -225,7 +236,7 @@ struct ConversationOverSoundTests {
     @Test("each utterance is measured once, whole: a partial is not, and the one that may be a video's changes nothing")
     func whatIsMeasured() async {
         var measured: [String] = []
-        let f = Fixture(plays: true, inTheRoom: { measured.append($0.text); return $0.text != "abre as Notas" })
+        let f = Fixture(plays: true, measured: { measured.append($0.text); return $0.text != "abre as Notas" ? .room : nil })
         f.controller.open()
         f.voice.emit(.userSpeechStarted)
         f.hear("manda esse", final: false, pause: true)
@@ -243,7 +254,7 @@ struct ConversationOverSoundTests {
 
     @Test("an answer over sound says so, whoever is near the Mac")
     func anAnswerInTheRoom() async {
-        let f = Fixture(plays: true, inTheRoom: { _ in true })
+        let f = Fixture(plays: true, measured: { _ in .room })
         f.controller.open()
         let now = Date()
         let answer = f.controller.markedAsAnswer(Transcript(id: UUID(), text: "sim", isFinal: true, locale: "pt-BR", startedAt: now,

@@ -277,7 +277,7 @@ public final class InvocationPanelController {
         let isRequest: (_ words: String, _ soundPlaying: Bool) -> Bool
         let hintOverSound: (_ words: String) -> String?
         let saidByName: (_ words: String) -> String?
-        let isVoiceInTheRoom: (Transcript) -> Bool
+        let measure: (Transcript) -> MeasuredVoice?
     }
     /// The pill said, in this conversation, how to be heard over sound. Once is enough: a video keeps talking.
     private var gaveSoundHint = false
@@ -443,17 +443,17 @@ public final class InvocationPanelController {
     /// `isRequest` is the rule of the open window after a call by name. Needs `configureLiveSpeech`.
     /// `hintOverSound`: the line the pill shows for a moment when words were ignored only because something plays; nil for
     /// words that ask for nothing. `saidByName`: what follows the assistant's name, nil when the words do not open with it;
-    /// an answer said so counts over sound too. `isVoiceInTheRoom`: whether the words of a final, said over sound, were
-    /// measured to come from somebody near the Mac and not from its loudspeaker. Then they need no name.
+    /// an answer said so counts over sound too. `measure`: what the microphone says of the words of a final
+    /// said over sound (`Transcript.measured`). Measured, they need no name.
     public func configureConversation(
         window: Duration, soundPlaying: @escaping () -> Bool?,
         isRequest: @escaping (_ words: String, _ soundPlaying: Bool) -> Bool,
         hintOverSound: @escaping (_ words: String) -> String? = { _ in nil },
         saidByName: @escaping (_ words: String) -> String? = { _ in nil },
-        isVoiceInTheRoom: @escaping (Transcript) -> Bool = { _ in false }
+        measure: @escaping (Transcript) -> MeasuredVoice? = { _ in nil }
     ) {
         conversation = Conversation(window: window, soundPlaying: soundPlaying, isRequest: isRequest, hintOverSound: hintOverSound,
-                                    saidByName: saidByName, isVoiceInTheRoom: isVoiceInTheRoom)
+                                    saidByName: saidByName, measure: measure)
     }
 
     /// `hold`: opened by pressing the shortcut, which is still down. The microphone opens now and listens until
@@ -1100,10 +1100,12 @@ public final class InvocationPanelController {
         // In silence, the first words are what the person opened the pill for; later ones pass the rule of the open
         // window. Over sound, so do the first ones.
         let acted = (liveSpeech?.actedCount ?? 0) > 0
+        if transcript.conversation == .playing { transcript.measured = conversation?.measure(transcript) }
+        // An output left open that plays nothing, as a paused video's, is silence.
+        if transcript.measured == .silence { transcript.conversation = .silence }
         let overSound = transcript.conversation == .playing
-        // Somebody in the room said them: they are judged as in silence. Who it was, nobody knows: the safety gate still
-        // hears a loudspeaker (`Transcript.speaker`).
-        let isVoiceInTheRoom = overSound && conversation?.isVoiceInTheRoom(transcript) == true
+        // Somebody in the room said them: they are judged as in silence, here and by the safety gate.
+        let isVoiceInTheRoom = overSound && transcript.measured == .room
         let isRequest = conversation?.isRequest(transcript.text, overSound && !isVoiceInTheRoom) != false
         if isVoiceInTheRoom, isRequest { transcript.isJudgedRequest = true }
         if !acted, conversationHadRequest || overSound, !isRequest {

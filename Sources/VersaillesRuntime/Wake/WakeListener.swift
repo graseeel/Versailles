@@ -53,6 +53,8 @@ public actor WakeListener {
         var generation: Int
         var stage: RecognitionStage
         var transcriptTask: Task<Void, Never>?
+        /// Of the last text it wrote.
+        var wordTimes: [UInt64]?
     }
 
     private let audio: any WakeAudioSource
@@ -183,6 +185,8 @@ public actor WakeListener {
         }
         let refusals = machine.takeRefusals()
         if let onRefusal { refusals.forEach(onRefusal) }
+        // The recognizer goes away before the app opens with what it heard.
+        let wordTimes = recognition?.wordTimes
         for effect in effects {
             switch effect {
             case .startListening:
@@ -203,6 +207,7 @@ public actor WakeListener {
                 await handler.dismissPreparedVoiceMode()
             case .openVoiceMode(var activation):
                 activation.soundWhileSaid = await heardSound()
+                activation.wordTimes = wordTimes
                 await handler.openVoiceMode(activation)
             case .followUpOpened(let until):
                 await handler.followUpWindowChanged(isOpen: true, until: until)
@@ -427,6 +432,7 @@ public actor WakeListener {
 
     private func transcriptArrived(_ transcript: Transcript, generation: Int) async {
         guard recognition?.generation == generation else { return }
+        recognition?.wordTimes = transcript.wordTimes
         await send(.transcript(transcript.text, isFinal: transcript.isFinal))
     }
 

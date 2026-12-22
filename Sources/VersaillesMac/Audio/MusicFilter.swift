@@ -98,8 +98,10 @@ final class MusicFilter: @unchecked Sendable {
     private let flagLock = NSLock()
     private var filteringFlag = false
 
-    /// Of the microphone of a request, for ``voiceOrigin(ofWordsAt:)``.
-    let evidence = VoiceEvidence()
+    /// Of the microphone of a request and of the one of the open window, for ``voiceOrigin(ofWordsAt:from:)``. At rest
+    /// only the name counts, whoever says it, and nothing is kept.
+    private let requestEvidence = VoiceEvidence()
+    private let windowEvidence = VoiceEvidence(keepsAudio: false)
 
     // On `queue` only.
     let reference: SystemAudioReference
@@ -125,6 +127,8 @@ final class MusicFilter: @unchecked Sendable {
     private var failures = 0
     private var saidWhyNot: String?
     private var path: EchoPath?
+    /// Where the next block has to start in the reference for the canceller to have all that came before it.
+    var heardUpTo: ReferenceRing.Position?
     /// The volume at the last block asked about, and the changes after it, each at its moment.
     private var gain: Float?
     private var gainChanges: [(time: Double, gain: Float)] = []
@@ -149,6 +153,7 @@ final class MusicFilter: @unchecked Sendable {
     func setWindowOpen(_ isOpen: Bool) {
         queue.async { [self] in
             windowIsOpen = isOpen
+            windowEvidence.keepsAudio(isOpen)
             reconsider()
         }
     }
@@ -156,10 +161,17 @@ final class MusicFilter: @unchecked Sendable {
     /// Whether audio goes through the filter now. Any thread.
     var isFiltering: Bool { flagLock.withLock { filteringFlag } }
 
-    /// Whether words of a request were said in the room or by this Mac, from when each one started
+    func evidence(of microphone: Microphone) -> VoiceEvidence {
+        switch microphone {
+        case .request: requestEvidence
+        case .wake: windowEvidence
+        }
+    }
+
+    /// Whether words heard by a microphone were said in the room or by this Mac, from their times
     /// (`Transcript.wordTimes`). Any thread; some milliseconds of work. One line in the log, without the words.
-    func voiceOrigin(ofWordsAt times: [UInt64]?) -> VoiceOrigin {
-        let reading = evidence.reading(ofWordsAt: times ?? [])
+    func voiceOrigin(ofWordsAt times: [UInt64]?, from microphone: Microphone) -> VoiceOrigin {
+        let reading = evidence(of: microphone).reading(ofWordsAt: times ?? [])
         func number(_ value: Float?, _ format: String) -> String { value.map { String(format: format, $0) } ?? "unknown" }
         environment.log("voice origin=\(reading.origin.rawValue) margin=\(number(reading.margin, "%.1f dB")) "
             + "rhythm=\(number(reading.rhythm, "%.2f")) timed=\(times?.isEmpty == false)", .info)
@@ -169,7 +181,7 @@ final class MusicFilter: @unchecked Sendable {
     // MARK: - On the queue
 
     func opened(_ lane: MicrophoneLane) {
-        if lane.microphone == .request { evidence.clear() }
+        evidence(of: lane.microphone).clear()
         lanes[ObjectIdentifier(lane)] = lane
         owner = lane
         reconsider()
@@ -230,7 +242,8 @@ final class MusicFilter: @unchecked Sendable {
         stopWatching = nil
         unwantedSince = nil
         lastSound = nil
-        evidence.clear()
+        requestEvidence.clear()
+        windowEvidence.clear()
         updateTimer()
     }
 

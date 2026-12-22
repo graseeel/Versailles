@@ -69,11 +69,11 @@ final class FakeWakeSession: SpeechToTextSession, @unchecked Sendable {
         continuation.finish()
     }
 
-    func say(_ text: String, isFinal: Bool) {
+    func say(_ text: String, isFinal: Bool, wordTimes: [UInt64]? = nil) {
         let now = Date()
         continuation.yield(Transcript(
             id: UUID(), text: text, isFinal: isFinal, locale: "pt-BR", confidence: nil,
-            startedAt: now, updatedAt: now, providerID: "fake"
+            startedAt: now, updatedAt: now, providerID: "fake", wordTimes: wordTimes
         ))
     }
 }
@@ -178,6 +178,19 @@ struct WakeListenerTests {
         session.say("Versailles, manda oi pra Ana", isFinal: true)
         #expect(await eventually { handler.activations.value.count == 1 })
         #expect(handler.activations.value.first?.soundWhileSaid == counts)
+        await listener.shutdown()
+    }
+
+    @Test func whenTheWordsWereSaidGoesWithTheCall() async throws {
+        let recognizer = FakeWakeRecognizer()
+        let listener = listener(recognizer: recognizer, soundPlaying: { true })
+        await listener.start()
+        #expect(await eventually { audio.isOpen })
+        let session = try #require(await speakUntilRecognizing(recognizer))
+        session.say("Versailles, fecha", isFinal: false, wordTimes: [1, 2, 3])
+        session.say("Versailles, fecha o YouTube", isFinal: true, wordTimes: [1, 2, 3, 4, 5])
+        #expect(await eventually { handler.activations.value.count == 1 })
+        #expect(handler.activations.value.first?.wordTimes == [1, 2, 3, 4, 5])
         await listener.shutdown()
     }
 

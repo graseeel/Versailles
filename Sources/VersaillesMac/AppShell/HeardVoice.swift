@@ -14,12 +14,15 @@ public struct HeardVoice: InvocationVoiceControlling {
     private let sound: AsyncStream<Float>.Continuation
 
     /// `soundWhileSaid`: whether this Mac played sound while the words were said. `isJudgedRequest`: they had no name and
-    /// passed `isForTheAssistant` in silence.
-    public init(request: String, origin: RequestOrigin, locale: String, soundWhileSaid: Bool? = nil, isJudgedRequest: Bool = false) {
+    /// passed `isForTheAssistant` as in silence. `measured`: what the microphone says of them.
+    public init(request: String, origin: RequestOrigin, locale: String, soundWhileSaid: Bool? = nil, isJudgedRequest: Bool = false,
+                measured: MeasuredVoice? = nil) {
         let now = Date()
-        transcript = Transcript(id: UUID(), text: request, isFinal: true, locale: locale,
+        var transcript = Transcript(id: UUID(), text: request, isFinal: true, locale: locale,
                                 startedAt: now, updatedAt: now, providerID: "apple-speech", origin: origin,
                                 soundWhileSaid: soundWhileSaid, isJudgedRequest: isJudgedRequest)
+        transcript.measured = measured
+        self.transcript = transcript
         (events, speak) = AsyncStream.makeStream()
         (level, sound) = AsyncStream.makeStream()
     }

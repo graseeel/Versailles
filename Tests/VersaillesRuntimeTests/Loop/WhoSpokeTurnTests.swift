@@ -79,6 +79,20 @@ struct WhoSpokeTurnTests {
         if sends { #expect(bench.playback.reads == 0, "read only when it matters") }
     }
 
+    @Test("measured in the room, over sound, a send still asks", arguments: [RequestOrigin.openMicrophone, .wakePhrase])
+    func aSendFromTheRoomAsks(origin: RequestOrigin) async {
+        let bench = Bench(playing: true)
+        var words = bench.said("manda a mensagem", origin)
+        words.soundWhileSaid = true
+        words.isJudgedRequest = true
+        words.measured = .room
+        let turn = Task { await bench.coordinator.runTurn(transcript: words) }
+        #expect(await waitUntil { await !bench.overlay.confirmationRequests.isEmpty })
+        #expect(await bench.executor.executedSteps.isEmpty)
+        await bench.coordinator.stop()
+        await turn.value
+    }
+
     @Test("a voice message that is over when its words arrive was still heard")
     func soundThatEndedCounts() async {
         // Only a click that a video could name tells a silent call from one said over sound: sending waits for both.

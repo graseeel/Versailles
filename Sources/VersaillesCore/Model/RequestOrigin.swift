@@ -42,6 +42,15 @@ public enum ConversationSound: String, Hashable, Codable, Sendable {
     case playing
 }
 
+/// What the microphone itself measured of words heard while another process of this Mac had its output open. It does not
+/// say who the person is, nor that nobody else spoke.
+public enum MeasuredVoice: String, Hashable, Sendable {
+    /// Somebody near this Mac said all of them, over what it was playing.
+    case room
+    /// The output was open and played nothing, from a little before them to their end.
+    case silence
+}
+
 /// Who the safety gate may take the words of a request for.
 public enum RequestSpeaker: String, Hashable, Codable, Sendable {
     /// The person at this Mac.

@@ -52,10 +52,12 @@ struct UtteranceClockTests {
     }
 
     @Test func theTimesAreNeverWrittenDown() throws {
-        let words = Transcript(id: UUID(), text: "abre", isFinal: true, locale: "pt-BR", startedAt: .distantPast, updatedAt: .distantPast,
+        var words = Transcript(id: UUID(), text: "abre", isFinal: true, locale: "pt-BR", startedAt: .distantPast, updatedAt: .distantPast,
                                providerID: "test", wordTimes: [1, 2])
-        let data = try JSONEncoder().encode(words)
-        #expect(!String(decoding: data, as: UTF8.self).contains("wordTimes"))
-        #expect(try JSONDecoder().decode(Transcript.self, from: data).wordTimes == nil)
+        words.measured = .room
+        let data = try JSONEncoder().encode(words), written = String(decoding: data, as: UTF8.self)
+        #expect(!written.contains("wordTimes") && !written.contains("measured"))
+        let read = try JSONDecoder().decode(Transcript.self, from: data)
+        #expect(read.wordTimes == nil && read.measured == nil)
     }
 }

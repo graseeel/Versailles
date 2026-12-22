@@ -166,6 +166,9 @@ final class SystemAudioReference: @unchecked Sendable {
     /// Zeros so far, from a capture that gives them when it was not allowed. With nothing playing they mean nothing.
     var maybeRefused: Bool { lock.withLock { capture?.givesZerosWhenRefused == true && !heard } }
 
+    /// This capture gave some sound already.
+    var hasHeard: Bool { lock.withLock { heard } }
+
     func refused() { driver.refused() }
 
     func prepare() {

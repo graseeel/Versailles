@@ -310,6 +310,16 @@ private struct Harness {
         await coordinator.runTurn(transcript: LoopTestFixtures.asked(text))
     }
 
+    /// In the open window with a song on, already judged to be for the assistant.
+    func sayOverASong(_ text: String, measured: MeasuredVoice?) async {
+        var words = LoopTestFixtures.asked(text)
+        words.origin = .openMicrophone
+        words.soundWhileSaid = true
+        words.isJudgedRequest = true
+        words.measured = measured
+        await coordinator.runTurn(transcript: words)
+    }
+
     var keys: [String] {
         input.recordedPrimitives().compactMap {
             if case let .press(combo) = $0 { return try? Action.press(combo).line }
@@ -322,6 +332,14 @@ private struct Harness {
 
 @Suite("Tabs by voice, the whole turn")
 struct TabByVoiceTurnTests {
+    @Test("somebody near this Mac, over a song, closes a tab as in silence", arguments: [MeasuredVoice.room, .silence])
+    func closingOverASong(measured: MeasuredVoice) async {
+        let harness = Harness(elements: browserElements())
+        await harness.sayOverASong("fecha o YouTube", measured: measured)
+        #expect(harness.performed == 1 && harness.keys == ["press cmd+w"])
+        #expect(harness.asked.total == 0)
+    }
+
     @Test func closingByNamePressesTheTabAndClosesItWithoutAsking() async {
         let harness = Harness(elements: browserElements())
 

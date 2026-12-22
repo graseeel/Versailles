@@ -306,6 +306,7 @@ final class AppComposition {
             return HeardVoice.isForTheAssistant(request, fastPath: local, locale: WakeSettings.recognizerLocale(),
                                                 soundPlaying: playing)
         }
+        controller.measure = { VoiceInTheRoom.measure(inTheWindow: $0) }
         controller.personLeft = { [weak self] in
             // Called by voice and still listening: nobody is there to finish the sentence.
             guard let self, calledByVoice, !requestMade else { return }
@@ -424,13 +425,14 @@ final class AppComposition {
                 }
                 let voice: any InvocationVoiceControlling = if let heard {
                     HeardVoice(request: heard, origin: activation?.origin ?? .shortcut, locale: WakeSettings.recognizerLocale(),
-                               soundWhileSaid: activation?.soundWhileSaid, isJudgedRequest: activation?.isJudgedRequest ?? false)
+                               soundWhileSaid: activation?.soundWhileSaid, isJudgedRequest: activation?.isJudgedRequest ?? false,
+                               measured: activation?.measured)
                 } else {
                     // The panel opened because the person called: what it hears is a request, not side conversation.
                     CalledVoice(await InvocationVoiceAdapter(pipeline: pipeline),
                                 origin: activation == nil ? .shortcut : .wakePhrase,
                                 soundPlaying: activation == nil ? nil : { @Sendable in CoreAudioPlaybackProbe.anotherProcessIsAudible() },
-                                soundBefore: activation?.soundWhileSaid)
+                                soundBefore: activation?.soundWhileSaid, measure: { VoiceInTheRoom.measure($0) })
                 }
                 let watched = voiceTest?.voice?(voice) ?? voice
                 // Called by voice, the person's hands are elsewhere: the pill does not take the keyboard.
@@ -502,7 +504,7 @@ final class AppComposition {
                                                      locale: WakeSettings.recognizerLocale(), phrases: settings.phrases)
                         },
                         saidByName: { names.wordsAfterTheName(in: $0) },
-                        isVoiceInTheRoom: { VoiceInTheRoom.said($0) })
+                        measure: { VoiceInTheRoom.measure($0) })
                 }
                 await controller.prepareVoice()
                 let stream = await events.subscribe()

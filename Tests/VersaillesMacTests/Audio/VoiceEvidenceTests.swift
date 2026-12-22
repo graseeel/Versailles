@@ -116,6 +116,62 @@ struct VoiceEvidenceTests {
         #expect(cleared.reading(ofWordsAt: words) == .unknown)
     }
 
+    // MARK: An output that plays nothing
+
+    private func quiet(from: Int = 0, to: Int = 200, gapAt: Int? = nil) -> VoiceEvidence {
+        let evidence = VoiceEvidence(), nothing = [Float](repeating: 0, count: Self.block)
+        for index in 0..<200 {
+            let range = index * Self.block..<(index + 1) * Self.block
+            evidence.add(rest: Array(voice[range]), reference: (nothing, nothing), voice: .init(), isKnown: false,
+                         playsNothing: (from..<to).contains(index))
+            let late = gapAt.map { index >= $0 ? 0.5e9 : 0 } ?? 0
+            evidence.sent(1, endingAt: Double(Self.first) + Double(index + 1) * 16e6 + late)
+        }
+        return evidence
+    }
+
+    @Test("nothing played from a little before the words to their end: silence, even in a room nobody knows")
+    func silence() {
+        #expect(quiet().reading(ofWordsAt: words) == .init(origin: .silence))
+        #expect(quiet(from: 35, to: 135).reading(ofWordsAt: words).origin == .silence)
+        #expect(quiet(from: 40).reading(ofWordsAt: words) == .unknown, "the echo of what was playing may be in them")
+        #expect(quiet(to: 125).reading(ofWordsAt: words) == .unknown, "it began again, and a word may be marked early")
+        #expect(quiet(gapAt: 80).reading(ofWordsAt: words) == .unknown)
+        #expect(quiet().reading(ofWordsAt: [10, 22, 34].map(Self.word)) == .unknown, "nobody knows what was before")
+        #expect(evidence().reading(ofWordsAt: words).origin == .room, "music is not silence")
+    }
+
+    // MARK: What is kept at rest
+
+    @Test func atRestOnlyTheLastMomentIsKept() {
+        let evidence = VoiceEvidence(keepsAudio: false)
+        func hear(_ blocks: Range<Int>) {
+            for index in blocks {
+                let range = index * Self.block..<(index + 1) * Self.block, played = Array(reference[range])
+                evidence.add(rest: Array(voice[range]), reference: (played, played), voice: .init(loudness: 18, restSwing: 90, referenceSwing: 90,
+                             commonSwing: index.isMultiple(of: 2) ? 5 : -5), isKnown: true)
+                evidence.sent(1, endingAt: Double(Self.first) + Double(index + 1) * 16e6)
+            }
+        }
+        hear(0..<130)
+        #expect(evidence.reading(ofWordsAt: words) == .unknown)
+        evidence.clear()
+        evidence.keepsAudio(true)
+        hear(0..<150)
+        #expect(evidence.reading(ofWordsAt: words).origin == .room, "the window is open")
+        evidence.keepsAudio(false)
+        #expect(evidence.reading(ofWordsAt: words).origin == .room, "the last words are asked for after it closes")
+        for _ in 0..<4 { hear(150..<200) }
+        #expect(evidence.reading(ofWordsAt: words) == .unknown, "and then it is gone")
+    }
+
+    @Test func theLastBlocksAreACopyOrNot() {
+        let echo = reference.indices.map { $0 >= 752 ? reference[$0 - 752] * 0.5 : 0 }
+        #expect(evidence(rest: echo).copy(inLast: NearbyVoice.looked) >= NearbyVoice.clearCopy)
+        #expect(evidence().copy(inLast: NearbyVoice.looked) < NearbyVoice.clearCopy)
+        #expect(VoiceEvidence().copy(inLast: NearbyVoice.looked) == 0)
+    }
+
     @Test func itKeepsNoMoreThanItNeeds() {
         let evidence = VoiceEvidence(), sound = [Float](repeating: 0.01, count: Self.block)
         for index in 0..<4_000 {

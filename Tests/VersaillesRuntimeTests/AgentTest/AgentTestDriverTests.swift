@@ -306,6 +306,25 @@ struct AgentTestDriverTests {
 
     // MARK: - R1: Confirmation is never approved
 
+    /// A question answered on the pill is done, and its text is in the local report only: never in the log.
+    @Test func anAnswerIsReportedInItsOwnField() async throws {
+        let host = FakeAgentTestHost()
+        let answer = "A capital da Austrália é Camberra."
+        await host.setTurn(outcome: .init(succeeded: true, answer: answer))
+        let options = AgentTestOptions(command: "qual é a capital da Austrália", reportDirectory: URL(fileURLWithPath: "/tmp/agent-test"))
+        let result = await AgentTestDriver(options: options, host: host, clock: FixedAgentTestClock()).run()
+        #expect(result.report.outcome == .succeeded && result.exitCode == 0)
+        #expect(result.report.answer == answer)
+        let written = try #require(await host.writtenReports.first)
+        let data = try written.encoded()
+        #expect(try JSONDecoder.agentTest.decode(AgentTestReport.self, from: data).answer == answer)
+        #expect(await host.logs.allSatisfy { !$0.contains("Camberra") })
+        // A command that is not a question has no such field.
+        await host.setTurn()
+        let plain = await AgentTestDriver(options: options, host: host, clock: FixedAgentTestClock()).run()
+        #expect(try !String(decoding: plain.report.encoded(), as: UTF8.self).contains("\"answer\""))
+    }
+
     @Test func decisionPolicyStopsWithoutApprovalOnConfirmation() {
         let step = ActionStep(id: UUID(), action: .openApplication(name: "com.apple.calculator"), origin: .planner)
         let request = ConfirmationRequest(id: UUID(), summary: "Abrir Calculadora?", risk: .low,

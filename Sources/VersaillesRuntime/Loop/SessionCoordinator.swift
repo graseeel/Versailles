@@ -3176,16 +3176,18 @@ public actor SessionCoordinator {
 
             if sawTerminal, let finalAnswer {
                 launchDetachedTeardownIfActive(generation: generation)
+                var answered = false
                 if let untoldRefusal {
                     await presentFailure(untoldRefusal, generation: generation)
                 } else if let shown = await showAnswer(finalAnswer, isComplete: true, generation: generation) {
+                    answered = true
                     await speakReply(shown, generation: generation)
                 } else {
                     // Nothing in it could be shown.
                     await presentFailure(SpokenMessages.plannerGaveNoAction(), generation: generation)
                 }
                 guard canContinueGeneration(generation) else { return }
-                await emitTiming(stage: .turnFinished, detail: untoldRefusal == nil ? "answered" : "failed")
+                await emitTiming(stage: .turnFinished, detail: answered ? "answered" : "failed")
                 await transition(to: .idle, detail: nil, expectedGeneration: generation)
                 return
             }

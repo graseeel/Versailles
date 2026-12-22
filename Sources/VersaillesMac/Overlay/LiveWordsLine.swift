@@ -24,6 +24,11 @@ struct LiveWordsLayout: Equatable {
 
     static func font() -> NSFont { .systemFont(ofSize: fontSize, weight: .medium) }
 
+    /// How wide a notice is, at the size it is written in.
+    static func noteWidth(_ note: String) -> CGFloat {
+        ceil((note as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: fontSize, weight: .semibold)]).width)
+    }
+
     mutating func hear(_ text: String, width available: CGFloat) {
         let spoken = text.split(whereSeparator: \.isWhitespace).map(String.init)
         // Another sentence, not this one rewritten: the line starts over.
@@ -70,12 +75,18 @@ struct LiveWordsLine: View {
         _layout = State(initialValue: layout)
     }
 
+    /// What was written leaves first: two texts are never one over the other.
+    static let oneAfterTheOther = AnyTransition.asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.14).delay(0.07)),
+                                                           removal: .opacity.animation(.easeOut(duration: 0.08)))
+
     var body: some View {
         ZStack(alignment: .leading) {
             if let note {
                 Text(verbatim: note).font(.system(size: LiveWordsLayout.fontSize, weight: .semibold))
                     .lineLimit(1).truncationMode(.tail).minimumScaleFactor(0.8)
-                    .transition(.opacity)
+                    // Another notice is another text: it fades in as the words do, instead of being swapped.
+                    .id(note)
+                    .transition(Self.oneAfterTheOther)
             } else {
                 ZStack(alignment: .leading) {
                     ForEach(layout.words) { word in
@@ -93,7 +104,7 @@ struct LiveWordsLine: View {
                                            .init(color: .black, location: 0.16)],
                                    startPoint: .leading, endPoint: .trailing)
                 }
-                .transition(.opacity)
+                .transition(Self.oneAfterTheOther)
             }
         }
         .frame(width: width, height: 28, alignment: .leading)

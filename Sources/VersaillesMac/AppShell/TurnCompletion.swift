@@ -63,6 +63,8 @@ public struct TurnCompletion: Sendable {
                     case .turnFinished:
                         // An ask can reopen the microphone before the final answer.
                         if event.detail == "ask" { continue }
+                        // A question ends with its answer on the pill, and most of them act on nothing.
+                        if event.detail == "answered" { return true }
                         return event.detail == "done" && lastSuccess?.turnID == event.turnID
                     default: break
                     }

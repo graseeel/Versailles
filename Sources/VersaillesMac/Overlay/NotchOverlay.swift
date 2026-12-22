@@ -41,6 +41,8 @@ public final class NotchOverlay: Overlay {
     /// Whether the pill is on screen, and what runs once it left.
     public var isPresenting: Bool { motion != nil }
     public var dismissed: () -> Void = {}
+    /// Told each answer once, whole, when it is on the pill (the test mode's report).
+    public var answered: (String) -> Void = { _ in }
     private var lastAnchor: CGPoint?
     private var state = AgentState.idle
     private var detail: String?
@@ -341,6 +343,21 @@ public final class NotchOverlay: Overlay {
         dismiss()
     }
 
+    /// The request was sent and the listening pill is about to leave: "Pensando" starts from its size, in the same
+    /// place, before it does. Without this there was no pill at all until the session's first state.
+    public func takesOverListening() {
+        guard presentedToken == nil, answer == nil, motion == nil || motion?.closing == true else { return }
+        cancelActionHold()
+        cancelErrorExpiry()
+        state = .thinking
+        detail = nil
+        controls = .stop
+        let width = InvocationPanel.width
+        motion = DobraMotion(start: CACurrentMediaTime() - 10, fromWidth: width, toWidth: width, opening: false,
+                             closing: false, reduced: reduceMotion())
+        render()
+    }
+
     /// The typing field took over the words on screen (a question waiting for its answer): the pill steps aside at
     /// once instead of holding them, so the two are never drawn one over the other. A confirmation is never taken.
     public func yieldToTypingField() {
@@ -398,6 +415,7 @@ public final class NotchOverlay: Overlay {
         watchEscape()
         // Spoken by VoiceOver once and whole, never word by word.
         AccessibilityNotification.Announcement(text).post()
+        answered(text)
         answerReading = AnswerReadingTime(characters: text.count)
         countReading()
     }
@@ -569,8 +587,10 @@ public final class NotchOverlay: Overlay {
             desired = min(640, max(desired, ceil(labelWidth) + 288))
         }
         let width = min(layout.availableWidth, desired)
-        var next = DobraMotion.transition(from: motion, at: now, width: width, closing: closing,
-                                          reduced: reduceMotion())
+        // The listening pill still on screen is where this one appears: a drop would fall over its words.
+        let editorVisible = NSApp?.windows.contains { $0.isVisible && $0.contentView is NSHostingView<InvocationPanel> } ?? false
+        var next = DobraMotion.transition(from: motion, at: now, width: width, closing: closing, reduced: reduceMotion(),
+                                          inPlace: editorVisible || state == .thinking || state == .interrupted)
         if let leavingSize { next.fromHeight = leavingSize.height }
         motion = next
         signals.settled = false

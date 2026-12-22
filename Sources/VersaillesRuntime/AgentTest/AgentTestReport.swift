@@ -95,6 +95,9 @@ public struct AgentTestReport: Hashable, Codable, Sendable {
     public var providerConfigSource: AgentTestProviderConfigSource?
     /// Present only when a recording took the microphone's place.
     public var audio: AgentTestAudioReport?
+    /// What the pill answered, when the request was a question. Already without secrets (`AnswerText`); it stays in
+    /// this local file and never goes to the log.
+    public var answer: String?
 
     public init(schemaVersion: Int, command: String, provider: AgentTestProviderMode,
                 outcome: AgentTestOutcome, error: String?, startedAt: Date, durationMs: Int,
@@ -138,6 +141,7 @@ public struct AgentTestReport: Hashable, Codable, Sendable {
         providerConfigSource = try container.decodeIfPresent(AgentTestProviderConfigSource.self,
                                                              forKey: .providerConfigSource)
         audio = try container.decodeIfPresent(AgentTestAudioReport.self, forKey: .audio)
+        answer = try container.decodeIfPresent(String.self, forKey: .answer)
     }
 
     /// Pretty, key-sorted JSON with ISO-8601 dates.

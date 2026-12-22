@@ -36,6 +36,9 @@ public enum TabCommands {
 
     /// "aba" as recognizers write it.
     private static let tabNouns: Set<String> = ["aba", "abba", "haba", "tab", "guia"]
+    /// Whether `words` speak of one tab ("fecha essa aba"), and not of the window or of several tabs.
+    public static func namesOneTab(words: [String]) -> Bool { !tabNouns.isDisjoint(with: words) }
+
     private static let pluralNouns: Set<String> = ["abas", "abbas", "tabs", "guias"]
     /// "guia" is a tab only in the feminine: "o guia" is a book or a person.
     private static let masculineWords: Set<String> = [

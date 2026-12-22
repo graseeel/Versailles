@@ -383,6 +383,8 @@ public actor SessionCoordinator {
     private var turnOpenedApplication: AppRef?
     /// The item this turn's last step chose (clicked, typed into, filled, pressed by accessibility): the only one a
     /// deleting key may land on (`DeletingKeyGuard`).
+    /// Where the person's own words ask to go in this turn, when the local grammar alone reads it (`PersonNavigation`).
+    private var turnNavigation: PersonNavigation?
     private var turnSubject: ScreenElement?
     /// The application in which the current turn's own "new item" shortcut (Cmd+N) just ran.
     private var turnCreatedItemApplication: AppRef?
@@ -1465,18 +1467,22 @@ public actor SessionCoordinator {
         return try await currentObservationForLoop()
     }
 
-    /// Opening an application or an address, and the system's volume and media keys, are decided by the words alone: the
-    /// application in front, its window and the focus are enough to judge it, and the tree is read only behind the step.
-    /// So does a request that starts by opening one: the tree is the new application's. Nil: the screen is read as usual.
+    /// Opening an application or an address, alone or as the first of two parts, the system's volume and media keys, a
+    /// browser's own new tab and close tab, and going to another tab or part of the page: the application in front, its
+    /// window and the focus are enough to judge them, and the tree is read only behind the step. Nil: the screen is read
+    /// as usual.
     private func glanceForNewRequest(_ transcript: Transcript) async -> ObservationUpdate? {
         guard let router = dependencies.router as? any ScreenlessRouting else { return nil }
         var context = RoutingContext(history: await currentTurnHistory(), sessionOpen: true)
         if PlayerControls.playsOrPauses(transcript) {
             context.audioPlaying = await dependencies.mediaPlayback?.isAudioPlaying()
         }
-        guard router.needsNoScreen(transcript, context: context) else { return nil }
+        let need = router.screenNeed(transcript, context: context)
+        if case let .navigation(navigation) = need { turnNavigation = navigation }
+        guard need != .wholeScreen else { return nil }
         let started = timeSource.now()
         guard let glance = await dependencies.observer.glance(),
+              ScreenlessRequest.isEnough(glance.snapshot, for: need),
               // A player in front is where the person listens: the screen is read, as for any other request.
               PlayByName.read(transcript, front: nil) == nil
               || PlayByName.read(transcript, front: glance.snapshot.app, windowTitle: glance.snapshot.windowTitle) != nil
@@ -1756,6 +1762,7 @@ public actor SessionCoordinator {
         var executedSteps = 0
         turnOpenedApplication = nil
         turnSubject = nil
+        turnNavigation = nil
         turnCreatedItemApplication = createdItemApplication
         // M17: the request this turn serves is the one the question was about, answered now.
         let requestText = continuedQuestion?.request ?? transcript.text
@@ -3446,10 +3453,22 @@ public actor SessionCoordinator {
         // 1a. A page found carrying instructions aimed at the agent is not acted on, whatever produced the step
         //. Before anything else about the step, so the answer never depends on the route,
         // on which element the model chose, or on whether that element is still on the screen.
-        // Not for a step judged on the glance: it never acts on the page.
-        if !observationIsGlance || SuspiciousPagePolicy.actsOnPage(step.action) { await readWholePageIfNeeded() }
-        if stepActsOnSuspiciousPage(step) {
-            return await refuseForSafety(step, reason: SuspiciousPagePolicy.refusal, generation: generation)
+        // Not for the person going elsewhere in their own words, which the page has no part in.
+        if !isAskedNavigation(step) {
+            if observationIsGlance, SuspiciousPagePolicy.actsOnPage(step.action) {
+                // Not what the glance was taken for: only the tree tells whether the page may be acted on.
+                diagnose("glance not for this step; reading the screen")
+                guard let whole = try? await currentObservationForLoop() else {
+                    guard !Task.isCancelled, activeTurnGeneration == generation else { return .stopTurnInterrupted }
+                    return .failure(reason: "screen not read", userMessage: "Não consegui observar a tela.")
+                }
+                guard !Task.isCancelled, activeTurnGeneration == generation else { return .stopTurnInterrupted }
+                currentObservation = whole
+            }
+            if !observationIsGlance { await readWholePageIfNeeded() }
+            if stepActsOnSuspiciousPage(step) {
+                return await refuseForSafety(step, reason: SuspiciousPagePolicy.refusal, generation: generation)
+            }
         }
 
         var resolvedElement: ScreenElement?
@@ -3509,6 +3528,10 @@ public actor SessionCoordinator {
                 )
             }
             if looping, let scroll { continuousScrollAnchor = scroll.anchor }
+            // The executor finds the area by its number in the last reading; the focus of a glance has none.
+            if observationIsGlance, let window = currentObservation?.snapshot.elements.first(where: { $0.rawRole == "AXWindow" }) {
+                scroll?.area = window
+            }
             resolvedElement = scroll?.area
         }
 
@@ -4033,6 +4056,11 @@ public actor SessionCoordinator {
                 }
             }
         }
+    }
+
+    /// Whether `step` is the navigation the person's own words ask for (`PersonNavigation`).
+    private func isAskedNavigation(_ step: ActionStep) -> Bool {
+        step.origin == .fastPath && turnNavigation?.isDone(by: step.action, on: currentObservation?.snapshot) == true
     }
 
     /// Whether `step` acts on the page in front and that page carries instructions aimed at the agent.

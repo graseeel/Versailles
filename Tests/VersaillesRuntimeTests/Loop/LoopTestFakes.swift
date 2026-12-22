@@ -193,8 +193,13 @@ actor FakeObserver: Observer {
     func answerGlance(_ update: ObservationUpdate) { glanceAnswer = update }
     func glance() async -> ObservationUpdate? { glanceAnswer }
     private(set) var speechReadings = 0
+    private(set) var speechReadingsDone = 0
+    private var speechHold: LoopLatch?
+    func holdSpeechReading(on latch: LoopLatch) { speechHold = latch }
     func readWhileSpeaking() async -> Bool {
         speechReadings += 1
+        await speechHold?.enterAndWait()
+        speechReadingsDone += 1
         return true
     }
 
@@ -232,9 +237,9 @@ actor FakeObserver: Observer {
 // MARK: - Fake TurnRouter
 
 actor FakeTurnRouter: TurnRouter, ScreenlessRouting {
-    /// Whether the words alone decide the request.
-    nonisolated let screenless: Bool
-    nonisolated func needsNoScreen(_ transcript: Transcript, context: RoutingContext) -> Bool { screenless }
+    /// What each request needs to see.
+    nonisolated let need: @Sendable (Transcript, RoutingContext) -> ScreenNeed
+    nonisolated func screenNeed(_ transcript: Transcript, context: RoutingContext) -> ScreenNeed { need(transcript, context) }
 
     private(set) var warmUpCount = 0
     private(set) var speculatedTexts: [String] = []
@@ -253,9 +258,10 @@ actor FakeTurnRouter: TurnRouter, ScreenlessRouting {
         routeHandler: @escaping @Sendable (Transcript, RoutingContext) async throws -> TurnRoute,
         speculateHandler: @escaping @Sendable (Transcript, RoutingContext) async -> PreparedRoute? = { _, _ in nil },
         continueHandler: (@Sendable (Transcript, RoutingContext) async throws -> AsyncThrowingStream<PlannedStep, Error>?)? = nil,
-        screenless: Bool = false
+        screenless: Bool = false,
+        need: (@Sendable (Transcript, RoutingContext) -> ScreenNeed)? = nil
     ) {
-        self.screenless = screenless
+        self.need = need ?? { _, _ in screenless ? .nothing : .wholeScreen }
         self.routeHandler = routeHandler
         self.speculateHandler = speculateHandler
         self.continueHandler = continueHandler
@@ -336,6 +342,19 @@ actor FakeStepExecutor: StepExecutor {
         self.stepDelay = stepDelay
         self.time = time
         self.customHandler = customHandler
+    }
+
+    /// What each step was approved on, and where its wheel went.
+    private(set) var approvedTargets: [ScreenElement?] = []
+    private(set) var scrollPoints: [Point?] = []
+
+    func executeStep(
+        _ step: ActionStep, approvedTarget: ScreenElement?, approvedDropTarget: ScreenElement?, approvedApplication: AppRef?,
+        openURLWith: AppRef?, scrollPoint: Point?
+    ) async -> ActionExecutionResult {
+        approvedTargets.append(approvedTarget)
+        scrollPoints.append(scrollPoint)
+        return await executeStep(step, approvedTarget: approvedTarget)
     }
 
     func executeStep(_ step: ActionStep, approvedTarget: ScreenElement?) async -> ActionExecutionResult {

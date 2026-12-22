@@ -137,8 +137,8 @@ struct InvokedRouter: TurnRouter, InvocationFastPathProviding, DirectTextWriting
 
     var invocationFastPath: FastPathEngine { engine.fastPath }
 
-    func needsNoScreen(_ transcript: Transcript, context: RoutingContext) -> Bool {
-        transcript.isFinal && engine.needsNoScreen(transcript, context: context)
+    func screenNeed(_ transcript: Transcript, context: RoutingContext) -> ScreenNeed {
+        transcript.isFinal ? engine.screenNeed(transcript, context: context) : .wholeScreen
     }
 
     /// Direct writing uses the planner's own split and text model, fallback and limits included.

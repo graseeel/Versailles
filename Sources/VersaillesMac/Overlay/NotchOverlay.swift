@@ -177,9 +177,15 @@ public final class NotchOverlay: Overlay {
         guard let detail, !detail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         switch state {
         case .error: return errorReadableDuration
-        case .interrupted: return explanationReadableDuration
+        case .interrupted: return isQuestion(state, detail) ? errorReadableDuration : explanationReadableDuration
         default: return nil
         }
+    }
+
+    /// The assistant asked something back: read whole, for as long as an error, but with the neutral icon and nothing
+    /// to try again.
+    nonisolated static func isQuestion(_ state: AgentState, _ detail: String?) -> Bool {
+        state == .interrupted && detail?.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?") == true
     }
 
     /// What the pill shows now (tests).
@@ -316,7 +322,7 @@ public final class NotchOverlay: Overlay {
         let now = CACurrentMediaTime()
         lastAnchor = layout.anchor
         var desired = detail == nil ? state.pillWidth : max(state.pillWidth, 350)
-        if state == .error { desired = 396 + controls.width }
+        if state == .error || Self.isQuestion(state, detail) { desired = 396 + controls.width }
         if case .confirmation(let summary) = controls {
             let font = NSFont.systemFont(ofSize: 15, weight: .semibold)
             let labelWidth = (summary as NSString).size(withAttributes: [.font: font]).width

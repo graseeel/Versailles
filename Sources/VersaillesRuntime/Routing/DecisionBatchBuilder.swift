@@ -13,6 +13,8 @@ import VersaillesProviders
 ///    A request made with the shortcut or the keyboard (`RequestOrigin.isDeliberate`) is for the assistant by
 ///    construction: (1) is not asked and `not_for_me` is not offered, so the model cannot drop it as conversation.
 /// 3. `target_box` (box) — only for screenshot-guided utterances
+/// 4. `target_visible` (noul) — asked with the box, in the same call: is that target on the screen at all? A box
+///    question always gets a box, so without this any request became a click (`TargetClickCheck`)
 ///
 /// Evidence: the utterance text (`utterance`), the serialized snapshot
 /// (`snapshot`, when present), the screenshot (`screen_img`, when present)
@@ -28,9 +30,12 @@ import VersaillesProviders
 public struct DecisionBatchBuilder: Sendable {
     /// Redactor applied to every text evidence channel.
     public var privacyRedactor: PrivacyRedactor
+    /// What a located box must pass before it becomes a click.
+    public var clickCheck: TargetClickCheck
 
-    public init(privacyRedactor: PrivacyRedactor = PrivacyRedactor()) {
+    public init(privacyRedactor: PrivacyRedactor = PrivacyRedactor(), clickCheck: TargetClickCheck = TargetClickCheck()) {
         self.privacyRedactor = privacyRedactor
+        self.clickCheck = clickCheck
     }
 
     /// Evidence keys used in the batch request.
@@ -48,6 +53,7 @@ public struct DecisionBatchBuilder: Sendable {
         public static let addressed = "addressed"
         public static let route = "route"
         public static let targetBox = "target_box"
+        public static let targetVisible = "target_visible"
         public static let clickTarget = "click_target"
     }
 
@@ -126,9 +132,16 @@ public struct DecisionBatchBuilder: Sendable {
                 instructions: "Locate the UI element the utterance refers to in the screenshot evidence.",
                 kind: .box(imageEvidenceKey: EvidenceKey.screenImage)
             )
+            questions[QuestionKey.targetVisible] = DecisionQuestion(
+                instructions: Self.targetVisibleQuestion,
+                criteria: "Respond with a calibrated probability.",
+                kind: .noul
+            )
         }
         return DecisionRequest(evidence: evidence, questions: questions)
     }
+
+    static let targetVisibleQuestion = "The exact UI element that `utterance` asks to act on is visible in the screenshot right now, and a single click on it does what `utterance` asks. False when it names an app, site, folder, tab or control that is not shown, or when only something related or similarly named is shown."
 
     /// Steps for a request the screen settles alone, with no decision call: a clear ordinal ("clica no primeiro
     /// resultado": the Nth title of the page's main list) or a search with no site named ("pesquisa X": the
@@ -174,8 +187,11 @@ public struct DecisionBatchBuilder: Sendable {
     /// convention as `ScreenFrame.frameInPoints`). Without it, a located box
     /// cannot be turned into a global click point, so a `local_command` goes
     /// to the planner and never clicks blind.
+    ///
+    /// `requestText` is what the person asked, for the words under the point (`TargetClickCheck`).
     public func steps(
         from response: DecisionResponse,
+        requestText: String,
         snapshot: AccessibilitySnapshot?,
         screenImageFrameInPoints: Rect? = nil,
         snapshotGeneration: UInt64? = nil,
@@ -198,6 +214,7 @@ public struct DecisionBatchBuilder: Sendable {
         case RouteOption.localCommand:
             guard let steps = decisionSteps(
                 from: response,
+                requestText: requestText,
                 snapshot: snapshot,
                 screenImageFrameInPoints: screenImageFrameInPoints,
                 snapshotGeneration: snapshotGeneration
@@ -214,19 +231,25 @@ public struct DecisionBatchBuilder: Sendable {
 
     /// Builds steps from a `local_command` verdict: a click on the located
     /// box center, converted to a global point, when the model located the
-    /// target. Nil means no reliable target and therefore no executable
-    /// local command.
+    /// target and `clickCheck` lets it through. Nil means no reliable target
+    /// and therefore no executable local command.
     private func decisionSteps(
         from response: DecisionResponse,
+        requestText: String,
         snapshot: AccessibilitySnapshot?,
         screenImageFrameInPoints: Rect?,
         snapshotGeneration: UInt64?
     ) -> [ActionStep]? {
         guard let answer = response.answers[QuestionKey.targetBox],
-              case let .box(rect, _) = answer,
-              let point = Self.globalPoint(fromNormalizedBox: rect, frameInPoints: screenImageFrameInPoints) else {
+              case let .box(rect, boxConfidence) = answer,
+              let located = Self.globalPoint(fromNormalizedBox: rect, frameInPoints: screenImageFrameInPoints) else {
             return nil
         }
+        var visible: Double?
+        if case let .noul(probability)? = response.answers[QuestionKey.targetVisible] { visible = probability }
+        guard let point = clickCheck.clickPoint(
+            for: requestText, at: located, visible: visible, boxConfidence: boxConfidence, on: snapshot
+        ) else { return nil }
         let action: Action = .click(target: .point(point), button: .left, count: 1)
         let provenance = StepProvenance(
             referencedElementIDs: [],

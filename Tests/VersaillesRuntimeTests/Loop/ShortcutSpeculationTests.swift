@@ -246,6 +246,7 @@ struct ShortcutSpeculationTests {
         FakeDecisionProvider(
             answers: resolves
                 ? ["route": .choice(key: "local_command", scores: ["local_command": 0.9]),
+                   "target_visible": .noul(0.97),
                    "target_box": .box(Rect(x: 0.1, y: 0.2, width: 0.2, height: 0.1), confidence: 0.9)]
                 : ["route": .choice(key: "agent_task", scores: ["agent_task": 0.9])],
             capabilities: [.decisionNoul, .decisionChoice, .decisionBox, .imageInput])

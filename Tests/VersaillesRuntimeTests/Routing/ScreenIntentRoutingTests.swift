@@ -167,6 +167,7 @@ struct ScreenIntentRoutingTests {
             "addressed": .noul(0.99),
             "route": .choice(key: "local_command", scores: ["local_command": 0.9]),
             // Normalized box centred at (0.5, 0.505) of an 800×1000 frame: (400, 505), inside s2.
+            "target_visible": .noul(0.97),
             "target_box": .box(Rect(x: 0.45, y: 0.5, width: 0.1, height: 0.01), confidence: 0.9)
         ])
         let router = TurnRouterEngine(decisionProvider: provider)

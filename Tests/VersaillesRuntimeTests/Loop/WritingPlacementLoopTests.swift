@@ -102,7 +102,7 @@ struct WritingPlacementLoopTests {
         // The answer goes on with the question as it was shown (M17).
         await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("nome João Teste"))
         _ = await waitUntil { await harness.coordinator.state == .idle }
-        let shown = await harness.overlay.states.filter { $0.0 == .error }.compactMap(\.1)
+        let shown = await harness.overlay.states.filter { $0.0 == .interrupted }.compactMap(\.1)
         await harness.coordinator.stop()
         return (shown, rounds.calls)
     }
@@ -138,7 +138,7 @@ struct WritingPlacementLoopTests {
         )
         await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("conecta no Wi-Fi da sala"))
         _ = await waitUntil { await harness.coordinator.state == .idle }
-        let shown = await harness.overlay.states.filter { $0.0 == .error }.compactMap(\.1)
+        let shown = await harness.overlay.states.filter { $0.0 == .interrupted }.compactMap(\.1)
         #expect(shown.first == "Qual senha do Wi-Fi devo usar?")
         await harness.coordinator.stop()
     }

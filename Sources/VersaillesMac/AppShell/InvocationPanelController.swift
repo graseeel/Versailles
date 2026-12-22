@@ -275,8 +275,8 @@ public final class InvocationPanelController {
     private var sessionStoppedBehindFailure = false
     /// The assistant's question written over the typing field, waiting for the answer: no idle timeout meanwhile.
     private var pendingQuestion: String?
-    /// The last words the session wrote on its pill as an error while a typed request ran. A question asked back
-    /// comes that way (`.error` with the question), and the end of the turn says whether it was one.
+    /// The last words the session wrote on its pill as a notice while a typed request ran. A question asked back
+    /// comes that way (`.interrupted` with the question), and the end of the turn says whether it was one.
     private var submissionMessage: String?
     /// `voiceNotNeeded` already ran for this opening.
     private var voiceReleased = false
@@ -1323,7 +1323,7 @@ public final class InvocationPanelController {
     /// interruption is written in it as information; the hold goes on, and only the release ends it. A confirmation
     /// is never taken: it must be seen.
     public func absorbSessionState(_ state: AgentState, detail: String?) -> Bool {
-        if isOpen, case .submitting(.text) = session?.state, state == .error,
+        if isOpen, case .submitting(.text) = session?.state, state == .error || state == .interrupted,
            let detail, !detail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             submissionMessage = detail
         }

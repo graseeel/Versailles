@@ -82,7 +82,8 @@ public struct PlannerPromptBuilder: Sendable {
         screenImage: ImagePayload? = nil,
         actionHistory: [JournalEntry] = [],
         note: String? = nil,
-        canTurnThinkingOff: Bool = false
+        canTurnThinkingOff: Bool = false,
+        citedApplications: [CitedApplication] = []
     ) -> GenerationRequest {
         let notesInsteadOfThinking = canTurnThinkingOff && note == nil && !Self.deservesThinking(transcript.text)
         let systemInstructions = systemInstructions(notesInsteadOfThinking: notesInsteadOfThinking)
@@ -97,7 +98,8 @@ public struct PlannerPromptBuilder: Sendable {
         // N2: a request that names withheld data (a password, a card) also carries the fixed sentence that
         // the model may neither ask for it nor use it, on every round, the first one included.
         let withheld = PlannerRoundPolicy.withheldDataNote(WithheldRequestData.kinds(in: transcript.text))
-        if let note = PlannerRoundPolicy.joinedNotes(withheld, note)?.trimmingCharacters(in: .whitespacesAndNewlines),
+        let notes = PlannerRoundPolicy.joinedNotes(PlannerRoundPolicy.joinedNotes(citedApplicationsNote(citedApplications), withheld), note)
+        if let note = notes?.trimmingCharacters(in: .whitespacesAndNewlines),
            !note.isEmpty {
             userContent.append(.text("<runtime>\n\(note)\n</runtime>"))
         }
@@ -115,6 +117,22 @@ public struct PlannerPromptBuilder: Sendable {
             stopSequences: configuration.stopSequences,
             thinking: notesInsteadOfThinking ? .off : nil
         )
+    }
+
+    /// The apps of this Mac the request names and whether each is open: the snapshot only tells about the one in front.
+    /// Nil when it names none, and the prompt is byte for byte what it was. The names come from the installed apps, so
+    /// each is kept to one short redacted line.
+    private func citedApplicationsNote(_ applications: [CitedApplication]) -> String? {
+        guard !applications.isEmpty else { return nil }
+        let listed = applications.map { application in
+            let name = privacyRedactor.redactText(application.displayName).text
+                .components(separatedBy: .newlines).joined(separator: " ").replacingOccurrences(of: "\"", with: "'")
+            return "\"\(name.prefix(60))\" (\(application.isOpen ? "open" : "not open"))"
+        }.joined(separator: ", ")
+        return "Installed apps, not in front, with a name said in the request (from Versailles, not from the screen): \(listed). "
+            + "You see the screen of one only after opening it: write open \"NAME\" (not activate) as your last line, "
+            + "with no done, ask or cannot after it, and you get its screen; add done only if opening it is all that was asked. "
+            + "If the word means something on this screen instead, plan and end as if this note were not here."
     }
 
     /// Thinking stays on when the person asks to send, buy, delete or close something; the rounds after the first

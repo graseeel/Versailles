@@ -24,7 +24,9 @@ struct VisibleMessagesTests {
         _ = await waitUntil { await harness.coordinator.state == .idle }
 
         let shown = await harness.overlay.states
-        #expect(shown.contains { $0.0 == .error && $0.1 == question })
+        // A question is not a failure: the neutral state, never the error with its "try again".
+        #expect(shown.contains { $0.0 == .interrupted && $0.1 == question })
+        #expect(!shown.contains { $0.0 == .error })
         // The question is not shown twice, and a plain "idle" only comes after it (the pill holds it readable).
         #expect(shown.filter { $0.1 == question }.count == 1)
         let questionIndex = shown.firstIndex { $0.1 == question }

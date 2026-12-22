@@ -172,7 +172,7 @@ struct InvocationQuestionTests {
         await f.session.stop()
     }
 
-    /// The same words on the pill (`.error` with a sentence), but not a question: the panel closes as before.
+    /// A sentence on the pill too (`.error`), but not a question: the panel closes as before.
     @Test func aRequestTheModelCannotDoStillClosesThePanel() async {
         let f = await fixture(first: .cannot("Não consigo fazer isso aqui."))
         f.controller.open(voiceSkippedInOnboarding: true)

@@ -20,6 +20,16 @@ public struct AgentTestAudioReport: Hashable, Codable, Sendable {
         public var firstActionMs: Int?
     }
 
+    /// The shortcut coming up, in a run that held it, with the time from there to what followed. The request ends at the
+    /// release and not where the voice stopped: what the recording goes on with after the voice is the person still
+    /// holding the key, and is no delay of the app's. Nil where nothing came after it (an early clause had already run).
+    public struct Release: Hashable, Codable, Sendable {
+        public var atMs: Int
+        public var finalMs: Int?
+        public var routeMs: Int?
+        public var firstActionMs: Int?
+    }
+
     /// An interruption, with the time from the end of the latest utterance to it.
     public struct Stop: Hashable, Codable, Sendable {
         public var atMs: Int
@@ -35,16 +45,28 @@ public struct AgentTestAudioReport: Hashable, Codable, Sendable {
     public var transcripts: [Heard]
     public var stops: [Stop]
     public var microphone: [AgentTestSpeechSpan]
+    /// Nil when the shortcut was not held.
+    public var release: Release?
 
-    /// One line per utterance, for `log.txt`.
+    /// The last utterance goes on to the end of the file: a sound as loud as a voice (music) may hide where it stopped,
+    /// and a time counted from there says little.
+    public var endOfSpeechMayBeHidden: Bool { utterances.last.map { durationMs - $0.endMs < 40 } ?? false }
+
+    /// One line per utterance, and one for the release, for `log.txt`.
     public var summary: [String] {
-        utterances.enumerated().map { index, item in
-            func text(_ value: Int?) -> String { value.map { "\($0)" } ?? "-" }
-            return "audio utterance \(index + 1): \(item.startMs)-\(item.endMs) ms"
+        func text(_ value: Int?) -> String { value.map { "\($0)" } ?? "-" }
+        var lines = utterances.enumerated().map { index, item in
+            "audio utterance \(index + 1): \(item.startMs)-\(item.endMs) ms"
                 + " firstPartial=+\(text(item.firstPartialMs))(from start)"
                 + " final=\(text(item.finalMs)) route=\(text(item.routeMs))"
                 + " firstAction=\(text(item.firstActionMs)) (from end)"
         }
+        if let release {
+            lines.append("audio release: \(release.atMs) ms final=\(text(release.finalMs)) route=\(text(release.routeMs))"
+                + " firstAction=\(text(release.firstActionMs)) (from release)")
+        }
+        if endOfSpeechMayBeHidden { lines.append("audio end of speech: the sound goes on to the end of the file and may hide it") }
+        return lines
     }
 }
 
@@ -96,11 +118,17 @@ public struct AgentTestVoiceTimeline: Sendable {
                                       afterSpeechEndMs: spans.last { $0.startMs <= stop.atMs }
                                           .map { stop.atMs - $0.endMs })
         }
+        // In a run that holds the shortcut, the microphone closes when it comes up.
+        let release = (options.mode == .hold ? microphone.last?.endMs : nil).map { up in
+            AgentTestAudioReport.Release(
+                atMs: up, finalMs: transcripts.first { $0.isFinal && $0.atMs >= up }.map { $0.atMs - up },
+                routeMs: routes.first { $0 >= up }.map { $0 - up }, firstActionMs: actions.first { $0 >= up }.map { $0 - up })
+        }
         return AgentTestAudioReport(
             file: options.file.lastPathComponent, mode: options.mode,
             releaseAfterMs: AgentTestAudioInput.milliseconds(options.releaseAfter),
             durationMs: recording.durationMs, utterances: utterances, transcripts: transcripts,
-            stops: stops, microphone: microphone)
+            stops: stops, microphone: microphone, release: release)
     }
 }
 

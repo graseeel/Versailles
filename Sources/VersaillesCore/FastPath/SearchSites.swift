@@ -20,12 +20,15 @@ public struct SearchSite: Sendable, Hashable {
     /// The page "entra no <site>" opens.
     public var home: URL
     public var page: Page
+    /// Its results are videos that play when pressed: where something named is played when no place is said.
+    public var playsVideo: Bool
 
-    public init(names: [String], home: String, page: Page) {
+    public init(names: [String], home: String, page: Page, playsVideo: Bool = false) {
         self.names = names
         // A table row is fixed text: a wrong address is a mistake of the table, caught by its tests.
         self.home = URL(string: home) ?? URL(fileURLWithPath: "/")
         self.page = page
+        self.playsVideo = playsVideo
     }
 
     /// The site's search page for `query`, or nil when the text leaves nothing to search.
@@ -62,7 +65,7 @@ public enum SearchSites {
     public static let standard: [SearchSite] = [
         SearchSite(
             names: ["YouTube", "You Tube"], home: "https://www.youtube.com",
-            page: .queryItem(base: "https://www.youtube.com/results", name: "search_query")
+            page: .queryItem(base: "https://www.youtube.com/results", name: "search_query"), playsVideo: true
         ),
         SearchSite(
             names: ["Google"], home: "https://www.google.com",

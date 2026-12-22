@@ -1420,7 +1420,11 @@ public actor SessionCoordinator {
         }
         guard router.needsNoScreen(transcript, context: context) else { return nil }
         let started = timeSource.now()
-        guard let glance = await dependencies.observer.glance() else {
+        guard let glance = await dependencies.observer.glance(),
+              // A player in front is where the person listens: the screen is read, as for any other request.
+              PlayByName.read(transcript, front: nil) == nil
+              || PlayByName.read(transcript, front: glance.snapshot.app, windowTitle: glance.snapshot.windowTitle) != nil
+        else {
             diagnose("glance used=no")
             return nil
         }
@@ -2025,6 +2029,12 @@ public actor SessionCoordinator {
             await transition(to: .idle, detail: nil, expectedGeneration: generation)
             return nil
         }
+        if let step = steps.first, step.rationale == PlayByName.rationale,
+           let play = PlayByName.read(transcript, front: nil) {
+            await playNamed(play, opening: step, transcript: transcript, turnDeadline: turnDeadline,
+                            executedSteps: &executedSteps, generation: generation)
+            return nil
+        }
         // The tab a close by name is about, as it was on the screen the request was routed from.
         let tabToClose = steps.contains { $0.rationale == TabCommands.closeRationale }
             ? elementPressed(by: steps.first?.action) : nil
@@ -2119,6 +2129,134 @@ public actor SessionCoordinator {
         await emitTiming(stage: .turnFinished, detail: "done")
         await transition(to: .idle, detail: nil, expectedGeneration: generation)
         return nil
+    }
+
+    // MARK: - Play by name
+
+    /// Opens the video search, presses the result that carries the name and waits for the sound (`PlayByName`), with
+    /// no model. What is not clear goes to the planner with the page already open. Every wait ends with the turn.
+    private func playNamed(
+        _ play: PlayByName, opening: ActionStep, transcript: Transcript,
+        turnDeadline: ContinuousClock.Instant, executedSteps: inout Int, generation: UInt64
+    ) async {
+        let soundBefore = await dependencies.mediaPlayback?.isAudioPlaying()
+        if !wasDoneWhileSpeaking(opening) {
+            let opened = await runSingleStep(
+                opening, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation,
+                reobserveAfter: false)
+            guard await goesOn(after: opened, generation: generation) else { return }
+        }
+
+        var watch = PlayByName.Watch(play)
+        let ceiling = min(turnDeadline, timeSource.now().advanced(by: PlayByName.resultsWait))
+        var chosen: ScreenElement?
+        var readings = 0
+        watching: while canContinueGeneration(generation) {
+            if let update = try? await dependencies.observer.readNow(), canContinueGeneration(generation) {
+                currentObservation = update
+                readings += 1
+                switch watch.read(update.snapshot) {
+                case let .chosen(element):
+                    chosen = element
+                    break watching
+                case .none:
+                    break watching
+                case .waiting:
+                    break
+                }
+            }
+            guard timeSource.now() < ceiling,
+                  (try? await timeSource.sleep(timeSource.now().advanced(by: PlayByName.pollInterval))) != nil
+            else { break }
+        }
+        guard canContinueGeneration(generation) else { return }
+        diagnose("play by name chosen=\(chosen == nil ? "no" : "yes") readings=\(readings)")
+        guard let chosen else {
+            await handOffToPlanner(transcript: transcript, turnDeadline: turnDeadline, executedSteps: &executedSteps,
+                                   generation: generation, note: PlayByName.resultsNote)
+            return
+        }
+
+        let results = currentObservation?.snapshot
+        let pressed = await runSingleStep(
+            step(on: .click(target: .element(chosen.id), button: .left, count: 1), origin: .planner),
+            turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation, reobserveAfter: false)
+        // The press did not happen (the page moved under the choice, say) and nothing refused it: the screen as it
+        // is now is the model's.
+        if case .failure(_, _, _, false) = pressed {
+            _ = await readScreenAnew(generation: generation)
+            guard canContinueGeneration(generation) else { return }
+            await handOffToPlanner(transcript: transcript, turnDeadline: turnDeadline, executedSteps: &executedSteps,
+                                   generation: generation, note: PlayByName.resultsNote)
+            return
+        }
+        guard await goesOn(after: pressed, generation: generation) else { return }
+        // Nil: the system cannot say what sounds, and the press is taken as it is.
+        if let soundBefore {
+            var playing = await playbackStarted(
+                soundBefore: soundBefore, screenBefore: results, acted: true, turnDeadline: turnDeadline,
+                generation: generation, wait: PlayByName.startWait)
+            if !playing, canContinueGeneration(generation), await readScreenAnew(generation: generation),
+               let snapshot = currentObservation?.snapshot {
+                // A video that did not start by itself: its own play button, once. Only on a page that is no
+                // longer the results.
+                let buttons = ScreenIntentResolver.buttons(in: snapshot.elements, named: ScreenControlVocabulary.play)
+                    .filter { $0.frame.map { $0.size.width > 0 && $0.size.height > 0 } == true }
+                if buttons.count == 1, snapshot.windowTitle != results?.windowTitle {
+                    let again = await runSingleStep(
+                        step(on: .performElementAction(buttons[0].id, name: "AXPress"), origin: .planner),
+                        turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation,
+                        reobserveAfter: false)
+                    guard await goesOn(after: again, generation: generation) else { return }
+                }
+                // A page still opening gets its time too.
+                playing = await playbackStarted(
+                    soundBefore: soundBefore, screenBefore: results, acted: true, turnDeadline: turnDeadline,
+                    generation: generation)
+            }
+            guard canContinueGeneration(generation) else { return }
+            if !playing {
+                _ = await readScreenAnew(generation: generation)
+                guard canContinueGeneration(generation) else { return }
+                await handOffToPlanner(
+                    transcript: transcript, turnDeadline: turnDeadline, executedSteps: &executedSteps,
+                    generation: generation, note: PlaybackRequest.note)
+                return
+            }
+        }
+        guard canContinueGeneration(generation) else { return }
+        launchDetachedTeardownIfActive(generation: generation)
+        await emitTiming(stage: .turnFinished, detail: "done")
+        await transition(to: .idle, detail: nil, expectedGeneration: generation)
+    }
+
+    /// A step on the screen in hand.
+    private func step(on action: Action, origin: ActionOrigin) -> ActionStep {
+        ActionStep(
+            id: UUID(), action: action, origin: origin,
+            provenance: TurnRouterEngine.provenance(
+                for: action, snapshot: currentObservation?.snapshot, snapshotGeneration: currentObservation?.generation))
+    }
+
+    /// Whether the request goes on after a step of its own; when not, the turn is ended here as the step asks.
+    private func goesOn(after result: StepFlowResult, generation: UInt64) async -> Bool {
+        switch result {
+        case .continueTurn:
+            return true
+        case .stopTurnInterrupted:
+            launchDetachedTeardownIfActive(generation: generation)
+        case .stopTurnCleanly, .stopTurnLimitReached:
+            launchDetachedTeardownIfActive(generation: generation)
+            await emitTiming(stage: .turnFinished, detail: result.isStopTurnLimitReached ? "limit" : "stopped")
+            await transition(to: .idle, detail: nil, expectedGeneration: generation)
+        case let .failure(_, userMessage, _, _):
+            launchDetachedTeardownIfActive(generation: generation)
+            await presentFailure(userMessage, generation: generation)
+            guard canContinueGeneration(generation) else { return false }
+            await emitTiming(stage: .turnFinished, detail: "failed")
+            await transition(to: .idle, detail: nil, expectedGeneration: generation)
+        }
+        return false
     }
 
     /// The element of the screen in hand that `action` presses.
@@ -3032,12 +3170,12 @@ public actor SessionCoordinator {
         diagnose("page results=\(previous)")
     }
 
-    /// Whether what was asked plays, giving it `PlaybackRequest.soundWait` to start.
+    /// Whether what was asked plays, giving it `wait` to start.
     private func playbackStarted(
         soundBefore: Bool, screenBefore: AccessibilitySnapshot?, acted: Bool,
-        turnDeadline: ContinuousClock.Instant, generation: UInt64
+        turnDeadline: ContinuousClock.Instant, generation: UInt64, wait: Duration = PlaybackRequest.soundWait
     ) async -> Bool {
-        let ceiling = min(turnDeadline, timeSource.now().advanced(by: PlaybackRequest.soundWait))
+        let ceiling = min(turnDeadline, timeSource.now().advanced(by: wait))
         while canContinueGeneration(generation) {
             let soundNow = await dependencies.mediaPlayback?.isAudioPlaying()
             if soundBefore { _ = await readScreenAnew(generation: generation) }

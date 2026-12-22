@@ -50,6 +50,20 @@ struct ReadinessTests {
         #expect(await Self.glance(elements: [dialog]) == nil)
     }
 
+    /// Watching a page arrive: each call reads the tree again, however recent the last reading, and may be acted on.
+    @Test func readingNowNeverHandsOutTheLastOne() async throws {
+        let observer = ScreenObserver(
+            accessibilityReader: ReadinessReader(front: Self.notes, elements: [Self.window], focus: nil),
+            screenSource: NoScreen(), configuration: ScreenObserverConfiguration())
+        let first = try await observer.readNow()
+        let second = try await observer.readNow()
+        let firstGeneration = try #require(first.generation)
+        #expect(try #require(second.generation) > firstGeneration)
+        try await observer.validateElementReferences(
+            in: .performElementAction(Self.window.id, name: "AXPress"), generation: try #require(second.generation))
+        await observer.stop()
+    }
+
     private func isReady(_ readiness: StepReadiness?) -> Bool {
         if case .ready = readiness { true } else { false }
     }

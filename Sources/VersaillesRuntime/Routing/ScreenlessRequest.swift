@@ -45,6 +45,11 @@ extension TurnRouterEngine: ScreenlessRouting {
         let decision = fastPath.evaluate(
             transcript: transcript, sessionOpen: context.sessionOpen, snapshot: nil,
             lastActionLine: RouterSessionContext(context).lastActionLine)
+        // A named thing to play opens its search whatever is on screen (`PlayByName`), unless a player is in front.
+        if decision.route != .ignore, decision.clarification == nil, !decision.stop, decision.intent == nil,
+           let play = PlayByName.read(transcript, front: nil), play.namesTheKind, play.covers(decision.actions) {
+            return true
+        }
         guard decision.route == .local, decision.clarification == nil, !decision.stop else { return false }
         if let intent = decision.intent {
             return decision.actions.isEmpty && ScreenlessRequest.allows(

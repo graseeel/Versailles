@@ -535,6 +535,19 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
         return try await value(of: task, operationID: operationID)
     }
 
+    public func readNow() async throws -> ObservationUpdate {
+        try throwIfStopped()
+        invalidateLatestGeneration()
+        inflightObservation?.task.cancel()
+        inflightObservation = nil
+        // With its number and owners, as any reading a step may point at.
+        let read = try await currentDetailedObservation()
+        var update = read.update
+        update.generation = read.generation
+        update.metadata = read.metadata
+        return update
+    }
+
     public func reobserve(after action: Action) async throws -> ObservationUpdate {
         try await reobserveDetailed(after: action).update
     }

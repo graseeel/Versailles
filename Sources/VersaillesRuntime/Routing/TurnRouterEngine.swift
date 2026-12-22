@@ -1136,7 +1136,7 @@ extension TurnRouterEngine: TurnRouter {
             snapshotGeneration: context.snapshotGeneration,
             screenImageFrameInPoints: context.screenImageFrameInPoints,
             observationMetadata: context.observationMetadata,
-            pictureCheck: context.pictureCheck
+            pictureCheck: context.pictureCheck, audioPlaying: context.audioPlaying
             // `RoutingContext.observationMetadata` is
             // forwarded as-is: secure/hidden element ids of THIS observation,
             // used by `DecisionBatchBuilder` to omit placeholder text of
@@ -1439,7 +1439,7 @@ extension TurnRouterEngine {
             return .steps(steps, metrics: metrics, route: .local)
         }
 
-        switch ScreenIntentResolver().resolve(intent, on: snapshot) {
+        switch ScreenIntentResolver().resolve(intent, on: snapshot, audioPlaying: context.audioPlaying) {
         case .notScreenResolvable:
             return nil
         case let .actions(actions):

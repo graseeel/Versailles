@@ -47,13 +47,16 @@ public protocol MenuCommandPressing: Sendable {
 public struct ScreenIntentResolver: Sendable {
     public init() {}
 
-    public func resolve(_ intent: ScreenIntent, on snapshot: AccessibilitySnapshot?) -> ScreenIntentResolution {
+    /// `audioPlaying`: whether another process is sending sound out right now; nil when that cannot be known.
+    public func resolve(
+        _ intent: ScreenIntent, on snapshot: AccessibilitySnapshot?, audioPlaying: Bool? = nil
+    ) -> ScreenIntentResolution {
         let elements = snapshot?.elements ?? []
         switch intent {
         case let .fullScreen(enter):
             return fullScreen(enter: enter, elements: elements)
         case let .media(command):
-            return media(command, elements: elements)
+            return media(command, elements: elements, audioPlaying: audioPlaying)
         case let .seek(fraction):
             return seek(fraction: fraction, elements: elements)
         case .leaveMedia:
@@ -100,7 +103,21 @@ public struct ScreenIntentResolver: Sendable {
         return .menu(titles: Self.fullScreenMenuTitles(enter: enter), fallback: [fallback])
     }
 
-    private func media(_ command: ScreenIntent.MediaCommand, elements: [ScreenElement]) -> ScreenIntentResolution {
+    /// Whether something is playing that a bare "pausa" may pause: the screen offers Pause, a tab other than
+    /// the one in front says it is sounding, or the system says some app is sending sound out.
+    public static func somethingIsPlaying(on snapshot: AccessibilitySnapshot?, audioPlaying: Bool?) -> Bool {
+        let elements = snapshot?.elements ?? []
+        return audioPlaying == true || !buttons(in: elements, named: ScreenControlVocabulary.pause).isEmpty
+            || anotherTabIsSounding(elements)
+    }
+
+    /// Which player: what is sounding wins over what is muted or plays by itself in a feed. When the one on
+    /// screen is muted, or a tab behind is the one sounding, the system's media key goes to the active media
+    /// session. The key toggles, so it is only pressed with a sign that something is playing (or, with no
+    /// player on screen at all, when that cannot be known).
+    private func media(
+        _ command: ScreenIntent.MediaCommand, elements: [ScreenElement], audioPlaying: Bool?
+    ) -> ScreenIntentResolution {
         let pause = Self.buttons(in: elements, named: ScreenControlVocabulary.pause)
         let play = Self.buttons(in: elements, named: ScreenControlVocabulary.play)
         func pressOne(_ buttons: [ScreenElement]) -> ScreenIntentResolution? {
@@ -108,11 +125,18 @@ public struct ScreenIntentResolver: Sendable {
             if buttons.count > 1 { return .needsDecision(candidates: buttons.map(\.id)) }
             return nil
         }
+        let tabBehind = Self.anotherTabIsSounding(elements)
+        let muted = !Self.buttons(in: elements, named: ScreenControlVocabulary.unmute).isEmpty
         switch command {
         case .pause:
+            // The one on screen is not what is heard: a tab behind, a muted video, or two that offer Pause.
+            if tabBehind || (audioPlaying == true && (muted || pause.count > 1)) { return .actions([Self.mediaKey]) }
             if let resolved = pressOne(pause) { return resolved }
-            if !play.isEmpty { return .alreadyDone }
+            if !play.isEmpty || audioPlaying == false { return .alreadyDone }
         case .play:
+            // Something is heard already: the key would pause it.
+            if tabBehind { return .alreadyDone }
+            if muted, let audioPlaying { return audioPlaying ? .alreadyDone : .actions([Self.mediaKey]) }
             if let resolved = pressOne(play) { return resolved }
             if !pause.isEmpty { return .alreadyDone }
         case .playPause:
@@ -160,6 +184,15 @@ public struct ScreenIntentResolver: Sendable {
         "AXFullScreenButton", "AXZoomButton", "AXCloseButton", "AXMinimizeButton"
     ]
 
+    /// A browser marks a sounding tab in the tab's accessible name. One that is not the selected tab means
+    /// what is heard is behind the page in front.
+    static func anotherTabIsSounding(_ elements: [ScreenElement]) -> Bool {
+        elements.contains { element in
+            (element.role == .tab || element.role == .radio) && !element.isSelected && element.value != "1"
+                && ScreenControlVocabulary.mentions(ScreenControlVocabulary.soundingTabWords, in: names(of: element))
+        }
+    }
+
     /// Enabled buttons whose accessible name, once normalized, is exactly one of `names`.
     static func buttons(in elements: [ScreenElement], named vocabulary: Set<String>) -> [ScreenElement] {
         elements.filter { element in
@@ -201,6 +234,15 @@ enum ScreenControlVocabulary {
     static let pause: Set<String> = ["pausar", "pausa", "pause"]
     static let play: Set<String> = ["reproduzir", "tocar", "play"]
     static let back: Set<String> = ["voltar", "back", "go back"]
+    /// The button a muted player offers.
+    static let unmute: Set<String> = [
+        "ativar som", "ativar o som", "ativar audio", "ativar o audio", "reativar som", "reativar o som",
+        "unmute", "turn on sound", "turn sound on"
+    ]
+    static let soundingTabWords: [String] = [
+        "audio playing", "playing audio", "reproduzindo audio", "reproducao de audio", "audio em reproducao",
+        "tocando audio"
+    ]
     static let progressWords: [String] = [
         "progresso", "progress", "seek", "posicao", "position", "timeline", "linha do tempo", "reproducao",
         "playback", "scrubber", "tempo", "time", "duracao", "duration",

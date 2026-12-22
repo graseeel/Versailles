@@ -159,6 +159,23 @@ struct HeldStopAndEscapeTests {
         for _ in 0..<50 { await Task.yield() }
     }
 
+    // MARK: - A bare pause held
+
+    /// Only the session knows whether "pausa" was for the assistant or for a player, so it gets the word.
+    @Test(arguments: ["pausa", "para", "pare"])
+    func aBarePauseHeldReachesTheSession(word: String) async {
+        let f = fixture(holdFirst: false)
+        f.controller.open(hold: true)
+        f.voice.emit(.transcript(transcript(word, final: false)))
+        f.controller.endHold(.talk)
+        f.voice.emit(.transcript(transcript(word, final: true)))
+        f.voice.emit(.endpointReached)
+        await f.screen.wait { f.screen.dismissals > 0 }
+        await settle()
+        #expect(await f.coordinator.started == [word])
+        await f.controller.shutdown()
+    }
+
     // MARK: - 3b. A stop said in the middle
 
     @Test func aStopSaidWhileATurnRunsInterruptsItAtOnceAndDropsTheClausesBeforeIt() async {

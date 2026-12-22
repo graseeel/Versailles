@@ -1,0 +1,108 @@
+import Foundation
+import VersaillesCore
+import VersaillesPlatform
+
+/// Players hide their controls while the pointer is still: the progress bar leaves the accessibility tree, and
+/// whatever is asked about it would be decided on a screen without it. This finds the player and says where the
+/// pointer goes to bring the controls back. Moving presses nothing; a click on the video would pause it.
+enum PlayerControls {
+    /// What the request wants from the player's controls.
+    enum Need: Equatable {
+        /// A position of the media: it needs the progress bar, and is never a guessed click without it.
+        case position
+        /// A position said in time ("volta 10 segundos"). Only with a player on screen: elsewhere the same
+        /// words are about something else, and are routed as before.
+        case relativePosition
+        /// The full-screen button.
+        case fullScreen(enter: Bool)
+
+        var isPosition: Bool { self == .position || self == .relativePosition }
+    }
+
+    /// Nil for everything else. Play and pause need no reveal: the media key reaches a hidden player.
+    static func need(of transcript: Transcript) -> Need? {
+        let fast = FastPathEngine().evaluate(transcript: transcript, sessionOpen: true, snapshot: nil,
+                                             lastActionLine: nil)
+        guard fast.addressed, !fast.stop else { return nil }
+        switch fast.intent {
+        case .seek: return .position
+        case let .fullScreen(enter): return .fullScreen(enter: enter)
+        case .some: return nil
+        case nil: break
+        }
+        return FastPathEngine().asksForRelativeMediaPosition(transcript) ? .relativePosition : nil
+    }
+
+    /// A play or a pause: the request for which the system is asked whether something is playing.
+    static func playsOrPauses(_ transcript: Transcript) -> Bool {
+        if case .media = FastPathEngine().evaluate(transcript: transcript, sessionOpen: true, snapshot: nil,
+                                                   lastActionLine: nil).intent { return true }
+        return false
+    }
+
+    /// Whether the snapshot lacks what `need` acts on.
+    static func isMissing(_ need: Need, in snapshot: AccessibilitySnapshot) -> Bool {
+        switch need {
+        case .position, .relativePosition:
+            // No slider that could be the progress bar; two alike are there to be chosen from.
+            guard case let .needsDecision(candidates) = ScreenIntentResolver().resolve(.seek(fraction: 0.5), on: snapshot)
+            else { return false }
+            return candidates.isEmpty
+        case let .fullScreen(enter):
+            if case .menu = ScreenIntentResolver().resolve(.fullScreen(enter: enter), on: snapshot) { return true }
+            return false
+        }
+    }
+
+    private static let playerNames = [
+        "video player", "player de video", "reprodutor de video", "media player", "reprodutor de midia", "player",
+        "reprodutor", "video",
+    ]
+    private static let minimumWidth: Double = 320
+    private static let minimumHeight: Double = 180
+
+    /// The player on screen: the largest passive surface named like one and wide like one, or else the largest
+    /// with the shape of a 16:9 video.
+    static func player(in snapshot: AccessibilitySnapshot) -> ScreenElement? {
+        func shape(_ element: ScreenElement) -> Double {
+            guard let size = element.frame?.size, size.height > 0 else { return 0 }
+            return size.width / size.height
+        }
+        func area(_ element: ScreenElement) -> Double {
+            (element.frame?.size.width ?? 0) * (element.frame?.size.height ?? 0)
+        }
+        let surfaces = snapshot.elements.filter { element in
+            guard [.group, .image, .other].contains(element.role), element.rawRole != "AXWebArea",
+                  let size = element.frame?.size else { return false }
+            return size.width >= minimumWidth && size.height >= minimumHeight
+        }
+        // A column or a whole page may carry "video" in its name too: a player is wider than it is tall.
+        let named = surfaces.filter {
+            (1.2...2.6).contains(shape($0))
+                && ScreenControlVocabulary.mentions(playerNames, in: ScreenIntentResolver.names(of: $0))
+        }
+        if let player = named.max(by: { area($0) < area($1) }) { return player }
+        return surfaces.filter { (1.70...1.85).contains(shape($0)) }.max { area($0) < area($1) }
+    }
+
+    /// The pointer goes into the player and then down to where the control bar is drawn: two moves, so there is
+    /// motion even when it was already resting there, and it ends where the controls stay up. A player scrolled
+    /// partly out of the page is aimed at where it shows.
+    static func reveal(over player: ScreenElement, in snapshot: AccessibilitySnapshot) -> [Action] {
+        guard let frame = player.frame else { return [] }
+        let page = snapshot.elements.first { $0.rawRole == "AXWebArea" }?.frame
+            ?? snapshot.elements.first { $0.role == .window }?.frame
+        let top = max(frame.minY, page?.minY ?? frame.minY)
+        let bottom = min(frame.maxY, page?.maxY ?? frame.maxY)
+        let left = max(frame.minX, page?.minX ?? frame.minX)
+        let right = min(frame.maxX, page?.maxX ?? frame.maxX)
+        guard bottom - top >= 40, right - left >= 40 else { return [] }
+        let x = left + (right - left) / 2
+        let inside = top + (bottom - top) * 0.7
+        let bar = bottom - min(30, (bottom - top) * 0.1)
+        return [.moveMouse(to: Point(x: x, y: inside)), .moveMouse(to: Point(x: x, y: bar)),
+                .wait(milliseconds: revealMilliseconds)]
+    }
+
+    static let revealMilliseconds = 300
+}

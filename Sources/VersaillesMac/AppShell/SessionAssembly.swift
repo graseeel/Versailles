@@ -363,7 +363,8 @@ public struct SessionAssembly: Sendable {
             observer: observer, voice: voice, overlay: overlay, journal: journal, eventBus: events,
             userActivity: filtered, gateContextEnrichmentProvider: gateEnrichment,
             diagnostics: { ShortcutTrace.log($0) }, frontWaiter: WorkspaceFrontApplicationWaiter(),
-            newItemMenuProbe: AXNewItemMenuProbe(), stopListener: stopListener),
+            newItemMenuProbe: AXNewItemMenuProbe(), stopListener: stopListener,
+            mediaPlayback: CoreAudioPlaybackProbe()),
             configuration: .init(silentMode: silent, reopenListeningOnAsk: reopenListeningOnAsk),
             applicationResolver: installedApplications)
     }

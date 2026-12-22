@@ -32,12 +32,16 @@ public final class ParakeetSpeechToTextProvider: SpeechToTextProvider, SpeechPre
     private let modelManager: ParakeetModelManager
     private let inference: ParakeetCoreMLInference
     private let partials: ParakeetPartialPolicy?
+    private let personalWords: @Sendable () -> PersonalWords
 
     /// `livePartials`: publish re-transcribed partials while the person speaks (see the type's note).
     /// `keepLoaded`: read at every use; true keeps the model in memory (see `VoiceModelResidency`, off by default).
+    /// `personalWords`: read when each listening starts.
     public init(modelManager: ParakeetModelManager = ParakeetModelManager(), idleTimeout: Duration = .seconds(60),
                 livePartials: Bool = true,
-                keepLoaded: @escaping @Sendable () -> Bool = { VoiceModelResidency.keepVoiceModelLoaded() }) {
+                keepLoaded: @escaping @Sendable () -> Bool = { VoiceModelResidency.keepVoiceModelLoaded() },
+                personalWords: @escaping @Sendable () -> PersonalWords = { .load() }) {
+        self.personalWords = personalWords
         self.modelManager = modelManager
         inference = ParakeetCoreMLInference(directory: modelManager.modelDirectory, idleTimeout: idleTimeout,
                                             keepLoaded: keepLoaded)
@@ -90,7 +94,7 @@ public final class ParakeetSpeechToTextProvider: SpeechToTextProvider, SpeechPre
             throw VersaillesError.unsupported("Locale \(locale) is not supported by Parakeet Ultra")
         }
         return ParakeetSpeechSession(locale: locale, format: format, providerID: rawID, inference: inference,
-                                     partials: partials)
+                                     partials: partials, words: personalWords())
     }
 }
 
@@ -128,8 +132,12 @@ protocol ParakeetTranscribing: Sendable {
     func transcribe(_ samples: [Float]) async throws -> (text: String, confidence: Double?)
     /// The same, with when each piece of the words started.
     func read(_ samples: [Float]) async throws -> ParakeetReading
+    /// The same, with the person's words where they were said.
+    func read(_ samples: [Float], words: PersonalWords) async throws -> ParakeetReading
 }
 extension ParakeetTranscribing {
+    func read(_ samples: [Float], words _: PersonalWords) async throws -> ParakeetReading { try await read(samples) }
+
     func read(_ samples: [Float]) async throws -> ParakeetReading {
         let (text, confidence) = try await transcribe(samples)
         return ParakeetReading(text: text, confidence: confidence)
@@ -142,6 +150,7 @@ actor ParakeetSpeechSession: SpeechToTextSession {
     private let format: AudioFormat
     private let providerID: String
     private let inference: any ParakeetTranscribing
+    private let words: PersonalWords
     private var samples: [Float] = []
     private var cancelled = false
     private var finalizing = false
@@ -182,12 +191,13 @@ actor ParakeetSpeechSession: SpeechToTextSession {
     nonisolated var transcripts: AsyncThrowingStream<Transcript, Error> { pair.stream }
 
     init(locale: String, format: AudioFormat, providerID: String, inference: any ParakeetTranscribing,
-         partials: ParakeetPartialPolicy? = nil, clock: any Clock<Duration> = ContinuousClock()) {
+         partials: ParakeetPartialPolicy? = nil, words: PersonalWords = PersonalWords(), clock: any Clock<Duration> = ContinuousClock()) {
         self.clock = clock
         self.locale = locale
         self.format = format
         self.providerID = providerID
         self.inference = inference
+        self.words = words
         self.partials = partials
         levels = ParakeetSpeechLevels(fixedLevel: (partials ?? .standard).speechLevel)
         if let partials { partialIntervalSamples = ParakeetPartialPolicy.samples(partials.interval) }
@@ -237,9 +247,14 @@ actor ParakeetSpeechSession: SpeechToTextSession {
         if pauses { samplesAtLastPause = samples.count }
         let snapshot = samples
         let id = utteranceID
-        partialTask = Task { [inference, clock] in
+        partialTask = Task { [inference, clock, words] in
             var result: (text: String, confidence: Double?)?
-            let took = await clock.measure { result = try? await inference.transcribe(snapshot) }
+            let took = await clock.measure {
+                if words.isEmpty { result = try? await inference.transcribe(snapshot) } else {
+                    // The same words as the final, or what was acted on early would not be what was asked.
+                    result = (try? await inference.read(snapshot, words: words)).map { ($0.text, $0.confidence) }
+                }
+            }
             self.partialFinished(result, id: id, took: took)
         }
     }
@@ -355,7 +370,9 @@ actor ParakeetSpeechSession: SpeechToTextSession {
         let started = startedAt
         utteranceID = UUID()
         startedAt = Date()
-        let task = Task { [inference] in try await inference.read(current) }
+        let task = Task { [inference, words] in
+            words.isEmpty ? try await inference.read(current) : try await inference.read(current, words: words)
+        }
         transcriptionTask = task
         defer { transcriptionTask = nil }
         do {

@@ -18,8 +18,12 @@ public final class AppleSpeechProvider: SpeechToTextProvider, SpeechPrewarming, 
     /// Backwards-compatible alias for `id.rawValue`.
     public var rawID: String { id.rawValue }
     public let supportedLocaleIdentifiers: [String]
+    private let personalWords: @Sendable () -> PersonalWords
 
-    public init(id: ProviderID = ProviderID(rawValue: "apple-speech"), displayName: String = "Apple Speech (on-device)") {
+    /// `personalWords`: read when each listening starts.
+    public init(id: ProviderID = ProviderID(rawValue: "apple-speech"), displayName: String = "Apple Speech (on-device)",
+                personalWords: @escaping @Sendable () -> PersonalWords = { .load() }) {
+        self.personalWords = personalWords
         self.id = id
         self.displayName = displayName
         self.supportedLocaleIdentifiers = AppleSpeechLocales.supported
@@ -43,7 +47,8 @@ public final class AppleSpeechProvider: SpeechToTextProvider, SpeechPrewarming, 
         guard #available(macOS 26, *) else {
             throw VersaillesError.unsupported("AppleSpeechProvider requires macOS 26")
         }
-        return try await AppleSpeechSession(locale: normalized, format: format, providerRawID: rawID)
+        return try await AppleSpeechSession(locale: normalized, format: format, providerRawID: rawID,
+                                            contextualStrings: personalWords().words)
     }
 
     /// Loads the system recognizer's assets ahead of the first audio. The analyzer built here is

@@ -43,6 +43,31 @@ Com o modelo quente, o final saiu entre 0,08 e 0,55 s nas frases curtas.
 
 Com o Apple Speech no mesmo processo o footprint chegou a 1,31 GB. Em 8 GB, planeje com até cerca de 1,3 GB. Descarregar após o ócio reduz o footprint em ~290 MB, mas o RSS cai pouco.
 
+## Palavras da pessoa
+
+O modelo não recebe lista de palavras. `ParakeetWordFixer` pergunta depois: onde o modelo ficou em dúvida e o que ele escreveu soa como uma palavra da lista (`PersonalWords`), ele calcula a chance de o modelo ter escrito essa palavra no mesmo trecho de áudio, já codificado. Só troca quando essa chance é próxima da do texto original. Duas palavras da lista empatadas: nenhuma entra.
+
+Medição com `bench/WordsBench`, lista de 50 palavras, vozes sintéticas, M1 de 8 GB:
+
+| Gravações | Palavras certas, sem → com | Palavra que ninguém disse |
+|---|---|---|
+| 1.152, usadas para escolher os limites | 491 → 631 de 864 | 0 |
+| 768, com outras 24 palavras | 402 → 544 de 768 | 0 |
+| 1.095 pedidos comuns, quase todos sem palavra da lista | 91 → 102 de 111 | 1 ("Versalhes", a cidade, virou "Versailles") |
+
+Outros caminhos, nas gravações da primeira linha:
+
+| Caminho | Certas | Inventadas |
+|---|---|---|
+| Só semelhança do texto, 0,7 / 0,8 / 0,9 | 675 / 608 / 549 de 864 | 52 / 17 / 7 |
+| Pontos durante a leitura, 1 / 2 / 3 (metade das gravações) | 259 → 273 / 290 / 298 de 432 | 0, mas mudou 9 / 25 / 39 frases sem palavra da lista |
+
+- **Limite mais apertado:** para "Versalhes" não virar "Versailles", os acertos da primeira linha cairiam de 631 para 533. As duas palavras soam igual.
+- **Custo com 50 palavras:** média de 2 ms por leitura e 15 ms na pior, com carga 5 no Mac. Com carga de 7 a 15, média de 3 a 6 ms, até 25% das leituras acima de 10 ms e pior de 74 ms. O número de perguntas ao modelo tem teto (`mostCalls`).
+- **Primeira leitura com a lista:** prepara as palavras uma vez.
+- **Memória:** cerca de 1,5 MB a mais.
+- **Lista vazia:** nada disso roda, e os textos saem iguais aos de antes.
+
 ## Recomendação de motor de voz
 
 Nada vem pré-selecionado. A recomendação (`SpeechRecommendation`) é:

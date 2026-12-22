@@ -26,6 +26,37 @@ public struct ParakeetTokenizer: Sendable {
             .replacingOccurrences(of: "\u{2581}", with: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
+
+    /// Every piece of text, with a plain space, and its identifier. The marks ("<unk>", "<|pt|>") are not text.
+    func idsByPiece() -> [String: Int] {
+        var ids: [String: Int] = [:]
+        for (id, piece) in pieces where !(piece.hasPrefix("<") && piece.hasSuffix(">")) {
+            let text = piece.replacingOccurrences(of: "\u{2581}", with: " ")
+            ids[text] = min(id, ids[text] ?? id)
+        }
+        return ids
+    }
+
+    /// The pieces that write `word` with the space before it, joined the way the vocabulary was made: byte-pair merges,
+    /// the oldest first, and the older a piece the lower its identifier. Nil when a letter is not in the vocabulary.
+    static func spell(_ word: String, ids: [String: Int]) -> [Int]? {
+        var parts = (" " + word).map(String.init)
+        // The space alone may not be a piece.
+        if parts.count > 1, ids[" "] == nil {
+            parts[1] = " " + parts[1]
+            parts.removeFirst()
+        }
+        while true {
+            var oldest: (at: Int, id: Int)?
+            for at in parts.indices.dropLast() {
+                if let id = ids[parts[at] + parts[at + 1]], id < oldest?.id ?? .max { oldest = (at, id) }
+            }
+            guard let oldest else { break }
+            parts[oldest.at] += parts.remove(at: oldest.at + 1)
+        }
+        let spelled = parts.compactMap { ids[$0] }
+        return spelled.count == parts.count ? spelled : nil
+    }
 }
 
 struct ParakeetJointDecision: Equatable, Sendable {

@@ -1,5 +1,6 @@
 @preconcurrency import CoreML
 import Foundation
+import os
 import VersaillesCore
 
 /// A loaded recognizer; the production one wraps the four CoreML graphs.
@@ -7,6 +8,8 @@ protocol ParakeetRuntime: Sendable {
     func transcribe(_ samples: [Float]) async throws -> (text: String, confidence: Double?)
     /// The same, with when each piece of the words started.
     func read(_ samples: [Float]) async throws -> ParakeetReading
+    /// The same, with the person's words where they were said (`ParakeetWordFixer`).
+    func read(_ samples: [Float], words: PersonalWords) async throws -> ParakeetReading
 }
 
 /// What was read in an utterance. `wordMarks`: the samples where each word starts and then where the last one ends, or
@@ -22,6 +25,8 @@ extension ParakeetRuntime {
         let (text, confidence) = try await transcribe(samples)
         return ParakeetReading(text: text, confidence: confidence)
     }
+
+    func read(_ samples: [Float], words _: PersonalWords) async throws -> ParakeetReading { try await read(samples) }
 }
 
 /// Model loading policy: cancellation between loads, release on cancel, compute-unit fallback.
@@ -170,7 +175,9 @@ actor ParakeetCoreMLInference {
         return (reading.text, reading.confidence)
     }
 
-    func read(_ samples: [Float]) async throws -> ParakeetReading {
+    func read(_ samples: [Float]) async throws -> ParakeetReading { try await read(samples, words: PersonalWords()) }
+
+    func read(_ samples: [Float], words: PersonalWords) async throws -> ParakeetReading {
         idleTask?.cancel()
         // Every exit with a loaded runtime re-arms the idle unload, including a cancelled caller
         // that never reaches the inference: otherwise the cancel above would leave no timer.
@@ -178,7 +185,7 @@ actor ParakeetCoreMLInference {
         let ready = try await loadedRuntime()
         try Task.checkCancellation()
         do {
-            return try await ready.read(samples)
+            return try await ready.read(samples, words: words)
         } catch {
             if !(error is CancellationError) { runtime = nil }
             throw error
@@ -271,7 +278,8 @@ actor ParakeetCoreMLInference {
 /// are `let`s that are never mutated after `init`, and Core ML documents `prediction` as safe to
 /// call concurrently. All per-utterance state (decoder LSTM, `MLMultiArray` scratch buffers,
 /// prediction options) is created inside `transcribe` and never stored on `self`, so concurrent
-/// calls (possible through actor reentrancy in `ParakeetCoreMLInference`) share nothing mutable.
+/// calls (possible through actor reentrancy in `ParakeetCoreMLInference`) share nothing mutable but `prepared`, which
+/// has its lock.
 private final class ParakeetTDTRuntime: ParakeetRuntime, @unchecked Sendable {
     private let preprocessor: MLModel
     private let encoder: MLModel
@@ -281,6 +289,8 @@ private final class ParakeetTDTRuntime: ParakeetRuntime, @unchecked Sendable {
     private let pureDecoder = ParakeetTDTDecoder()
     /// Samples given to the last word, whose end the model does not say.
     private static let lastWord = 7_200
+    /// The last list read, ready for use: it only changes when the person edits it.
+    private let prepared = OSAllocatedUnfairLock<(words: PersonalWords, list: ParakeetWordList)?>(initialState: nil)
 
     init(directory: URL) async throws {
         let names = ["Preprocessor.mlmodelc", "Encoder.mlmodelc", "Decoder.mlmodelc", "JointDecisionv3.mlmodelc"]
@@ -308,15 +318,26 @@ private final class ParakeetTDTRuntime: ParakeetRuntime, @unchecked Sendable {
         return (reading.text, reading.confidence)
     }
 
-    func read(_ input: [Float]) async throws -> ParakeetReading {
+    func read(_ input: [Float]) async throws -> ParakeetReading { try await read(input, words: PersonalWords()) }
+
+    private func list(_ words: PersonalWords) -> ParakeetWordList? {
+        guard !words.isEmpty else { return nil }
+        if let ready = prepared.withLock({ $0 }), ready.words == words { return ready.list }
+        let list = ParakeetWordList(words, tokenizer: tokenizer)
+        prepared.withLock { $0 = (words, list) }
+        return list
+    }
+
+    func read(_ input: [Float], words: PersonalWords) async throws -> ParakeetReading {
         guard !input.isEmpty else { return ParakeetReading(text: "") }
         let samples = input.count < 16_000 ? input + Array(repeating: 0, count: 16_000 - input.count) : input
         var state = try DecoderState()
+        let list = list(words)
         let merged = try await ParakeetWindowing.decodeUtterance(totalSamples: samples.count) { range, isLast, startFrame in
             let alignedCount = min(ParakeetWindowing.modelSamples, ((range.count + 1279) / 1280) * 1280)
             var window = Array(samples[range])
             window.append(contentsOf: repeatElement(0, count: ParakeetWindowing.modelSamples - window.count))
-            return try await runWindow(window, actualLength: alignedCount, isLast: isLast, startFrame: startFrame, state: &state)
+            return try await runWindow(window, actualLength: alignedCount, isLast: isLast, startFrame: startFrame, list: list, state: &state)
         }
         let confidence = merged.isEmpty ? nil : Double(merged.reduce(0) { $0 + $1.probability } / Float(merged.count))
         // Words only: the pieces inside them say nothing new, and a full stop is placed in the silence after them. A
@@ -332,6 +353,7 @@ private final class ParakeetTDTRuntime: ParakeetRuntime, @unchecked Sendable {
         actualLength: Int,
         isLast: Bool,
         startFrame: Int,
+        list: ParakeetWordList?,
         state: inout DecoderState
     ) async throws -> ParakeetWindowDecoding {
         let audioArray = try MLMultiArray(shape: [1, 240_000], dataType: .float32)
@@ -353,7 +375,7 @@ private final class ParakeetTDTRuntime: ParakeetRuntime, @unchecked Sendable {
             let count = encoded.featureValue(for: "encoder_length")?.multiArrayValue?[0].intValue
         else { throw VersaillesError.providerUnavailable("Parakeet encoder returned an invalid output") }
         let actualFrames = Int(ceil(Double(actualLength) / 1280.0))
-        return try decode(frames: frames, frameCount: min(count, actualFrames), isLast: isLast, startFrame: startFrame, state: &state)
+        return try decode(frames: frames, frameCount: min(count, actualFrames), isLast: isLast, startFrame: startFrame, list: list, state: &state)
     }
 
     private func decode(
@@ -361,6 +383,7 @@ private final class ParakeetTDTRuntime: ParakeetRuntime, @unchecked Sendable {
         frameCount: Int,
         isLast: Bool,
         startFrame: Int,
+        list: ParakeetWordList?,
         state: inout DecoderState
     ) throws -> ParakeetWindowDecoding {
         guard frameCount > 1 else { return .init(tokens: [], timeJump: 0) }
@@ -420,17 +443,90 @@ private final class ParakeetTDTRuntime: ParakeetRuntime, @unchecked Sendable {
         if state.cachedPrediction == nil {
             state.cachedPrediction = try predict(state.lastToken ?? pureDecoder.blankID)
         }
-        let result = try pureDecoder.decodeWindow(
+        // Only with a list: what it takes to go back to any point of the reading.
+        var steps: [ParakeetWordFixer.Step] = []
+        var points: [ParakeetBranch<TextState>] = []
+        func remember() throws {
+            guard list != nil, let prediction = state.cachedPrediction else { return }
+            points.append(ParakeetBranch(TextState(hidden: try state.hidden.copied(), cell: try state.cell.copied(), prediction: prediction)))
+        }
+        try remember()
+        var result = try pureDecoder.decodeWindow(
             frameCount: frameCount, startFrame: startFrame, isLast: isLast, previousToken: state.lastToken,
             decide: { frame, previous in
                 let prediction = try state.cachedPrediction ?? predict(previous ?? pureDecoder.blankID)
-                return try jointDecision(at: frame, predictor: prediction)
+                let decision = try jointDecision(at: frame, predictor: prediction)
+                if list != nil { steps.append(.init(frame: frame, written: points.count - 1, log: log(max(decision.probability, 1e-9)))) }
+                return decision
             },
-            emitted: { token in state.cachedPrediction = try predict(token) }
+            emitted: { token in
+                state.cachedPrediction = try predict(token)
+                try remember()
+            }
         )
         if let last = result.tokens.last { state.lastToken = last.id }
         if isLast { state.cachedPrediction = nil }
+        if let list {
+            var calls = 0
+            result.tokens = try ParakeetWordFixer.fix(
+                result.tokens, steps: steps, frameCount: frameCount, endsHere: isLast, list: list, piece: tokenizer.piece,
+                score: { ids, written, range, floor in
+                    try points[written].score(
+                        ids, frames: range, floor: floor, durations: pureDecoder.durationBins,
+                        ask: { frame, text in
+                            calls += 1
+                            let decision = try jointDecision(at: frame, predictor: text.prediction)
+                            return Self.answer(decision, ids: topIDs, logits: topLogits, blankID: pureDecoder.blankID)
+                        },
+                        extend: { text, id in
+                            calls += 1
+                            return try self.write(id, after: text)
+                        })
+                },
+                calls: { calls })
+        }
         return result
+    }
+}
+
+/// The text side of the model after some pieces, kept apart from the reading that goes on.
+private struct TextState {
+    let hidden: MLMultiArray
+    let cell: MLMultiArray
+    let prediction: MLFeatureProvider
+}
+
+private extension ParakeetTDTRuntime {
+    func write(_ id: Int, after text: TextState) throws -> TextState {
+        let target = try MLMultiArray(shape: [1, 1], dataType: .int32)
+        let length = try MLMultiArray(shape: [1], dataType: .int32)
+        target[0] = NSNumber(value: id)
+        length[0] = 1
+        let output = try decoder.prediction(from: MLDictionaryFeatureProvider(dictionary: [
+            "targets": MLFeatureValue(multiArray: target), "target_length": MLFeatureValue(multiArray: length),
+            "h_in": MLFeatureValue(multiArray: text.hidden), "c_in": MLFeatureValue(multiArray: text.cell),
+        ]))
+        guard let hidden = output.featureValue(for: "h_out")?.multiArrayValue, let cell = output.featureValue(for: "c_out")?.multiArrayValue
+        else { throw VersaillesError.providerUnavailable("Parakeet decoder returned no LSTM state") }
+        return TextState(hidden: hidden, cell: cell, prediction: output)
+    }
+
+    /// The graph gives the raw scores of its 64 likeliest pieces and the probability of the first, which is enough to
+    /// tell the probability of the others. A piece that is not among them counts as the last one.
+    static func answer(_ decision: ParakeetJointDecision, ids: MLMultiArray, logits: MLMultiArray, blankID: Int) -> ParakeetBranch<TextState>.Answer {
+        let names = Array(UnsafeBufferPointer(start: ids.dataPointer.assumingMemoryBound(to: Int32.self), count: ids.count))
+        let scores = Array(UnsafeBufferPointer(start: logits.dataPointer.assumingMemoryBound(to: Float.self), count: logits.count))
+        let base = log(max(decision.probability, 1e-9)) - (scores.max() ?? 0), least = scores.min() ?? 0
+        let find: (Int) -> Float = { id in (names.firstIndex(of: Int32(id)).map { scores[$0] } ?? least) + base }
+        return .init(durationBin: decision.durationBin, blank: find(blankID), log: find)
+    }
+}
+
+private extension MLMultiArray {
+    func copied() throws -> MLMultiArray {
+        let copy = try MLMultiArray(shape: shape, dataType: .float32)
+        copy.dataPointer.assumingMemoryBound(to: Float.self).update(from: dataPointer.assumingMemoryBound(to: Float.self), count: count)
+        return copy
     }
 }
 

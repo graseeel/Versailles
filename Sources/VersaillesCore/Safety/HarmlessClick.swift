@@ -69,28 +69,160 @@ enum HarmlessClick {
     }
 
     private static func isHarmless(_ words: [String]) -> Bool {
+        if reachesOthers(words) || losesOrTakes(words) { return false }
+        let words = withoutUpNext(words)
         let joined = words.joined(separator: " ")
         if wholeLabels.contains(joined) || switchesTheView(words) { return true }
+        guard let first = words.first else { return false }
         // "Música anterior": in Portuguese the word that says where may come last.
-        if let last = words.last, words.count > 1, ["anterior", "seguinte"].contains(last), words.dropLast().allSatisfy(things.contains) { return true }
-        guard let first = words.first, verbs.contains(first) else { return false }
+        if words.count > 1, let last = words.last, ["anterior", "seguinte"].contains(last),
+           words.dropLast().allSatisfy(isThing) { return true }
+        if arranges(words) { return true }
         // "Abrir conta", "Ver e aceitar", "Reproduzir e gravar", "Mais 1".
         let rest = words.dropFirst().filter { !joining.contains($0) }
-        return rest.allSatisfy { verbs.contains($0) || things.contains($0) || $0.allSatisfy(\.isNumber) }
-            && (rest.isEmpty || rest.contains { !$0.allSatisfy(\.isNumber) })
+        if ["repetir", "repeat", "loop"].contains(first) { return !rest.isEmpty && rest.allSatisfy(repeated.contains) }
+        guard verbs.contains(first) || first == "go" && !rest.isEmpty else { return false }
+        let isLooking = looking.contains(first), reachesLive = watchingLive.contains(first)
+        func isKnown(_ word: String) -> Bool {
+            verbs.contains(word) || things.contains(word) || isSeconds(word) || isLooking && seen.contains(word) || reachesLive && live.contains(word)
+        }
+        return rest.allSatisfy { isKnown($0) || isNumber($0) } && (rest.isEmpty || rest.contains { !isNumber($0) })
     }
 
-    /// "Entrar em tela cheia", "Exit full screen mode": it turns on or off only the way a thing is shown.
+    /// "Skip forward 10 seconds", "Go forward": ahead in a video or in the pages seen, not a message passed on.
+    static func onlyMovesForward(_ element: ScreenElement?) -> Bool {
+        guard let element else { return false }
+        let labels = labels(element)
+        return !labels.isEmpty && labels.allSatisfy { words in
+            ["skip", "seek", "fast", "go"].contains(words[0]) && words.count > 1 && words[1] == "forward"
+                && words.dropFirst(2).allSatisfy { isNumber($0) || isSeconds($0) || ["second", "seconds", "to", "live"].contains($0) }
+        }
+    }
+
+    private static func isNumber(_ word: String) -> Bool { word.allSatisfy(\.isNumber) }
+
+    /// "10s" of "Pular 10s".
+    private static func isSeconds(_ word: String) -> Bool { word.count > 1 && word.last == "s" && isNumber(String(word.dropLast())) }
+
+    /// "Entrar em tela cheia", "Exit full screen mode", "Legendas ativadas", "Playback speed": it opens a setting of how a video
+    /// is shown, or turns it on or off, and nothing else.
     /// What it turns on is what counts: "Ativar som" may open a microphone in a call, and waits.
     private static func switchesTheView(_ words: [String]) -> Bool {
-        let named = words.drop { switching.contains($0) || joining.contains($0) || modes.contains($0) }.filter { !modes.contains($0) }
-        return views.contains(named.joined(separator: " "))
+        let said = Set(words)
+        guard views.contains(where: { $0.isSubset(of: said) }) else { return false }
+        return words.allSatisfy { viewWords.contains($0) || switching.contains($0) || joining.contains($0) || isPlaybackValue($0) }
+    }
+
+    /// "1080p", "2x", "15".
+    private static func isPlaybackValue(_ word: String) -> Bool {
+        let digits = word.prefix(while: \.isNumber)
+        return !digits.isEmpty && ["", "p", "x", "k", "p60", "p50"].contains(word.dropFirst(digits.count))
+    }
+
+    /// "Ordenar por data de envio", "Group by artist": the order of a list, whatever it is by, unless it goes on to an order.
+    private static func arranges(_ words: [String]) -> Bool {
+        guard arranging.contains(words[0]) else { return false }
+        if words.count == 1 { return ["ordenar", "sort"].contains(words[0]) }
+        // "Classificar" gives stars too, and those are public: only by what a list is put in order by.
+        if ratingToo.contains(words[0]) {
+            guard let by = words.firstIndex(of: "por"), by <= 2, by == 1 || isThing(words[1]) else { return false }
+            let keys = words[(by + 1)...].filter { !joining.contains($0) }
+            return !keys.isEmpty && keys.allSatisfy(orderKeys.contains)
+        }
+        // "Group conversation" may make a group, and "Agrupar itens" one of them.
+        if !grouping.contains(words[0]), words.dropFirst().allSatisfy({ isThing($0) || joining.contains($0) }) { return true }
+        guard ["por", "by"].contains(words[1]) || words.count > 2 && ["por", "by"].contains(words[2]) && isThing(words[1]) else { return false }
+        return commands.union(consequences).isDisjoint(with: words.dropFirst())
+    }
+
+    private static func isThing(_ word: String) -> Bool { things.contains(word) || seen.contains(word) }
+
+    /// "Mostrar no perfil", "Assistir com o grupo", "Play for all", "Ocultar comentário": every word is known, and together they do
+    /// something other people see or hear.
+    private static func reachesOthers(_ words: [String]) -> Bool {
+        guard let first = words.first else { return false }
+        // Hiding one comment hides it from everybody; hiding the comments only folds them.
+        if hiding.contains(first), words.contains(where: oneOfOthers.contains) { return true }
+        if closesToOthers(words) { return true }
+        // "Mostrar tela" shares it.
+        if showing.contains(first), words.contains(where: ["tela", "screen"].contains), fullOrHome.isDisjoint(with: words) { return true }
+        for (index, word) in words.enumerated().dropFirst() {
+            // The verb the place or the person belongs to. Going to a group and searching in it reach nobody.
+            let verb = words[..<index].last { verbs.contains($0) || $0 == "go" } ?? first
+            // Except "Pular para todos", with nobody and nothing after: everybody's video moves.
+            let movesForAll = moving.contains(verb) && toward.contains(word) && words[(index + 1)...].count == 1 && people.contains(words[index + 1])
+            if movesForAll { return true }
+            guard !finding.contains(verb) else { continue }
+            let isToward = toward.contains(word) || hiding.contains(verb) && ["do", "da", "de", "from"].contains(word)
+            let isAt = ["em", "no", "na", "on", "in"].contains(word)
+            guard isToward || isAt else { continue }
+            let after = words[(index + 1)...]
+            if after.contains(where: circles.contains) { return true }
+            let who = after.drop { determiners.contains($0) }
+            guard let target = who.first, people.contains(target) else { continue }
+            if isToward { return true }
+            guard seeingOrHearing.contains(verb) || showing.contains(verb) else { continue }
+            // "Reproduzir em todos", "Play on other screen", not "Mostrar em outra janela".
+            let next = who.dropFirst().first
+            if next.map({ ["tela", "screen"].contains($0) }) ?? seeingOrHearing.contains(verb) { return true }
+        }
+        return false
+    }
+
+    /// "Fechar comentários", "Close conversation": it ends for the others too.
+    static func closesToOthers(_ element: ScreenElement?) -> Bool { element.map { labels($0).contains(where: closesToOthers) } ?? false }
+
+    private static func closesToOthers(_ words: [String]) -> Bool {
+        words.first.map(closing.contains) == true && words.contains(where: closedToOthers.contains)
+    }
+
+    /// Known words that together lead to paying, or undo what was done: "Ir para o caixa", "Mais um", "Voltar ao original",
+    /// "Pular semana" (of a delivery), "Pausar anúncios" (a campaign).
+    private static func losesOrTakes(_ words: [String]) -> Bool {
+        guard let first = words.first else { return false }
+        if namesTheCheckout(words) { return true }
+        let object = words.dropFirst().filter { !joining.contains($0) || ["um", "uma"].contains($0) }
+        if ["mais", "more"].contains(first), let count = object.first {
+            if ["um", "uma", "one", "1"].contains(count) { return true }
+            if object.drop(while: isNumber).first.map(spans.contains) == true { return true }
+        }
+        for (index, verb) in words.enumerated() {
+            let after = words[(index + 1)...]
+            if goingBack.contains(verb), after.contains(where: ["original", "data", "date", "tempo", "time"].contains) { return true }
+            if skipping.contains(verb), after.contains(where: spans.contains), !after.contains(where: isNumber), !after.contains("tempo") { return true }
+            if pausing.contains(verb), !after.allSatisfy({ media.contains($0) || joining.contains($0) || verbs.contains($0) || ["ou", "or", "this", "este", "esta"].contains($0) || isNumber($0) }) { return true }
+            if ["fila", "queue"].contains(where: after.contains), going.contains(verb) { return true }
+        }
+        return false
+    }
+
+    /// "Caixa" is where one pays, unless it is of messages or of text; "entrada" is a down payment or a ticket, unless
+    /// it is of messages or the page one starts at.
+    private static func namesTheCheckout(_ words: [String]) -> Bool {
+        words.indices.contains { index in
+            switch words[index] {
+            case "caixa":
+                let next = words[(index + 1)...].first { $0 != "de" }
+                return !(next.map(["entrada", "correio", "texto", "busca", "pesquisa"].contains) ?? false)
+            case "entrada":
+                return !(index >= 2 && words[index - 1] == "de" && ["caixa", "pagina"].contains(words[index - 2]))
+            default:
+                return false
+            }
+        }
+    }
+
+    /// "Reproduzir a seguir" is what plays next. Anywhere else "seguir" follows somebody: "Ver e seguir", "Voltar a seguir".
+    private static func withoutUpNext(_ words: [String]) -> [String] {
+        guard words.count > 2, words.suffix(2) == ["a", "seguir"], !goingBack.contains(words[words.count - 3]),
+              !["e", "and"].contains(words[words.count - 3]) else { return words }
+        return Array(words.dropLast(2))
     }
 
     /// A tab named after what it shows: "Comentários", "Fotos e vídeos".
     private static func onlyNamesThings(_ element: ScreenElement) -> Bool {
         let labels = labels(element)
-        return !labels.isEmpty && labels.allSatisfy { $0.allSatisfy { things.contains($0) || joining.contains($0) } }
+        return !labels.isEmpty && labels.allSatisfy { !namesTheCheckout($0) && $0.allSatisfy { things.contains($0) || joining.contains($0) } }
     }
 
     /// It has a name, and no name it has only answers, says what kind of thing it is, or gives an order.
@@ -152,21 +284,85 @@ enum HarmlessClick {
     private static let verbs: Set<String> = ActionVerbs.forms([
         "abrir", "voltar", "avancar", "mostrar", "exibir", "visualizar", "buscar", "pesquisar", "procurar", "filtrar", "recarregar", "tocar",
         "pausar", "pular", "rolar", "expandir", "recolher", "fechar", "dispensar", "ocultar", "esconder", "ampliar", "reduzir",
-        "minimizar", "maximizar", "navegar", "explorar",
+        "minimizar", "maximizar", "navegar", "explorar", "retroceder", "assistir", "escutar",
     ]).union([
         "ver", "veja", "ler", "leia", "ir", "reproduzir", "reproduza", "open", "view", "see", "show", "read", "search", "find", "filter",
-        "reload", "refresh", "play", "pause", "skip", "replay", "scroll", "expand", "collapse", "close", "dismiss", "hide", "browse",
+        "reload", "refresh", "play", "pause", "skip", "replay", "scroll", "rewind", "seek", "watch", "listen", "ouvir", "ouca", "expand", "collapse", "close", "dismiss", "hide", "browse",
         "explore", "back", "next", "previous", "proximo", "proxima", "anterior", "seguinte", "mais", "more", "zoom", "aba", "tab", "tabs", "abas",
     ])
 
     private static let switching: Set<String> = ActionVerbs.forms(["ativar", "desativar", "alternar", "entrar", "sair"]).union([
-        "enter", "exit", "leave", "toggle", "turn", "on", "off",
+        "enter", "exit", "leave", "toggle", "turn", "enable", "disable", "on", "off", "enabled", "disabled",
+        "ativado", "ativada", "ativados", "ativadas", "desativado", "desativada", "desativados", "desativadas",
     ])
-    private static let modes: Set<String> = ["modo", "mode"]
-    private static let views: Set<String> = ["tela cheia", "tela inteira", "full screen", "fullscreen"]
+    /// How a video is shown, by the words that together name it.
+    private static let views: [Set<String>] = [
+        ["tela", "cheia"], ["tela", "inteira"], ["tela", "normal"], ["full", "screen"], ["fullscreen"], ["modo", "teatro"], ["modo", "cinema"],
+        ["theater", "mode"], ["theatre", "mode"], ["cinema", "mode"], ["miniplayer"], ["mini", "player"], ["picture", "in"], ["pip"],
+        ["legenda"], ["legendas"], ["captions"], ["subtitles"], ["qualidade"], ["quality"], ["resolucao"], ["resolution"],
+        ["velocidade"], ["speed"], ["playback", "rate"], ["reproducao", "automatica"], ["autoplay"],
+        ["modo", "ambiente"], ["ambient", "mode"], ["iluminacao", "cinematografica"], ["cinematic", "lighting"],
+    ]
+    /// What else may stand beside them.
+    private static let viewWords: Set<String> = views.reduce(into: Set<String>()) { $0.formUnion($1) }.union([
+        "modo", "mode", "video", "player", "padrao", "default", "normal", "auto", "automatica", "automatico", "ocultas", "descritivas", "closed", "cc",
+        "reproducao", "playback", "atual", "current", "configuracoes", "settings", "definicoes", "opcoes", "options", "menu", "hd",
+    ])
+
+    /// Verbs that only change what is on screen or what is heard: with them more things are known (`seen`). "Abrir" is not one:
+    /// it opens doors too.
+    private static let looking: Set<String> = showing.union(hiding).union(seeingOrHearing).union(directions).union(ActionVerbs.forms([
+        "pausar", "rolar", "expandir", "recolher", "voltar",
+    ])).union(["ir", "go", "pause", "scroll", "expand", "collapse", "replay"])
+    private static let showing: Set<String> = ActionVerbs.forms(["mostrar", "exibir"]).union(["show"])
+    private static let hiding: Set<String> = ActionVerbs.forms(["ocultar", "esconder"]).union(["hide"])
+    private static let closing: Set<String> = ActionVerbs.close
+    private static let oneOfOthers: Set<String> = ["comentario", "comment", "resposta", "reply"]
+    private static let closedToOthers: Set<String> = [
+        "comentario", "comentarios", "comment", "comments", "resposta", "respostas", "reply", "replies", "avaliacoes", "reviews", "conversa", "conversas",
+        "conversation", "chat", "agenda",
+    ]
+    private static let fullOrHome: Set<String> = ["cheia", "inteira", "full", "inicio", "home"]
+    /// Who receives what is shown or played, and the words that lead to them.
+    private static let circles: Set<String> = ["grupo", "group", "perfil", "profile"]
+    private static let people: Set<String> = [
+        "todos", "todas", "all", "everyone", "everybody", "outro", "outra", "outros", "outras", "other", "others",
+    ]
+    private static let toward: Set<String> = ["para", "pra", "a", "ao", "com", "to", "with", "for"]
+    private static let determiners: Set<String> = ["o", "a", "os", "as", "the", "um", "uma", "an", "este", "esta", "this", "these"]
+    private static let goingBack: Set<String> = ActionVerbs.forms(["voltar"]).union(["back"])
+    private static let skipping: Set<String> = ActionVerbs.forms(["pular"]).union(["skip"])
+    private static let moving: Set<String> = ActionVerbs.forms(["avancar", "retroceder"]).union(skipping).union(["seek", "rewind"])
+    private static let pausing: Set<String> = ActionVerbs.forms(["pausar"])
+    private static let going: Set<String> = ActionVerbs.forms(["avancar"]).union(["ir", "go"])
+    private static let finding: Set<String> = going.union(goingBack).union(skipping).union(ActionVerbs.forms([
+        "retroceder", "rolar", "buscar", "pesquisar", "procurar", "filtrar", "navegar", "explorar",
+    ])).union(["seek", "rewind", "scroll", "search", "find", "filter", "browse", "explore"])
+    private static let spans: Set<String> = [
+        "minuto", "minutos", "minutes", "dia", "day", "semana", "week", "mes", "month", "ano", "year", "tempo", "time",
+    ]
+    private static let media: Set<String> = [
+        "video", "videos", "musica", "musicas", "song", "songs", "faixa", "track", "album", "playlist", "episodio", "episode", "podcast", "filme", "movie",
+        "programa", "jogo", "game", "estacao", "station", "trailer", "clipe", "clip", "audio", "reproducao", "playback", "apresentacao", "slides",
+        "slideshow", "tudo", "all",
+    ]
+    private static let arranging: Set<String> = ActionVerbs.forms(["ordenar"]).union(grouping).union(ratingToo).union(["sort"])
+    private static let grouping: Set<String> = ActionVerbs.forms(["agrupar"]).union(["group"])
+    private static let ratingToo: Set<String> = ActionVerbs.forms(["classificar"])
+    private static let orderKeys: Set<String> = [
+        "data", "hora", "nome", "tamanho", "titulo", "tipo", "autor", "artista", "album", "genero", "ordem", "alfabetica", "relevancia", "prioridade",
+        "assunto", "remetente", "duracao", "criacao", "edicao", "modificacao", "adicao", "preco", "mais", "recente", "recentes", "antigo", "antigos",
+    ]
+    private static let repeated: Set<String> = [
+        "video", "musica", "faixa", "song", "track", "album", "playlist", "tudo", "todas", "all", "one", "atual", "current",
+    ]
+    /// "Pular para transmissão ao vivo", "Assistir ao vivo" go to a live video; "Ir ao vivo", "Go live" start one.
+    private static let watchingLive: Set<String> = ActionVerbs.forms(["pular", "avancar", "retroceder", "assistir"]).union(["skip", "seek", "rewind", "fast", "watch"])
+    private static let live: Set<String> = ["live", "vivo", "transmissao", "stream", "forward", "backward", "backwards", "ahead", "behind", "currently", "playing"]
 
     private static let directions: Set<String> = [
         "back", "next", "previous", "proximo", "proxima", "anterior", "seguinte", "mais", "more", "zoom", "aba", "tab", "tabs", "abas",
+        "seek", "rewind",
     ]
 
     private static let seeingOrHearing: Set<String> = ActionVerbs.forms(["assistir", "tocar", "escutar", "visualizar"]).union([
@@ -211,6 +407,7 @@ enum HarmlessClick {
     private static let ageWords: Set<String> = ["ja", "sou", "tenho", "i", "over"]
 
     private static let wholeLabels: Set<String> = [
+        "configuracoes", "settings", "ajustes", "opcoes", "options", "fast forward", "zoom out", "visualizacao padrao", "default view", "parar reproducao", "stop playback",
         "ok entendi", "entendi", "got it", "agora nao", "not now", "depois", "later", "maybe later", "cancelar", "cancel", "x", "×", "nova aba", "new tab", "nova janela",
         "new window", "inicio", "home", "menu", "caixa de entrada", "inbox", "rascunhos", "drafts", "enviados", "favoritos", "favorites",
         "biblioteca", "library", "historico", "history", "ajuda", "help", "detalhes", "details", "saiba mais", "learn more", "legendas",
@@ -245,7 +442,37 @@ enum HarmlessClick {
         "favoritos", "favorites", "biblioteca", "library", "calendario", "calendar", "agenda", "mes", "month", "semana", "week", "dia", "day", "ano",
         "year", "legenda", "legendas", "captions", "subtitles", "transcricao", "transcript", "texto", "text", "busca", "pesquisa", "ajuda", "help",
         "perfil", "profile", "caixa", "entrada", "inbox", "traducao", "translation", "sobre", "about", "elenco", "cast", "especificacoes",
-        "specifications", "visao", "geral", "overview",
+        "specifications", "visao", "geral", "overview", "configuracoes", "settings", "definicoes", "ajustes",
+    ]
+    /// What `looking` verbs may act on besides: more of the parts of a window, of a library and of a player. Never what says who
+    /// the person is ("meu número", "conta", "código", "endereço"), nor what others get to see ("status", "atividade"), nor what is
+    /// kept hidden. "Agora" is not here: on a rented film it starts the days of the rental.
+    private static let seen: Set<String> = [
+        // Parts of a window.
+        "visualizacao", "pre", "previa", "previas", "previsualizacao", "preview", "previews", "icone", "icones", "icon", "icons", "coluna", "colunas",
+        "column", "columns", "miniatura", "miniaturas", "thumbnail", "thumbnails", "galeria", "gallery", "grade", "grid", "regua", "reguas", "ruler",
+        "rulers", "guias", "guides", "ferramentas", "toolbar", "tools", "marcacao", "markup", "inspetor", "inspector", "leitor", "reader", "lupa",
+        "magnifier", "navegador", "browser", "controles", "controls", "botoes", "buttons", "campo", "campos", "field", "fields", "caminho", "path",
+        "progresso", "progress", "grupo", "group", "conteudo", "content", "fundo", "background", "cabecalho", "cabecalhos", "header", "headers",
+        "anexo", "anexos", "attachment", "attachments", "link", "links", "extensoes", "extensions", "finder", "fototeca", "correio", "mailbox",
+        "mailboxes", "criterios", "criteria", "contextual",
+        // A library, and what is in it.
+        "artista", "artistas", "artist", "artists", "compositor", "compositores", "composer", "composers", "genero", "generos", "genre", "genres",
+        "categoria", "categorias", "category", "categories", "autor", "autores", "author", "authors", "estacao", "estacoes", "station", "stations",
+        "podcast", "podcasts", "filme", "filmes", "movie", "movies", "programa", "programas", "serie", "series", "trailers", "jogo", "jogos", "game",
+        "games", "videoclipe", "videoclipes", "colecao", "colecoes", "collection", "collections", "coletanea", "compilation", "temporadas", "seasons",
+        "lembrete", "lembretes", "reminder", "reminders", "subtarefa", "subtarefas", "subtask", "subtasks", "slide", "slides", "apresentacao",
+        "slideshow", "capa", "capas", "artwork", "cover", "covers", "fila", "queue", "momentos", "moments", "audio", "clipe", "clip",
+        "sugestoes", "suggestions", "transcricoes", "transcripts", "estatisticas", "statistics", "stats",
+        // How it is written, or which one it is.
+        "titulo", "titulos", "title", "titles", "data", "date", "tempo", "time", "tamanho", "size", "cor", "cores",
+        "color", "colors", "sugerido", "sugeridos", "sugeridas", "suggested", "relacionado", "relacionados", "relacionada", "relacionadas", "related",
+        "original", "atual", "atuais", "current", "completo", "completa", "extra", "extras", "destaque", "destaques", "featured", "seguintes", "anteriores", "cards",
+        "restante", "remaining", "concluido", "concluidos", "concluidas",
+        "completed", "reproduzido", "reproduzidos", "played", "novamente", "again", "primeiro", "primeira", "first", "ultimo", "ultima",
+        "last", "grande", "grandes", "large", "pequena", "pequenas", "small", "principais", "key", "comeco", "beginning", "automaticamente",
+        "automatically", "aleatorio", "aleatoria", "aleatoriamente", "shuffle", "duplicados", "duplicates", "2d", "3d", "hd", "posicao", "position",
+        "este", "esta", "isto", "desta", "deste", "this", "these", "como", "as", "com", "with", "from", "for", "ou", "or",
     ]
     private static let joining: Set<String> = [
         "o", "a", "os", "as", "um", "uma", "de", "da", "do", "das", "dos", "no", "na", "nos", "nas", "em", "para", "por", "e", "ao", "the", "an",

@@ -139,6 +139,31 @@ struct FieldTypingLoopTests {
         #expect(run.modelCalls > 0, "\(text)")
     }
 
+    /// A box to search or to ask in, with a question half written: not erased. A short search is.
+    @Test(arguments: [("quais são os melhores bairros para morar em Lisboa com duas crianças pequenas e um cachorro", false),
+                      ("primeira linha\nsegunda linha", false), ("bolo de fubá", true)])
+    func aLongQuestionIsNotTypedOver(held: String, isTypedOver: Bool) async {
+        let box = Self.field("q", "Pesquise ou faça uma pergunta", role: .textArea, rawRole: "AXTextArea", value: held)
+        let run = await Self.run("digita bolo no campo de busca", on: [box])
+        #expect(run.actions == (isTypedOver ? [Self.type("bolo", "q")] : []))
+        #expect((run.modelCalls > 0) == !isTypedOver)
+    }
+
+    /// A video may say it: what the person filled in, and whom and how much they pay, do not change without a question.
+    @Test(arguments: [("Valor", "10,00", true), ("Valor", "", true), ("Chave Pix", "", true), ("Seu lance", nil, true),
+                      ("Assunto", "Contrato de aluguel", true), ("Assunto", "", false), ("Pesquisar", "receita velha", false)] as [(String, String?, Bool)])
+    func overSoundWhatWasFilledInWaits(label: String, held: String?, waits: Bool) async {
+        let field = Self.field("f", label, value: held)
+        var step = LoopTestFixtures.step(Self.type("500", "f"), origin: .fastPath)
+        step.replacesFieldText = true
+        for speaker in [RequestSpeaker.person, .caller, .anyone, .loudspeaker] {
+            let decision = await SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore()).evaluate(
+                step: step, context: StepGateContext(snapshot: Self.screen([field]).snapshot, focusedApp: Self.app, screenTextInPrompt: false,
+                                                     userRequestText: "digita 500 no campo \(label)", turnID: UUID(), speaker: speaker, isWebPage: true))
+            #expect((decision == .allow) == (!waits || [.person, .caller].contains(speaker)), "\(speaker)")
+        }
+    }
+
     @Test func aFieldOutOfTheWindowIsNotOne() async {
         let run = await Self.run("digita Ana no campo Nome", on: [Self.name, Self.field("name2", "Nome", y: 2000)])
         #expect(run.actions == [Self.type("Ana", "name")])

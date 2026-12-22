@@ -193,7 +193,8 @@ public enum ConfirmationCategoryPolicy {
 
     /// Whether a step waits for a question when its request may have come from a loudspeaker: it sends, publishes,
     /// pays, buys, approves, deletes, quits, signs out, leaves without saving, copies, cuts or pastes; it accepts,
-    /// calls, joins, blocks or replaces; or it hands an address to an app that is no browser (`tel:`). Clicking,
+    /// calls, joins, blocks or replaces; it types over what a field holds or into a payment's; or it hands an address to an app
+    /// that is no browser (`tel:`). Clicking,
     /// typing, opening, scrolling, playing, searching and closing a window or a tab do not.
     ///
     /// Judged by what the step does, not by its category: a step of the local grammar runs with reasons that fit no
@@ -203,6 +204,7 @@ public enum ConfirmationCategoryPolicy {
         if !own.isDisjoint(with: lastingReasons) { return true }
         if own.contains(.possibleDataLoss) { return !closesOnlyASurface(step.action, target: context.target) }
         if SafetyTextAnalysis.isPasteInvocation(step.action, element: context.target.element) { return true }
+        if changesWhatThePersonFilledIn(step, field: context.target.element) { return true }
         if case let .openURL(url) = step.action {
             return !SafetyTextAnalysis.isOrdinaryWebURL(url)
         }
@@ -212,6 +214,24 @@ public enum ConfirmationCategoryPolicy {
         }
         return isCopyOrPaste(step.action, context: context)
     }
+
+    /// Typing over what a field holds, or into one that says how much is paid and to whom: the person may send it later
+    /// without seeing that it changed. A search is typed over all the time.
+    private static func changesWhatThePersonFilledIn(_ step: ActionStep, field: ScreenElement?) -> Bool {
+        guard let field, !SafetyTextAnalysis.isSearchField(field) else { return false }
+        switch step.action {
+        case .typeText, .setValue: break
+        default: return false
+        }
+        if step.replacesFieldText, field.value?.isEmpty == false { return true }
+        let names = SafetyTextAnalysis.normalized([field.title, field.label, field.placeholder].compactMap { $0 }.joined(separator: " "))
+        return SafetyTextAnalysis.containsAnyTerm(names, paymentFields)
+    }
+
+    private static let paymentFields = [
+        "valor", "quantia", "montante", "lance", "pix", "agencia", "conta corrente", "numero da conta", "favorecido", "beneficiario",
+        "amount", "bid", "account number", "routing number", "beneficiary", "payee",
+    ]
 
     /// What a video could say on top of that: a button not known to be harmless (`HarmlessClick`), an installer, an archive.
     private static func mayCommitUnseen(_ step: ActionStep, context: SafetyContext) -> Bool {

@@ -37,8 +37,9 @@ struct ControlsReadingTests {
     }
 
     private static func observer(_ reader: any AccessibilityReader, _ screen: Screen) -> ScreenObserver {
+        // Time stands still: what was just read is recent, however slow the machine.
         ScreenObserver(accessibilityReader: reader, screenSource: screen,
-                       configuration: .init(ownProcessID: 1, pageScanQuery: nil))
+                       configuration: .init(ownProcessID: 1, pageScanQuery: nil), observationClock: SteppedObservationClock())
     }
 
     @Test func theControlsAreReadWithoutAPictureAndAreNobodyElsesScreen() async throws {

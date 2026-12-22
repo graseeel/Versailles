@@ -22,8 +22,10 @@ struct ReadinessTests {
         var configuration = ScreenObserverConfiguration()
         configuration.settleTimeout = .milliseconds(60)
         let reader = ReadinessReader(front: front, elements: elements, focus: focus)
-        let observer = ScreenObserver(accessibilityReader: reader, screenSource: NoScreen(), configuration: configuration)
-        let answer = await observer.readiness(of: notes, forTyping: typing)
+        // The two looks that must agree fit the limit by its own time, not by the machine's.
+        let time = SteppedObservationClock()
+        let observer = ScreenObserver(accessibilityReader: reader, screenSource: NoScreen(), configuration: configuration, observationClock: time)
+        let answer = await time.run { await observer.readiness(of: notes, forTyping: typing) }
         await observer.stop()
         return answer
     }

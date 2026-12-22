@@ -35,6 +35,38 @@ struct OpenConversationTests {
         }
     }
 
+    /// How long the words have stayed the same, moved only by the test.
+    private final class SpeechClock: @unchecked Sendable {
+        private let lock = NSLock()
+        private let origin = ContinuousClock.now
+        private var elapsed = Duration.zero
+        private var sleepers: [UUID: (wake: Duration, end: AsyncStream<Void>.Continuation)] = [:]
+
+        var time: SpeechTime {
+            SpeechTime(now: { [self] in lock.withLock { origin.advanced(by: elapsed) } }, sleep: { [self] in try await sleep($0) })
+        }
+        var sleeping: Int { lock.withLock { sleepers.count } }
+
+        private func sleep(_ duration: Duration) async throws {
+            let id = UUID()
+            let (ended, end) = AsyncStream<Void>.makeStream()
+            lock.withLock { sleepers[id] = (elapsed + duration, end) }
+            for await _ in ended { return }
+            lock.withLock { sleepers[id] = nil }
+            throw CancellationError()
+        }
+
+        func advance(by duration: Duration) {
+            let due = lock.withLock {
+                elapsed += duration
+                let due = sleepers.filter { $0.value.wake <= elapsed }
+                due.keys.forEach { sleepers[$0] = nil }
+                return due.values.map(\.end)
+            }
+            due.forEach { $0.yield() }
+        }
+    }
+
     private actor Voice: InvocationVoiceControlling {
         nonisolated let events: AsyncStream<VoiceEvent>
         private let continuation: AsyncStream<VoiceEvent>.Continuation
@@ -101,14 +133,14 @@ struct OpenConversationTests {
         let coordinator = Coordinator()
         let clock = Clock()
 
-        @MainActor init(conversation: Bool = true) {
+        @MainActor init(conversation: Bool = true, speechTime: SpeechTime = SpeechTime()) {
             let model = InvocationPanelModel()
             self.model = model
             let clock = clock
             controller = InvocationPanelController(
                 model: model, voice: voice, coordinator: coordinator,
                 idleTimeout: UnexercisedClocks.idleTimeout, audioLimit: .seconds(7_000),
-                watchdogSleep: { try await clock.sleep($0) },
+                watchdogSleep: { try await clock.sleep($0) }, speechTime: speechTime,
                 present: {}, dismiss: {}, announce: { _ in },
                 releaseFocus: { [keyboard] in keyboard.released += 1 },
                 presentForVoice: { [keyboard] in keyboard.shown += 1 }, focusForTyping: { [keyboard] in keyboard.taken += 1 },
@@ -184,13 +216,25 @@ struct OpenConversationTests {
 
     /// The owner's run: the partial had every word 10 ms after the speech ended and no pause mark; the final took
     /// 800 ms more.
-    @Test(arguments: ["Rola pra baixo", "rola para cima", "role para baixo", "agora rola pra cima",
-                      "tela cheia", "pausa a música"])
-    func aWholeLocalCommandDoesNotWaitForTheFinal(command: String) async {
-        let f = Fixture()
+    /// `after`: how long the words stay the same before it runs. "Tela cheia" may go on, so it takes the longer pause.
+    @Test(arguments: [("Rola pra baixo", 300), ("rola para cima", 300), ("role para baixo", 300), ("agora rola pra cima", 300),
+                      ("tela cheia", 1_200), ("pausa a música", 300)])
+    func aWholeLocalCommandDoesNotWaitForTheFinal(command: String, after milliseconds: Int) async {
+        let speech = SpeechClock()
+        let f = Fixture(speechTime: speech.time)
         f.controller.open()
         f.say(command, final: false)
-        await wait { await !f.coordinator.turns.isEmpty }
+        // In a full run the main actor may take seconds to get here; only the words' own time decides, and the test moves it.
+        await waitWhile { speech.sleeping == 0 }
+        if milliseconds > 300 {
+            speech.advance(by: .milliseconds(300))
+            await waitWhile { speech.sleeping == 0 }
+        }
+        speech.advance(by: .milliseconds(milliseconds > 300 ? milliseconds - 301 : 299))
+        await settle()
+        #expect(await f.coordinator.turns.isEmpty, "the words may still change")
+        speech.advance(by: .milliseconds(1))
+        await waitWhile { await f.coordinator.turns.isEmpty }
         #expect(await f.coordinator.turns.map { $0.lowercased() } == [command.lowercased()])
         await f.controller.shutdown()
     }

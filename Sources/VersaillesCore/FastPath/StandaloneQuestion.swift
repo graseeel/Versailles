@@ -1,0 +1,418 @@
+import Foundation
+
+/// Whether a question heard in a silent, open conversation is for the assistant or for somebody else in the room.
+///
+/// A question for the assistant stands by itself: it names what it is about, and anybody could answer it ("qual é a
+/// capital da Austrália", "37 vezes 48", "resume essa página"). One for a person leans on what only the people there
+/// know: it speaks to a "you" or a "we", points at something with no name, or asks about the house, the day or
+/// somebody's doings ("que horas você chega?", "quem é?", "where did I put my glasses").
+///
+/// Both are read from closed classes of words and from how the question opens, never from whole sentences. When
+/// neither shows, the answer is `unclear`, and whoever asks falls back to its own rule.
+public enum StandaloneQuestion {
+    public enum Reading: Hashable, Sendable {
+        case forTheAssistant
+        case forSomebodyElse
+        case unclear
+    }
+
+    public static func reading(_ text: String) -> Reading {
+        var words = Self.words(text)
+        while let first = words.first, leadIns.contains(first), words.count > 1 { words.removeFirst() }
+        guard !words.isEmpty else { return .unclear }
+        if isArithmetic(words) || isConversion(words) { return .forTheAssistant }
+        // "sabe me dizer quantos…", "can you tell me who…": the question is what comes after.
+        let asked = Self.asked(words)
+        let wasAskedPolitely = asked.count < words.count
+        words = asked
+        if asksForLanguage(words) || opensWithATask(words) { return .forTheAssistant }
+        // An order is no question: whose it is, the grammar of orders says.
+        if CalledByName.opensWithAnOrder(words.joined(separator: " ")) { return .unclear }
+        if endsForAgreement(words) { return .forSomebodyElse }
+        let isAboutTheScreen = !Set(words).isDisjoint(with: onTheScreen)
+        let opening = questionOpening(words)
+        if speaksToSomebody(words) || leansOnTheRoom(words) {
+            // "o que diz a mensagem que ela mandou": what is on the screen is there for the assistant to read.
+            return isAboutTheScreen && opening != nil && !speaksToSomebody(words) ? .forTheAssistant : .forSomebodyElse
+        }
+        guard let opening else {
+            // "a água ferve a quantos graus": the question word stays where the answer would be.
+            if let asks = words.firstIndex(where: { ["quantos", "quantas", "quanto", "quanta", "qual"].contains($0) }),
+               Set(words[..<asks]).subtracting(emptyWords).count >= 1 { return .forTheAssistant }
+            if let first = words.first, isAboutTheScreen, ["tem", "ha", "existe", "is", "are", "does"].contains(first) {
+                return .forTheAssistant
+            }
+            if asksIfAFact(words, isMarked: text.contains("?")) || namesAFact(words) { return .forTheAssistant }
+            if wasAskedPolitely { return .unclear }
+            return opensLikeTalk(words) ? .forSomebodyElse : .unclear
+        }
+        if isAboutTheScreen { return .forTheAssistant }
+        if isTheTimeOrTheDate(words) { return .forTheAssistant }
+        let subject = words.dropFirst(opening).filter { !emptyWords.contains($0) }
+        guard !subject.isEmpty, !asksWhoIsHere(words) else { return .forSomebodyElse }
+        // Only the time of day somebody does something is left: "que horas começa…".
+        if words.starts(with: ["que", "horas"]) || words.starts(with: ["what", "time"]) { return .forSomebodyElse }
+        return .forTheAssistant
+    }
+
+    // MARK: - What stands by itself
+
+    private static func isNumber(_ word: String) -> Bool { word.first?.isNumber == true || numerals.contains(word) }
+
+    /// "37 vezes 48", "quinze por cento de 340", "the square root of 1444": numbers and what is done with them.
+    private static func isArithmetic(_ words: [String]) -> Bool {
+        guard words.contains(where: isNumber) else { return false }
+        for index in words.indices where index > 0 && index + 1 < words.count && isNumber(words[index - 1]) {
+            if operators.contains(words[index]) {
+                let next = words[index + 1]
+                if isNumber(next) || (["por", "by"].contains(next) && index + 2 < words.count && isNumber(words[index + 2])) { return true }
+            }
+            if words[index] == "por", words[index + 1] == "cento", index + 2 < words.count, ["de", "do", "da"].contains(words[index + 2]) { return true }
+            if words[index] == "percent", words[index + 1] == "of" { return true }
+        }
+        return words.contains { ["raiz", "square", "squared", "cubed", "fatorial", "factorial", "sqrt"].contains($0) }
+            || (words.contains("elevado") && words.contains(where: isNumber))
+    }
+
+    /// Two units and a number, or a number, a unit and a question of how many: "26 milhas em quilômetros".
+    private static func isConversion(_ words: [String]) -> Bool {
+        let units = Set(words.filter(Self.units.contains))
+        guard !units.isEmpty else { return false }
+        let hasNumber = words.contains(where: isNumber)
+        let counts = !Set(words).isDisjoint(with: ["quantos", "quantas", "quanto", "many", "much", "converte", "converter", "convert"])
+        return units.count >= 2 && (hasNumber || counts)
+    }
+
+    /// A word or a sentence and what to do with it in some language: "como se diz saudade em inglês", "how do you spell…".
+    /// The "you" of "how do you say" is nobody.
+    private static func asksForLanguage(_ words: [String]) -> Bool {
+        let set = Set(words)
+        guard !set.isDisjoint(with: ["diz", "fala", "escreve", "soletra", "pronuncia", "chama", "traduz", "say", "spell", "spelled", "pronounce",
+                                     "pronounced", "write", "translate", "translation", "traducao", "significa", "mean", "means"]) else { return false }
+        if ["como", "how"].contains(words[0]) {
+            if words.starts(with: ["como", "se"]) || words.starts(with: ["how", "is"]) { return words.count > 3 }
+            if words.starts(with: ["how", "do", "you"]) || words.starts(with: ["how", "do", "i"]) || words.starts(with: ["how", "would", "you"]) {
+                return words.count > 4 && ["say", "spell", "pronounce", "write"].contains(words[3])
+            }
+        }
+        return !set.isDisjoint(with: languages) && !["did", "voce", "voces", "ela", "ele"].contains(words[0])
+            && (questionOpening(words) != nil || ["traduz", "translate"].contains(words[0]))
+    }
+
+    /// An order that asks for knowledge or for text: "define inflação", "give me a synonym for…", "explica…".
+    private static func opensWithATask(_ words: [String]) -> Bool {
+        var rest = words[...]
+        if ["me", "please"].contains(rest.first ?? "") { rest = rest.dropFirst() }
+        guard let verb = rest.first else { return false }
+        rest = rest.dropFirst()
+        if ["me", "us"].contains(rest.first ?? "") { rest = rest.dropFirst() }
+        guard !rest.isEmpty else { return false }
+        if ["define", "defina", "traduz", "traduza", "translate", "summarize", "summarise", "resume", "resuma", "soletra", "spell", "converte",
+            "converta", "convert", "calcula", "calcule", "calculate"].contains(verb) { return true }
+        let told = Set(rest)
+        if ["explica", "explique", "explain", "descreve", "descreva", "describe", "compara", "compare", "list", "lista", "liste"].contains(verb) {
+            return !speaksToSomebody(Array(rest)) && !leansOnTheRoom(Array(rest)) && rest.contains { !emptyWords.contains($0) }
+        }
+        return ["give", "da", "de", "diz", "diga", "fala", "fale", "tell", "say", "name", "read", "le", "leia", "conta"].contains(verb)
+            && (!told.isDisjoint(with: factNouns) || !told.isDisjoint(with: onTheScreen)) && !speaksToSomebody(Array(rest))
+    }
+
+    /// "que horas são em Tóquio", "what's the date".
+    private static func isTheTimeOrTheDate(_ words: [String]) -> Bool {
+        if words.starts(with: ["que", "horas"]) { return words.count > 2 && ["sao", "e", "eram"].contains(words[2]) }
+        if words.starts(with: ["que", "dia"]) { return words.count > 2 && ["e", "sera", "foi", "cai"].contains(words[2]) }
+        if words.starts(with: ["what", "time", "is", "it"]) || words.starts(with: ["what", "time", "is", "in"]) { return true }
+        if words.starts(with: ["what", "day", "is"]) { return true }
+        return false
+    }
+
+    /// A question with no question word that states something to check: "is 221 a prime number", "o Brasil é maior que a
+    /// Austrália", "existe vida em Marte".
+    private static func asksIfAFact(_ words: [String], isMarked: Bool) -> Bool {
+        let first = words[0], next = words.count > 1 ? words[1] : ""
+        let rest = words.dropFirst()
+        if ["is", "are", "was", "were"].contains(first) {
+            guard !["the", "that", "this", "these", "those", "there", "it", "dinner", "lunch"].contains(next) || !Set(rest).isDisjoint(with: factNouns) else {
+                return rest.contains(where: isComparative)
+            }
+            return rest.dropFirst().contains { ["a", "an", "considered", "part", "made", "located", "bigger", "larger"].contains($0) }
+                || rest.contains(where: isComparative) || !Set(rest).isDisjoint(with: factNouns)
+        }
+        if ["do", "does", "can", "has", "have"].contains(first) {
+            return !determiners.contains(next) && rest.filter { !emptyWords.contains($0) }.count >= 2
+        }
+        if ["existe", "existem", "existiu", "existia"].contains(first) { return words.count > 1 }
+        if words.starts(with: ["e", "verdade", "que"]) || words.starts(with: ["is", "it", "true", "that"]) { return true }
+        // Portuguese does not turn the order around: only the comparison or the mark tells it from a statement.
+        guard let copula = words.firstIndex(where: { ["e", "sao", "era", "foi"].contains($0) }), copula > 0, copula + 1 < words.count else { return false }
+        let after = words[(copula + 1)...]
+        if ["maior", "menor", "mais", "menos"].contains(after.first ?? ""), after.contains("que") { return true }
+        return isMarked && (["um", "uma"].contains(after.first ?? "") || !Set(after).isDisjoint(with: factNouns))
+    }
+
+    /// "capital da França", "sinônimo de triste": the noun of a fact, and of what.
+    private static func namesAFact(_ words: [String]) -> Bool {
+        var rest = words[...]
+        if determiners.contains(rest.first ?? "") { rest = rest.dropFirst() }
+        guard let noun = rest.first, factNouns.contains(noun), rest.count > 2 else { return false }
+        return rest.dropFirst().prefix(2).contains { ["de", "da", "do", "dos", "das", "of", "for", "entre", "between", "em", "in"].contains($0) }
+    }
+
+    // MARK: - What leans on the people there
+
+    /// A "you" or a "we", said or carried by the verb.
+    private static func speaksToSomebody(_ words: [String]) -> Bool {
+        words.indices.contains { index in
+            let word = words[index], next = index + 1 < words.count ? words[index + 1] : ""
+            if addressed.contains(word) { return true }
+            if word == "a" || word == "da" || word == "pra", next == "gente" { return true }
+            return isFirstPersonPlural(word)
+        }
+    }
+
+    /// "vamos", "paramos", "fizemos": but "últimos" and "gramas" are none.
+    private static func isFirstPersonPlural(_ word: String) -> Bool {
+        guard word.count >= 5, ["amos", "emos", "imos"].contains(where: word.hasSuffix) else { return false }
+        return !["ramos", "termos", "extremos", "supremos", "primos"].contains(word) && !["ximos", "nimos", "timos", "cimos", "simos", "ogramos"].contains(where: word.hasSuffix)
+    }
+
+    /// Something only the people there could tell: whose, which one, where in the house, what somebody did.
+    private static func leansOnTheRoom(_ words: [String]) -> Bool {
+        for index in words.indices {
+            let word = words[index], next = index + 1 < words.count ? words[index + 1] : ""
+            if absentPeople.contains(word) { return true }
+            // "how long should I cook rice": anybody.
+            if ["i", "eu"].contains(word), index > 0, ["should", "do", "can", "could", "se", "devo"].contains(words[index - 1]), index + 1 < words.count {
+                continue
+            }
+            if mine.contains(word), !onTheScreen.contains(next) { return true }
+            // "o carro" is this one; "um carro", and "a luz do sol", are any.
+            if aroundTheHouse.contains(word) {
+                let before = index > 0 ? words[index - 1] : ""
+                if ["um", "uma", "a", "an"].contains(before), before != "a" || isEnglish(words) { continue }
+                if word == "luz", ["do", "da"].contains(next) { continue }
+                return true
+            }
+            // "a mãe de Jesus" is somebody known; "a mãe" is not.
+            if kin.contains(word) {
+                let isSomebodys = ["de", "do", "da", "dos", "of"].contains(next) || (index > 0 && words[index - 1].hasSuffix("'s"))
+                if !isSomebodys { return true }
+            }
+            if ["isso", "isto", "aquilo", "aqui", "ai", "la", "here"].contains(word), index == words.count - 1 { return true }
+            // Pointing at something: only a thing on the screen, or one with a name, is not in the room.
+            if pointing.contains(word) {
+                if next.isEmpty { return true }
+                // "the city that never sleeps" points at nothing.
+                if word == "that", index > 1 { continue }
+                if !onTheScreen.contains(next), !factNouns.contains(next), !named.contains(next) { return true }
+            }
+        }
+        return false
+    }
+
+    /// Who wants, who took, who is coming: one of the people there.
+    private static func asksWhoIsHere(_ words: [String]) -> Bool {
+        guard words.count > 1 else { return true }
+        // "who on earth", "what the hell": nobody expects the answer.
+        if words.dropFirst().starts(with: ["on", "earth"]) || !Set(words).isDisjoint(with: ["hell", "heck", "diabos", "raios"]) { return true }
+        // How something they lived through turned out.
+        if words.starts(with: ["como", "foi"]) || words.starts(with: ["como", "foram"]) { return words.contains("la") || words.count <= 4 }
+        if words.starts(with: ["how", "did"]), words.last == "go" { return true }
+        if ["where's", "where"].contains(words[0]), words.last == "gone" { return true }
+        if ["quem", "who"].contains(words[0]) {
+            return ["quer", "vai", "vem", "pegou", "deixou", "comeu", "mexeu", "esqueceu", "ligou", "falou", "chamou", "quebrou", "apagou", "topa",
+                    "tomou", "bebeu", "usou", "abriu", "fechou", "guardou", "jogou", "trouxe", "sujou", "tirou", "botou", "colocou", "drank", "used",
+                    "opened", "closed", "leaves", "finished", "threw", "brought",
+                    "wants", "left", "took", "ate", "called", "forgot", "turned", "moved", "broke", "needs", "knows", "cares", "else"].contains(words[1])
+                || (words[1] == "is" && words.last?.hasSuffix("ing") == true)
+        }
+        if ["quanto", "how"].contains(words[0]) {
+            if words.dropFirst().contains(where: { ["ficou", "deu", "veio", "saiu", "sobrou", "devo"].contains($0) }) || words[1] == "falta" { return true }
+            return ["come", "about", "was", "are"].contains(words[1])
+        }
+        if ["onde", "cade", "where"].contains(words[0]) {
+            return words[0] == "cade" || words.contains("parar") || words.contains("deixei") || words.contains("put") || words[1] == "ta"
+        }
+        return false
+    }
+
+    private static func endsForAgreement(_ words: [String]) -> Bool {
+        guard let last = words.last else { return false }
+        if ["ne", "entendeu", "certo", "combinado", "sabe", "viu", "right", "ok", "okay", "tá", "hein", "huh"].contains(last), words.count > 1 { return true }
+        let pair = Array(words.suffix(2))
+        if pair == ["ta", "bom"] || pair == ["ta", "certo"] || pair == ["you", "know"] { return true }
+        // "doesn't it", "aren't they".
+        return pair.count == 2 && pair[0].hasSuffix("n't") && ["it", "he", "she", "they", "you", "we", "i"].contains(pair[1])
+    }
+
+    /// With no question word, talk opens with a verb about whoever listens ("quer…", "já comeu", "did…") or with what was just
+    /// said ("mas…", "sério…", "de novo…").
+    private static func opensLikeTalk(_ words: [String]) -> Bool {
+        let first = words[0], next = words.count > 1 ? words[1] : ""
+        if ["did", "does", "do", "is", "are", "was", "were", "has", "have", "should", "shall", "want", "wanna", "need", "any", "anyone",
+            "anybody", "seriously", "really"].contains(first) { return true }
+        if ["quer", "ta", "to", "acha", "precisa", "precisava", "lembra", "sobrou", "serio", "alguem", "sera", "isso", "nao", "ja", "leu", "viu",
+            "posso", "cade", "combinado"].contains(first) {
+            // "não pare", "não abre": an order.
+            return first != "nao" || next == "acha" || !CalledByName.imperatives.contains(next)
+        }
+        // "vai querer café", but "vai chover amanhã".
+        if first == "vai", next.hasSuffix("r") { return !["chover", "nevar", "ventar", "ter", "fazer"].contains(next) && !CalledByName.imperatives.contains(next) }
+        if first == "de", next == "novo" { return words.count > 2 }
+        // "pode pegar um copo": a favour the assistant has no hands for.
+        if ["pode", "consegue", "da", "can", "could"].contains(first) {
+            let verb = ["da", "can", "could"].contains(first) && words.count > 2 ? words[2] : next
+            return !CalledByName.imperatives.contains(verb)
+        }
+        return false
+    }
+
+    // MARK: - How it opens
+
+    /// How many words open the question: "quantos", "o que", "a que", "em que ano", "what", "in what year". Nil when none does.
+    private static func questionOpening(_ words: [String]) -> Int? {
+        var index = 0
+        if words.count > 2, prepositions.contains(words[0]) { index = 1 }
+        let word = words[index], next = index + 1 < words.count ? words[index + 1] : ""
+        if ["qual", "quais", "quanto", "quanta", "quantos", "quantas", "quem", "quando", "onde", "como", "que", "cade", "what", "what's", "whats", "who",
+            "who's", "when", "when's", "where", "where's", "why", "how", "how's", "which", "whose"].contains(word) { return index + 1 }
+        if word == "o" || word == "por", next == "que" { return index + 2 }
+        return word == "porque" ? index + 1 : nil
+    }
+
+    /// The question inside a polite one.
+    private static func asked(_ words: [String]) -> [String] {
+        for opening in politeOpenings where words.starts(with: opening) && words.count > opening.count + 1 {
+            let rest = Array(words.dropFirst(opening.count))
+            if questionOpening(rest) != nil || ["se", "if"].contains(rest[0]) { return rest[0] == "se" || rest[0] == "if" ? Array(rest.dropFirst()) : rest }
+            // "can you explain the error": the order inside.
+            if ["you", "pode", "consegue"].contains(opening.last), CalledByName.imperatives.contains(rest[0]) { return rest }
+        }
+        return words
+    }
+
+    private static let politeOpenings: [[String]] = [
+        ["voce", "sabe", "me", "dizer"], ["voce", "sabe", "dizer"], ["voce", "sabe"], ["sabe", "me", "dizer"], ["sabe", "dizer"], ["sabe"],
+        ["voce", "pode", "me", "dizer"], ["pode", "me", "dizer"], ["pode", "me", "explicar"], ["consegue", "me", "dizer"], ["me", "diz"],
+        ["me", "diga"], ["me", "fala"], ["me", "explica"], ["queria", "saber"], ["quero", "saber"], ["gostaria", "de", "saber"],
+        ["eu", "queria", "saber"], ["eu", "quero", "saber"], ["sera", "que"], ["voce", "pode"], ["voce", "consegue"], ["pode"],
+        ["can", "you", "tell", "me"], ["could", "you", "tell", "me"], ["do", "you", "know"], ["tell", "me"], ["i", "want", "to", "know"],
+        ["i", "wonder"], ["i'm", "wondering"], ["can", "you"], ["could", "you"], ["would", "you"],
+    ]
+
+    private static func isEnglish(_ words: [String]) -> Bool {
+        !Set(words).isDisjoint(with: ["what", "what's", "how", "why", "who", "when", "where", "which", "is", "are", "does", "do", "can", "the", "of", "in"])
+    }
+
+    private static func isComparative(_ word: String) -> Bool { word == "than" }
+
+    /// Words in lowercase, without accents, an apostrophe or a decimal mark kept inside.
+    private static func words(_ text: String) -> [String] {
+        text.replacingOccurrences(of: "\u{2019}", with: "'")
+            .split(whereSeparator: { !$0.isLetter && !$0.isNumber && $0 != "'" && $0 != "-" && $0 != "+" && $0 != "*" && $0 != "×" && $0 != "÷" && $0 != "/" && $0 != "%" })
+            .map { $0.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil).trimmingCharacters(in: ["'"]) }
+            .filter { !$0.isEmpty }
+    }
+
+    // MARK: - Words
+
+    private static let leadIns: Set<String> = [
+        "agora", "entao", "mas", "e", "ai", "ah", "ok", "bom", "oi", "ei", "now", "so", "and", "but", "hey", "okay", "well", "wait", "then", "afinal",
+        "olha", "escuta", "sim", "tipo", "uh", "hm",
+    ]
+    private static let prepositions: Set<String> = [
+        "a", "em", "de", "por", "para", "pra", "com", "ate", "desde", "sobre", "in", "at", "on", "from", "for", "to", "with", "until", "since", "about", "no", "na",
+    ]
+    private static let determiners: Set<String> = [
+        "o", "os", "as", "a", "um", "uma", "the", "this", "that", "these", "those", "my", "your", "our", "his", "her", "their", "it", "he", "she", "they",
+        "i", "there", "anyone", "anybody", "someone", "somebody", "everyone", "everybody", "an",
+    ]
+    private static let addressed: Set<String> = [
+        "voce", "voces", "vc", "vcs", "ce", "ces", "tu", "te", "ti", "teu", "tua", "teus", "tuas", "contigo", "nos", "nosso", "nossa", "nossos",
+        "nossas", "conosco", "you", "your", "yours", "yourself", "you're", "you've", "you'd", "you'll", "we", "we're", "we've", "we'll", "our",
+        "ours", "us", "let's", "ya", "y'all",
+    ]
+    private static let absentPeople: Set<String> = [
+        "ele", "ela", "eles", "elas", "dele", "dela", "deles", "delas", "alguem", "ninguem", "he", "she", "they", "him", "her", "his", "them",
+        "their", "he's", "she's", "they're", "someone", "somebody", "anyone", "anybody", "everyone", "everybody", "nobody", "pessoal", "galera", "guys",
+    ]
+    private static let mine: Set<String> = ["eu", "meu", "minha", "meus", "minhas", "my", "mine", "me", "mim", "i"]
+    private static let pointing: Set<String> = [
+        "this", "that", "these", "those", "esse", "essa", "esses", "essas", "este", "estes", "estas", "aquele", "aquela", "aqueles", "aquelas",
+        "desse", "dessa", "deste", "nesse", "nessa", "neste", "nesta", "daquele", "daquela", "naquele", "naquela",
+    ]
+    /// Things known by a name, or stretches of time: pointing at one is not pointing at the room.
+    private static let named: Set<String> = [
+        "filme", "musica", "livro", "serie", "ator", "atriz", "cantor", "cantora", "banda", "jogo", "movie", "film", "song", "book", "show", "actor",
+        "singer", "band", "game", "ano", "momento", "seculo", "year", "moment", "century",
+    ]
+    private static let kin: Set<String> = [
+        "mae", "pai", "irmao", "irma", "filho", "filha", "filhos", "tio", "tia", "avo", "primo", "prima", "marido", "esposa", "namorado", "namorada",
+        "criancas", "vizinho", "vizinha", "chefe", "mom", "mum", "dad", "brother", "sister", "son", "daughter", "kids", "grandma", "grandpa",
+        "husband", "wife", "boyfriend", "girlfriend", "neighbor", "neighbors", "neighbour", "boss", "uncle", "aunt", "cousin",
+    ]
+    /// What a home, a day or a shared plan is made of: asked about, it is this one.
+    private static let aroundTheHouse: Set<String> = [
+        "porta", "chave", "chaves", "controle", "louca", "roupa", "geladeira", "lixo", "conta", "contas", "carro", "sofa", "cozinha", "banheiro",
+        "quarto", "sala", "garagem", "toalha", "jantar", "almoco", "janta", "festa", "reuniao", "churrasco", "aula", "consulta", "encanador",
+        "cachorro", "gato", "barulho", "cheiro", "aluguel", "mercado", "entrega", "encomenda", "luz", "televisao", "tv",
+        "door", "keys", "key", "remote", "dishes", "dishwasher", "laundry", "fridge", "trash", "garbage", "car", "couch", "kitchen", "bathroom",
+        "bedroom", "garage", "dinner", "lunch", "breakfast", "party", "meeting", "appointment", "plumber", "dog", "cat", "noise", "smell", "rent",
+        "groceries", "delivery", "package", "lights", "leftovers", "milk", "weekend", "tonight", "shoes", "glasses", "jacket", "charger", "umbrella",
+    ]
+    /// What the screen shows: the assistant is who can read it.
+    private static let onTheScreen: Set<String> = [
+        "tela", "pagina", "grafico", "paragrafo", "texto", "tabela", "planilha", "artigo", "site", "documento", "e-mail", "email", "emails",
+        "mensagem", "erro", "codigo", "imagem", "arquivo", "aba", "botao", "slide", "pdf", "link", "screen", "page", "chart", "graph",
+        "paragraph", "text", "table", "spreadsheet", "article", "website", "document", "message", "error", "code", "image", "file", "tab",
+        "button", "webpage", "diagram", "diagrama", "apresentacao", "presentation", "screenshot", "app", "aplicativo", "window",
+    ]
+    /// What a fact is about: a noun only used to ask for one.
+    private static let factNouns: Set<String> = [
+        "capital", "populacao", "sinonimo", "sinonimos", "antonimo", "antonimos", "significado", "definicao", "traducao", "diferenca", "plural",
+        "formula", "raiz", "area", "altura", "distancia", "moeda", "presidente", "idioma", "planeta", "pais", "cidade", "oceano", "elemento",
+        "metal", "fruta", "mamifero", "vogal", "population", "synonym", "synonyms", "antonym", "antonyms", "meaning", "definition", "translation",
+        "difference", "root", "height", "distance", "currency", "president", "language", "planet", "country", "city", "ocean", "element",
+        "mammal", "fruit", "vegetable", "number", "prime", "word", "word's", "palavra", "numero", "resumo", "summary", "earth", "sun", "moon",
+        "terra", "sol", "lua", "continent", "continente", "example", "exemplo", "fact", "curiosidade", "receita", "recipe",
+    ]
+    private static let languages: Set<String> = [
+        "ingles", "portugues", "espanhol", "frances", "alemao", "italiano", "japones", "chines", "coreano", "russo", "arabe", "latim", "grego",
+        "hebraico", "holandes", "sueco", "turco", "polones", "libras", "english", "portuguese", "spanish", "french", "german", "italian", "japanese", "chinese",
+        "mandarin", "korean", "russian", "arabic", "latin", "greek", "hebrew", "dutch", "swedish", "turkish", "polish", "hindi",
+    ]
+    /// Words that leave a question without a subject of its own when nothing else is in it.
+    private static let emptyWords: Set<String> = [
+        "o", "a", "os", "as", "um", "uma", "uns", "umas", "e", "sao", "era", "eram", "foi", "foram", "ser", "esta", "estao", "ta", "tao", "tem", "de",
+        "do", "da", "dos", "das", "em", "no", "na", "que", "isso", "isto", "aquilo", "assim", "mesmo", "agora", "hoje", "ontem", "amanha", "aqui",
+        "ai", "la", "ali", "mais", "menos", "tudo", "nada", "coisa", "coisas", "jeito", "vez", "hora", "horas", "aconteceu", "acontecendo", "houve", "rolou",
+        "rolando", "fazer", "faz", "fez", "feito", "deu", "dar", "vai", "vem", "foi", "ja", "ainda", "entao", "depois", "antes", "se", "por", "pra", "para",
+        "com", "sem", "outro", "outra", "mas", "nao", "sim", "culpa", "problema", "graca", "importa", "adianta", "motivo",
+        "the", "an", "is", "are", "was", "were", "be", "been", "it", "it's", "this", "that", "that's", "these", "those", "do", "does", "did", "done",
+        "of", "in", "on", "at", "to", "for", "and", "or", "not", "so", "then", "now", "here", "there", "going", "happened", "happening", "happens", "up",
+        "wrong", "next", "else", "mean", "matter", "thing", "things", "stuff", "with", "about", "has", "have", "had", "will", "would", "can", "could",
+        "should", "come", "again", "all", "day", "today", "tomorrow", "yesterday", "way", "point", "problem", "deal", "look", "taking", "long", "much", "many",
+        "one", "ones", "time", "worth", "supposed", "even", "just", "like", "ever", "get", "got", "gonna",
+    ]
+    private static let operators: Set<String> = [
+        "vezes", "mais", "menos", "dividido", "dividida", "sobre", "times", "plus", "minus", "divided", "over", "x", "+", "-", "*", "/", "×", "÷", "multiplicado",
+        "multiplied",
+    ]
+    private static let numerals: Set<String> = [
+        "zero", "dois", "duas", "tres", "quatro", "cinco", "seis", "sete", "oito", "nove", "dez", "onze", "doze", "treze", "quatorze", "catorze",
+        "quinze", "dezesseis", "dezessete", "dezoito", "dezenove", "vinte", "trinta", "quarenta", "cinquenta", "sessenta", "setenta", "oitenta",
+        "noventa", "cem", "cento", "duzentos", "trezentos", "quatrocentos", "quinhentos", "mil", "milhao", "milhoes", "meia", "two", "three", "four", "five",
+        "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen",
+        "nineteen", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety", "hundred", "thousand", "million",
+    ]
+    private static let units: Set<String> = [
+        "metro", "metros", "quilometro", "quilometros", "km", "centimetro", "centimetros", "cm", "milimetros", "mm", "milha", "milhas", "pe", "pes",
+        "polegada", "polegadas", "jarda", "jardas", "litro", "litros", "mililitro", "mililitros", "ml", "xicara", "xicaras", "colher", "colheres",
+        "grama", "gramas", "quilo", "quilos", "kg", "libra", "libras", "onca", "oncas", "tonelada", "toneladas", "celsius", "fahrenheit", "kelvin", "graus", "segundo", "segundos", "minuto", "minutos",
+        "dia", "dias", "semanas", "ano", "anos", "seculo", "real", "reais", "dolar", "dolares", "euro", "euros", "bytes", "megabytes", "gigabyte",
+        "meter", "meters", "kilometer", "kilometers", "centimeters", "mile", "miles", "foot", "feet", "inch", "inches", "yard", "yards", "liter",
+        "liters", "milliliters", "cup", "cups", "tablespoon", "tablespoons", "teaspoon", "teaspoons", "ounce", "ounces", "gram", "grams", "kilo", "kilos", "pound",
+        "pounds", "ton", "tons", "gallon", "gallons", "pint", "pints", "degrees", "seconds", "minutes", "hours", "days", "weeks", "year", "years", "century",
+        "dollar", "dollars", "acre", "acres", "hectare", "hectares",
+    ]
+}

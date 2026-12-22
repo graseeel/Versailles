@@ -51,8 +51,13 @@ enum AnswerText {
         return String(tail.contains(where: \.isNumber) ? whole[..<end] : whole)
     }
 
-    /// "a senha é Abc123", "password: hunter2". A plain word after it ("a senha é obrigatória") is not one.
-    private static func withoutPasswords(_ text: String) -> String {
+    /// What follows "a senha é", "o código é", "the PIN is" is hidden to the end of its sentence, also when it is a plain word.
+    static func withoutPasswords(_ text: String) -> String {
+        PlainPassword.hidden(in: withoutOddWords(text), by: hidden)
+    }
+
+    /// "a senha é Abc123", "password: hunter2": a word that no text would have there.
+    private static func withoutOddWords(_ text: String) -> String {
         guard let regex = passwords else { return text }
         var result = text
         for match in regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).reversed() {

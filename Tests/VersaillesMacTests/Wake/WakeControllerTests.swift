@@ -198,6 +198,10 @@ struct WakeControllerTests {
         #expect(asked == [true, nil, false])
         #expect(bench.playbackReads.value == 3)
         #expect(bench.opened.count == 2, "only the one said in silence")
+        #expect(bench.opened.map(\.isJudgedRequest) == [false, true])
+        await controller.called(WakeActivation(source: .followUp, phrase: nil, request: "abre as Notas", soundWhileSaid: true))
+        #expect(asked.last == true, "over by now, but heard with the words")
+        #expect(bench.playbackReads.value == 3 && bench.opened.count == 2)
         controller.shutdown()
         await controller.settleForTesting()
     }

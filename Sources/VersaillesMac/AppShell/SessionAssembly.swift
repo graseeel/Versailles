@@ -382,7 +382,7 @@ public struct SessionAssembly: Sendable {
         let stopListener = StopOnlyListener(
             audioInput: microphone, recognizer: (speech as? AppleSpeechProvider) ?? AppleSpeechProvider(),
             mayOpenMicrophone: mayOpenStopMicrophone ?? { AVCaptureDevice.authorizationStatus(for: .audio) == .authorized },
-            diagnostics: { ShortcutTrace.log($0) })
+            names: { WakePhraseDetector(settings: .load()) }, diagnostics: { ShortcutTrace.log($0) })
         return SessionCoordinator(dependencies: .init(router: router, gate: makeGate(), executor: executor,
             observer: observer, voice: voice, overlay: overlay, journal: journal, eventBus: events,
             userActivity: filtered, gateContextEnrichmentProvider: gateEnrichment,

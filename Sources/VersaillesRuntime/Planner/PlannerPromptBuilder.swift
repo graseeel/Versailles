@@ -692,7 +692,8 @@ public struct PlannerPromptBuilder: Sendable {
     /// Without the last two the model reads a lost click as a step already done, and never tries it again.
     private func historyLine(_ entry: JournalEntry, currentWindow: String?) -> String? {
         guard var line = entry.redactedLine else { return nil }
-        func shown(_ text: String) -> String { quoted(shortened(text, maxCharacters: 60)) }
+        // Hidden first: cut in the middle, a secret is no longer recognized.
+        func shown(_ text: String) -> String { quoted(shortened(privacyRedactor.redactText(text).text, maxCharacters: 60)) }
         if let name = entry.scene?.targetName, let role = entry.scene?.targetRole,
            let reference = line.range(of: #"@[^\s"]+"#, options: .regularExpression) {
             line.replaceSubrange(reference, with: "\(Self.displayName(role)) \(shown(name))")

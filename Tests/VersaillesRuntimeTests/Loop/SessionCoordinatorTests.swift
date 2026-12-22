@@ -638,7 +638,7 @@ struct SessionCoordinatorTests {
         let interrupted = await waitUntil { await harness.coordinator.state == .interrupted }
         #expect(interrupted)
         _ = await collector.waitFor { $0.contains(.interrupted(.voice)) }
-        #expect(await collector.interrupts() == [.voice])
+        #expect(await waitUntil { await collector.interrupts() == [.voice] })
         #expect(await harness.executor.executedSteps.isEmpty)
         #expect(!(await harness.coordinator.hasPendingConfirmation))
 
@@ -707,7 +707,7 @@ struct SessionCoordinatorTests {
         // exact-equality check, never a clock deadline of correctness.
         let sawInterrupt = await collector.waitFor(timeout: .seconds(2).ceilingOnCI) { $0.contains(.interrupted(.ui)) }
         #expect(sawInterrupt)
-        #expect(await collector.interrupts() == [.ui])
+        #expect(await waitUntil { await collector.interrupts() == [.ui] })
 
         // Past the generator's pause, by the test's time: it was cancelled, so it never emits step 2.
         let terminated = await waitUntil { await counter.wasTerminated }
@@ -756,7 +756,7 @@ struct SessionCoordinatorTests {
 
         #expect(await executor.maxConcurrentExecutions == 1)
         #expect(await executor.executedSteps.map(\.id) == [slowStep.id, fastStep.id])
-        #expect(await collector.interrupts().contains(.voice))
+        #expect(await waitUntil { await collector.interrupts().contains(.voice) })
         #expect(await harness.coordinator.state == .idle)
 
         await collector.stop()
@@ -798,7 +798,7 @@ struct SessionCoordinatorTests {
         await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("enviar em vez disso"))
 
         #expect(await harness.executor.executedSteps.map(\.id) == [safe.id])
-        #expect(await collector.interrupts().contains(.voice))
+        #expect(await waitUntil { await collector.interrupts().contains(.voice) })
         #expect(!(await harness.coordinator.hasPendingConfirmation))
         #expect(await harness.coordinator.state == .idle)
 

@@ -38,4 +38,33 @@ struct CalledVoiceTests {
         #expect(heard.map(\.text) == ["abro", "abro notas"])
         #expect(heard.allSatisfy { $0.origin == .shortcut })
     }
+
+    @Test("a request said after the name alone carries what played since the microphone opened, or in the call", arguments: [
+        (true, false, true), (false, true, true), (false, false, false),
+    ])
+    func soundWhileTheMicrophoneIsOpen(plays: Bool, before: Bool, heard: Bool) async throws {
+        let playing = LockedFlag(plays)
+        let (events, feed) = AsyncStream<VoiceEvent>.makeStream()
+        let voice = CalledVoice(Source(events: events), origin: .wakePhrase, soundPlaying: { playing.value }, soundBefore: before)
+        try await voice.startListening(locale: "pt-BR", format: AudioFormat(sampleRate: 16_000, channelCount: 1, encoding: .pcmInt16))
+        try await Task.sleep(for: .milliseconds(60))
+        playing.value = false
+        let now = Date()
+        feed.yield(.transcript(Transcript(id: UUID(), text: "manda oi pra Ana", isFinal: true, locale: "pt-BR", startedAt: now, updatedAt: now,
+                                          providerID: "apple")))
+        feed.finish()
+        for await event in voice.events {
+            guard case let .transcript(transcript) = event else { continue }
+            #expect(transcript.soundWhileSaid == heard)
+            #expect(transcript.speaker(soundPlaying: false) == (heard ? .loudspeaker : .caller))
+        }
+        await voice.stopListening()
+    }
+}
+
+private final class LockedFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: Bool
+    init(_ value: Bool) { stored = value }
+    var value: Bool { get { lock.withLock { stored } } set { lock.withLock { stored = newValue } } }
 }

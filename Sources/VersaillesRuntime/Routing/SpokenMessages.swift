@@ -145,6 +145,11 @@ public enum SpokenMessages: Sendable {
     }
 
     /// The text model answered, but with nothing that is an action (prose, a refusal): nothing was done.
+    /// A question about the person's own things (a spreadsheet, a message) that the screen does not answer.
+    public static func notFoundOnTheScreen(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages) ? "Não achei isso na tela." : "I couldn't find that on the screen."
+    }
+
     public static func plannerGaveNoAction(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
         isPortuguese(preferredLanguages)
             ? "O modelo de texto respondeu sem nenhuma ação que eu possa fazer. Tente de novo ou escolha um modelo maior em Ajustes › Provedores."

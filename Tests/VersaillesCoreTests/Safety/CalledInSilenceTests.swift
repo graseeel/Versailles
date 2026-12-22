@@ -2,7 +2,8 @@ import Foundation
 import Testing
 @testable import VersaillesCore
 
-/// A request called by name with nothing playing: one set decides what it asks about before running.
+/// A request called by name with nothing playing: one set decides what it asks about before running. Somebody else in the
+/// room can say the name, so what reaches other people or spends waits.
 @Suite("Called by name, with nothing playing")
 struct CalledInSilenceTests {
     private func asks(_ speaker: RequestSpeaker, _ reason: SafetyReason, _ set: Set<SafetyReason>? = nil) -> Bool {
@@ -12,20 +13,24 @@ struct CalledInSilenceTests {
         return ConfirmationCategoryPolicy.asks(step, askedBy: speaker, reasons: [reason], context: context, calledInSilence: set)
     }
 
-    @Test("as it is now, nothing more is asked", arguments: [SafetyReason.send, .submit, .sharing, .payment, .purchase, .permanentDelete])
-    func itCountsAsThePerson(_ reason: SafetyReason) {
-        #expect(!asks(.caller, reason))
+    @Test("sending and paying wait; a held shortcut never does", arguments: [SafetyReason.send, .submit, .sharing, .payment, .purchase])
+    func whatItAsksAbout(_ reason: SafetyReason) {
+        #expect(asks(.caller, reason))
         #expect(!asks(.person, reason))
         #expect(asks(.anyone, reason))
+        #expect(asks(.loudspeaker, reason))
     }
 
-    @Test("with the set for sending and paying, those wait, and only for a call by name")
+    @Test func theRestRuns() {
+        #expect(!asks(.caller, .permanentDelete))
+        #expect(!asks(.person, .permanentDelete))
+        #expect(asks(.anyone, .permanentDelete))
+    }
+
+    @Test("with an empty set, such a call counts as the person")
     func theOtherAnswer() {
-        let set = ConfirmationCategoryPolicy.sendingAndPaying
-        for reason in [SafetyReason.send, .submit, .sharing, .payment, .purchase] {
-            #expect(asks(.caller, reason, set), "\(reason)")
-            #expect(!asks(.person, reason, set), "\(reason)")
+        for reason in [SafetyReason.send, .submit, .sharing, .payment, .purchase, .permanentDelete] {
+            #expect(!asks(.caller, reason, []), "\(reason)")
         }
-        #expect(!asks(.caller, .permanentDelete, set))
     }
 }

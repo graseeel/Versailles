@@ -13,10 +13,13 @@ public struct HeardVoice: InvocationVoiceControlling {
     private let speak: AsyncStream<VoiceEvent>.Continuation
     private let sound: AsyncStream<Float>.Continuation
 
-    public init(request: String, origin: RequestOrigin, locale: String) {
+    /// `soundWhileSaid`: whether this Mac played sound while the words were said. `isJudgedRequest`: they had no name and
+    /// passed `isForTheAssistant` in silence.
+    public init(request: String, origin: RequestOrigin, locale: String, soundWhileSaid: Bool? = nil, isJudgedRequest: Bool = false) {
         let now = Date()
         transcript = Transcript(id: UUID(), text: request, isFinal: true, locale: locale,
-                                startedAt: now, updatedAt: now, providerID: "apple-speech", origin: origin)
+                                startedAt: now, updatedAt: now, providerID: "apple-speech", origin: origin,
+                                soundWhileSaid: soundWhileSaid, isJudgedRequest: isJudgedRequest)
         (events, speak) = AsyncStream.makeStream()
         (level, sound) = AsyncStream.makeStream()
     }
@@ -29,7 +32,7 @@ public struct HeardVoice: InvocationVoiceControlling {
     }
 
     /// Whether words heard in the open window, without the assistant's name, are for it. Decided on this Mac, before
-    /// anything opens or leaves it: talk with somebody else in the room goes nowhere.
+    /// anything opens or leaves it: talk with somebody else in the room goes nowhere (`OpenMicrophoneFilter`).
     ///
     /// `soundPlaying`: another process of this Mac is playing sound (nil: it cannot tell, read as playing). The words may
     /// then come from the loudspeaker, and only what does no harm passes: media, volume, scrolling, stopping, going
@@ -41,7 +44,8 @@ public struct HeardVoice: InvocationVoiceControlling {
         let heard = Transcript(id: UUID(), text: request, isFinal: true, locale: locale,
                                startedAt: now, updatedAt: now, providerID: "apple-speech", origin: .openMicrophone)
         let decision = fastPath.evaluate(transcript: heard, sessionOpen: true, snapshot: nil, lastActionLine: nil)
-        return soundPlaying == false ? decision.route != .ignore : decision.onlyMovesTheScreen(saying: request)
+        guard soundPlaying == false else { return decision.onlyMovesTheScreen(saying: request) }
+        return OpenMicrophoneFilter.isForTheAssistant(request, route: decision.route)
     }
 
     /// The same for a conversation the person opened, where the name is heard with the request: called by `names`, the
@@ -49,9 +53,8 @@ public struct HeardVoice: InvocationVoiceControlling {
     public static func isForTheConversation(
         _ request: String, fastPath: FastPathEngine, locale: String, soundPlaying: Bool?, names: WakePhraseDetector
     ) -> Bool {
-        if isForTheAssistant(request, fastPath: fastPath, locale: locale, soundPlaying: soundPlaying) { return true }
-        guard soundPlaying != false, case .match(_, _?) = names.evaluate(request, isFinal: true) else { return false }
-        return true
+        if case .match(_, _?) = names.evaluate(request, isFinal: true) { return true }
+        return isForTheAssistant(request, fastPath: fastPath, locale: locale, soundPlaying: soundPlaying)
     }
 
     /// What to say when words of an open conversation were ignored only because something plays: how to be heard. Nil

@@ -258,6 +258,7 @@ public final class InvocationPanelController {
         let soundPlaying: () -> Bool?
         let isRequest: (_ words: String, _ soundPlaying: Bool) -> Bool
         let hintOverSound: (_ words: String) -> String?
+        let saidByName: (_ words: String) -> String?
     }
     /// The pill said, in this conversation, how to be heard over sound. Once is enough: a video keeps talking.
     private var gaveSoundHint = false
@@ -413,13 +414,16 @@ public final class InvocationPanelController {
     /// playing. Read while words are being said, so it must return at once.
     /// `isRequest` is the rule of the open window after a call by name. Needs `configureLiveSpeech`.
     /// `hintOverSound`: the line the pill shows for a moment when words were ignored only because something plays; nil for
-    /// words that ask for nothing.
+    /// words that ask for nothing. `saidByName`: what follows the assistant's name, nil when the words do not open with it;
+    /// an answer said so counts over sound too.
     public func configureConversation(
         window: Duration, soundPlaying: @escaping () -> Bool?,
         isRequest: @escaping (_ words: String, _ soundPlaying: Bool) -> Bool,
-        hintOverSound: @escaping (_ words: String) -> String? = { _ in nil }
+        hintOverSound: @escaping (_ words: String) -> String? = { _ in nil },
+        saidByName: @escaping (_ words: String) -> String? = { _ in nil }
     ) {
-        conversation = Conversation(window: window, soundPlaying: soundPlaying, isRequest: isRequest, hintOverSound: hintOverSound)
+        conversation = Conversation(window: window, soundPlaying: soundPlaying, isRequest: isRequest, hintOverSound: hintOverSound,
+                                    saidByName: saidByName)
     }
 
     /// `hold`: opened by pressing the shortcut, which is still down. The microphone opens now and listens until
@@ -802,7 +806,7 @@ public final class InvocationPanelController {
                    self?.liveSpeechTurnRunning == true,
                    let adapter = self?.coordinator as? InvocationCoordinatorAdapter,
                    await adapter.session.hasPendingConfirmation {
-                    await adapter.session.handleTranscript(transcript)
+                    await adapter.session.handleTranscript(self?.markedAsAnswer(transcript) ?? transcript)
                     continue
                 }
                 self?.handleVoiceEvent(event)
@@ -951,6 +955,18 @@ public final class InvocationPanelController {
         transcript.origin = .openMicrophone
         transcript.conversation = utteranceHeardSound ? .playing : .silence
         return transcript
+    }
+
+    /// The answer to the question on the screen says what it was heard over, as a request does, and whether it had the name.
+    func markedAsAnswer(_ heard: Transcript) -> Transcript {
+        var answer = markedAsConversation(heard)
+        utteranceHeardSound = false
+        utteranceHasWords = false
+        if let words = conversation?.saidByName(heard.text) {
+            answer.text = words
+            answer.origin = .wakePhrase
+        }
+        return answer
     }
 
     /// Whether a request cut from an utterance said over sound may run by itself.

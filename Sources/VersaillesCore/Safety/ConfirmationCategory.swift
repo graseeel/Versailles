@@ -172,9 +172,9 @@ public enum ConfirmationCategoryPolicy {
     }
 
     /// What a request called by name, with nothing playing on this Mac, asks about before it runs. A TV or somebody else
-    /// in the room can say the name too. Empty: such a call counts as the person, like the shortcut. This is the only
-    /// place that decides it: `sendingAndPaying` here makes both ask.
-    static let asksWhenCalledInSilence: Set<SafetyReason> = []
+    /// in the room can say the name too, so sending, publishing, paying and buying wait. This is the only place that decides
+    /// it: an empty set here makes such a call count as the person, like the shortcut.
+    static let asksWhenCalledInSilence: Set<SafetyReason> = sendingAndPaying
     static let sendingAndPaying: Set<SafetyReason> = [.send, .submit, .sharing, .payment, .purchase]
 
     /// Whether a step that would run waits for a question because of who may have asked for it.
@@ -186,6 +186,8 @@ public enum ConfirmationCategoryPolicy {
         case .person: false
         case .caller: !calledInSilence.isDisjoint(with: reasons)
         case .anyone: asksWhenAnyoneMayHaveSpoken(step, reasons: reasons, context: context)
+        case .loudspeaker:
+            asksWhenAnyoneMayHaveSpoken(step, reasons: reasons, context: context) || mayCommitUnseen(step, context: context)
         }
     }
 
@@ -201,12 +203,21 @@ public enum ConfirmationCategoryPolicy {
         if !own.isDisjoint(with: lastingReasons) { return true }
         if own.contains(.possibleDataLoss) { return !closesOnlyASurface(step.action, target: context.target) }
         if SafetyTextAnalysis.isPasteInvocation(step.action, element: context.target.element) { return true }
-        if case let .openURL(url) = step.action { return !SafetyTextAnalysis.isOrdinaryWebURL(url) }
+        if case let .openURL(url) = step.action {
+            return !SafetyTextAnalysis.isOrdinaryWebURL(url)
+        }
         if isClickLike(step.action), ActionVerbs.opens(context.target.element, with: .commit) { return true }
         if case let .press(combo) = step.action {
             return combo.modifiers == [.command] && ["c", "x", "q"].contains(combo.key)
         }
         return isCopyOrPaste(step.action, context: context)
+    }
+
+    /// What a video could say on top of that: a button not known to be harmless (`HarmlessClick`), an installer, an archive.
+    private static func mayCommitUnseen(_ step: ActionStep, context: SafetyContext) -> Bool {
+        if case let .openURL(url) = step.action { return HarmlessClick.startsADownload(url) }
+        guard isClickLike(step.action), !closesOnlyASurface(step.action, target: context.target) else { return false }
+        return !HarmlessClick.isHarmless(context.target.element)
     }
 
     /// Pressing a tab only shows what is in it, whatever its title says ("Pagamento", "Excluir conta - Ajuda").
@@ -233,6 +244,26 @@ public enum ConfirmationCategoryPolicy {
         return RequestIntent.isSurface(Set(words.filter { !ActionVerbs.close.contains($0) }))
     }
 
+    private static let writing: Set<ElementRole> = [.textField, .textArea, .comboBox]
+
+    /// What the person may call the control to ask for what it does. A control with two names ("Próximo" for the screen reader,
+    /// "Comprar agora" on it) is asked for by the one that says so; when neither does, the place makes it serious, and both count.
+    private static func committingNames(of step: ActionStep, category wanted: ConfirmationCategory, context: SafetyContext) -> [String] {
+        guard let element = context.target.element else { return [] }
+        let names = [element.title, element.label].compactMap { $0.map(withoutShortcut) }.filter { !$0.isEmpty }
+        guard Set(names.map(SafetyTextAnalysis.normalized)).count > 1 else { return names }
+        let committing = names.filter { name in
+            var alone = context
+            alone.target.element?.title = name
+            alone.target.element?.label = nil
+            alone.target.element?.help = nil
+            alone.target.sensitiveFlows = []
+            let (risk, reasons) = RiskClassifier.classify(step: step, context: alone)
+            return category(of: step, risk: risk, reasons: reasons, context: alone, bundleIdentifier: nil) == wanted
+        }
+        return committing.isEmpty ? names : committing
+    }
+
     /// Whether the person's own words ask for this step's kind of action (clause-initial verbs,
     /// not negated; quitting names the app; closing without saving is said).
     static func askedFor(
@@ -257,8 +288,7 @@ public enum ConfirmationCategoryPolicy {
         // "Aperta command w": whoever says the keys knows what these do.
         if case let .press(combo) = step.action, [.closeOrQuit, .copyAndPaste].contains(category), intent.dictates(combo) { return true }
         if isClickLike(step.action), [.sendOrPublish, .payOrBuy, .deleteRecoverably, .closeOrQuit, .copyAndPaste].contains(category),
-           let element = context.target.element,
-           intent.asksToPress([element.title, element.label].compactMap { $0.map(withoutShortcut) }) { return true }
+           intent.asksToPress(committingNames(of: step, category: category, context: context)) { return true }
         if isClickLike(step.action), category != .deletePermanently {
             // The words are the name of the thing to open, not a command.
             if context.target.sensitiveFlows.isDisjoint(with: [.checkout, .banking]) || !intent.asksToOpenAResult,
@@ -275,6 +305,8 @@ public enum ConfirmationCategoryPolicy {
             return messageActs(of: step.action, element: context.target.element).isSubset(of: intent.acts)
         case .closeOrQuit:
             return asksToClose(step.action, target: context.target, intent: intent)
+        case .deleteRecoverably where intent.deletesOnlyWords:
+            return intent.categories.contains(category) && context.target.element.map { writing.contains($0.role) } == true
         case .payOrBuy, .deletePermanently, .deleteRecoverably, .copyAndPaste, .terminalAndSystemSettings,
              .passwordManagersAndInstallers:
             return intent.categories.contains(category)

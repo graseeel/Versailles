@@ -182,6 +182,8 @@ struct ContinuousActionRunner: Sendable {
                     case let .direction(up):
                         guard let action = request.turned(up: up) else { continue }
                         if await current.replace(with: action) { turned?(up) }
+                    case .answer:
+                        continue
                     }
                 }
                 return listening ? .listeningLost : nil

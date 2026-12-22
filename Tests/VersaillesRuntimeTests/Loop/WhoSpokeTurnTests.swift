@@ -26,9 +26,11 @@ struct WhoSpokeTurnTests {
         /// The model answers with a click on "Enviar"; `slow` keeps it thinking until the latch opens. The real gate
         /// takes no spoken yes for a send; `voiceMayAnswer` puts one in its place whose question does. With `time`, the
         /// loop's waits pass only when the test moves it.
-        init(playing: Bool?, slow: Bool = false, voiceMayAnswer: Bool = false, time: ManualTimeSource? = nil) {
+        init(playing: Bool?, slow: Bool = false, voiceMayAnswer: Bool = false, scrolls: Bool = false,
+             time: ManualTimeSource? = nil) {
             playback = CountingPlayback(playing)
-            let send = LoopTestFixtures.step(.click(target: .element(LoopTestFixtures.buttonE1.id), button: .left, count: 1), origin: .planner)
+            let send = LoopTestFixtures.step(scrolls ? Action(line: "press page-down")!
+                : .click(target: .element(LoopTestFixtures.buttonE1.id), button: .left, count: 1), origin: .planner)
             let hold = hold
             let router = FakeTurnRouter { _, _ in
                 if slow { await hold.enterAndWait() }
@@ -68,13 +70,96 @@ struct WhoSpokeTurnTests {
     }
 
     @Test(arguments: [
-        (RequestOrigin.shortcut, true as Bool?, true), (.typed, true, true), (.wakePhrase, false, true),
+        (RequestOrigin.shortcut, true as Bool?, true), (.typed, true, true), (.wakePhrase, false, false),
         (.wakePhrase, true, false), (.wakePhrase, nil, false), (.openMicrophone, false, false), (.openMicrophone, true, false),
     ])
     func aSendRunsOnlyWhenThePersonAsked(origin: RequestOrigin, playing: Bool?, sends: Bool) async {
         let bench = Bench(playing: playing)
         #expect(await bench.sends(origin) == sends)
         #expect(bench.playback.reads == (origin == .wakePhrase ? 1 : 0), "read once, and only when it matters")
+    }
+
+    @Test("a voice message that is over when its words arrive was still heard")
+    func soundThatEndedCounts() async {
+        // Only a click that a video could name tells a silent call from one said over sound: sending waits for both.
+        for sound in [true, false, nil] as [Bool?] {
+            var transcript = LoopTestFixtures.transcript("manda oi pra Ana")
+            transcript.origin = .wakePhrase
+            transcript.soundWhileSaid = sound
+            #expect(transcript.speaker(soundPlaying: false) == (sound == true ? .loudspeaker : .caller))
+        }
+        let bench = Bench(playing: false, voiceMayAnswer: true)
+        let turn = Task { await bench.coordinator.runTurn(transcript: bench.said("manda oi pra Ana", .openMicrophone)) }
+        #expect(await waitUntil { await !bench.overlay.confirmationRequests.isEmpty })
+        var yes = bench.said("sim", .openMicrophone)
+        yes.soundWhileSaid = true
+        await bench.coordinator.handleTranscript(yes)
+        try? await Task.sleep(for: Self.answerTime)
+        #expect(await bench.executor.executedSteps.isEmpty)
+        #expect(bench.playback.reads == 0, "no need to look: it is known")
+        await bench.coordinator.stop()
+        await turn.value
+    }
+
+    @Test("said with the name, the answer reaches the question, whatever plays", arguments: [
+        (RequestOrigin.wakePhrase, "sim", true), (.openMicrophone, "sim", true), (.wakePhrase, "não", false),
+    ])
+    func theNameAnswers(origin: RequestOrigin, words: String, confirms: Bool) async {
+        let bench = Bench(playing: true, voiceMayAnswer: true)
+        let turn = Task { await bench.coordinator.runTurn(transcript: bench.said("manda oi pra Ana", origin)) }
+        #expect(await waitUntil { await !bench.overlay.confirmationRequests.isEmpty })
+        #expect(await waitUntil { await bench.listener.isOpen }, "it listens while it asks")
+        await bench.listener.hearAnswer(words)
+        await turn.value
+        #expect(await bench.executor.executedSteps.count == (confirms ? 1 : 0))
+        await bench.coordinator.stop()
+    }
+
+    @Test("in a conversation over sound, 'sim' answers with the name and not without it")
+    func theNameAnswersInAConversation() async {
+        for named in [true, false] {
+            let bench = Bench(playing: true, voiceMayAnswer: true)
+            let turn = Task { await bench.coordinator.runTurn(transcript: bench.said("manda oi pra Ana", .openMicrophone, conversation: .playing)) }
+            #expect(await waitUntil { await !bench.overlay.confirmationRequests.isEmpty })
+            await bench.coordinator.handleTranscript(bench.said("sim", named ? .wakePhrase : .openMicrophone, conversation: .playing))
+            if named {
+                #expect(await waitUntil { await bench.executor.executedSteps.count == 1 })
+            } else {
+                try? await Task.sleep(for: Self.answerTime)
+                #expect(await bench.executor.executedSteps.isEmpty)
+            }
+            await bench.coordinator.stop()
+            await turn.value
+        }
+    }
+
+    @Test("the session's own microphone hears the name with the answer", arguments: [("Versailles, sim", true), ("Versailles sim", true), ("sim", false)])
+    func theNameInTheAnswer(words: String, confirms: Bool) async {
+        let bench = Bench(playing: true, voiceMayAnswer: true)
+        let turn = Task { await bench.coordinator.runTurn(transcript: bench.said("manda oi pra Ana", .wakePhrase)) }
+        #expect(await waitUntil { await !bench.overlay.confirmationRequests.isEmpty })
+        await bench.coordinator.handleTranscript(bench.said(words, .openMicrophone))
+        if confirms {
+            #expect(await waitUntil { await bench.executor.executedSteps.count == 1 })
+        } else {
+            try? await Task.sleep(for: Self.answerTime)
+            #expect(await bench.executor.executedSteps.isEmpty)
+        }
+        await bench.coordinator.stop()
+        await turn.value
+    }
+
+    @Test("an answer to a send says what it approves, in any form of the verb", arguments: [
+        ("pode mandar", true), ("pode enviar", true), ("sim, pode mandar", true), ("sim", false), ("pode apagar", false), ("manda", false),
+        ("pode mandar e apagar tudo", false),
+    ])
+    func namingWhatIsApproved(words: String, approves: Bool) {
+        let send = SafetyEvaluation(verdict: .confirm, risk: .high, reasons: [.send], summary: "Enviar?", requiresPhysicalConfirmation: false,
+                                    voiceConfirmationAllowed: true, sessionRememberAllowed: false)
+        let answer = ConfirmationMatcher.classify(words, evaluation: send, voiceAllowed: true, expectedTerms: ["enviar"])
+        #expect((answer == .approve) == approves)
+        // What was made of text on the screen still needs the button.
+        #expect(ConfirmationMatcher.classify(words, evaluation: send, voiceAllowed: false, expectedTerms: ["enviar"]) != .approve)
     }
 
     @Test("in a conversation the person opened, the answer counts as the request did: by what it was said over")
@@ -165,6 +250,12 @@ struct WhoSpokeTurnTests {
         let turn = Task { await bench.coordinator.runTurn(transcript: bench.said("manda oi pra Ana", .wakePhrase)) }
         #expect(await waitUntil { await bench.listener.isOpen })
         await bench.hold.open()
+        // Sending waits for an answer, and it goes on listening for it.
+        #expect(await waitUntil { await !bench.overlay.confirmationRequests.isEmpty })
+        #expect(await bench.listener.isOpen)
+        if let question = await bench.overlay.confirmationRequests.first {
+            await bench.coordinator.resolveConfirmation(id: question.id, approved: true)
+        }
         await turn.value
         #expect(await bench.executor.executedSteps.count == 1)
         #expect(await !bench.listener.isOpen)
@@ -174,8 +265,9 @@ struct WhoSpokeTurnTests {
 
     @Test func aRequestDoneAtOnceNeverOpensTheMicrophone() async {
         // The microphone opens only after a delay: on the real clock, a loaded machine could take longer than it.
-        let bench = Bench(playing: false, time: ManualTimeSource())
-        #expect(await bench.sends(.wakePhrase))
+        let bench = Bench(playing: false, scrolls: true, time: ManualTimeSource())
+        await bench.coordinator.runTurn(transcript: bench.said("desce a página", .wakePhrase))
+        #expect(await bench.executor.executedSteps.count == 1)
         #expect(await bench.listener.openCount == 0)
     }
 

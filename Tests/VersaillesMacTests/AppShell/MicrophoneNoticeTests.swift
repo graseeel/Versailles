@@ -38,7 +38,7 @@ struct MicrophoneNoticeTests {
     @Test func aTapWhileTheMicrophoneOpensOutlivesItsLimit() async {
         let f = fixture()
         f.controller.open(hold: true)
-        await pollWhile { await f.voice.starts < 1 || f.limits.waiting < 1 }
+        await waitWhile { await f.voice.starts < 1 || f.limits.waiting < 1 }
         f.controller.endHold(.tap)
         #expect(f.model.phase == .typing)
         f.model.draft = "abre as notas"
@@ -55,7 +55,7 @@ struct MicrophoneNoticeTests {
     @Test func typingWhileTheMicrophoneOpensOutlivesItsLimit() async {
         let f = fixture()
         f.controller.open()
-        await pollWhile { await f.voice.starts < 1 || f.limits.waiting < 1 }
+        await waitWhile { await f.voice.starts < 1 || f.limits.waiting < 1 }
         f.controller.keyPressed()
         f.model.draft = "abre"
         f.limits.expireAll()
@@ -71,7 +71,7 @@ struct MicrophoneNoticeTests {
         let f = fixture(hanging: 0)
         await f.voice.holdTheCheck()
         f.controller.open(hold: true)
-        await pollWhile { await !f.voice.isChecked }
+        await waitWhile { await !f.voice.isChecked }
         f.controller.endHold(.tap)
         await f.voice.answerTheCheck(listening: false)
         await settle()
@@ -84,10 +84,10 @@ struct MicrophoneNoticeTests {
     @Test func theLimitOfAnAbandonedOpeningLeavesTheNextOneAlone() async {
         let f = fixture()
         f.controller.open(hold: true)
-        await pollWhile { await f.voice.starts < 1 || f.limits.waiting < 1 }
+        await waitWhile { await f.voice.starts < 1 || f.limits.waiting < 1 }
         f.controller.cancel()
         f.controller.open(hold: true)
-        await pollWhile { !f.controller.microphoneListeningForTesting }
+        await waitWhile { !f.controller.microphoneListeningForTesting }
 
         f.limits.expireFirst()
         await settle()
@@ -106,9 +106,9 @@ struct MicrophoneNoticeTests {
     @Test func whoIsHoldingToTalkIsStillTold() async {
         let f = fixture()
         f.controller.open(hold: true)
-        await pollWhile { await f.voice.starts < 1 || f.limits.waiting < 1 }
+        await waitWhile { await f.voice.starts < 1 || f.limits.waiting < 1 }
         f.limits.expireAll()
-        await pollWhile { f.model.phase != .failed }
+        await waitWhile { f.model.phase != .failed }
         #expect(f.model.announcement == "O microfone não respondeu. Tente de novo.")
         f.controller.cancel()
     }

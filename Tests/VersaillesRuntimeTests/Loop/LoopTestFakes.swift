@@ -796,6 +796,8 @@ final class ManualTimeSource: @unchecked Sendable {
 
     var elapsed: Duration { lock.withLock { offset } }
     var sleeperCount: Int { lock.withLock { sleepers.count } }
+    /// When the earliest sleeper wakes, counted as `elapsed`.
+    var nextWake: Duration? { lock.withLock { sleepers.map(\.wake).min() } }
 
     private func sleep(until wake: Duration) async throws {
         let id = lock.withLock { () -> Int in nextID += 1; return nextID }

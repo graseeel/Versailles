@@ -15,6 +15,8 @@ public struct SessionCoordinatorConfiguration: Hashable, Sendable {
     public var confirmationTimeout: Duration
     /// Window for detecting Esc×2 presses.
     public var doubleEscapeWindow: Duration
+    /// How long after its last step a "pare" still means the assistant.
+    public var stopAfterStepWindow: TimeInterval = 2
     /// Whether real user mouse moves interrupt active turns.
     public var interruptOnMouseMove: Bool
     /// Whether real user mouse clicks interrupt active turns.
@@ -974,13 +976,10 @@ public actor SessionCoordinator {
             || panelSpeech?.stoppedWork == true
     }
 
-    /// How long after its last step a "pare" still means the assistant.
-    static let stopAfterStepWindow: TimeInterval = 2
-
     /// Read from the journal, which every session of the app writes: the "pare" usually comes in a new one.
     private func justActed() async -> Bool {
         guard let last = await dependencies.journal.entries().last else { return false }
-        return Date().timeIntervalSince(last.recordedAt) <= Self.stopAfterStepWindow
+        return Date().timeIntervalSince(last.recordedAt) <= configuration.stopAfterStepWindow
     }
 
     /// A request that starts no turn still ends: whoever waits for the session to come to rest is told (the test

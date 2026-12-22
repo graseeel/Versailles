@@ -115,27 +115,32 @@ public final class CGEventInputDriver: InputDriver, @unchecked Sendable {
     /// Waits between the halves of a click (`ClickPacing`). Never throws: a cancelled wait ends early, so a
     /// button that went down is always released.
     private let pause: @Sendable (Duration) async -> Void
+    /// Runs before a volume key goes down, and is waited for: the sound lowered while the person spoke comes back first.
+    private let beforeVolumeKey: @Sendable () async -> Void
     /// The buttons the agent holds down (a `.mouseDown` with no `.mouseUp` yet). While one is held, a move is
     /// sent as that button's drag event, as a hand on the mouse would produce, not as a plain move.
     private let heldButtons = OSAllocatedUnfairLock<Set<MouseButton>>(initialState: [])
 
-    public convenience init(agentTag: Int64 = CGInputMapping.defaultAgentEventTag) {
+    public convenience init(agentTag: Int64 = CGInputMapping.defaultAgentEventTag,
+                            beforeVolumeKey: @escaping @Sendable () async -> Void = {}) {
         self.init(agentTag: agentTag, canPost: { CGPreflightPostEventAccess() },
                   modifierState: { CGEventSource.flagsState(.hidSystemState) },
-                  sink: { $0.post(tap: .cghidEventTap) })
+                  sink: { $0.post(tap: .cghidEventTap) }, beforeVolumeKey: beforeVolumeKey)
     }
 
     /// A test passes its own permission, modifier state and sink: nothing reaches the system. It may pass its
     /// own `pause` too, to record the waits of a click instead of spending them.
     init(agentTag: Int64 = CGInputMapping.defaultAgentEventTag, canPost: @escaping @Sendable () -> Bool,
          modifierState: @escaping @Sendable () -> CGEventFlags, sink: @escaping @Sendable (CGEvent) -> Void,
-         pause: @escaping @Sendable (Duration) async -> Void = { try? await ContinuousClock().sleep(for: $0, tolerance: ClickPacing.tolerance) }) {
+         pause: @escaping @Sendable (Duration) async -> Void = { try? await ContinuousClock().sleep(for: $0, tolerance: ClickPacing.tolerance) },
+         beforeVolumeKey: @escaping @Sendable () async -> Void = {}) {
         self.agentTag = agentTag
         self.classifier = CGUserInputClassifier(agentTag: agentTag)
         self.canPost = canPost
         self.modifierState = modifierState
         self.sink = sink
         self.pause = pause
+        self.beforeVolumeKey = beforeVolumeKey
     }
 
     deinit {
@@ -206,6 +211,10 @@ public final class CGEventInputDriver: InputDriver, @unchecked Sendable {
         }
         guard canPost() else {
             throw VersaillesError.permissionDenied(.accessibility)
+        }
+        if case let .press(combo) = primitive,
+           [KeyName.volumeUp, .volumeDown, .volumeMute].contains(where: { $0.rawValue == combo.key }) {
+            await beforeVolumeKey()
         }
         guard let source = CGEventSource(stateID: .privateState) else {
             throw VersaillesError.providerUnavailable("Unable to create private CGEventSource")

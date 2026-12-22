@@ -133,6 +133,7 @@ final class MenuController: NSObject, NSApplicationDelegate {
                 NSApp.terminate(nil)
             }
         } else {
+            app.recoverVolume()
             app.acceptsVoiceCalls = { [weak self] in self?.demo == nil }
             Task {
                 ShortcutTrace.log("launch: loading settings")
@@ -179,6 +180,7 @@ final class MenuController: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         guard !mustMove else { return }
+        app.giveVolumeBack()
         app.shortcut.unregister()
         demo?.cancel()
         app.stopWake()

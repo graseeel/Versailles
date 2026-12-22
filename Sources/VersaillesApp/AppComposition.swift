@@ -84,6 +84,8 @@ final class AppComposition {
         return shortcut
     }()
     private var hold = ShortcutHold()
+    /// The music goes down while the person holds the shortcut to talk, or says the request after the name.
+    private let listeningVolume = ListeningVolume()
     /// The shortcut held over a question, from the press until its microphone is closed.
     private var answering: HeldAnswer?
     private var answersBegun = 0
@@ -96,7 +98,8 @@ final class AppComposition {
 
     private lazy var assembly = SessionAssembly(
         screen: ScreenCaptureKitSource(), accessibility: AXAccessibilityReader(),
-        input: CGEventInputDriver(), applications: WorkspaceApplicationController(),
+        input: CGEventInputDriver(beforeVolumeKey: { [listeningVolume] in await listeningVolume.giveBackNow() }),
+        applications: WorkspaceApplicationController(),
         microphone: microphone, speakers: EngineAudioOutput(), overlay: HumanOverlay(base: HeldSpeechOverlay(base: overlay,
             answerTakesThePlace: { [weak self] in self?.invocation?.answerTakesThePlace() ?? false },
             absorb: { [weak self] state, detail in self?.invocation?.absorbSessionState(state, detail: detail) ?? false })),
@@ -196,6 +199,7 @@ final class AppComposition {
             default: break
             }
         case .released:
+            listeningVolume.listeningEnded()
             let heldFor = hold.heldFor(at: now)
             let action = hold.release(at: now)
             if let heldFor {
@@ -211,6 +215,7 @@ final class AppComposition {
             case .none, .open, .cancel, .answer, .dropAnswer: break
             }
         case .cancelled:
+            listeningVolume.listeningEnded()
             switch hold.cancel() {
             case .cancel:
                 ShortcutTrace.log("hold cancelled: another key joined the shortcut")
@@ -227,6 +232,7 @@ final class AppComposition {
     private func beginAnswer() {
         guard let session else { return }
         invocation?.answerBegan()
+        lowerTheSound(after: ShortcutHold.tapLimit)
         answersBegun += 1
         let number = answersBegun
         let answer = HeldAnswer(session: session, voice: { [model, assembly] in
@@ -241,6 +247,7 @@ final class AppComposition {
     private func answerEnded(_ ending: HeldAnswer.Ending, number: Int) {
         // Another press took its place already: the microphone is that one's.
         if number == answersBegun {
+            listeningVolume.listeningEnded()
             answering = nil
             invocation?.answerEnded()
         }
@@ -267,6 +274,19 @@ final class AppComposition {
         guard model.state.selectedSpeechEngine != nil, !model.state.skippedSteps.contains(.voice) else { return nil }
         return shortcut.writtenValue
     }
+
+    /// The person speaks now, or in `delay` if the shortcut is still down then. Not with a recording for a microphone:
+    /// nobody speaks.
+    private func lowerTheSound(after delay: Duration = .zero) {
+        guard !recordedMicrophone else { return }
+        listeningVolume.listeningBegan(after: delay)
+    }
+
+    /// Gives back a volume the app left low when it crashed.
+    func recoverVolume() { listeningVolume.recover() }
+
+    /// The app is quitting.
+    func giveVolumeBack() { listeningVolume.giveBackBeforeQuitting() }
 
     // MARK: - Wake by voice
 
@@ -346,14 +366,19 @@ final class AppComposition {
         ShortcutTrace.log("invocation preparing voice=\(!voiceSkipped) hold=\(holdToTalk) wake=\(activation != nil)")
         // Load the recognizer in parallel with the checks below and the person speaking.
         if opensMicrophone { voicePrewarm = Task { [model] in await model.prewarmVoice() } }
+        // Not for "Ativar escuta": it stays open between requests, with nobody speaking most of the time.
+        if opensMicrophone, holdToTalk || activation != nil { lowerTheSound(after: holdToTalk ? ShortcutHold.tapLimit : .zero) }
         // The connections to the models open now too: neither the microphone nor the pill waits for them.
         let preparedRouter = PressedRouter.prepare { [self] in await makeRouter() }
         Task { [self] in
             var currentToStop: SessionCoordinator?
             var opened = false
             defer {
-                // Never opened, and no newer press took over: the wake listening comes back.
-                if !opened, invocationGate.isCurrent(ticket) { wake?.requestEnded(madeRequest: false) }
+                // Never opened, and no newer press took over: the wake listening comes back, and the sound too.
+                if !opened, invocationGate.isCurrent(ticket) {
+                    wake?.requestEnded(madeRequest: false)
+                    listeningVolume.listeningEnded()
+                }
                 invocationGate.finish(ticket)
                 if let currentToStop {
                     // Never opened: a hold waiting for it is over.
@@ -419,6 +444,7 @@ final class AppComposition {
                             onCancel: { self?.invocation?.cancel() })
                     },
                     dismiss: { [weak self] in
+                        self?.listeningVolume.listeningEnded()
                         self?.hold.closed()
                         self?.invocationWindow.hide()
                         Task { await self?.finishInvocation(current) }
@@ -427,10 +453,13 @@ final class AppComposition {
                         notification: .announcementRequested,
                         userInfo: [.announcement: $0, .priority: NSAccessibilityPriorityLevel.high.rawValue]) },
                     onFailure: { [weak self] in
+                        self?.listeningVolume.listeningEnded()
                         self?.model.notice = $0
                         self?.voiceTest?.failure?($0)
                     },
+                    // The words are complete and the request is about to run.
                     releaseFocus: { [weak self] in
+                        self?.listeningVolume.listeningEnded()
                         self?.overlay.takesOverListening()
                         await self?.invocationWindow.releaseFocus()
                         await self?.voiceTest?.restoreFront?()

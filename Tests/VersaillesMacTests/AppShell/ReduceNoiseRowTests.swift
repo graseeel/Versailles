@@ -48,6 +48,25 @@ import VersaillesTestSupport
         }
     }
 
+    @Test func theSoundIsLoweredUntilThePersonChooses() async throws {
+        try await withModel { model, defaults in
+            #expect(model.lowersSound)
+            #expect(ListeningVolume.isEnabled(in: defaults))
+            model.setLowersSound(false)
+            #expect(!model.lowersSound)
+            #expect(!ListeningVolume.isEnabled(in: defaults))
+        }
+    }
+
+    @Test func soundCopyFollowsTheSystemLanguage() {
+        let pt = LowerSoundCopy(preferredLanguages: ["pt-BR"])
+        #expect(pt.title == "Abaixar o som enquanto você fala")
+        #expect(pt.detail == "A música e os vídeos ficam mais baixos enquanto o Versailles ouve você, e voltam em seguida.")
+        let en = LowerSoundCopy(preferredLanguages: ["en-US"])
+        #expect(en.title == "Lower the sound while you speak")
+        #expect(en.detail == "Music and videos get quieter while Versailles listens to you, then come back.")
+    }
+
     @Test func copyFollowsTheSystemLanguage() {
         let pt = ReduceNoiseCopy(preferredLanguages: ["pt-BR"])
         #expect(pt.title == "Reduzir ruído")
@@ -67,15 +86,17 @@ import VersaillesTestSupport
         })
     }
 
-    /// The voice choices in Settings have the row and the ones in the onboarding do not. With
+    /// The voice choices in Settings have the rows of the noise and of the sound, and the ones in the onboarding do not. With
     /// `VERSAILLES_SETTINGS_SNAPSHOTS`, also writes the images, in the language of the process.
-    @Test func theRowIsInSettingsAndNotInTheOnboarding() async throws {
+    @Test func theRowsAreInSettingsAndNotInTheOnboarding() async throws {
         try await withModel { model, _ in
             let folder = ProcessInfo.processInfo.environment["VERSAILLES_SETTINGS_SNAPSHOTS"]
-            let row = height(AnyView(ReduceNoiseRow(isOn: false, onChange: { _ in })))
-            #expect(row >= 44 && row <= 120)
-            // Not loaded yet, there are no voices to list: only "Modo silencioso" and, in Settings, the row after it.
-            #expect(height(choices(model, onboarding: false)) == height(choices(model, onboarding: true)) + 10 + row)
+            let noise = height(AnyView(ReduceNoiseRow(isOn: false, onChange: { _ in })))
+            let sound = height(AnyView(LowerSoundRow(isOn: true, onChange: { _ in })))
+            #expect(noise >= 44 && noise <= 120)
+            #expect(sound >= 44 && sound <= 120)
+            // Not loaded yet, there are no voices to list: only "Modo silencioso" and, in Settings, the rows after it.
+            #expect(height(choices(model, onboarding: false)) == height(choices(model, onboarding: true)) + 10 + sound + 10 + noise)
             guard let folder else { return }
             await model.load()
             let language = Locale.preferredLanguages.first?.hasPrefix("pt") == true ? "pt" : "en"

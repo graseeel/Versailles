@@ -12,6 +12,19 @@ A ordem garantida é parciais, final e `.endpointReached`. `finishInput()` só r
 
 O microfone continua aberto enquanto o assistente fala, e o áudio segue para o STT. Nos primeiros 300 ms nada interrompe, e o que se ouve serve de referência de eco. Depois, só conta o som acima do limiar de fala e de uma margem sobre essa referência. Ver `BargeInGate`.
 
+## A música abaixa enquanto a pessoa fala
+
+`ListeningVolume` (`Sources/VersaillesMac/Audio/`) tem as regras; `SystemSoundOutput` só fala com o Core Audio.
+
+- **Quando abaixa:** com o atalho segurado, depois do limite do toque (300 ms, `ShortcutHold.tapLimit`), e quando a pessoa chama pelo nome e ainda vai dizer o pedido. Só se outro app estiver soando. "Ativar escuta" e a janela aberta depois de um pedido não abaixam.
+- **Quanto:** o volume da saída padrão vai a 20% do que estava, em 80 ms, e volta em 250 ms.
+- **Quando volta:** ao soltar o atalho, ao terminar, cancelar ou falhar.
+- **O que fica como está:** fone, saída sem volume próprio, saída muda. Uma saída Bluetooth conta como fone, a menos que se declare alto-falante.
+- **Volume da pessoa:** se ele mudou no meio, vale o novo. Uma tecla de volume apertada pelo app ("abaixa o volume") espera o volume de antes voltar (`beforeVolumeKey`, em `CGEventInputDriver`).
+- **Queda do app:** aparelho, volume de antes e volume posto ficam em `Versailles.loweredVolume` antes de qualquer mudança. A próxima abertura devolve o volume, se ele ainda estiver onde foi posto. Uma saída desconectada espera voltar.
+
+A opção fica em Ajustes › Voz (`Versailles.lowersSoundWhileListening`), ligada por padrão.
+
 ## Falhas e ciclo de vida
 
 - `start`, `stop` e `cancel` são idempotentes; um `start` logo após um `stop` não se perde.

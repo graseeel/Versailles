@@ -58,6 +58,8 @@ public protocol Observer: Sendable {
     func listenBeforeAction() async
     /// Re-observes the screen after executing an action.
     func reobserve(after action: Action) async throws -> ObservationUpdate
+    /// The screen as it is this instant, with no wait for it to settle: for watching something arrive.
+    func readNow() async throws -> ObservationUpdate
     /// Before a step that needs no element of the screen: a cheap check, repeated, that `app` is in front with a
     /// window and, to type, that a text field that is not a password has the focus. No tree is read. Nil when the
     /// observer cannot tell, and the screen is re-observed as usual.
@@ -80,6 +82,7 @@ public enum StepReadiness: Sendable {
 public extension Observer {
     func readiness(of app: AppRef, forTyping: Bool) async -> StepReadiness? { nil }
     func glance() async -> ObservationUpdate? { nil }
+    func readNow() async throws -> ObservationUpdate { try await reobserve(after: .wait(milliseconds: 0)) }
     func beginActiveObservation() async {}
     func listenBeforeAction() async {}
     func endActiveObservation() async {}

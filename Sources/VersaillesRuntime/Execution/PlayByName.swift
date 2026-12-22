@@ -1,0 +1,242 @@
+import Foundation
+import VersaillesCore
+
+/// "coloca a música Easy On Me da Adele": something to play, named. The video search of the site table is opened and
+/// the result that carries the name is pressed, with no model. Anything less clear is the model's.
+struct PlayByName: Equatable {
+    /// What is searched, in the person's own words.
+    let query: String
+    /// The search results of the table's video site.
+    let page: URL
+    /// The site's name, as its own result pages write it in their title.
+    let site: String
+    /// The words say it is something played ("a música …") or where ("no <site>"). Without either, "toca X" may also
+    /// mean the thing called X on screen.
+    let namesTheKind: Bool
+
+    /// The mark of the step that opens the search: the loop waits for the results behind it.
+    static let rationale = "play by name"
+    /// The longest the results are waited for, between short readings.
+    static let resultsWait: Duration = .milliseconds(5_000)
+    static let pollInterval: Duration = .milliseconds(150)
+    /// How long the video pressed has to start by itself before its own play button is pressed.
+    static let startWait: Duration = .milliseconds(1_500)
+    static let resultsNote = "The search results for what was asked are already open. Do not open the search again: press the result that is it and make sure it plays."
+
+    static func read(_ transcript: Transcript, front: AppRef?, windowTitle: String? = nil) -> PlayByName? {
+        guard OrdinalReference.parse(transcript.text) == nil,
+              JevOnlyClauses.split(transcript.text).count == 1 else { return nil }
+        let words = transcript.text.split(whereSeparator: \.isWhitespace)
+            .map { String($0).trimmingCharacters(in: CharacterSet(charactersIn: ".,;:!?\"")) }
+            .filter { !$0.isEmpty }
+        let folded = words.map(Self.folded)
+        var index = 0
+        while index < folded.count, leadIns.contains(folded[index]) { index += 1 }
+        guard index < folded.count, verbs.contains(folded[index]) else { return nil }
+        index += 1
+        if folded[index - 1] == "put", index < folded.count, folded[index] == "on" { index += 1 }
+        var end = folded.count
+
+        // "… no <site>": only the video site is searched here; another site or a player app is the model's.
+        var site = SearchSites.standard.first(where: \.playsVideo)
+        var placed = false
+        if let preposition = folded[index..<end].lastIndex(where: { places.contains($0) }), preposition + 1 < end {
+            let name = folded[(preposition + 1)...].filter { !["o", "a", "the"].contains($0) }.joined(separator: " ")
+            if let named = SearchSites.standard.first(where: { $0.names.map(Self.folded).contains(name) }) {
+                guard named.playsVideo else { return nil }
+                (site, placed, end) = (named, true, preposition)
+            } else if playerNames.contains(name) {
+                return nil
+            }
+        }
+        // The person listens where the player in front is, an application or a page of a music service.
+        if !placed, playerBundles.contains(front?.bundleID?.lowercased() ?? "") || showsMusicService(windowTitle) {
+            return nil
+        }
+        guard let site,
+              PlaybackRequest.asks(transcript.text, opened: placed ? [.openURL(site.home)] : []) else { return nil }
+
+        while end > index, endings.contains(folded[end - 1]) { end -= 1 }
+        var indefinite = false
+        while index < end, determiners.contains(folded[index]) || indefiniteArticles.contains(folded[index]) {
+            indefinite = indefinite || indefiniteArticles.contains(folded[index])
+            index += 1
+        }
+        var named = false
+        while index < end, mediaNouns.contains(folded[index]) || (named && ["chamada", "chamado"].contains(folded[index])) {
+            named = true
+            index += 1
+        }
+        // "uma música" is any one; "uma música da Adele" says whose.
+        if indefinite {
+            guard index < end, ["do", "da", "de", "of", "by"].contains(folded[index]) else { return nil }
+            index += 1
+        }
+        guard index < end else { return nil }
+        let rest = folded[index..<end]
+        // Words that point ("essa", "a próxima", "mais alto"), the person's own things and "a primeira música" are no
+        // name to search.
+        guard !rest.allSatisfy({ pointing.contains($0) }),
+              !pointing.contains(folded[index]) || end - index > 2,
+              !possessives.contains(folded[index]),
+              !(ordinals.contains(folded[index]) && rest.dropFirst().allSatisfy({ mediaNouns.contains($0) }))
+        else { return nil }
+        let query = words[index..<end].joined(separator: " ")
+        return site.searchURL(for: query).map {
+            PlayByName(query: query, page: $0, site: site.names[0], namesTheKind: named || placed)
+        }
+    }
+
+    /// Whether these local actions are no more than this request: nothing, or opening this same search, which the
+    /// grammar does by itself when the site is named.
+    func covers(_ actions: [Action]) -> Bool {
+        actions.isEmpty || actions == [.openURL(page)]
+    }
+
+    /// "toca Enviar" with an "Enviar" on screen is that control.
+    func isOnScreen(_ snapshot: AccessibilitySnapshot) -> Bool {
+        let wanted = Set(Self.terms(query))
+        return snapshot.elements.contains { element in
+            [.button, .link, .menuItem, .checkbox].contains(element.role)
+                && [element.title, element.label].compactMap({ $0 }).contains { Set(Self.terms($0)) == wanted }
+        }
+    }
+
+    // MARK: - Choosing
+
+    /// How many of the first results are looked at.
+    static let considered = 6
+
+    /// Whether the window in front is the result page asked for: its title is the words searched and then the
+    /// site's name. The page that was there before, even of the same song, does not read so.
+    func showsResults(_ snapshot: AccessibilitySnapshot) -> Bool {
+        let title = Self.spoken(snapshot.windowTitle ?? "")
+        return title.contains(" " + Self.spoken(query).dropFirst() + Self.spoken(site).dropFirst())
+    }
+
+    /// The first results of the page: the titles it reads out with a length, or else its pictures with titles
+    /// (`OrdinalTargeting`, as "o primeiro vídeo" is found). Ads, channels, lists and mixes are not results.
+    func results(on snapshot: AccessibilitySnapshot) -> [OrdinalTargeting.Candidate] {
+        let timed = OrdinalTargeting.timedTitles(in: snapshot)
+        let items = OrdinalTargeting.readingOrder(timed.isEmpty ? OrdinalTargeting.mediaItems(in: snapshot) : timed)
+        let ads = OrdinalTargeting.advertisementIndexes(in: items, snapshot: snapshot)
+        let terms = Set(Self.terms(query))
+        return Array(items.enumerated()
+            .filter { !ads.contains($0.offset) && $0.element.title != nil && !isCollection($0.element.text, terms: terms) }
+            .map(\.element)
+            .prefix(Self.considered))
+    }
+
+    /// The result that carries most of the name, the first of them on a tie; nil when none carries two of its words
+    /// (one, when it has only one).
+    func choice(on snapshot: AccessibilitySnapshot) -> ScreenElement? {
+        let terms = Set(Self.terms(query))
+        guard !terms.isEmpty else { return nil }
+        var best: (element: ScreenElement, score: Int)?
+        for item in results(on: snapshot) {
+            let score = terms.intersection(Self.terms(item.text)).count
+            if score > (best?.score ?? 0) { best = (item.element, score) }
+        }
+        guard let best, best.score >= min(2, terms.count) else { return nil }
+        return best.element
+    }
+
+    /// A list, a mix or a channel by what its title says, unless the name asked for says so too.
+    private func isCollection(_ title: String, terms: Set<String>) -> Bool {
+        !Self.collectionWords.isDisjoint(with: Set(Self.terms(title)).subtracting(terms))
+    }
+
+    /// Reads the results as they arrive: the choice is pressed once a second reading finds it where it was.
+    struct Watch {
+        enum Reading: Equatable {
+            case waiting
+            case chosen(ScreenElement)
+            /// The results are there, the same for a while, and none is what was asked.
+            case none
+        }
+
+        /// Readings with the same results and none of them the one asked, before they are taken as all there is.
+        static let settledReadings = 4
+
+        let request: PlayByName
+        private var last: (label: String, frame: Rect)?
+        private var others: [String] = []
+        private var same = 0
+
+        init(_ request: PlayByName) { self.request = request }
+
+        mutating func read(_ snapshot: AccessibilitySnapshot) -> Reading {
+            guard request.showsResults(snapshot) else {
+                (last, others, same) = (nil, [], 0)
+                return .waiting
+            }
+            guard let found = request.choice(on: snapshot), let frame = found.frame else {
+                last = nil
+                let shown = request.results(on: snapshot).map(\.text)
+                same = shown == others ? same + 1 : 1
+                others = shown
+                return !shown.isEmpty && same >= Self.settledReadings ? .none : .waiting
+            }
+            let label = found.title ?? found.label ?? ""
+            defer { last = (label, frame) }
+            return last.map { $0.label == label && $0.frame == frame } == true ? .chosen(found) : .waiting
+        }
+    }
+
+    // MARK: - Words
+
+    private static let verbs: Set<String> = [
+        "coloca", "coloque", "colocar", "toca", "toque", "tocar", "bota", "bote", "botar", "poe", "ponha", "play", "put",
+    ]
+    private static let leadIns: Set<String> = ["versailles", "por", "favor", "pode", "please", "e", "ai", "entao"]
+    private static let places: Set<String> = ["no", "na", "pelo", "pela", "on", "in"]
+    private static let playerNames: Set<String> = [
+        "spotify", "deezer", "soundcloud", "netflix", "musica", "music", "apple music", "podcasts", "tv", "vlc",
+    ]
+    private static let playerBundles: Set<String> = [
+        "com.spotify.client", "com.apple.music", "com.apple.podcasts", "com.apple.tv", "org.videolan.vlc",
+        "com.apple.quicktimeplayerx", "com.deezer.deezer-desktop",
+    ]
+    private static let musicServices = ["spotify", "deezer", "soundcloud", "apple music"]
+    private static let determiners: Set<String> = ["o", "a", "os", "as", "the"]
+    private static let indefiniteArticles: Set<String> = ["um", "uma", "uns", "umas", "algum", "alguma", "an", "some"]
+    private static let mediaNouns: Set<String> = [
+        "musica", "musicas", "cancao", "video", "videos", "clipe", "clip", "song", "songs",
+    ]
+    /// Words that point at something on the screen or in the player instead of naming it.
+    private static let pointing: Set<String> = [
+        "esse", "essa", "este", "esta", "isso", "isto", "aquele", "aquela", "this", "that", "it", "de", "novo", "again",
+        "proximo", "proxima", "anterior", "qualquer", "outra", "outro", "next", "previous", "que", "tocar", "play",
+        "mais", "menos", "alto", "alta", "baixo", "baixa", "do", "da", "desde", "o", "a", "comeco", "inicio", "louder", "pra", "para",
+    ]
+    private static let possessives: Set<String> = ["meu", "minha", "meus", "minhas", "my"]
+    private static let ordinals: Set<String> = [
+        "primeiro", "primeira", "segundo", "segunda", "terceiro", "terceira", "ultimo", "ultima", "first", "second",
+        "third", "last",
+    ]
+    private static let endings: Set<String> = ["ai", "mim", "pra", "para", "por", "favor", "please", "agora", "now"]
+    private static let collectionWords: Set<String> = ["mix", "playlist", "canal", "channel"]
+    private static let fillers: Set<String> = ["o", "a", "os", "as", "de", "da", "do", "the", "of", "e", "and"]
+
+    private static func showsMusicService(_ windowTitle: String?) -> Bool {
+        let title = spoken(windowTitle ?? "")
+        return musicServices.contains { title.contains(" " + $0 + " ") }
+    }
+
+    private static func folded(_ text: String) -> String {
+        text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil).lowercased()
+    }
+
+    private static func allWords(_ text: String) -> [String] {
+        folded(text).split { !$0.isLetter && !$0.isNumber }.map(String.init)
+    }
+
+    /// The words of a title, spaced on both sides so that a run of them can be looked for.
+    private static func spoken(_ text: String) -> String {
+        " " + allWords(text).joined(separator: " ") + " "
+    }
+
+    private static func terms(_ text: String) -> [String] {
+        allWords(text).filter { !fillers.contains($0) }
+    }
+}

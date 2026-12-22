@@ -212,6 +212,21 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
             return .steps(steps, metrics: metrics, route: .local)
         }
 
+        // Something to play, named: the video search opens now and the loop presses the result (`PlayByName`).
+        if fast.route != .ignore, !fast.stop, fast.intent == nil,
+           let play = PlayByName.read(transcript, front: snapshot?.app, windowTitle: snapshot?.windowTitle),
+           play.covers(fast.actions),
+           play.namesTheKind || snapshot.map({ !play.isOnScreen($0) }) == true {
+            let action = Action.openURL(play.page)
+            let step = ActionStep(
+                id: UUID(), action: action, rationale: PlayByName.rationale, origin: .fastPath,
+                provenance: Self.provenance(for: action, snapshot: snapshot,
+                                            snapshotGeneration: context.snapshotGeneration)
+            )
+            metrics.totalDuration = started.duration(to: clock.now)
+            return .steps([step], metrics: metrics, route: .local)
+        }
+
         // "continua rolando pra baixo até eu falar pare": the loop repeats the step; no model is asked.
         if let intent = fast.intent, let request = ContinuousActionRequest(intent: intent) {
             metrics.totalDuration = started.duration(to: clock.now)
@@ -1371,6 +1386,9 @@ extension TurnRouterEngine: TurnRouter, EarlyRoundPlanning {
             return fast.route == .planner ? .noScreen : .localRoute
         case let .probableRoute(prepared):
             guard prepared.route == .planner || prepared.route == .decision else { return .localRoute }
+            // A named thing to play needs no model, so no call is started while the name is still being said.
+            guard PlayByName.read(transcript, front: context.snapshot?.app,
+                                  windowTitle: context.snapshot?.windowTitle) == nil else { return .localRoute }
             guard let snapshot = context.snapshot else { return .noScreen }
             // A compound request ("abre o Notas e …") first runs its local step and plans the rest from the screen
             // it leaves; an ordinal or a page's own search closes on the screen; a plain web search with nothing

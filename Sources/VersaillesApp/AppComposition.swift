@@ -406,6 +406,7 @@ final class AppComposition {
                         self?.voiceTest?.failure?($0)
                     },
                     releaseFocus: { [weak self] in
+                        self?.overlay.takesOverListening()
                         await self?.invocationWindow.releaseFocus()
                         await self?.voiceTest?.restoreFront?()
                     },

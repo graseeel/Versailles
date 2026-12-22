@@ -316,6 +316,26 @@ struct AppShellTests {
         #expect(fixture.input.recordedPrimitives() == [.press(try KeyCombo(key: "space"))])
     }
 
+    /// The agent test mode wrote `outcome: failed` for a question answered on the pill (22/12/2026).
+    @Test func aQuestionAnsweredOnThePillIsASuccess() async throws {
+        let fixture = try Fixture()
+        defer { fixture.clean() }
+        let assembly = fixture.assembly()
+        let services = RoutingServices(registry: ProviderRegistry())
+        let generator = FakeGeneratorProvider(events: [.textDelta("# fact\nanswer \"A capital da Austrália é Camberra.\"\n")])
+        await services.registry.register(generator, priority: 1)
+        let session = try assembly.makeSession(router: await services.makeRouter(),
+            speech: FakeSpeechToText(), synthesis: nil, silent: true, events: EventBus())
+        await session.start()
+        // Typed, as the test mode sends it.
+        let typed = Transcript(id: UUID(), text: "qual é a capital da Austrália", isFinal: true, locale: "pt-BR",
+                               startedAt: Date(), updatedAt: Date(), providerID: "keyboard")
+        let completed = await TurnCompletion.run(typed, using: session)
+        await session.stop()
+        #expect(completed)
+        #expect(await assembly.journal.count() == 0)
+    }
+
     @Test func plannerDoneWithoutAnActionDoesNotReportSuccess() async throws {
         let fixture = try Fixture()
         defer { fixture.clean() }

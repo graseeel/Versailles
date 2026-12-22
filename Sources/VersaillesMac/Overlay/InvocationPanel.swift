@@ -81,6 +81,7 @@ enum MentionPanelStrings: Sendable {
 public struct InvocationPanel: View {
     private let model: InvocationPanelModel
     private let initiallySettled: Bool
+    static let width = editorWidth
 
     public init(model: InvocationPanelModel) {
         self.model = model
@@ -215,7 +216,8 @@ private struct InvocationEditor: View {
             HStack(spacing: talking ? 12 : 10) {
                 DobraRibbon().accessibilityHidden(true)
                 if talking {
-                    LiveWordsLine(words: model.heard, note: model.liveNote, width: liveWidth, palette: palette, reduced: reduced)
+                    LiveWordsLine(words: model.heard, note: model.liveNote,
+                                  width: liveWidth + (noteNeedsTheWave ? waveWidth : 0), palette: palette, reduced: reduced)
                         .transition(.opacity)
                 } else {
                     // A question asked back can be long: it wraps instead of being cut.
@@ -224,9 +226,9 @@ private struct InvocationEditor: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .transition(.opacity)
                 }
-                Spacer(minLength: 0)
-                if talking || (model.phase == .listening && model.mode != .textOnly) {
-                    levelMeter(palette: palette)
+                if !talking { Spacer(minLength: 0) }
+                if talking ? !noteNeedsTheWave : model.phase == .listening && model.mode != .textOnly {
+                    levelMeter(palette: palette).transition(LiveWordsLine.oneAfterTheOther)
                 }
                 // Held, the hand is on the keys and letting go is what ends it.
                 if !(talking && model.listening == .held) {
@@ -272,11 +274,21 @@ private struct InvocationEditor: View {
         .padding(.vertical, talking ? 12 : panelPadding)
         .frame(width: editorWidth)
         .animation(reduced ? .easeOut(duration: 0.12) : .spring(duration: 0.32, bounce: 0.1), value: talking)
+        .animation(.easeOut(duration: 0.16), value: noteNeedsTheWave)
+    }
+
+    /// The seven bars and the space before them.
+    private let waveWidth: CGFloat = 39 + 12
+
+    /// A notice longer than the line would be written smaller, or cut: the wave gives it its place meanwhile.
+    private var noteNeedsTheWave: Bool {
+        guard model.showsLiveWords, let note = model.liveNote else { return false }
+        return LiveWordsLayout.noteWidth(note) > liveWidth
     }
 
     /// What the ribbon, the wave and the close button leave for the words.
     private var liveWidth: CGFloat {
-        editorWidth - 2 * panelPadding - 32 - 12 - 12 - 39 - (model.listening == .held ? 6 : 40)
+        editorWidth - 2 * panelPadding - 32 - 12 - waveWidth - (model.listening == .held ? 0 : 28 + 12)
     }
 
     private func levelMeter(palette: DobraPalette) -> some View {

@@ -219,6 +219,8 @@ caps = r.get("captures", {})
 files = ", ".join(x for x in [caps.get("before"), caps.get("after"), "result.json", "log.txt"] if x)
 print(f'Versailles verify · {host} · "{r["command"]}"')
 print(f'Resultado: {r["outcome"]} (provedor {r["provider"]}, {r["durationMs"] / 1000:.1f} s, via {launcher}){extra}')
+if r.get("answer"):
+    print(f'Resposta: {r["answer"]}')
 print(f"Ações: {acts}")
 print(f"Estados: {states}")
 print(f"Relatório: {folder} ({files})")

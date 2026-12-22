@@ -55,10 +55,13 @@ public enum AgentTestCaptureResult: Hashable, Sendable {
 public struct AgentTestTurnOutcome: Hashable, Sendable {
     public var succeeded: Bool
     public var notice: String?
+    /// The answer the pill showed, when the command was a question.
+    public var answer: String?
 
-    public init(succeeded: Bool, notice: String? = nil) {
+    public init(succeeded: Bool, notice: String? = nil, answer: String? = nil) {
         self.succeeded = succeeded
         self.notice = notice
+        self.answer = answer
     }
 }
 
@@ -200,7 +203,7 @@ public actor AgentTestDriver {
         if !outcome.succeeded, let notice = outcome.notice {
             await recorder.recordError(notice)
         }
-        return await finish(succeeded: outcome.succeeded, timedOut: false, before: before)
+        return await finish(succeeded: outcome.succeeded, timedOut: false, before: before, answer: outcome.answer)
     }
 
     private func recordTiming(_ timing: LoopTimingEvent) async {
@@ -250,7 +253,7 @@ public actor AgentTestDriver {
         return entries
     }
 
-    private func finish(succeeded: Bool, timedOut: Bool, before: String?) async -> AgentTestRunResult {
+    private func finish(succeeded: Bool, timedOut: Bool, before: String?, answer: String? = nil) async -> AgentTestRunResult {
         await captureAfterOnce()
         let after = await afterCapture?.value
         let journal = await journalEntriesBounded()
@@ -263,6 +266,7 @@ public actor AgentTestDriver {
                                            paidCallLimitExceeded: paidUsage.limitExceeded,
                                            providerConfigSource: configSource)
         report.audio = await host.audioReport()
+        report.answer = answer
         await host.log("Versailles agent test: \(report.outcome.rawValue)")
         await host.writeReport(report)
         let exitCode = AgentTestExitCode.code(for: report.outcome)

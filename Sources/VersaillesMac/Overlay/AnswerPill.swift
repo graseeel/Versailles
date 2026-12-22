@@ -206,7 +206,7 @@ struct AnswerPill: View {
                 words(at: now, palette: palette)
                     .padding(.leading, AnswerLayout.leading)
                     .padding(.top, (AnswerLayout.singleLineHeight - AnswerLayout.lineHeight) / 2)
-                    .mask(alignment: .leading) { reach(of: frame.width) }
+                    .mask(alignment: .leading) { PillReach(width: frame.width, full: answer.targetSize.width) }
                     .opacity(frame.textOpacity)
             }
             .frame(width: frame.width, height: frame.height, alignment: .topLeading)
@@ -253,16 +253,6 @@ struct AnswerPill: View {
         .frame(width: AnswerLayout.maximumTextWidth + 4, height: layout.visibleHeight, alignment: .topLeading)
         .clipped()
         .mask(edges)
-    }
-
-    /// While the pill is narrower than its text, the words fade out before its edge instead of being cut by it.
-    private func reach(of width: CGFloat) -> some View {
-        let missing = min(1, max(0, (answer.targetSize.width - width) / 24))
-        return HStack(spacing: 0) {
-            Color.black.frame(width: max(0, width - 44))
-            LinearGradient(colors: [.black, .black.opacity(1 - missing)], startPoint: .leading, endPoint: .trailing).frame(width: 34)
-            Color.black.opacity(1 - missing)
-        }
     }
 
     /// More text above or below fades out instead of being cut in the middle of a letter.

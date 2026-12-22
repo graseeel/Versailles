@@ -94,8 +94,10 @@ struct DobraThemeTests {
             if opaque {
                 surfaceBackgrounds = [SRGB(scheme == .dark ? 0x1b202b : 0xf0f2f7)]
             } else {
-                // Representative adaptive system glass surface in its matching appearance.
-                surfaceBackgrounds = [SRGB(scheme == .dark ? 0x222936 : 0xe4eaf4)]
+                // The system's glass as measured on screen (macOS 27.3, 22/12/2026), over a black and over a white page,
+                // with the veil the pill puts on it. The glass alone gave 1.6:1 to 4.5:1 on its bad side.
+                let veil = SRGB(DobraPalette.glassVeil(for: scheme), scheme: scheme)
+                surfaceBackgrounds = (scheme == .dark ? [0x3c3c3c, 0xbdbdbd] : [0x747678, 0xdedede]).map { veil.blended(over: SRGB($0)) }
             }
         }
 

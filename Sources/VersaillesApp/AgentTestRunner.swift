@@ -103,6 +103,7 @@ private final class AppAgentTestHost: AgentTestHost, AgentTestVoiceSurface {
     private let recording: AgentTestAudioInput?
     private var timeline = AgentTestVoiceTimeline()
     private var pillFailure: String?
+    private var answer: String?
     private var stopped = false
     private let options: AgentTestOptions
     private let app: AppComposition
@@ -158,11 +159,14 @@ private final class AppAgentTestHost: AgentTestHost, AgentTestVoiceSurface {
                 let outcome = await front.restore()
                 print("Versailles agent test: front app \(outcome.rawValue)")
             })
+        app.overlay.answered = { [weak self] in self?.answer = $0 }
         if let audio = options.audio, let recording {
-            return await runRecording(audio, recording, hooks: hooks)
+            var outcome = await runRecording(audio, recording, hooks: hooks)
+            outcome.answer = answer
+            return outcome
         }
         let succeeded = await app.runInvocationForAgentTest(command, hooks: hooks)
-        return AgentTestTurnOutcome(succeeded: succeeded, notice: app.model.notice)
+        return AgentTestTurnOutcome(succeeded: succeeded, notice: app.model.notice, answer: answer)
     }
 
     func stop() async {

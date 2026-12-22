@@ -120,12 +120,31 @@ struct DobraSurface<S: Shape>: View {
             } else {
                 shape.fill(.regularMaterial)
             }
+            // The system's glass follows what is behind it: dark under a dark page with dark words over it, and the
+            // reverse. This much of the words' opposite keeps them readable over anything, and the glass visible.
+            shape.fill(DobraPalette.glassVeil(for: colorScheme))
             shape.fill(
                 LinearGradient(
                     colors: [.white.opacity(0.13), .clear, .black.opacity(0.045)],
                     startPoint: .topLeading, endPoint: .bottomTrailing
                 )
             )
+        }
+    }
+}
+
+/// While a pill is narrower than its words, they fade out before its edge instead of being cut by it.
+struct PillReach: View {
+    let width: CGFloat
+    let full: CGFloat
+
+    var body: some View {
+        let missing = min(1, max(0, (full - width) / 24))
+        HStack(spacing: 0) {
+            Color.black.frame(width: max(0, width - 44))
+            LinearGradient(colors: [.black, .black.opacity(1 - missing)], startPoint: .leading, endPoint: .trailing)
+                .frame(width: 34)
+            Color.black.opacity(1 - missing)
         }
     }
 }
@@ -166,29 +185,12 @@ struct DobraPill: View {
         }
     }
 
-    // SubmittedPill already morphs the editor into a capsule. A simultaneous HUD
-    // entrance would draw the 56 pt notch drop over its label in another window.
-    private let editorVisible = NSApp?.windows.contains {
-        $0.isVisible && $0.contentView is NSHostingView<InvocationPanel>
-    } ?? false
-
     var needsTimeline: Bool {
         !signals.settled
     }
 
-    func presentationFrame(at now: TimeInterval) -> DobraMotion.Frame {
-        guard !motion.reduced, motion.opening || motion.closing,
-              editorVisible || state == .thinking || state == .interrupted else {
-            return motion.frame(at: now)
-        }
-        let fade = DobraMotion.ease((now - motion.start) / 0.16)
-        return DobraMotion.Frame(width: motion.closing ? motion.fromWidth : motion.toWidth,
-                                 dropTime: nil, opacity: motion.closing ? 1 - fade : fade,
-                                 contentOpacity: 1)
-    }
-
     private func pill(at now: TimeInterval) -> some View {
-        let frame = presentationFrame(at: now)
+        let frame = motion.frame(at: now)
         let palette = palette
         // The capsule's own radius, kept while a taller pill (an answer) shrinks into it.
         let shape = RoundedRectangle(cornerRadius: 28, style: .circular)
@@ -200,8 +202,12 @@ struct DobraPill: View {
             ZStack {
                 DobraSurface(shape: shape, theme: theme)
                 face(time: now - motion.start, palette: palette)
-                    .frame(width: motion.closing ? motion.fromWidth : motion.toWidth)
+                    .frame(width: motion.contentWidth)
+                    .mask(alignment: .leading) { PillReach(width: frame.width, full: motion.contentWidth) }
                     .opacity(frame.contentOpacity)
+                    // Held by the left edge: while the pill is narrower, the mark is whole and the words fade out at
+                    // the right, instead of both ends being cut.
+                    .frame(width: frame.width, alignment: .leading)
             }
             .frame(width: frame.width, height: motion.height(at: now))
             .clipShape(shape)

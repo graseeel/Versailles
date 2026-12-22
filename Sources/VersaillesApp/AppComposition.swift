@@ -62,6 +62,7 @@ final class AppComposition {
     /// The recognizer's preparation started by the last press. Cancelled when that press does not become speech, so
     /// the load it started is given back at once (`voiceNotNeeded`).
     private var voicePrewarm: Task<Void, Never>?
+    private var microphonePreparation: Task<Void, Never>?
     private var failureDismissal: Task<Void, Never>?
     /// "Acionar pela voz". Made only in the normal app (`startWake`): the demo and test modes never listen.
     private var wake: WakeController?
@@ -127,7 +128,28 @@ final class AppComposition {
             })
         // Read then, so the first "abre o X" finds the sites the person visits. In the background.
         model.setupFinished = { BrowserHistorySites.shared.setupFinished() }
+        model.reduceNoiseChanged = { [weak self] in self?.prepareMicrophoneAgain() }
         return model
+    }
+
+    /// "Reduzir ruído" changed: the engine kept for the next press is replaced now. One change after another, each with
+    /// the choice saved by then, so the last one always wins.
+    private func prepareMicrophoneAgain() {
+        let previous = microphonePreparation
+        microphonePreparation = Task { [weak self] in
+            await previous?.value
+            guard let self else { return }
+            let reduceNoise = VoiceInputSettings.load().reduceNoise
+            // Off always: what it lets go of lowers the microphone of the other apps.
+            guard !reduceNoise || usesVoice else { return }
+            await (microphone as? EngineAudioInput)?.prepare(voiceProcessing: reduceNoise)
+        }
+    }
+
+    /// The setup is over and the person chose a voice.
+    private var usesVoice: Bool {
+        model.ready && model.state.currentStep == .completed && model.state.selectedSpeechEngine != nil
+            && !model.state.skippedSteps.contains(.voice)
     }
 
     private(set) lazy var setup = ShellWindow(model: model, onboarding: true)
@@ -565,8 +587,7 @@ final class AppComposition {
     /// `EngineAudioInput.prepare`).
     func warmSpeechCacheIfNeeded() async {
         try? await Task.sleep(for: .seconds(3))
-        if model.ready, model.state.currentStep == .completed, model.state.selectedSpeechEngine != nil,
-           !model.state.skippedSteps.contains(.voice) {
+        if usesVoice {
             await (microphone as? EngineAudioInput)?.prepare(voiceProcessing: VoiceInputSettings.load().reduceNoise)
         }
         try? await Task.sleep(for: .seconds(12))

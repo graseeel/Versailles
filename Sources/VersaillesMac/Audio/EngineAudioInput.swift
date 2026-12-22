@@ -191,6 +191,9 @@ public final class EngineAudioInput: AudioInput, @unchecked Sendable {
         /// The voice processing the latest `start` or `prepare` asked for. An engine of the other kind built ahead
         /// would only be dropped by the next start.
         var wantedVoiceProcessing: Bool?
+        /// The latest `prepare` asked for no voice processing ("Reduzir ruído" off): an engine that has it is never
+        /// kept, because its mere existence lowers the microphone of the other apps.
+        var dropsVoiceProcessing = false
         /// Diagnostics of the capture in progress: the first buffer, and the first one with sound.
         var loggedFirstBuffer = false
         var loggedFirstSound = false
@@ -344,7 +347,11 @@ public final class EngineAudioInput: AudioInput, @unchecked Sendable {
     /// run it. Never asks for the permission (does nothing unless it was already given) and never opens the
     /// microphone: the engine is not started. With voice processing, the engine kept here is enough to lower the
     /// microphone of the other apps (`VoiceInputSettings.defaultReduceNoise`).
+    ///
+    /// Also called when the person changes "Reduzir ruído". Without voice processing, a kept engine that has it is let
+    /// go before this returns, and one in use as soon as its capture (or the reply playing through it) ends.
     public func prepare(voiceProcessing: Bool) async {
+        withState { $0.dropsVoiceProcessing = !voiceProcessing }
         guard permissionProbe.authorizationStatus() == .authorized else {
             ShortcutTrace.log("prepare skipped: no microphone permission yet", category: "audio")
             return
@@ -353,6 +360,8 @@ public final class EngineAudioInput: AudioInput, @unchecked Sendable {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             engineQueue.async { [self] in
                 defer { continuation.resume() }
+                // The pool makes the engine go now, not when the queue's thread next drains its own.
+                if !voiceProcessing { autoreleasepool { dropIdleVoiceProcessing() } }
                 keepFreshEngine(voiceProcessing: voiceProcessing, purpose: "prepare", waitsForStarts: true)
             }
         }
@@ -585,7 +594,20 @@ public final class EngineAudioInput: AudioInput, @unchecked Sendable {
         return taken
     }
 
-    /// Keeps a stopped engine for the next start, unless it was retired or one is already kept. Engine queue only.
+    /// Lets go of the kept engine if it has voice processing. Engine queue only.
+    private func dropIdleVoiceProcessing() {
+        let dropped: PreparedEngine? = withState { state in
+            guard let idle = state.idle, idle.voiceProcessing else { return nil }
+            state.idle = nil
+            return idle
+        }
+        guard let dropped else { return }
+        retire(dropped)
+        ShortcutTrace.log("engine with voice processing let go", category: "audio")
+    }
+
+    /// Keeps a stopped engine for the next start, unless it was retired, one is already kept, or it has voice
+    /// processing and the person turned that off. Engine queue only.
     ///
     /// Never one a capture was set up on that then did not start (a start given up after its tap was put in): reused,
     /// such an engine failed to start every time, in the same millisecond (app-0146.log, 21/12/2026: 8 of 8, each
@@ -606,6 +628,7 @@ public final class EngineAudioInput: AudioInput, @unchecked Sendable {
         }
         let kept: Bool = withState { state in
             guard !prepared.invalidated else { return false }
+            if prepared.voiceProcessing, state.dropsVoiceProcessing { return false }
             if let idle = state.idle, idle !== prepared {
                 guard idle.voiceProcessing != prepared.voiceProcessing else { return false }
             }

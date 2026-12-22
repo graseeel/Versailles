@@ -20,7 +20,9 @@ private final class FakeEngineDriver: Sendable {
     }
 
     private let state: OSAllocatedUnfairLock<(behaviour: Behaviour, starts: [Bool], enables: Int)>
-    nonisolated(unsafe) private var lastEngine: AVAudioEngine?
+    /// Weak, so the tests see when the input lets an engine go.
+    nonisolated(unsafe) private weak var lastEngine: AVAudioEngine?
+    nonisolated(unsafe) private weak var lastVoiceProcessingEngine: AVAudioEngine?
     private let lastLock = NSLock()
 
     init(_ behaviour: Behaviour) {
@@ -31,6 +33,12 @@ private final class FakeEngineDriver: Sendable {
     var engine: AVAudioEngine? {
         lastLock.lock(); defer { lastLock.unlock() }
         return lastEngine
+    }
+
+    /// The engine that last turned voice processing on, while it exists.
+    var voiceProcessingEngine: AVAudioEngine? {
+        lastLock.lock(); defer { lastLock.unlock() }
+        return lastVoiceProcessingEngine
     }
 
     func update(_ change: @Sendable (inout Behaviour) -> Void) {
@@ -44,7 +52,8 @@ private final class FakeEngineDriver: Sendable {
     var driver: EngineAudioInput.EngineDriver {
         let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1)!
         return EngineAudioInput.EngineDriver(
-            enableVoiceProcessing: { [self] _ in
+            enableVoiceProcessing: { [self] node in
+                lastLock.lock(); lastVoiceProcessingEngine = node.engine; lastLock.unlock()
                 let ok: Bool = state.withLock { state in
                     state.enables += 1
                     return state.behaviour.voiceProcessingEnables
@@ -201,6 +210,46 @@ private let withVoiceProcessing = AudioInputConfiguration(
         fake.update { $0.plainStarts = true }
         _ = try await input.start(withVoiceProcessing)
         await input.stop()
+    }
+
+    // "Reduzir ruído" changed in Ajustes. While an engine with voice processing exists, the other apps get a much
+    // quieter microphone, so turning it off has to let that engine go.
+
+    @Test func turningNoiseReductionOffLetsTheKeptEngineGoAtOnce() async throws {
+        let fake = FakeEngineDriver(.init())
+        let input = makeInput(fake)
+        await input.prepare(voiceProcessing: true)
+        #expect(autoreleasepool { fake.voiceProcessingEngine != nil })
+        await input.prepare(voiceProcessing: false)
+        #expect(autoreleasepool { fake.voiceProcessingEngine == nil })
+        // The next press runs the plain engine.
+        _ = try await input.start(AudioInputConfiguration(format: nil, voiceProcessing: false))
+        #expect(fake.starts == [false])
+        #expect(fake.enables == 1)
+        await input.stop()
+    }
+
+    @Test func turningNoiseReductionOffWhileListeningLetsTheEngineGoWhenListeningEnds() async throws {
+        let fake = FakeEngineDriver(.init())
+        let input = makeInput(fake)
+        _ = try await input.start(withVoiceProcessing)
+        await input.prepare(voiceProcessing: false)
+        #expect(autoreleasepool { fake.voiceProcessingEngine != nil }, "the capture goes on")
+        await input.stop()
+        try await waitUntil { autoreleasepool { fake.voiceProcessingEngine == nil } }
+    }
+
+    @Test func turningNoiseReductionOnPreparesItForTheNextPress() async throws {
+        let fake = FakeEngineDriver(.init())
+        let input = makeInput(fake)
+        await input.prepare(voiceProcessing: false)
+        await input.prepare(voiceProcessing: true)
+        #expect(fake.enables == 1)
+        _ = try await input.start(withVoiceProcessing)
+        #expect(fake.starts == [true])
+        #expect(fake.enables == 1, "the press reuses the engine already prepared")
+        await input.stop()
+        #expect(autoreleasepool { fake.voiceProcessingEngine != nil }, "kept for the next press")
     }
 
     private func waitUntil(_ condition: () -> Bool) async throws {

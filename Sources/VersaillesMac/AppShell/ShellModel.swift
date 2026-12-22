@@ -51,6 +51,10 @@ public final class ShellModel {
     private(set) var modelListErrors: [ProviderID: String] = [:]
     public private(set) var state = OnboardingState()
     public private(set) var silent: Bool
+    /// "Reduzir ruído" (`VoiceInputSettings`).
+    private(set) var reduceNoise: Bool
+    /// The person changed "Reduzir ruído", already saved.
+    @ObservationIgnored public var reduceNoiseChanged: @MainActor () -> Void = {}
     public private(set) var ready = false
     public private(set) var busy = false
     public var notice: String?
@@ -96,6 +100,7 @@ public final class ShellModel {
         self.onMute = onMute
         self.appleSpeechAssets = appleSpeechAssets
         silent = defaults.bool(forKey: "Versailles.silent")
+        reduceNoise = VoiceInputSettings.load(from: defaults).reduceNoise
         speechLanguage = .current(in: defaults)
         factory = ProviderFactory(secretStore: secrets, transport: transport, platformFactories: factories,
                                   claudeCodeConsent: ClaudeCodeRiskConsent(defaults: defaults))
@@ -330,6 +335,12 @@ public final class ShellModel {
         silent = enabled
         defaults.set(enabled, forKey: "Versailles.silent")
         onMute(enabled)
+    }
+
+    func setReduceNoise(_ enabled: Bool) {
+        reduceNoise = enabled
+        VoiceInputSettings(reduceNoise: enabled).save(to: defaults)
+        reduceNoiseChanged()
     }
 
     /// The shortcut recorder holds the hot key while it listens, so ⌥Espaço does not start a session.

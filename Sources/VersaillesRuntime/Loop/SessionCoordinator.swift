@@ -1898,6 +1898,21 @@ public actor SessionCoordinator {
         let routedScreen = currentObservation?.snapshot
         var draftMovedFocus = false
         var draftScreenScored = false
+        // A request to play something is done when it plays (`PlaybackRequest`). Nil `soundBefore`: not such a
+        // request, or the system cannot say, and `done` is taken as it is.
+        let soundBefore = PlaybackRequest.mightAsk(transcript.text)
+            ? await dependencies.mediaPlayback?.isAudioPlaying() : nil
+        let screenBefore = currentObservation?.snapshot
+        var playbackRounds = 0
+        var opened: [Action] = []
+        /// The last step that acted; a wait does not count.
+        var lastActed: Action?
+        // The screen before the last page was opened, and whether its results were already waited for.
+        var screenBeforeOpening: AccessibilitySnapshot?
+        var resultsAwaited = false
+        // Answers in a row that only waited: with the screen unchanged, and at all.
+        var idleWaitAnswers = 0
+        var waitOnlyAnswers = 0
 
         while let stream = currentStream, !Task.isCancelled, activeTurnGeneration == generation {
             if timeSource.now() >= turnDeadline {
@@ -1918,6 +1933,9 @@ public actor SessionCoordinator {
             // the keys after a Cmd+N were planned for that new screen); only a step that points at the old
             // screen (an element or a point) ends it, and the next round plans from the new one.
             var screenChangedSinceAnswer = false
+            var waitedThisAnswer = false
+            var actedThisAnswer = false
+            let screenWhenAnswered = currentObservation?.snapshot
             // Lines of this answer that could not be read; with no step at all, no new round is asked for.
             var streamLineErrors = 0
             // Steps the model wrote in THIS answer that started on the screen (the request's own local steps do not
@@ -2073,6 +2091,22 @@ public actor SessionCoordinator {
                             }
                             step = carried
                         }
+                        if soundBefore != nil, step.origin == .planner, case .wait = step.action,
+                           case let .openURL(url)? = lastActed {
+                            // A guessed pause for a page to load: read it until its results are there.
+                            if resultsAwaited {
+                                _ = await readScreenAnew(generation: generation)
+                            } else {
+                                resultsAwaited = true
+                                await awaitResults(of: url, before: screenBeforeOpening, turnDeadline: turnDeadline,
+                                                   generation: generation)
+                            }
+                            guard activeTurnGeneration == generation else { return }
+                            waitedThisAnswer = true
+                            screenChangedSinceAnswer = true
+                            streamExecutableActions += 1
+                            continue
+                        }
                         if let openItem = openItemWriteRefusal(for: step) {
                             // M8: the request asks for a new item and this step would write into the one already
                             // open, with text in it. It never runs; one new round is told to create the item first.
@@ -2106,6 +2140,10 @@ public actor SessionCoordinator {
                         streamExecutableActions += 1
                         if step.origin != .fastPath { modelStepsRunThisAnswer += 1 }
                         let writtenField = fieldWritten(by: step.action)
+                        if case .openURL = step.action {
+                            screenBeforeOpening = currentObservation?.snapshot
+                            resultsAwaited = false
+                        }
                         // A local step of a compound request came from no prompt at all: no screen text
                         // went into it, exactly as for the same step on the `.local` route.
                         let flow = await runSingleStep(
@@ -2126,6 +2164,16 @@ public actor SessionCoordinator {
                                 wroteLongText = true
                             }
                             ranThisAnswer.append(step.action)
+                            switch step.action {
+                            case .openURL, .openApplication: opened.append(step.action)
+                            default: break
+                            }
+                            if case .wait = step.action {
+                                waitedThisAnswer = true
+                            } else {
+                                lastActed = step.action
+                                actedThisAnswer = true
+                            }
                             switch step.action {
                             case .typeText: if let writtenField { writtenFields.append(writtenField) }
                             case .wait, .moveMouse: break
@@ -2367,6 +2415,39 @@ public actor SessionCoordinator {
                 return
             }
 
+            if sawTerminal, let soundBefore, untoldRefusal == nil, unrecoveredFailure == nil,
+               PlaybackRequest.asks(transcript.text, opened: opened) {
+                // The first `done` right after only opening a search is wrong on its face: on to the results.
+                let looking = playbackRounds == 0 && PlaybackRequest.onlyLooked(lastActed)
+                var playing = false
+                if !looking {
+                    playing = await playbackStarted(
+                        soundBefore: soundBefore, screenBefore: screenBefore, acted: executedSteps > 0,
+                        turnDeadline: turnDeadline, generation: generation
+                    )
+                }
+                guard canContinueGeneration(generation) else { return }
+                if !playing, playbackRounds < PlaybackRequest.extraRounds {
+                    // The model's `done` is not believed: one more round, from the screen as it is now.
+                    playbackRounds += 1
+                    diagnose("planner done with nothing playing; new round \(playbackRounds)")
+                    if !looking {
+                        pendingPlannerNote = PlannerRoundPolicy.joinedNotes(pendingPlannerNote, PlaybackRequest.note)
+                    }
+                    consecutiveNoProgress = 0
+                    sawTerminal = false
+                } else if !playing {
+                    diagnose("planner done with nothing playing; told the person")
+                    launchDetachedTeardownIfActive(generation: generation)
+                    await presentFailure(
+                        PlaybackRequest.notPlayingMessage(opened: executedSteps > 0), generation: generation)
+                    guard canContinueGeneration(generation) else { return }
+                    await emitTiming(stage: .turnFinished, detail: "failed")
+                    await transition(to: .idle, detail: nil, expectedGeneration: generation)
+                    return
+                }
+            }
+
             if sawTerminal {
                 launchDetachedTeardownIfActive(generation: generation)
                 if let untoldRefusal {
@@ -2412,6 +2493,31 @@ public actor SessionCoordinator {
                 return
             }
 
+            // Waiting and waiting is no plan: three answers of waits only on a screen that stays as it is, or
+            // six on one that only ticks, end the turn and say so.
+            if waitedThisAnswer, !actedThisAnswer {
+                waitOnlyAnswers += 1
+                idleWaitAnswers = currentObservation?.snapshot.elements == screenWhenAnswered?.elements
+                    ? idleWaitAnswers + 1 : 0
+            } else {
+                waitOnlyAnswers = 0
+                idleWaitAnswers = 0
+            }
+            if idleWaitAnswers >= 3 || waitOnlyAnswers >= 6 {
+                diagnose("planner round=\(iteration) only waits answers=\(waitOnlyAnswers); turn stopped")
+                launchDetachedTeardownIfActive(generation: generation)
+                let asked = soundBefore != nil && PlaybackRequest.asks(transcript.text, opened: opened)
+                await presentFailure(
+                    asked ? PlaybackRequest.notPlayingMessage(opened: !opened.isEmpty)
+                        : PlannerRoundPolicy.waitedForNothingMessage(),
+                    generation: generation
+                )
+                guard canContinueGeneration(generation) else { return }
+                await emitTiming(stage: .turnFinished, detail: "nothing-done")
+                await transition(to: .idle, detail: nil, expectedGeneration: generation)
+                return
+            }
+
             guard continueCalls < maxContinueCalls else {
                 launchDetachedTeardownIfActive(generation: generation)
                 await presentFailure(
@@ -2434,6 +2540,13 @@ public actor SessionCoordinator {
             pendingPlannerNote = nil
             let keptSteps = pendingKeptSteps
             pendingKeptSteps = nil
+            // The next round sees the results, not a page still loading (and need not ask to wait for it).
+            if soundBefore != nil, !resultsAwaited, case let .openURL(url)? = lastActed {
+                resultsAwaited = true
+                await awaitResults(of: url, before: screenBeforeOpening, turnDeadline: turnDeadline,
+                                   generation: generation)
+                guard canContinueGeneration(generation) else { return }
+            }
             let (nextContext, nextStreamScreenTextInPrompt) = await plannerRoundContext(
                 iteration: nextIteration, replanReason: replanReason, note: plannerNote,
                 executedSteps: executedSteps, turnDeadline: turnDeadline
@@ -2508,6 +2621,56 @@ public actor SessionCoordinator {
         launchDetachedTeardownIfActive(generation: generation)
         await emitTiming(stage: .turnFinished, detail: "done")
         await transition(to: .idle, detail: nil, expectedGeneration: generation)
+    }
+
+    /// Reads the screen again, now. `currentObservation()` answers with what was last read while it is recent, so
+    /// a wait for a page goes through the reading that follows an action.
+    private func readScreenAnew(generation: UInt64) async -> Bool {
+        guard let next = try? await reobserveForLoop(after: .wait(milliseconds: 0)),
+              canContinueGeneration(generation) else { return false }
+        currentObservation = next
+        await emitTiming(stage: .snapshotUpdated, detail: "reobserve")
+        return true
+    }
+
+    /// Reads the screen until the results of the page opened for `url` are there and stop growing between two
+    /// readings, or `PlaybackRequest.pageWait` passes.
+    private func awaitResults(
+        of url: URL, before: AccessibilitySnapshot?, turnDeadline: ContinuousClock.Instant, generation: UInt64
+    ) async {
+        let ceiling = min(turnDeadline, timeSource.now().advanced(by: PlaybackRequest.pageWait))
+        var previous = 0
+        while await readScreenAnew(generation: generation) {
+            let count = currentObservation.map {
+                PlaybackRequest.newResults(in: $0.snapshot, before: before, openedFor: url)
+            } ?? 0
+            let arrived = count > 0 && count <= previous
+            previous = count
+            guard !arrived, timeSource.now() < ceiling,
+                  (try? await timeSource.sleep(timeSource.now().advanced(by: PlaybackRequest.pollInterval))) != nil
+            else { break }
+        }
+        diagnose("page results=\(previous)")
+    }
+
+    /// Whether what was asked plays, giving it `PlaybackRequest.soundWait` to start.
+    private func playbackStarted(
+        soundBefore: Bool, screenBefore: AccessibilitySnapshot?, acted: Bool,
+        turnDeadline: ContinuousClock.Instant, generation: UInt64
+    ) async -> Bool {
+        let ceiling = min(turnDeadline, timeSource.now().advanced(by: PlaybackRequest.soundWait))
+        while canContinueGeneration(generation) {
+            let soundNow = await dependencies.mediaPlayback?.isAudioPlaying()
+            if soundBefore { _ = await readScreenAnew(generation: generation) }
+            if PlaybackRequest.isPlaying(soundBefore: soundBefore, soundNow: soundNow, acted: acted,
+                                         screenBefore: screenBefore, screen: currentObservation?.snapshot) {
+                return true
+            }
+            guard timeSource.now() < ceiling,
+                  (try? await timeSource.sleep(timeSource.now().advanced(by: PlaybackRequest.pollInterval))) != nil
+            else { return false }
+        }
+        return false
     }
 
     /// What a planner round is asked with: the screen as it is now (captured ONCE before the suspension,

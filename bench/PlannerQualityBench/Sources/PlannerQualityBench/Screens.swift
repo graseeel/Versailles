@@ -135,6 +135,14 @@ enum Screens {
         case "messages": messages()
         case "music": music()
         case "wiki": wiki()
+        case "tracks-hello": tracks("Adele Hello", "Adele - Hello (Official Music Video)", "Adele")
+        case "tracks-easy": tracks("Adele Easy On Me", "Adele - Easy On Me (Official Video)", "Adele")
+        case "tracks-evidencias": tracks("Evidências", "Chitãozinho & Xororó - Evidências (Ao Vivo)", "Chitãozinho & Xororó")
+        case "tracks-garota": tracks("Garota de Ipanema", "Tom Jobim - Garota de Ipanema", "Tom Jobim")
+        case "tracks-jazz": tracks("playlist de jazz", "Autumn Leaves (live)", "Blue Room Trio", playlist: "Playlist: Jazz para relaxar · 50 vídeos")
+        case "tracks-thriller": tracks("Thriller clipe", "Michael Jackson - Thriller (Official Video)", "Michael Jackson")
+        case "tracks-bohemian": tracks("Bohemian Rhapsody", "Queen - Bohemian Rhapsody (Official Video)", "Queen Official")
+        case "tracks-clair": tracks("Clair de Lune", "Debussy - Clair de Lune", "Piano Classics")
         case "terminal": terminal()
         default:
             if let screen = CutScreens.named(name) ?? ImageScreens.named(name) { screen }
@@ -626,6 +634,28 @@ enum Screens {
         s.add(.textField, "iMessage", "msgField", value: "", placeholder: "iMessage", focused: true)
         s.add(.button, "Gravar áudio", "audio")
         s.add(.button, "Emoji", "emoji")
+        return s.build()
+    }
+
+    /// A video site's results: an advertisement first, the track asked for, a mix, other versions.
+    private static func tracks(_ query: String, _ first: String, _ channel: String, playlist: String? = nil) -> Screen {
+        var s = browser("\(query) - PlayVista", "youtube.com/results?search_query=\(query.replacingOccurrences(of: " ", with: "+"))")
+        s.add(.link, "PlayVista, página inicial")
+        s.add(.textField, "Pesquisar", "siteSearch", value: query, placeholder: "Pesquisar")
+        s.add(.button, "Pesquisar")
+        for chip in ["Todos", "Vídeos curtos", "Ao vivo", "Playlists"] { s.add(.button, chip) }
+        func result(_ title: String, _ by: String, _ link: String?, _ image: String?) {
+            s.add(.image, "Miniatura: \(title)", image, region: .list, actions: ["AXPress"])
+            s.add(.link, title, link)
+            s.add(.link, by)
+            s.add(.button, "Mais ações")
+        }
+        s.text("Patrocinado")
+        result("Ouça \(query) sem anúncios — assine o SomMais", "SomMais · Anúncio", "ad", "adImage")
+        result(first, channel, "video", "videoImage")
+        result(playlist ?? "Mix - \(first)", playlist == nil ? "PlayVista · 25 vídeos" : "Playlist · 50 vídeos", "mix", "mixImage")
+        result("\(query) (cover acústico)", "Lia Martins", "cover", "coverImage")
+        result("\(query) - karaokê", "Canta Comigo", nil, nil)
         return s.build()
     }
 

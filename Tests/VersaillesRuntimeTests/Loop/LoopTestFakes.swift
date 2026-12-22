@@ -594,7 +594,8 @@ struct LoopTestHarness {
         configuration: SessionCoordinatorConfiguration = SessionCoordinatorConfiguration(
             interruptedDisplayDuration: .milliseconds(120)
         ),
-        diagnostics: (@Sendable (String) -> Void)? = nil
+        diagnostics: (@Sendable (String) -> Void)? = nil,
+        mediaPlayback: (any MediaPlaybackProbing)? = nil
     ) {
         let (activityStream, activityContinuation) = AsyncStream.makeStream(
             of: UserInputEvent.self,
@@ -623,7 +624,8 @@ struct LoopTestHarness {
                 journal: journal,
                 eventBus: eventBus,
                 userActivity: activityStream,
-                diagnostics: diagnostics
+                diagnostics: diagnostics,
+                mediaPlayback: mediaPlayback
             ),
             configuration: configuration,
             timeSource: time.source

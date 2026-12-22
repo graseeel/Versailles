@@ -15,3 +15,16 @@ func pollWhile(
         try? await Task.sleep(for: interval)
     }
 }
+
+/// Like `pollWhile`, with no deadline of its own: for a signal that has to come. In a full run, hundreds of main-actor
+/// tests share one queue, and any ceiling can run out before the signal arrives, with nothing wrong. Only the suite's
+/// `.timeLimit` ends a wait for a signal that never comes, and the check after the wait then fails.
+func waitWhile(
+    every interval: Duration = .milliseconds(5),
+    isolation: isolated (any Actor)? = #isolation,
+    _ keepWaiting: () async throws -> Bool
+) async rethrows {
+    while try await keepWaiting(), !Task.isCancelled {
+        try? await Task.sleep(for: interval)
+    }
+}

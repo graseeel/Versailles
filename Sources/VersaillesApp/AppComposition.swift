@@ -171,6 +171,8 @@ final class AppComposition {
         ShortcutTrace.log("invocation preparing voice=\(!voiceSkipped) hold=\(holdToTalk)")
         // Load the recognizer in parallel with the checks below and the person speaking.
         if !voiceSkipped { voicePrewarm = Task { [model] in await model.prewarmVoice() } }
+        // The connections to the models open now too: neither the microphone nor the pill waits for them.
+        let preparedRouter = PressedRouter.prepare { [self] in await makeRouter() }
         Task { [self] in
             var currentToStop: SessionCoordinator?
             defer {
@@ -193,7 +195,7 @@ final class AppComposition {
                 // orphan, and it would make every new start fail with "already started": close it.
                 if session == nil, !voiceSkipped { await microphone.stop() }
                 let events = EventBus()
-                let router = await makeRouter()
+                let router = await preparedRouter.value
                 let speech: any SpeechToTextProvider
                 let synthesis: (any TextToSpeechProvider)?
                 if voiceSkipped {

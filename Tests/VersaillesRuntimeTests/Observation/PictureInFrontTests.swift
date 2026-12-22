@@ -151,9 +151,8 @@ struct PictureInFrontTests {
 
     @Test func aDraftIsNotStartedWithAPictureThatMayNoLongerBeSent() async throws {
         let generator = Self.generator()
-        var engine = TurnRouterEngine(generator: generator, plannerSpeculationEnabled: true)
-        engine.speculationClock = SpeculationClock(sleep: { _ in })
-        _ = await engine.speculate(transcript: LoopTestFixtures.transcript("Versailles, organiza os próximos compromissos", isFinal: false),
+        let engine = TurnRouterEngine(generator: generator, plannerSpeculationEnabled: true)
+        _ = await engine.speculate(transcript: LoopTestFixtures.transcript("Versailles, organiza os próximos compromissos", isFinal: false).paused,
                                    context: Self.context(false))
         try await Task.sleep(for: .milliseconds(100))
         #expect(generator.recordedRequests().isEmpty)

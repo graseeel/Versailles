@@ -395,7 +395,10 @@ public enum Speculation: Hashable, Sendable {
 /// text (typed text, decision utterance, planner prompt), so completing
 /// the last partial token is NOT safe. That strict check prevents a prompt
 /// or decision batch built on a fragment from silently dropping the end of
-/// the user's sentence.
+/// the user's sentence. The payload also holds what the screen was when it
+/// was built, so it is reused only on that same capture
+/// (`screenGeneration`). A planner draft already running has its own, wider
+/// rule: `SpeculativePlannerStream.matches`.
 public struct PreparedRoute: Hashable, Sendable {
     /// Payload pre-built from the partial transcript.
     public enum Payload: Hashable, Sendable {
@@ -405,8 +408,6 @@ public struct PreparedRoute: Hashable, Sendable {
         case decision(DecisionRequest)
         /// A planner prompt is pre-built; start generation with it on the final.
         case planner(GenerationRequest)
-        /// A planner answer already streaming from a stable partial; validated again on the final.
-        case speculativePlanner(SpeculativePlannerStream)
     }
 
     /// The FastPath route this payload belongs to.
@@ -419,18 +420,22 @@ public struct PreparedRoute: Hashable, Sendable {
     public var includesScreenImage: Bool
     /// The prepared payload itself.
     public var payload: Payload
+    /// Generation of the screen a `.decision` or `.planner` payload was written from; nil when unknown.
+    public var screenGeneration: UInt64?
 
     public init(
         route: RouterRouteKind,
         partialTranscript: String,
         stop: Bool = false,
         includesScreenImage: Bool = false,
-        payload: Payload
+        payload: Payload,
+        screenGeneration: UInt64? = nil
     ) {
         self.route = route
         self.partialTranscript = partialTranscript
         self.stop = stop
         self.includesScreenImage = includesScreenImage
         self.payload = payload
+        self.screenGeneration = screenGeneration
     }
 }

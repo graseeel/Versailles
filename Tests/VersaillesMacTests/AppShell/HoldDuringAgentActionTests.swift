@@ -12,7 +12,7 @@ import Testing
 /// `CGEventSource.flagsState` tables and even `keyState` report Command, and Control up, until the person's next
 /// real modifier change. So the monitor feeds these tests the same thing: real `CGEvent`s through `receive`, and
 /// what the system then reports.
-@Suite("AppShell hold kept during the agent's own keys")
+@Suite("AppShell hold kept during the agent's own keys", .timeLimit(.minutes(3)))
 @MainActor
 struct HoldDuringAgentActionTests {
     private static let fn: CGKeyCode = 0x3F, control: CGKeyCode = 0x3B, command: CGKeyCode = 0x37, n: CGKeyCode = 0x2D
@@ -61,9 +61,9 @@ struct HoldDuringAgentActionTests {
     }
 
     /// Waits for the release checks to end the hold. Under the whole suite's load the main actor can be busy far
-    /// longer than a few checks, so this waits for the signal itself (ceiling: `signalWaitLimit`).
+    /// longer than a few checks, so this waits for the signal itself, with no deadline of its own.
     private func waitForRelease(_ harness: Harness) async {
-        await pollWhile(every: .milliseconds(10)) { harness.signals.last != .fired }
+        await waitWhile(every: .milliseconds(10)) { harness.signals.last != .fired }
     }
 
     @Test func theAgentsCommandNDoesNotEndAHold() async throws {

@@ -52,7 +52,7 @@ private actor InvocationCoordinatorFake: InvocationTurnCoordinating {
     }
 }
 
-@Suite @MainActor
+@Suite(.timeLimit(.minutes(3))) @MainActor
 struct InvocationPanelControllerTests {
     @Test func realPipelineTypingWinsBeforeCoordinatorCanReceiveVoice() async throws {
         let microphone = FakeAudioInput()
@@ -73,7 +73,7 @@ struct InvocationPanelControllerTests {
             idleTimeout: UnexercisedClocks.idleTimeout, watchdogSleep: UnexercisedClocks.watchdogSleep,
             present: {}, dismiss: {}, announce: { _ in })
         controller.open()
-        await pollWhile(every: .milliseconds(1)) { await !pipeline.isListeningNow }
+        await waitWhile(every: .milliseconds(1)) { await !pipeline.isListeningNow }
         #expect(await pipeline.isListeningNow)
         #expect(microphone.recordedConfigurations().count == 1)
         model.draft = "abre o Finder"
@@ -120,15 +120,15 @@ struct InvocationPanelControllerTests {
         await controller.prepareVoice()
         controller.open()
         await pipeline.emitForInvocationTest(.userSpeechStarted)
-        await pollWhile(every: .milliseconds(1)) { model.phase != .listening }
+        await waitWhile(every: .milliseconds(1)) { model.phase != .listening }
         #expect(model.phase == .listening)
         await pipeline.emitForInvocationTest(.transcript(transcript()))
         await pipeline.emitForInvocationTest(.endpointReached)
-        await pollWhile(every: .milliseconds(10)) {
+        await waitWhile(every: .milliseconds(10)) {
             let state = await session.state
             return state != .idle && state != .error
         }
-        await pollWhile(every: .milliseconds(5)) { model.phase != .hidden }
+        await waitWhile(every: .milliseconds(5)) { model.phase != .hidden }
         let finalState = await session.state
         failures.cancel()
         let failureDescriptions = await failures.value
@@ -168,7 +168,7 @@ struct InvocationPanelControllerTests {
         controller.configureLiveSpeech(fastPath: RoutingServices(registry: ProviderRegistry(), applications: catalog).fastPath)
         controller.open(hold: true)
         await pipeline.emitForInvocationTest(.transcript(transcript("abre o Notas e cria uma nova nota", final: false)))
-        await pollWhile(every: .milliseconds(5)) { apps.recordedOpenedApplications().isEmpty }
+        await waitWhile(every: .milliseconds(5)) { apps.recordedOpenedApplications().isEmpty }
         #expect(controller.isHolding)
         #expect(apps.recordedOpenedApplications() == ["com.apple.Notes"])
         // The pill's line while the keys are down ("Abrindo Notas", then "Abri Notas") is checked in HeldPillTests
@@ -178,7 +178,7 @@ struct InvocationPanelControllerTests {
         controller.endHold(.talk)
         await pipeline.emitForInvocationTest(.transcript(transcript("abre o Notas e cria uma nova nota")))
         await pipeline.emitForInvocationTest(.endpointReached)
-        await pollWhile(every: .milliseconds(5)) { await session.state != .idle }
+        await waitWhile(every: .milliseconds(5)) { await session.state != .idle }
         #expect(apps.recordedOpenedApplications() == ["com.apple.Notes"], "the final must not reopen the app")
         await controller.shutdown()
         await session.stop()
@@ -208,7 +208,7 @@ struct InvocationPanelControllerTests {
     }
 
     private func waitForTurns(_ count: Int, in coordinator: InvocationCoordinatorFake) async {
-        await pollWhile { await coordinator.transcripts.count < count }
+        await waitWhile { await coordinator.transcripts.count < count }
     }
 
     /// The person's request with Apple's real partials (see `LiveSpeechAppleFormatTests`): no comma between the
@@ -303,7 +303,7 @@ struct InvocationPanelControllerTests {
         voice.emit(.transcript(transcript("abre o Notas e cria uma nova nota")))
         voice.emit(.endpointReached)
         controller.endHold(.talk)
-        await pollWhile(every: .milliseconds(2)) { await coordinator.transcripts.count != 1 }
+        await waitWhile(every: .milliseconds(2)) { await coordinator.transcripts.count != 1 }
         try? await Task.sleep(for: .milliseconds(30))
         #expect(await coordinator.transcripts.map(\.text) == ["abre o Notas e cria uma nova nota"])
         await controller.shutdown()
@@ -364,17 +364,9 @@ struct InvocationPanelControllerTests {
         for _ in 0..<20 { await Task.yield() }
     }
 
-    private func waitUntil(
-        _ description: String,
-        timeout: Duration = TestEnvironment.signalWaitLimit,
-        condition: () async -> Bool
-    ) async {
-        let deadline = ContinuousClock.now.advanced(by: timeout)
-        while await !condition() {
-            #expect(ContinuousClock.now < deadline, "timed out waiting for \(description)")
-            if ContinuousClock.now >= deadline { return }
-            try? await Task.sleep(for: .milliseconds(1))
-        }
+    private func waitUntil(_ description: String, condition: () async -> Bool) async {
+        await waitWhile(every: .milliseconds(1)) { await !condition() }
+        #expect(await condition(), "still waiting for \(description) at the time limit")
     }
 
     @Test func shortcutOpensReadyAndStartsVoice() async {
@@ -450,10 +442,10 @@ struct InvocationPanelControllerTests {
         let (controller, model, voice, coordinator) = fixture(idleTimeout: .milliseconds(1),
                                                               failureHold: .milliseconds(1))
         controller.open()
-        await pollWhile(every: .milliseconds(2)) { model.phase != .hidden }
+        await waitWhile(every: .milliseconds(2)) { model.phase != .hidden }
         #expect(model.phase == .hidden)
         #expect(!controller.hasIdleTimer)
-        await pollWhile(every: .milliseconds(2)) { await voice.stops != 1 }
+        await waitWhile(every: .milliseconds(2)) { await voice.stops != 1 }
         #expect(await voice.stops == 1)
         #expect(await coordinator.transcripts.isEmpty)
     }

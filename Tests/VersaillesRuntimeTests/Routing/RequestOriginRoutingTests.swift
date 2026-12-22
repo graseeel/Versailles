@@ -62,15 +62,19 @@ struct RequestOriginRoutingTests {
         #expect(options.count == (overheard ? 3 : 2))
     }
 
-    @Test("a held partial the grammar does not read drafts nothing")
-    func partialsDraftNothing() async {
-        let generator = planner()
-        let prepared = await TurnRouterEngine(generator: generator).speculate(
-            transcript: spoken("o volume tá muito", .shortcut, final: false),
+    /// The final of these words goes to the planner, so the held partial is prepared for it. Noise is not, and neither
+    /// is what a microphone nobody called on overhears.
+    @Test("a held partial is read as its final will be", arguments: [
+        ("o volume tá muito alto", RequestOrigin.shortcut, true), ("o volume tá muito alto", .openMicrophone, false),
+        ("hum", .shortcut, false), ("ok", .shortcut, false), ("tá bom", .shortcut, false), ("abre o", .shortcut, false),
+    ])
+    func heldPartials(text: String, origin: RequestOrigin, prepares: Bool) async {
+        let prepared = await TurnRouterEngine(generator: planner(), plannerSpeculationEnabled: false).speculate(
+            transcript: spoken(text, origin, final: false),
             context: RoutingContext(snapshot: snapshot(), sessionOpen: true)
         )
-        #expect(prepared == nil)
-        #expect(generator.recordedRequests().isEmpty)
+        #expect((prepared?.route == .planner) == prepares)
+        #expect((prepared != nil) == prepares)
     }
 
     @Test("the session hands the origin to the router as it came")

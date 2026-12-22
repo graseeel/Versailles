@@ -228,6 +228,28 @@ struct TargetIdentityTests {
         #expect(Self.carried("c1", from: settings("Ligado"), to: settings("Desligado")) != nil)
     }
 
+    // MARK: The address of the page
+
+    /// "Order 1001" that became "Order 1002", with one button and no group: only the address knows.
+    @Test(arguments: [(UInt64(1), UInt64(2), false), (1, 1, true), (nil, 2, true), (nil, nil, true)] as [(UInt64?, UInt64?, Bool)])
+    func aLoneButtonIsNotTheSameOnAnotherPage(before: UInt64?, after: UInt64?, same: Bool) {
+        func order(_ number: String, _ page: UInt64?) -> AccessibilitySnapshot {
+            var snapshot = Self.screen([Self.element("n", .staticText, "AXStaticText", value: "Pedido \(number)", y: 60),
+                                        Self.element("b", .button, "AXButton", label: "Marcar como entregue", y: 300)])
+            snapshot.pageFingerprint = page
+            return snapshot
+        }
+        #expect((Self.carried("b", from: order("1001", before), to: order("1002", after)) != nil) == same)
+    }
+
+    /// A row that keeps its own name is the same one, whatever a filter did to the address.
+    @Test func aRowIsKnownByItsNameWhenTheAddressChanges() {
+        var before = Self.rows([["Ana"], ["Bruno"]]), after = Self.rows([["Ana"], ["Bruno"]])
+        before.pageFingerprint = 1
+        after.pageFingerprint = 2
+        #expect(Self.carried("b0", from: before, to: after) != nil)
+    }
+
     // MARK: Rows without a name, and what this answer wrote
 
     private static func boxes(_ counts: [String], _ values: [String?] = [nil, nil]) -> AccessibilitySnapshot {

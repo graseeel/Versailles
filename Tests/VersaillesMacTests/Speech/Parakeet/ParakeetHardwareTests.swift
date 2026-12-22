@@ -211,6 +211,45 @@ struct ParakeetHardwareTests {
         try ((try? String(contentsOf: url, encoding: .utf8)) ?? "").appending(output).write(to: url, atomically: true, encoding: .utf8)
         print(output)
     }
+
+    /// The text read at the pause (now the final, when only silence follows) against a transcription of the whole
+    /// recording, silence included (the final before): how many are identical, punctuation included, and what differs.
+    /// Reads every WAV in `VERSAILLES_PARAKEET_AUDIO`, in real time. No threshold: it is a measurement.
+    @Test(.enabled(if: environment["VERSAILLES_PARAKEET_AUDIO"] != nil), .timeLimit(.minutes(15)))
+    func pauseTextAgainstTheWholeTranscription() async throws {
+        let directory = try #require(audioDirectories.first)
+        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "wav" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+        let provider = makeProvider()
+        try await provider.warmUp()
+        var lines = ["name\tidentical\tpartials\tpause\twhole"]
+        var identical = 0
+        for file in files {
+            let samples = try wavSamples(file)
+            func run(paced: Bool) async throws -> [Transcript] {
+                let session = try await provider.makeSession(locale: "pt-BR", format: format16)
+                for start in stride(from: 0, to: samples.count, by: paced ? 1_600 : samples.count) {
+                    let end = min(samples.count, start + (paced ? 1_600 : samples.count))
+                    try await session.append(AudioChunk(format: format16, data: pcm16(Array(samples[start..<end])), hostTimeNanos: 0))
+                    if paced { try await Task.sleep(for: .milliseconds(100)) }
+                }
+                try await session.finishInput()
+                await session.cancel()
+                var all: [Transcript] = []
+                for try await transcript in session.transcripts { all.append(transcript) }
+                return all
+            }
+            let live = try await run(paced: true)
+            let whole = try await run(paced: false).last?.text ?? ""
+            let pause = live.last { $0.endsSegment }?.text ?? ""
+            if pause == whole { identical += 1 }
+            lines.append("\(file.lastPathComponent)\t\(pause == whole)\t\(live.count { !$0.isFinal })\t\(pause)\t\(whole)")
+        }
+        lines.append("identical\t\(identical) of \(files.count)")
+        try FileManager.default.createDirectory(at: outputDirectory, withIntermediateDirectories: true)
+        try lines.joined(separator: "\n").write(to: outputDirectory.appendingPathComponent("pause-text.tsv"), atomically: true, encoding: .utf8)
+        print(lines.joined(separator: "\n"))
+    }
 }
 
 @Suite("Parakeet WER normalization")

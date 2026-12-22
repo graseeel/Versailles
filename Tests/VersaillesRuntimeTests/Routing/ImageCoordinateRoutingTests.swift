@@ -86,7 +86,7 @@ struct ImageCoordinateRoutingTests {
         let router = TurnRouterEngine(generator: generator, plannerSpeculationEnabled: true)
         let context = Self.context()
         let prepared = try #require(await router.speculate(
-            transcript: RoutingFixtures.transcript(Self.request, final: false), context: context
+            transcript: RoutingFixtures.transcript(Self.request, final: false).paused, context: context
         ))
         #expect(await SignalWait.poll { generator.recordedRequests().count == 1 })
         let steps = try await steps(try await router.route(

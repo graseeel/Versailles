@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import os
 import VersaillesCore
 import VersaillesPlatform
 import VersaillesProviders
@@ -85,9 +86,39 @@ public protocol InvocationFastPathProviding {
     var invocationFastPath: FastPathEngine { get }
 }
 
+/// The router of one press of the shortcut.
+public enum PressedRouter {
+    /// Starts building it now and, as soon as it exists, opens its connections. Whoever awaits the value waits for the
+    /// router, never for the network.
+    public static func prepare(_ make: @escaping @Sendable () async -> any TurnRouter) -> Task<any TurnRouter, Never> {
+        Task {
+            let router = await make()
+            Task { await router.warmUp() }
+            return router
+        }
+    }
+}
+
+/// Runs its work the first time; whoever asks again, meanwhile or later, waits for that one.
+private final class OnceTask: Sendable {
+    private let task = OSAllocatedUnfairLock<Task<Void, Never>?>(initialState: nil)
+
+    func run(_ work: @escaping @Sendable () async -> Void) async {
+        await task.withLock { task in
+            if let task { return task }
+            let started = Task { await work() }
+            task = started
+            return started
+        }.value
+    }
+}
+
 /// Preserve the invocation's privacy boundary during speculation and final routing.
 struct InvokedRouter: TurnRouter, InvocationFastPathProviding, DirectTextWriting {
     let engine: TurnRouterEngine
+    private let warming = OnceTask()
+
+    init(engine: TurnRouterEngine) { self.engine = engine }
 
     var invocationFastPath: FastPathEngine { engine.fastPath }
 
@@ -113,10 +144,14 @@ struct InvokedRouter: TurnRouter, InvocationFastPathProviding, DirectTextWriting
         writer.directTextStream(instruction: instruction, locale: locale, hasTitle: hasTitle)
     }
 
+    /// Once per router, that is, per press: the press asks for it, and so does the session when the pill opens.
     func warmUp() async {
-        await engine.jevOnly?.prewarm()
-        await engine.decisionProvider?.warmUp()
-        await engine.generator?.warmUp()
+        await warming.run { [engine] in
+            async let grammar: Void? = engine.jevOnly?.prewarm()
+            async let decision: Void? = engine.decisionProvider?.warmUp()
+            async let writing: Void? = engine.generator?.warmUp()
+            _ = await (grammar, decision, writing)
+        }
     }
 
     // Keep the original observation available to the safety gate. Only the outbound
@@ -166,31 +201,8 @@ struct InvokedRouter: TurnRouter, InvocationFastPathProviding, DirectTextWriting
         return await engine.speculate(transcript: transcript, context: outbound)
     }
 
-    // The engine checks image presence. Also discard a prepared batch or prompt
-    // when the latest frame differs from the one embedded in the partial.
-    private func reusable(_ route: PreparedRoute?, image: ImagePayload?) -> PreparedRoute? {
-        guard let route else { return nil }
-        switch route.payload {
-        case .local:
-            return route
-        case let .decision(request):
-            let visual = engine.decisionProvider?.capabilities.contains(.imageInput) == true
-            let expected = visual ? image : nil
-            for evidence in request.evidence {
-                if case let .image(embedded) = evidence.value, embedded != expected { return nil }
-            }
-        case let .planner(request):
-            let expected = engine.generator?.capabilities.contains(.imageInput) == true ? image : nil
-            for part in request.messages.flatMap(\.content) {
-                if case let .image(embedded) = part, embedded != expected { return nil }
-            }
-        case let .speculativePlanner(stream):
-            let expected = engine.generator?.capabilities.contains(.imageInput) == true ? image : nil
-            for part in stream.request.messages.flatMap(\.content) {
-                if case let .image(embedded) = part, embedded != expected { return nil }
-            }
-        }
-        return route
+    func cancelSpeculation() async {
+        await engine.cancelSpeculation()
     }
 
     func route(transcript: Transcript, context: RoutingContext) async throws -> TurnRoute {
@@ -207,7 +219,7 @@ struct InvokedRouter: TurnRouter, InvocationFastPathProviding, DirectTextWriting
         // Keep the spoken explanation for an unavailable route.
         switch try await engine.route(transcript: transcript, snapshot: snapshot,
             screenImage: context.screenImage, context: session,
-            speculated: reusable(preparedRoute, image: context.screenImage)) {
+            speculated: preparedRoute) {
         case let .steps(steps, _, .local) where steps.isEmpty:
             return .local(steps: [], spokenReply: setAsideReply(transcript, context: context, snapshot: snapshot))
         case let .steps(steps, _, .local):

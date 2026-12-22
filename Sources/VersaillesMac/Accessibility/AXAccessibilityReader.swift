@@ -75,6 +75,7 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         var truncated: Bool
         var elapsedMilliseconds: Double
         var focusedID: ElementID?
+        var pageFingerprint: UInt64?
     }
 
     private struct FocusedElement {
@@ -354,7 +355,8 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
                 elements: pruneResult.elements,
                 capturedAt: capturedAt,
                 truncated: truncated,
-                focusedElement: pruneResult.focusedElement
+                focusedElement: pruneResult.focusedElement,
+                pageFingerprint: traversal.pageFingerprint
             )
 
             state.withValue { value in
@@ -983,6 +985,8 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         var truncated = false
         var ordinal = 0
         var matchingElementCount = 0
+        var pageFingerprint: UInt64?
+        var metPage = false
 
         while let item = stack.popLast() {
             if (attributes.timeBudget?.isExhausted() ?? false) || scannedNodes >= maximumScanNodes {
@@ -1006,6 +1010,11 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
             if read.incomplete {
                 truncated = true
                 break
+            }
+            // One more request, on the first page of the window only: the ones inside it are its frames.
+            if !metPage, read.draft.rawRole == "AXWebArea" {
+                metPage = true
+                pageFingerprint = attributes.url(item.element, "AXURL").map(PageAddress.fingerprint)
             }
             if AccessibilityTreePruner.includes(read.draft, in: query) {
                 matchingElementCount += 1
@@ -1058,7 +1067,8 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
             scannedNodes: scannedNodes,
             truncated: truncated,
             elapsedMilliseconds: Double(elapsedNanos) / 1_000_000,
-            focusedID: focusedID
+            focusedID: focusedID,
+            pageFingerprint: pageFingerprint
         )
     }
 
@@ -1293,6 +1303,11 @@ struct AXAttributeReader {
 
     func string(_ element: AXUIElement, _ attribute: String) -> String? {
         copyAttribute(element, attribute) as? String
+    }
+
+    func url(_ element: AXUIElement, _ attribute: String) -> URL? {
+        let value = copyAttribute(element, attribute)
+        return value as? URL ?? (value as? String).flatMap(URL.init(string:))
     }
 
     func stringValue(_ element: AXUIElement, _ attribute: String) -> String? {

@@ -95,10 +95,17 @@ public protocol InvocationTurnCoordinating: Sendable {
     func interruptKeepingMicrophone(source: InterruptSource) async
     /// A partial of the speech still being held, for speculation only; never executes anything.
     func speculate(partial: Transcript) async
+    /// The pill opened and the person may talk: the screen is read and the connections warmed, beside the microphone.
+    /// Returns at once. `handsOverPartials`: the partials come through `speculate(partial:)` (held).
+    func beginSpeech(handsOverPartials: Bool) async
+    /// The speech was given up before it became a request: everything started for it ends now, model call included.
+    func cancelSpeech() async
 }
 
 extension InvocationTurnCoordinating {
     public func speculate(partial: Transcript) async {}
+    public func beginSpeech(handsOverPartials: Bool) async {}
+    public func cancelSpeech() async {}
 
     public func runSubmittedTurn(transcript: Transcript) async -> InvocationTurnEnding {
         await runTurn(transcript: transcript)
@@ -154,7 +161,7 @@ public struct InvocationCoordinatorAdapter: InvocationTurnCoordinating {
     /// The session marks a turn it ignored with `turnFinished` "ignored", buffered before `runTurn` returns.
     public func runClauseTurn(transcript: Transcript) async -> InvocationClauseEnding {
         let completion = await TurnCompletion(session: session)
-        await session.runTurn(transcript: transcript)
+        await session.runClauseTurn(transcript: transcript)
         return await completion.endedIgnored() ? .ignored : .handled
     }
 
@@ -164,6 +171,14 @@ public struct InvocationCoordinatorAdapter: InvocationTurnCoordinating {
 
     public func speculate(partial: Transcript) async {
         await session.speculate(partial: partial)
+    }
+
+    public func beginSpeech(handsOverPartials: Bool) async {
+        await session.beginPanelSpeech(handsOverPartials: handsOverPartials)
+    }
+
+    public func cancelSpeech() async {
+        await session.cancelPanelSpeech()
     }
 }
 
@@ -199,6 +214,11 @@ public final class InvocationPanelController {
     private var errorTask: Task<Void, Never>?
     private var submissionTask: Task<Void, Never>?
     private var microphoneTask: Task<Void, Never>?
+    /// The limit for the microphone to open. Its own task, since `startListening` cannot be cancelled: whoever gives the
+    /// opening up ends the limit too.
+    private var microphoneWatchdog: Task<Void, Never>?
+    /// Counts the openings of the microphone: one that returns late must not close the one after it.
+    private var microphoneOpening = 0
     private var finalVoiceTranscript: Transcript?
     private var isOpen = false
     /// Showing an error before closing. Only Escape, the shortcut or the hold's end act now.
@@ -227,6 +247,10 @@ public final class InvocationPanelController {
     private var liveSpeechStabilityTask: Task<Void, Never>?
     /// Held partials on their way to the session for speculation, newest only, one at a time (`feedSpeculation`).
     private var speculationFeed: AsyncStream<Transcript>.Continuation?
+    /// The session was told this opening is for speech (`beginSpeech`), and not yet that the speech was given up.
+    private var speechBegan: Task<Void, Never>?
+    /// The last speech given up, on its way to the session: the next opening waits for it, or it would end that one.
+    private var speechGivenUp: Task<Void, Never>?
     private var liveSpeechQueueTask: Task<Void, Never>?
     private var liveSpeechQueue: [LiveSpeechRequest] = []
     private var liveSpeechHadEarlyAction = false
@@ -378,6 +402,14 @@ public final class InvocationPanelController {
         execute(effects, synchronizeState: false)
         session = invocation
         ShortcutTrace.log("panel opened voice=\(!voiceSkippedInOnboarding && mode != .textOnly) hold=\(holding)")
+        // Asked for before the pill shows, never waited for: the microphone is already opening.
+        if !voiceSkippedInOnboarding, mode != .textOnly {
+            let handsOverPartials = holding && liveSpeech != nil
+            speechBegan = Task { [coordinator, speechGivenUp] in
+                await speechGivenUp?.value
+                await coordinator.beginSpeech(handsOverPartials: handsOverPartials)
+            }
+        }
         if holding, let presentForVoice { presentForVoice() } else { present() }
         subscribeToVoice()
         synchronize()
@@ -394,6 +426,7 @@ public final class InvocationPanelController {
             ShortcutTrace.log("hold ended as a tap: typing, audio discarded")
             // The speech is thrown away for typing: a clause of it still running stops too, as on Escape.
             interruptRunningLiveTurn(source: .shortcut, reason: "tap")
+            giveUpSpeech()
             finalVoiceTranscript = nil
             resetLiveSpeech()
             stopMicrophone()
@@ -541,6 +574,7 @@ public final class InvocationPanelController {
             case .closeMicrophone:
                 stopMicrophone()
             case .discardAudio:
+                giveUpSpeech()
                 finalVoiceTranscript = nil
             case let .submitText(text):
                 submit(
@@ -581,14 +615,19 @@ public final class InvocationPanelController {
         let began = ContinuousClock.now
         let manualEndpointing = holding
         ShortcutTrace.log("microphone starting")
-        microphoneTask = Task { [weak self, voice, microphoneLimit, audioLimit, watchdogSleep, microphoneCircumstances] in
-            // `startListening` runs the audio engine setup on a background queue and cannot be cancelled.
-            // If it never returns, the pill says so instead of waiting in "Pronto" with no microphone.
-            let watchdog = Task { [weak self] in
-                do { try await watchdogSleep(microphoneLimit) } catch { return }
-                ShortcutTrace.log("microphone start did not return within \(microphoneLimit)", level: .error)
-                self?.failWithoutMicrophone("O microfone não respondeu. Tente de novo.")
-            }
+        microphoneOpening += 1
+        let opening = microphoneOpening
+        // `startListening` runs the audio engine setup on a background queue and cannot be cancelled.
+        // If it never returns, the pill says so instead of waiting in "Pronto" with no microphone.
+        microphoneWatchdog?.cancel()
+        let watchdog = Task { [weak self, microphoneLimit, watchdogSleep] in
+            do { try await watchdogSleep(microphoneLimit) } catch { return }
+            guard !Task.isCancelled else { return }
+            ShortcutTrace.log("microphone start did not return within \(microphoneLimit)", level: .error)
+            self?.failWithoutMicrophone("O microfone não respondeu. Tente de novo.")
+        }
+        microphoneWatchdog = watchdog
+        microphoneTask = Task { [weak self, voice, audioLimit, watchdogSleep, microphoneCircumstances] in
             defer { watchdog.cancel() }
             await voice.setManualEndpointing(manualEndpointing)
             do {
@@ -611,11 +650,15 @@ public final class InvocationPanelController {
                 return
             }
             guard let self, !Task.isCancelled, isOpen, failureTask == nil else {
-                await voice.stopListening()
+                // Given up while it opened. With another opening after it, the microphone is that one's.
+                if self?.microphoneOpening ?? opening == opening { await voice.stopListening() }
                 return
             }
             let elapsed = ContinuousClock.now - began
-            guard await voice.isListeningNow else {
+            let listens = await voice.isListeningNow
+            // Given up during the question (a tap): it was told to stop, which is no failure.
+            guard !Task.isCancelled else { return }
+            guard listens else {
                 ShortcutTrace.log("microphone start returned without listening", level: .error)
                 failWithoutMicrophone("O microfone não abriu. Tente de novo.")
                 return
@@ -641,6 +684,8 @@ public final class InvocationPanelController {
     private func stopMicrophone() {
         microphoneTask?.cancel()
         microphoneTask = nil
+        microphoneWatchdog?.cancel()
+        microphoneWatchdog = nil
         microphoneListening = false
         finishWhenListening = false
         audioWatchdog?.cancel()
@@ -683,6 +728,7 @@ public final class InvocationPanelController {
             for await error in voice.errors {
                 guard !Task.isCancelled else { break }
                 ShortcutTrace.log("listening error: \(ShortcutTrace.describe(error))", level: .error)
+                guard self?.isTyping != true else { continue }
                 self?.fail("A escuta foi interrompida por um erro.")
             }
         }
@@ -725,6 +771,12 @@ public final class InvocationPanelController {
         if transcript.isFinal { logFinal(requests, finalCharacters: transcript.text.count) }
         enqueueLiveRequests(requests)
         if !transcript.isFinal, holding {
+            let paused = transcript.endsSegment
+            if paused {
+                // The recognizer heard the person pause: these words are stable now, before any draft is paid for them.
+                ShortcutTrace.log("live: partial chars=\(transcript.text.count) stable=true pause=true")
+                enqueueLiveRequests(liveSpeech?.poll() ?? [])
+            }
             // The planner can start on these words while the key is still held; nothing runs before release.
             feedSpeculation(transcript)
             liveSpeechStabilityTask?.cancel()
@@ -732,8 +784,10 @@ public final class InvocationPanelController {
             liveSpeechStabilityTask = Task { [weak self] in
                 try? await Task.sleep(for: LiveSpeechSegmenter.stabilityDelay)
                 guard !Task.isCancelled, let self, holding else { return }
-                ShortcutTrace.log("live: partial chars=\(characters) stable=true")
-                enqueueLiveRequests(liveSpeech?.poll() ?? [])
+                if !paused {
+                    ShortcutTrace.log("live: partial chars=\(characters) stable=true")
+                    enqueueLiveRequests(liveSpeech?.poll() ?? [])
+                }
                 // Still nothing new: a pause. A creation said last ("crie uma nova nota") may run now.
                 try? await Task.sleep(for: LiveSpeechSegmenter.pauseDelay - LiveSpeechSegmenter.stabilityDelay)
                 guard !Task.isCancelled, holding else { return }
@@ -1059,6 +1113,19 @@ public final class InvocationPanelController {
         speculationFeed?.yield(transcript)
     }
 
+    /// Escape, another key, a tap that types, an error, or the panel closing: what the session started for the words
+    /// being said ends now. After a turn there is nothing left of it, and this does nothing. In the order asked: never
+    /// before `beginSpeech` arrived.
+    private func giveUpSpeech() {
+        guard let began = speechBegan else { return }
+        speechBegan = nil
+        stopSpeculationFeed()
+        speechGivenUp = Task { [coordinator] in
+            await began.value
+            await coordinator.cancelSpeech()
+        }
+    }
+
     /// Ends the queue; the partial being handled, if any, still finishes. A draft left behind is dropped by the
     /// next routing in the session, which never takes it for another text.
     private func stopSpeculationFeed() {
@@ -1222,6 +1289,7 @@ public final class InvocationPanelController {
         logListeningEnd("closed")
         // Escape (or the shortcut) while a clause said while holding runs: the panel goes, and so does the turn.
         interruptRunningLiveTurn(source: Self.interruptSource(closing: session?.state), reason: "closed")
+        giveUpSpeech()
         isOpen = false
         holding = false
         holdReleased = false
@@ -1292,8 +1360,23 @@ public final class InvocationPanelController {
     /// error is written as any other, and the recognizer the press started loading gives back what it loaded.
     private func failWithoutMicrophone(_ message: String) {
         guard isOpen, failureTask == nil else { return }
+        // Whoever is typing needs no microphone: the field, and what is in it, stay.
+        guard !isTyping else {
+            ShortcutTrace.log("microphone warning kept from the typing field", level: .warning)
+            return
+        }
         releaseVoice("microphone")
         fail(message)
+    }
+
+    /// The pill is the typing field, or a typed request is on its way.
+    private var isTyping: Bool {
+        guard let session else { return false }
+        if session.configuration.mode == .textOnly { return true }
+        switch session.state {
+        case .text, .submitting(.text): return true
+        default: return false
+        }
     }
 
     /// Once per opening: this opening will not use the voice, so the press's recognizer load is not kept for it.
@@ -1308,6 +1391,7 @@ public final class InvocationPanelController {
         guard isOpen, failureTask == nil else { return }
         logListeningEnd("failure")
         ShortcutTrace.log("panel failed; showing the error")
+        giveUpSpeech()
         resetLiveSpeech()
         stopMicrophone()
         submissionTask?.cancel()

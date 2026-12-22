@@ -52,9 +52,10 @@ public struct ScreenIntentResolver: Sendable {
     /// `namesWhatIsHeard`: the request said "música" or "som", so what sounds is meant, not what is on screen.
     /// `audioPlaying`: whether another process is sending sound out right now; nil when that cannot be known.
     /// `namesTheMedia`: "next" or "previous" came with "vídeo", "música"…, not alone.
+    /// `mediaPosition`: where a time forward or back starts from, when the bar on `snapshot` is late (`RecentRequest`).
     public func resolve(
         _ intent: ScreenIntent, on snapshot: AccessibilitySnapshot?, audioPlaying: Bool? = nil,
-        namesWhatIsHeard: Bool = false, namesTheMedia: Bool = false
+        namesWhatIsHeard: Bool = false, namesTheMedia: Bool = false, mediaPosition: Int? = nil
     ) -> ScreenIntentResolution {
         var elements = snapshot?.elements ?? []
         // The floating window of a video whose tab is not in front: only "pause" looks at it, and presses its button.
@@ -80,7 +81,7 @@ public struct ScreenIntentResolver: Sendable {
         case let .seekTo(seconds):
             return seek(toSecond: seconds, elements: elements)
         case let .skip(seconds):
-            return skip(seconds: seconds, elements: elements)
+            return skip(seconds: seconds, from: mediaPosition, elements: elements)
         case .volume, .mute:
             return .actions(Self.systemKeys(for: intent, audioPlaying: audioPlaying))
         case .leaveMedia:
@@ -282,11 +283,11 @@ public struct ScreenIntentResolver: Sendable {
     /// A time forward or back: the click on the progress bar that the time on screen puts there, or, with no time
     /// to read, the player's own skip button pressed as many times as fit. With neither, whoever reads the screen
     /// decides.
-    private func skip(seconds: Int, elements: [ScreenElement]) -> ScreenIntentResolution {
+    private func skip(seconds: Int, from position: Int?, elements: [ScreenElement]) -> ScreenIntentResolution {
         guard seconds != 0 else { return .alreadyDone }
         if case let .chosen(slider) = Self.progressSlider(in: elements),
            let time = Self.timeShown(by: slider, in: elements) {
-            return click(slider, atSecond: time.current + seconds, of: time.total)
+            return click(slider, atSecond: (position ?? time.current) + seconds, of: time.total)
         }
         let buttons = elements.compactMap { element -> (element: ScreenElement, step: Int)? in
             guard element.role == .button, element.isEnabled,
@@ -322,18 +323,34 @@ public struct ScreenIntentResolver: Sendable {
     private static let placeMark = "versailles.place "
 
     /// Marks a click that moves the media to a time, when the bar can be read back to check it.
-    static func seekRationale(for intent: ScreenIntent, on snapshot: AccessibilitySnapshot?) -> String? {
+    static func seekRationale(
+        for intent: ScreenIntent, on snapshot: AccessibilitySnapshot?, from mediaPosition: Int? = nil
+    ) -> String? {
         let elements = snapshot?.elements ?? []
         guard case let .chosen(slider) = progressSlider(in: elements),
               let time = timeShown(by: slider, in: elements),
-              let read = position(of: slider), abs(read - time.current) <= 2 else { return nil }
+              let read = position(of: slider), abs(read - time.current) <= 2,
+              let goal = goal(of: intent, from: mediaPosition ?? time.current, total: time.total) else { return nil }
+        if case .seek = intent { return placeMark + String(goal) }
+        return seekMark + String(goal)
+    }
+
+    /// The second `intent` leaves the media at; nil for one that is no time of it.
+    private static func goal(of intent: ScreenIntent, from current: Int, total: Int) -> Int? {
         switch intent {
-        case let .seekTo(seconds): return seekMark + String(min(max(seconds, 0), time.total))
-        case let .skip(seconds): return seekMark + String(min(max(time.current + seconds, 0), time.total))
-        case let .seek(fraction) where fraction.isFinite:
-            return placeMark + String(Int((min(max(fraction, 0), 1) * Double(time.total)).rounded()))
-        default: return nil
+        case let .seekTo(seconds): min(max(seconds, 0), total)
+        case let .skip(seconds): min(max(current + seconds, 0), total)
+        case let .seek(fraction) where fraction.isFinite: Int((min(max(fraction, 0), 1) * Double(total)).rounded())
+        default: nil
         }
+    }
+
+    /// Where a click for `intent` leaves the media, and what the bar on `snapshot` said before it.
+    static func seek(for intent: ScreenIntent, on snapshot: AccessibilitySnapshot?, from mediaPosition: Int?) -> RecentRequest.Seek? {
+        let elements = snapshot?.elements ?? []
+        guard case let .chosen(slider) = progressSlider(in: elements), let time = timeShown(by: slider, in: elements),
+              let goal = goal(of: intent, from: mediaPosition ?? time.current, total: time.total) else { return nil }
+        return .init(to: goal, before: [time.current])
     }
 
     /// Where the one progress bar on screen says the media is.

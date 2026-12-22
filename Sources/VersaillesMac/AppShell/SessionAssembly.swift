@@ -328,6 +328,8 @@ public struct SessionAssembly: Sendable {
     public let speakers: any AudioOutput
     public let overlay: any Overlay
     public let journal = ActionJournal()
+    /// What the last request left to go on with, for every session and for whoever judges the words between them.
+    public let recentRequest = RecentRequest()
     /// Session-safety facts handed to the coordinator before each gate evaluation.
     public let gateEnrichment: any StepGateContextEnrichmentProvider
     public let installedApplications: (any FastPathApplicationResolving)?
@@ -410,7 +412,7 @@ public struct SessionAssembly: Sendable {
             userActivity: filtered, gateContextEnrichmentProvider: gateEnrichment,
             diagnostics: { ShortcutTrace.log($0) }, frontWaiter: WorkspaceFrontApplicationWaiter(),
             newItemMenuProbe: AXNewItemMenuProbe(), stopListener: stopListener,
-            mediaPlayback: mediaPlayback),
+            mediaPlayback: mediaPlayback, recentRequest: recentRequest),
             configuration: .init(silentMode: silent, reopenListeningOnAsk: reopenListeningOnAsk,
                                  answerShortcut: answerShortcut),
             applicationResolver: installedApplications)

@@ -16,6 +16,7 @@ struct RouterSessionContextTests {
             observationMetadata: ObservationMetadata())
         full.pictureCheck = ScreenPictureCheck { true }
         full.audioPlaying = true
+        full.mediaPosition = 70
 
         let blank = Mirror(reflecting: RouterSessionContext(RoutingContext())).children
         let filled = Mirror(reflecting: RouterSessionContext(full)).children
@@ -26,9 +27,9 @@ struct RouterSessionContextTests {
         }
     }
 
-    @Test func theScrollOfAnEarlierTurnStandsInForAMissingHistory() {
+    @Test func theRequestOfAnEarlierTurnStandsInForAMissingHistory() {
         var context = RoutingContext()
-        context.recentScrollLine = "scroll down 3"
+        context.recentRequestLine = "scroll down 3"
         #expect(RouterSessionContext(context).lastActionLine == "scroll down 3")
     }
 }

@@ -140,7 +140,7 @@ public enum TabCommands {
             || actions(offset: -1).contains { (try? $0.line) == line }
     }
 
-    /// "próxima", "anterior", "mais uma" right after a change of tab; nil for anything else, and with no change
+    /// "próxima", "anterior", "mais uma", "de novo" right after a change of tab; nil for anything else, and with no change
     /// before it.
     public static func followUp(words input: [String], lastActionLine: String?) -> Int? {
         guard isSwitchLine(lastActionLine), let way = followUpWay(words: input) else { return nil }
@@ -159,7 +159,8 @@ public enum TabCommands {
         switch words.joined(separator: " ") {
         case "proxima", "seguinte", "next", "next one": return 1
         case "anterior", "previous", "previous one": return -1
-        case "mais uma", "outra", "one more", "another one": return 0
+        case "mais uma", "outra", "1 more", "another 1", "one more", "another one": return 0
+        case let same where FollowUpRequest.again.contains(same): return 0
         default: return nil
         }
     }

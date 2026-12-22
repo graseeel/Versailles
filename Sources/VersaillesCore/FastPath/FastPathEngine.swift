@@ -123,12 +123,20 @@ public struct FastPathEngine: Sendable {
     /// Words the person only starts talking with ("agora vai", "okay so") are taken away when what is left is a whole local
     /// order, and only then (`LeadWords`). When nothing at all matches, a verb the recognizer heard wrong is put back
     /// (`MisheardVerb`) and read again by all of this.
+    ///
+    /// `lastActionLine`: the action just done, in this request or in the one right before it (`FollowUpRequest`).
     public func evaluate(
         transcript: Transcript,
         sessionOpen: Bool,
         snapshot: AccessibilitySnapshot?,
         lastActionLine: String?
     ) -> FastPathDecision {
+        let lastActionLine = FollowUpRequest.isOffered(body(of: transcript).words, by: transcript) ? nil : lastActionLine
+        if let whole = wholeRequest(transcript, after: lastActionLine) {
+            let isCalled = Addressing.stripWake(
+                normalized: TextNormalizer.normalize(transcript.text), original: transcript.text, config: config).hasWakeWord
+            return evaluate(transcript: whole, sessionOpen: sessionOpen || isCalled, snapshot: snapshot, lastActionLine: nil)
+        }
         let decision = evaluateAsSaid(transcript: transcript, sessionOpen: sessionOpen, snapshot: snapshot, lastActionLine: lastActionLine)
         guard !decision.stop, !Self.isWholeOrder(decision) else { return decision }
         let rests = withoutLeadWords(transcript)
@@ -136,6 +144,8 @@ public struct FastPathEngine: Sendable {
             normalized: TextNormalizer.normalize(transcript.text), original: transcript.text, config: config).hasWakeWord
         var readings = [(transcript, decision)]
         for rest in rests {
+            // "Só mais 10 segundos", "tá, mais 10 segundos": in a room, that is asking somebody to wait.
+            if transcript.origin == .openMicrophone, MediaCommands.length(body(of: rest).words) != nil { continue }
             let order = evaluateAsSaid(transcript: rest, sessionOpen: isOpen, snapshot: snapshot, lastActionLine: lastActionLine)
             if !order.stop, Self.isWholeOrder(order) { return order }
             readings.append((rest, order))
@@ -242,15 +252,15 @@ public struct FastPathEngine: Sendable {
             // "tela cheia", "keep scrolling down…": a screen command, alone or first of several.
             || MediaCommands.startsWithIntent(words: TextNormalizer.words(Self.stripRequestLeadIns(joinedAfter)))
             // "mais" right after a scroll scrolls again.
-            || (lastActionLine?.hasPrefix("scroll ") == true && CommandGrammar.moreScrollPhrases.contains(joinedAfter))
+            || (lastActionLine?.hasPrefix("scroll ") == true && FollowUpRequest.repeats(afterWake))
             // "aba anterior", "a quarta aba", "passa pra próxima aba"; "anterior" or "mais uma" right after a change
-            // of tab. With no last action known (the open window's first look), "anterior" alone is let through.
+            // of tab. With no last action known, or only what an earlier request left, "anterior" alone is let through.
             || tabCommand(joinedAfter).map { command in
                 TabCommands.startsAsRequest(words: TextNormalizer.words(Self.stripRequestLeadIns(joinedAfter)), command: command)
             } == true
             || (TabCommands.isSwitchLine(lastActionLine)
                 && TabCommands.isFollowUp(words: TextNormalizer.words(Self.stripRequestLeadIns(joinedAfter))))
-            || (lastActionLine == nil && (joinedAfter == "anterior" || joinedAfter == "a anterior"))
+            || (lastActionLine.map(FollowUpRequest.isKept) ?? true && (joinedAfter == "anterior" || joinedAfter == "a anterior"))
         )
         let addressed = stripped.hasWakeWord || called || (sessionOpen && commandShaped)
         // A bare wake word followed by a long declarative is not a command to

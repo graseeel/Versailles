@@ -173,7 +173,7 @@ private final class DoneFlag: @unchecked Sendable {
     func set() { lock.withLock { value = true } }
 }
 
-@Suite("ContinuousScreenChange and ScrollFollowUp")
+@Suite("ContinuousScreenChange")
 struct ContinuousScreenChangeTests {
     static func update(_ label: String, y: Double = 0, ratio: Double? = nil) -> ObservationUpdate {
         var element = ContinuousTestPages.row(at: 0)
@@ -198,16 +198,5 @@ struct ContinuousScreenChangeTests {
         #expect(ContinuousScreenChange.changed(before: Self.update("Linha"), after: Self.update("Linha", ratio: 0.2)))
         #expect(ContinuousScreenChange.changed(before: nil, after: Self.update("Linha")))
         #expect(ContinuousScreenChange.changed(before: Self.update("Linha"), after: nil))
-    }
-
-    @Test("a scroll line is kept for 10 s, and nothing else is")
-    func followUpWindow() {
-        let start = ContinuousClock.now
-        let line = "scroll focused 0,-300"
-        #expect(ScrollFollowUp.line(line, scrolledAt: start, now: start.advanced(by: .seconds(10))) == line)
-        #expect(ScrollFollowUp.line(line, scrolledAt: start, now: start.advanced(by: .milliseconds(10_001))) == nil)
-        #expect(ScrollFollowUp.line("click e1", scrolledAt: start, now: start) == nil)
-        #expect(ScrollFollowUp.line(nil, scrolledAt: start, now: start) == nil)
-        #expect(ScrollFollowUp.line(line, scrolledAt: nil, now: start) == nil)
     }
 }

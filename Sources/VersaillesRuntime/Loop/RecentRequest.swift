@@ -1,0 +1,93 @@
+import Foundation
+import VersaillesCore
+
+/// The last request a few words may go on with ("mais 10", "de novo"), across the requests of the open window and of a
+/// conversation. One for the whole app: each request may have a session of its own.
+///
+/// Only in memory, never written anywhere. It ends with `window`, when something else is done, and when the window or the
+/// conversation closes (`forget`).
+public final class RecentRequest: Sendable {
+    /// 10 s from the end of the action, as decided by the owner for the scroll: enough to look at what it did and ask for
+    /// more, and too short for "de novo" said to somebody else later. Each request that goes on starts it again.
+    public static let window: Duration = .seconds(10)
+    /// What words accepted inside `window` (`accepts`) have to reach the session that runs them.
+    static let handOver: Duration = .seconds(2)
+
+    /// Where a click on the bar put the media, and every position the bar may still show from before it.
+    struct Seek {
+        var to: Int
+        var before: [Int]
+    }
+
+    private struct Kept {
+        var line: String
+        var at: ContinuousClock.Instant
+        var seek: Seek?
+        var heldUntil: ContinuousClock.Instant?
+    }
+
+    private final class Box: @unchecked Sendable {
+        private let lock = NSLock()
+        private var kept: Kept?
+        func with<Value>(_ body: (inout Kept?) -> Value) -> Value { lock.withLock { body(&kept) } }
+    }
+    private let box = Box()
+
+    public init() {}
+
+    /// The line to go on with (`FollowUpRequest`), nil when there is none or its time passed.
+    public func line(now: ContinuousClock.Instant = .now) -> String? {
+        box.with { kept in
+            guard let kept, !kept.line.isEmpty, Self.isRecent(kept.at, now, Self.window) || kept.heldUntil.map({ now <= $0 }) == true
+            else { return nil }
+            return kept.line
+        }
+    }
+
+    /// Whether `judge` takes the words of an open microphone, given the line to go on with. The words it takes find the same
+    /// line when their request runs, even if `window` ends on the way there.
+    public func accepts(now: ContinuousClock.Instant = .now, _ judge: (_ line: String?) -> Bool) -> Bool {
+        let line = line(now: now)
+        guard judge(line) else { return false }
+        if line != nil { box.with { $0?.heldUntil = now + Self.handOver } }
+        return true
+    }
+
+    /// `line`: what was just done, nil when it is not to be repeated.
+    func note(_ line: String?, seek: Seek? = nil, at now: ContinuousClock.Instant) {
+        box.with { kept in
+            var seek = seek
+            if let last = kept?.seek, let at = kept?.at, Self.isRecent(at, now, Self.window) { seek?.before += last.before + [last.to] }
+            let line = line.flatMap { FollowUpRequest.isKept($0) ? $0 : nil }
+            kept = line == nil && seek == nil ? nil : Kept(line: line ?? "", at: now, seek: seek)
+        }
+    }
+
+    public func forget() { box.with { $0 = nil } }
+
+    /// Whether a bar read now may still show the position from before a seek.
+    func hasSeek(now: ContinuousClock.Instant) -> Bool {
+        box.with { $0.map { $0.seek != nil && Self.isRecent($0.at, now, Self.window + Self.handOver) } ?? false }
+    }
+
+    /// Where the media is, given that the bar says `reading`: a bar that still shows a position from before the last seek is
+    /// late, and the media is where that seek put it, plus what it `played` since. Any other reading is right.
+    func mediaPosition(reading: Int, playing: Bool?, now: ContinuousClock.Instant) -> Int {
+        box.with { kept in
+            guard let kept, let seek = kept.seek, Self.isRecent(kept.at, now, Self.window + Self.handOver) else { return reading }
+            let elapsed = Int(kept.at.duration(to: now) / .seconds(1))
+            let latest = seek.to + (playing == false ? 0 : elapsed)
+            if (seek.to - Self.doubt ... latest + Self.doubt).contains(reading) { return reading }
+            guard seek.before.contains(where: { abs($0 - reading) <= Self.doubt }) else { return reading }
+            return seek.to + (playing == true ? elapsed : 0)
+        }
+    }
+
+    /// Seconds.
+    private static let doubt = 2
+
+    private static func isRecent(_ at: ContinuousClock.Instant, _ now: ContinuousClock.Instant, _ window: Duration) -> Bool {
+        let elapsed = at.duration(to: now)
+        return elapsed >= .zero && elapsed <= window
+    }
+}

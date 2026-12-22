@@ -1677,7 +1677,8 @@ extension TurnRouterEngine {
                 var step = ActionStep(
                     id: UUID(), action: action,
                     rationale: Self.tabRationale(of: action, for: intent)
-                        ?? (actions.count == 1 ? ScreenIntentResolver.seekRationale(for: intent, on: snapshot) : nil),
+                        ?? (actions.count == 1
+                            ? ScreenIntentResolver.seekRationale(for: intent, on: snapshot, from: context.mediaPosition) : nil),
                     origin: .fastPath,
                     provenance: Self.provenance(for: action, snapshot: snapshot, snapshotGeneration: context.snapshotGeneration))
                 step.movesThePlayer = ScreenIntentResolver.movesThePlayer(action, for: intent, on: snapshot)
@@ -1694,7 +1695,8 @@ extension TurnRouterEngine {
 
         switch ScreenIntentResolver().resolve(intent, on: snapshot, audioPlaying: context.audioPlaying,
                                               namesWhatIsHeard: FastPathEngine().namesWhatIsHeard(transcript),
-                                              namesTheMedia: FastPathEngine().namesTheMedia(transcript)) {
+                                              namesTheMedia: FastPathEngine().namesTheMedia(transcript),
+                                              mediaPosition: context.mediaPosition) {
         case .notScreenResolvable:
             return nil
         case let .actions(actions):

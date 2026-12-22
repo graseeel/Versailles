@@ -265,7 +265,7 @@ public final class InvocationPanelController {
     private var microphoneListening = false
     private var liveSpeech: LiveSpeechCoordinator?
     /// What a new utterance of an open conversation is read with.
-    private var liveSpeechGrammar: (fastPath: FastPathEngine, names: (@Sendable () -> [String])?)?
+    private var liveSpeechGrammar: (fastPath: FastPathEngine, names: (@Sendable () -> [String])?, recentLine: (@Sendable () -> String?)?)?
     /// What was heard, written only when the owner of this Mac asked for it (`TranscriptDebugLog`).
     var transcripts = ShortcutTrace.transcripts
     /// Open conversation ("Ativar escuta"): how long it lasts after the last accepted request, and whether words
@@ -431,9 +431,13 @@ public final class InvocationPanelController {
 
     /// Supplies the same local grammar and installed-app catalog used by the session router.
     /// `applicationNames` (local only, never logged) lets "abre as notas" run as soon as the name is stable.
-    public func configureLiveSpeech(fastPath: FastPathEngine, applicationNames: (@Sendable () -> [String])? = nil) {
-        liveSpeechGrammar = (fastPath, applicationNames)
-        liveSpeech = LiveSpeechCoordinator(fastPath: fastPath, applicationNames: applicationNames, now: speechTime.now)
+    /// `recentLine`: what the request before left to go on with (`RecentRequest`).
+    public func configureLiveSpeech(
+        fastPath: FastPathEngine, applicationNames: (@Sendable () -> [String])? = nil, recentLine: (@Sendable () -> String?)? = nil
+    ) {
+        liveSpeechGrammar = (fastPath, applicationNames, recentLine)
+        liveSpeech = LiveSpeechCoordinator(fastPath: fastPath, applicationNames: applicationNames, recentLine: recentLine,
+                                           now: speechTime.now)
     }
 
     /// Makes an opening for speech without the key held a conversation: after each request the pill listens for
@@ -973,7 +977,8 @@ public final class InvocationPanelController {
     /// The recognizer wrote another language, and nothing of it is a command here or already ran on its partial.
     private func isInAnotherLanguage(_ transcript: Transcript) -> Bool {
         guard (liveSpeech?.actedCount ?? 0) == 0, HeardLanguage.isForeign(transcript.text) else { return false }
-        let local = liveSpeechGrammar?.fastPath.evaluate(transcript: transcript, sessionOpen: true, snapshot: nil, lastActionLine: nil)
+        let local = liveSpeechGrammar?.fastPath.evaluate(
+            transcript: transcript, sessionOpen: true, snapshot: nil, lastActionLine: liveSpeechGrammar?.recentLine?())
         return local?.route != .local
     }
 
@@ -1130,7 +1135,8 @@ public final class InvocationPanelController {
     private func beginUtteranceIfNeeded() {
         guard utteranceEnded, let grammar = liveSpeechGrammar else { return }
         utteranceEnded = false
-        liveSpeech = LiveSpeechCoordinator(fastPath: grammar.fastPath, applicationNames: grammar.names, now: speechTime.now)
+        liveSpeech = LiveSpeechCoordinator(fastPath: grammar.fastPath, applicationNames: grammar.names,
+                                           recentLine: grammar.recentLine, now: speechTime.now)
     }
 
     private func startNextUtterance() {

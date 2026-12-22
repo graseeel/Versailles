@@ -164,9 +164,11 @@ public struct RoutingContext: Sendable {
     /// steps after it the loop kept). Written by the loop from the parser's own words, never from screen or
     /// request text; nil on every ordinary round.
     public var plannerNote: String? = nil
-    /// The canonical line of the last scroll of an earlier turn, only while `ScrollFollowUp.window` has not
-    /// passed since it ran: "mais", "more" then scroll again. Nil otherwise, and on every round after the first.
-    public var recentScrollLine: String? = nil
+    /// The line of the last request of an earlier turn, only while `RecentRequest.window` has not passed since it ran:
+    /// "mais", "de novo" then do it again. Nil otherwise, and on every round after the first.
+    public var recentRequestLine: String? = nil
+    /// Where the media is, in seconds, when that is better known than by the bar in `snapshot` (`RecentRequest`).
+    public var mediaPosition: Int? = nil
     /// Whether another process is sending sound out, read for a play or pause only; nil when not asked or unknown.
     public var audioPlaying: Bool? = nil
     /// The speech a partial belongs to, however many requests are said in it: paid drafts are counted by it. Nil when

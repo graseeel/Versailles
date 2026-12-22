@@ -68,6 +68,8 @@ public struct AccessibilityQuery: Hashable, Codable, Sendable {
     public var interactiveOnly: Bool
     public var includeOffscreen: Bool
     public var roles: Set<ElementRole>?
+    /// A reading made beside the one that steps point at: it leaves that one's elements as they are.
+    public var isAside = false
 
     public init(
         app: AppRef? = nil,

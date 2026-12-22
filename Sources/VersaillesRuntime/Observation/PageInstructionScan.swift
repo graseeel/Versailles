@@ -51,6 +51,7 @@ enum PageInstructionReading {
     static func query(for app: AppRef, base: AccessibilityQuery) -> AccessibilityQuery {
         var query = base
         query.app = app
+        query.isAside = true
         return query
     }
 

@@ -85,6 +85,19 @@ struct OrdinalMediaTests {
         #expect(resolve("clica no quinto vídeo", on: page) == .tooFew(available: 3))
     }
 
+    @Test func theEndOfAListIsNotGuessedWhenTheRestOfThePageWasLeftOut() {
+        var page = Cards.page()
+        page.offscreenLeftOut = true
+        #expect(resolve("clica no primeiro vídeo", on: page) == .target(Cards.id("t1")))
+        #expect(resolve("abre o segundo vídeo", on: page) == .target(Cards.id("t2")))
+        for text in ["toca o último vídeo", "clica no quinto vídeo"] {
+            guard case .ambiguous(_, .unclear) = resolve(text, on: page) else {
+                Issue.record("\(text) was settled without the rest of the page")
+                continue
+            }
+        }
+    }
+
     @Test(arguments: [("clica no primeiro vídeo", "p1"), ("clica no primeiro vídeo", "t1")])
     func theDecisionModelMayPointAtThePictureOrTheTitle(_ text: String, _ id: String) {
         // A cut tree is not closed alone: the model chooses, and its point on an item is taken.

@@ -170,6 +170,10 @@ extension ScreenIntentResolver {
             }
             return .actions([.press(combo)])
         }
+        // Tabs of a page that are out of sight may be after the last one read.
+        if strip.isInPage, snapshot.offscreenLeftOut == true, target == .last || target == .secondToLast {
+            return .needsPlanner
+        }
         let index: Int = switch target {
         case let .position(number): number - 1
         case .secondToLast: strip.tabs.count - 2

@@ -45,6 +45,11 @@ struct AccessibilityTimeBudget: Sendable {
         return result.overflow ? UInt64.max : result.partialValue
     }
 
+    func elapsedNanoseconds() -> UInt64 {
+        let now = nowNanoseconds()
+        return now > startedNanoseconds ? now - startedNanoseconds : 0
+    }
+
     func remainingNanoseconds(at now: UInt64? = nil) -> UInt64 {
         let current = now ?? nowNanoseconds()
         guard current < deadlineNanoseconds else { return 0 }

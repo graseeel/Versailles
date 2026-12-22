@@ -562,6 +562,9 @@ public actor StopOnlyListener: StopOnlyListening {
 
     // MARK: - Commands
 
+    /// How many readings were weighed: a test on its own time waits for each before it lets that time go on.
+    private(set) var weighedForTesting = 0
+
     /// After how many words of `text`, the newest there is, the person was silent. Rewriting the last words, or adding a
     /// mark to them, is no new word.
     private func pauses(in text: String) -> Set<Int> {
@@ -587,6 +590,7 @@ public actor StopOnlyListener: StopOnlyListening {
     }
 
     private func heard(_ reading: ContinuousCommandSpotter.Reading, in opening: UInt64) {
+        weighedForTesting += 1
         guard generation == opening else { return }
         guard case let .command(command) = reading else {
             switch reading {

@@ -130,6 +130,20 @@ extension InvocationTurnCoordinating {
     }
 }
 
+/// The time the stability of a partial is measured by, and the sleep that waits for it: always the same clock.
+public struct SpeechTime: Sendable {
+    let now: @Sendable () -> ContinuousClock.Instant
+    let sleep: @Sendable (Duration) async throws -> Void
+
+    public init(
+        now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now },
+        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    ) {
+        self.now = now
+        self.sleep = sleep
+    }
+}
+
 public struct InvocationCoordinatorAdapter: InvocationTurnCoordinating {
     let session: SessionCoordinator
 
@@ -237,6 +251,8 @@ public final class InvocationPanelController {
     /// How the two microphone watchdogs wait. Real time in the app; a test passes its own gate so the outcome
     /// never depends on how loaded the machine is.
     private let watchdogSleep: @Sendable (Duration) async throws -> Void
+    /// How long the words being said have stayed the same. Tests move it themselves.
+    private let speechTime: SpeechTime
     private var heardAudio = false
     private var audioWatchdog: Task<Void, Never>?
     private var lastLoggedState: InvocationState?
@@ -358,6 +374,7 @@ public final class InvocationPanelController {
         microphoneLimit: Duration = .seconds(6),
         audioLimit: Duration = .seconds(3),
         watchdogSleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        speechTime: SpeechTime = SpeechTime(),
         present: @escaping () -> Void,
         dismiss: @escaping () -> Void,
         announce: @escaping (String) -> Void,
@@ -384,6 +401,7 @@ public final class InvocationPanelController {
         self.microphoneLimit = microphoneLimit
         self.audioLimit = audioLimit
         self.watchdogSleep = watchdogSleep
+        self.speechTime = speechTime
         self.present = present
         self.dismiss = dismiss
         self.announce = announce
@@ -407,7 +425,7 @@ public final class InvocationPanelController {
     /// `applicationNames` (local only, never logged) lets "abre as notas" run as soon as the name is stable.
     public func configureLiveSpeech(fastPath: FastPathEngine, applicationNames: (@Sendable () -> [String])? = nil) {
         liveSpeechGrammar = (fastPath, applicationNames)
-        liveSpeech = LiveSpeechCoordinator(fastPath: fastPath, applicationNames: applicationNames)
+        liveSpeech = LiveSpeechCoordinator(fastPath: fastPath, applicationNames: applicationNames, now: speechTime.now)
     }
 
     /// Makes an opening for speech without the key held a conversation: after each request the pill listens for
@@ -911,15 +929,15 @@ public final class InvocationPanelController {
             if transcript.conversation == .playing { stopSpeculationFeed() } else { feedSpeculation(transcript) }
             liveSpeechStabilityTask?.cancel()
             let characters = transcript.text.count
-            liveSpeechStabilityTask = Task { [weak self] in
-                try? await Task.sleep(for: LiveSpeechSegmenter.stabilityDelay)
+            liveSpeechStabilityTask = Task { [weak self, speechTime] in
+                try? await speechTime.sleep(LiveSpeechSegmenter.stabilityDelay)
                 guard !Task.isCancelled, let self, holding || conversing else { return }
                 if !paused {
                     ShortcutTrace.log("live: partial chars=\(characters) stable=true")
                     enqueuePolled()
                 }
                 // Still nothing new: a pause. A creation said last ("crie uma nova nota") may run now.
-                try? await Task.sleep(for: LiveSpeechSegmenter.pauseDelay - LiveSpeechSegmenter.stabilityDelay)
+                try? await speechTime.sleep(LiveSpeechSegmenter.pauseDelay - LiveSpeechSegmenter.stabilityDelay)
                 guard !Task.isCancelled, holding || conversing else { return }
                 enqueuePolled()
             }
@@ -1048,7 +1066,7 @@ public final class InvocationPanelController {
     private func beginUtteranceIfNeeded() {
         guard utteranceEnded, let grammar = liveSpeechGrammar else { return }
         utteranceEnded = false
-        liveSpeech = LiveSpeechCoordinator(fastPath: grammar.fastPath, applicationNames: grammar.names)
+        liveSpeech = LiveSpeechCoordinator(fastPath: grammar.fastPath, applicationNames: grammar.names, now: speechTime.now)
     }
 
     private func startNextUtterance() {

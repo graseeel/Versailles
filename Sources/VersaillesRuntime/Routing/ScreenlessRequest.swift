@@ -240,8 +240,10 @@ extension TurnRouterEngine: ScreenlessRouting {
                 namesTheMedia: fastPath.namesTheMedia(transcript)) else { return false }
             return !actions.isEmpty
         }
-        return [.planner, .decision].contains(decision.route) && decision.actions.isEmpty
-            && localScreenSteps(transcript, on: snapshot, generation: nil) != nil
+        guard [.planner, .decision].contains(decision.route), decision.actions.isEmpty else { return false }
+        if localScreenSteps(transcript, on: snapshot, generation: nil) != nil { return true }
+        reportOrdinal(transcript, on: snapshot)
+        return false
     }
 
     private func lightestNeed(_ transcript: Transcript, context: RoutingContext) -> ScreenNeed {

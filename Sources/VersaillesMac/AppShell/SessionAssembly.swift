@@ -80,6 +80,7 @@ public struct RoutingServices: Sendable {
         // The planner is told which of the apps named in the request exist here and whether they are open.
         engine.citedApplications = citedApplications
         engine.onScreenIntent = { report in ShortcutTrace.log(report.logLine, category: "router") }
+        engine.onOrdinalGiveUp = { report in ShortcutTrace.log(report.logLine, category: "router") }
         // Off unless `Versailles.debug.logTranscripts` is set on this Mac: the text the grammar and the planner read.
         engine.onStageText = { stage, text in ShortcutTrace.transcripts.record(stage, text) }
         return InvokedRouter(engine: engine)

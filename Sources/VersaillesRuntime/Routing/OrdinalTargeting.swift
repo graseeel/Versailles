@@ -185,9 +185,22 @@ public struct OrdinalTargeting: Sendable {
         items(reference, on: snapshot).resolution
     }
 
+    /// Why the screen did not settle the item asked for, for the log. Nil when it did.
+    func giveUp(_ reference: OrdinalReference, on snapshot: AccessibilitySnapshot) -> OrdinalGiveUp? {
+        let (resolution, list, cause) = items(reference, on: snapshot)
+        if case .target = resolution { return nil }
+        let places = ListInSight(list.map(\.element), in: snapshot)?.places ?? []
+        return OrdinalGiveUp(
+            cause: cause ?? .noList, position: reference.position, noun: reference.noun, items: list.count,
+            timed: Self.timedTitles(in: snapshot).count, columns: Self.columns(list).count,
+            ads: Self.advertisementIndexes(in: list, snapshot: snapshot).count,
+            hidden: places.count { $0 == .hidden }, unclear: places.count { $0 == .unclear },
+            isCut: snapshot.truncated, leftOut: snapshot.offscreenLeftOut == true)
+    }
+
     /// The areas of the items a click may mean for this reference: the one chosen, or those left to choose from.
     func clickAreas(_ reference: OrdinalReference, on snapshot: AccessibilitySnapshot) -> [Rect] {
-        let (resolution, list) = items(reference, on: snapshot)
+        let (resolution, list, _) = items(reference, on: snapshot)
         let chosen: Set<ElementID>
         switch resolution {
         case let .target(id): chosen = [id]
@@ -199,23 +212,24 @@ public struct OrdinalTargeting: Sendable {
 
     private func items(
         _ reference: OrdinalReference, on snapshot: AccessibilitySnapshot
-    ) -> (resolution: OrdinalTargetResolution, list: [Candidate]) {
+    ) -> (resolution: OrdinalTargetResolution, list: [Candidate], cause: OrdinalGiveUp.Cause?) {
+        var cause: OrdinalGiveUp.Cause?
         // Titles a page reads out with each one's length are videos or songs, drawn with or without a picture the
         // tree shows. The length says so, so their spacing need not.
         let timed = Self.timedTitles(in: snapshot)
         if reference.noun == .video && !timed.isEmpty || [.result, .item].contains(reference.noun) && timed.count >= 2 {
-            return (close(reference, timed, isStructured: true, isTimed: true, on: snapshot), timed)
+            return (close(reference, timed, isStructured: true, isTimed: true, on: snapshot, &cause), timed, cause)
         }
         let media = Self.mediaItems(in: snapshot)
-        func byPictures() -> (OrdinalTargetResolution, [Candidate]) {
-            (close(reference, media, isStructured: true, on: snapshot), media)
+        func byPictures() -> (OrdinalTargetResolution, [Candidate], OrdinalGiveUp.Cause?) {
+            (close(reference, media, isStructured: true, on: snapshot, &cause), media, cause)
         }
         // Pictures with no sign of video among them are banners or photos, not the list asked for.
-        if reference.noun == .photo { return media.isEmpty ? (.noCandidates, []) : byPictures() }
+        if reference.noun == .photo { return media.isEmpty ? (.noCandidates, [], .noList) : byPictures() }
         // A mail program lists its messages as rows with no link in them.
         if reference.noun == .message {
             let rows = Self.messageRows(in: snapshot)
-            if !rows.isEmpty { return (close(reference, rows, isStructured: true, on: snapshot), rows) }
+            if !rows.isEmpty { return (close(reference, rows, isStructured: true, on: snapshot, &cause), rows, cause) }
         }
         if reference.noun == .video, media.contains(where: { Self.hasMediaSignal($0, in: media, snapshot: snapshot) }) {
             return byPictures()
@@ -223,66 +237,112 @@ public struct OrdinalTargeting: Sendable {
         let all = Self.readingOrder(Self.titleLinks(in: snapshot))
         // Titles are drawn larger than the source or channel links under them.
         let (titles, twoLevels) = Self.larger(all)
-        let byTitles = close(reference, titles, isStructured: twoLevels, on: snapshot)
-        if case .target = byTitles { return (byTitles, titles) }
+        let byTitles = close(reference, titles, isStructured: twoLevels, on: snapshot, &cause)
+        if case .target = byTitles { return (byTitles, titles, nil) }
         // Cards that all carry a title are a results list too, however the links alone look.
         if reference.noun != .video, !media.isEmpty, media.allSatisfy({ $0.title != nil }) || titles.isEmpty {
             return byPictures()
         }
-        return (byTitles, titles)
+        return (byTitles, titles, cause)
     }
 
-    /// The asked item of one list: the main column of `found`, local only without doubt.
+    /// The asked item of one list: the main column of `found`, local only without doubt. `cause` says why it was not.
     private func close(
         _ reference: OrdinalReference, _ found: [Candidate], isStructured: Bool, isTimed: Bool = false,
-        on snapshot: AccessibilitySnapshot
+        on snapshot: AccessibilitySnapshot, _ cause: inout OrdinalGiveUp.Cause?
     ) -> OrdinalTargetResolution {
-        guard !found.isEmpty else { return .noCandidates }
-        func ambiguous(_ list: [Candidate], _ reason: OrdinalAmbiguity) -> OrdinalTargetResolution {
-            // "Last" chooses from the end of a long list.
-            let kept = reference.position == OrdinalReference.last
-                ? Array(list.suffix(max(1, maxCandidates))) : Array(list.prefix(max(1, maxCandidates)))
-            return .ambiguous(candidates: kept.map(\.element.id), reason: reason)
+        guard !found.isEmpty else {
+            cause = .noList
+            return .noCandidates
         }
-        /// The list without its ads: what the Jev is shown.
-        func clean(_ list: [Candidate]) -> [Candidate] {
-            let ads = Self.advertisementIndexes(in: list, snapshot: snapshot)
-            let kept = list.enumerated().filter { !ads.contains($0.offset) }.map(\.element)
-            return kept.isEmpty ? list : kept
-        }
-
         let ordered = Self.readingOrder(found)
-        if Self.isGrid(ordered) { return ambiguous(clean(ordered), .grid) }
+        // A row of cards further down the page does not change which one is the first.
+        if isTimed, let start = Self.clearStart(of: ordered, for: reference) {
+            var ignored: OrdinalGiveUp.Cause?
+            let resolution = close(reference, column: start, isStructured: isStructured, isTimed: isTimed, on: snapshot, &ignored)
+            if case .target = resolution { return resolution }
+        }
+        func ambiguous(_ reason: OrdinalAmbiguity, _ why: OrdinalGiveUp.Cause) -> OrdinalTargetResolution {
+            cause = why
+            return self.ambiguous(reference, Self.withoutAds(ordered, in: snapshot), reason)
+        }
+        if Self.isGrid(ordered) { return ambiguous(.grid, .grid) }
         // The main list is the column holding most items. A second column of comparable weight makes it unclear.
         let columns = Self.columns(ordered).sorted { $0.count > $1.count }
         if columns.count > 1, columns[1].count >= 2, columns[1].count * 2 > columns[0].count {
-            return ambiguous(clean(ordered), .competingLists)
+            return ambiguous(.competingLists, .competingLists)
         }
-        var list = Self.readingOrder(columns[0])
+        return close(reference, column: Self.readingOrder(columns[0]), isStructured: isStructured, isTimed: isTimed, on: snapshot, &cause)
+    }
+
+    private func ambiguous(_ reference: OrdinalReference, _ list: [Candidate], _ reason: OrdinalAmbiguity) -> OrdinalTargetResolution {
+        // "Last" chooses from the end of a long list.
+        let kept = reference.position == OrdinalReference.last
+            ? Array(list.suffix(max(1, maxCandidates))) : Array(list.prefix(max(1, maxCandidates)))
+        return .ambiguous(candidates: kept.map(\.element.id), reason: reason)
+    }
+
+    /// The list without its ads: what the Jev is shown.
+    private static func withoutAds(_ list: [Candidate], in snapshot: AccessibilitySnapshot) -> [Candidate] {
+        let ads = advertisementIndexes(in: list, snapshot: snapshot)
+        let kept = list.enumerated().filter { !ads.contains($0.offset) }.map(\.element)
+        return kept.isEmpty ? list : kept
+    }
+
+    /// The items from the top that are one under another, each alone in its row, when the asked one is among them and no
+    /// other column of the page has more items. Nil when that is the whole list, or when counting from the end.
+    private static func clearStart(of ordered: [Candidate], for reference: OrdinalReference) -> [Candidate]? {
+        guard reference.position != OrdinalReference.last, let first = ordered.first else { return nil }
+        func isInColumn(_ item: Candidate) -> Bool { abs(item.frame.minX - first.frame.minX) <= 24 }
+        let start = ordered.prefix { item in
+            isInColumn(item) && !ordered.contains { $0.element.id != item.element.id && sameRow($0.frame, item.frame) }
+        }
+        guard start.count < ordered.count, start.count >= max(2, reference.position),
+              let most = columns(ordered).map(\.count).max(), ordered.count(where: isInColumn) >= most else { return nil }
+        return Array(start)
+    }
+
+    private func close(
+        _ reference: OrdinalReference, column: [Candidate], isStructured: Bool, isTimed: Bool,
+        on snapshot: AccessibilitySnapshot, _ cause: inout OrdinalGiveUp.Cause?
+    ) -> OrdinalTargetResolution {
+        var list = column
+        func ambiguous(_ list: [Candidate], _ reason: OrdinalAmbiguity, _ why: OrdinalGiveUp.Cause) -> OrdinalTargetResolution {
+            cause = why
+            return self.ambiguous(reference, list, reason)
+        }
+        func clean(_ list: [Candidate]) -> [Candidate] { Self.withoutAds(list, in: snapshot) }
         if zip(list, list.dropFirst()).contains(where: { Self.sameRow($0.frame, $1.frame) }) {
-            return ambiguous(clean(list), .grid)
+            return ambiguous(clean(list), .grid, .grid)
         }
         // One item alone is no list to count in.
-        if list.count < 2 { return ambiguous(clean(list), .unclear) }
+        if list.count < 2 { return ambiguous(clean(list), .unclear, .oneItem) }
         var ads = Self.advertisementIndexes(in: list, snapshot: snapshot)
         // Ads that each carry their own mark are not counted ("o primeiro resultado" is the first after them). A mark
         // above an item may head a block of ads whose others say nothing: then nothing is counted here.
         if [.result, .video].contains(reference.noun), !ads.isEmpty, Self.marksAreOfTheirOwnItems(ads, in: list, snapshot: snapshot) {
             list = list.enumerated().filter { !ads.contains($0.offset) }.map(\.element)
             ads = []
-            if list.isEmpty { return .noCandidates }
+            if list.isEmpty {
+                cause = .onlyAds
+                return .noCandidates
+            }
         }
         // Scrolled part of the way, the person counts what they see: not what went past the top, nor what a header or a
         // bar that stays in place covers. With nothing hidden, the items below the fold count too.
         let whole = list
         let places = ListInSight(list.map(\.element), in: snapshot)?.places ?? []
-        if places.contains(.unclear) { return ambiguous(clean(list), .unclear) }
+        // What may be covered matters down to the asked item: something over the fifth one leaves the first where it is.
+        if let doubt = places.firstIndex(of: .unclear),
+           reference.position == OrdinalReference.last || places[..<doubt].count(where: { $0 == .inSight }) < reference.position {
+            return ambiguous(clean(list), .unclear, .covered)
+        }
         let isScrolled = places.contains(.hidden)
         if isScrolled {
             let kept = places.indices.filter { places[$0] == .inSight }
-            guard !kept.isEmpty else { return ambiguous(clean(list), .unclear) }
+            guard !kept.isEmpty else { return ambiguous(clean(list), .unclear, .nothingInSight) }
             // An unmarked ad may follow a mark that is out of sight.
-            if ads.contains(where: { places[$0] == .hidden }) { return ambiguous(clean(kept.map { list[$0] }), .advertisement) }
+            if ads.contains(where: { places[$0] == .hidden }) { return ambiguous(clean(kept.map { list[$0] }), .advertisement, .adOutOfSight) }
             list = kept.map { whole[$0] }
             ads = Set(kept.indices.filter { ads.contains(kept[$0]) })
         }
@@ -290,32 +350,35 @@ public struct OrdinalTargeting: Sendable {
         let position = isLast ? list.count : reference.position
         // The rest of the page was not read: neither the last item nor how many there are is known.
         if snapshot.offscreenLeftOut == true, isLast || position > list.count {
-            return ambiguous(clean(list), .unclear)
+            return ambiguous(clean(list), .unclear, .restNotRead)
         }
-        if isScrolled, position > list.count { return ambiguous(clean(list), .unclear) }
+        if isScrolled, position > list.count { return ambiguous(clean(list), .unclear, .pastWhatIsInSight) }
         guard position <= list.count else {
             let available = list.count - ads.count
-            return available > 0 ? .tooFew(available: available) : ambiguous(list, .advertisement)
+            guard available > 0 else { return ambiguous(list, .advertisement, .onlyAds) }
+            cause = .tooFew
+            return .tooFew(available: available)
         }
         // An ad at or above the asked place: the asked item is not the one the person sees as "the Nth result".
         // Counted from the end, only an ad in that very place matters.
         if ads.contains(where: { isLast ? $0 == position - 1 : $0 < position }) {
-            return ambiguous(clean(list), .advertisement)
+            return ambiguous(clean(list), .advertisement, .adAbove)
         }
         // A truncated tree may lack the markers, the first items or the ad above them. The cut takes the end of
         // the tree: with a title of the list read after the asked one, all of that one and what precedes it is here.
         if snapshot.truncated,
            !(isTimed && !isLast && whole.contains { $0.index > list[position - 1].index }) {
-            return ambiguous(clean(list), .unclear)
+            return ambiguous(clean(list), .unclear, .cut)
         }
         // Without a title-and-source structure nothing tells a result from a page link ("Skip to content", a cookie
         // banner): the Jev reads them.
-        guard isStructured, isTimed || Self.spacingIsEven(whole) else { return ambiguous(clean(list), .unclear) }
+        guard isStructured else { return ambiguous(clean(list), .unclear, .noStructure) }
+        guard isTimed || Self.spacingIsEven(whole) else { return ambiguous(clean(list), .unclear, .unevenSpacing) }
         let target = list[position - 1]
         // A block of related questions or searches above it: whether its lines count is not clear.
-        if Self.hasAsideBlock(above: target, in: list, snapshot: snapshot) { return ambiguous(clean(list), .unclear) }
+        if Self.hasAsideBlock(above: target, in: list, snapshot: snapshot) { return ambiguous(clean(list), .unclear, .blockAbove) }
         if reference.noun == .video, !isTimed, !Self.hasDuration(target, in: whole, snapshot: snapshot) {
-            return ambiguous(clean(list), .unclear)
+            return ambiguous(clean(list), .unclear, .noDuration)
         }
         return .target(target.element.id)
     }
@@ -913,6 +976,12 @@ public enum LocalScreenTargets {
         }
         return SearchFieldTargeting().actions(for: utterance, on: snapshot)
             .map { LocalScreenTarget(actions: $0, origin: .fastPath) }
+    }
+
+    /// Why an ordinal was left to the model. Nil when the screen settles it, and for any other request.
+    static func ordinalGiveUp(for utterance: String, on snapshot: AccessibilitySnapshot?) -> OrdinalGiveUp? {
+        guard let snapshot, let reference = OrdinalReference.parse(utterance) else { return nil }
+        return OrdinalTargeting().giveUp(reference, on: snapshot)
     }
 
     /// For an ordinal past the end of the list: how many items it has ("o quinto" of three). Nil otherwise.

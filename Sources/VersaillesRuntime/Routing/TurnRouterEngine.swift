@@ -83,6 +83,8 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
     public var citedApplications: CitedApplicationFinder?
     /// Told how each screen command closed (`ScreenIntentReport.logLine`): kinds, counts and times, never words.
     public var onScreenIntent: (@Sendable (ScreenIntentReport) -> Void)?
+    /// Told why an item asked for by its place was left to the model (`OrdinalGiveUp.logLine`).
+    public var onOrdinalGiveUp: (@Sendable (OrdinalGiveUp) -> Void)?
     /// Told the text each stage reads (the grammar, the planner), for the opt-in local transcript log
     /// (`TranscriptDebugLog`). Nil, as by default, nothing is told.
     public var onStageText: (@Sendable (TranscriptDebugLog.Stage, String) -> Void)?
@@ -401,6 +403,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
                 metrics.totalDuration = started.duration(to: clock.now)
                 return .steps(local, metrics: metrics, route: .local)
             }
+            reportOrdinal(transcript, on: snapshot)
             var prefetchedPlanner: GenerationRequest?
             if draft == nil, let speculated,
                Self.isCompatible(
@@ -435,6 +438,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
                 metrics.totalDuration = started.duration(to: clock.now)
                 return .steps(local, metrics: metrics, route: .local)
             }
+            reportOrdinal(transcript, on: snapshot)
             // Nothing known here has the asked name: the target is only in the picture, or not on the screen. The
             // decision model would not be allowed to click, so its answer is not waited for. It is still asked about
             // words from an open microphone with no clear action in them, which may be nobody's request.
@@ -500,6 +504,11 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         }
         return dictationSteps(transcript, on: snapshot, generation: generation)
             ?? decisionBatchBuilder.localSteps(transcript: transcript, snapshot: snapshot, snapshotGeneration: generation)
+    }
+
+    func reportOrdinal(_ transcript: Transcript, on snapshot: AccessibilitySnapshot?) {
+        guard let onOrdinalGiveUp, let giveUp = LocalScreenTargets.ordinalGiveUp(for: transcript.text, on: snapshot) else { return }
+        onOrdinalGiveUp(giveUp)
     }
 
     /// The search of a named site that comes before a second order ("pesquisa X no <site> e clica …"); nil for any

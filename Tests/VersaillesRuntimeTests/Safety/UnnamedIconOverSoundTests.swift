@@ -54,9 +54,63 @@ struct UnnamedIconOverSoundTests {
         Icon(role: .link, rawRole: "AXLink", title: "Governo anuncia novas regras para o trânsito"), Icon(role: .link, rawRole: "AXLink", title: "Trem Bala"),
         Icon(role: .group, rawRole: "AXGroup", title: "Ana Vilela - Trem Bala (Clipe Oficial)"), Icon(role: .image, rawRole: "AXImage", title: "Capa do disco"),
         Icon(role: .row, rawRole: "AXRow", title: "Eu te amo"), Icon(role: .row, rawRole: "AXRow", title: "Mais que a mim"),
-        Icon(role: .row, rawRole: "AXRow", title: "Fechar os olhos Banda da Praia 3:20"), Icon(role: .row, rawRole: "AXRow", title: "Reunião de segunda"),
+        Icon(role: .row, rawRole: "AXRow", title: "Reunião de segunda"),
         Icon(role: .group, rawRole: "AXGroup", title: "Pausar"), Icon(role: .image, rawRole: "AXImage", title: "Tela cheia"),
     ]
+
+    private static let kinds: [(ElementRole, String)] = [
+        (.link, "AXLink"), (.row, "AXRow"), (.image, "AXImage"), (.group, "AXGroup"), (.staticText, "AXStaticText"),
+    ]
+    private static func each(_ titles: [String]) -> [Icon] {
+        titles.flatMap { title in kinds.map { Icon(role: $0.0, rawRole: $0.1, title: title) } }
+    }
+
+    /// It opens with a verb that does something, or the person speaks in it: how long it is does not matter.
+    static let orders = each([
+        "Adicionar este item ao carrinho", "Adicionar ao carrinho de compras", "Destravar a porta da frente", "Abrir o portão da garagem",
+        "Mais um no carrinho", "Mais um item deste no carrinho", "Tenho interesse", "Tenho interesse em receber ofertas por e-mail",
+        "Quero participar do sorteio agora", "Unlock the front door of the house", "Add this item to your cart", "Toque aqui",
+    ])
+    /// The person is asked about some of these too, by the rules for what deletes, pays or accepts.
+    static let gravest = each([
+        "Ligar para a Ana agora", "Fechar os olhos Banda da Praia 3:20", "Excluir a conta e todos os dados dela", "Compra o ingresso para o show de hoje",
+        "Toque para confirmar o pedido", "Ver e aceitar os termos", "Read and accept the terms of service",
+    ])
+
+    /// They accept, pay, publish or open a door with a verb or a word that is easy to forget.
+    static let easyToForget = each([
+        "Li e aceito os termos", "Autorizo o débito", "Confirmo", "Permito", "Declaro que li os termos", "Já tenho 18 anos", "Sou maior de 18",
+        "Usar este cartão", "Garantir meu lugar", "Contribuir", "Seja membro", "Obter", "Renove já", "Contrate já", "Doe agora",
+        "Tweetar", "Republicar", "Retweet", "Repost", "Candidatar-se", "Easy apply", "Submeter", "Solicitar acesso", "Request access", "Telefonar",
+        "Seguindo", "Gostei", "Acionar portão", "Desarmar alarme", "Desbloquear acesso", "Executar", "Isso mesmo", "Pode ser", "Tap here",
+        "Escolher plano", "Pôr na sacola", "Assista e ganhe",
+    ])
+
+    @Test(arguments: orders + gravest + easyToForget)
+    func anOrderOfAnyLengthAsks(_ icon: Icon) async {
+        #expect(await !Self.runs(icon, askedBy: .loudspeaker))
+    }
+
+    @Test("asked by the person, none of it asks", arguments: orders)
+    func anOrderFromThePersonRuns(_ icon: Icon) async {
+        #expect(await Self.runs(icon, askedBy: .person))
+    }
+
+    @Test("what is seen or heard, and a title that opens with no verb", arguments: each([
+        "Assistir ao show completo da Ana Vilela", "Ver as fotos da viagem para a praia", "Ouvir Trem Bala", "Tocar Trem Bala", "Ler a matéria completa sobre o trânsito",
+        "Play Bohemian Rhapsody", "Watch the full concert in Rio", "Listen to Back to Black", "Read the whole story of the band",
+        "Para onde vai o dólar depois da eleição de outubro", "Trem Bala", "Back to Black",
+        "USA vence o Brasil no vôlei", "Entrega de prêmios do festival", "Já sei namorar", "Topo do mundo", "18 músicas para dirigir", "Use Somebody",
+        "Escolha de Sofia", "Receba as flores que lhe dou", "Seja você mesmo",
+        "Governo anuncia novas regras para o trânsito",
+    ]) + [
+        // An image or a group that opens with "liga" may be a call button, and asks by the rule for those.
+        Icon(role: .link, rawRole: "AXLink", title: "Liga dos Campeões tem três jogos hoje à noite"),
+        Icon(role: .row, rawRole: "AXRow", title: "Liga dos Campeões tem três jogos hoje à noite"),
+    ])
+    func contentOfAnyLengthRuns(_ icon: Icon) async {
+        #expect(await Self.runs(icon, askedBy: .loudspeaker))
+    }
 
     @Test(arguments: content)
     func contentByItsNameRuns(_ icon: Icon) async {

@@ -6,7 +6,8 @@ import Foundation
 /// and every other one waits: going somewhere, playing, scrolling, showing more, closing a notice, a tab, full screen. A
 /// harmless verb counts only with a thing known too: "Abrir menu", not "Abrir portão".
 /// Content (a row, a song, a headline, a field) opens or takes the cursor, unless it has no name (the icon that sends often
-/// is an image or a group with none), or its text is a command, an answer ("OK") or somebody's own word ("Eu aceito").
+/// is an image or a group with none), or its text opens with a verb that does something, is an answer ("OK") or somebody's
+/// own word ("Eu aceito").
 enum HarmlessClick {
     /// `isInsidePage`: the element belongs to a page, whose tabs are read as buttons.
     static func isHarmless(_ element: ScreenElement?, isInsidePage: Bool = false) -> Bool {
@@ -71,20 +72,39 @@ enum HarmlessClick {
         return !labels.isEmpty && labels.allSatisfy { $0.allSatisfy { things.contains($0) || joining.contains($0) } }
     }
 
-    /// It has a name, and no name it has only answers, says what kind of thing it is, or gives a short order.
+    /// It has a name, and no name it has only answers, says what kind of thing it is, or gives an order.
     private static func namesContent(_ element: ScreenElement) -> Bool {
         let labels = labels(element)
         return !labels.isEmpty && !labels.contains { words in
-            noContent.contains(words.joined(separator: " ")) || givesAShortOrder(words)
+            noContent.contains(words.joined(separator: " ")) || givesAnOrder(words)
         }
     }
 
-    /// "Adicionar ao carrinho", "Abrir portão", "Mais 1 no carrinho". A title may open with the same verbs, but is longer; the
-    /// words that only say where ("Back to Black", "Mais que a mim") need a number to be an order.
-    private static func givesAShortOrder(_ words: [String]) -> Bool {
-        guard let first = words.first, words.count <= 4, !isHarmless(words) else { return false }
-        if commands.contains(first) { return true }
-        return verbs.contains(first) && (!directions.contains(first) || words.contains { $0.allSatisfy(\.isNumber) })
+    /// "Adicionar este item ao carrinho", "Abrir o portão da garagem", "Mais um no carrinho": it opens with a verb that does
+    /// something, however long it is. A title may open the same way, and then it asks too: better than a video that clicks.
+    /// What is only seen or heard ("Ouvir Trem Bala") is content, unless it goes on to an order ("Toque para confirmar").
+    private static func givesAnOrder(_ words: [String]) -> Bool {
+        guard let first = words.first, !isHarmless(words) else { return false }
+        if givesConsent(words) { return true }
+        if choosing.contains(first), !committed.isDisjoint(with: words) { return true }
+        // "Pôr na sacola", whatever the verb.
+        if words.count == 3, let last = words.last, ["carrinho", "sacola", "cesta", "cart"].contains(last) { return true }
+        if seeingOrHearing.contains(first) {
+            return words.contains(where: here.contains) || zip(words, words.dropFirst()).contains { linking.contains($0) && commands.contains($1) }
+        }
+        // The words that only say where ("Back to Black", "Mais que a mim") need a number to be an order.
+        if directions.contains(first) {
+            return words.contains { numbers.contains($0) || $0.allSatisfy(\.isNumber) } && (words.count <= 4 || !carts.isDisjoint(with: words))
+        }
+        guard commands.contains(first) || verbs.contains(first) else { return false }
+        // Long, "Para onde vai…" and "Liga dos Campeões…" open with no verb.
+        return words.count <= 6 || !prepositions.contains(first) && !(nounsToo.contains(first) && ofWords.contains(words[1]))
+    }
+
+    /// "Li e aceito os termos", "Já tenho 18 anos": a consent, whatever it opens with.
+    private static func givesConsent(_ words: [String]) -> Bool {
+        if zip(words, words.dropFirst()).contains(where: { ["e", "and"].contains($0) && consents.contains($1) }) { return true }
+        return words.count <= 6 && words.contains("18") && !ageWords.isDisjoint(with: words.prefix(2))
     }
 
     /// "Eu aceito", "Quero participar": whoever clicks says it. A headline may open the same way ("Eu e meu cachorro na
@@ -93,18 +113,18 @@ enum HarmlessClick {
     private static func speaksForThePerson(_ words: [String], shortest: Int = 4) -> Bool {
         let rest = words.drop { ownWords.contains($0) }
         guard rest.count < words.count else { return false }
-        return words.count <= shortest || rest.first.map(commands.contains) ?? true
+        // "Tenho interesse em receber ofertas" is an answer to the page at any length; "Quero ser grande: trailer…" is a title.
+        let ownVerb = words.prefix(words.count - rest.count).contains(where: ownVerbs.contains)
+        return words.count <= (ownVerb ? 4 : shortest) || rest.first.map { commands.contains($0) || ownVerb && interest.contains($0) } ?? true
     }
 
     private static func opensWithACommand(_ element: ScreenElement) -> Bool {
-        // A row is often a song or a subject ("Eu te amo"): there only the order counts.
+        // A row is often a song or a subject ("Eu te amo"): there only what has a verb of the person's counts.
         let shortest = [.row, .cell].contains(element.role) ? 1 : 4
         if labels(element).contains(where: { speaksForThePerson($0, shortest: shortest) }) { return true }
         if ItemName.isName(element) { return false }
         return labels(element).contains { words in
-            // A headline may open with a verb; a command is short.
-            guard let first = words.first, words.count <= 6 else { return false }
-            return commands.contains(first) || (words.count <= 3 && !consequences.isDisjoint(with: words))
+            words.count <= 3 && !consequences.isDisjoint(with: words)
         }
     }
 
@@ -122,10 +142,46 @@ enum HarmlessClick {
         "back", "next", "previous", "proximo", "proxima", "anterior", "mais", "more", "zoom", "aba", "tab", "tabs", "abas",
     ]
 
+    private static let seeingOrHearing: Set<String> = ActionVerbs.forms(["assistir", "tocar", "escutar", "visualizar"]).union([
+        "ver", "ve", "veja", "ouvir", "ouve", "ouca", "ler", "le", "leia", "reproduzir", "reproduz", "reproduza",
+        "play", "watch", "listen", "hear", "read", "view", "see",
+    ])
+    /// "Toque aqui": a tap, not a song.
+    private static let here: Set<String> = ["aqui", "here"]
+    private static let linking: Set<String> = ["e", "and", "para", "pra", "to"]
+    private static let numbers: Set<String> = ["um", "uma", "dois", "duas", "tres", "one", "two", "three"]
+    private static let carts: Set<String> = ["carrinho", "sacola", "cesta", "pedido", "cart", "bag", "basket", "order"]
+    /// Written as an order ("para", "da") and most often not one.
+    private static let prepositions: Set<String> = ["para", "por", "de", "da"]
+    /// An order or a thing: "Liga dos Campeões", "Compra de imóveis", "End of the world".
+    private static let nounsToo: Set<String> = [
+        "liga", "compra", "marca", "conta", "troca", "busca", "pesquisa", "reserva", "ajuda", "lista", "copia", "volta", "fala", "junta", "chama",
+        "end", "report", "sign", "place", "start", "claim", "order", "post", "update", "transfer",
+    ]
+    private static let ofWords: Set<String> = ["de", "do", "da", "dos", "das", "of"]
+
     /// Names that say nothing of what a click does.
     private static let noContent: Set<String> = [
         "ok", "okay", "sim", "yes", "pronto", "done", "feito", "certo", "image", "imagem", "icon", "icone", "button", "botao", "link", "group", "grupo",
+        "isso", "isso mesmo", "claro", "com certeza", "pode ser", "combinado", "fechado", "tudo certo", "beleza", "bora", "bora la", "eu topo",
+        "to dentro", "i m in", "me interessa", "interessado", "interessada", "me avise", "gostei", "nao gostei", "amei", "seguindo", "following",
+        "inscrito", "subscribed", "easy apply", "candidatura simplificada", "1 click",
     ]
+
+    /// Songs and headlines open with these too ("Use Somebody", "Escolha de Sofia"): an order only with something that commits.
+    private static let choosing: Set<String> = [
+        "usar", "use", "seja", "torne", "tornar", "escolher", "escolha", "choose", "receber", "receba", "become", "apoie",
+    ]
+    private static let committed: Set<String> = [
+        "cartao", "card", "endereco", "address", "cupom", "coupon", "saldo", "plano", "plan", "membro", "member", "premium", "apoiador", "socio",
+        "assinante", "notificacoes", "notifications", "ofertas",
+    ]
+
+    /// Said by whoever clicks, in the first person.
+    private static let consents: Set<String> = [
+        "aceito", "concordo", "autorizo", "permito", "confirmo", "aprovo", "declaro", "assino", "accept", "agree", "consent",
+    ]
+    private static let ageWords: Set<String> = ["ja", "sou", "tenho", "i", "over"]
 
     private static let wholeLabels: Set<String> = [
         "ok entendi", "entendi", "got it", "agora nao", "not now", "depois", "later", "maybe later", "cancelar", "cancel", "x", "×", "tela cheia",
@@ -140,6 +196,10 @@ enum HarmlessClick {
     private static let ownWords: Set<String> = [
         "sim", "yes", "eu", "nos", "tenho", "estou", "quero", "queremos", "desejo", "vou", "vamos", "gostaria", "de", "i", "we", "want", "would", "like", "to", "will", "ll", "d", "m",
     ]
+
+    private static let ownVerbs: Set<String> = ["tenho", "estou", "quero", "queremos", "desejo", "vou", "vamos", "gostaria", "want"]
+
+    private static let interest: Set<String> = ["interesse", "interessado", "interessada", "interested"]
 
     /// What a harmless verb may act on: parts of a window, of a page and of a player, and content to look at.
     private static let things: Set<String> = [
@@ -174,7 +234,9 @@ enum HarmlessClick {
     ]
 
     /// Every order the assistant or a page knows, less the harmless ones.
-    private static let commands: Set<String> = CalledByName.imperatives.union(ActionVerbs.forms([
+    private static let commands: Set<String> = [
+        CalledByName.imperatives, ActionVerbs.send, ActionVerbs.forward, ActionVerbs.pay, ActionVerbs.delete, ActionVerbs.install, ActionVerbs.grant, consents,
+    ].reduce(into: Set<String>()) { $0.formUnion($1) }.union(ActionVerbs.forms([
         "aceitar", "concordar", "seguir", "denunciar", "redefinir", "apostar", "votar", "ativar", "desativar", "tornar", "confirmar", "finalizar",
         "concluir", "autorizar", "permitir", "assinar", "cadastrar", "participar", "ingressar", "atender", "bloquear", "desfazer", "restaurar",
         "resgatar", "sacar", "depositar", "criar", "gravar", "encerrar", "iniciar", "arquivar", "curtir", "inscrever", "conectar", "vincular",
@@ -186,5 +248,11 @@ enum HarmlessClick {
         "disable", "join", "leave", "end", "start", "approve", "reject", "decline", "claim", "withdraw", "deposit", "confirm", "submit",
         "register", "sign", "apply", "like", "subscribe", "unfriend", "block", "restore", "grant", "allow", "continue", "proceed", "add", "lock", "unlock", "dar", "fazer",
         "make", "place", "go",
+    ]).union([
+        // Only the forms a button uses: "usa", "entrega" and "arma" open titles.
+        "obter", "obtenha", "garantir", "garanta", "aproveitar", "aproveite", "contribuir", "contribua", "apoiar", "presentear", "presenteie",
+        "dobrar", "tweetar", "republicar", "candidatar", "candidate", "submeter", "entregar", "solicitar", "solicite", "telefonar", "notificar",
+        "notifique", "acionar", "acione", "armar", "desarmar", "acender", "desbloquear", "desbloqueie", "executar", "rodar", "definir", "migrar",
+        "rubricar", "validar", "ganhe", "request", "verify", "redeem", "activate", "tap",
     ]).subtracting(verbs)
 }

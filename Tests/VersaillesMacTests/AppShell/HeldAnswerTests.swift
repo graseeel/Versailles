@@ -182,7 +182,7 @@ struct HeldAnswerTests {
         let bench = await Bench(playing: soundPlaying)
         let voice = Voice("pode mandar")
         let answer = bench.press(voice)
-        await Self.until { bench.seen.lines == ["Pode falar"] }
+        await Self.until { bench.seen.lines == [HeldAnswer.speakNow] }
         #expect(await bench.session.state == .awaitingConfirmation)
         voice.hear("pode man")
         await Self.until { bench.overlay.presentedHint == "pode man" }

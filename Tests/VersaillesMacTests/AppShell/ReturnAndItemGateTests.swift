@@ -191,7 +191,7 @@ struct ReturnAndItemGateTests {
 
     @Test("with no button to send in sight, Return runs when the words ask for it", arguments: [
         ("aperta enter", 40.0, true), ("press return", 40, true), ("pula uma linha", 600, true), ("escreve uma lista de compras", 600, true),
-        ("busca machado", 40, false), ("adiciona outra tarefa", 30, true), ("add a new task", 30, true), ("adiciona o Beto", 30, false), ("envia", 40, true), ("escreve bom dia aqui", 600, false), ("busca a Ana e escreve oi", 40, false),
+        ("busca machado", 40, false), ("adiciona outra tarefa", 30, false), ("add a new task", 30, false), ("adiciona o Beto", 30, false), ("envia", 40, true), ("escreve bom dia aqui", 600, false), ("busca a Ana e escreve oi", 40, false),
         ("não aperta enter", 40, false), ("pula uma linha", 40, false),
     ])
     func returnAskedFor(_ request: String, _ height: Double, _ runs: Bool) async throws {
@@ -200,8 +200,8 @@ struct ReturnAndItemGateTests {
         #expect((try await P.decide("press return", page.app, page.nodes, request: request) == "allow") == runs)
     }
 
-    @Test("adding a task presses Return only in a field that may hold one", arguments: [
-        (nil, true), ("Conteúdo", true), ("Mensagem", false), ("Reply to Ana", false), ("Número do cartão", false), ("CPF", false),
+    @Test("adding a task presses Return only in a field that says it holds one", arguments: [
+        ("Nova tarefa", true), ("Add a to-do", true), (nil, false), ("Conteúdo", false), ("Mensagem", false), ("Reply to Ana", false), ("Número do cartão", false), ("CPF", false),
     ] as [(String?, Bool)])
     func taskField(_ label: String?, _ runs: Bool) async throws {
         let app = P.App(id: "com.example.x", name: "X", title: "X")

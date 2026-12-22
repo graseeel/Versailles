@@ -27,9 +27,11 @@ enum URLPayload {
     /// - Parameters:
     ///   - requestText: The person's own words for this turn; nil when unknown, and then nothing was said.
     ///   - screenWasRead: Whether text of the screen may have reached whoever wrote the address.
-    static func carriesData(_ url: URL, requestText: String?, screenWasRead: Bool) -> Bool {
+    ///   - secretsAreNear: A password manager or a terminal is in front, or was a moment ago.
+    static func carriesData(_ url: URL, requestText: String?, screenWasRead: Bool, secretsAreNear: Bool = false) -> Bool {
         guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return false }
         let said = words(of: requestText ?? "").map(normalized)
+        if secretsAreNear, carriesUnknownValue(components, said: said) { return true }
         let open = [components.percentEncodedQuery, components.percentEncodedFragment].compactMap { $0 }.flatMap(pieces)
         let path = pieces(of: components.percentEncodedPath)
         if screenWasRead {
@@ -51,6 +53,40 @@ enum URLPayload {
             return screenWasRead && unsaid.map { $0.count + 1 }.reduce(-1, +) >= longPart
         }
     }
+
+    /// Whether a parameter or the fragment holds what the person did not say and no known parameter explains: a value with the
+    /// look of a key, or a long one. In a search only the look counts, because a model adds words of its own.
+    private static func carriesUnknownValue(_ components: URLComponents, said: [String]) -> Bool {
+        var values = (components.queryItems ?? []).map { (name: $0.name.lowercased(), value: $0.value ?? $0.name) }
+        if let fragment = components.fragment { values.append(("", fragment)) }
+        let host = components.host?.lowercased() ?? ""
+        return values.contains { name, value in
+            if name.hasPrefix("utm_") || trackingNames.contains(name) { return false }
+            if name == "v" || name == "list", host == "youtube.com" || host.hasSuffix(".youtube.com") { return false }
+            let text = decoded(value).replacingOccurrences(of: "+", with: " ")
+            let unsaid = text.split(separator: " ").map(String.init).filter { part in
+                !words(of: part).allSatisfy { isSaid(normalized($0), in: said) }
+            }
+            if unsaid.contains(where: looksLikeAKey) { return true }
+            return !searchNames.contains(name) && unsaid.map(\.count).reduce(0, +) >= longValue
+        }
+    }
+
+    /// At least eight characters of three kinds (small letters, capitals, digits, marks), or a long run of letters and digits.
+    private static func looksLikeAKey(_ text: String) -> Bool {
+        guard text.count >= 8 else { return false }
+        let kinds = [
+            text.contains(where: \.isLowercase), text.contains(where: \.isUppercase), text.contains(where: \.isNumber),
+            text.contains { !$0.isLetter && !$0.isNumber && !"-_.,/:".contains($0) },
+        ].count { $0 }
+        return kinds >= 3 || words(of: text).contains { word in
+            word.count >= 10 && word.contains(where: \.isNumber) && word.contains(where: \.isLetter)
+        }
+    }
+
+    private static let longValue = 20
+    private static let searchNames: Set<String> = ["q", "query", "search", "search_query", "text", "s", "k"]
+    private static let trackingNames: Set<String> = ["gclid", "fbclid", "msclkid", "ved", "ei", "sxsrf"]
 
     /// Whether `parts` carry, added up, what one of them alone would be asked about.
     private static func carriesTogether(_ parts: [String], said: [String], words limit: Int = longTogether) -> Bool {

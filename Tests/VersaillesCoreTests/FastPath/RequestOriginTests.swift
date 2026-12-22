@@ -47,7 +47,7 @@ struct RequestOriginTests {
     }
 
     /// "Abre" misheard, and the whole name of an installed app: opened at once, when the person called.
-    @Test(arguments: ["Abro os notas no meu Mac", "Abro notas", "Abriu as notas"])
+    @Test(arguments: ["Abro os notas no meu Mac", "Abro notas", "Abriu o Notas"])
     func aMisheardOpeningOfAnAppOpensIt(_ text: String) {
         #expect(evaluate(text, .shortcut).actions == [.openApplication(name: "Notas")])
         #expect(evaluate(text, .openMicrophone).route == .ignore)

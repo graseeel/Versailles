@@ -127,6 +127,12 @@ enum EverydayActionPolicy {
         // Moving around or finding something in a conversation sends nothing.
         if isShortcut || isNavigation { return target.sensitiveFlows.isSubset(of: [.messaging]) }
 
+        // "Aperta delete" in a text takes away a letter or a word.
+        if ["delete", "forward-delete"].contains(combo.key), combo.modifiers.isSubset(of: [.option]),
+           target.element.map({ textRoles.contains($0.role) }) == true, target.sensitiveFlows.isSubset(of: [.messaging]) {
+            return RequestIntent(requestText).dictates(combo)
+        }
+
         // Return sends or submits and Delete deletes. A character written in the text box of a conversation is
         // the message, not its sending.
         let writesAMessage = target.sensitiveFlows == [.messaging] && target.element.map { textRoles.contains($0.role) } == true
@@ -146,11 +152,11 @@ enum EverydayActionPolicy {
         return true
     }
 
-    /// Reload, save (also "save as", which only opens a panel), full screen, and moving or selecting by word or
+    /// Reload, save (also "save as", which only opens a panel), print (a panel too), full screen, and moving or selecting by word or
     /// paragraph. A reload that would lose what was typed carries its own reason.
     private static func isReversibleShortcut(_ combo: KeyCombo) -> Bool {
         let modifiers = combo.modifiers.subtracting([.shift])
-        if modifiers == [.command] { return ["r", "s"].contains(combo.key) }
+        if modifiers == [.command] { return ["r", "s", "p"].contains(combo.key) }
         if modifiers == [.control, .command] { return combo.key == "f" }
         return modifiers == [.option] && ["up", "down", "left", "right"].contains(combo.key)
     }

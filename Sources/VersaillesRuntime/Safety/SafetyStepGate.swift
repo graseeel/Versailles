@@ -51,6 +51,8 @@ public struct SafetyStepGateInput: Sendable {
     public var isWebPage: Bool
     /// `StepGateContext.frontApplicationWasOpenedByThisRequest`.
     public var frontApplicationWasOpenedByThisRequest = false
+    /// `StepGateContext.followsSensitiveApplication`.
+    public var followsSensitiveApplication = false
 
     public init(
         snapshot: AccessibilitySnapshot? = nil,
@@ -205,6 +207,7 @@ public struct SafetyStepGate: StepGate {
             isWebPage: context.isWebPage
         )
         input.frontApplicationWasOpenedByThisRequest = context.frontApplicationWasOpenedByThisRequest
+        input.followsSensitiveApplication = context.followsSensitiveApplication
         return await evaluate(step: step, input: input)
     }
 
@@ -341,6 +344,8 @@ public struct SafetyStepGate: StepGate {
             isWebPage: input.isWebPage
         )
         target.wasOpenedByThisRequest = input.frontApplicationWasOpenedByThisRequest
+        target.followsSensitiveApplication = input.followsSensitiveApplication
+        target.dialogText = input.snapshot.flatMap { DialogText.around(element, in: $0) }
         let safetyContext = SafetyContext(
             target: target,
             clipboard: input.clipboard,

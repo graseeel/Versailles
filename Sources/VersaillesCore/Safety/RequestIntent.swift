@@ -16,7 +16,7 @@ import Foundation
 /// also needs an object that fits (21/12/2026): "me manda o resumo" talks to the assistant, "fecha a porta" is
 /// about nothing an app closes, "order the list" is no purchase. In doubt the answer is "not asked".
 ///
-/// "Manda amanhã" and "compra mais tarde" ask for nothing now (`RequestTiming`).
+/// "Manda amanhã", "apaga mais tarde" and "manda quando ele responder" ask for nothing now (`RequestTiming`).
 ///
 /// A refusal without a verb ("não", "deixa pra lá") takes back everything asked before it (`RequestRefusal`); only a
 /// verb said after it asks again.
@@ -62,6 +62,8 @@ struct RequestIntent {
         var negated: Bool
         /// It takes back what came before it (`RequestRefusal`).
         var withdraws = false
+        /// Which sentence of the line it is in.
+        var sentence = 0
         var text: String { tokens.joined(separator: " ") }
         var head: String? { headIndex.map { tokens[$0] } }
         var next: String? { headIndex.flatMap { $0 + 1 < tokens.count ? tokens[$0 + 1] : nil } }
@@ -93,14 +95,12 @@ struct RequestIntent {
         // An answer to the assistant's question comes on its own line, after the request it continues.
         let lines = (requestText ?? "").split(separator: "\n").map { Self.normalize(String($0)) }
         normalizedText = lines.joined(separator: "\n")
-        // A conditional ("envia só se eu mandar", "if she asks, reply", "caso…") is not a request
-        // to act now; nothing in it, nor around it, releases a confirmation.
-        let isConditional = Self.isConditional(normalizedText)
         var allClauses: [Clause] = []
         var asked = Asked()
         for line in lines {
             var parsed = Self.clauses(in: line)
-            if isConditional || Self.isSaidToSomeoneElse(parsed) {
+            Self.denyConditional(&parsed)
+            if Self.isSaidToSomeoneElse(parsed) {
                 for index in parsed.indices { parsed[index].negated = true }
             }
             var here = Asked()
@@ -140,10 +140,15 @@ struct RequestIntent {
 
     /// The person asked to erase a disk, a volume or a whole device (`PermanentErasure`), and did not just ask about it
     /// ("como formatar o mac").
-    var asksToEraseForGood: Bool {
+    var asksToEraseForGood: Bool { asksToErase { _ in true } }
+
+    /// The same, said with "cancela": "cancela a assinatura".
+    var asksToCancelForGood: Bool { asksToErase { ActionVerbs.forms(["cancelar"]).contains($0) || $0 == "cancel" } }
+
+    private func asksToErase(with isVerb: (String) -> Bool) -> Bool {
         clauses.indices.contains { index in
             let clause = clauses[index]
-            guard !clause.negated, clause.head != nil, Self.askingAbout.isDisjoint(with: clause.tokens) else { return false }
+            guard !clause.negated, clause.head.map(isVerb) == true, Self.askingAbout.isDisjoint(with: clause.tokens) else { return false }
             // "Conteúdo e ajustes" comes in two clauses.
             let next = index + 1 < clauses.count && !clauses[index + 1].negated ? clauses[index + 1].tokens : []
             return PermanentErasure.names(clause.tokens) || PermanentErasure.names(clause.tokens + next)
@@ -197,6 +202,25 @@ struct RequestIntent {
     private static let lineWords: Set<String> = [
         "linha", "linhas", "paragrafo", "paragrafos", "lista", "listas", "item", "itens", "topico", "topicos",
         "line", "lines", "paragraph", "paragraphs", "list", "lists", "items", "bullet", "bullets",
+    ]
+
+    /// The person said the keys of `combo` and to press them: "aperta command shift d", "press delete".
+    func dictates(_ combo: KeyCombo) -> Bool {
+        clauses.contains { clause in
+            guard !clause.negated, let head = clause.head, Self.pressVerbs.contains(head) else { return false }
+            let said = clause.afterHead
+            let modifiers = Set(said.compactMap { Self.modifierWords[$0] })
+            let isKey = Set(said).contains(combo.key) || Self.keyWords[combo.key].map { !$0.isDisjoint(with: said) } == true
+            return modifiers == combo.modifiers && isKey
+        }
+    }
+    private static let modifierWords: [String: Modifier] = [
+        "cmd": .command, "command": .command, "comando": .command, "shift": .shift, "option": .option, "alt": .option, "opt": .option,
+        "control": .control, "ctrl": .control, "fn": .function, "function": .function,
+    ]
+    private static let keyWords: [String: Set<String>] = [
+        "delete": ["backspace"], "forward-delete": ["delete"], "return": ["enter"], "equal": ["mais", "plus"], "minus": ["menos"],
+        "space": ["espaco"], "escape": ["esc"],
     ]
 
     /// The person named this very control: "clica em enviar", "aperta o botão comprar agora". `names` are what it may be
@@ -357,9 +381,11 @@ struct RequestIntent {
     /// ("manda pro Beto, mas só amanhã"). Nil when it puts nothing off.
     private static func deferred(by clause: Clause) -> Set<Act>? {
         let messages: Set<Act> = [.send, .forward, .toEveryone]
-        if RequestTiming.isOnlyLater(clause.tokens) { return messages.union([.pay]) }
+        let others: Set<Act> = [.closeSurface, .quitApp, .signOut, .deleteRecoverably, .deletePermanently]
+        if RequestTiming.isOnlyLater(clause.tokens) { return messages.union([.pay]).union(others) }
         guard let head = clause.headIndex else { return nil }
         let acts = asked(by: clause).acts
+        if !acts.isDisjoint(with: others), RequestTiming.putsOff(clause.tokens, head: head) { return others }
         let buys = acts.contains(.pay)
         guard buys || !acts.isDisjoint(with: messages), RequestTiming.isForLater(clause.tokens, head: head, buys: buys) else { return nil }
         return buys ? [.pay] : messages
@@ -596,6 +622,12 @@ struct RequestIntent {
     }
 
     private static let insisting: [((hint: String, regex: String), String)] = [
+        // The moment something else happens, in one word (`RequestTiming.hasCondition`).
+        ((" que", #"\b(assim|logo|depois) que\b"#), "quando"),
+        (("menos que", #"\ba menos que\b"#), "caso"),
+        (("as soon as", #"\bas soon as\b"#), "when"),
+        (("after", #"\bafter (?=(he|she|they|it|you|we|i)\b)"#), "when "),
+        (("once", #"\bonce (?=(he|she|they|it|you|we|i)\b)"#), "when "),
         (("esque", #"\bnao (se )?(esquece|esqueca|esquecer|esquecas) (de |do |da )(?=\w)"#), ""),
         (("forget", #"\b(don.?t|do not) forget to (?=\w)"#), ""),
         // "Envia de novo" is "envia".
@@ -607,17 +639,32 @@ struct RequestIntent {
         (("eh p", #"\bnao eh (pra|para) (?=\w+r\b)"#), "nao "),
     ]
 
-    /// "só se", "somente se", "apenas se", "if", "only if", "unless", "caso", "a menos que", "quando eu".
-    private static func isConditional(_ text: String) -> Bool {
-        let words = words(text)
-        if !Set(words).isDisjoint(with: ["if", "unless", "caso"]) { return true }
-        for (first, second) in zip(words, words.dropFirst()) {
-            if second == "se", ["so", "somente", "apenas", "exceto", "salvo"].contains(first) { return true }
-            if first == "menos", second == "que" { return true }
-            if first == "quando", second == "eu" { return true }
-            if first == "when", second == "i" { return true }
+    /// What waits for a condition is not asked for now: "envia só se eu mandar", "if she asks, reply", "fecha quando
+    /// terminar". A condition that opens a clause holds for its whole sentence, unless the sentence is already telling what
+    /// a message says ("manda pra Ana dizendo que, se chover, eu não vou").
+    private static func denyConditional(_ clauses: inout [Clause]) {
+        for sentence in Set(clauses.map(\.sentence)) {
+            var waits = false
+            var tellsAMessage = false
+            for index in clauses.indices where clauses[index].sentence == sentence {
+                let clause = clauses[index]
+                if !tellsAMessage, RequestTiming.opensCondition(clause.tokens) { waits = true }
+                if let head = clause.headIndex, isActing(clause) {
+                    if RequestTiming.hasCondition(clause.tokens, head: head) { clauses[index].negated = true }
+                    if !contentMarkers.isDisjoint(with: clause.afterHead) { tellsAMessage = true }
+                }
+            }
+            guard waits else { continue }
+            for index in clauses.indices where clauses[index].sentence == sentence { clauses[index].negated = true }
         }
-        return false
+    }
+
+    /// Whether the clause asks for something the gate releases by the words: not "vê se chegou" nor "pergunta quando é".
+    private static func isActing(_ clause: Clause) -> Bool {
+        guard let head = clause.head else { return false }
+        let own = asked(by: clause)
+        return !own.acts.isEmpty || !own.closeNames.isEmpty || pressVerbs.contains(head) || ActionVerbs.open.contains(head)
+            || ActionVerbs.grant.contains(head) || ActionVerbs.send.contains(head)
     }
 
     /// "Mãe, fecha a porta", "gente, manda ver": the sentence opens by calling someone in the room.
@@ -647,14 +694,17 @@ struct RequestIntent {
         var isQuoted = false
         /// Where the sentence being read starts in `result`.
         var sentenceStart = 0
+        var sentence = 0
         for (piece, end) in pieces {
             defer {
                 if end == "?" {
                     for index in sentenceStart..<result.count where result[index].asksWhether { result[index].negated = true }
                 }
+                for index in sentenceStart..<result.count { result[index].sentence = sentence }
                 if ".;!?\n".contains(end) {
                     isQuoted = false
                     sentenceStart = result.count
+                    sentence += 1
                 } else if end == ":", result[sentenceStart...].contains(where: { $0.head != nil }) {
                     isQuoted = true
                 }

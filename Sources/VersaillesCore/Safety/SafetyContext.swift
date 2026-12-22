@@ -74,6 +74,10 @@ public struct TargetContext: Sendable, Hashable, Codable {
     public var returnSendsNothing: Bool
     /// This request opened or brought forward `app`, which is in front.
     public var wasOpenedByThisRequest = false
+    /// A password manager or a terminal was in front a moment ago: what it showed may be on its way somewhere.
+    public var followsSensitiveApplication = false
+    /// What the dialog or the sheet around the target says, or the one open in front when the step is a key.
+    public var dialogText: String?
 
     /// Return in the text of this application only breaks the line: one of the system's own applications (its
     /// conversations are known and carry the `.messaging` flow), or one that declares that it edits documents.
@@ -124,7 +128,7 @@ public struct TargetContext: Sendable, Hashable, Codable {
         case isSecureTextField, isSystemSecurityDialog, isOwnConfirmationUI
         case isShellSurface, isSystemSettingsSurface, isPasswordManagerSurface
         case isFocusedElementSecure, focusedElementFrame, isWebPage, editsDocuments, isInsideNotice, returnSendsNothing
-        case wasOpenedByThisRequest
+        case wasOpenedByThisRequest, followsSensitiveApplication, dialogText
     }
 
     public init(from decoder: Decoder) throws {
@@ -148,6 +152,8 @@ public struct TargetContext: Sendable, Hashable, Codable {
         self.isInsideNotice = try container.decodeIfPresent(Bool.self, forKey: .isInsideNotice) ?? false
         self.returnSendsNothing = try container.decodeIfPresent(Bool.self, forKey: .returnSendsNothing) ?? false
         self.wasOpenedByThisRequest = try container.decodeIfPresent(Bool.self, forKey: .wasOpenedByThisRequest) ?? false
+        self.followsSensitiveApplication = try container.decodeIfPresent(Bool.self, forKey: .followsSensitiveApplication) ?? false
+        self.dialogText = try container.decodeIfPresent(String.self, forKey: .dialogText)
     }
 }
 

@@ -293,6 +293,8 @@ public struct StepGateContext: Sendable {
     public var isWebPage: Bool
     /// The application in front is the one this request opened (`SessionCoordinator`, never the model).
     public var frontApplicationWasOpenedByThisRequest = false
+    /// A password manager or a terminal was in front in the last minute (`TargetContext.followsSensitiveApplication`).
+    public var followsSensitiveApplication = false
     /// Legacy surface hints (default `false`). The coordinator never sets them; the official
     /// `SafetyStepGate` ORs them conservatively with its own raw-fact derivation. Kept so the
     /// official gate compiles against this port until Runtime/Safety drops the legacy path.

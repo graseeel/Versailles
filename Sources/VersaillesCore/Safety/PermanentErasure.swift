@@ -1,7 +1,8 @@
 import Foundation
 
 /// Erasing with no way back: a whole Mac or device, a disk or a volume, the factory settings, the Trash itself, and
-/// anything deleted "immediately". It counts as a permanent deletion in every application, and it asks also when the
+/// anything deleted "immediately" or "for good", and an account, a profile, a subscription, a channel, a group, a server, a
+/// repository, a project or a site. It counts as a permanent deletion in every application, and it asks also when the
 /// person asked for it.
 ///
 /// It is recognized by the name of the control ("Apagar Todo o Conteúdo e Ajustes", "Erase Disk") and by the request:
@@ -16,7 +17,10 @@ enum PermanentErasure {
             let words = words(text)
             guard let first = words.first else { return false }
             // A headline about it ("Como formatar o disco") is no command: a content must open with the verb.
-            if names(words, onlyFirst: isContent) { return true }
+            if names(words, onlyFirst: isContent) {
+                // "Excluir sua conta do Google - Ajuda" is a page about it.
+                return !isContent || words.count <= confirmingWords || !endsAThing(verb: first, rest: Array(words.dropFirst()))
+            }
             guard !isContent, erasing.contains(first) || copyingOver.contains(first) else { return false }
             return isDiskTool || (!target.isWebPage && isAssistant(target.windowTitle))
         }
@@ -30,8 +34,13 @@ enum PermanentErasure {
         case let .performElementAction(_, name):
             guard SafetyTextAnalysis.normalized(name) == "axpress" else { return false }
         case let .press(combo):
+            if ["delete", "forward-delete"].contains(combo.key) {
+                guard combo.modifiers == [.command] || [.row, .cell].contains(target.element?.role) else { return false }
+                break
+            }
             guard ["return", "enter", "space"].contains(combo.key), combo.modifiers.isEmpty else { return false }
             if isCommand(target) { return true }
+            // "Exclui o projeto" ends in the key that deletes the selected item.
             if let role = target.element?.role, textRoles.contains(role) {
                 // Return in a field presses the default button of its window; in a search field it searches.
                 return combo.key != "space" && !SafetyTextAnalysis.isSearchField(target.element)
@@ -40,10 +49,13 @@ enum PermanentErasure {
         default:
             return false
         }
+        if case let .press(combo) = step.action, combo.key.hasSuffix("delete") { return RequestIntent(requestText).asksToEraseForGood }
         let words = [target.element?.title, target.element?.label].flatMap { words($0) }
-        guard words.count <= confirmingWords, words.contains(where: { erasing.contains($0) || confirming.contains($0) }),
-              words.first.map(refusing.contains) != true else { return false }
-        return RequestIntent(requestText).asksToEraseForGood
+        guard words.count <= confirmingWords, words.contains(where: { erasing.contains($0) || ending.contains($0) || confirming.contains($0) }),
+              let first = words.first else { return false }
+        let intent = RequestIntent(requestText)
+        // "Cancelar" gives up, except after "cancela a assinatura", where it is the very thing.
+        return refusing.contains(first) ? cancelling.contains(first) && intent.asksToCancelForGood : intent.asksToEraseForGood
     }
 
     /// Whether `words` (normalized) name such an erasure. With `onlyFirst`, they must open with it.
@@ -58,11 +70,24 @@ enum PermanentErasure {
         }
     }
 
+    /// Whether the verb deletes, closes, deactivates or cancels an account, a profile, a project... The thing is said right
+    /// after the verb: "exclui a foto do perfil" deletes a photo, and "remove o site dos favoritos" only takes it off a list.
+    static func endsAThing(verb: String, rest: [String]) -> Bool {
+        guard ending.contains(verb) else { return false }
+        let object = rest.prefix { !prepositions.contains($0) }.filter { !determiners.contains($0) }
+        // Closing a project or a site only puts it away.
+        guard !(closing.contains(verb) ? accounts : things).isDisjoint(with: object), ordinary.isDisjoint(with: object) else { return false }
+        return Set(rest.drop { !prepositions.contains($0) }).isDisjoint(with: takenOff)
+    }
+
     private static func erases(verb: String, rest: [String]) -> Bool {
+        if endsAThing(verb: verb, rest: rest) { return true }
         let after = Set(rest)
         if ActionVerbs.empty.contains(verb) { return !after.isDisjoint(with: trash) }
         guard erasing.contains(verb) || resetting.contains(verb) else { return false }
-        if ActionVerbs.delete.contains(verb), !after.isDisjoint(with: atOnce) { return true }
+        if ActionVerbs.delete.contains(verb), !after.isDisjoint(with: atOnce) || zip(rest, rest.dropFirst()).contains(where: {
+            ["para sempre", "pra sempre", "for good"].contains("\($0) \($1)")
+        }) { return true }
         if !after.isDisjoint(with: contents), !after.isDisjoint(with: settings) { return true }
         // What is erased: the words up to the first preposition, or after it when they only say "everything".
         var parts = rest.split(whereSeparator: prepositions.contains).map { $0.filter { !determiners.contains($0) } }
@@ -107,7 +132,7 @@ enum PermanentErasure {
         "aparelho", "dispositivo", "device",
     ]
     private static let trash: Set<String> = ["lixo", "lixeira", "trash", "bin"]
-    private static let atOnce: Set<String> = [
+    static let atOnce: Set<String> = [
         "imediatamente", "immediately", "permanentemente", "permanently", "definitivamente", "forever",
     ]
     /// "Limpar cache do disco", "delete drive file": something on it, not the disk.
@@ -126,6 +151,29 @@ enum PermanentErasure {
     private static let confirming: Set<String> = [
         "continuar", "continue", "ok", "avancar", "next", "proximo", "sim", "yes", "confirmar", "confirm", "prosseguir", "proceed",
         "redefinir", "restaurar", "resetar", "reset", "restore", "concluir", "iniciar", "start", "reiniciar", "restart", "done",
+    ]
+    private static let cancelling: Set<String> = ActionVerbs.forms(["cancelar"]).union(["cancel"])
+    /// Verbs that end what cannot be opened again.
+    private static let ending: Set<String> = ActionVerbs.delete.subtracting(ActionVerbs.discard).union(cancelling)
+        .union(ActionVerbs.forms(["encerrar", "fechar", "desativar"])).union(["close", "deactivate", "terminate", "disable"])
+    private static let closing: Set<String> = ActionVerbs.forms(["fechar"]).union(["close"])
+    static let accounts: Set<String> = ["conta", "contas", "perfil", "account", "accounts", "profile"]
+    private static let things: Set<String> = [
+        "conta", "contas", "perfil", "perfis", "assinatura", "assinaturas", "canal", "canais", "grupo", "grupos", "servidor", "servidores",
+        "repositorio", "repositorios", "projeto", "projetos", "site", "sites", "account", "accounts", "profile", "profiles", "subscription",
+        "subscriptions", "channel", "channels", "group", "groups", "server", "servers", "repository", "repositories", "repo", "repos",
+        "project", "projects", "website", "websites",
+    ]
+    /// Beside one of those words it is something else: "delete profile picture", "delete the project files".
+    private static let ordinary: Set<String> = [
+        "arquivo", "arquivos", "foto", "imagem", "nota", "mensagem", "mensagens", "aba", "abas", "janela", "file", "files", "folder", "photo",
+        "picture", "image", "note", "notes", "message", "messages", "post", "comment", "tab", "tabs", "window", "email", "emails", "name",
+        "icon", "invitation", "invite", "notification", "notifications",
+    ]
+    /// Where a thing is only listed, or a word that makes it another one: a bill, the signature of an e-mail, a group of tabs.
+    private static let takenOff: Set<String> = [
+        "favoritos", "lista", "barra", "historico", "dock", "recentes", "bookmarks", "favorites", "list", "sidebar", "history", "recents",
+        "luz", "agua", "gas", "telefone", "internet", "energia", "email", "emails", "abas", "guias", "tabs",
     ]
     private static let refusing: Set<String> = ["nao", "no", "don", "dont", "cancelar", "cancel"]
 }

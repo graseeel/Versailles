@@ -81,6 +81,16 @@ public struct SafetyGate: Sendable {
             reasons.append(.contaminatedSession)
         }
 
+        // A shortcut the person said key by key ("aperta command shift d") gets the rule of the model's own, whichever of the
+        // two wrote the step: its keys do not say that it sends or deletes.
+        var step = step
+        var isDictated = false
+        if step.origin == .fastPath, case let .press(combo) = step.action,
+           !combo.modifiers.isEmpty || combo.key.hasSuffix("delete"), RequestIntent(requestText).dictates(combo) {
+            step.origin = .planner
+            isDictated = true
+        }
+
         // Screen reading alone (screen text went to the model) no longer makes a common, low-risk planner step
         // ask (product decision, 20/12/2026 22h20). An injection score, in this step or recorded in the session,
         // or any other contamination reason still does, and so does every medium or high risk step.
@@ -90,8 +100,8 @@ public struct SafetyGate: Sendable {
         let injectionSignal = scoreContaminates || CommonActionPolicy.hasInjectionScore(taint)
         let commonStepRelief = !CommonActionPolicy.hasStrongContamination(taint, ignoring: [.injectionScore])
             && !(injectionSignal && SuspiciousScreenTextPolicy.isRisky(step, risk: risk, context: context))
-        var baseVerdict = Self.verdict(risk: risk, origin: step.origin, contaminated: contaminated)
-        if baseVerdict == .confirm, risk == .low, step.origin == .planner, contaminated, commonStepRelief,
+        var baseVerdict = Self.verdict(risk: risk, origin: step.origin, contaminated: contaminated || isDictated)
+        if baseVerdict == .confirm, risk == .low, step.origin == .planner, contaminated || isDictated, commonStepRelief,
            CommonActionPolicy.allowsLowRiskStepDespiteScreenText(step, context: context) {
             baseVerdict = .allow
         }
@@ -145,6 +155,10 @@ public struct SafetyGate: Sendable {
         if verdict == .allow, ConfirmationCategoryPolicy.asks(step, askedBy: speaker, reasons: reasons, context: context) {
             verdict = .confirm
             preferenceChanged = true
+        }
+        if verdict == .confirm, risk == .low, step.origin != .untrusted, !strongContamination,
+           ConfirmationCategoryPolicy.switchesTab(step, context: context) {
+            verdict = .allow
         }
         let forcePhysicalNoVoice = SafetyTextAnalysis.isDragWithSecureFocus(step.action, target: context.target)
             || (context.target.app == nil

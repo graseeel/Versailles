@@ -380,6 +380,14 @@ struct WakeControllerTests {
         await controller.settleForTesting()
     }
 
+    // MARK: Log
+
+    @Test func theLogSaysWhyAStateEndedAndAtWhatLevels() {
+        let line = WakeController.line(leaving: .recognizing, by: .text, after: .milliseconds(1_240),
+                                       levels: WakeVoiceGate().levels)
+        #expect(line == "checking ended by=text after=1240 ms floor=0.0040 start=0.0120 hold=0.0096")
+    }
+
     // MARK: Cost
 
     /// What the listening adds to the shortcut's own path, on the main thread, in this process. Opening the two

@@ -26,15 +26,36 @@ public struct WakeTimings: Hashable, Sendable {
     /// After the end of speech, how long to wait for the recognizer's final text before using
     /// the last partial.
     public var finalDrain: Duration
+    /// After the name, or in the open window, the text stopped growing for this long: the utterance is over, whatever the
+    /// sound around does. Apple's recognizer writes in blocks of about a second (measured: 0.91 to 1.01 s between two
+    /// while somebody speaks without a stop), so less than this would cut a sentence in the middle.
+    public var stillText: Duration
+    /// Somebody started to speak while the recognizer was already on: it goes on at least this long from then.
+    public var riseWindow: Duration
+    /// How far back new speech is still read again, when what came before it was something else.
+    public var lookBack: Duration
+    /// While a sound goes on, checks that find no name come at most once in this long, after `spareChecks` in a row.
+    public var checkInterval: Duration
+    public var spareChecks: Int
 
     public init(
         verifyWindow: Duration = .seconds(3),
         captureLimit: Duration = .seconds(15),
-        finalDrain: Duration = .milliseconds(800)
+        finalDrain: Duration = .milliseconds(800),
+        stillText: Duration = .milliseconds(1_300),
+        riseWindow: Duration = .milliseconds(2_500),
+        lookBack: Duration = .milliseconds(3_500),
+        checkInterval: Duration = .seconds(10),
+        spareChecks: Int = 2
     ) {
         self.verifyWindow = verifyWindow
         self.captureLimit = captureLimit
         self.finalDrain = finalDrain
+        self.stillText = stillText
+        self.riseWindow = riseWindow
+        self.lookBack = lookBack
+        self.checkInterval = checkInterval
+        self.spareChecks = spareChecks
     }
 }
 
@@ -78,6 +99,8 @@ public enum WakeEvent: Hashable, Sendable {
     case voiceStarted
     /// The voice gate heard voice end.
     case voiceEnded
+    /// The voice gate heard somebody start to speak inside a sound that goes on.
+    case voiceRose(WakeRise)
     /// Text from the short recognizer session.
     case transcript(String, isFinal: Bool)
     /// The recognizer could not start or stopped with an error.
@@ -103,6 +126,8 @@ public enum WakeEffect: Hashable, Sendable {
     case stopListening
     /// Start a short on-device recognizer session, fed with the pre-roll audio.
     case startRecognizer
+    /// The same, fed with the audio since this moment: the start of new speech, without what was heard before it.
+    case startRecognizerFrom(ContinuousClock.Instant)
     /// Mark the end of the utterance, so the recognizer sends its final text.
     case finishRecognizer
     /// Stop and release the recognizer session.
@@ -118,6 +143,27 @@ public enum WakeEffect: Hashable, Sendable {
     case followUpClosed
 }
 
+/// Why the listening went from one state to another, for the log.
+public enum WakeChangeReason: String, Hashable, Sendable {
+    /// The gate heard voice, or somebody speaking over a sound that goes on.
+    case voice, rise
+    /// What ended an utterance: the gate, the text that stopped growing, the recognizer, the longest request.
+    case silence, text, final, limit
+    /// The words heard are no call; no name came in time; the recognizer failed.
+    case words, noName, failure
+    /// Voice, and too many checks for nothing lately.
+    case tooManyChecks
+    /// The open window ended by its deadline, or by the person.
+    case deadline, person
+    case request, requestOver, settings
+}
+
+/// Words the wake listening heard and refused. They go nowhere but the opt-in transcript log.
+public struct WakeRefusal: Hashable, Sendable {
+    public var text: String
+    public var reason: WakeChangeReason
+}
+
 /// Where the wake listening is.
 public enum WakeListeningState: Hashable, Sendable {
     /// Off in the settings: no microphone, no recognizer.
@@ -128,7 +174,7 @@ public enum WakeListeningState: Hashable, Sendable {
     case followUp(until: ContinuousClock.Instant)
     /// The recognizer is on for one utterance.
     case recognizing
-    /// This utterance is not a call: the recognizer is off until the voice ends.
+    /// This utterance is not a call: the recognizer is off until the voice ends, or somebody speaks over the sound.
     case ignoring
     /// The app is handling a request; the wake microphone is off.
     case busy
@@ -142,6 +188,11 @@ public enum WakeListeningState: Hashable, Sendable {
 /// - **Cheap rest.** At rest only the voice gate runs. The recognizer starts on voice, lives at
 ///   most ``WakeTimings/verifyWindow`` unless the phrase (or the start of it) is heard, and
 ///   stops as soon as the text shows the utterance is not a call.
+/// - **Never deaf, never busy.** With a sound that goes on, the text ends the utterance too, and new speech inside the
+///   sound is checked again. Sounds with nobody speaking are checked at most once in ``WakeTimings/checkInterval``.
+/// - **The name opens what was said.** When the words heard are no call and new speech began meanwhile (after a short
+///   pause, or louder than the sound around), the audio is read again from there. The name in the middle of a sentence
+///   stays a mention.
 /// - **Direct call.** See ``WakePhraseDetector``.
 /// - **Open window.** After a request, with the window on, the next utterance is a request
 ///   even without the name, until the deadline. The window is counted from the end of the
@@ -159,6 +210,22 @@ public struct WakeListeningMachine: Sendable {
         var heardPhrase = false
         var prepared = false
         var drainingSince: ContinuousClock.Instant?
+        /// When the text last changed.
+        var textSince: ContinuousClock.Instant
+        /// New speech that began while this one was heard, oldest first.
+        var rises: [WakeRise] = []
+        var endedBy = WakeChangeReason.final
+        /// Started over a sound that goes on.
+        var wasRise: Bool
+
+        init(startedAt: ContinuousClock.Instant, inFollowUp: Bool, wasRise: Bool) {
+            self.wasRise = wasRise
+            self.startedAt = startedAt
+            self.inFollowUp = inFollowUp
+            textSince = startedAt
+        }
+
+        var hasWords: Bool { !lastText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     }
 
     private enum Phase: Sendable {
@@ -180,6 +247,17 @@ public struct WakeListeningMachine: Sendable {
     private var interruptedWindow: ContinuousClock.Instant?
     private var voiceActive = false
     private var appBusy = false
+    /// Why the state last changed.
+    public private(set) var changedBy = WakeChangeReason.settings
+    /// Checks for nothing still allowed now, and since when they are being given back.
+    private var checksLeft: Int
+    private var checksSince: ContinuousClock.Instant?
+    /// The last check heard somebody speaking.
+    private var heardWords = true
+    private var voiceEndedAt: ContinuousClock.Instant?
+    private var voiceStartedAt: ContinuousClock.Instant?
+    /// Texts refused since the last ``takeRefusals()``. For the opt-in transcript log only.
+    private var refusals: [WakeRefusal] = []
 
     public init(
         settings: WakeSettings,
@@ -191,6 +269,7 @@ public struct WakeListeningMachine: Sendable {
         self.timings = timings
         self.lexicon = lexicon
         self.clock = clock
+        self.checksLeft = timings.spareChecks
         self.detector = WakePhraseDetector(settings: settings, lexicon: lexicon)
     }
 
@@ -221,8 +300,8 @@ public struct WakeListeningMachine: Sendable {
     public var needsTicks: Bool {
         switch phase {
         case .recognizing: return true
-        case .resting: if case .followUp = rest { return true } else { return false }
-        case .disabled, .ignoring, .busy: return false
+        case .resting, .ignoring: if case .followUp = rest { return true } else { return false }
+        case .disabled, .busy: return false
         }
     }
 
@@ -244,10 +323,14 @@ public struct WakeListeningMachine: Sendable {
             return apply(newSettings)
         case .voiceStarted:
             voiceActive = true
+            voiceStartedAt = clock.now
             return voiceStarted()
         case .voiceEnded:
             voiceActive = false
+            voiceEndedAt = clock.now
             return voiceEnded()
+        case .voiceRose(let rise):
+            return voiceRose(rise)
         case .transcript(let text, let isFinal):
             return transcript(text, isFinal: isFinal)
         case .recognizerFailed:
@@ -268,6 +351,7 @@ public struct WakeListeningMachine: Sendable {
     // MARK: Settings
 
     private mutating func apply(_ newSettings: WakeSettings) -> [WakeEffect] {
+        changedBy = .settings
         settings = newSettings
         detector = WakePhraseDetector(settings: newSettings, lexicon: lexicon)
         if !newSettings.isActive {
@@ -325,29 +409,90 @@ public struct WakeListeningMachine: Sendable {
 
     private mutating func voiceStarted() -> [WakeEffect] {
         guard case .resting = phase else { return [] }
+        // A sound that comes and goes, with nobody speaking: after a moment of quiet, any voice is checked.
+        if case .dormant = rest, let voiceEndedAt, clock.now - voiceEndedAt < .seconds(1), !hasChecksLeft() {
+            changedBy = .tooManyChecks
+            phase = .ignoring
+            return []
+        }
+        changedBy = .voice
+        return startChecking()
+    }
+
+    private mutating func startChecking(from rise: WakeRise? = nil) -> [WakeEffect] {
         let inFollowUp: Bool
         if case .followUp = rest { inFollowUp = true } else { inFollowUp = false }
-        phase = .recognizing(Recognition(startedAt: clock.now, inFollowUp: inFollowUp))
-        return [.startRecognizer]
+        phase = .recognizing(Recognition(startedAt: clock.now, inFollowUp: inFollowUp, wasRise: rise != nil))
+        return [rise.map { .startRecognizerFrom($0.since) } ?? .startRecognizer]
+    }
+
+    private mutating func voiceRose(_ rise: WakeRise) -> [WakeEffect] {
+        switch phase {
+        case .ignoring:
+            let closed = closeExpiredWindow()
+            guard mayCheck(rise) else { return closed }
+            changedBy = .rise
+            return closed + startChecking(from: rise)
+        case .recognizing(var recognition):
+            if recognition.rises.count == 4 { recognition.rises.removeFirst() }
+            recognition.rises.append(rise)
+            phase = .recognizing(recognition)
+            return []
+        case .disabled, .resting, .busy:
+            return []
+        }
+    }
+
+    /// Whether this start is worth a check. Somebody louder than all the rest always is, and so is speech after a pause
+    /// while there are pauses; a song that goes on for minutes is counted.
+    private mutating func mayCheck(_ rise: WakeRise) -> Bool {
+        switch rise.kind {
+        case .loudest: return true
+        case .afterPause where heardWords && clock.now - (voiceStartedAt ?? clock.now) < .seconds(120): return true
+        case .afterPause, .louder:
+            guard hasChecksLeft() else { return false }
+            checksLeft -= 1
+            return true
+        }
+    }
+
+    /// One check is given back every ``WakeTimings/checkInterval``.
+    private mutating func hasChecksLeft() -> Bool {
+        let now = clock.now
+        while checksLeft < timings.spareChecks, let since = checksSince, now - since >= timings.checkInterval {
+            checksLeft += 1
+            checksSince = since + timings.checkInterval
+        }
+        if checksLeft >= timings.spareChecks { checksSince = now }
+        return checksLeft > 0
     }
 
     private mutating func voiceEnded() -> [WakeEffect] {
         switch phase {
         case .ignoring:
+            changedBy = .silence
             phase = .resting
             return closeExpiredWindow()
-        case .recognizing(var recognition):
+        case .recognizing(let recognition):
             guard recognition.drainingSince == nil else { return [] }
-            recognition.drainingSince = clock.now
-            phase = .recognizing(recognition)
-            return [.finishRecognizer]
+            return finish(recognition, by: .silence)
         default:
             return []
         }
     }
 
+    /// The utterance is over; its final text comes next.
+    private mutating func finish(_ recognition: Recognition, by reason: WakeChangeReason) -> [WakeEffect] {
+        var recognition = recognition
+        recognition.drainingSince = clock.now
+        recognition.endedBy = reason
+        phase = .recognizing(recognition)
+        return [.finishRecognizer]
+    }
+
     private mutating func transcript(_ text: String, isFinal: Bool) -> [WakeEffect] {
         guard case .recognizing(var recognition) = phase else { return [] }
+        if text != recognition.lastText { recognition.textSince = clock.now }
         recognition.lastText = text
         if isFinal {
             phase = .recognizing(recognition)
@@ -356,7 +501,7 @@ public struct WakeListeningMachine: Sendable {
 
         if recognition.inFollowUp {
             var effects: [WakeEffect] = []
-            if !recognition.prepared, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if !recognition.prepared, recognition.hasWords {
                 recognition.prepared = true
                 effects.append(.prepareVoiceMode)
             }
@@ -375,8 +520,13 @@ public struct WakeListeningMachine: Sendable {
             phase = .recognizing(recognition)
             return []
         case .noMatch:
+            // The only word so far may be the first half of the name, written before the rest was heard.
+            if !recognition.heardPhrase, WakeText.tokens(in: text).count < 2 {
+                phase = .recognizing(recognition)
+                return []
+            }
             // Not a call (or a call that turned into a mention): stop listening to this one.
-            return abandon(recognition)
+            return refuse(recognition, by: .words)
         }
     }
 
@@ -388,14 +538,16 @@ public struct WakeListeningMachine: Sendable {
             var phrase: String?
             if case .match(let heard, _) = detector.evaluate(text, isFinal: true) { phrase = heard }
             if phrase == nil, request.isEmpty || detector.onlyMentionsTheName(text) {
-                return abandon(recognition)
+                return abandon(recognition, by: recognition.endedBy)
             }
+            changedBy = recognition.endedBy
             return openApp(WakeActivation(source: .followUp, phrase: phrase, request: request.isEmpty ? nil : request))
         }
 
         guard case .match(let phrase, let request) = detector.evaluate(text, isFinal: true) else {
-            return abandon(recognition)
+            return refuse(recognition, by: recognition.endedBy)
         }
+        changedBy = recognition.endedBy
         return openApp(WakeActivation(source: .wakePhrase, phrase: phrase, request: request))
     }
 
@@ -412,8 +564,54 @@ public struct WakeListeningMachine: Sendable {
         return effects
     }
 
+    /// What was heard is no call. When new speech began meanwhile, it is read by itself before giving up.
+    private mutating func refuse(_ recognition: Recognition, by reason: WakeChangeReason) -> [WakeEffect] {
+        let now = clock.now
+        // Somebody louder than all the rest is the one to hear: weaker starts before that are the sound around.
+        var rises = recognition.rises[...]
+        if let loudest = rises.firstIndex(where: { $0.kind == .loudest }) {
+            rises = rises[..<loudest].filter { $0.kind == .afterPause } + rises[loudest...]
+        }
+        while let rise = rises.popFirst() {
+            guard now - rise.since <= timings.lookBack, mayCheck(rise) else { continue }
+            note(recognition, by: reason)
+            heardWords = recognition.hasWords
+            var again = Recognition(startedAt: now, inFollowUp: false, wasRise: true)
+            again.rises = Array(rises)
+            var effects: [WakeEffect] = [.cancelRecognizer]
+            if recognition.prepared { effects.append(.dismissPreparedVoiceMode) }
+            effects.append(.startRecognizerFrom(rise.since))
+            if !voiceActive {
+                // All of it was said already. A new session takes a moment to start and read it.
+                again.drainingSince = now + .milliseconds(700)
+                again.endedBy = .silence
+                effects.append(.finishRecognizer)
+            }
+            phase = .recognizing(again)
+            return effects
+        }
+        return abandon(recognition, by: reason)
+    }
+
+    private mutating func note(_ recognition: Recognition, by reason: WakeChangeReason) {
+        guard recognition.hasWords else { return }
+        if refusals.count == 8 { refusals.removeFirst() }
+        refusals.append(WakeRefusal(text: recognition.lastText, reason: reason))
+    }
+
+    /// The texts refused since the last call, and why.
+    public mutating func takeRefusals() -> [WakeRefusal] {
+        defer { refusals = [] }
+        return refusals
+    }
+
     /// Stops the recognizer for an utterance that is not a call while the voice goes on.
-    private mutating func abandon(_ recognition: Recognition) -> [WakeEffect] {
+    private mutating func abandon(_ recognition: Recognition, by reason: WakeChangeReason) -> [WakeEffect] {
+        changedBy = reason
+        note(recognition, by: reason)
+        heardWords = recognition.hasWords
+        // Nobody spoke: a sound that is not a voice. One that rose was counted when it started.
+        if !recognition.hasWords, !recognition.wasRise, hasChecksLeft() { checksLeft -= 1 }
         var effects: [WakeEffect] = [.cancelRecognizer]
         if recognition.prepared { effects.append(.dismissPreparedVoiceMode) }
         if voiceActive {
@@ -427,7 +625,7 @@ public struct WakeListeningMachine: Sendable {
 
     private mutating func recognizerFailed() -> [WakeEffect] {
         guard case .recognizing(let recognition) = phase else { return [] }
-        return abandon(recognition)
+        return abandon(recognition, by: .failure)
     }
 
     // MARK: Requests and the open window
@@ -438,6 +636,7 @@ public struct WakeListeningMachine: Sendable {
         case .disabled, .busy:
             return []
         case .recognizing(let recognition):
+            changedBy = .request
             rememberWindow()
             var effects: [WakeEffect] = [.cancelRecognizer]
             if recognition.prepared { effects.append(.dismissPreparedVoiceMode) }
@@ -448,6 +647,7 @@ public struct WakeListeningMachine: Sendable {
             voiceActive = false
             return effects
         case .resting, .ignoring:
+            changedBy = .request
             rememberWindow()
             var effects: [WakeEffect] = []
             if case .followUp = rest { effects.append(.followUpClosed) }
@@ -462,6 +662,7 @@ public struct WakeListeningMachine: Sendable {
     private mutating func requestFinished() -> [WakeEffect] {
         appBusy = false
         guard case .busy = phase else { return [] }
+        changedBy = .requestOver
         guard settings.isActive else {
             phase = .disabled
             return []
@@ -488,6 +689,7 @@ public struct WakeListeningMachine: Sendable {
         let window = interruptedWindow
         interruptedWindow = nil
         guard case .busy = phase else { return [] }
+        changedBy = .requestOver
         guard settings.isActive else {
             phase = .disabled
             return []
@@ -503,10 +705,12 @@ public struct WakeListeningMachine: Sendable {
         switch phase {
         case .resting, .ignoring:
             guard case .followUp = rest else { return [] }
+            changedBy = .person
             rest = .dormant
             return [.followUpClosed]
         case .recognizing(let recognition):
             guard recognition.inFollowUp else { return [] }
+            changedBy = .person
             rest = .dormant
             var effects: [WakeEffect] = [.cancelRecognizer]
             if recognition.prepared { effects.append(.dismissPreparedVoiceMode) }
@@ -521,30 +725,40 @@ public struct WakeListeningMachine: Sendable {
     private mutating func tick() -> [WakeEffect] {
         let now = clock.now
         switch phase {
-        case .recognizing(var recognition):
+        case .recognizing(let recognition):
             if let since = recognition.drainingSince {
-                if now - since >= timings.finalDrain { return conclude(recognition) }
-                return []
+                return now - since >= timings.finalDrain ? conclude(recognition) : []
             }
-            if !recognition.inFollowUp, !recognition.heardPhrase, now - recognition.startedAt >= timings.verifyWindow {
-                return abandon(recognition)
+            if recognition.inFollowUp ? recognition.hasWords : recognition.heardPhrase {
+                if now - recognition.textSince >= timings.stillText { return finish(recognition, by: .text) }
+            } else if now >= deadline(of: recognition) {
+                // Somebody spoke and nothing is written yet: over music the recognizer writes only when asked to finish.
+                let someoneSpoke = recognition.wasRise || !recognition.rises.isEmpty
+                return someoneSpoke ? finish(recognition, by: .noName) : abandon(recognition, by: .noName)
             }
-            if now - recognition.startedAt >= timings.captureLimit {
-                recognition.drainingSince = now
-                phase = .recognizing(recognition)
-                return [.finishRecognizer]
-            }
-            return []
-        case .resting:
+            return now - recognition.startedAt >= timings.captureLimit ? finish(recognition, by: .limit) : []
+        case .resting, .ignoring:
             return closeExpiredWindow()
-        case .disabled, .ignoring, .busy:
+        case .disabled, .busy:
             return []
         }
     }
 
-    /// At rest, closes the open window once its deadline passed.
+    /// Until when the recognizer waits for the name, or for any word in the open window.
+    private func deadline(of recognition: Recognition) -> ContinuousClock.Instant {
+        let deadline = recognition.startedAt + timings.verifyWindow
+        guard let rise = recognition.rises.last else { return deadline }
+        return min(max(deadline, rise.since + timings.riseWindow), deadline + timings.verifyWindow)
+    }
+
+    /// With no utterance being heard, closes the open window once its deadline passed.
     private mutating func closeExpiredWindow() -> [WakeEffect] {
-        guard case .resting = phase, case .followUp(let until) = rest, clock.now >= until else { return [] }
+        switch phase {
+        case .resting, .ignoring: break
+        case .disabled, .recognizing, .busy: return []
+        }
+        guard case .followUp(let until) = rest, clock.now >= until else { return [] }
+        if case .resting = phase { changedBy = .deadline }
         rest = .dormant
         return [.followUpClosed]
     }

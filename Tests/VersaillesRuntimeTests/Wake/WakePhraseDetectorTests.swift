@@ -117,6 +117,38 @@ struct WakePhraseDetectorTests {
         #expect(Self.portugueseDetector.evaluate("então ok bom Versailles abre o Mail", isFinal: true) == .noMatch)
     }
 
+    // MARK: Said again
+
+    @Test("the name said again is one call", arguments: [
+        ("Versailles, Versailles", nil), ("Versailles… oi Versailles", nil), ("Versailles oi Versailles Versailles", nil),
+        ("Oi Versailles, oi Versailles, Versailles, Versailles", nil), ("Versailles, Versalhes, hey Versailles.", nil),
+        ("Versailles, Versailles, abre o YouTube", "abre o YouTube"),
+        ("Versailles oi Versailles que horas são", "que horas são"),
+    ] as [(String, String?)])
+    func theNameSaidAgain(text: String, request: String?) {
+        guard case .match(_, let heard) = Self.portugueseDetector.evaluate(text, isFinal: true) else {
+            Issue.record("expected a call: \(text)")
+            return
+        }
+        #expect(heard == request)
+        for partial in partials(of: text) {
+            #expect(Self.portugueseDetector.evaluate(partial, isFinal: false) != .noMatch, "rejected early at “\(partial)”")
+        }
+    }
+
+    @Test("the name said again and talked about is no call", arguments: [
+        "Versailles, Versailles é lindo", "Versailles é Versailles", "Versailles, o Versailles é lindo",
+        "Versailles e Versailles são duas cidades",
+    ])
+    func theNameSaidAgainInAMention(text: String) {
+        #expect(Self.portugueseDetector.evaluate(text, isFinal: true) == .noMatch)
+    }
+
+    @Test func aTwoWordPhraseSaidAgain() {
+        let detector = WakePhraseDetector(phrases: ["Oi Versailles"])
+        #expect(detector.evaluate("Oi Versailles, oi Versailles, abre o Mail", isFinal: true) == .match(phrase: "Oi Versailles", request: "abre o Mail"))
+    }
+
     // MARK: Sensitivity
 
     @Test func strictAcceptsOnlyTheWrittenName() {

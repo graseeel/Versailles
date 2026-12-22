@@ -91,6 +91,8 @@ public enum WakeUnavailability: String, CaseIterable, Hashable, Sendable {
 /// What ``WakeListener`` tells whoever owns it. Never carries what was heard.
 public enum WakeListenerReport: Hashable, Sendable {
     case state(WakeListeningState)
+    /// Sent just before ``state(_:)``: how long the state that ends lasted, why it ended, and the gate's levels then.
+    case left(WakeListeningState, by: WakeChangeReason, after: Duration, levels: WakeGateLevels)
     case microphoneOpened
     /// The microphone did not open, or its stream ended without being asked to.
     case microphoneFailed

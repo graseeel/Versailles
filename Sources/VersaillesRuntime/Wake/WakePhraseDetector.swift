@@ -131,10 +131,14 @@ public struct WakeLexicon: Hashable, Sendable {
     public var leadIns: Set<String>
     /// How many filler words may come before the phrase.
     public var maximumLeadIns: Int
+    /// Words that may come between the name and the name said again ("Versailles… oi Versailles"). Only greetings: "e" and
+    /// "é" would make a call of "Versailles é Versailles".
+    public var greetings: Set<String>
 
-    public init(leadIns: Set<String>, maximumLeadIns: Int = 2) {
+    public init(leadIns: Set<String>, maximumLeadIns: Int = 2, greetings: Set<String> = []) {
         self.leadIns = Set(leadIns.map(WakeText.normalize))
         self.maximumLeadIns = maximumLeadIns
+        self.greetings = Set(greetings.map(WakeText.normalize))
     }
 
     /// Portuguese and English together: the recognizer follows the system language, but people
@@ -147,7 +151,8 @@ public struct WakeLexicon: Hashable, Sendable {
             // en
             "hey", "hi", "hello", "ok", "okay", "um", "uh", "so", "well", "oh", "yo", "alright",
             "and", "please",
-        ]
+        ],
+        greetings: ["oi", "olá", "ei", "alô", "ok", "okay", "hey", "hi", "hello"]
     )
 }
 
@@ -170,6 +175,7 @@ public enum WakeDetection: Hashable, Sendable {
 ///   ``WakeLexicon/maximumLeadIns`` fillers. A name in the middle ("o time do Versailles")
 ///   never wakes, and neither does the name as the subject of a sentence ("Versailles é lindo", "Versailles
 ///   recebeu…", "Versailles, a antiga residência…"): what follows it must open a request (`CalledByName`).
+/// - **Said again.** The name in a row, with or without a greeting between, is one call.
 /// - **Recognizer mistakes.** Words of at least ``WakeSettings/minimumNameLetters`` letters
 ///   match by sound and spelling distance, bounded by ``WakeSensitivity``, and a name the
 ///   recognizer split in two ("Ver sailles") is tried joined. Short words ("oi", "hey") must
@@ -212,7 +218,8 @@ public struct WakePhraseDetector: Sendable {
         while true {
             for phrase in phrases {
                 switch matchPhrase(phrase, in: tokens, at: start, isFinal: isFinal) {
-                case .matched(let end):
+                case .matched(let first):
+                    let end = endOfRepeatedName(after: first, in: tokens, isFinal: isFinal)
                     let request = request(after: end, in: tokens, text: text)
                     switch reading(of: request, tokens: tokens, phraseEnd: end, text: text) {
                     case .request:
@@ -279,7 +286,8 @@ public struct WakePhraseDetector: Sendable {
 
     private func words(afterPhraseAt start: Int, in tokens: [WakeToken], text: String) -> String? {
         for phrase in phrases {
-            if case let .matched(end) = matchPhrase(phrase, in: tokens, at: start, isFinal: true) {
+            if case let .matched(first) = matchPhrase(phrase, in: tokens, at: start, isFinal: true) {
+                let end = endOfRepeatedName(after: first, in: tokens, isFinal: true)
                 return request(after: end, in: tokens, text: text)
             }
         }
@@ -327,6 +335,24 @@ public struct WakePhraseDetector: Sendable {
             return .failed
         }
         return .matched(end: position)
+    }
+
+    /// Somebody who got no answer calls again: "Versailles, Versailles", "Versailles… oi Versailles". Returns where the last
+    /// of the names said in a row ends; what follows it is the request.
+    private func endOfRepeatedName(after first: Int, in tokens: [WakeToken], isFinal: Bool) -> Int {
+        var end = first
+        while end < tokens.count {
+            let starts = lexicon.greetings.contains(tokens[end].normalized) ? [end, end + 1] : [end]
+            var next = end
+            for start in starts {
+                for phrase in phrases {
+                    if case .matched(let last) = matchPhrase(phrase, in: tokens, at: start, isFinal: isFinal) { next = max(next, last) }
+                }
+            }
+            guard next > end else { break }
+            end = next
+        }
+        return end
     }
 
     private func isNameWord(_ word: String) -> Bool {

@@ -213,8 +213,11 @@ public final class WakeController {
             settings: settings, audio: environment.makeAudio(), recognizer: environment.makeRecognizer(),
             handler: Handler(controller: self), locale: locale, clock: environment.clock,
             soundPlaying: environment.soundPlaying,
+            onRefusal: { [transcripts] in transcripts.record(.wake, $0.text, reason: $0.reason.rawValue) },
             onReport: { [weak self] report in
                 switch report {
+                case .left(let state, let reason, let time, let levels):
+                    ShortcutTrace.log(Self.line(leaving: state, by: reason, after: time, levels: levels), category: "wake")
                 case .state(let state):
                     ShortcutTrace.log("state=\(Self.name(of: state))", category: "wake")
                 case .microphoneOpened:
@@ -252,6 +255,15 @@ public final class WakeController {
                 await self?.reconcileNow()
             }
         }
+    }
+
+    /// Why a state ended, with the levels the gate decided by: "checking ended by=text after=1240 ms floor=0.0110
+    /// start=0.0220 hold=0.0176". Never what was heard.
+    nonisolated static func line(leaving state: WakeListeningState, by reason: WakeChangeReason, after: Duration,
+                                 levels: WakeGateLevels) -> String {
+        func shown(_ level: Float) -> String { String(format: "%.4f", locale: Locale(identifier: "en_US_POSIX"), level) }
+        return "\(name(of: state)) ended by=\(reason.rawValue) after=\(Int(after / .milliseconds(1))) ms "
+            + "floor=\(shown(levels.floor)) start=\(shown(levels.onset)) hold=\(shown(levels.hold))"
     }
 
     nonisolated static func name(of state: WakeListeningState) -> String {

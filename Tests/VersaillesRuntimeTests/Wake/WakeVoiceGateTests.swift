@@ -61,6 +61,45 @@ struct WakeVoiceGateTests {
         #expect(feed(&gate, level: 0.2, for: .milliseconds(300), from: &now) == [.voiceStarted])
     }
 
+    @Test("the end of speech is heard over a fan, soon after the last word", arguments: [Float(0.0126), 0.02, 0.03])
+    func theEndOfSpeechOverAFan(fan: Float) {
+        var gate = WakeVoiceGate()
+        var now = ContinuousClock.now
+        _ = feed(&gate, level: fan, for: .seconds(4), from: &now)
+        #expect(!gate.isVoiceActive)
+        for _ in 0..<12 {
+            _ = feed(&gate, level: fan * 6, for: .milliseconds(180), from: &now)
+            #expect(gate.isVoiceActive)
+            #expect(!feed(&gate, level: fan * 1.2, for: .milliseconds(80), from: &now).contains(.voiceEnded))
+        }
+        #expect(feed(&gate, level: fan, for: .milliseconds(700), from: &now) == [.voiceEnded])
+    }
+
+    @Test func aLongSentenceWithNoGapIsNotTakenForNoise() {
+        var gate = WakeVoiceGate()
+        var now = ContinuousClock.now
+        _ = feed(&gate, level: 0.003, for: .seconds(2), from: &now)
+        #expect(feed(&gate, level: 0.1, for: .seconds(20), from: &now) == [.voiceStarted])
+    }
+
+    @Test func somebodyLouderThanASoundThatGoesOnIsANewStart() {
+        var gate = WakeVoiceGate()
+        var now = ContinuousClock.now
+        // A sound that swings too much to be taken for the room.
+        for _ in 0..<60 {
+            _ = feed(&gate, level: 0.05, for: .milliseconds(160), from: &now)
+            _ = feed(&gate, level: 0.02, for: .milliseconds(160), from: &now)
+        }
+        #expect(gate.isVoiceActive)
+        let began = now
+        guard case .voiceRose(let rise)? = feed(&gate, level: 0.15, for: .milliseconds(400), from: &now).first else {
+            Issue.record("the start was not heard")
+            return
+        }
+        #expect(rise.kind == .loudest)
+        #expect(rise.since >= began - .milliseconds(40) && rise.since <= began + .milliseconds(20))
+    }
+
     @Test func nonsenseLevelsAreIgnored() {
         var gate = WakeVoiceGate()
         var now = ContinuousClock.now

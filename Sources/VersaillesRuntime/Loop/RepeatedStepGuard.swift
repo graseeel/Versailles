@@ -63,15 +63,38 @@ enum RepeatedStepGuard {
         }
     }
 
-    /// Whether the words ask for more than one, or for it again. In doubt they do: refusing a wanted step costs more.
+    /// Whether the words ask for more than one, or for it again: a number, "outra", "de novo"; a second object ("e o
+    /// próximo", "e pro Caio"); the same thing asked twice ("abre uma aba e depois abre uma aba"); or a plural that is what
+    /// the verb acts on ("apaga os rascunhos"). A plural further on ("uma aba com os preços") says nothing of how many
+    /// tabs, and neither does one that is only written.
     static func asksForSeveral(_ request: String) -> Bool {
-        let words = words(request)
+        let words = words(request.replacingOccurrences(of: "e-mail", with: "email", options: .caseInsensitive))
         if words.contains(where: { severalWords.contains($0) || (Int($0) ?? 0) > 1 }) { return true }
-        if zip(words, words.dropFirst()).contains(where: { $0 == "de" && $1 == "novo" }) { return true }
+        let pairs = Array(zip(words, words.dropFirst()))
+        if pairs.contains(where: { $0 == "de" && $1 == "novo" || moreWords.contains($0) && oneWords.contains($1)
+            || $0 == "one" && $1 == "more" }) { return true }
+        let clauses = words.split { joiningWords.contains($0) }.map(Array.init)
+        for (index, clause) in clauses.enumerated() {
+            if index > 0, let first = clause.first {
+                if prepositions.contains(first) { return true }
+                if ["o", "a", "the"].contains(first), clause.count > 1, followingWords.contains(clause[1]) { return true }
+                let said = Set(clause.dropFirst()).subtracting(smallWords)
+                if clauses[..<index].contains(where: { $0.first == first && !said.isDisjoint(with: $0.dropFirst()) }) { return true }
+            }
+            if actsOnPlural(clause) { return true }
+        }
+        return false
+    }
+
+    /// Whether what follows the verb, before any preposition, is a plural.
+    private static func actsOnPlural(_ clause: [String]) -> Bool {
+        guard let verb = clause.first, !writingWords.contains(verb) else { return false }
+        let object = clause.dropFirst().prefix { !prepositions.contains($0) }
+        if object.contains(where: pluralWords.contains) { return true }
         // "the old drafts": English marks the plural only in the noun.
-        return words.indices.contains { index in
-            ["the", "my", "all", "his", "her", "our", "their"].contains(words[index])
-                && words[(index + 1)...].prefix(2).contains { $0.count > 3 && $0.hasSuffix("s") && !$0.hasSuffix("ss") }
+        return object.indices.contains { index in
+            ["the", "my", "his", "her", "our", "their"].contains(object[index])
+                && object[(index + 1)...].prefix(2).contains { $0.count > 3 && $0.hasSuffix("s") && !$0.hasSuffix("ss") }
         }
     }
 
@@ -88,8 +111,25 @@ enum RepeatedStepGuard {
 
     private static let severalWords: Set<String> = [
         "dois", "duas", "tres", "quatro", "cinco", "seis", "sete", "oito", "nove", "dez", "varios", "varias", "todos", "todas",
-        "ambos", "ambas", "cada", "vezes", "novamente", "outro", "outra", "outros", "outras", "mais", "vez", "os", "as", "uns", "umas",
+        "ambos", "ambas", "cada", "vezes", "novamente", "outro", "outra", "outros", "outras", "vez", "uns", "umas",
         "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "several", "both", "all", "each", "every", "times",
-        "twice", "again", "another", "more", "these", "those",
+        "twice", "again", "another", "these", "those",
     ]
+    private static let moreWords: Set<String> = ["mais", "more"]
+    private static let oneWords: Set<String> = ["um", "uma", "one"]
+    private static let pluralWords: Set<String> = ["os", "as", "esses", "essas", "estes", "estas", "meus", "minhas", "seus", "suas"]
+    private static let joiningWords: Set<String> = ["e", "depois", "and", "then"]
+    private static let followingWords: Set<String> = [
+        "proximo", "proxima", "seguinte", "segundo", "segunda", "terceiro", "terceira", "ultimo", "ultima",
+        "next", "second", "third", "last",
+    ]
+    private static let prepositions: Set<String> = [
+        "com", "de", "do", "da", "dos", "das", "em", "no", "na", "nos", "nas", "pra", "pro", "pras", "pros", "para", "por", "sobre",
+        "que", "ate", "sem", "with", "of", "in", "on", "at", "to", "for", "from", "about", "that", "called",
+    ]
+    /// What they are followed by is a text, however many things it names.
+    private static let writingWords: Set<String> = [
+        "escreve", "escreva", "escrever", "digita", "digite", "anota", "anote", "write", "type",
+    ]
+    private static let smallWords: Set<String> = prepositions.union(["o", "a", "um", "uma", "esse", "essa", "the", "an", "this", "that"])
 }

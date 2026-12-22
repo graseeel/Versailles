@@ -39,6 +39,47 @@ struct MusicFilterTests {
         heard.chunks.value = []
     }
 
+    // MARK: Who spoke
+
+    /// The words are looked up by the clock of the chunks that went out, whatever was held on the way.
+    @Test func whoSpokeIsAskedByTheTimeOfTheChunks() async throws {
+        let (filter, lane) = start()
+        await turnOn(filter, lane)
+        var clock = UtteranceClock(rate: 16_000)
+        for index in 0..<30 {
+            // Somebody speaks near the Mac in the second half only.
+            mac.canceller.voice.value.loudness = index < 15 ? 0 : 18
+            hear(lane, filter)
+        }
+        for (chunk, _) in heard.chunks.value { clock.append(chunk.data.count / 2, endingAt: chunk.hostTimeNanos) }
+        func origin(_ seconds: [Double]) -> VoiceOrigin {
+            filter.voiceOrigin(ofWordsAt: clock.times(ofSamples: seconds.map { Int($0 * 16_000) }))
+        }
+        #expect(origin([1.4, 1.6, 1.9, 2.1]) == .room)
+        #expect(origin([0.3, 0.6, 0.9]) == .loudspeaker)
+        #expect(origin([0.7, 1.1, 1.6, 1.9]) == .loudspeaker, "the whole of the words, not a part")
+        #expect(filter.voiceOrigin(ofWordsAt: nil) == .unknown)
+        let lines = mac.log.value.filter { $0.hasPrefix("voice origin=") }
+        #expect(lines.count == 4, "one for each utterance")
+        #expect(try #require(lines.first).hasPrefix("voice origin=room margin="))
+        #expect(lines.last == "voice origin=unknown margin=unknown rhythm=unknown timed=false")
+        lane.close()
+        #expect(origin([1.4, 1.6, 1.9, 2.1]) == .room, "the final comes after the microphone closes")
+        filter.lane(for: .request, emit: heard.emit).take(FakeMusicMac.heard(from: mac.time.value, frames: frames), level: 0, at: nil)
+        filter.settle()
+        #expect(origin([1.4, 1.6, 1.9, 2.1]) == .unknown, "nothing of one listening is left in the next")
+    }
+
+    @Test func theMicrophoneOfTheNameLeavesNoEvidence() async {
+        let (filter, lane) = start(.wake, cleansAtRest: true)
+        await turnOn(filter, lane)
+        mac.canceller.voice.value.loudness = 18
+        for _ in 0..<20 { hear(lane, filter) }
+        let end = heard.chunks.value.last?.chunk.hostTimeNanos ?? 0
+        #expect(filter.voiceOrigin(ofWordsAt: [end - 900_000_000, end - 600_000_000]) == .unknown)
+        lane.close()
+    }
+
     // MARK: Alignment
 
     @Test func theReferenceIsOfTheSameMomentToTheSample() async {

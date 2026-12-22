@@ -1,0 +1,179 @@
+import Foundation
+import Testing
+@testable import VersaillesMac
+
+/// The reference is noise that comes and goes, as music does; the "voice" is another one, with its own rhythm.
+@Suite("Audio: a voice in the room or the loudspeaker's")
+struct VoiceEvidenceTests {
+    private static let block = EchoCanceller.blockSize
+    private static let first: UInt64 = 5_000_000_000
+
+    private struct Noise {
+        private var state: UInt64
+        init(_ seed: UInt64) { state = seed &* 0x9E37_79B9_7F4A_7C15 | 1 }
+        mutating func next() -> Float {
+            state ^= state << 13
+            state ^= state >> 7
+            state ^= state << 17
+            return Float(state >> 40) / Float(1 << 23) - 1
+        }
+    }
+
+    private static func noise(_ blocks: Int, seed: UInt64) -> [Float] {
+        var noise = Noise(seed)
+        return (0..<(blocks * block)).map { _ in noise.next() * 0.1 }
+    }
+
+    /// When block `index` ends, and a word that starts in it.
+    private static func word(_ index: Int) -> UInt64 { first + UInt64(Double(index) * 16e6) + 8_000_000 }
+
+    private let reference = noise(200, seed: 1)
+    private let voice = noise(200, seed: 2)
+
+    /// 200 blocks out of the canceller, all sent.
+    private func evidence(
+        rest: [Float]? = nil, loudness: (Int) -> Float = { _ in 18 }, follows: Bool = false,
+        hasReference: (Int) -> Bool = { _ in true }, isKnown: Bool = true, sent: Int = 200, gapAt: Int? = nil
+    ) -> VoiceEvidence {
+        let evidence = VoiceEvidence(), rest = rest ?? voice
+        for index in 0..<200 {
+            let range = index * Self.block..<(index + 1) * Self.block
+            let played = Array(reference[range])
+            evidence.add(rest: Array(rest[range]), reference: hasReference(index) ? (played, played) : nil,
+                         voice: .init(loudness: loudness(index), restSwing: 90, referenceSwing: 90,
+                                      commonSwing: follows ? 60 : index.isMultiple(of: 2) ? 5 : -5),
+                         isKnown: isKnown)
+        }
+        for index in 0..<sent {
+            let late = gapAt.map { index >= $0 ? 0.5e9 : 0 } ?? 0
+            evidence.sent(1, endingAt: Double(Self.first) + Double(index + 1) * 16e6 + late)
+        }
+        return evidence
+    }
+
+    private let words = [60, 72, 90, 101, 115].map(word)
+
+    @Test func aVoiceOfItsOwnIsInTheRoom() throws {
+        let reading = evidence().reading(ofWordsAt: words)
+        #expect(reading.origin == .room)
+        #expect(try #require(reading.margin) > 0)
+        #expect(try #require(reading.rhythm) < VoiceEvidence.rhythm)
+    }
+
+    @Test("the reference some milliseconds later is the loudspeaker, however loud", arguments: [20, 752, 2_400, 4_700])
+    func aCopyIsTheLoudspeaker(delay: Int) {
+        let echo = reference.indices.map { $0 >= delay ? reference[$0 - delay] * 0.5 : 0 }
+        #expect(evidence(rest: echo).reading(ofWordsAt: words).origin == .loudspeaker)
+        // Half hidden under something else.
+        let covered = echo.indices.map { echo[$0] + voice[$0] * 0.5 }
+        #expect(evidence(rest: covered).reading(ofWordsAt: words).origin == .loudspeaker)
+    }
+
+    @Test func theRhythmOfTheReferenceIsTheLoudspeaker() {
+        #expect(evidence(follows: true).reading(ofWordsAt: words).origin == .loudspeaker)
+    }
+
+    @Test("one quiet word is enough: a video goes on with what the person started", arguments: [[60, 72], [90, 101]])
+    func everyWordCounts(quiet: [Int]) {
+        let evidence = evidence(loudness: { block in quiet.contains { abs(block - $0) < 12 } ? 3 : 18 })
+        #expect(evidence.reading(ofWordsAt: words).origin == .loudspeaker)
+        let others = quiet == [60, 72] ? [90, 101, 115] : [60, 72, 84]
+        #expect(evidence.reading(ofWordsAt: others.map(Self.word)).origin == .room)
+    }
+
+    @Test func aPauseBetweenWordsIsNotJudged() {
+        let evidence = evidence(loudness: { (75..<115).contains($0) ? 1 : 18 })
+        #expect(evidence.reading(ofWordsAt: [50, 60, 118, 130, 142].map(Self.word)).origin == .room)
+    }
+
+    /// A recognizer places the first word up to 0.4 s early, and the end of the last one in the silence after it.
+    @Test func theSilenceARecognizerTakesForAWordDoesNotCount() {
+        let evidence = evidence(loudness: { (60..<104).contains($0) ? 18 : 1 })
+        #expect(evidence.reading(ofWordsAt: [38, 74, 90, 116].map(Self.word)).origin == .room)
+        #expect(evidence.reading(ofWordsAt: [60, 74, 90, 108, 125].map(Self.word)).origin == .loudspeaker, "a word nobody near said")
+    }
+
+    /// A loud vowel over it, a thousand times stronger, hides nothing.
+    @Test func aFaintCopyUnderALoudVowelIsStillACopy() {
+        let rest = reference.indices.map { sample in
+            (sample >= 752 ? reference[sample - 752] * 0.01 : 0) + 0.5 * sin(2 * .pi * 250 * Float(sample % 16_000) / 16_000)
+        }
+        #expect(evidence(rest: rest).reading(ofWordsAt: words).origin == .loudspeaker)
+    }
+
+    @Test("without what it takes to tell, it does not tell")
+    func unknown() {
+        #expect(evidence().reading(ofWordsAt: []) == .unknown)
+        #expect(evidence(isKnown: false).reading(ofWordsAt: words) == .unknown, "a room not known yet")
+        #expect(evidence(hasReference: { $0 % 5 != 0 }).reading(ofWordsAt: words) == .unknown)
+        #expect(evidence(hasReference: { $0 != 80 }).reading(ofWordsAt: words).origin == .room, "one block is no loss")
+        #expect(evidence(sent: 95).reading(ofWordsAt: words) == .unknown, "the last word did not go out yet")
+        #expect(evidence(gapAt: 85).reading(ofWordsAt: words) == .unknown, "audio is missing in the middle")
+        #expect(evidence().reading(ofWordsAt: [Self.first - 1_000_000_000] + words) == .unknown, "from before it listened")
+        #expect(evidence().reading(ofWordsAt: words + [400, 412].map(Self.word)) == .unknown)
+        let cleared = evidence()
+        cleared.clear()
+        #expect(cleared.reading(ofWordsAt: words) == .unknown)
+    }
+
+    @Test func itKeepsNoMoreThanItNeeds() {
+        let evidence = VoiceEvidence(), sound = [Float](repeating: 0.01, count: Self.block)
+        for index in 0..<4_000 {
+            evidence.add(rest: sound, reference: (sound, sound), voice: .init(loudness: 18), isKnown: true)
+            evidence.sent(1, endingAt: Double(Self.first) + Double(index + 1) * 16e6)
+        }
+        #expect(evidence.reading(ofWordsAt: [100, 112].map(Self.word)) == .unknown, "a minute ago")
+        #expect(evidence.reading(ofWordsAt: [3_900, 3_912].map(Self.word)) != .unknown)
+    }
+
+    // MARK: With the canceller
+
+    /// Somebody speaks from 4 s to 5 s, in the room or out of the loudspeaker; the room may change just before it.
+    private func heard(inTheRoom: Bool, roomChanges: Bool) -> VoiceEvidence.Reading {
+        let blocks = 375, count = blocks * Self.block
+        var noise = Noise(7)
+        let spoken: (Int) -> Float = { sample in
+            let t = Float(sample) / 16_000
+            guard t >= 4, t < 5 else { return 0 }
+            let syllable = 0.2 + max(0, sin(2 * .pi * 3.3 * t))
+            return (1...24).reduce(0) { $0 + 0.012 * syllable * sin(2 * .pi * (150 + 20 * sin(3 * t)) * Float($1) * t + Float($1 * $1)) }
+        }
+        var played = [Float](repeating: 0, count: count), smooth: Float = 0
+        for sample in 0..<count {
+            smooth = 0.6 * smooth + 0.4 * noise.next()
+            played[sample] = smooth * 0.2 * (1 + 0.7 * sin(Float(sample) / 5_300)) * (sample < 64_000 ? 1 : 0.3)
+            if !inTheRoom { played[sample] += spoken(sample) }
+        }
+        var paths = [(at: 752, size: Float(0.5))], others = [(at: 790, size: Float(-0.9))]
+        for step in 1..<50 {
+            paths.append((752 + step * 29, 0.2 * exp(-Float(step) / 14) * noise.next()))
+            others.append((790 + step * 31, 0.4 * exp(-Float(step) / 14) * noise.next()))
+        }
+        var microphone = [Float](repeating: 0, count: count)
+        for sample in 0..<count {
+            for path in roomChanges && sample > 66_000 ? others : paths where sample >= path.at {
+                microphone[sample] += path.size * played[sample - path.at]
+            }
+            microphone[sample] += 0.0005 * noise.next() + (inTheRoom ? spoken(sample) : 0)
+        }
+        let evidence = VoiceEvidence()
+        let speech = CleanSpeech(room: EchoRoom(EchoCanceller()), rehearses: false, evidence: evidence)
+        var sent = 0
+        for index in 0..<blocks {
+            let range = index * Self.block..<(index + 1) * Self.block, reference = Array(played[range])
+            sent += speech.take(.init(microphone: Array(microphone[range]), reference: (reference, reference), volume: 1)).count
+        }
+        evidence.sent(sent, endingAt: Double(Self.first) + Double(sent) * 16e6)
+        // The echo comes 47 ms after what was played.
+        return evidence.reading(ofWordsAt: [4.1, 4.3, 4.5, 4.7, 4.95].map { Self.first + UInt64($0 * 1e9) })
+    }
+
+    @Test func somebodySpeaksOverTheMusic() {
+        #expect(heard(inTheRoom: true, roomChanges: false).origin == .room)
+    }
+
+    @Test("the loudspeaker speaks, in a room the canceller knows and in one that just changed", arguments: [false, true])
+    func theLoudspeakerSpeaks(roomChanges: Bool) {
+        #expect(heard(inTheRoom: false, roomChanges: roomChanges).origin == .loudspeaker)
+    }
+}

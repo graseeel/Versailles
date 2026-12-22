@@ -44,6 +44,20 @@ public final class AppleSpeechSession: SpeechToTextSession, @unchecked Sendable 
         var accumulator = AppleTranscriptAccumulator()
         /// The last partial published, so a range finalized with the words it already had is not repeated.
         var lastPublished = ""
+        /// When the audio of the current utterance was heard: its analysis counts from zero.
+        var heardAt: UtteranceClock
+
+        /// Of the words so far (`Transcript.wordTimes`).
+        var wordTimes: [UInt64]? {
+            heardAt.times(ofSamples: accumulator.wordMarks.map { Int($0 * heardAt.rate) })
+        }
+    }
+
+    /// Words as they come, each with its time in the audio.
+    private static var preset: SpeechTranscriber.Preset {
+        var preset = SpeechTranscriber.Preset.progressiveTranscription
+        preset.attributeOptions.insert(.audioTimeRange)
+        return preset
     }
 
     private let speechLocale: Locale
@@ -56,7 +70,7 @@ public final class AppleSpeechSession: SpeechToTextSession, @unchecked Sendable 
     private let finalizeTimeout: Duration
 
     private let lock = NSLock()
-    private var state = State()
+    private var state: State
 
     private func withState<T>(_ body: (inout State) throws -> T) rethrows -> T {
         lock.lock()
@@ -81,7 +95,7 @@ public final class AppleSpeechSession: SpeechToTextSession, @unchecked Sendable 
         self.finalizeTimeout = finalizeTimeout
         let speechLocale = Locale(identifier: AppleSpeechLocales.speechIdentifier(forBCP47: locale))
         self.speechLocale = speechLocale
-        let transcriber = SpeechTranscriber(locale: speechLocale, preset: .progressiveTranscription)
+        let transcriber = SpeechTranscriber(locale: speechLocale, preset: Self.preset)
         let analyzer = SpeechAnalyzer(modules: [transcriber])
 
         let supported = await SpeechTranscriber.supportedLocales
@@ -97,6 +111,7 @@ public final class AppleSpeechSession: SpeechToTextSession, @unchecked Sendable 
         // in the safe interleaved Int16 shape the analyzer recommends.
         let target = PCMBufferDecoder.safeAnalyzerFormat(for: resolved)
         self.targetFormat = target
+        state = State(heardAt: UtteranceClock(rate: target.sampleRate))
 
         do {
             try await analyzer.prepareToAnalyze(in: target)
@@ -169,25 +184,28 @@ public final class AppleSpeechSession: SpeechToTextSession, @unchecked Sendable 
 
     private func makePartial(from result: SpeechTranscriber.Result, epoch: UInt64) -> Transcript? {
         let range = String(result.text.characters)
-        guard let (id, started, text) = withState({ state -> (UUID, Date, String)? in
+        let words = result.text.runs.compactMap(\.audioTimeRange).filter { $0.isValid && !$0.isIndefinite }
+            .map { $0.start.seconds..<max($0.start.seconds, $0.end.seconds) }
+        guard let (id, started, text, wordTimes) = withState({ state -> (UUID, Date, String, [UInt64]?)? in
             guard state.analysisEpoch == epoch, !state.cancelled, !state.failed else { return nil }
-            let text = state.accumulator.ingest(range, isFinal: result.isFinal)
+            let text = state.accumulator.ingest(range, isFinal: result.isFinal, words: words)
             guard !text.isEmpty, text != state.lastPublished else { return nil }
             state.lastPublished = text
-            return (state.utteranceID, state.startedAt, text)
+            return (state.utteranceID, state.startedAt, text, state.wordTimes)
         }) else {
             return nil
         }
-        return makeTranscript(id: id, started: started, text: text, isFinal: false)
+        return makeTranscript(id: id, started: started, text: text, isFinal: false, wordTimes: wordTimes)
     }
 
     /// Emits the utterance's final (its whole text) and rotates the identity for the next one: NOW, when
     /// the final is emitted, not lazily on the next append, where a late final would be born with the next ID.
     private func publishFinal() {
-        guard let (id, started, text) = withState({ state -> (UUID, Date, String)? in
+        guard let (id, started, text, wordTimes) = withState({ state -> (UUID, Date, String, [UInt64]?)? in
             guard !state.cancelled, !state.failed else { return nil }
             let text = state.accumulator.current
-            let snapshot = (state.utteranceID, state.startedAt, text)
+            let snapshot = (state.utteranceID, state.startedAt, text, state.wordTimes)
+            state.heardAt.removeAll()
             state.accumulator.reset()
             state.lastPublished = ""
             state.utteranceID = UUID()
@@ -198,10 +216,10 @@ public final class AppleSpeechSession: SpeechToTextSession, @unchecked Sendable 
             return
         }
         guard !text.isEmpty else { return }
-        continuation.yield(makeTranscript(id: id, started: started, text: text, isFinal: true))
+        continuation.yield(makeTranscript(id: id, started: started, text: text, isFinal: true, wordTimes: wordTimes))
     }
 
-    private func makeTranscript(id: UUID, started: Date, text: String, isFinal: Bool) -> Transcript {
+    private func makeTranscript(id: UUID, started: Date, text: String, isFinal: Bool, wordTimes: [UInt64]? = nil) -> Transcript {
         Transcript(
             id: id,
             text: text,
@@ -210,7 +228,8 @@ public final class AppleSpeechSession: SpeechToTextSession, @unchecked Sendable 
             confidence: nil,
             startedAt: started,
             updatedAt: Date(),
-            providerID: providerRawID
+            providerID: providerRawID,
+            wordTimes: wordTimes
         )
     }
 
@@ -234,6 +253,7 @@ public final class AppleSpeechSession: SpeechToTextSession, @unchecked Sendable 
         guard let input = AnalyzerInputBuilder.input(from: chunk, format: targetFormat) else {
             throw VersaillesError.invalidInput("Could not decode audio chunk for SpeechAnalyzer")
         }
+        withState { $0.heardAt.append(Int(input.buffer.frameLength), endingAt: chunk.hostTimeNanos) }
         inputContinuation.yield(input)
     }
 
@@ -383,7 +403,7 @@ public final class AppleSpeechSession: SpeechToTextSession, @unchecked Sendable 
         //    hangs), so build fresh instances and prepare them first.
         let activeNow = withState { !$0.cancelled && !$0.failed }
         guard activeNow else { return }
-        let newTranscriber = SpeechTranscriber(locale: speechLocale, preset: .progressiveTranscription)
+        let newTranscriber = SpeechTranscriber(locale: speechLocale, preset: Self.preset)
         let newAnalyzer = SpeechAnalyzer(modules: [newTranscriber])
         do {
             try await newAnalyzer.prepareToAnalyze(in: targetFormat)

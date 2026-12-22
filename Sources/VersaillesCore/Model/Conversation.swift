@@ -43,6 +43,10 @@ public struct Transcript: Hashable, Codable, Sendable {
     /// These words hold what the turn just before already did, because it ran while they were still being said ("pausa a
     /// música", then "… quando acabar"): the request is whole, and that part is not done again.
     public var continuesLastAction = false
+    /// When each word started, and then when the last one ended, on the clock of `AudioChunk.hostTimeNanos`; nil when the
+    /// recognizer does not say. A word's time may have the pause before it. Only good while the audio is fresh: never
+    /// written down.
+    public var wordTimes: [UInt64]?
 
     /// `origin`: when not given, the keyboard provider's text is typed and anything else is overheard speech.
     public init(
@@ -59,7 +63,8 @@ public struct Transcript: Hashable, Codable, Sendable {
         conversation: ConversationSound? = nil,
         endsSegment: Bool = false,
         soundWhileSaid: Bool? = nil,
-        isJudgedRequest: Bool = false
+        isJudgedRequest: Bool = false,
+        wordTimes: [UInt64]? = nil
     ) {
         self.id = id
         self.text = text
@@ -75,6 +80,7 @@ public struct Transcript: Hashable, Codable, Sendable {
         self.conversation = conversation
         self.soundWhileSaid = soundWhileSaid
         self.isJudgedRequest = isJudgedRequest
+        self.wordTimes = wordTimes
     }
 
     /// The person called the assistant for these words, so they are a request whatever their first word: a deliberate

@@ -214,7 +214,8 @@ final class AppComposition {
                 }
                 let controller = InvocationPanelController(
                     model: invocationModel,
-                    voice: await InvocationVoiceAdapter(pipeline: pipeline),
+                    // The panel opened because the person called: what it hears is a request, not side conversation.
+                    voice: CalledVoice(await InvocationVoiceAdapter(pipeline: pipeline), origin: .shortcut),
                     coordinator: InvocationCoordinatorAdapter(session: current),
                     present: { [weak self] in
                         self?.invocationWindow.show(

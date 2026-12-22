@@ -10,6 +10,8 @@ import VersaillesProviders
 /// The router asks, in order:
 /// 1. `addressed` (noul) — is this for me? (only when addressed is uncertain)
 /// 2. `route` (choice) — local_command / agent_task / not_for_me
+///    A request made with the shortcut or the keyboard (`RequestOrigin.isDeliberate`) is for the assistant by
+///    construction: (1) is not asked and `not_for_me` is not offered, so the model cannot drop it as conversation.
 /// 3. `target_box` (box) — only for screenshot-guided utterances
 ///
 /// Evidence: the utterance text (`utterance`), the serialized snapshot
@@ -98,23 +100,26 @@ public struct DecisionBatchBuilder: Sendable {
         }
 
         var questions: [String: DecisionQuestion] = [:]
-        if needsAddressedCheck {
+        let deliberate = transcript.origin.isDeliberate
+        if needsAddressedCheck, !deliberate {
             questions[QuestionKey.addressed] = DecisionQuestion(
                 instructions: "The speaker's utterance in `utterance` is directly addressed to a desktop assistant named Versailles (a wake word, a command, or a question for it) rather than side conversation, a citation, or speech to someone else.",
                 criteria: "Respond with a calibrated probability that the utterance is addressed to the assistant.",
                 kind: .noul
             )
         }
+        var routeInstructions = "Classify the utterance in `utterance`: local_command = one instant command with a single clear target; agent_task = open-ended, multi-step, or needs composing text"
+        var routeOptions = [
+            ChoiceOption(key: RouteOption.localCommand, label: "One instant command with a single clear target"),
+            ChoiceOption(key: RouteOption.agentTask, label: "Open-ended or multi-step task, or text to compose"),
+        ]
+        if !deliberate {
+            routeInstructions += "; not_for_me = conversational, cited, or addressed to someone else"
+            routeOptions.append(ChoiceOption(key: RouteOption.notForMe, label: "Not addressed to the assistant"))
+        }
         questions[QuestionKey.route] = DecisionQuestion(
-            instructions: "Classify the utterance in `utterance`: local_command = one instant command with a single clear target; agent_task = open-ended, multi-step, or needs composing text; not_for_me = conversational, cited, or addressed to someone else.",
-            kind: .choice(
-                options: [
-                    ChoiceOption(key: RouteOption.localCommand, label: "One instant command with a single clear target"),
-                    ChoiceOption(key: RouteOption.agentTask, label: "Open-ended or multi-step task, or text to compose"),
-                    ChoiceOption(key: RouteOption.notForMe, label: "Not addressed to the assistant"),
-                ],
-                allowNone: false
-            )
+            instructions: routeInstructions + ".",
+            kind: .choice(options: routeOptions, allowNone: false)
         )
         if needsTargetBox, screenImage != nil {
             questions[QuestionKey.targetBox] = DecisionQuestion(

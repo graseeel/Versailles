@@ -98,7 +98,7 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
     private let axMessagingTimeout: Float
     /// How long `perform` waits for the app to answer the action itself. Longer than reads: a timeout is never
     /// repeated and is reported as "may have worked", so a slow button ("Nova nota") would otherwise look
-    /// like a failure (orchestrator, 20/12/2026). Reads before the action keep `axMessagingTimeout`.
+    /// like a failure. Reads before the action keep `axMessagingTimeout`.
     private static let actionMessagingTimeout: Float = 0.4
     private let maximumScanNodes: Int
     private let logSink: any LogSink
@@ -600,6 +600,37 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         return readFocusedElement(applicationElement: application, attributes: attributes).map {
             ScreenElement(draft: $0.draft, app: app)
         }
+    }
+
+    public func focusedElementBeside(_ approved: ScreenElement) async throws -> ScreenElement? {
+        guard let app = approved.app, app.pid != ownProcessID, environment.isProcessTrusted() else { return nil }
+        let handle = state.read { value -> AXUIElement? in
+            value.pinned.first(where: { $0.recorded.id == approved.id })?.handle ?? value.handles[approved.id]
+        }
+        guard let handle else { return nil }
+        let application = AXUIElementCreateApplication(app.pid)
+        applyMessagingTimeout(to: application)
+        let attributes = AXAttributeReader(
+            messagingTimeout: axMessagingTimeout,
+            timeBudget: AccessibilityTimeBudget(
+                limitNanoseconds: Self.writtenFieldReadNanoseconds, nowNanoseconds: nowNanoseconds
+            )
+        )
+        // A sheet, a dialog, a popover or a menu over the window is somewhere else.
+        func window(of element: AXUIElement) -> AXUIElement? {
+            var current: AXUIElement? = element
+            for _ in 0..<60 {
+                guard let found = current else { return nil }
+                if let role = attributes.string(found, "AXRole"),
+                   ["AXWindow", "AXSheet", "AXDrawer", "AXPopover", "AXMenu"].contains(role) { return found }
+                current = attributes.element(found, "AXParent")
+            }
+            return nil
+        }
+        guard let focused = readFocusedElement(applicationElement: application, attributes: attributes),
+              let mine = window(of: handle), let theirs = window(of: focused.handle), CFEqual(mine, theirs)
+        else { return nil }
+        return ScreenElement(draft: focused.draft, app: app)
     }
 
     /// This reader reads a field again after writing (N3).

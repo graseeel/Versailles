@@ -30,7 +30,7 @@ private struct Titles {
     static var results: AccessibilitySnapshot {
         var titles = Titles()
         titles.add("a", "Receita de bolo de fubá na panela 19 minutos", y: 217)
-        titles.add("list", "Todas as receitas de bolo reunidas", y: 420, height: 24)
+        titles.add("list", "Mix de receitas de bolo reunidas", y: 420, height: 24)
         titles.add("b", "Bolo de cenoura sem forno 1 hora e 5 minutos", y: 620, height: 23)
         titles.add("c", "Pão de queijo em três passos 4 minutos e 30 segundos", y: 751, height: 23)
         titles.add("below", "Cocada cremosa de colher 8 minutos", y: 973, height: 0)

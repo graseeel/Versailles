@@ -319,7 +319,8 @@ struct InvocationPanelControllerTests {
             screen: FakeScreenSource(), accessibility: FakeAccessibilityReader(),
             input: FakeInputDriver(), applications: apps, microphone: FakeAudioInput(),
             speakers: FakeAudioOutput(), overlay: FakeOverlay(),
-            installedApplications: catalog, confirmationPreferences: InMemoryConfirmationPreferencesStore())
+            installedApplications: catalog, confirmationPreferences: InMemoryConfirmationPreferencesStore(),
+            mediaPlayback: FakeMediaPlayback())
         let session = SessionCoordinator(dependencies: .init(
             router: await RoutingServices(registry: ProviderRegistry(), applications: catalog).makeRouter(),
             gate: gate,

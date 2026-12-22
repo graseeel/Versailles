@@ -64,11 +64,12 @@ private struct Fixture {
 
     func assembly(tree: AccessibilitySnapshot = snapshot, screen: FakeScreenSource = FakeScreenSource(),
                   observer: (any Observer)? = nil,
-                  enrichment: any StepGateContextEnrichmentProvider = SessionGateEnrichment(readClipboard: { nil }))
-        -> SessionAssembly {
+                  enrichment: any StepGateContextEnrichmentProvider = SessionGateEnrichment(readClipboard: { nil }),
+                  playing: Bool = false) -> SessionAssembly {
         SessionAssembly(screen: screen, accessibility: FakeAccessibilityReader(snapshots: [tree]),
             input: input, applications: apps, microphone: microphone, speakers: FakeAudioOutput(), overlay: overlay,
-            observer: observer, gateEnrichment: enrichment, confirmationPreferences: InMemoryConfirmationPreferencesStore())
+            observer: observer, gateEnrichment: enrichment, confirmationPreferences: InMemoryConfirmationPreferencesStore(),
+            mediaPlayback: FakeMediaPlayback(playing: playing))
     }
 
     func connectChatGPT() async throws {
@@ -427,7 +428,7 @@ struct AppShellTests {
             input: fixture.input, applications: fixture.apps, microphone: fixture.microphone,
             speakers: FakeAudioOutput(), overlay: fixture.overlay, acceptsInput: { event, point in
                 event != .mouseClicked || NotchOverlay.clickInterrupts(point, panel: panel, primaryTop: 800)
-            }, confirmationPreferences: InMemoryConfirmationPreferencesStore())
+            }, confirmationPreferences: InMemoryConfirmationPreferencesStore(), mediaPlayback: FakeMediaPlayback())
         let now = Date()
         let input = AsyncStream<MacUserInputEvent> { continuation in
             continuation.yield(.mouseClicked(point: Point(x: -300, y: 150)))
@@ -455,7 +456,7 @@ struct AppShellTests {
         let input = SessionTestInput()
         let assembly = SessionAssembly(screen: FakeScreenSource(), accessibility: FakeAccessibilityReader(snapshots: [snapshot]),
             input: input, applications: fixture.apps, microphone: fixture.microphone,
-            speakers: FakeAudioOutput(), overlay: fixture.overlay)
+            speakers: FakeAudioOutput(), overlay: fixture.overlay, mediaPlayback: FakeMediaPlayback())
         let journal = ActionJournal()
         for count in 1...2 {
             let executor = SessionTestExecutor()
@@ -519,6 +520,20 @@ struct AppShellTests {
         }
         await session.stop()
         #expect(await assembly.journal.count() == 0)
+    }
+
+    @Test(arguments: [false, true])
+    func stopWordPausesTheMediaOnlyWhenSomethingIsPlaying(playing: Bool) async throws {
+        let fixture = try Fixture()
+        defer { fixture.clean() }
+        let assembly = fixture.assembly(playing: playing)
+        let session = try assembly.makeSession(router: await RoutingServices(registry: ProviderRegistry()).makeRouter(),
+            speech: FakeSpeechToText(), synthesis: nil, silent: true, events: EventBus())
+        await session.start()
+        #expect(await TurnCompletion.run(transcript("para"), using: session) == playing)
+        await session.stop()
+        #expect(await assembly.journal.last()?.redactedLine == (playing ? "press media-play-pause" : nil))
+        #expect(fixture.input.recordedPrimitives().isEmpty != playing)
     }
 
     @Test func defaultObserverIsTheOfficialScreenObserverAndFeedsTheCoordinator() async throws {
@@ -2060,7 +2075,8 @@ struct AppShellPanelTests {
         let driver = CGEventInputDriver()
         let assembly = SessionAssembly(screen: FakeScreenSource(), accessibility: FakeAccessibilityReader(snapshots: [snapshot]),
             input: driver, applications: fixture.apps, microphone: fixture.microphone,
-            speakers: FakeAudioOutput(), overlay: fixture.overlay, confirmationPreferences: InMemoryConfirmationPreferencesStore())
+            speakers: FakeAudioOutput(), overlay: fixture.overlay, confirmationPreferences: InMemoryConfirmationPreferencesStore(),
+            mediaPlayback: FakeMediaPlayback())
         let router = await RoutingServices(registry: ProviderRegistry()).makeRouter()
         #expect(!driver.isMonitoringActive)
 

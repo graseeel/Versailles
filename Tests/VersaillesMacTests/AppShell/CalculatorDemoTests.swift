@@ -35,7 +35,8 @@ struct CalculatorDemoTests {
             microphone: FakeAudioInput(),
             speakers: FakeAudioOutput(),
             overlay: FakeOverlay(),
-            installedApplications: catalog, confirmationPreferences: InMemoryConfirmationPreferencesStore()
+            installedApplications: catalog, confirmationPreferences: InMemoryConfirmationPreferencesStore(),
+            mediaPlayback: FakeMediaPlayback()
         )
     }
 

@@ -188,6 +188,16 @@ public final class FakeAudioInput: AudioInput, @unchecked Sendable {
     }
 }
 
+/// What the Mac is playing, as the test says it: silent unless told otherwise. Nothing is read or heard.
+public struct FakeMediaPlayback: MediaPlaybackProbing {
+    private let playing: Bool
+
+    public init(playing: Bool = false) { self.playing = playing }
+
+    public func isAudioPlaying() async -> Bool? { playing }
+    public func isAnySoundPlaying() async -> Bool? { playing }
+}
+
 /// An audio output fake that records every chunk it plays.
 public final class FakeAudioOutput: AudioOutput, @unchecked Sendable {
     private struct State {

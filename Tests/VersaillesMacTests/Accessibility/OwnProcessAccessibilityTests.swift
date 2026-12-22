@@ -179,7 +179,8 @@ private let query = AccessibilityQuery(app: nil, maxElements: 80, maxDepth: 16, 
     let apps = FakeApplicationController()
     let assembly = SessionAssembly(screen: FakeScreenSource(), accessibility: reader, input: FakeInputDriver(),
         applications: apps, microphone: FakeAudioInput(), speakers: FakeAudioOutput(),
-        overlay: FakeOverlay(defaultConfirmationResponse: false), confirmationPreferences: InMemoryConfirmationPreferencesStore())
+        overlay: FakeOverlay(defaultConfirmationResponse: false), confirmationPreferences: InMemoryConfirmationPreferencesStore(),
+        mediaPlayback: FakeMediaPlayback())
     let session = try assembly.makeSession(router: await RoutingServices(registry: ProviderRegistry()).makeRouter(),
         speech: FakeSpeechToText(), synthesis: FakeTextToSpeech(), silent: true, events: EventBus())
     await session.start()

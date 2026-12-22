@@ -335,6 +335,8 @@ public struct SessionAssembly: Sendable {
     /// The confirmation preferences the gate reads at every step: the app's defaults in production, an
     /// in-memory store in tests (so no test reads the machine's settings).
     let confirmationPreferences: any ConfirmationPreferencesStore
+    /// Whether the Mac is playing sound: Core Audio in the app, a fixed answer in tests.
+    private let mediaPlayback: any MediaPlaybackProbing
 
     /// Replaces the microphone-permission question of the stop-only microphone when the audio does not come
     /// from a device (agent test mode with a recording).
@@ -348,7 +350,9 @@ public struct SessionAssembly: Sendable {
                 installedApplications: (any FastPathApplicationResolving)? = nil,
                 acceptsInput: @escaping @MainActor @Sendable (UserInputEvent, Point?) -> Bool = { _, _ in true },
                 confirmationPreferences: any ConfirmationPreferencesStore = UserDefaultsConfirmationPreferencesStore(),
-                mayOpenStopMicrophone: (@Sendable () -> Bool)? = nil) {
+                mayOpenStopMicrophone: (@Sendable () -> Bool)? = nil,
+                mediaPlayback: any MediaPlaybackProbing = CoreAudioPlaybackProbe()) {
+        self.mediaPlayback = mediaPlayback
         self.mayOpenStopMicrophone = mayOpenStopMicrophone
         self.confirmationPreferences = confirmationPreferences
         let selected = observer ?? ScreenObserver(accessibilityReader: accessibility, screenSource: screen,
@@ -406,7 +410,7 @@ public struct SessionAssembly: Sendable {
             userActivity: filtered, gateContextEnrichmentProvider: gateEnrichment,
             diagnostics: { ShortcutTrace.log($0) }, frontWaiter: WorkspaceFrontApplicationWaiter(),
             newItemMenuProbe: AXNewItemMenuProbe(), stopListener: stopListener,
-            mediaPlayback: CoreAudioPlaybackProbe()),
+            mediaPlayback: mediaPlayback),
             configuration: .init(silentMode: silent, reopenListeningOnAsk: reopenListeningOnAsk,
                                  answerShortcut: answerShortcut),
             applicationResolver: installedApplications)

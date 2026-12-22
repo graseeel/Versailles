@@ -580,7 +580,9 @@ public final class NotchOverlay: Overlay {
         }
         lastAnchor = layout.anchor
         var desired = detail == nil ? state.pillWidth : max(state.pillWidth, 350)
-        if state == .error || Self.isQuestion(state, detail) { desired = 396 + controls.width }
+        if state == .error || Self.isQuestion(state, detail) {
+            desired = DobraLayout.messageWidth(detail ?? "", controls: controls, least: 396 + controls.width)
+        }
         if case .confirmation(let summary) = controls {
             let font = NSFont.systemFont(ofSize: 15, weight: .semibold)
             let labelWidth = (summary as NSString).size(withAttributes: [.font: font]).width

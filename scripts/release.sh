@@ -167,6 +167,14 @@ report() {
     fi
 }
 
+# A development profile lists the devices it was made for. Its contents are never printed.
+profile_names_no_device() {
+    # Relative paths start where package-app.sh reads them.
+    profile=$(cd "$ROOT" && security cms -D -i "$1" 2>/dev/null) || return 1
+    printf '%s\n' "$profile" | plutil -extract TeamIdentifier xml1 -o - - >/dev/null 2>&1 || return 1
+    ! printf '%s\n' "$profile" | plutil -extract ProvisionedDevices xml1 -o - - >/dev/null 2>&1
+}
+
 check_prerequisites() {
     for tool in swift xcrun codesign security spctl hdiutil ditto shasum plutil; do
         if command -v "$tool" >/dev/null 2>&1; then found=0; else found=1; fi
@@ -196,6 +204,12 @@ check_prerequisites() {
     fi
     report "$found" "Developer ID Application signing identity" \
         "Set VERSAILLES_SIGN_IDENTITY to one that is installed in the keychain (see docs/publicar-versao.md)."
+
+    if [ -n "${VERSAILLES_PROVISION_PROFILE:-}" ]; then
+        if profile_names_no_device "$VERSAILLES_PROVISION_PROFILE"; then found=0; else found=1; fi
+        report "$found" "provisioning profile for distribution" \
+            "VERSAILLES_PROVISION_PROFILE cannot be read or lists devices, and it would travel inside the app. Use a Developer ID profile or unset it."
+    fi
 
     # Asks Apple for the history of submissions: it proves the profile works and uploads nothing.
     if xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" >/dev/null 2>&1; then found=0; else found=1; fi
@@ -276,8 +290,9 @@ verify_bundle() {
         esac
     done <"$WORK/required.txt"
 
-    if LC_ALL=C grep -aF -- "$HOME/" "$bin" >/dev/null; then
-        echo "[release] WARNING: the binary still contains paths under your home folder (they show the account name)."
+    # Such a path shows the account name to everyone who downloads the app.
+    if LC_ALL=C grep -raF -- "$HOME/" "$app" >/dev/null; then
+        fail "the app contains a path under your home folder"
     fi
 
     codesign --verify --deep --strict "$app" || fail "the app signature does not verify"

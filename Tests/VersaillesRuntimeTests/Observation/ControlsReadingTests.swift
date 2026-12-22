@@ -24,7 +24,11 @@ struct ControlsReadingTests {
         let prepared = PortableLock(initialState: 0)
         func prepareCapture(_ config: CaptureConfiguration) async { prepared.withLock { $0 += 1 } }
         let onCapture: @Sendable () async -> Void
-        init(onCapture: @escaping @Sendable () async -> Void = {}) { self.onCapture = onCapture }
+        let isCaptureAllowed: Bool
+        init(allowed: Bool = true, onCapture: @escaping @Sendable () async -> Void = {}) {
+            isCaptureAllowed = allowed
+            self.onCapture = onCapture
+        }
         func displays() async throws -> [DisplayInfo] { [] }
         func capture(_ config: CaptureConfiguration) async throws -> ScreenFrame {
             captures.withLock { $0 += 1 }
@@ -83,6 +87,22 @@ struct ControlsReadingTests {
         #expect(screen.captures.withLock { $0 } == 0)
         #expect(try await observer.currentObservation().image != nil)
         #expect(try await clock.run { try await observer.reobserveDetailed(after: .wait(milliseconds: 0)) }.update.image != nil)
+    }
+
+    @Test func whereNoPictureIsAllowedNoneIsTriedNorMissed() async throws {
+        let reader = FakeAccessibilityReader(snapshots: [Self.page()], frontmost: Self.app)
+        let screen = Screen(allowed: false)
+        let clock = SteppedObservationClock()
+        let observer = Self.observer(reader, screen, clock: clock)
+        #expect(try await observer.currentObservation().image == nil)
+        let after = try await clock.run { try await observer.reobserveDetailed(after: .wait(milliseconds: 0), picture: false) }
+        #expect(after.update.snapshot.elements.count == 2)
+        let read = reader.recordedQueries().count
+        // A model is about to be asked: with no picture to wait for, the screen just read is the one it gets.
+        let whole = try await observer.currentDetailedObservation()
+        #expect(whole.generation == after.generation && whole.update.image == nil && whole.measurement.reusedSnapshot)
+        #expect(reader.recordedQueries().count == read)
+        #expect(screen.captures.withLock { $0 } == 0)
     }
 
     @Test func theControlsAreReadAgainWhateverIsAtHand() async throws {

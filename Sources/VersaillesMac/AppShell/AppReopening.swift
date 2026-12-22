@@ -1,0 +1,77 @@
+import AppKit
+import SwiftUI
+import VersaillesCore
+import VersaillesRuntime
+
+/// Quits and opens the app again. A small shell waits for this process to end first: two copies at once would
+/// dispute the shortcut.
+@MainActor
+enum AppReopening {
+    /// Waits up to ten seconds for `$0` to end, then runs `$2` on `$1`. The path is an argument, never part of the script.
+    nonisolated static let script = "i=0; while kill -0 \"$0\" 2>/dev/null && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done; exec \"$2\" \"$1\""
+
+    nonisolated static func waiter(pid: Int32, bundle: URL, opener: String = "/usr/bin/open") -> Process {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", script, String(pid), bundle.path(percentEncoded: false), opener]
+        return process
+    }
+
+    /// False when it cannot be done, and then nothing was closed.
+    static func reopen() -> Bool {
+        let bundle = Bundle.main.bundleURL
+        guard bundle.pathExtension == "app",
+              (try? waiter(pid: ProcessInfo.processInfo.processIdentifier, bundle: bundle).run()) != nil else { return false }
+        NSApp.terminate(nil)
+        return true
+    }
+}
+
+/// What a permission that is off needs from the person.
+enum PermissionHelp {
+    static func text(for item: PermissionItemState, asked: Bool,
+                     preferredLanguages: [String] = Locale.preferredLanguages) -> String? {
+        func say(_ pt: String, _ en: String) -> String { appText(pt, en, preferredLanguages: preferredLanguages) }
+        let turnOn = say("Ligue o Versailles em Privacidade e Segurança › \(item.panelName).",
+                         "Turn on Versailles in Privacy & Security › \(item.panelName).")
+        switch item.status {
+        case .granted: return nil
+        case .restricted: return say("Bloqueada por quem administra este Mac.", "Blocked by whoever manages this Mac.")
+        case .denied: return say("Negada. ", "Denied. ") + turnOn
+        case .notDetermined, .unknown:
+            if asked { return turnOn }
+            guard item.permission == .screenRecording else { return nil }
+            return say("Sem ela, ele não vê imagens, só os textos e botões que os apps informam.",
+                       "Without it, Versailles cannot see images, only the text and buttons apps report.")
+        }
+    }
+}
+
+struct PermissionHelpText: View {
+    let item: PermissionItemState
+    let asked: Bool
+
+    var body: some View {
+        if let text = PermissionHelp.text(for: item, asked: asked) {
+            Text(text).font(.caption).foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// Shown once a permission macOS may only apply to a new process was asked for and still reads as off.
+struct ReopenAppRow: View {
+    let model: ShellModel
+
+    var body: some View {
+        if model.mayNeedReopening {
+            HStack(spacing: 12) {
+                Text(appText("Já ligou e continua pendente? O macOS pode exigir reabrir o app.",
+                             "Turned it on and it still shows as pending? macOS may need the app to reopen."))
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                Button(appText("Reabrir o Versailles", "Reopen Versailles")) { Task { await model.reopenApp() } }
+                    .fixedSize()
+            }
+        }
+    }
+}

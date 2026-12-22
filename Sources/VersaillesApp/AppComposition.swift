@@ -114,7 +114,7 @@ final class AppComposition {
     private(set) lazy var model = makeModel()
 
     private func makeModel() -> ShellModel {
-        ShellModel(
+        let model = ShellModel(
             permissions: permissions, hardware: MacHardwareProfileProvider(), secrets: secretStore,
             transport: httpTransport, factories: Self.factories, shortcut: shortcut,
             runDemo: { [weak self] command in
@@ -125,6 +125,9 @@ final class AppComposition {
             onMute: { [weak self] muted in
                 if let current = self?.session { Task { await current.setSilentMode(muted) } }
             })
+        // Read then, so the first "abre o X" finds the sites the person visits. In the background.
+        model.setupFinished = { BrowserHistorySites.shared.setupFinished() }
+        return model
     }
 
     private(set) lazy var setup = ShellWindow(model: model, onboarding: true)

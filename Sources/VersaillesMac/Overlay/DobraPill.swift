@@ -264,7 +264,8 @@ struct DobraPill: View {
             }
         }
         .padding(.leading, state == .awaitingConfirmation ? 18 : 14)
-        .padding(.trailing, controls.width + 10)
+        // An error's text may reach the end of its line: it keeps a distance from the button.
+        .padding(.trailing, controls.width + (state == .error && controls.width > 0 ? 18 : 10))
     }
 
     @ViewBuilder private func mark(time: Double, palette: DobraPalette) -> some View {

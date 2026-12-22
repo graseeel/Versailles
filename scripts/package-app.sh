@@ -72,7 +72,12 @@ cd "$ROOT"
 # 1. Build in release, outside the repository.
 echo "[package-app] Building VersaillesApp (release, scratch=${SCRATCH_PATH})..."
 mkdir -p "$SCRATCH_PATH"
-swift build -c release --product VersaillesApp --scratch-path "$SCRATCH_PATH" --jobs 2
+set --
+if [ -n "${VERSAILLES_VERSION:-}" ]; then
+    # A file meant for download must not show the account name of who built it.
+    set -- -Xswiftc -file-prefix-map -Xswiftc "${HOME}=/build"
+fi
+swift build -c release --product VersaillesApp --scratch-path "$SCRATCH_PATH" --jobs 2 "$@"
 
 BIN_DIR=$(swift build -c release --product VersaillesApp --scratch-path "$SCRATCH_PATH" --show-bin-path)
 BIN="$BIN_DIR/VersaillesApp"
@@ -197,6 +202,20 @@ if [ -n "${VERSAILLES_VERSION:-}" ]; then
     /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSAILLES_VERSION}" "$APP_DEST/Contents/Info.plist"
 fi
 
+# macOS shows these two sentences in the permission requests, in the person's language.
+mkdir -p "$APP_DEST/Contents/Resources/en.lproj" "$APP_DEST/Contents/Resources/pt-BR.lproj"
+cat > "$APP_DEST/Contents/Resources/en.lproj/InfoPlist.strings" <<'STRINGS'
+"NSMicrophoneUsageDescription" = "To hear your commands when you start listening.";
+"NSSpeechRecognitionUsageDescription" = "To transcribe voice commands for Versailles.";
+STRINGS
+cat > "$APP_DEST/Contents/Resources/pt-BR.lproj/InfoPlist.strings" <<'STRINGS'
+"NSMicrophoneUsageDescription" = "Ouvir seus comandos quando você ativa a escuta.";
+"NSSpeechRecognitionUsageDescription" = "Transcrever comandos de voz para o Versailles.";
+STRINGS
+
+plutil -lint "$APP_DEST/Contents/Info.plist" "$APP_DEST/Contents/Resources/en.lproj/InfoPlist.strings" \
+    "$APP_DEST/Contents/Resources/pt-BR.lproj/InfoPlist.strings"
+
 # A file meant for download must not carry this Mac's paths: they show the
 # account name. Before signing, because both commands change the binary.
 if [ -n "${VERSAILLES_VERSION:-}" ]; then
@@ -212,20 +231,6 @@ if [ -n "${VERSAILLES_VERSION:-}" ]; then
             esac
         done
 fi
-
-# macOS shows these two sentences in the permission requests, in the person's language.
-mkdir -p "$APP_DEST/Contents/Resources/en.lproj" "$APP_DEST/Contents/Resources/pt-BR.lproj"
-cat > "$APP_DEST/Contents/Resources/en.lproj/InfoPlist.strings" <<'STRINGS'
-"NSMicrophoneUsageDescription" = "To hear your commands when you start listening.";
-"NSSpeechRecognitionUsageDescription" = "To transcribe voice commands for Versailles.";
-STRINGS
-cat > "$APP_DEST/Contents/Resources/pt-BR.lproj/InfoPlist.strings" <<'STRINGS'
-"NSMicrophoneUsageDescription" = "Ouvir seus comandos quando você ativa a escuta.";
-"NSSpeechRecognitionUsageDescription" = "Transcrever comandos de voz para o Versailles.";
-STRINGS
-
-plutil -lint "$APP_DEST/Contents/Info.plist" "$APP_DEST/Contents/Resources/en.lproj/InfoPlist.strings" \
-    "$APP_DEST/Contents/Resources/pt-BR.lproj/InfoPlist.strings"
 PLIST_ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_DEST/Contents/Info.plist")
 if [ "$PLIST_ID" != "$BUNDLE_ID" ]; then
     echo "[package-app] ERROR: CFBundleIdentifier is '$PLIST_ID', expected '$BUNDLE_ID'" >&2

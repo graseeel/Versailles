@@ -26,7 +26,7 @@ struct VoiceProblemTests {
 
     @Test func aPermissionIsNamedInTheSystemLanguage() {
         #expect(VoiceProblem.permissionMissing(.inputMonitoring).message(preferredLanguages: ["pt-BR"])
-            .contains("Monitoramento de Entrada"))
+            .contains("Monitoração de Entrada"))
         #expect(VoiceProblem.permissionMissing(.speechRecognition).message(preferredLanguages: ["pt-BR"])
             .contains("Reconhecimento de Fala"))
         #expect(VoiceProblem.permissionMissing(.microphone).message(preferredLanguages: ["en-US"])

@@ -1713,7 +1713,7 @@ struct AppShellTests {
         await none.model.load()
         #expect(await none.model.missingPermission(voice: false) == .accessibility)
 
-        // The three the app always needs are on; the microphone is not.
+        // The ones the app always needs are on; the microphone is not.
         let some = try Fixture(granted: true)
         defer { some.clean() }
         await some.model.load()
@@ -2903,7 +2903,7 @@ struct SilentPermissionRequestTests {
 
     @Test func theLineFollowsTheSystemLanguage() {
         #expect(ShellModel.silentRequestNotice(preferredLanguages: ["pt-BR", "en"])
-            == "O macOS não mostrou o aviso. Remova o Versailles antigo da lista com − e adicione de novo com +.")
-        #expect(ShellModel.silentRequestNotice(preferredLanguages: ["en-US"]).hasPrefix("macOS did not show the prompt."))
+            == "Ligue o Versailles na lista e reabra o app. Se ele já estiver ligado, remova-o com − e adicione de novo com +.")
+        #expect(ShellModel.silentRequestNotice(preferredLanguages: ["en-US"]).hasPrefix("Turn on Versailles in the list"))
     }
 }

@@ -685,8 +685,8 @@ struct OnboardingTests {
 
     @Test func checksPermissionPanelBoundariesFor27_2And27_3AndIntelSTT() {
         // Screen Recording & Input Monitoring boundaries.
-        #expect(OnboardingStrings.permissionPanelName(.screenRecording, osVersion: OSVersion(major: 27, minor: 2, patch: 9), locale: .ptBR) == "Gravação de Tela")
-        #expect(OnboardingStrings.permissionPanelName(.inputMonitoring, osVersion: OSVersion(major: 27, minor: 2, patch: 9), locale: .ptBR) == "Monitoramento de Entrada")
+        #expect(OnboardingStrings.permissionPanelName(.screenRecording, osVersion: OSVersion(major: 27, minor: 2, patch: 9), locale: .ptBR) == "Gravação do Áudio do Sistema e da Tela")
+        #expect(OnboardingStrings.permissionPanelName(.inputMonitoring, osVersion: OSVersion(major: 27, minor: 2, patch: 9), locale: .ptBR) == "Monitoração de Entrada")
         #expect(OnboardingStrings.permissionPanelName(.inputMonitoring, osVersion: OSVersion(major: 27, minor: 3, patch: 0), locale: .ptBR) == "Ignorar Proteção do Sistema e dos Apps")
         #expect(OnboardingStrings.permissionPanelName(.accessibility, osVersion: OSVersion(major: 28, minor: 0, patch: 0), locale: .ptBR) == "Ignorar Proteção do Sistema e dos Apps")
         #expect(OnboardingStrings.permissionPanelName(.microphone, osVersion: OSVersion(major: 27, minor: 3, patch: 0), locale: .ptBR) == "Microfone")

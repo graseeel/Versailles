@@ -93,7 +93,10 @@ public enum SpokenMessages: Sendable {
 
     /// Why the decision model gave no answer for a request only it or a text model could route.
     public enum DecisionProblem: Sendable {
+        /// No readable key for a decision model.
         case notConfigured
+        /// There is a key, and the person chose local mode.
+        case localMode
         case timedOut
         case failed
     }
@@ -105,10 +108,25 @@ public enum SpokenMessages: Sendable {
             : "This request has several steps and needs a text model (ChatGPT, Claude or Gemini). Connect one in Settings › Providers."
     }
 
+    /// Nothing is assembled without a decision model, so this is what is missing whatever text model is connected.
+    public static func needsDecisionKey(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        appText("Falta a chave de decisão. Adicione uma do Jev ou do Gemini em Ajustes › Provedores.",
+                "The decision key is missing. Add one from Jev or Gemini in Settings › Providers.",
+                preferredLanguages: preferredLanguages)
+    }
+
+    public static func localModeOnly(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        appText("O modo local só faz comandos simples. Desligue-o em Ajustes › Provedores › Decisão.",
+                "Local mode only runs simple commands. Turn it off in Settings › Providers › Decision.",
+                preferredLanguages: preferredLanguages)
+    }
+
     /// The first step of a compound request ran; the rest needs a text model that is not connected.
+    /// `missingDecision`: no decision model either, which comes first.
     public static func restNeedsTextModel(
         firstStep: Action,
         remainder: String?,
+        missingDecision: DecisionProblem? = nil,
         preferredLanguages: [String] = Locale.preferredLanguages
     ) -> String {
         let portuguese = isPortuguese(preferredLanguages)
@@ -117,6 +135,9 @@ public enum SpokenMessages: Sendable {
             done = portuguese ? "Abri o \(name)." : "I opened \(name)."
         } else {
             done = portuguese ? "Fiz o primeiro passo." : "I did the first step."
+        }
+        if let missingDecision {
+            return "\(done) " + decisionUnavailable(missingDecision, preferredLanguages: preferredLanguages)
         }
         let rest = remainder.map { " (“\(shortened($0, maxCharacters: 80))”)" } ?? ""
         return portuguese
@@ -132,7 +153,9 @@ public enum SpokenMessages: Sendable {
         let portuguese = isPortuguese(preferredLanguages)
         switch problem {
         case .notConfigured:
-            return needsTextModel(preferredLanguages: preferredLanguages)
+            return needsDecisionKey(preferredLanguages: preferredLanguages)
+        case .localMode:
+            return localModeOnly(preferredLanguages: preferredLanguages)
         case .timedOut:
             return portuguese
                 ? "O modelo de decisão demorou demais para responder. Tente de novo; com um modelo de texto conectado, eu teria outro caminho."

@@ -8,8 +8,9 @@ enum DemoFailurePresentation: Sendable {
                 "Save the shortcut before testing. Apply the combination, then return to the test.")
     }
     static var missingPermissions: String {
-        appText("Libere Acessibilidade, Gravação de Tela e Monitoramento de Entrada em Ajustes do Sistema e tente de novo.",
-                "Allow Accessibility, Screen & System Audio Recording, and Input Monitoring in System Settings, then try again.")
+        let names = [OnboardingStrings.permissionName(.accessibility), OnboardingStrings.permissionName(.inputMonitoring)]
+        return appText("Libere \(names[0]) e \(names[1]) em Ajustes do Sistema e tente de novo.",
+                       "Allow \(names[0]) and \(names[1]) in System Settings, then try again.")
     }
 
     static func message(for result: CalculatorDemoResult) -> String? {

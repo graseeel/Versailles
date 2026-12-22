@@ -72,6 +72,8 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
     /// The "Jev only" step loop (Jev picks each step). Nil unless the internal switch is on; it only
     /// steps requests when no text model is connected, so a configured generator is never bypassed.
     public var jevOnly: JevOnlyPlanner?
+    /// Why there is no decision model, for what the person reads when a request needed one.
+    public var missingDecision: SpokenMessages.DecisionProblem = .notConfigured
     /// Presses a menu item by title for a screen command ("tela cheia" → "Entrar em Tela Cheia"). Nil: the
     /// fallback key runs instead of the menu step.
     public var menuCommand: (any MenuCommandPressing)?
@@ -243,7 +245,8 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
                 // As in a compound request: with no terminal control, the loop observes again and asks the planner.
                 var planned: [PlannedStep] = [.action(step)]
                 if generator == nil {
-                    planned.append(.control(.cannot(SpokenMessages.restNeedsTextModel(firstStep: step.action, remainder: rest))))
+                    planned.append(.control(.cannot(SpokenMessages.restNeedsTextModel(firstStep: step.action, remainder: rest,
+                                                                                                missingDecision: decisionProvider == nil ? missingDecision : nil))))
                 }
                 return .planned(Self.stream(of: planned), metrics: metrics)
             case .model where fast.route == .local:
@@ -390,7 +393,8 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
             if generator == nil, jevOnly == nil {
                 // Without a text model nobody can plan the rest: do the first step, then say so plainly.
                 planned.append(.control(.cannot(SpokenMessages.restNeedsTextModel(
-                    firstStep: fast.actions[0], remainder: fast.remainder
+                    firstStep: fast.actions[0], remainder: fast.remainder,
+                    missingDecision: decisionProvider == nil ? missingDecision : nil
                 ))))
             }
             // No terminal control otherwise: the coordinator observes again and calls the planner.
@@ -699,7 +703,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
                 screenImageFrameInPoints: screenImageFrameInPoints, context: context,
                 draft: draft,
                 metrics: &metrics, started: started, clock: clock,
-                reason: .notConfigured
+                reason: missingDecision
             )
         }
 
@@ -1058,7 +1062,8 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         guard let generator else {
             metrics.totalDuration = started.duration(to: clock.now)
             return .unableToDecide(
-                message: SpokenMessages.needsTextModel(),
+                message: decisionProvider == nil ? SpokenMessages.decisionUnavailable(missingDecision)
+                    : SpokenMessages.needsTextModel(),
                 metrics: metrics
             )
         }
@@ -1361,7 +1366,8 @@ extension TurnRouterEngine: TurnRouter, EarlyRoundPlanning {
             )
             guard fast.route == .planner, let first = fast.actions.first else { return nil }
             return Self.stream(of: [.control(.cannot(
-                SpokenMessages.restNeedsTextModel(firstStep: first, remainder: fast.remainder)
+                SpokenMessages.restNeedsTextModel(firstStep: first, remainder: fast.remainder,
+                                                  missingDecision: decisionProvider == nil ? missingDecision : nil)
             ))])
         }
         guard let snapshot = context.snapshot else { return nil }

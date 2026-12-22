@@ -335,6 +335,10 @@ public actor SessionCoordinator {
     private var observationIsUnanswered = false
     /// What the person would be told of the step that failed and had the request decided again, until something says it.
     private var turnUntoldFailure: String?
+    /// The request is about the player's bar or button: what is read after a refusal is decided there, not by the step.
+    private var turnIsAboutPlayer = false
+    /// A time forward or back that a model took over: the request ends when the bar has gone that far.
+    private var turnSkip: MediaSkip?
     /// The page in front found carrying instructions aimed at the agent (`SuspiciousPagePolicy`): read from
     /// every observation, kept while that document is in front, across turns.
     private var suspiciousPage = SuspiciousPageGuard()
@@ -1980,6 +1984,8 @@ public actor SessionCoordinator {
         turnSubject = nil
         turnNavigation = nil
         turnUntoldFailure = nil
+        turnIsAboutPlayer = false
+        turnSkip = nil
         turnCreatedItemApplication = createdItemApplication
         // M17: the request this turn serves is the one the question was about, answered now.
         let requestText = continuedQuestion?.request ?? transcript.text
@@ -2102,6 +2108,7 @@ public actor SessionCoordinator {
             // them back and the screen is read again, before anyone decides on it.
             var routingObservation = initialObservation
             var route = preparedRoute
+            turnIsAboutPlayer = PlayerControls.need(of: transcript) != nil
             if let need = PlayerControls.need(of: transcript),
                PlayerControls.isMissing(need, in: initialObservation.snapshot),
                need != .relativePosition || PlayerControls.player(in: initialObservation.snapshot) != nil {
@@ -2171,7 +2178,15 @@ public actor SessionCoordinator {
             )
             if let redecisionReason {
                 await transition(to: .thinking, detail: nil, expectedGeneration: generation)
-                if ActionExecutor.isCovered(redecisionReason), PlayerControls.need(of: transcript) != nil {
+                if ActionExecutor.isUnderWindow(redecisionReason), turnIsAboutPlayer {
+                    // Another window: the pointer over the player brings nothing back, and the bar's own steps were tried.
+                    diagnose("player control under another window; asking the text model")
+                    await handOffToPlanner(
+                        transcript: transcript, turnDeadline: turnDeadline, executedSteps: &executedSteps,
+                        generation: generation, note: PlayerControls.underWindowNote)
+                    return
+                }
+                if ActionExecutor.isCovered(redecisionReason), turnIsAboutPlayer {
                     try await uncoverPlayer(for: transcript, turnDeadline: turnDeadline, executedSteps: &executedSteps,
                                             generation: generation)
                 }
@@ -3139,6 +3154,14 @@ public actor SessionCoordinator {
                                     changedScreen: lastStepChangedScreen, round: iteration, byModel: step.origin != .fastPath
                                 ))
                                 actedThisAnswer = true
+                            }
+                            if let turnSkip, step.origin != .fastPath,
+                               turnSkip.isDone(on: currentObservation?.snapshot, at: timeSource.now()) {
+                                diagnose("planner round=\(iteration) the media went as far as asked; turn finished")
+                                launchDetachedTeardownIfActive(generation: generation)
+                                await emitTiming(stage: .turnFinished, detail: "done")
+                                await transition(to: .idle, detail: nil, expectedGeneration: generation)
+                                return
                             }
                             switch step.action {
                             case .typeText: if let writtenField { writtenFields.append(writtenField) }
@@ -4136,7 +4159,7 @@ public actor SessionCoordinator {
             await dependencies.observer.listenBeforeAction()
         }
         // Hand over the very element the gate evaluated; the executor acts on it or refuses.
-        let executionResult = await dependencies.executor.executeStep(
+        var executionResult = await dependencies.executor.executeStep(
             ExistingTextProtection.marked(step, request: currentRequestText),
             approvedTarget: scroll != nil && observationIsUnanswered ? nil : approvedTarget,
             approvedDropTarget: approvedDropTarget,
@@ -4145,6 +4168,14 @@ public actor SessionCoordinator {
             scrollPoint: scroll?.point
         )
         isExecutingStep = false
+        if !executionResult.hiddenBehind.isEmpty, case .click(.element, _, _) = step.action, let hidden = approvedTarget {
+            if let clicked = await clickFromUnder(
+                executionResult.hiddenBehind, step: step, target: hidden, application: gateContext.focusedApp,
+                turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation) {
+                executionResult = clicked
+            }
+            guard !Task.isCancelled, activeTurnGeneration == generation else { return .stopTurnInterrupted }
+        }
         await emitTiming(stage: .actionFinished, detail: Self.outcomeDetail(for: executionResult.outcome))
 
         // 4. Record in journal regardless of outcome.
@@ -4215,9 +4246,17 @@ public actor SessionCoordinator {
                 return .continueTurn
             }
         }
+        if executionResult.wasRefusedUntouched, turnIsAboutPlayer, step.origin == .fastPath,
+           case let .failed(reason) = executionResult.outcome, ActionExecutor.isCovered(reason) {
+            // The screen is as it was, and what comes next reads what it needs: a model, all of it with its picture.
+            observationLacksPicture = true
+            return .failure(reason: reason, userMessage: SpokenMessages.targetChanged(), targetChanged: true)
+        }
         do {
+            // Refused before it acted: nothing is on its way, so the screen is read at once.
             let updated = try await reobserveForLoop(
-                after: step.action, asking: executionResult.outcome == .success ? next : nil, picture: picture
+                after: executionResult.wasRefusedUntouched ? .wait(milliseconds: 0) : step.action,
+                asking: executionResult.outcome == .success ? next : nil, picture: picture
             )
             currentObservation = updated
             observationLacksPicture = !picture
@@ -4265,6 +4304,42 @@ public actor SessionCoordinator {
 
         return .continueTurn
     }
+
+    /// A target that other windows hide whole and that takes only a real click: the page is scrolled until it comes out
+    /// from under them, and it is clicked once, by the same check of the element and of the point. Nil: it cannot be moved
+    /// out, and the refusal stands.
+    private func clickFromUnder(
+        _ windows: [Rect], step: ActionStep, target: ScreenElement, application: AppRef?,
+        turnDeadline: ContinuousClock.Instant, executedSteps: inout Int, generation: UInt64
+    ) async -> ActionExecutionResult? {
+        guard let snapshot = currentObservation?.snapshot, let frame = target.frame,
+              let area = ScrollAreaChooser.choose(
+                  in: snapshot, surroundings: await dependencies.executor.pointerSurroundings(), lastClick: lastClickPoint,
+                  keeping: nil),
+              area.visible.contains(frame.center),
+              let way = FreePart.shift(of: frame, under: windows, within: area.visible) else { return nil }
+        let action = Action.scroll(target: .focused, dx: 0, dy: way.rounded())
+        guard (try? action.validate()) != nil, case .continueTurn = await runSingleStep(
+            ActionStep(id: UUID(), action: action, origin: .fastPath,
+                       provenance: TurnRouterEngine.provenance(
+                           for: action, snapshot: snapshot, snapshotGeneration: currentObservation?.generation)),
+            turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation, reobserveAfter: false)
+        else { return nil }
+        diagnose("target under another window; page scrolled")
+        guard (try? await timeSource.sleep(timeSource.now().advanced(by: Self.pageScrollPause))) != nil,
+              activeTurnGeneration == generation else { return nil }
+        // Where it has to be now: the executor reads the element again and refuses it anywhere else.
+        var moved = target
+        moved.frame = Rect(x: frame.minX, y: frame.minY + way.rounded(), width: frame.size.width, height: frame.size.height)
+        isExecutingStep = true
+        defer { isExecutingStep = false }
+        return await dependencies.executor.executeStep(
+            ExistingTextProtection.marked(step, request: currentRequestText), approvedTarget: moved,
+            approvedDropTarget: nil, approvedApplication: application, openURLWith: nil, scrollPoint: nil)
+    }
+
+    /// What a page takes to come to rest after the wheel.
+    private static let pageScrollPause: Duration = .milliseconds(250)
 
     /// What a short follow-up of a later turn goes on from: a scroll ("mais") or a change of tab ("próxima"). A tab
     /// is no longer followed up once something else was done.
@@ -5223,6 +5298,8 @@ public actor SessionCoordinator {
     ) async {
         await takePictureIfMissing(generation: generation)
         let observation = currentObservation
+        turnSkip = await MediaSkip(transcript, on: observation?.snapshot, at: timeSource.now(),
+                                   playing: dependencies.mediaPlayback?.isAudioPlaying())
         let history = await currentTurnHistory()
         var context = RoutingContext(
             snapshot: typedIntoHiddenFields.annotating(observation?.snapshot),

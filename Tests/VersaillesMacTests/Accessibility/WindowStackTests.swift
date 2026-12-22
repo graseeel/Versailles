@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import VersaillesCore
+import VersaillesPlatform
 @testable import VersaillesMac
 
 // N5: before a real click, the window list says which window takes the mouse at the point.
@@ -146,4 +147,41 @@ private let numberedTarget = Window(
     #expect(await place([panel, targetWindow], at: point) == nil)
     #expect(await place([targetWindow], at: Point(x: 5, y: 5)) == nil)
     #expect(await place(nil, at: nil) == nil)
+}
+
+/// What is over a window, by the system's list: the ones the mouse goes through cover nothing.
+@Test func theWindowsOverAnotherAreThoseThatTakeTheMouse() async {
+    let home = Window(ownerPID: target, frame: Rect(x: 100, y: 100, width: 800, height: 600), alpha: 1, windowNumber: 1)
+    let video = Window(ownerPID: target, frame: Rect(x: 100, y: 500, width: 300, height: 200), alpha: 1, layer: 3, windowNumber: 2)
+    let elsewhere = Window(ownerPID: 77, frame: Rect(x: 1_000, y: 100, width: 300, height: 200), alpha: 1, layer: 3, windowNumber: 3)
+    let glass = Window(ownerPID: 78, frame: screen, alpha: 1, layer: 24, windowNumber: 4)
+    let cursor = Window(ownerPID: ownPID, frame: Rect(x: 200, y: 550, width: 30, height: 30), alpha: 1, layer: 1_000, windowNumber: 5)
+    let menuBar = Window(ownerPID: 300, frame: Rect(x: 0, y: 0, width: 1_440, height: 133), alpha: 1, layer: 24, ownerName: "Window Server")
+    let front = [cursor, menuBar, glass, elsewhere, video]
+    func over(_ answer: @escaping @Sendable (Point) async -> Int?) async -> [Window] {
+        await WindowStack.takingTheMouse(over: home.frame, in: front, below: [home], screens: [], ownPID: ownPID, mouseTarget: answer)
+    }
+    #expect(await over { video.frame.contains($0) ? 2 : 1 } == [video])
+    #expect(await over { _ in nil } == [glass, video], "without an answer it counts")
+}
+
+@Test func theCoverOfTheFrontWindowNamesWhoIsOverIt() async {
+    let app = AppRef(bundleID: "dev.test.app", name: "App", pid: target)
+    let home = Window(ownerPID: target, frame: targetWindow.frame, alpha: 1, ownerName: "App", windowNumber: 1)
+    let video = Window(ownerPID: 77, frame: Rect(x: 100, y: 500, width: 300, height: 200), alpha: 1, layer: 3, ownerName: "Flutuante", windowNumber: 2)
+    let dialog = Window(ownerPID: 78, frame: Rect(x: 400, y: 300, width: 200, height: 100), alpha: 1, layer: 8, ownerName: "Aviso", windowNumber: 3)
+    let pill = Window(ownerPID: ownPID, frame: Rect(x: 300, y: 120, width: 200, height: 40), alpha: 1)
+    func cover(_ windows: [Window]?) async -> WindowCover? {
+        await AXAccessibilityReader(nowNanoseconds: { 0 }, environment: AccessibilityProcessEnvironment(
+            isProcessTrusted: { true }, frontmostApplication: { app }, isOwnProcessActive: { false }, windows: { [] },
+            clickableOwnWindows: { [pill] }, windowsFrontToBack: { windows }, displayFrames: { [screen] }
+        )).windowCover(overFrontWindowOf: app)
+    }
+    let found = await cover([dialog, video, home])
+    #expect(found?.home == home.frame)
+    #expect(found?.windows.map(\.frame) == [dialog.frame, video.frame, pill.frame])
+    #expect(found?.windows.map(\.asksForAnAnswer) == [true, false, false])
+    #expect(found?.windows[1].app?.name == "Flutuante")
+    #expect(await cover(nil) == nil)
+    #expect(await cover([video]) == nil)
 }

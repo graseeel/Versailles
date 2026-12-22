@@ -165,6 +165,15 @@ public enum ElementRole: String, CaseIterable, Hashable, Codable, Sendable {
     case comboBox
     case slider
     case other
+
+    /// Something that does its own thing when clicked.
+    public var isControl: Bool {
+        switch self {
+        case .button, .link, .textField, .textArea, .checkbox, .radio, .menuItem, .menu, .menuBar, .tab, .popUpButton,
+             .comboBox, .slider: true
+        case .list, .row, .cell, .image, .staticText, .window, .group, .toolbar, .scrollArea, .other: false
+        }
+    }
 }
 
 /// One element in an accessibility snapshot.

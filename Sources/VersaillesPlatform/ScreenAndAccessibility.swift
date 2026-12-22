@@ -201,6 +201,13 @@ public protocol AccessibilityReader: Sendable {
     /// another application's window is in front of it, or the system does not say; with `point`, also when the mouse would
     /// reach something else there.
     func windowInFront(of app: AppRef, at point: Point?) async -> Rect?
+    /// The windows over the one that holds `element`, or over the window of `app` in front. Asked only once a point was
+    /// found covered. Nil when the reader cannot tell: nothing then moves to another place.
+    func windowCover(over element: ScreenElement) async -> WindowCover?
+    func windowCover(overFrontWindowOf app: AppRef) async -> WindowCover?
+    /// Whether a click at `point`, inside `element`, would press another control that `element` holds: the button of a card,
+    /// not the card. Asked before a click moves to another part of its target. True when that cannot be told.
+    func isAnotherControl(at point: Point, inside element: ScreenElement) async -> Bool
     /// Captures an accessibility snapshot matching a query.
     func snapshot(_ query: AccessibilityQuery) async throws -> AccessibilitySnapshot
     /// Returns the deepest known element at a global screen point.
@@ -259,6 +266,12 @@ public protocol AccessibilityReader: Sendable {
 extension AccessibilityReader {
     public func observesChanges(of app: AppRef) -> Bool? { nil }
     public func windowInFront(of app: AppRef, at point: Point?) async -> Rect? { nil }
+    public func windowCover(over element: ScreenElement) async -> WindowCover? { nil }
+    public func windowCover(overFrontWindowOf app: AppRef) async -> WindowCover? { nil }
+    public func isAnotherControl(at point: Point, inside element: ScreenElement) async -> Bool {
+        guard let hit = try? await self.element(at: point) else { return true }
+        return hit.id != element.id && hit.role.isControl
+    }
     public func observationInstallMilliseconds(of app: AppRef) -> Int? { nil }
 
     /// Default for readers that cannot recognize their own process: nil from `frontmostApplication()`

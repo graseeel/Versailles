@@ -112,6 +112,19 @@ enum AccessibilityAncestry {
         }
         return false
     }
+
+    /// Whether `hit` is, or is part of, a control that `element` holds. True when `hit` is not inside `element`.
+    static func isOfAnotherControl<Node>(
+        _ hit: Node, inside element: Node, parent: (Node) -> Node?, isSame: (Node, Node) -> Bool, isControl: (Node) -> Bool
+    ) -> Bool {
+        var current = hit
+        for _ in 0..<maximumDepth {
+            if isSame(current, element) { return false }
+            guard !isControl(current), let next = parent(current) else { return true }
+            current = next
+        }
+        return true
+    }
 }
 
 /// A platform-neutral draft produced during traversal before filtering and snapshot materialization.

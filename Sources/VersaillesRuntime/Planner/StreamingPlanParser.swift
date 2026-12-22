@@ -234,6 +234,11 @@ struct PlannerParseBatch {
 struct PlannerStreamCore {
     let elementsByID: [ElementID: ScreenElement]
     let screenTextValues: Set<String>
+    /// Whether what had the keyboard when the screen was read is a text field.
+    private let focusIsTextField: Bool
+    private static let textFieldRoles: Set<ElementRole> = [.textField, .textArea, .comboBox]
+    /// An earlier step of this answer opened something, so what has the keyboard is no longer the snapshot's.
+    private var focusHasMoved = false
     let snapshotGeneration: UInt64
     let configuration: StreamingPlanParserConfiguration
     private var buffer: [UInt8] = []
@@ -263,6 +268,8 @@ struct PlannerStreamCore {
             elementsByID[element.id] = element
         }
         self.elementsByID = elementsByID
+        let focusedRole = snapshot.focusedElement.flatMap { elementsByID[$0]?.role }
+        self.focusIsTextField = focusedRole.map(Self.textFieldRoles.contains) ?? false
         var screenTexts = Set<String>()
         if let windowTitle = snapshot.windowTitle {
             screenTexts.insert(Self.normalizedScreenText(windowTitle))
@@ -523,8 +530,49 @@ struct PlannerStreamCore {
             textFromScreen: payloadMatchesScreenText(in: action),
             snapshotGeneration: snapshotGeneration
         )
-        let actionStep = ActionStep(id: UUID(), action: action, origin: .planner, provenance: provenance)
-        batch.steps.append(.action(actionStep))
+        for part in keyByKey(action) ?? [action] {
+            let actionStep = ActionStep(id: UUID(), action: part, origin: .planner, provenance: provenance)
+            batch.steps.append(.action(actionStep))
+        }
+        switch action {
+        case .openApplication, .activate, .openURL:
+            focusHasMoved = true
+        default:
+            break
+        }
+    }
+
+    /// A sum typed where there is no text field, as one step per key; `nil` for any other step.
+    ///
+    /// The executor sends a text as one keyboard event, and a control that is not a text field takes only its
+    /// first character: Calculator showed 4 for "47*12=", and the whole result with one event per key
+    /// (measured 21/12/2026). Only digits and arithmetic signs are split, so no other text reaches the safety
+    /// check in pieces.
+    private func keyByKey(_ action: Action) -> [Action]? {
+        guard case let .typeText(text, target) = action else { return nil }
+        switch target {
+        case .none, .focused:
+            guard focusHasMoved || !focusIsTextField else { return nil }
+        case let .element(id):
+            guard let role = elementsByID[id]?.role, !Self.textFieldRoles.contains(role) else { return nil }
+        case .point:
+            return nil
+        }
+        let keys: [Character] = text.filter { !$0.isWhitespace }.map {
+            switch $0 {
+            case "×": "*"
+            case "÷": "/"
+            case "−": "-"
+            default: $0
+            }
+        }
+        guard (2...32).contains(keys.count),
+              keys.allSatisfy({ "0123456789+-*/=().,%".contains($0) }),
+              keys.contains(where: { "0123456789".contains($0) }),
+              keys.contains(where: { "+*/=".contains($0) })
+        else { return nil }
+        // A named element gets the first key, which leaves the keyboard there for the others.
+        return keys.enumerated().map { .typeText(text: String($1), into: $0 == 0 ? target : nil) }
     }
 
     private mutating func recordInvalidLine(

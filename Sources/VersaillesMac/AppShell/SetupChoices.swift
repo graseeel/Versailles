@@ -117,6 +117,7 @@ struct VoiceChoices: View {
                isOn: Binding(get: { model.silent }, set: model.mute))
             .accessibilityLabel(appText("Modo silencioso", "Silent mode")).disabled(model.busy)
         if !onboarding {
+            LowerSoundRow(isOn: model.lowersSound, disabled: model.busy, onChange: model.setLowersSound)
             ReduceNoiseRow(isOn: model.reduceNoise, disabled: model.busy, onChange: model.setReduceNoise)
         }
     }

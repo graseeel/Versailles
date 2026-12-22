@@ -51,6 +51,8 @@ public final class ShellModel {
     private(set) var modelListErrors: [ProviderID: String] = [:]
     public private(set) var state = OnboardingState()
     public private(set) var silent: Bool
+    /// "Abaixar o som enquanto você fala" (`ListeningVolume`, which reads the choice at every listening).
+    private(set) var lowersSound: Bool
     /// "Reduzir ruído" (`VoiceInputSettings`).
     private(set) var reduceNoise: Bool
     /// The person changed "Reduzir ruído", already saved.
@@ -101,6 +103,7 @@ public final class ShellModel {
         self.appleSpeechAssets = appleSpeechAssets
         // Not `bool(forKey:)`: whoever never chose hears no spoken replies.
         silent = defaults.object(forKey: "Versailles.silent") as? Bool ?? true
+        lowersSound = ListeningVolume.isEnabled(in: defaults)
         reduceNoise = VoiceInputSettings.load(from: defaults).reduceNoise
         speechLanguage = .current(in: defaults)
         factory = ProviderFactory(secretStore: secrets, transport: transport, platformFactories: factories,
@@ -336,6 +339,11 @@ public final class ShellModel {
         silent = enabled
         defaults.set(enabled, forKey: "Versailles.silent")
         onMute(enabled)
+    }
+
+    func setLowersSound(_ enabled: Bool) {
+        lowersSound = enabled
+        defaults.set(enabled, forKey: ListeningVolume.enabledKey)
     }
 
     func setReduceNoise(_ enabled: Bool) {

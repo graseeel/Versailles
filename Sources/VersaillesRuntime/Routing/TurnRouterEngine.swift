@@ -458,8 +458,9 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
             let request = plannerPromptBuilder.makeRequest(
                 transcript: partial,
                 snapshot: snapshot,
-                screenImage: plannerScreenImage(screenImage),
-                actionHistory: context.actionHistory
+                screenImage: plannerScreenImage(screenImage, for: partial, on: snapshot),
+                actionHistory: context.actionHistory,
+                canTurnThinkingOff: generator?.canTurnThinkingOff ?? false
             )
             return .probableRoute(
                 PreparedRoute(
@@ -695,7 +696,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         }
         recordPlannerText(transcript)
         let generationRequest: GenerationRequest
-        let image = await sendable(plannerScreenImage(screenImage), context.pictureCheck)
+        let image = await sendable(plannerScreenImage(screenImage, for: transcript, on: snapshot), context.pictureCheck)
         // A request prepared while the person spoke may carry an earlier image, or one that may no longer leave the
         // Mac, and the frame here is this one's: an `X,Y` read from one and placed by the other would land elsewhere,
         // so the request is built again.
@@ -708,7 +709,8 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
                 transcript: transcript,
                 snapshot: snapshot,
                 screenImage: image,
-                actionHistory: context.actionHistory
+                actionHistory: context.actionHistory,
+                canTurnThinkingOff: generator?.canTurnThinkingOff ?? false
             )
             metrics.plannerPromptDuration = promptStarted.duration(to: clock.now)
         }
@@ -770,6 +772,16 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         guard let screenImage, let generator,
               generator.capabilities.contains(.imageInput) else { return nil }
         return screenImage
+    }
+
+    /// The same, left out when the model goes without thinking and the list already carries the target
+    /// (`PlannerPromptBuilder.needsPicture`).
+    private func plannerScreenImage(
+        _ screenImage: ImagePayload?, for transcript: Transcript, on snapshot: AccessibilitySnapshot
+    ) -> ImagePayload? {
+        guard let image = plannerScreenImage(screenImage) else { return nil }
+        guard generator?.canTurnThinkingOff == true else { return image }
+        return PlannerPromptBuilder.needsPicture(transcript.text, snapshot: snapshot) ? image : nil
     }
 
     /// The screen image to attach to a decision batch: only when the
@@ -1137,6 +1149,8 @@ extension TurnRouterEngine: TurnRouter {
         guard let snapshot = context.snapshot else { return nil }
         let image = await sendable(plannerScreenImage(context.screenImage), context.pictureCheck)
         recordPlannerText(transcript)
+        // The rounds after the first keep thinking and the picture: without thinking the model did again a step the
+        // history says is done (a second new note), measured on 21/12/2026.
         let request = plannerPromptBuilder.makeRequest(
             transcript: transcript, snapshot: snapshot, screenImage: image, actionHistory: context.history,
             note: context.plannerNote

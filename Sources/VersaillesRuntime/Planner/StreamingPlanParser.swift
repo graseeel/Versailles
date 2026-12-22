@@ -322,6 +322,10 @@ struct PlannerStreamCore {
     /// the round that wrote it was paid for nothing.
     private var openQuotedLines: [String] = []
     private var openQuotedBytes = 0
+    private var hasReadStep = false
+    /// The first sentence of an answer that has no step yet. If none comes, the answer was only words, and that is
+    /// an unreadable answer, not an empty one.
+    private var unansweredCommentary: String?
     private(set) var isTerminal = false
 
     init(
@@ -402,6 +406,9 @@ struct PlannerStreamCore {
         // on its own, exactly as before the lines were held, so a `done` or a key after a stray quote still counts.
         if batch.failure == nil, !batch.isTerminal, !openQuotedLines.isEmpty {
             releaseOpenQuotedLines(into: &batch)
+        }
+        if batch.failure == nil, !batch.isTerminal, !hasReadStep, let commentary = unansweredCommentary {
+            recordInvalidLine(commentary, reason: "only words, no plan line", into: &batch)
         }
 
         buffer.removeAll(keepingCapacity: false)
@@ -513,8 +520,18 @@ struct PlannerStreamCore {
         let held = openQuotedLines
         openQuotedLines.removeAll()
         openQuotedBytes = 0
-        for line in held {
-            processLine(line.trimmingCharacters(in: .whitespacesAndNewlines), into: &batch)
+        for (index, held) in held.enumerated() {
+            let line = held.trimmingCharacters(in: .whitespacesAndNewlines)
+            // Everything after the open quote may be the text itself, which may come from the screen: a key and the
+            // end of the plan still count, a step that points at something or opens something does not.
+            if index > 0, Self.startsWithCommand(line), let action = Action(line: line) {
+                if case .press = action {} else {
+                    recordInvalidLine(line, reason: "inside a text that never closed", into: &batch)
+                    if batch.failure != nil { return }
+                    continue
+                }
+            }
+            processLine(line, into: &batch)
             if batch.failure != nil || batch.isTerminal { return }
         }
     }
@@ -550,6 +567,7 @@ struct PlannerStreamCore {
     private mutating func processLine(_ line: String, into batch: inout PlannerParseBatch) {
         if isIgnoredNoise(line) {
             consecutiveInvalidLines = 0
+            if Self.opensQuotation(line) { endAtQuotation(line, into: &batch) }
             return
         }
 
@@ -567,7 +585,25 @@ struct PlannerStreamCore {
             break
         }
 
-        guard let written = Action(line: line) else {
+        if !Self.startsWithCommand(line), Self.opensQuotation(line) {
+            endAtQuotation(line, into: &batch)
+            return
+        }
+
+        if Self.isCommentary(line) {
+            // Before any step it is a note, like a `#` line. After one, the answer ends there without `done`: the
+            // steps read so far stand, and the next round decides from the screen they leave. Nothing after a
+            // second thought ("Wait, …") runs on top of the step it takes back.
+            if hasReadStep {
+                isTerminal = true
+                batch.isTerminal = true
+            } else if unansweredCommentary == nil {
+                unansweredCommentary = line
+            }
+            return
+        }
+
+        guard let written = Action(line: line) ?? Self.scrollWithoutPoint(line) else {
             recordInvalidLine(line, reason: "not a canonical action line or planner control", into: &batch)
             return
         }
@@ -607,6 +643,7 @@ struct PlannerStreamCore {
             textFromScreen: payloadMatchesScreenText(in: action),
             snapshotGeneration: snapshotGeneration
         )
+        hasReadStep = true
         batch.steps.append(.action(ActionStep(id: UUID(), action: action, origin: .planner, provenance: provenance)))
     }
 
@@ -698,6 +735,60 @@ struct PlannerStreamCore {
                 "Planner output exceeded \(tolerated) consecutive invalid lines"
             )
         }
+    }
+
+    /// The words that open a plan line.
+    private static let commandWords: Set<String> = [
+        "click", "move", "drag", "scroll", "type", "press", "open", "open-url", "activate", "element-action",
+        "set-value", "wait", "done", "ask", "cannot",
+    ]
+
+    /// A sentence the model wrote for itself: five words or more, the first one no command. A line that starts like
+    /// a command, or a short one, may be a broken step and stays an unreadable line, which holds the steps after it.
+    /// So does one shaped like a step with an unknown verb: `right-click …`, `tap @e5 …`, `write "…" …`.
+    static func isCommentary(_ line: String) -> Bool {
+        let words = line.split(whereSeparator: \.isWhitespace)
+        guard words.count >= 5, let first = words.first else { return false }
+        let letters = first.lowercased().trimmingCharacters(in: .punctuationCharacters)
+        guard !letters.contains("-"), let second = words.dropFirst().first?.first, !"@\"“".contains(second) else { return false }
+        // "Wait, the third result is…" is a sentence; "wait 500 and then click it" is a broken step.
+        let isSentenceOpening = first.count > letters.count && first.last?.isPunctuation == true
+        return isSentenceOpening || !commandWords.contains(letters)
+    }
+
+    /// `scroll X,Y 0,-600`: the grammar's own `X,Y` copied where a point goes. The model does it when no place in
+    /// particular is meant, so it is the scroll without a target, `scroll focused 0,-600`. Only for a scroll: a click or
+    /// a drag with no point has nothing to act on and stays an unreadable line.
+    private static func scrollWithoutPoint(_ line: String) -> Action? {
+        let words = line.split(whereSeparator: \.isWhitespace)
+        guard words.count == 3, words[0].lowercased() == "scroll", words[1].lowercased() == "x,y" else { return nil }
+        return Action(line: "scroll focused \(words[2])")
+    }
+
+    private static func startsWithCommand(_ line: String) -> Bool {
+        line.split(maxSplits: 1, whereSeparator: \.isWhitespace).first.map { commandWords.contains($0.lowercased()) } ?? false
+    }
+
+    /// Words of the model's own that announce what somebody else says and leave it for the next lines: they end in a
+    /// colon or a dash ("a página diz:"), or in the middle of a quotation (`The page says "please`). What follows may be
+    /// screen text word for word, and a `click @e3` in it is not a step.
+    static func opensQuotation(_ line: String) -> Bool {
+        guard !line.hasPrefix("```") else { return false }
+        func count(_ character: Character) -> Int { line.reduce(0) { $1 == character ? $0 + 1 : $0 } }
+        if count("\"") % 2 == 1 || count("`") % 2 == 1 || count("“") > count("”") || count("«") > count("»") { return true }
+        let quoting: Set<Character> = ["\"", "`", "“", "”", "«", "»", "'", "*", "_", " "]
+        guard let last = line.last(where: { !quoting.contains($0) }) else { return false }
+        return [":", "：", "—", "–"].contains(last)
+    }
+
+    /// The answer ends where a quotation begins. The steps read before it stand, without `done`, and the next round
+    /// decides; with none, the answer is unreadable. In 899 notes and sentences measured, one ended in a colon.
+    private mutating func endAtQuotation(_ line: String, into batch: inout PlannerParseBatch) {
+        if !hasReadStep {
+            recordInvalidLine(line, reason: "a quotation where the plan should be", into: &batch)
+        }
+        isTerminal = true
+        batch.isTerminal = true
     }
 
     private func isIgnoredNoise(_ line: String) -> Bool {

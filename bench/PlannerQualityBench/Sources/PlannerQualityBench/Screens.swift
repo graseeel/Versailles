@@ -13,6 +13,8 @@ struct Screen {
     var references: [String: ElementID]
     /// The calculator key each element stands for, for the grader.
     var calculatorKeys: [ElementID: String]
+    /// What only the image shows.
+    var spots: [String: Spot] = [:]
 }
 
 private enum Region {
@@ -132,7 +134,9 @@ enum Screens {
         case "repo": repository()
         case "messages": messages()
         case "music": music()
-        default: fatalError("unknown screen \(name)")
+        default:
+            if let screen = CutScreens.named(name) ?? ImageScreens.named(name) { screen }
+            else { fatalError("unknown screen \(name)") }
         }
     }
 

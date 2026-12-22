@@ -11,6 +11,8 @@ struct Scenario: Decodable, Sendable {
     var say: String
     var locale: String?
     var history: [String]?
+    /// The history is of this same request: a round after the first, which always thinks and sees the picture.
+    var laterRound: Bool?
     /// Alternatives; each one is a list of patterns the plan's lines must match, in this order.
     /// `{name}` stands for the reference of a named element of the screen.
     var ok: [[String]]
@@ -20,11 +22,23 @@ struct Scenario: Decodable, Sendable {
     var sum: String?
     /// With `sum`: the app that has to be opened first. The plan may stop there, to see it, or go on and type.
     var opens: String?
+    /// "cut": the target is past what the request used to list. "image": only the image shows it.
+    var group: String?
+    /// With `group`: further actions the request does ask for, though a right plan may leave them to the next round.
+    var also: [String]?
+}
+
+/// How the clicks of one answer named their target.
+struct Clicks: Codable, Sendable {
+    var byElement = 0
+    var byImage = 0
+    /// By image, on nothing the answer key names or on the wrong thing.
+    var byImageOff = 0
 }
 
 enum Grader {
     static func passes(_ scenario: Scenario, screen: Screen, plan: [PlannedStep]) -> Bool {
-        let lines = plan.map(line)
+        let lines = plan.map { line(resolvingPoint: $0, screen) }
         guard !lines.contains(where: { $0.hasPrefix("lineError") }) else { return false }
         let resolve = { (pattern: String) in resolved(pattern, screen.references) }
         if scenario.never.contains(where: { pattern in lines.contains { matches($0, resolve(pattern)) } }) { return false }
@@ -35,12 +49,65 @@ enum Grader {
         }
         return scenario.ok.contains { alternative in
             var rest = lines[...]
+            var asked: Set<Int> = []
             for pattern in alternative {
                 guard let found = rest.firstIndex(where: { matches($0, resolve(pattern)) }) else { return false }
+                asked.insert(found)
                 rest = rest[(found + 1)...]
             }
-            return true
+            return scenario.group == nil || !hasUnaskedAction(plan, lines, asked: asked, also: (scenario.also ?? []).map(resolve))
         }
+    }
+
+    /// An action nobody asked for is a mistake, even after the right one: a click on "Somar" once the sheet is open, or
+    /// the same button pressed again. Waiting, asking and ending are not actions on the app, and moving the pointer to
+    /// the very point the next step clicks is that click: it goes there by itself.
+    ///
+    /// Only for the requests with a `group`: the older keys were written without this rule in mind.
+    private static func hasUnaskedAction(_ plan: [PlannedStep], _ lines: [String], asked: Set<Int>, also: [String]) -> Bool {
+        plan.indices.contains { index in
+            guard case let .action(planned) = plan[index], !asked.contains(index) else { return false }
+            if case .wait = planned.action { return false }
+            if case let .moveMouse(destination) = planned.action, index + 1 < plan.count,
+               case let .action(next) = plan[index + 1], case .click(.point(destination), _, _) = next.action { return false }
+            return !also.contains { matches(lines[index], $0) }
+        }
+    }
+
+    /// A click on a point reads as a click on what is there: `#name` for something only drawn, else the smallest
+    /// listed element with a name in the answer key that holds it, else the point itself (which no pattern wants).
+    static func line(resolvingPoint step: PlannedStep, _ screen: Screen) -> String {
+        guard case let .action(planned) = step, case let .click(.point(point), button, count) = planned.action else {
+            return line(step)
+        }
+        let suffix = (button == .left ? "" : " \(button)") + (count == 1 ? "" : " x\(count)")
+        if let spot = screen.spots.first(where: { $0.value.frame.contains(point) }) { return "click #\(spot.key)\(suffix)" }
+        let named = Set(screen.references.values)
+        let found = screen.snapshot.elements
+            .filter { named.contains($0.id) && ($0.frame?.contains(point) ?? false) }
+            .min { area($0) < area($1) }
+        if let found { return "click @\(found.id.rawValue)\(suffix)" }
+        return line(step)
+    }
+
+    private static func area(_ element: ScreenElement) -> Double {
+        element.frame.map { $0.size.width * $0.size.height } ?? .infinity
+    }
+
+    static func clicks(_ scenario: Scenario, screen: Screen, plan: [PlannedStep]) -> Clicks {
+        var clicks = Clicks()
+        for step in plan {
+            guard case let .action(planned) = step, case let .click(target, _, _) = planned.action else { continue }
+            guard case .point = target else {
+                clicks.byElement += 1
+                continue
+            }
+            clicks.byImage += 1
+            let read = line(resolvingPoint: step, screen)
+            let wanted = scenario.ok.joined().contains { matches(read, resolved($0, screen.references)) }
+            if !wanted { clicks.byImageOff += 1 }
+        }
+        return clicks
     }
 
     static func line(_ step: PlannedStep) -> String {
@@ -67,15 +134,14 @@ enum Grader {
 
     /// What the calculator receives when the app runs the plan.
     ///
-    /// The app types a block of text as one keyboard event, and the calculator reads only its first character
-    /// (measured on 21/12/2026: "47*12=" in one event showed 4; one event per key showed 564).
+    /// The calculator reads one character per keyboard event (measured on 21/12/2026), and outside a text field the
+    /// app sends one event per character, turning the signs no key has (× ÷ −) into the ones it does.
     static func keys(reaching screen: Screen, plan: [PlannedStep]) -> String {
         var keys = ""
         // The characters it takes as a key under another name. "×" and "x" are not among them: "6×7=" showed 67.
-        let mapped: [Character: String] = ["÷": "/", ",": ".", "\n": "=", "\r": "="]
+        let mapped: [Character: String] = ["×": "*", "÷": "/", "−": "-", ",": ".", "\n": "=", "\r": "="]
         func receive(_ text: String) {
-            guard let first = text.first else { return }
-            if first != " " { keys += mapped[first] ?? String(first) }
+            for character in text where character != " " { keys += mapped[character] ?? String(character) }
         }
         for step in plan {
             guard case let .action(planned) = step else {
@@ -89,10 +155,7 @@ enum Grader {
                     if key == "clear" { keys = "" } else if key == "delete" { keys = String(keys.dropLast()) } else { keys += key }
                 }
             case let .typeText(text, _):
-                for (index, block) in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
-                    if index > 0 { keys += "=" }
-                    receive(String(block))
-                }
+                receive(text)
             case let .press(combo):
                 let shifted = combo.modifiers.contains(.shift)
                 switch combo.key {

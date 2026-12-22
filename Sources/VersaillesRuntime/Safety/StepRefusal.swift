@@ -59,7 +59,11 @@ struct StepRefusal: Equatable, Sendable {
         case .typeText(_, .none), .typeText(_, .some(.focused)):
             guard target == nil else { return nil }
             return unknownFocus("Não sei em qual campo digitar. Clique no campo e peça de novo.")
-        case .click(.focused, _, _), .scroll(.focused, _, _):
+        case .scroll(.focused, _, _):
+            // The area chosen for it (`ScrollAreaChooser`); nil only with no window to scroll.
+            guard target == nil else { return nil }
+            return StepRefusal(reason: "Nothing to scroll in front", userMessage: "Não achei o que rolar aqui.")
+        case .click(.focused, _, _):
             guard let target else {
                 return unknownFocus("Não sei qual controle está em foco, então não fiz nada.")
             }

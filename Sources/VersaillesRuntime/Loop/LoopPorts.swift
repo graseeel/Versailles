@@ -437,6 +437,18 @@ public protocol StepExecutor: Sendable {
         approvedApplication: AppRef?,
         openURLWith: AppRef?
     ) async -> ActionExecutionResult
+    /// The same, and for a scroll without a target the point the wheel goes to: `approvedTarget` is then the
+    /// area chosen for it, which needs no keyboard focus.
+    func executeStep(
+        _ step: ActionStep,
+        approvedTarget: ScreenElement?,
+        approvedDropTarget: ScreenElement?,
+        approvedApplication: AppRef?,
+        openURLWith: AppRef?,
+        scrollPoint: Point?
+    ) async -> ActionExecutionResult
+    /// Where the pointer is and what the screens show, to choose where a scroll goes.
+    func pointerSurroundings() async -> PointerSurroundings
     func resetInterruptState() async
     func stopMonitoring()
 }
@@ -465,6 +477,23 @@ public extension StepExecutor {
             approvedApplication: approvedApplication
         )
     }
+
+    /// Default for executors that choose no point of their own.
+    func executeStep(
+        _ step: ActionStep,
+        approvedTarget: ScreenElement?,
+        approvedDropTarget: ScreenElement?,
+        approvedApplication: AppRef?,
+        openURLWith: AppRef?,
+        scrollPoint: Point?
+    ) async -> ActionExecutionResult {
+        await executeStep(
+            step, approvedTarget: approvedTarget, approvedDropTarget: approvedDropTarget,
+            approvedApplication: approvedApplication, openURLWith: openURLWith
+        )
+    }
+
+    func pointerSurroundings() async -> PointerSurroundings { PointerSurroundings() }
 }
 
 extension ActionExecutor: StepExecutor {}

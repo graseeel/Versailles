@@ -117,6 +117,8 @@ extension TurnRouterEngine {
         case .leave: return .model
         case .none: return request.isCertain ? .model : nil
         }
+        // A search box that takes several lines may hold a question the person is writing: that is not typed over.
+        if ExistingTextProtection.isMultiline(field), FieldFinder.isSearch(field), Self.holdsALongText(field) { return .model }
         func step(_ action: Action) -> ActionStep {
             ActionStep(id: UUID(), action: action, origin: .fastPath,
                        provenance: Self.provenance(for: action, snapshot: snapshot, snapshotGeneration: generation))
@@ -134,6 +136,11 @@ extension TurnRouterEngine {
         }
         // The other planner reads the request in clauses of its own, from the first one.
         return generator == nil && jevOnly != nil ? .model : .typeThenModel(typing, rest: request.endingText ?? "")
+    }
+
+    private static func holdsALongText(_ field: ScreenElement) -> Bool {
+        guard let value = field.value else { return false }
+        return value.contains(where: \.isNewline) || value.split(whereSeparator: \.isWhitespace).count > 12
     }
 
     /// A dictation too long for the grammar, typed where the cursor is when that is a field for ordinary text.

@@ -55,6 +55,12 @@ public protocol ScreenSource: Sendable {
     func frames(_ config: CaptureConfiguration) -> AsyncThrowingStream<ScreenFrame, Error>
     /// Changes capture activity between low-power idle and active high-frame-rate modes.
     func setActivity(_ level: CaptureActivity) async
+    /// A picture may be asked for soon: whatever makes it quicker is done now, behind.
+    func prepareCapture(_ config: CaptureConfiguration) async
+}
+
+extension ScreenSource {
+    public func prepareCapture(_ config: CaptureConfiguration) async {}
 }
 
 /// Constraints for an accessibility snapshot query.

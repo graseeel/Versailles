@@ -21,6 +21,8 @@ struct ControlsReadingTests {
 
     private final class Screen: ScreenSource, @unchecked Sendable {
         let captures = PortableLock(initialState: 0)
+        let prepared = PortableLock(initialState: 0)
+        func prepareCapture(_ config: CaptureConfiguration) async { prepared.withLock { $0 += 1 } }
         let onCapture: @Sendable () async -> Void
         init(onCapture: @escaping @Sendable () async -> Void = {}) { self.onCapture = onCapture }
         func displays() async throws -> [DisplayInfo] { [] }
@@ -35,10 +37,12 @@ struct ControlsReadingTests {
         func setActivity(_ level: CaptureActivity) async {}
     }
 
-    private static func observer(_ reader: any AccessibilityReader, _ screen: Screen) -> ScreenObserver {
+    private static func observer(
+        _ reader: any AccessibilityReader, _ screen: Screen, clock: SteppedObservationClock = SteppedObservationClock()
+    ) -> ScreenObserver {
         // Time stands still: what was just read is recent, however slow the machine.
         ScreenObserver(accessibilityReader: reader, screenSource: screen,
-                       configuration: .init(ownProcessID: 1, pageScanQuery: nil), observationClock: SteppedObservationClock())
+                       configuration: .init(ownProcessID: 1, pageScanQuery: nil), observationClock: clock)
     }
 
     @Test func theControlsAreReadWithoutAPictureAndAreNobodyElsesScreen() async throws {
@@ -57,6 +61,38 @@ struct ControlsReadingTests {
         #expect(reader.recordedQueries().map(\.controlsOnly) == [true, false])
         // With the whole screen at hand there is nothing to gain.
         #expect(await observer.controls() == nil)
+    }
+
+    @Test func theTreeWithoutAPictureIsNotTheScreenAModelSees() async throws {
+        let reader = FakeAccessibilityReader(snapshots: [Self.page()], frontmost: Self.app)
+        let screen = Screen()
+        let observer = Self.observer(reader, screen)
+        let tree = try #require(await observer.tree())
+        #expect(tree.image == nil && tree.snapshot.elements.count == 2)
+        #expect(screen.captures.withLock { $0 } == 0)
+        #expect(try await observer.currentObservation().image != nil)
+        #expect(await observer.tree() == nil)
+    }
+
+    @Test func afterAStepOfALocalRequestThePictureWaitsForAModel() async throws {
+        let screen = Screen()
+        let clock = SteppedObservationClock()
+        let observer = Self.observer(FakeAccessibilityReader(snapshots: [Self.page()], frontmost: Self.app), screen, clock: clock)
+        let after = try await clock.run { try await observer.reobserveDetailed(after: .wait(milliseconds: 0), picture: false) }
+        #expect(after.update.image == nil && after.update.snapshot.elements.count == 2)
+        #expect(screen.captures.withLock { $0 } == 0)
+        #expect(try await observer.currentObservation().image != nil)
+        #expect(try await clock.run { try await observer.reobserveDetailed(after: .wait(milliseconds: 0)) }.update.image != nil)
+    }
+
+    @Test func thePictureIsPreparedWhenThePersonOpensThePanelAndWhileTheySpeak() async throws {
+        let screen = Screen()
+        let observer = Self.observer(FakeAccessibilityReader(snapshots: [Self.page()], frontmost: Self.app), screen)
+        await observer.beginActiveObservation(readingAhead: false)
+        #expect(await SignalWait.poll { screen.prepared.withLock { $0 } == 1 })
+        _ = await observer.readWhileSpeaking()
+        #expect(await SignalWait.poll { screen.prepared.withLock { $0 } == 2 })
+        await observer.stop()
     }
 
     @Test func aRequestSettledByItsWordsDoesNotStartTheWholeReading() async throws {

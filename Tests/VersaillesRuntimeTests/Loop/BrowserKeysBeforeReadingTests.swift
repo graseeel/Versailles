@@ -79,7 +79,7 @@ struct BrowserKeysBeforeReadingTests {
                       "aperta command t na aba"])
     func whatDependsOnTheTreeStillReadsIt(_ text: String) async {
         let need = TurnRouterEngine().screenNeed(LoopTestFixtures.transcript(text), context: RoutingContext(sessionOpen: true))
-        #expect(need == .wholeScreen)
+        #expect(need == .wholeScreen || need == .tree)
     }
 
     /// The real gate says the same of these two keys on the glance and on any screen of a browser.

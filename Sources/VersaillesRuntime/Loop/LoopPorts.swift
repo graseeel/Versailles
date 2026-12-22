@@ -61,6 +61,8 @@ public protocol Observer: Sendable {
     func listenBeforeAction() async
     /// Re-observes the screen after executing an action.
     func reobserve(after action: Action) async throws -> ObservationUpdate
+    /// The same; without the picture when nothing says a model will look at this screen.
+    func reobserve(after action: Action, picture: Bool) async throws -> ObservationUpdate
     /// The screen as it is this instant, with no wait for it to settle: for watching something arrive.
     func readNow() async throws -> ObservationUpdate
     /// Before a step that needs no element of the screen: a cheap check, repeated, that `app` is in front with a
@@ -73,6 +75,8 @@ public protocol Observer: Sendable {
     /// The window in front and only the controls of the page it shows, with no picture (`ScreenNeed.controls`). Nil when
     /// the observer has none, or has the whole screen at hand: that one is then used.
     func controls() async -> ObservationUpdate?
+    /// The whole screen with no picture (`ScreenNeed.tree`). Nil when the observer has none, or has the screen at hand.
+    func tree() async -> ObservationUpdate?
     /// Reads the screen again while the person is still saying a request, so that the request finds it read. False when it
     /// had just been read, or is being read. An observer that keeps no reading does nothing.
     func readWhileSpeaking() async -> Bool
@@ -92,6 +96,8 @@ public extension Observer {
     func readiness(of app: AppRef, forTyping: Bool) async -> StepReadiness? { nil }
     func glance() async -> ObservationUpdate? { nil }
     func controls() async -> ObservationUpdate? { nil }
+    func reobserve(after action: Action, picture: Bool) async throws -> ObservationUpdate { try await reobserve(after: action) }
+    func tree() async -> ObservationUpdate? { nil }
     func beginActiveObservation(readingAhead: Bool) async { await beginActiveObservation() }
     func readWhileSpeaking() async -> Bool { false }
     func readNow() async throws -> ObservationUpdate { try await reobserve(after: .wait(milliseconds: 0)) }

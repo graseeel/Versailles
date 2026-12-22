@@ -200,6 +200,22 @@ actor FakeObserver: Observer {
         controlsAsked += 1
         return controlsAnswer
     }
+    /// Whether each reading after a step asked for the picture.
+    private(set) var pictures: [Bool] = []
+    func reobserve(after action: Action, picture: Bool) async throws -> ObservationUpdate {
+        pictures.append(picture)
+        var update = try await reobserve(after: action)
+        if !picture { (update.image, update.imageFrameInPoints) = (nil, nil) }
+        return update
+    }
+    /// What `tree` answers; nil: the screen has to be read with its picture.
+    private var treeAnswer: ObservationUpdate?
+    private(set) var treesAsked = 0
+    func answerTree(_ update: ObservationUpdate) { treeAnswer = update }
+    func tree() async -> ObservationUpdate? {
+        treesAsked += 1
+        return treeAnswer
+    }
     private(set) var readsAhead: [Bool] = []
     func beginActiveObservation(readingAhead: Bool) async {
         readsAhead.append(readingAhead)
@@ -253,6 +269,10 @@ actor FakeTurnRouter: TurnRouter, ScreenlessRouting {
     /// What each request needs to see.
     nonisolated let need: @Sendable (Transcript, RoutingContext) -> ScreenNeed
     nonisolated func screenNeed(_ transcript: Transcript, context: RoutingContext) -> ScreenNeed { need(transcript, context) }
+    nonisolated let decidesAlone: @Sendable (Transcript, AccessibilitySnapshot, RoutingContext) -> Bool
+    nonisolated func needsNoModel(_ transcript: Transcript, on snapshot: AccessibilitySnapshot, context: RoutingContext) -> Bool {
+        decidesAlone(transcript, snapshot, context)
+    }
     nonisolated let settled: @Sendable (Transcript, AccessibilitySnapshot, RoutingContext) -> Bool
     nonisolated func settles(_ transcript: Transcript, on snapshot: AccessibilitySnapshot, context: RoutingContext) -> Bool {
         settled(transcript, snapshot, context)
@@ -277,9 +297,11 @@ actor FakeTurnRouter: TurnRouter, ScreenlessRouting {
         continueHandler: (@Sendable (Transcript, RoutingContext) async throws -> AsyncThrowingStream<PlannedStep, Error>?)? = nil,
         screenless: Bool = false,
         need: (@Sendable (Transcript, RoutingContext) -> ScreenNeed)? = nil,
-        settled: @escaping @Sendable (Transcript, AccessibilitySnapshot, RoutingContext) -> Bool = { _, _, _ in false }
+        settled: @escaping @Sendable (Transcript, AccessibilitySnapshot, RoutingContext) -> Bool = { _, _, _ in false },
+        decidesAlone: @escaping @Sendable (Transcript, AccessibilitySnapshot, RoutingContext) -> Bool = { _, _, _ in false }
     ) {
         self.settled = settled
+        self.decidesAlone = decidesAlone
         self.need = need ?? { _, _ in screenless ? .nothing : .wholeScreen }
         self.routeHandler = routeHandler
         self.speculateHandler = speculateHandler

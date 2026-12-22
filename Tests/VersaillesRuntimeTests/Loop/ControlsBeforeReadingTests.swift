@@ -49,7 +49,8 @@ struct ControlsBeforeReadingTests {
             router: FakeTurnRouter(routeHandler: { try await engine.route(transcript: $0, context: $1) },
                                    continueHandler: { _, _ in makePlannedStream([.control(.done)]) },
                                    need: { engine.screenNeed($0, context: $1) },
-                                   settled: { engine.settles($0, on: $1, context: $2) }),
+                                   settled: { engine.settles($0, on: $1, context: $2) },
+                                   decidesAlone: { engine.needsNoModel($0, on: $1, context: $2) }),
             gate: FakeStepGate { step, context in
                 // Held on the first reading only.
                 holding && step.provenance?.snapshotGeneration == 1
@@ -111,7 +112,47 @@ struct ControlsBeforeReadingTests {
         await harness.coordinator.stop()
     }
 
-    @Test(arguments: ["clica em enviar", "resume essa página", "clica no primeiro vídeo", "responde o último email"])
+    // MARK: The whole tree, without the picture
+
+    private static func results(_ count: Int) -> [ScreenElement] {
+        (0..<count).flatMap { index -> [ScreenElement] in
+            [ScreenElement(id: ElementID(rawValue: "h\(index)"), role: .other, rawRole: "AXHeading", title: "Receita \(index) \(index + 3) minutos",
+                           frame: Rect(x: 200, y: 120 + Double(index) * 160, width: 400, height: 24), depth: 2, app: browser),
+             ScreenElement(id: ElementID(rawValue: "l\(index)"), role: .link, rawRole: "AXLink", title: "Receita \(index) \(index + 3) minutos",
+                           frame: Rect(x: 200, y: 120 + Double(index) * 160, width: 400, height: 24), actions: ["AXPress"],
+                           parent: ElementID(rawValue: "h\(index)"), depth: 3, app: browser)]
+        }
+    }
+
+    @Test func anItemByItsPlaceIsClickedWithoutAPicture() async throws {
+        let observer = FakeObserver()
+        await observer.answerTree(Self.screen(Self.results(4)))
+        let harness = Self.harness(observer)
+        await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("clica no segundo vídeo"))
+        let action = try #require(await harness.executor.executedSteps.first?.action)
+        guard case let .click(.element(id), _, _) = action else { Issue.record("\(action)"); return }
+        #expect(id.rawValue.hasSuffix("1"))
+        #expect(await observer.currentCount == 0)
+        #expect(await observer.readsAhead == [false])
+        await harness.coordinator.stop()
+    }
+
+    /// A model has to choose, and it looks at the picture.
+    @Test(arguments: ["clica no segundo vídeo", "tela cheia"])
+    func whatTheTreeDoesNotSettleIsReadWithThePicture(text: String) async {
+        let two = [Self.full, Self.element("full2", .button, "AXButton", "Tela cheia", x: 300)]
+        let observer = FakeObserver(reobserveHandler: { _, _ in Self.screen(two, generation: 3) })
+        await observer.setObservation(Self.screen(two, generation: 2))
+        await observer.answerControls(Self.screen(two))
+        await observer.answerTree(Self.screen(two))
+        let harness = Self.harness(observer)
+        await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript(text))
+        #expect(await observer.treesAsked == 1)
+        #expect(await observer.currentCount >= 1)
+        await harness.coordinator.stop()
+    }
+
+    @Test(arguments: ["clica em enviar", "resume essa página", "responde o último email"])
     func otherRequestsReadTheScreenAsBefore(text: String) async {
         let need = TurnRouterEngine().screenNeed(LoopTestFixtures.transcript(text), context: RoutingContext(sessionOpen: true))
         #expect(need == .wholeScreen)

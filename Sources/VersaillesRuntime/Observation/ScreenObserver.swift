@@ -320,6 +320,8 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
     private var latestObservation: ScreenObservation?
     /// `latestObservation` came from `controls()`: steps may point at it, and nobody else is handed it as the screen.
     private var latestIsControlsOnly = false
+    /// `latestObservation` was read without the picture a model would be sent (`tree`).
+    private var latestLacksPicture = false
     private var latestHitTestIndex: RawHitTestIndex?
     private var latestSnapshotInstant: ContinuousClock.Instant?
     private var latestGenerationInvalidated = false
@@ -393,6 +395,7 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
 
     public func beginActiveObservation(readingAhead: Bool) async {
         guard !stopped else { return }
+        prepareCapture()
         guard !isActive else {
             if readingAhead { startSnapshotIfNeeded(kind: .prefetch) }
             return
@@ -408,6 +411,13 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
         }
         startAccessibilityMonitorIfNeeded()
         if readingAhead { startSnapshotIfNeeded(kind: .prefetch) }
+    }
+
+    /// The person opened the panel or is speaking: a picture is likely soon.
+    private func prepareCapture() {
+        guard configuration.includeImageInUpdates, frameMonitorTask == nil else { return }
+        let (source, capture) = (screenSource, configuration.captureConfiguration)
+        Task { await source.prepareCapture(capture) }
     }
 
     /// Drops capture to idle and schedules stream shutdown outside the session.
@@ -561,6 +571,7 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
         guard !stopped, isActive, inflightObservation == nil else { return false }
         if !latestGenerationInvalidated, let started = latestObservation?.measurement.snapshotStartedAt,
            started.duration(to: clock.now) <= Self.speechReadingAge, !signalled(since: started) { return false }
+        prepareCapture()
         let task = startObservationTask(kind: .prefetch)
         let id = nextObservationOperationID
         speechOperation = (id, clock.now)
@@ -656,12 +667,18 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
     /// The window around a page and the controls the page shows, without the picture: enough for a step the person's
     /// words already decide. Nil when a whole reading is at hand or on its way, which serves better.
     public func controls() async -> ObservationUpdate? {
-        guard !stopped, inflightObservation == nil, reusableCachedObservation() == nil, speechReading == nil else { return nil }
         var query = configuration.snapshotQuery
         query.controlsOnly = true
+        return await withoutPicture(query)
+    }
+
+    public func tree() async -> ObservationUpdate? { await withoutPicture(configuration.snapshotQuery) }
+
+    private func withoutPicture(_ query: AccessibilityQuery) async -> ObservationUpdate? {
+        guard !stopped, inflightObservation == nil, reusableCachedObservation() == nil, speechReading == nil else { return nil }
         let read = try? await captureSnapshotBody(
             kind: .current, operationStartedAt: clock.now, settleDuration: nil, settleEvidence: nil,
-            staleFrameSequence: nil, query: query)
+            staleFrameSequence: nil, query: query, wantsPicture: false)
         guard let read else { return nil }
         var update = read.update
         update.generation = read.generation
@@ -709,6 +726,10 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
         try await reobserve(after: action, early: nil)
     }
 
+    public func reobserveDetailed(after action: Action, picture: Bool) async throws -> ScreenObservation {
+        try await reobserve(after: action, early: nil, picture: picture)
+    }
+
     public func reobserveDetailed(
         after action: Action, early: @escaping @Sendable (EarlyReading) -> Void
     ) async throws -> ScreenObservation {
@@ -716,7 +737,7 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
     }
 
     private func reobserve(
-        after action: Action, early: (@Sendable (EarlyReading) -> Void)?
+        after action: Action, early: (@Sendable (EarlyReading) -> Void)?, picture: Bool = true
     ) async throws -> ScreenObservation {
         try throwIfStopped()
         invalidateLatestGeneration()
@@ -743,7 +764,8 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
                 staleFrameSequence: staleFrameSequence,
                 accessibilitySignalCutoff: accessibilitySignalCutoff,
                 before: before,
-                early: early
+                early: early,
+                picture: picture
             )
         }
         let baseline = listening?.baseline ?? settleBaseline()
@@ -843,7 +865,7 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
     }
 
     private func reusableCachedObservation() -> ScreenObservation? {
-        guard !latestGenerationInvalidated, !latestIsControlsOnly,
+        guard !latestGenerationInvalidated, !latestIsControlsOnly, !latestLacksPicture,
               let latestObservation,
               let latestSnapshotInstant,
               latestSnapshotInstant.duration(to: clock.now) <= configuration.snapshotReuseWindow else {
@@ -911,7 +933,8 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
         staleFrameSequence: UInt64,
         accessibilitySignalCutoff: Date,
         before: AccessibilitySnapshot?,
-        early: (@Sendable (EarlyReading) -> Void)?
+        early: (@Sendable (EarlyReading) -> Void)?,
+        picture: Bool
     ) async throws -> ScreenObservation {
         defer {
             if inflightObservation?.id == operationID {
@@ -926,14 +949,15 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
         // Where a notification or a frame ends the wait, there is nothing to read ahead of.
         if configuration.notificationsEndWait || configuration.streamsFrames {
             if let observation = try await readAfterHeardChange(
-                after: action, operationStartedAt: operationStartedAt, staleFrameSequence: staleFrameSequence
+                after: action, operationStartedAt: operationStartedAt, staleFrameSequence: staleFrameSequence,
+                picture: picture
             ) {
                 return observation
             }
         } else {
             if let observation = try await readDuringWait(
                 after: action, startedAt: operationStartedAt, staleFrameSequence: staleFrameSequence,
-                before: before, early: early
+                before: before, early: early, picture: picture
             ) {
                 return observation
             }
@@ -956,7 +980,8 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
             operationStartedAt: operationStartedAt,
             settleDuration: settleDuration,
             settleEvidence: evidence,
-            staleFrameSequence: staleFrameSequence
+            staleFrameSequence: staleFrameSequence,
+            wantsPicture: picture
         )
     }
 
@@ -967,7 +992,8 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
     private func readAfterHeardChange(
         after action: Action,
         operationStartedAt: ContinuousClock.Instant,
-        staleFrameSequence: UInt64
+        staleFrameSequence: UInt64,
+        picture: Bool
     ) async throws -> ScreenObservation? {
         guard listening != nil else { return nil }
         // Never past the ordinary ceiling, which this wait is part of.
@@ -991,7 +1017,8 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
             operationStartedAt: operationStartedAt,
             settleDuration: operationStartedAt.duration(to: clock.now),
             settleEvidence: .heardDuringAction,
-            staleFrameSequence: staleFrameSequence
+            staleFrameSequence: staleFrameSequence,
+            wantsPicture: picture
         )
         if listening?.sawNewSurface != true,
            Self.showsSettledChange(from: heard.before, to: observation.update.snapshot, after: action) {
@@ -1017,7 +1044,8 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
         startedAt: ContinuousClock.Instant,
         staleFrameSequence: UInt64,
         before: AccessibilitySnapshot?,
-        early: (@Sendable (EarlyReading) -> Void)?
+        early: (@Sendable (EarlyReading) -> Void)?,
+        picture: Bool
     ) async throws -> ScreenObservation? {
         guard early != nil || listening != nil else { return nil }
         let ceiling = startedAt.advanced(by: configuration.settleTimeout)
@@ -1038,7 +1066,8 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
                 operationStartedAt: startedAt,
                 settleDuration: startedAt.duration(to: clock.now),
                 settleEvidence: .heardDuringAction,
-                staleFrameSequence: staleFrameSequence
+                staleFrameSequence: staleFrameSequence,
+                wantsPicture: picture
             )
             let snapshot = observation.update.snapshot
             let epoch = invalidationEpoch
@@ -1193,7 +1222,8 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
         settleDuration: Duration?,
         settleEvidence: ObservationSettleEvidence?,
         staleFrameSequence: UInt64?,
-        query: AccessibilityQuery? = nil
+        query: AccessibilityQuery? = nil,
+        wantsPicture: Bool = true
     ) async throws -> ScreenObservation {
         let operationEpoch = invalidationEpoch
         let snapshotStarted = clock.now
@@ -1203,8 +1233,7 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
             clock: clock
         )
         // The picture is taken while the tree is read: it used to start when the tree was done, and everyone waited for
-        // one after the other. The controls alone go to no model, so they go without it.
-        let wantsPicture = query?.controlsOnly != true
+        // one after the other. What is decided without a model goes without it.
         let needsCapture = wantsPicture && frameMonitorTask == nil
             && (latestFrame == nil || staleFrameSequence.map { $0 == latestFrameReceptionSequence } == true)
         let (screenSource, captureConfiguration) = (screenSource, configuration.captureConfiguration)
@@ -1319,6 +1348,7 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
         )
         latestObservation = observation
         latestIsControlsOnly = query?.controlsOnly == true
+        latestLacksPicture = !wantsPicture && configuration.includeImageInUpdates
         // The application this request opened or brought forward is listened to from its first reading on.
         observeChanges(of: observation.update.snapshot.app)
         latestHitTestIndex = hitTestIndex

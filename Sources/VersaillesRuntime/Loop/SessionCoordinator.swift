@@ -309,6 +309,7 @@ public actor SessionCoordinator {
             noteSensitiveApplication(currentObservation)
             observationIsGlance = false
             observationIsControls = false
+            observationLacksPicture = false
             rememberPlannedScreen(currentObservation)
             readForSuspiciousPage(currentObservation)
         }
@@ -318,9 +319,12 @@ public actor SessionCoordinator {
     /// `currentObservation` is the glance a request that needs no screen started from (`glanceForNewRequest`): a step
     /// the gate does not allow on it is judged again on the whole screen.
     private var observationIsGlance = false
-    /// `currentObservation` is the controls alone (`controlsForNewRequest`): a step the gate does not allow on it is
+    /// `currentObservation` is the controls alone (`screenWithoutPicture`): a step the gate does not allow on it is
     /// decided again on the whole screen.
     private var observationIsControls = false
+    /// `currentObservation` was read after a step of a request no model takes part in: whoever asks one of it takes the
+    /// picture first (`takePictureIfMissing`).
+    private var observationLacksPicture = false
     /// The page in front found carrying instructions aimed at the agent (`SuspiciousPagePolicy`): read from
     /// every observation, kept while that document is in front, across turns.
     private var suspiciousPage = SuspiciousPageGuard()
@@ -1016,7 +1020,7 @@ public actor SessionCoordinator {
         await dependencies.router.cancelSpeculation()
         await dependencies.voice.stopSpeaking()
         if state == .listening { await dependencies.voice.stopListening() }
-        let observation = try? await screenForNewRequest()
+        let observation = try? await screenForNewRequest().update
         let playing = await dependencies.mediaPlayback?.isAudioPlaying()
         guard canContinueGeneration(generation) else { return }
         if let observation { currentObservation = observation }
@@ -1563,12 +1567,14 @@ public actor SessionCoordinator {
 
     private func verify(_ action: Action, generation: UInt64) async -> ObservationUpdate? {
         do {
-            let updated = try await reobserveForLoop(after: action)
+            // Read for a request that ended: a picture of it is for nobody yet.
+            let updated = try await reobserveForLoop(after: action, picture: false)
             guard !Task.isCancelled else { return nil }
             // A new request took this reading over, and takes the screen from here.
             guard activeTurnGeneration == generation else { return updated }
             verification = nil
             currentObservation = updated
+            observationLacksPicture = true
             return updated
         } catch is CancellationError {
             return nil
@@ -1582,14 +1588,22 @@ public actor SessionCoordinator {
 
     /// The screen a new request starts from. Right behind another one it is the screen that one leaves: its reading,
     /// already waiting for the change with the usual ceiling, is waited for instead of reading what was there before it.
-    private func screenForNewRequest() async throws -> ObservationUpdate {
+    /// That one came without a picture.
+    private func screenForNewRequest() async throws -> (update: ObservationUpdate, lacksPicture: Bool) {
         if let pending = verification {
             let left = await withTaskCancellationHandler { await pending.value } onCancel: { pending.cancel() }
             if verification == pending { verification = nil }
             try Task.checkCancellation()
-            if let left { return left }
+            if let left { return (left, true) }
         }
-        return try await currentObservationForLoop()
+        return (try await currentObservationForLoop(), false)
+    }
+
+    /// A model is about to be asked about the screen in hand: it is read again, with its picture.
+    private func takePictureIfMissing(generation: UInt64) async {
+        guard observationLacksPicture, let whole = try? await currentObservationForLoop(),
+              !Task.isCancelled, activeTurnGeneration == generation else { return }
+        currentObservation = whole
     }
 
     /// Opening an application or an address, alone or as the first of two parts, the system's volume and media keys, a
@@ -1604,7 +1618,7 @@ public actor SessionCoordinator {
         }
         let need = router.screenNeed(transcript, context: context)
         if case let .navigation(navigation) = need { turnNavigation = navigation }
-        guard need != .wholeScreen, need != .controls else { return nil }
+        guard ![.wholeScreen, .controls, .tree].contains(need) else { return nil }
         let started = timeSource.now()
         guard let glance = await dependencies.observer.glance(),
               ScreenlessRequest.isEnough(glance.snapshot, for: need),
@@ -1622,21 +1636,29 @@ public actor SessionCoordinator {
     }
 
     /// The player's button or bar, or a tab by its title: the controls in front are read first, and used when the one
-    /// asked for is clearly among them (`ScreenlessRouting.settles`). Nil: the screen is read whole, as usual.
-    private func controlsForNewRequest(_ transcript: Transcript) async -> ObservationUpdate? {
+    /// asked for is clearly among them (`ScreenlessRouting.settles`). Then, and for an item by its place, the whole tree with
+    /// no picture, used when no model has to be asked. Nil: the screen is read whole, as usual.
+    private func screenWithoutPicture(_ transcript: Transcript) async -> (update: ObservationUpdate, isControls: Bool)? {
         guard let router = dependencies.router as? any ScreenlessRouting else { return nil }
         var context = RoutingContext(history: await currentTurnHistory(), sessionOpen: true)
         if PlayerControls.playsOrPauses(transcript) {
             context.audioPlaying = await dependencies.mediaPlayback?.isAudioPlaying()
         }
-        guard router.screenNeed(transcript, context: context) == .controls else { return nil }
-        let started = timeSource.now()
-        guard let controls = await dependencies.observer.controls() else { return nil }
-        let isEnough = router.settles(transcript, on: controls.snapshot, context: context)
-        diagnose("controls used=\(isEnough ? "yes" : "no") ms=\(Int(started.duration(to: timeSource.now()) / .milliseconds(1)))")
-        guard isEnough else { return nil }
-        endVerification()
-        return controls
+        let need = router.screenNeed(transcript, context: context)
+        guard need == .controls || need == .tree else { return nil }
+        for isControls in need == .controls ? [true, false] : [false] {
+            let started = timeSource.now()
+            let read = isControls ? await dependencies.observer.controls() : await dependencies.observer.tree()
+            guard let read else { return nil }
+            let isEnough = isControls ? router.settles(transcript, on: read.snapshot, context: context)
+                : router.needsNoModel(transcript, on: read.snapshot, context: context)
+            diagnose("\(isControls ? "controls" : "tree") used=\(isEnough ? "yes" : "no")"
+                + " ms=\(Int(started.duration(to: timeSource.now()) / .milliseconds(1)))")
+            guard isEnough else { continue }
+            endVerification()
+            return (read, isControls)
+        }
+        return nil
     }
 
     private func endVerification() {
@@ -1644,7 +1666,9 @@ public actor SessionCoordinator {
         verification = nil
     }
 
-    private func reobserveForLoop(after action: Action, asking next: NextRoundAhead? = nil) async throws -> ObservationUpdate {
+    private func reobserveForLoop(
+        after action: Action, asking next: NextRoundAhead? = nil, picture: Bool = true
+    ) async throws -> ObservationUpdate {
         if let next, let observer = dependencies.observer as? any EarlyReadingObserver {
             let (readings, handOut) = AsyncStream<EarlyReading>.makeStream()
             async let asking: Void = askAhead(next, readings)
@@ -1656,11 +1680,11 @@ public actor SessionCoordinator {
             return portableUpdate(from: observation)
         }
         if let detailed = dependencies.observer as? any DetailedObserver {
-            let observation = try await detailed.reobserveDetailed(after: action)
+            let observation = try await detailed.reobserveDetailed(after: action, picture: picture)
             diagnose(SettleListening.logLine(action, observation.measurement))
             return portableUpdate(from: observation)
         }
-        return try await dependencies.observer.reobserve(after: action)
+        return try await dependencies.observer.reobserve(after: action, picture: picture)
     }
 
     /// Asks for the next round on the first screen seen after the step, when the answer being run has nothing after it.
@@ -1979,17 +2003,19 @@ public actor SessionCoordinator {
                 observationIsGlance = true
                 await emitTiming(stage: .snapshotUpdated, detail: "glance")
             } else if createdItemApplication == nil, turnConversation == nil,
-                      let controls = await controlsForNewRequest(transcript) {
+                      let read = await screenWithoutPicture(transcript) {
                 try Task.checkCancellation()
-                initialObservation = controls
-                currentObservation = controls
-                observationIsPartial = true
-                observationIsControls = true
-                await emitTiming(stage: .snapshotUpdated, detail: "controls")
+                initialObservation = read.update
+                currentObservation = read.update
+                observationIsPartial = read.isControls
+                observationIsControls = read.isControls
+                await emitTiming(stage: .snapshotUpdated, detail: read.isControls ? "controls" : "tree")
             } else {
-                initialObservation = try await screenForNewRequest()
+                let screen = try await screenForNewRequest()
                 try Task.checkCancellation()
-                currentObservation = initialObservation
+                initialObservation = screen.update
+                currentObservation = screen.update
+                observationLacksPicture = screen.lacksPicture
                 await emitTiming(stage: .snapshotUpdated, detail: "initial")
             }
 
@@ -2045,7 +2071,8 @@ public actor SessionCoordinator {
                                 for: action, snapshot: initialObservation.snapshot,
                                 snapshotGeneration: initialObservation.generation))
                         let result = await runSingleStep(
-                            step, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation)
+                            step, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation,
+                            picture: false)
                         switch result {
                         case .continueTurn:
                             revealed = true
@@ -2071,8 +2098,9 @@ public actor SessionCoordinator {
                 try Task.checkCancellation()
                 if revealed {
                     // A fresh reading, never one prefetched before the pointer moved.
-                    routingObservation = try await reobserveForLoop(after: .wait(milliseconds: 0))
+                    routingObservation = try await reobserveForLoop(after: .wait(milliseconds: 0), picture: false)
                     currentObservation = routingObservation
+                    observationLacksPicture = true
                     diagnose("player controls revealed found=\(!PlayerControls.isMissing(need, in: routingObservation.snapshot))")
                     // Drafted from the screen without the controls.
                     route = nil
@@ -2142,6 +2170,20 @@ public actor SessionCoordinator {
     ) async throws -> String? {
         try Task.checkCancellation()
         let history = await currentTurnHistory()
+        var observation = observation
+        if observationLacksPicture {
+            var words = RoutingContext(history: history, sessionOpen: true)
+            if PlayerControls.playsOrPauses(transcript) {
+                words.audioPlaying = await dependencies.mediaPlayback?.isAudioPlaying()
+            }
+            let needsNoModel = (dependencies.router as? any ScreenlessRouting)?
+                .needsNoModel(transcript, on: observation.snapshot, context: words) == true
+            if !needsNoModel {
+                await takePictureIfMissing(generation: generation)
+                try Task.checkCancellation()
+                observation = currentObservation ?? observation
+            }
+        }
         let remainingTime = remainingDuration(until: turnDeadline)
         var routingContext = RoutingContext(
             snapshot: typedIntoHiddenFields.annotating(observation.snapshot),
@@ -2586,9 +2628,10 @@ public actor SessionCoordinator {
     private func confirmsTabInFront(_ tab: ScreenElement?, generation: UInt64) async -> Bool {
         guard let tab else { return false }
         for wait in [0, 150] {
-            guard let updated = try? await reobserveForLoop(after: .wait(milliseconds: wait)),
+            guard let updated = try? await reobserveForLoop(after: .wait(milliseconds: wait), picture: false),
                   activeTurnGeneration == generation else { return false }
             currentObservation = updated
+            observationLacksPicture = true
             if TabStrip.isInFront(tab, in: updated.snapshot) { return true }
         }
         return false
@@ -3667,6 +3710,7 @@ public actor SessionCoordinator {
         generation: UInt64,
         screenTextInPrompt: Bool = false,
         reobserveAfter: Bool = true,
+        picture: Bool = true,
         afterwards: AfterStep = .reobserve,
         next: NextRoundAhead? = nil
     ) async -> StepFlowResult {
@@ -3844,7 +3888,7 @@ public actor SessionCoordinator {
             currentObservation = whole
             return await runSingleStep(
                 step, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation,
-                screenTextInPrompt: screenTextInPrompt, reobserveAfter: reobserveAfter, afterwards: afterwards, next: next)
+                screenTextInPrompt: screenTextInPrompt, reobserveAfter: reobserveAfter, picture: picture, afterwards: afterwards, next: next)
         }
 
         // The controls alone may only let a step go, too. Another reading numbers its elements anew, so the request is
@@ -4027,9 +4071,10 @@ public actor SessionCoordinator {
         }
         do {
             let updated = try await reobserveForLoop(
-                after: step.action, asking: executionResult.outcome == .success ? next : nil
+                after: step.action, asking: executionResult.outcome == .success ? next : nil, picture: picture
             )
             currentObservation = updated
+            observationLacksPicture = !picture
             if executionResult.outcome == .success {
                 lastStepChangedScreen = ContinuousScreenChange.changed(before: observationBefore, after: updated)
                 let role = turnScenes[step.id]?.targetRole
@@ -5027,6 +5072,7 @@ public actor SessionCoordinator {
         generation: UInt64,
         note: String? = nil
     ) async {
+        await takePictureIfMissing(generation: generation)
         let observation = currentObservation
         let history = await currentTurnHistory()
         var context = RoutingContext(

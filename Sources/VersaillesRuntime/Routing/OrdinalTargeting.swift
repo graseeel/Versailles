@@ -160,6 +160,12 @@ public struct OrdinalTargeting: Sendable {
     private func items(
         _ reference: OrdinalReference, on snapshot: AccessibilitySnapshot
     ) -> (resolution: OrdinalTargetResolution, list: [Candidate]) {
+        // Titles a page reads out with each one's length are videos or songs, drawn with or without a picture the
+        // tree shows. The length says so, so their spacing need not.
+        let timed = Self.timedTitles(in: snapshot)
+        if reference.noun == .video && !timed.isEmpty || [.result, .item].contains(reference.noun) && timed.count >= 2 {
+            return (close(reference, timed, isStructured: true, isTimed: true, on: snapshot), timed)
+        }
         let media = Self.mediaItems(in: snapshot)
         func byPictures() -> (OrdinalTargetResolution, [Candidate]) {
             (close(reference, media, isStructured: true, on: snapshot), media)
@@ -183,7 +189,8 @@ public struct OrdinalTargeting: Sendable {
 
     /// The asked item of one list: the main column of `found`, local only without doubt.
     private func close(
-        _ reference: OrdinalReference, _ found: [Candidate], isStructured: Bool, on snapshot: AccessibilitySnapshot
+        _ reference: OrdinalReference, _ found: [Candidate], isStructured: Bool, isTimed: Bool = false,
+        on snapshot: AccessibilitySnapshot
     ) -> OrdinalTargetResolution {
         guard !found.isEmpty else { return .noCandidates }
         func ambiguous(_ list: [Candidate], _ reason: OrdinalAmbiguity) -> OrdinalTargetResolution {
@@ -226,9 +233,9 @@ public struct OrdinalTargeting: Sendable {
         if snapshot.truncated { return ambiguous(clean(list), .unclear) }
         // Without a title-and-source structure nothing tells a result from a page link ("Skip to content", a cookie
         // banner): the Jev reads them.
-        guard isStructured, Self.spacingIsEven(list) else { return ambiguous(clean(list), .unclear) }
+        guard isStructured, isTimed || Self.spacingIsEven(list) else { return ambiguous(clean(list), .unclear) }
         let target = list[position - 1]
-        if reference.noun == .video, !Self.hasMediaSignal(target, in: list, snapshot: snapshot) {
+        if reference.noun == .video, !isTimed, !Self.hasMediaSignal(target, in: list, snapshot: snapshot) {
             return ambiguous(clean(list), .unclear)
         }
         return .target(target.element.id)
@@ -464,6 +471,28 @@ public struct OrdinalTargeting: Sendable {
     }
 
     // MARK: - Video
+
+    /// Links inside a heading whose name ends with a length said in words ("… 1 hora e 5 minutos"), on screen and
+    /// outside the page's own parts. Those below the fold have no height and are left out.
+    static func timedTitles(in snapshot: AccessibilitySnapshot) -> [Candidate] {
+        let byID = Dictionary(snapshot.elements.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return snapshot.elements.enumerated().compactMap { index, element in
+            guard element.role == .link, element.isEnabled, let frame = element.frame,
+                  frame.size.width > 0, frame.size.height > 0,
+                  element.parent.flatMap({ byID[$0] })?.rawRole == "AXHeading",
+                  let text = LocalTargetWords.visibleText(element), endsWithLength(text),
+                  !isInPageLevelPart(element, byID: byID) else { return nil }
+            return Candidate(element: element, frame: frame, text: text, index: index, title: element)
+        }
+    }
+
+    /// A title followed by its length. The length alone ("5 minutos") is no title.
+    static func endsWithLength(_ text: String) -> Bool {
+        let unit = "(?:hora|horas|minuto|minutos|segundo|segundos|hour|hours|minute|minutes|second|seconds)"
+        let part = "[0-9]+ " + unit
+        return TextNormalizer.words(TextNormalizer.normalize(text)).joined(separator: " ")
+            .range(of: "[^ ]+ " + part + "(?: (?:e |and )?" + part + ")*$", options: .regularExpression) != nil
+    }
 
     /// A duration ("10:32") or the word video on the item or next to it. Without one, "the first video" may be an
     /// article.

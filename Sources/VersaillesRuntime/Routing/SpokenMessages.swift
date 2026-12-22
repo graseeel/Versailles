@@ -289,6 +289,11 @@ public enum SpokenMessages: Sendable {
     }
 
     /// What the pill says after a web search opened in the browser because the screen could not be read.
+    /// What the pill says to "dá play" when nothing on the screen offers to play: it plays already.
+    public static func alreadyPlaying(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages) ? "Já está tocando" : "It is already playing"
+    }
+
     public static func searchedInBrowser(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
         isPortuguese(preferredLanguages) ? "Pesquisei no navegador" : "Searched in the browser"
     }

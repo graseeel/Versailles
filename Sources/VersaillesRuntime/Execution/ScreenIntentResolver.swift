@@ -166,10 +166,11 @@ public struct ScreenIntentResolver: Sendable {
             if let resolved = pressOne(pause) { return resolved }
             if !play.isEmpty || audioPlaying == false { return .alreadyDone }
         case .play:
+            // A stopped player in front is the one meant, whatever plays behind it.
+            if let resolved = pressOne(play.filter(Self.isOnScreen)) { return resolved }
             // Something is heard already: the key would pause it.
             if tabBehind { return .alreadyDone }
             if muted, let audioPlaying { return audioPlaying ? .alreadyDone : .actions([Self.mediaKey]) }
-            if let resolved = pressOne(play) { return resolved }
             // Something is heard and no player says it is stopped: the key would pause it.
             if !pause.isEmpty || audioPlaying == true { return .alreadyDone }
         case .playPause:
@@ -178,6 +179,10 @@ public struct ScreenIntentResolver: Sendable {
             break
         }
         return .actions([Self.mediaKey])
+    }
+
+    private static func isOnScreen(_ element: ScreenElement) -> Bool {
+        element.frame.map { $0.size.width > 0 && $0.size.height > 0 } ?? true
     }
 
     /// The player's own next or previous button, or the system's key: one press, either way. "Next" alone on a screen
@@ -425,14 +430,16 @@ enum ScreenControlVocabulary {
     ]
     static let volumeWords: [String] = ["volume", "som", "sound", "mudo", "mute"]
 
-    /// Lower case, no accents, no trailing shortcut hint ("Pausar (k)" → "pausar"), single spaces.
+    /// Lower case, no accents, no trailing shortcut hint ("Pausar (k)", "Play keyboard shortcut k"), single spaces.
     static func normalize(_ text: String) -> String {
         var folded = text.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
             .lowercased()
-        // A trailing hint in parentheses names the keyboard shortcut, not the control.
+        // A trailing hint names the keyboard shortcut, not the control: "(k)", "atalho do teclado k".
         while let open = folded.lastIndex(of: "("), folded.hasSuffix(")") {
             folded = String(folded[..<open])
         }
+        folded = folded.replacingOccurrences(
+            of: #"[ ,–-]*\b(?:atalho do teclado|keyboard shortcut)\s+\S+\s*$"#, with: "", options: .regularExpression)
         let words = folded.split { !$0.isLetter && !$0.isNumber }
         return words.joined(separator: " ")
     }

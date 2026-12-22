@@ -264,11 +264,6 @@ public struct OrdinalTargeting: Sendable {
         }
         // One item alone is no list to count in.
         if list.count < 2 { return ambiguous(clean(list), .unclear) }
-        // Scrolled part of the way: an item cut by the top of the page, so "the first" may be out of sight.
-        if let top = snapshot.elements.first(where: { $0.rawRole == "AXWebArea" })?.frame?.minY,
-           list.contains(where: { $0.frame.minY <= top + 1 }) {
-            return ambiguous(clean(list), .unclear)
-        }
         var ads = Self.advertisementIndexes(in: list, snapshot: snapshot)
         // Ads that each carry their own mark are not counted ("o primeiro resultado" is the first after them). A mark
         // above an item may head a block of ads whose others say nothing: then nothing is counted here.
@@ -277,12 +272,27 @@ public struct OrdinalTargeting: Sendable {
             ads = []
             if list.isEmpty { return .noCandidates }
         }
+        // Scrolled part of the way, the person counts what they see: not what went past the top, nor what a header or a
+        // bar that stays in place covers. With nothing hidden, the items below the fold count too.
+        let whole = list
+        let places = ListInSight(list.map(\.element), in: snapshot)?.places ?? []
+        if places.contains(.unclear) { return ambiguous(clean(list), .unclear) }
+        let isScrolled = places.contains(.hidden)
+        if isScrolled {
+            let kept = places.indices.filter { places[$0] == .inSight }
+            guard !kept.isEmpty else { return ambiguous(clean(list), .unclear) }
+            // An unmarked ad may follow a mark that is out of sight.
+            if ads.contains(where: { places[$0] == .hidden }) { return ambiguous(clean(kept.map { list[$0] }), .advertisement) }
+            list = kept.map { whole[$0] }
+            ads = Set(kept.indices.filter { ads.contains(kept[$0]) })
+        }
         let isLast = reference.position == OrdinalReference.last
         let position = isLast ? list.count : reference.position
         // The rest of the page was not read: neither the last item nor how many there are is known.
         if snapshot.offscreenLeftOut == true, isLast || position > list.count {
             return ambiguous(clean(list), .unclear)
         }
+        if isScrolled, position > list.count { return ambiguous(clean(list), .unclear) }
         guard position <= list.count else {
             let available = list.count - ads.count
             return available > 0 ? .tooFew(available: available) : ambiguous(list, .advertisement)
@@ -295,16 +305,16 @@ public struct OrdinalTargeting: Sendable {
         // A truncated tree may lack the markers, the first items or the ad above them. The cut takes the end of
         // the tree: with a title of the list read after the asked one, all of that one and what precedes it is here.
         if snapshot.truncated,
-           !(isTimed && !isLast && list.contains { $0.index > list[position - 1].index }) {
+           !(isTimed && !isLast && whole.contains { $0.index > list[position - 1].index }) {
             return ambiguous(clean(list), .unclear)
         }
         // Without a title-and-source structure nothing tells a result from a page link ("Skip to content", a cookie
         // banner): the Jev reads them.
-        guard isStructured, isTimed || Self.spacingIsEven(list) else { return ambiguous(clean(list), .unclear) }
+        guard isStructured, isTimed || Self.spacingIsEven(whole) else { return ambiguous(clean(list), .unclear) }
         let target = list[position - 1]
         // A block of related questions or searches above it: whether its lines count is not clear.
         if Self.hasAsideBlock(above: target, in: list, snapshot: snapshot) { return ambiguous(clean(list), .unclear) }
-        if reference.noun == .video, !isTimed, !Self.hasDuration(target, in: list, snapshot: snapshot) {
+        if reference.noun == .video, !isTimed, !Self.hasDuration(target, in: whole, snapshot: snapshot) {
             return ambiguous(clean(list), .unclear)
         }
         return .target(target.element.id)
@@ -414,14 +424,18 @@ public struct OrdinalTargeting: Sendable {
         return TextNormalizer.words(TextNormalizer.normalize(text)).count >= 3 || text.count >= 15
     }
 
+    static func isPageLevelPart(_ element: ScreenElement) -> Bool {
+        let evidence = TextNormalizer.normalize(
+            [element.role.rawValue, element.rawRole, element.subrole].compactMap { $0 }.joined(separator: " ")
+        ).replacingOccurrences(of: " ", with: "")
+        return pageLevelParts.contains { evidence.contains($0) }
+    }
+
     static func isInPageLevelPart(_ element: ScreenElement, byID: [ElementID: ScreenElement]) -> Bool {
         var parent = element.parent
         var depth = 0
         while let id = parent, depth < 8, let ancestor = byID[id] {
-            let evidence = TextNormalizer.normalize(
-                [ancestor.role.rawValue, ancestor.rawRole, ancestor.subrole].compactMap { $0 }.joined(separator: " ")
-            ).replacingOccurrences(of: " ", with: "")
-            if pageLevelParts.contains(where: { evidence.contains($0) }) { return true }
+            if isPageLevelPart(ancestor) { return true }
             parent = ancestor.parent
             depth += 1
         }

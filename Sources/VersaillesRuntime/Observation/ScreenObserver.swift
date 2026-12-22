@@ -43,6 +43,9 @@ public struct ScreenObserverConfiguration: Hashable, Sendable {
     /// Whether the ordinary wait ends at the first accessibility notification. Off in the app: the first one is often
     /// only the start of a change, so the wait runs to the ceiling and only `showsSettledChange` shortens it.
     public var notificationsEndWait = true
+    /// How old the last reading may be for listening to start before an action: an older screen may differ for
+    /// reasons of its own.
+    public var listeningSnapshotAge = Duration.seconds(1)
 
     public init(
         snapshotQuery: AccessibilityQuery = AccessibilityQuery(
@@ -288,6 +291,9 @@ public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
 
     /// Notifications and changed frames received since the observer exists; only for the log.
     private var heardChanges = 0
+    /// The latest notifications, newest last, for the log of a wait (`SettleDiagnostics`); bounded.
+    private var recentChanges: [(number: Int, at: ContinuousClock.Instant, kind: AccessibilityChange.Kind)] = []
+    private static let recentChangesKept = 256
     private var movedFrames = 0
 
     private var isActive = false
@@ -531,11 +537,73 @@ public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
     public func listenBeforeAction() async {
         guard !stopped, let latestObservation, !latestGenerationInvalidated else { return }
         // A screen read long ago may differ for reasons of its own, which would pass for the action's effect.
-        guard let latestSnapshotInstant, latestSnapshotInstant.duration(to: clock.now) <= .seconds(1) else { return }
+        guard let latestSnapshotInstant, latestSnapshotInstant.duration(to: clock.now) <= configuration.listeningSnapshotAge
+        else { return }
         listening = ActionListening(
             before: latestObservation.update.snapshot, generation: generation,
             frameSequence: latestFrameReceptionSequence, baseline: settleBaseline()
         )
+    }
+
+    /// How often, and how many times in a row, the next step's conditions must hold.
+    private static let readinessPoll = Duration.milliseconds(20)
+    private static let readinessAgreements = 2
+    private static let textRoles: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"]
+
+    public func readiness(of app: AppRef, forTyping: Bool) async -> StepReadiness? {
+        guard !stopped else { return nil }
+        // Nothing read before the action may be handed out after it.
+        invalidateLatestGeneration()
+        inflightObservation?.task.cancel()
+        inflightObservation = nil
+        let deadline = clock.now.advanced(by: configuration.settleTimeout)
+        var agreed = 0
+        while !Task.isCancelled {
+            if let update = await probe(app, forTyping: forTyping) {
+                agreed += 1
+                if agreed >= Self.readinessAgreements { return .ready(update) }
+            } else {
+                agreed = 0
+            }
+            if clock.now >= deadline { break }
+            try? await clock.sleep(for: Self.readinessPoll)
+        }
+        return .notReady
+    }
+
+    private func probe(_ app: AppRef, forTyping: Bool) async -> ObservationUpdate? {
+        // Two elements: the window and, when there is one, the focused element, which a real reader puts in even
+        // when the limit is reached.
+        guard let front = try? await accessibilityReader.frontmostApplication(),
+              front.pid == app.pid, front.pid != configuration.ownProcessID,
+              let tree = try? await accessibilityReader.snapshot(AccessibilityQuery(
+                  app: front, maxElements: 2, maxDepth: 0, interactiveOnly: false, includeOffscreen: false
+              )),
+              tree.app.pid == front.pid,
+              var window = tree.elements.first(where: { $0.rawRole == "AXWindow" }),
+              window.subrole != "AXSystemDialog" else { return nil }
+        window.value = nil
+        var focus = try? await accessibilityReader.focusedElementNow(in: front)
+        // A password field is never typed into nor sent keys to on this short check.
+        if let found = focus, found.rawRole.contains("Secure") || found.subrole?.contains("Secure") == true { return nil }
+        if forTyping {
+            guard let found = focus, Self.textRoles.contains(found.rawRole), found.isEnabled else { return nil }
+        }
+        focus?.value = nil
+        focus?.id = ElementID(rawValue: "ready-focus")
+        focus?.isFocused = true
+        let target = focus ?? window
+        let snapshot = AccessibilitySnapshot(
+            app: front, windowTitle: tree.windowTitle, elements: [window] + (focus.map { [$0] } ?? []), capturedAt: Date()
+        )
+        let metadata = ObservationMetadata(
+            focusedApp: front,
+            focusedElement: ObservedFocusedElement(id: target.id, owner: front, rawRole: target.rawRole,
+                                                   subrole: target.subrole),
+            elementOwners: Dictionary(snapshot.elements.map { ($0.id, front) }, uniquingKeysWith: { first, _ in first })
+        )
+        // No generation: this is not a screen any element reference or later plan may point at.
+        return ObservationUpdate(snapshot: snapshot, metadata: metadata)
     }
 
     /// Invalidates the current generation, waits for UI settlement and captures a fresh snapshot.
@@ -568,8 +636,9 @@ public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
         let baseline = listening?.baseline ?? settleBaseline()
         inflightObservation = InflightObservation(id: operationID, task: task)
         var observation = try await value(of: task, operationID: operationID)
-        observation.measurement.settleDiagnostics = settleDiagnostics(since: baseline, before: before,
-                                                                     after: observation.update.snapshot)
+        observation.measurement.settleDiagnostics = settleDiagnostics(
+            since: baseline, actionEnded: operationStartedAt, before: before, after: observation.update.snapshot
+        )
         return observation
     }
 
@@ -581,16 +650,22 @@ public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
     }
 
     private func settleDiagnostics(
-        since baseline: SettleBaseline, before: AccessibilitySnapshot?, after: AccessibilitySnapshot
+        since baseline: SettleBaseline, actionEnded: ContinuousClock.Instant,
+        before: AccessibilitySnapshot?, after: AccessibilitySnapshot
     ) -> SettleDiagnostics {
-        SettleDiagnostics(
+        let heard = recentChanges.filter { $0.number > baseline.heard }
+        func offset(_ instant: ContinuousClock.Instant) -> Int { Self.milliseconds(actionEnded.duration(to: instant)) }
+        return SettleDiagnostics(
             heard: heardChanges - baseline.heard, frames: Int(latestFrameReceptionSequence - baseline.frames),
             movedFrames: movedFrames - baseline.movedFrames,
             changed: before.map { Self.differs($0, after) },
             registeredBefore: baseline.registered, registeredAfter: accessibilityReader.observesChanges(of: after.app),
             app: after.app.bundleID,
             installMs: accessibilityReader.observationInstallMilliseconds(of: after.app),
-            since: activeSince.map { Self.milliseconds($0.duration(to: clock.now)) }
+            since: activeSince.map { Self.milliseconds($0.duration(to: clock.now)) },
+            firstMs: heard.first.map { offset($0.at) },
+            lastMs: heard.last.map { offset($0.at) },
+            kinds: Set(heard.map(\.kind.rawValue)).sorted()
         )
     }
 
@@ -1187,6 +1262,10 @@ public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
 
     private func ingestAccessibilityChange(_ change: AccessibilityChange) {
         heardChanges += 1
+        recentChanges.append((heardChanges, clock.now, change.kind))
+        if recentChanges.count > Self.recentChangesKept {
+            recentChanges.removeFirst(recentChanges.count - Self.recentChangesKept)
+        }
         listening?.lastSignalAt = clock.now
         switch change.kind {
         case .windowCreated, .windowClosed, .applicationActivated, .applicationDeactivated:

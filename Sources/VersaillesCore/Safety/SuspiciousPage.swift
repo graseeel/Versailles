@@ -64,7 +64,7 @@ public enum SuspiciousPagePolicy {
     /// The application's own commands that take the person away from the page instead of changing it:
     /// ⌘T, ⌘N, ⌘W, ⌘Q, ⌘[, ⌘], ⌘← and ⌘→ (with or without ⇧). Every other key (Return, Tab, a letter,
     /// ⌘V, ⌘Return, a delete key) acts on the page.
-    static func leavesThePage(_ combo: KeyCombo) -> Bool {
+    public static func leavesThePage(_ combo: KeyCombo) -> Bool {
         guard combo.modifiers.contains(.command),
               combo.modifiers.isSubset(of: [.command, .shift]) else { return false }
         return ["t", "n", "w", "q", "left-bracket", "right-bracket", "left", "right"].contains(combo.key)

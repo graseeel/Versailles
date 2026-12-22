@@ -166,6 +166,26 @@ actor FakeObserver: Observer {
         endCount += 1
     }
 
+    /// What `readiness` answers, made from the application asked about; nil: this observer cannot tell.
+    private var readinessAnswer: (@Sendable (AppRef) -> StepReadiness)?
+    private(set) var readinessAsked: [(app: AppRef, forTyping: Bool)] = []
+    private var reobserveHold: LoopLatch?
+    private var reobserveError: (any Error)?
+
+    func answerReadiness(_ answer: @escaping @Sendable (AppRef) -> StepReadiness) {
+        readinessAnswer = answer
+    }
+
+    func holdReobserve(on latch: LoopLatch, thenThrow error: (any Error)? = nil) {
+        reobserveHold = latch
+        reobserveError = error
+    }
+
+    func readiness(of app: AppRef, forTyping: Bool) async -> StepReadiness? {
+        readinessAsked.append((app, forTyping))
+        return readinessAnswer?(app)
+    }
+
     func currentObservation() async throws -> ObservationUpdate {
         currentCount += 1
         if let currentWaitGate {
@@ -177,6 +197,11 @@ actor FakeObserver: Observer {
 
     func reobserve(after action: Action) async throws -> ObservationUpdate {
         reobserveActions.append(action)
+        if let reobserveHold {
+            await reobserveHold.enterAndWait()
+            try Task.checkCancellation()
+            if let reobserveError { throw reobserveError }
+        }
         let index = reobserveActions.count - 1
         if let reobserveHandler {
             let next = reobserveHandler(action, index)
@@ -595,7 +620,8 @@ struct LoopTestHarness {
             interruptedDisplayDuration: .milliseconds(120)
         ),
         diagnostics: (@Sendable (String) -> Void)? = nil,
-        mediaPlayback: (any MediaPlaybackProbing)? = nil
+        mediaPlayback: (any MediaPlaybackProbing)? = nil,
+        newItemMenuProbe: (any NewItemMenuProbing)? = nil
     ) {
         let (activityStream, activityContinuation) = AsyncStream.makeStream(
             of: UserInputEvent.self,
@@ -625,6 +651,7 @@ struct LoopTestHarness {
                 eventBus: eventBus,
                 userActivity: activityStream,
                 diagnostics: diagnostics,
+                newItemMenuProbe: newItemMenuProbe,
                 mediaPlayback: mediaPlayback
             ),
             configuration: configuration,

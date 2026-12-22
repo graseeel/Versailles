@@ -47,6 +47,8 @@ enum SettleListening {
             + " changed=\(yesNo(seen.changed))"
             + " registered=\(yesNo(seen.registeredBefore))/\(yesNo(seen.registeredAfter)) app=\(seen.app ?? "-")"
             + " installMs=\(seen.installMs.map(String.init) ?? "-") since=\(seen.since.map(String.init) ?? "-")"
+            + " first=\(seen.firstMs.map(String.init) ?? "-") last=\(seen.lastMs.map(String.init) ?? "-")"
+            + " kinds=\(seen.kinds.isEmpty ? "-" : seen.kinds.joined(separator: ","))"
     }
 
     private static func yesNo(_ value: Bool?) -> String {

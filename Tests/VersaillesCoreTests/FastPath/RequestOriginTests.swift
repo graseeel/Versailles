@@ -188,23 +188,24 @@ struct LiveSpeechUnreadClauseTests {
         #expect(whole.origin == .shortcut)
     }
 
-    @Test("said after a clause that already ran, it goes to the end with the rest, and nothing runs twice")
+    @Test("said after a clause that already ran, the end takes the whole sentence, marked, and nothing runs twice")
     func unreadStretchAfterAClauseThatRan() {
         var coordinator = make()
         let requests = speak(["rola pra baixo", "rola pra baixo do começo, abre as notas"], into: &coordinator, pause: true)
         #expect(ran(requests).map(\.text) == ["rola pra baixo"], "\(requests)")
         let final = coordinator.ingest(transcript("Rola pra baixo do começo, abre as notas.", final: true))
         guard case let .finalTurn(rest)? = final.first?.kind else { Issue.record("\(final)"); return }
-        #expect(rest.text == "do começo, abre as notas.")
+        #expect(rest.text == "Rola pra baixo do começo, abre as notas.")
+        #expect(rest.continuesLastAction)
         #expect(rest.origin == .shortcut)
-        #expect(final.first?.skippedClauses == 1)
+        #expect(final.first?.skippedClauses == 0)
     }
 
     @Test("a clause the grammar reads still runs early, and says it came from the shortcut")
     func readClausesStillRunEarly() {
         var coordinator = make()
         let requests = speak(["take me to X, rola pra baixo, sobe"], into: &coordinator)
-        #expect(ran(requests).map(\.text) == ["take me to X", "rola pra baixo", "sobe"])
+        #expect(ran(requests).map(\.text) == ["take me to X", "rola pra baixo"], "\"sobe\" alone waits: it may be \"sobe o arquivo\"")
         #expect(ran(requests).allSatisfy { $0.origin == .shortcut })
     }
 

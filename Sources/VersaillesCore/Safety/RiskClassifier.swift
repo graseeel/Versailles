@@ -48,8 +48,9 @@ public enum RiskClassifier {
         let frontApplicationShortcut: Bool = {
             guard step.origin != .untrusted,
                   case let .press(combo) = step.action,
-                  CommonActionPolicy.isCommonShortcut(combo, in: context.target.app, webPage: context.target.isWebPage),
-                  combo.modifiers.contains(.command) || combo.modifiers.contains(.control) else { return false }
+                  combo.modifiers.contains(.command) || combo.modifiers.contains(.control),
+                  CommonActionPolicy.isCommonShortcut(combo, in: context.target.app, webPage: context.target.isWebPage)
+                    || isOwnShortcutInOpenedApplication(combo, step: step, target: context.target) else { return false }
             return context.target.app != nil && !context.target.isShellSurface
         }()
         if SafetyTextAnalysis.requiresResolvedTarget(step.action), targetUnavailable, !frontApplicationShortcut {
@@ -74,6 +75,13 @@ public enum RiskClassifier {
         }
 
         return (risk, SafetyEvaluation.uniqued(reasons))
+    }
+
+    /// A shortcut the local grammar wrote for the application this same request opened ("abre a pasta Downloads", with no
+    /// window in the file manager yet). What sends, deletes or pastes keeps needing a known focus.
+    private static func isOwnShortcutInOpenedApplication(_ combo: KeyCombo, step: ActionStep, target: TargetContext) -> Bool {
+        step.origin == .fastPath && target.wasOpenedByThisRequest && combo.modifiers.contains(.command)
+            && !["return", "enter", "space", "delete", "backspace", "forward-delete", "v", "x"].contains(combo.key)
     }
 
     private static func classifyUnblocked(

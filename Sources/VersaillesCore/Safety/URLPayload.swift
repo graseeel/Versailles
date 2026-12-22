@@ -7,6 +7,8 @@ import Foundation
 ///
 /// - Encoded: letters mixed with digits, capitals inside a word, letters with no vowel. Cut in pieces by "+", "-" or a
 ///   space it is still encoded, because the pieces are added up.
+/// - In parts: short values, short steps of a path or labels of the host, each too small to tell, are added up too, with a
+///   higher limit, because an ordinary address has several of its own.
 /// - Plain words: a problem only when they are many and the session has read the screen, as when a page asks to have an
 ///   e-mail copied into a link. A model that adds two or three words to a search is not that.
 enum URLPayload {
@@ -14,6 +16,13 @@ enum URLPayload {
     private static let longPart = 32
     /// Encoded characters, the person's own words set aside, that make a block: 12 bytes of base64.
     private static let encodedBlock = 16
+    /// The same two limits for what several parts carry together, and how long a word is to count as encoded there: the
+    /// numbers of a date or of a place do not.
+    private static let longTogether = 48
+    private static let encodedTogether = 24
+    private static let encodedWordTogether = 6
+    /// A path with fewer steps than this is an ordinary one.
+    private static let longPath = 8
 
     /// - Parameters:
     ///   - requestText: The person's own words for this turn; nil when unknown, and then nothing was said.
@@ -23,8 +32,15 @@ enum URLPayload {
         let said = words(of: requestText ?? "").map(normalized)
         let open = [components.percentEncodedQuery, components.percentEncodedFragment].compactMap { $0 }.flatMap(pieces)
         let path = pieces(of: components.percentEncodedPath)
+        if screenWasRead {
+            let values = (components.percentEncodedQueryItems ?? []).map { $0.value ?? $0.name }
+            // The site itself ("example", "com", "br") is where the address goes.
+            let host = Array((components.host ?? "").split(separator: ".").map(String.init).dropLast(2))
+            if carriesTogether(values, said: said) || carriesTogether(host, said: said, words: longPart)
+                || path.count >= longPath && carriesTogether(path, said: said) { return true }
+        }
         return (open.map { ($0, true) } + path.map { ($0, false) }).contains { piece, holdsText in
-            let isCompact = piece.allSatisfy { $0.isLetter || $0.isNumber || "+-_".contains($0) }
+            let isCompact = piece.allSatisfy { $0.isLetter || $0.isNumber || "+-_".contains($0) } || piece.count(where: { $0 == "." }) >= 4
             // A name in the path of a page ("a-long-headline.html") is an address, not a text; a blank in it is a text.
             guard holdsText || isCompact || piece.contains("%20") else { return false }
             let text = decoded(piece).replacingOccurrences(of: "+", with: " ")
@@ -34,6 +50,14 @@ enum URLPayload {
             // Blanks count, as in the length of the part.
             return screenWasRead && unsaid.map { $0.count + 1 }.reduce(-1, +) >= longPart
         }
+    }
+
+    /// Whether `parts` carry, added up, what one of them alone would be asked about.
+    private static func carriesTogether(_ parts: [String], said: [String], words limit: Int = longTogether) -> Bool {
+        let unsaid = parts.flatMap { words(of: decoded($0).replacingOccurrences(of: "+", with: " ")) }
+            .filter { !isSaid(normalized($0), in: said) }
+        let encoded = unsaid.filter { $0.count >= encodedWordTogether && looksEncoded($0) }
+        return encoded.map(\.count).reduce(0, +) >= encodedTogether || unsaid.map { $0.count + 1 }.reduce(-1, +) >= limit
     }
 
     private static func pieces(of part: String) -> [String] {

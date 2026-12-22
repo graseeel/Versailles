@@ -1061,6 +1061,16 @@ struct CloseByNameTests {
         #expect(result.confirmations == 0)
     }
 
+    /// Live finding: the file manager came to the front with no window, so nothing had the focus.
+    @Test func opensFolderWithNoWindowInTheFileManager() async throws {
+        let files = running("Finder", "com.apple.finder", pid: 24)
+        let result = await run("abre a pasta Downloads", catalog: RunningCatalog(spoken: "-", opened: files), inFrontAfter: [])
+        #expect(result.steps.map(\.action) == [
+            .openApplication(name: "com.apple.finder"), try #require(Action(line: "press option+cmd+l")),
+        ], "\(result.steps.map(\.action))")
+        #expect(result.confirmations == 0)
+    }
+
     @Test("the end of a list in the file manager is one key, with no question")
     func fileManagerEnd() async throws {
         let files = running("Finder", "com.apple.finder", pid: 24)

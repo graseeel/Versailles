@@ -24,7 +24,8 @@ enum PlaybackRequest {
     static func asks(_ text: String, opened: [Action]) -> Bool {
         let words = words(text)
         guard let verb = verb(in: words) else { return false }
-        return verb == .play || !mediaWords.isDisjoint(with: words) || opened.contains(where: opensMedia)
+        if verb == .play { return true }
+        return !putsSomewhere(words) && (!mediaWords.isDisjoint(with: words) || opened.contains(where: opensMedia))
     }
 
     /// Whether the last step only went to look: an app or a search page was opened. Nothing asked can be playing
@@ -111,7 +112,7 @@ enum PlaybackRequest {
             switch word {
             // "toca no botão" is a tap.
             case "toca", "toque", "tocar":
-                if !["no", "na", "nos", "nas", "em"].contains(next) { return .play }
+                if !isTap(words[(index + 1)...]) { return .play }
             case "play": return .play
             case "coloca", "coloque", "colocar", "bota", "bote", "botar", "poe", "ponha": put = true
             case "put" where next == "on": put = true
@@ -120,6 +121,28 @@ enum PlaybackRequest {
         }
         return put ? .put : nil
     }
+
+    /// "toca no botão", "toque duas vezes na foto", "toca o botão enviar".
+    private static func isTap(_ object: ArraySlice<String>) -> Bool {
+        guard let first = object.first else { return false }
+        if ["no", "na", "nos", "nas", "em"].contains(first) { return true }
+        let rest = object.drop { ["o", "a", "os", "as", "esse", "essa", "uma", "duas", "tres"].contains($0) }
+        return rest.first.map { ["vez", "vezes", "botao", "tecla", "icone", "link", "campo"].contains($0) } ?? false
+    }
+
+    /// "coloca o vídeo na pasta Viagem": the thing goes to a place that is not a player.
+    private static func putsSomewhere(_ words: [String]) -> Bool {
+        words.indices.dropLast().contains { index in
+            guard ["na", "no", "nas", "nos", "em", "numa", "num", "into"].contains(words[index]) else { return false }
+            let place = words[(index + 1)...].first { !["o", "a", "the", "app", "aplicativo", "site", "meu"].contains($0) }
+            return place.map { !players.contains($0) } ?? false
+        }
+    }
+
+    private static let players: Set<String> = [
+        "youtube", "spotify", "soundcloud", "deezer", "music", "musica", "podcasts", "tv", "netflix", "vlc", "quicktime",
+        "loop", "repeat",
+    ]
 
     private static func words(_ text: String) -> [String] {
         text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)

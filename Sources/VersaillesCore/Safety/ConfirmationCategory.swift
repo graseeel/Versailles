@@ -221,6 +221,11 @@ public enum ConfirmationCategoryPolicy {
             // The person named the app and asked to open it (not "não abre o Terminal", not "lê sobre atalhos").
             return applicationNameFromUserRequest && intent.asksToOpen && !intent.isNegated(name)
         }
+        if isClickLike(step.action), [.sendOrPublish, .payOrBuy, .deleteRecoverably, .closeOrQuit, .copyAndPaste].contains(category),
+           let element = context.target.element,
+           // An account does not come back.
+           category != .deleteRecoverably || accountWords.isDisjoint(with: RequestIntent.words(SafetyTextAnalysis.visibleLabel(element))),
+           intent.asksToPress([element.title, element.label].compactMap { $0.map(withoutShortcut) }) { return true }
         if isClickLike(step.action), category != .deletePermanently {
             // The words are the name of the thing to open, not a command.
             if context.target.sensitiveFlows.isDisjoint(with: [.checkout, .banking]) || !intent.asksToOpenAResult,
@@ -242,6 +247,8 @@ public enum ConfirmationCategoryPolicy {
             return intent.categories.contains(category)
         }
     }
+
+    private static let accountWords: Set<String> = ["conta", "contas", "perfil", "account", "accounts", "profile"]
 
     /// Return, alone or as a line break of a text. Cmd+Return is a shortcut to send.
     private static func pressesReturn(_ action: Action) -> Bool {

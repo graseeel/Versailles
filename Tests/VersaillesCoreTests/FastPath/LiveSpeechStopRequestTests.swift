@@ -120,8 +120,8 @@ struct LiveSpeechStopRequestTests {
     }
 }
 
-/// "pausa" alone held: the stop reaches the session at once, and the final too, since only the session knows
-/// whether it was for the assistant or for the player.
+/// "para" alone held: the stop reaches the session at once, and the final too, since only the session knows whether it
+/// was for the assistant or for the player. "pausa" is one request, sent once (`LiveSpeechContinuedActionTests`).
 @Suite("Live speech bare pause final")
 struct LiveSpeechBarePauseTests {
     private func transcript(_ text: String, final: Bool) -> Transcript {
@@ -130,7 +130,7 @@ struct LiveSpeechBarePauseTests {
                           startedAt: now, updatedAt: now, providerID: "apple")
     }
 
-    @Test(arguments: ["pausa", "para", "pare"])
+    @Test(arguments: ["para", "pare"])
     func theFinalGoesToTheSessionAfterTheStop(word: String) {
         final class Clock: @unchecked Sendable { var instant = ContinuousClock.now }
         let clock = Clock()

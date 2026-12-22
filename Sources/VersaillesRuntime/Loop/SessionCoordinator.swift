@@ -334,7 +334,7 @@ public actor SessionCoordinator {
     private var activityMonitorTask: Task<Void, Never>?
     private var warmUpTask: Task<Void, Never>?
     /// The read behind a request that already ended (`verifyBehind`).
-    private var verification: Task<Void, Never>?
+    private var verification: Task<ObservationUpdate?, Never>?
     /// The turn whose observer teardown was already launched.
     private var tornDownGeneration: UInt64?
     /// Set while a panel listens for this session; nil with the panel closed, and then nothing below runs.
@@ -380,6 +380,10 @@ public actor SessionCoordinator {
     /// The last journal entry when the current turn began; nil when the journal was empty. What the planner is
     /// shown as done is only what came after it (`currentTurnHistory`).
     private var turnJournalBaseline: UUID?
+    /// What the clause this request goes on with already did (`Transcript.continuesLastAction`).
+    private var turnStepsDoneWhileSpeaking: [Action] = []
+    /// The local steps this turn did.
+    private var turnLocalSteps: [Action] = []
     /// M8: the kind of new item the turn's request asks for, when it asks for one (`NewItemRequest.requestedKind`).
     private var turnRequestedNewItem: NewItemKind?
     /// M8: a step of this turn sent Cmd+N (the request's own or the planner's) and it went through.
@@ -701,6 +705,7 @@ public actor SessionCoordinator {
     /// `keepsMicrophone`: the person is still holding the shortcut and talking (a stop said in the middle of a held
     /// request). The microphone and the recognizer belong to that hold, so they stay open; only the turn stops.
     public func interrupt(source: InterruptSource, keepsMicrophone: Bool = false) async {
+        endVerification()
         guard isInterruptibleState || activeTurnTask != nil else { return }
         // Idempotency under concurrency: the first interrupt marks the bumped generation
         // synchronously (below, before any await), so a duplicate that enters during the
@@ -906,6 +911,7 @@ public actor SessionCoordinator {
     /// A request that starts no turn still ends: whoever waits for the session to come to rest is told (the test
     /// mode sat for 45 s on a "pausa" that published no state at all, 21/12/2026).
     private func endRequestWithNothingToDo() async {
+        endVerification()
         guard state == .idle else {
             await transition(to: .idle, detail: nil)
             return
@@ -921,7 +927,7 @@ public actor SessionCoordinator {
         await dependencies.router.cancelSpeculation()
         await dependencies.voice.stopSpeaking()
         if state == .listening { await dependencies.voice.stopListening() }
-        let observation = try? await currentObservationForLoop()
+        let observation = try? await screenForNewRequest()
         let playing = await dependencies.mediaPlayback?.isAudioPlaying()
         guard canContinueGeneration(generation) else { return }
         if let observation { currentObservation = observation }
@@ -1019,7 +1025,7 @@ public actor SessionCoordinator {
             openQuestion = nil
             await dependencies.eventBus.publish(.transcript(transcript))
             if isInterruptibleState || activeTurnTask != nil {
-                await interrupt(source: .voice)
+                await interrupt(source: .voice, keepsMicrophone: transcript.providerID == LiveSpeechCoordinator.clauseProviderID)
             } else if state == .idle {
                 await endRequestWithNothingToDo()
             }
@@ -1075,7 +1081,7 @@ public actor SessionCoordinator {
             openQuestion = nil
             await dependencies.eventBus.publish(.transcript(transcript))
             if isInterruptibleState || activeTurnTask != nil {
-                await interrupt(source: .voice)
+                await interrupt(source: .voice, keepsMicrophone: transcript.providerID == LiveSpeechCoordinator.clauseProviderID)
             } else if state == .idle {
                 await endRequestWithNothingToDo()
             }
@@ -1109,7 +1115,6 @@ public actor SessionCoordinator {
         warmUpTask = nil
 
         activeTurnGeneration &+= 1
-        endVerification()
         let generation = activeTurnGeneration
         let previousTurnTask = activeTurnTask
         // Reuse the speculative clock only when there is no prior root turn. During barge-in
@@ -1129,7 +1134,8 @@ public actor SessionCoordinator {
 
         // Reuse only on exact final identity (RT3b-aligned): a partial that is merely a
         // prefix of a longer final must re-route, so newly spoken words are never dropped.
-        let preparedRoute = continuedQuestion != nil ? nil : pendingSpeculation.flatMap { pending in
+        // A draft made before part of the request ran would do that part again.
+        let preparedRoute = continuedQuestion != nil || transcript.continuesLastAction ? nil : pendingSpeculation.flatMap { pending in
             Self.preparedRoute(pending, appliesToFinalTranscript: transcript.text) ? pending.route : nil
         }
         let publishesBargeInInterruption = previousTurnTask != nil
@@ -1289,7 +1295,7 @@ public actor SessionCoordinator {
     }
 
     /// The next step is already decided and needs no element: wait only for what it needs. Nil to re-observe in
-    /// full (no application to wait for, or an observer that cannot tell).
+    /// full (no application to wait for, one that did not get ready in time, or an observer that cannot tell).
     private func awaitReady(
         for next: Action, after action: Action, result: ActionExecutionResult, generation: UInt64
     ) async -> StepFlowResult? {
@@ -1299,11 +1305,16 @@ public actor SessionCoordinator {
         let started = ContinuousClock().now
         guard let readiness = await dependencies.observer.readiness(of: app, forTyping: typing) else { return nil }
         guard !Task.isCancelled, activeTurnGeneration == generation else { return .stopTurnInterrupted }
+        guard case let .ready(update) = readiness else {
+            // Brought forward with no window, or still coming: the full wait and reading, as for any other step.
+            diagnose("ready next=\(LoopDiagnostics.verb(of: next)) ready=no")
+            return nil
+        }
         var screen: ObservationUpdate?
         // Typing and opening an address are judged on the screen as it is (page instructions, payment fields): it is
         // read, without the wait. A shortcut is judged on the application, window and focus alone.
         var shortCheck = false
-        if case let .ready(update) = readiness, case let .press(combo) = next, SuspiciousPagePolicy.leavesThePage(combo) {
+        if case let .press(combo) = next, SuspiciousPagePolicy.leavesThePage(combo) {
             screen = update
             shortCheck = true
         } else {
@@ -1314,14 +1325,13 @@ public actor SessionCoordinator {
         observationIsPartial = shortCheck
         let spent = started.duration(to: ContinuousClock().now).components
         let milliseconds = Int(spent.seconds) * 1000 + Int(spent.attoseconds / 1_000_000_000_000_000)
-        let ready = if case .ready = readiness { "yes" } else { "no" }
-        diagnose("ready next=\(LoopDiagnostics.verb(of: next)) ready=\(ready) read=\(shortCheck ? "no" : "yes") ms=\(milliseconds)")
+        diagnose("ready next=\(LoopDiagnostics.verb(of: next)) ready=yes read=\(shortCheck ? "no" : "yes") ms=\(milliseconds)")
         await emitTiming(stage: .snapshotUpdated, detail: "ready")
         return screen == nil ? nil : .continueTurn
     }
 
     /// The last step of a local plan went out: the request ends now, and the screen is read behind it. Only a failure
-    /// is said, and a new request cancels this at once.
+    /// is said. A new request waits for this reading; Escape, a stop and the shortcut pressed again cancel it at once.
     private func verifyBehind(_ action: Action, generation: UInt64) {
         verification?.cancel()
         // The screen read before the action is not the screen any more.
@@ -1329,17 +1339,35 @@ public actor SessionCoordinator {
         verification = Task { [weak self] in await self?.verify(action, generation: generation) }
     }
 
-    private func verify(_ action: Action, generation: UInt64) async {
+    private func verify(_ action: Action, generation: UInt64) async -> ObservationUpdate? {
         do {
             let updated = try await reobserveForLoop(after: action)
-            guard !Task.isCancelled, activeTurnGeneration == generation else { return }
+            guard !Task.isCancelled else { return nil }
+            // A new request took this reading over, and takes the screen from here.
+            guard activeTurnGeneration == generation else { return updated }
+            verification = nil
             currentObservation = updated
+            return updated
         } catch is CancellationError {
-            return
+            return nil
         } catch {
-            guard !Task.isCancelled, activeTurnGeneration == generation else { return }
+            guard !Task.isCancelled, activeTurnGeneration == generation else { return nil }
+            verification = nil
             await presentFailure("Não consegui observar a tela depois dessa ação.", generation: generation)
+            return nil
         }
+    }
+
+    /// The screen a new request starts from. Right behind another one it is the screen that one leaves: its reading,
+    /// already waiting for the change with the usual ceiling, is waited for instead of reading what was there before it.
+    private func screenForNewRequest() async throws -> ObservationUpdate {
+        if let pending = verification {
+            let left = await withTaskCancellationHandler { await pending.value } onCancel: { pending.cancel() }
+            if verification == pending { verification = nil }
+            try Task.checkCancellation()
+            if let left { return left }
+        }
+        return try await currentObservationForLoop()
     }
 
     private func endVerification() {
@@ -1556,7 +1584,15 @@ public actor SessionCoordinator {
         turnRefusedOpenItem = nil
         turnWithheldKinds = WithheldRequestData.kinds(in: answeredText)
         turnWithheldDataNotice = SpokenMessages.withheldData(turnWithheldKinds)
-        turnJournalBaseline = await dependencies.journal.entries().last?.id
+        if transcript.continuesLastAction {
+            // What ran while these words were being said is a step of this request: it stays in its history.
+            await dependencies.router.cancelSpeculation()
+            turnStepsDoneWhileSpeaking = turnLocalSteps
+        } else {
+            turnJournalBaseline = await dependencies.journal.entries().last?.id
+            turnStepsDoneWhileSpeaking = []
+            turnLocalSteps = []
+        }
         typedIntoHiddenFields.reset()
         turnScenes.removeAll()
 
@@ -1588,7 +1624,7 @@ public actor SessionCoordinator {
             try Task.checkCancellation()
 
             // Ensure we have a current observation before routing.
-            let initialObservation = try await currentObservationForLoop()
+            let initialObservation = try await screenForNewRequest()
             try Task.checkCancellation()
             currentObservation = initialObservation
             await emitTiming(stage: .snapshotUpdated, detail: "initial")
@@ -1873,6 +1909,7 @@ public actor SessionCoordinator {
                     return nil
                 }
             }
+            if wasDoneWhileSpeaking(step) { continue }
             if await shouldHandOffCommandNToPlanner(before: step, generation: generation) {
                 guard !Task.isCancelled, activeTurnGeneration == generation else { return nil }
                 // The planner is given a screen, waited for and read in full.
@@ -2200,6 +2237,9 @@ public actor SessionCoordinator {
 
                     case .lineError, .answering:
                         // Handled above (M8); never reached.
+                        continue
+
+                    case let .action(step) where wasDoneWhileSpeaking(step):
                         continue
 
                     case .action(var step):
@@ -3620,7 +3660,7 @@ public actor SessionCoordinator {
             snapshot: snapshot
         )
         let metadata = observation?.metadata
-        return StepGateContext(
+        var context = StepGateContext(
             snapshot: snapshot,
             focusedApp: metadata?.focusedApp ?? snapshot?.app,
             elementOwner: elementOwner(for: step.action, resolvedElement: resolvedElement, observation: observation, pointHits: pointHits),
@@ -3658,6 +3698,10 @@ public actor SessionCoordinator {
             speaker: currentSpeaker,
             isWebPage: enrichment?.isWebPage ?? false
         )
+        context.frontApplicationWasOpenedByThisRequest = turnOpenedApplication.map {
+            Self.sameApplication(metadata?.focusedApp ?? snapshot?.app, $0)
+        } ?? false
+        return context
     }
 
     /// The score of instructions aimed at the agent in the screen text this turn sent to the model.
@@ -4017,6 +4061,11 @@ public actor SessionCoordinator {
         return Array(entries[(index + 1)...])
     }
 
+    /// The request's own local step that ran while the person was still speaking: never done twice.
+    private func wasDoneWhileSpeaking(_ step: ActionStep) -> Bool {
+        step.origin == .fastPath && turnStepsDoneWhileSpeaking.contains(step.action)
+    }
+
     /// Logs how long after the end of speech (or the start of the turn, for typed text) a milestone came.
     private func diagnoseMark(_ mark: String) {
         guard let clock = activeTurnClock else { return }
@@ -4230,6 +4279,7 @@ public actor SessionCoordinator {
     /// Remembers what the turn's own local steps did: the app it opened, the new item it created there.
     private func noteTurnLocalProgress(step: ActionStep, result: ActionExecutionResult, frontApplication: AppRef?) {
         guard result.outcome == .success, step.origin == .fastPath else { return }
+        turnLocalSteps.append(step.action)
         switch step.action {
         case .openApplication:
             turnOpenedApplication = result.openedApplication ?? turnOpenedApplication

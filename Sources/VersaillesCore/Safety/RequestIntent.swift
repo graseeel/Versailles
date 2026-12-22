@@ -199,6 +199,33 @@ struct RequestIntent {
         "line", "lines", "paragraph", "paragraphs", "list", "lists", "items", "bullet", "bullets",
     ]
 
+    /// The person named this very control: "clica em enviar", "aperta o botão comprar agora". `names` are what it may be
+    /// called, and the whole name must be said: "clica em excluir" is not "Excluir conta", and "clica em enviar pra todos"
+    /// is not "Enviar". A request that denies or puts off anything names nothing here.
+    func asksToPress(_ names: [String]) -> Bool {
+        guard !clauses.contains(where: { $0.negated || $0.withdraws || RequestTiming.isOnlyLater($0.tokens) }) else { return false }
+        let names = names.map { Self.words(Self.normalize($0)) }.filter { !$0.isEmpty }
+        return clauses.contains { clause in
+            guard let head = clause.head, let index = clause.headIndex, Self.pressVerbs.contains(head),
+                  !RequestTiming.isForLater(clause.tokens, head: index, buys: false) else { return false }
+            let said = clause.afterHead.drop { Self.beforeAControl.contains($0) }
+            return names.contains { name in
+                guard said.starts(with: name) else { return false }
+                let rest = said.dropFirst(name.count)
+                return rest.first.map(Self.afterAControl.contains) == true || rest.allSatisfy(Self.closingWords.contains)
+            }
+        }
+    }
+    private static let pressVerbs = ActionVerbs.forms(["clicar", "apertar", "tocar", "pressionar"]).union(["click", "press", "tap", "hit"])
+    private static let beforeAControl: Set<String> = [
+        "em", "no", "na", "nos", "nas", "o", "a", "os", "as", "de", "do", "da", "esse", "essa", "este", "esta", "aquele", "aquela",
+        "botao", "opcao", "link", "icone", "uma", "duas", "vez", "vezes", "on", "the", "this", "that", "button", "option", "icon",
+    ]
+    /// "Clica em enviar no e-mail da Ana": where the control is. "Click the send button": what it is.
+    private static let afterAControl: Set<String> = [
+        "no", "na", "nos", "nas", "do", "da", "dos", "das", "in", "on", "of", "button", "link", "icon", "option",
+    ]
+
     /// The person asked for something with most of these words in it: "põe no modo escuro", for "Escura".
     func asksAbout(_ text: String) -> Bool {
         let named = Self.words(text).filter { !Self.determiners.contains($0) }.map(Self.stem)

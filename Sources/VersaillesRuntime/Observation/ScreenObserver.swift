@@ -912,7 +912,11 @@ public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
     private static func showsWhatWasDone(_ element: ScreenElement) -> Bool {
         guard [.staticText, .textField, .textArea].contains(element.role), element.subrole != "AXSearchField",
               element.rawRole != "AXSearchField" else { return false }
-        guard element.role != .staticText else { return true }
+        // A sentence may announce what is still coming ("Carregando…") or change by itself ("há 2 min"); a number that
+        // a button changed is a display.
+        guard element.role != .staticText else {
+            return element.value.map { $0.contains(where: \.isNumber) && !$0.contains(where: \.isLetter) } ?? false
+        }
         let hints = TextNormalizer.normalize(
             [element.label, element.title, element.placeholder, element.help].compactMap { $0 }.joined(separator: " ")
         )

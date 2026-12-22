@@ -72,6 +72,8 @@ public struct TargetContext: Sendable, Hashable, Codable {
     public var isInsideNotice: Bool
     /// Return in the focused field sends nothing (`SensitiveFlow.plainReturn`).
     public var returnSendsNothing: Bool
+    /// This request opened or brought forward `app`, which is in front.
+    public var wasOpenedByThisRequest = false
 
     /// Return in the text of this application only breaks the line: one of the system's own applications (its
     /// conversations are known and carry the `.messaging` flow), or one that declares that it edits documents.
@@ -122,6 +124,7 @@ public struct TargetContext: Sendable, Hashable, Codable {
         case isSecureTextField, isSystemSecurityDialog, isOwnConfirmationUI
         case isShellSurface, isSystemSettingsSurface, isPasswordManagerSurface
         case isFocusedElementSecure, focusedElementFrame, isWebPage, editsDocuments, isInsideNotice, returnSendsNothing
+        case wasOpenedByThisRequest
     }
 
     public init(from decoder: Decoder) throws {
@@ -144,6 +147,7 @@ public struct TargetContext: Sendable, Hashable, Codable {
         self.editsDocuments = try container.decodeIfPresent(Bool.self, forKey: .editsDocuments) ?? false
         self.isInsideNotice = try container.decodeIfPresent(Bool.self, forKey: .isInsideNotice) ?? false
         self.returnSendsNothing = try container.decodeIfPresent(Bool.self, forKey: .returnSendsNothing) ?? false
+        self.wasOpenedByThisRequest = try container.decodeIfPresent(Bool.self, forKey: .wasOpenedByThisRequest) ?? false
     }
 }
 

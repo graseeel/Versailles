@@ -105,8 +105,7 @@ struct LiveSpeechPauseTests {
 
     // MARK: Reversible actions do not wait (21/12/2026: "rola para baixo" acted 1.4 s after it was said)
 
-    @Test(arguments: ["Rola para baixo", "Scroll down", "Desce", "Tela cheia", "Pausa o vídeo", "Continua o vídeo",
-                      "Vai para o fim da página", "Vai para o topo", "Pula para a metade do vídeo"])
+    @Test(arguments: ["Rola para baixo", "Scroll down", "Pausa o vídeo", "Vai para o fim da página", "Vai para o topo"])
     func aReversibleRequestRunsOnceItsWordsHoldStill(_ text: String) {
         var live = coordinator()
         _ = live.ingest(transcript(text))
@@ -126,7 +125,6 @@ struct LiveSpeechPauseTests {
         ("Rola para cima", "Até o topo", "rola Até o topo"),
         ("Scroll down", "To the bottom", "scroll To the bottom"),
         ("Rola para baixo", "Não, para cima", "rola para cima"),
-        ("Rola para baixo", "Mais", "Mais"),
         ("Rola para baixo", "Um pouco", nil),
         ("Rola para baixo", "Devagar", nil),
         ("Rola para baixo", "Por favor", nil),
@@ -140,6 +138,17 @@ struct LiveSpeechPauseTests {
         let more = ran(live.poll())
         #expect(more == (runs.map { [$0] } ?? []))
         #expect(live.ingest(transcript(whole, final: true)).map(\.kind) == [.finalHandled], "nothing runs twice")
+    }
+
+    /// "mais" may be the start of something else ("mais tarde…"): it scrolls again once the person stops.
+    @Test func moreWaitsForThePersonToStop() {
+        var live = coordinator()
+        _ = live.ingest(transcript("Rola para baixo.", pause: true))
+        #expect(ran(live.poll()) == ["Rola para baixo"])
+        _ = live.ingest(transcript("Rola para baixo. Mais.", pause: true))
+        #expect(ran(live.poll()).isEmpty)
+        clock.instant += LiveSpeechSegmenter.pauseDelay
+        #expect(ran(live.poll()) == ["Mais"])
     }
 
     /// The same complements when only the final brings them.

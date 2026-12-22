@@ -63,7 +63,7 @@ struct WebSearchRequestTests {
     @Test(arguments: [
         ("Abriu example.com", "https://example.com"), ("Abri o example.com.", "https://example.com"),
         ("abriu o site example.com", "https://example.com"), ("Por favor, abriu example.com", "https://example.com"),
-        ("Abriu o YouTube", "https://www.youtube.com"), ("abril example.com", "https://example.com"),
+        ("Abriu o YouTube", "https://www.youtube.com"),
         // Field recordings of 21/12/2026: "abre o X" and "abre o Google".
         ("Abriu um X.", "https://x.com"), ("Abreu o Google.", "https://www.google.com"),
         ("abri X", "https://x.com"), ("Abro uma X, por favor", "https://x.com"), ("Versailles, abreu o X pra mim", "https://x.com"),
@@ -84,7 +84,7 @@ struct WebSearchRequestTests {
     @Test(arguments: [
         "Abriu a loja ontem", "Abriu a loja ontem.", "abriu a conta no banco", "Abriu o Safari?", "abriu example.com?",
         "abriu o X ontem", "abreu o example.com ontem", "Abreu ligou", "abraço", "abrigo Safari", "abriu um Safári novo",
-        "Abriu o Lojão", "abri o Safari e não aconteceu nada", "Abril foi um mês bom", "abriu uma padaria nova", "abriu",
+        "Abriu o Lojão", "abri o Safari e não aconteceu nada", "Abril foi um mês bom", "Abril, Safari", "abril example.com", "abriu uma padaria nova", "abriu",
     ])
     func aSentenceAboutThePastOpensNothing(_ text: String) {
         let decision = FastPathEngine(appResolver: Apps()).evaluate(

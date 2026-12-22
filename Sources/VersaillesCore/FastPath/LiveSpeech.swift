@@ -421,9 +421,9 @@ public enum SpokenImperatives {
     static let clauseOpeners: Set<String> = LiveSpeechSegmenter.connectors.union(["agora", "por", "favor", "pode"])
 
     /// Whether `word` (normalized) is "abre" with its ending heard as another: "abriu", "abreu", "abri", "abro". Some are
-    /// ordinary words, so the caller also needs a name that can be opened after it.
+    /// ordinary words, so the caller also needs a name that can be opened after it. "Abril" is the month: a title.
     static func soundsLikeOpen(_ word: String) -> Bool {
-        word.hasPrefix("abr") && (4...5).contains(word.count) && !["abre", "abra", "abrir"].contains(word)
+        word.hasPrefix("abr") && (4...5).contains(word.count) && !["abre", "abra", "abrir", "abril"].contains(word)
     }
 
     /// `text` with each first-person verb that opens a clause (the first word, a word after punctuation or after a
@@ -514,6 +514,9 @@ public struct LiveSpeechCoordinator: Sendable {
         ["ate"], ["to"], ["all", "the", "way"], ["para", "baixo"], ["para", "cima"], ["pra", "baixo"],
         ["pra", "cima"], ["pro", "baixo"], ["pro", "alto"], ["up"], ["down"], ["abaixo"], ["acima"],
     ]
+
+    /// The provider of a clause that runs while the person still speaks; the final keeps its recognizer's.
+    public static let clauseProviderID = "live-speech"
 
     /// Keys that only move around: harmless to press at once, never typing into a field.
     static let navigationKeys: Set<String> = ["escape", "home", "end", "page-up", "page-down", "up", "down", "left", "right"]
@@ -637,6 +640,7 @@ public struct LiveSpeechCoordinator: Sendable {
                 ? (paused ? pausedStop(tail) : nil)
                 : completed(tail).flatMap { immediate($0, clause: classify($0.text, lastActionLine: lastLocalActionLine)) }
                     ?? stableTailOpening(tail, paused: paused) ?? reversibleTailClause(tail)
+                    ?? (segmentEnded ? fullScreenTailClause(tail) : nil)
                     ?? (paused ? pausedTailClause(tail) : nil)
             if let opening {
                 segmenter.consumeTail()
@@ -825,14 +829,44 @@ public struct LiveSpeechCoordinator: Sendable {
         classify(tail.text, lastActionLine: lastLocalActionLine).isStop ? stopRequest(tail) : nil
     }
 
-    /// A reversible request said last runs as soon as its words hold still: what is said next completes it
-    /// ("… até o fim", "… mais") instead of holding it back. "toca" or "play" alone is not one yet: a name after it
-    /// asks for something else ("toca… Go Easy").
+    /// A request said last that runs as soon as its words hold still, whatever comes next: a pause, a scroll with its
+    /// direction, the top or the end. Playing, seeking, full screen and "sobe" or "desce" alone wait for the person to
+    /// stop: what follows asks for something else ("toca a música… Go Easy", "volta dez… segundos", "sobe… o arquivo").
     private mutating func reversibleTailClause(_ tail: LiveSpeechSegment) -> LiveSpeechRequest? {
+        if acted.isEmpty, Self.isPlayerPause(tail.words) {
+            // Read as a stop. With nothing of the assistant running it is for the player, and the session tells which.
+            return immediate(tail, clause: Reading(kind: .screen, intent: .media(.pause)))
+        }
         let clause = classify(tail.text, lastActionLine: lastLocalActionLine)
-        guard clause.isReversible,
-              !(tail.words.count == 1 && LiveSpeechSegmenter.objectVerbs.contains(tail.words[0])) else { return nil }
+        guard clause.isReversible, Self.isWhole(clause, words: tail.words) else { return nil }
         return immediate(tail, clause: clause)
+    }
+
+    /// "tela cheia" waits for the recognizer's mark of a pause, not for the longer one.
+    private mutating func fullScreenTailClause(_ tail: LiveSpeechSegment) -> LiveSpeechRequest? {
+        let clause = classify(tail.text, lastActionLine: lastLocalActionLine)
+        guard case .fullScreen? = clause.intent else { return nil }
+        return immediate(tail, clause: clause)
+    }
+
+    private static func isWhole(_ clause: Reading, words: [String]) -> Bool {
+        if case .media(.pause)? = clause.intent { return true }
+        guard words.count > 1 else { return false }
+        return switch clause.action {
+        case .scroll: !directionWords.union(edgeWords).isDisjoint(with: words)
+        case let .press(combo): ["home", "end"].contains(combo.key) && !edgeWords.isDisjoint(with: words)
+        default: false
+        }
+    }
+
+    private static let directionWords: Set<String> = ["baixo", "cima", "abaixo", "acima", "down", "up"]
+    private static let edgeWords: Set<String> = [
+        "topo", "fim", "final", "inicio", "comeco", "top", "bottom", "end", "beginning", "start",
+    ]
+
+    /// "pausa" alone, which names a player; "para" and "pare" may still become "para… o vídeo" or stop the assistant.
+    private static func isPlayerPause(_ words: [String]) -> Bool {
+        words.count == 1 && ["pausa", "pause"].contains(words[0])
     }
 
     /// The last action that ran early, when it was a reversible one.
@@ -946,7 +980,7 @@ public struct LiveSpeechCoordinator: Sendable {
     private static func transcript(_ text: String, like source: Source) -> Transcript {
         let now = Date()
         return Transcript(id: UUID(), text: text, isFinal: true, locale: "pt-BR",
-                          startedAt: now, updatedAt: now, providerID: "live-speech", origin: source.origin,
+                          startedAt: now, updatedAt: now, providerID: clauseProviderID, origin: source.origin,
                           conversation: source.conversation)
     }
 
@@ -959,7 +993,9 @@ public struct LiveSpeechCoordinator: Sendable {
     private func finalRequests(for transcript: Transcript) -> [LiveSpeechRequest] {
         // "pausa" alone, already said as a stop while held: with nothing of the assistant running it is for the
         // player, which only the session can tell, so it gets the final too.
-        if StopPhrases.isBarePause(normalized: TextNormalizer.normalize(transcript.text), config: .default) {
+        // Not when it ran as a request while held: a second one could start the player again.
+        if acted.first.map({ Self.isPlayerPause($0.segment.words) && $0.intent != nil }) != true,
+           StopPhrases.isBarePause(normalized: TextNormalizer.normalize(transcript.text), config: .default) {
             return [LiveSpeechRequest(kind: .finalTurn(transcript), detail: "Concluindo o pedido")]
         }
         // Nothing ran early: the unchanged final flow sees every word, including deferred risky clauses.
@@ -967,7 +1003,7 @@ public struct LiveSpeechCoordinator: Sendable {
         let tokens = LiveSpeechTokens(transcript.text)
         let words = tokens.words
         var cursor = 0
-        var lastActedStart = 0
+        var starts: [Int] = []
         for clause in acted {
             while cursor < words.count, LiveSpeechSegmenter.connectors.contains(words[cursor]) { cursor += 1 }
             // The final stops before what already ran: nothing is left to do, and nothing it says contradicts it.
@@ -988,7 +1024,7 @@ public struct LiveSpeechCoordinator: Sendable {
                     skippedClauses: acted.count
                 )]
             }
-            lastActedStart = cursor
+            starts.append(cursor)
             cursor = end
         }
         let restStart = cursor
@@ -1019,12 +1055,36 @@ public struct LiveSpeechCoordinator: Sendable {
             // Or "…, entra no <site> e coloca X": the page opens in the app just opened, which only the request
             // said whole, from the opening on, can do. Hand the whole clause over; opening an app that is already
             // open only brings it to the front.
-            start = lastActedStart
+            start = starts.last ?? restStart
             skipped -= 1
         }
         var tail = transcript
+        if let continued = continuedAction(by: remaining) {
+            // "pausa o vídeo… daqui a dez minutos": what is left has no verb, and means nothing without the words that
+            // already ran. The whole request goes on, marked, so that part is not done twice.
+            let whole = tokens.text(from: starts[continued])
+            let reading = classify(whole, lastActionLine: acted[continued].lineBefore)
+            let done = acted[continued...].last { $0.action != nil || $0.intent != nil }
+            if reading.action != nil || reading.intent != nil, reading.action == done?.action, reading.intent == done?.intent {
+                return [LiveSpeechRequest(kind: .finalHandled, detail: "Pedido concluído", skippedClauses: acted.count)]
+            }
+            start = starts[continued]
+            skipped = continued
+            tail.continuesLastAction = true
+        }
         tail.text = tokens.text(from: start)
         return [LiveSpeechRequest(kind: .finalTurn(tail), detail: "Concluindo o pedido", skippedClauses: skipped)]
+    }
+
+    /// The clause that ran early and that `rest` goes on with: `rest` is no request by itself, and nothing but words
+    /// like "um pouco" came between. A completion ("… até o fim") counts with the scroll it completed.
+    private func continuedAction(by rest: LiveSpeechSegment) -> Int? {
+        guard var index = acted.lastIndex(where: { !$0.segment.words.allSatisfy(Self.softWords.contains) }),
+              Reading(kind: acted[index].clause, action: acted[index].action, intent: acted[index].intent).isReversible,
+              let first = rest.words.first(where: { !LiveSpeechSegmenter.connectors.contains($0) }),
+              !LiveSpeechSegmenter.actionVerbs.contains(first), classify(rest.text).isUnread else { return nil }
+        while index > 0, LiveSpeechTokens(acted[index].segment.text).words != acted[index].segment.words { index -= 1 }
+        return index
     }
 
     /// Where `clause` ends in the final when the recognizer wrote it with other words, or nil when the final

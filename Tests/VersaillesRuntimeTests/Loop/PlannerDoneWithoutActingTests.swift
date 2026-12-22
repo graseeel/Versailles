@@ -18,14 +18,25 @@ struct PlannerDoneWithoutActingTests {
         let router = FakeTurnRouter { _, _ in .planner(stream: makePlannedStream([.control(.done)])) }
         let harness = LoopTestHarness(router: router)
 
-        await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("abre o Navegador, entra no Site e coloca uma música"))
+        // Heard wrong, in a language nobody spoke.
+        let heard = "Ouais mais c'est bon."
+        await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript(heard))
         _ = await waitUntil { await harness.coordinator.state == .idle }
 
         #expect(await harness.executor.executedSteps.isEmpty)
         let shown = await harness.overlay.states.filter { $0.0 == .error }.compactMap(\.1)
-        #expect(shown == [SpokenMessages.plannerDoneWithoutActing()])
-        #expect(await harness.voice.spokenTexts.contains(SpokenMessages.plannerDoneWithoutActing()))
+        #expect(shown == [SpokenMessages.requestNotUnderstood(heard: heard)])
+        #expect(await harness.voice.spokenTexts.contains(SpokenMessages.requestNotUnderstood(heard: heard)))
         await harness.coordinator.stop()
+    }
+
+    @Test("What was heard is said in both languages, cut when long")
+    func bothLanguages() {
+        let pt = SpokenMessages.requestNotUnderstood(heard: "Uma dez segundos.", preferredLanguages: ["pt-BR"])
+        let en = SpokenMessages.requestNotUnderstood(heard: "Uma dez segundos.", preferredLanguages: ["en-US"])
+        #expect(pt.contains("Não entendi") && pt.contains("Uma dez segundos."))
+        #expect(en.contains("didn't understand") && en.contains("Uma dez segundos."))
+        #expect(SpokenMessages.requestNotUnderstood(heard: String(repeating: "a", count: 400)).count < 130)
     }
 
     @Test("done after steps ran says nothing more: the request was served")

@@ -1,0 +1,433 @@
+import Foundation
+import Testing
+import VersaillesCore
+import VersaillesPlatform
+import VersaillesProviders
+import VersaillesTestSupport
+@testable import VersaillesMac
+@testable import VersaillesRuntime
+
+/// The shortcut held over a question answers it; a tap keeps closing the request.
+@Suite("Answering a question with the shortcut held", .timeLimit(.minutes(5)))
+@MainActor
+struct HeldAnswerTests {
+    private actor Voice: InvocationVoiceControlling {
+        nonisolated let events: AsyncStream<VoiceEvent>
+        private let continuation: AsyncStream<VoiceEvent>.Continuation
+        nonisolated let errors = AsyncStream<VersaillesError> { _ in }
+        nonisolated let level = AsyncStream<Float> { _ in }
+        private(set) var starts = 0, stops = 0, finishes = 0
+        var microphoneIsClosed: Bool { stops >= starts }
+        var isListeningNow: Bool { starts > stops }
+        private let said: String?
+        private let fails: Bool
+
+        /// `said`: what the recognizer has ready when the speech is finished.
+        init(_ said: String?, fails: Bool = false) {
+            self.said = said
+            self.fails = fails
+            (events, continuation) = AsyncStream.makeStream(of: VoiceEvent.self)
+        }
+        func startListening(locale: String, format: AudioFormat) async throws {
+            if fails { throw VersaillesError.providerUnavailable("no microphone") }
+            starts += 1
+        }
+        func stopListening() async { stops += 1 }
+        func finishUtterance() async {
+            finishes += 1
+            if let said { hear(said, final: true) }
+            continuation.yield(.endpointReached)
+        }
+        nonisolated func hear(_ text: String, final: Bool = false, pause: Bool = false) {
+            let now = Date()
+            continuation.yield(.transcript(Transcript(id: UUID(), text: text, isFinal: final, locale: "pt-BR", startedAt: now,
+                                                      updatedAt: now, providerID: "test", origin: .openMicrophone,
+                                                      endsSegment: pause)))
+        }
+    }
+
+    private actor Executor: StepExecutor {
+        private(set) var at: ContinuousClock.Instant?
+        private(set) var steps = 0
+        func executeStep(_ step: ActionStep, approvedTarget: ScreenElement?) async -> ActionExecutionResult {
+            steps += 1
+            at = at ?? .now
+            return ActionExecutionResult(step: step, outcome: .success, duration: .zero, effectApplied: true)
+        }
+        func resetInterruptState() async {}
+        nonisolated func stopMonitoring() {}
+    }
+
+    private struct Gate: StepGate {
+        let reason: SafetyReason
+        func evaluate(step: ActionStep, context: StepGateContext) async -> StepGateDecision {
+            let summary = reason == .possibleDataLoss ? "Clicar no botão “Fechar”?" : "Clicar no botão “Enviar”?"
+            let evaluation = SafetyEvaluation(
+                verdict: .confirm, risk: reason == .possibleDataLoss ? .medium : .high, reasons: [reason], summary: summary,
+                requiresPhysicalConfirmation: false, voiceConfirmationAllowed: true, sessionRememberAllowed: false)
+            return .confirm(
+                request: ConfirmationRequest(id: UUID(), summary: summary, risk: evaluation.risk, step: step,
+                                             expiresAt: Date().addingTimeInterval(600)),
+                evaluation: evaluation, expectedTerms: SafetyStepGate.derivedConfirmationTerms(for: evaluation))
+        }
+    }
+
+    private actor Router: TurnRouter {
+        private(set) var requests: [String] = []
+        func route(transcript: Transcript, context: RoutingContext) async throws -> TurnRoute {
+            requests.append(transcript.text)
+            let first = requests.count == 1
+            return .planner(stream: AsyncThrowingStream { steps in
+                if first {
+                    steps.yield(.action(ActionStep(id: UUID(), action: .openApplication(name: "Notas"), risk: .low, origin: .planner)))
+                }
+                steps.yield(.control(.done))
+                steps.finish()
+            })
+        }
+    }
+
+    private struct Screen: Observer {
+        func currentObservation() async throws -> ObservationUpdate {
+            ObservationUpdate(snapshot: AccessibilitySnapshot(app: AppRef(bundleID: "com.apple.finder", name: "Finder", pid: 7),
+                                                              elements: [], capturedAt: Date()))
+        }
+        func reobserve(after action: Action) async throws -> ObservationUpdate { try await currentObservation() }
+    }
+
+    private struct Playback: MediaPlaybackProbing {
+        let playing: Bool
+        func isAudioPlaying() async -> Bool? { playing }
+        func isAnySoundPlaying() async -> Bool? { playing }
+    }
+
+    /// The session's time, which only the test moves: a loaded machine never lets a question run out by itself.
+    private final class SessionTime: @unchecked Sendable {
+        private let lock = NSLock()
+        private var time = ContinuousClock.now
+        var now: ContinuousClock.Instant { lock.withLock { time } }
+        func pass(_ duration: Duration) { lock.withLock { time = time.advanced(by: duration) } }
+        var source: TextModelWaitClock {
+            TextModelWaitClock(now: { self.now }, sleep: { deadline in
+                while self.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+            })
+        }
+    }
+
+    private final class Seen {
+        var lines: [String?] = []
+        var ending: HeldAnswer.Ending?
+        var closed = 0
+        /// Kept until it ends, as the app does.
+        var answer: HeldAnswer?
+    }
+
+    /// A typed request that asks, as it is on the screen: the panel sent it, and the real pill has the question.
+    @MainActor private struct Bench {
+        let session: SessionCoordinator
+        let controller: InvocationPanelController
+        let model = InvocationPanelModel()
+        let overlay = NotchOverlay(reduceMotion: { true })
+        let executor = Executor(), router = Router(), seen = Seen(), time = SessionTime()
+
+        init(_ reason: SafetyReason = .send, playing: Bool = false, asks: Bool = true) async {
+            let pipeline = VoicePipeline(dependencies: .init(audioInput: FakeAudioInput(), speechToText: FakeSpeechToText()))
+            session = SessionCoordinator(
+                dependencies: .init(router: router, gate: Gate(reason: reason), executor: executor, observer: Screen(),
+                                    voice: pipeline, overlay: overlay, journal: ActionJournal(), eventBus: EventBus(),
+                                    mediaPlayback: Playback(playing: playing)),
+                configuration: .init(silentMode: true, reopenListeningOnAsk: false, answerShortcut: "Fn+Control"),
+                applicationResolver: nil, timeSource: time.source)
+            let seen = seen
+            controller = InvocationPanelController(
+                model: model, voice: Voice(nil), coordinator: InvocationCoordinatorAdapter(session: session),
+                idleTimeout: UnexercisedClocks.idleTimeout, watchdogSleep: UnexercisedClocks.watchdogSleep,
+                present: {}, dismiss: { seen.closed += 1 }, announce: { _ in })
+            guard asks else { return }
+            controller.open(voiceSkippedInOnboarding: true)
+            model.draft = "manda a mensagem"
+            model.submit()
+            await until { overlay.isAsking }
+        }
+
+        /// What the app does when the shortcut goes down over a question.
+        @discardableResult
+        func press(_ voice: Voice, after previous: HeldAnswer? = nil) -> HeldAnswer {
+            controller.answerBegan()
+            let answer = HeldAnswer(session: session, voice: { voice }, show: { [overlay, seen] in
+                seen.lines.append($0)
+                overlay.showAnswerWords($0)
+            }, ended: { [controller, seen] in
+                controller.answerEnded()
+                seen.ending = $0
+            })
+            seen.answer = answer
+            answer.begin(after: previous)
+            return answer
+        }
+
+        func end() async {
+            controller.cancel()
+            await session.stop()
+        }
+    }
+
+    /// Ends when the condition holds; only the suite's time limit ends a wait for what never comes.
+    private static func until(_ condition: () async -> Bool) async {
+        await waitWhile(every: .milliseconds(10)) { await !condition() }
+    }
+
+    @Test("pressing cancels nothing; the words appear under the question; releasing runs the step", arguments: [false, true])
+    func holdingAnswers(soundPlaying: Bool) async throws {
+        let bench = await Bench(playing: soundPlaying)
+        let voice = Voice("pode mandar")
+        let answer = bench.press(voice)
+        await Self.until { bench.seen.lines == [HeldAnswer.speakNow] }
+        #expect(await bench.session.state == .awaitingConfirmation)
+        voice.hear("pode man")
+        await Self.until { bench.overlay.presentedHint == "pode man" }
+        #expect(bench.overlay.presentedHint == "pode man")
+        #expect(bench.overlay.isAsking && bench.overlay.presentedState == .awaitingConfirmation)
+        #expect(await bench.executor.steps == 0, "nothing runs before the release")
+
+        let released = ContinuousClock.now
+        answer.release()
+        await Self.until { await bench.executor.steps == 1 }
+        let ran = try #require(await bench.executor.at)
+        print("answer: release to action \(released.duration(to: ran))")
+        await Self.until { bench.seen.ending != nil && bench.seen.closed == 1 }
+        #expect(bench.seen.ending == .taken)
+        #expect(await voice.starts == 1)
+        #expect(await voice.finishes == 1)
+        #expect(await voice.stops >= 1)
+        #expect(await bench.router.requests == ["manda a mensagem"], "the answer is no request")
+        await bench.end()
+    }
+
+    @Test("no answers and refuses", arguments: ["não", "cancela", "para"])
+    func refusing(words: String) async {
+        let bench = await Bench()
+        bench.press(Voice(words)).release()
+        await Self.until { bench.seen.closed == 1 }
+        #expect(await bench.executor.steps == 0)
+        #expect(!bench.overlay.isAsking && bench.seen.closed == 1)
+        await bench.end()
+    }
+
+    @Test("a yes that is not enough, or silence, says how to answer and keeps the question", arguments: ["sim", nil])
+    func notEnough(words: String?) async {
+        let bench = await Bench()
+        for _ in 0..<2 {
+            bench.seen.ending = nil
+            bench.press(Voice(words)).release()
+            await Self.until { bench.seen.ending != nil }
+            #expect(bench.overlay.isAsking && bench.seen.closed == 0)
+            #expect(bench.overlay.presentedHint == SpokenMessages.howToConfirm(
+                shortcut: "Fn+Control", saying: SpokenMessages.isPortuguese() ? "pode mandar" : "yes, send"))
+        }
+        #expect(await bench.executor.steps == 0)
+        await bench.end()
+    }
+
+    @Test("pressing again while the first microphone closes answers too, one microphone at a time")
+    func pressingAgain() async {
+        let bench = await Bench()
+        let first = Voice("sim"), second = Voice("pode mandar")
+        let answer = bench.press(first)
+        await Self.until { await first.starts == 1 }
+        answer.release()
+        await Self.until { bench.overlay.presentedHint?.contains("Fn+Control") == true }
+        bench.press(second, after: answer).release()
+        await Self.until { await bench.executor.steps == 1 }
+        #expect(await bench.executor.steps == 1)
+        #expect(await first.microphoneIsClosed)
+        await bench.end()
+    }
+
+    @Test("other words are a request, and the question closes")
+    func anotherRequest() async {
+        let bench = await Bench()
+        bench.press(Voice("abre o Notas")).release()
+        await Self.until { bench.seen.ending != nil }
+        guard case let .request(transcript)? = bench.seen.ending else { Issue.record("\(String(describing: bench.seen.ending))"); return }
+        #expect(transcript.text == "abre o Notas" && transcript.origin == .shortcut)
+        #expect(bench.controller.takeOver(with: transcript))
+        await Self.until { bench.seen.closed == 1 }
+        #expect(await bench.router.requests == ["manda a mensagem", "abre o Notas"])
+        #expect(await bench.executor.steps == 0)
+        #expect(!bench.overlay.isAsking && bench.seen.closed == 1)
+        await bench.end()
+    }
+
+    @Test("a question that ran out while the person spoke approves nothing", arguments: [
+        ("pode mandar", HeldAnswer.Ending.expired), ("abre o Notas", nil),
+    ])
+    func expired(words: String, ending: HeldAnswer.Ending?) async {
+        let bench = await Bench()
+        let voice = Voice(words)
+        let answer = bench.press(voice)
+        await Self.until { await voice.starts == 1 }
+        bench.time.pass(.seconds(20))
+        await Self.until { bench.seen.closed == 1 }
+        #expect(!bench.overlay.isAsking, "it ran out")
+        // The app ends the session only after the answer.
+        let settled = Task { await answer.settle() }
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(bench.seen.ending == nil, "still listening")
+        answer.release()
+        await settled.value
+        if let ending {
+            #expect(bench.seen.ending == ending)
+        } else if case .request? = bench.seen.ending {} else {
+            Issue.record("\(String(describing: bench.seen.ending))")
+        }
+        #expect(await bench.executor.steps == 0)
+        await bench.end()
+    }
+
+    @Test("a question answered or stopped meanwhile takes no words")
+    func answeredMeanwhile() async {
+        let bench = await Bench()
+        let voice = Voice("pode mandar")
+        let answer = bench.press(voice)
+        await Self.until { await voice.starts == 1 }
+        await bench.session.interrupt(source: .escapeKey)
+        await answer.settle()
+        #expect(bench.seen.ending == .dropped)
+        #expect(await voice.stops >= 1)
+        #expect(await bench.executor.steps == 0)
+        await bench.end()
+    }
+
+    @Test("a tap closes the request, as before, and leaves no microphone open")
+    func tapping() async {
+        let bench = await Bench()
+        let voice = Voice("pode mandar")
+        let answer = bench.press(voice)
+        answer.drop()
+        bench.controller.shortcutPressed()
+        await Self.until { bench.seen.closed == 1 }
+        await answer.settle()
+        #expect(bench.seen.closed == 1 && bench.seen.ending == .dropped)
+        #expect(await bench.executor.steps == 0)
+        #expect(await voice.microphoneIsClosed)
+        await bench.end()
+    }
+
+    @Test("a microphone that does not open says so, and the button still answers")
+    func noMicrophone() async {
+        let bench = await Bench()
+        _ = bench.press(Voice(nil, fails: true))
+        await Self.until { bench.seen.ending != nil }
+        #expect(bench.overlay.isAsking)
+        #expect(bench.overlay.presentedHint == SpokenMessages.answerUnheard())
+        await bench.end()
+    }
+
+    @Test("a second yes in one speech does not erase the no before it")
+    func twoFinals() async {
+        let bench = await Bench()
+        let voice = Voice("pode mandar")
+        let answer = bench.press(voice)
+        await Self.until { await voice.starts == 1 }
+        voice.hear("não", final: true)
+        await Self.until { bench.overlay.presentedHint == "não" }
+        answer.release()
+        await Self.until { bench.seen.ending != nil }
+        #expect(await bench.executor.steps == 0)
+        await bench.end()
+    }
+
+    // MARK: An open conversation
+
+    /// The person opened the microphone, asked, and the question is on the screen.
+    private func conversation(_ bench: Bench, playing: Bool = false) async -> (InvocationPanelController, Voice) {
+        let voice = Voice(nil)
+        let controller = InvocationPanelController(
+            model: InvocationPanelModel(), voice: voice, coordinator: InvocationCoordinatorAdapter(session: bench.session),
+            // On the real clock a stalled machine took longer than the microphone's limit: the pill failed, and no words were taken.
+            idleTimeout: UnexercisedClocks.idleTimeout, watchdogSleep: UnexercisedClocks.watchdogSleep,
+            present: {}, dismiss: {}, announce: { _ in })
+        let fastPath = RoutingServices(registry: ProviderRegistry(), applications: InstalledAppsCatalog(initialApps: [])).fastPath
+        controller.configureLiveSpeech(fastPath: fastPath)
+        controller.configureConversation(window: .seconds(600), soundPlaying: { playing }) { _, _ in true }
+        controller.open(mode: .voiceOnly)
+        await Self.until { await voice.starts == 1 }
+        voice.hear("fecha o documento por favor e avisa", final: true)
+        await Self.until { bench.overlay.isAsking }
+        return (controller, voice)
+    }
+
+    @Test("in a conversation, the act said in silence answers, and is never a command of its own", arguments: [
+        ("pode fechar", false, 1), ("sim", false, 1), ("pode fechar", true, 0),
+    ])
+    func answeringInAConversation(words: String, playing: Bool, steps: Int) async {
+        let bench = await Bench(.possibleDataLoss, playing: playing, asks: false)
+        let (controller, voice) = await conversation(bench, playing: playing)
+        #expect(bench.overlay.isAsking)
+        voice.hear(words)
+        // Longer than a pause: a command said here would be waiting for the question's end by now.
+        try? await Task.sleep(for: .milliseconds(900))
+        voice.hear(words, final: true)
+        await Self.until { await bench.executor.steps == steps && bench.overlay.isAsking == (steps == 0) }
+        try? await Task.sleep(for: .milliseconds(300))
+        #expect(await bench.executor.steps == steps)
+        #expect(await bench.router.requests.count == 1, "the answer is no request")
+        #expect(bench.overlay.isAsking == (steps == 0))
+        controller.cancel()
+        await bench.session.stop()
+    }
+
+    @Test("a request said over the question runs once, not again after it")
+    func aRequestInAConversation() async {
+        let bench = await Bench(.possibleDataLoss, asks: false)
+        let (controller, voice) = await conversation(bench)
+        voice.hear("tela cheia", pause: true)
+        try? await Task.sleep(for: .milliseconds(900))
+        voice.hear("tela cheia", final: true)
+        await Self.until { await bench.router.requests.count >= 2 }
+        try? await Task.sleep(for: .milliseconds(500))
+        #expect(await bench.router.requests.dropFirst() == ["tela cheia"])
+        #expect(await bench.executor.steps == 0)
+        controller.cancel()
+        await bench.session.stop()
+    }
+
+    @Test("a conversation listens again after an answer with the shortcut")
+    func theConversationListensAgain() async {
+        let bench = await Bench(asks: false)
+        let (controller, voice) = await conversation(bench)
+        controller.answerBegan()
+        // As the session does with the microphone both share.
+        await voice.stopListening()
+        controller.answerEnded()
+        await Self.until { await voice.starts == 2 }
+        #expect(await voice.starts == 2)
+        controller.cancel()
+        await bench.session.stop()
+    }
+
+    // MARK: The keys
+
+    @Test func theKeysOverAQuestion() {
+        let start = ContinuousClock.now
+        func at(_ milliseconds: Int) -> ContinuousClock.Instant { start.advanced(by: .milliseconds(milliseconds)) }
+        var hold = ShortcutHold()
+        #expect(hold.press(at: at(0), canHold: false, canAnswer: true) == .answer)
+        #expect(hold.press(at: at(10), canHold: false, canAnswer: true) == .none, "a repeated press")
+        #expect(hold.release(at: at(300)) == .passThrough, "a tap closes, as before")
+        #expect(hold.press(at: at(400), canHold: false, canAnswer: true) == .answer)
+        hold.closed()
+        #expect(hold.release(at: at(701)) == .endAnswer, "whatever happens to the pill")
+        #expect(hold.press(at: at(800), canHold: false, canAnswer: true) == .answer)
+        #expect(hold.cancel() == .dropAnswer)
+        #expect(hold.release(at: at(1_500)) == .none)
+        #expect(hold.press(at: at(1_600), canHold: false) == .none)
+        #expect(hold.release(at: at(3_000)) == .passThrough, "with no question, a busy press is what it was")
+    }
+
+    @Test(arguments: [("Fn+Control", "Fn+Control"), ("Option+Space", "Option+\(ShortcutRules.space)"), ("Ctrl+Cmd+k", "⌃⌘K"), ("Control+Option+Space", "⌃⌥\(ShortcutRules.space)")])
+    func theShortcutInASentence(stored: String, written: String) {
+        #expect(ShortcutRules.written(stored) == written)
+    }
+}

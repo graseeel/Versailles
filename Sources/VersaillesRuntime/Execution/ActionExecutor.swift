@@ -42,7 +42,12 @@ public struct ActionExecutionResult: Hashable, Sendable {
     public var interruptSource: InterruptSource?
     public var previousValue: String?
     public var usedAccessibilityAction: String?
+    /// The field the text was read back in, as it is now: the proof that the step did what was asked. Nil when the text
+    /// was not seen there, or was not looked for.
+    public var writtenField: ScreenElement?
     public var openedApplication: AppRef?
+    /// Whether that application was already running; nil when unknown.
+    public var openedApplicationWasRunning: Bool? = nil
     /// Whether the action's side effect had already been applied (including partial `typeText`).
     public var effectApplied: Bool
     /// Whether the step was refused because its target is no longer the element the safety check approved.
@@ -51,6 +56,16 @@ public struct ActionExecutionResult: Hashable, Sendable {
     /// How the step reached the screen: the most intrusive of accessibility, keystrokes and the real mouse.
     /// Nil when it touched none of them (waiting, opening an application).
     public var inputLevel: InputLevel?
+    /// The windows over a target that they hide whole, which had no other way to be pressed: empty otherwise.
+    public var hiddenBehind: [Rect] = []
+    /// Where the wheel turned, over an area checked to be there; nil for anything else.
+    public var wheelPoint: Point?
+
+    /// Refused before anything reached the screen: it is as it was, and nothing on it is waited for.
+    public var wasRefusedUntouched: Bool {
+        if case .failed = outcome { return targetChanged && !effectApplied }
+        return false
+    }
 
     /// True when cancellation arrived after the action's effect had already been applied.
     public var interruptedAfterApply: Bool {
@@ -67,7 +82,8 @@ public struct ActionExecutionResult: Hashable, Sendable {
         openedApplication: AppRef? = nil,
         effectApplied: Bool? = nil,
         targetChanged: Bool = false,
-        inputLevel: InputLevel? = nil
+        inputLevel: InputLevel? = nil,
+        writtenField: ScreenElement? = nil
     ) {
         self.step = step
         self.outcome = outcome
@@ -79,6 +95,7 @@ public struct ActionExecutionResult: Hashable, Sendable {
         self.effectApplied = effectApplied ?? (outcome == .success)
         self.targetChanged = targetChanged
         self.inputLevel = inputLevel
+        self.writtenField = writtenField
     }
 }
 
@@ -101,11 +118,16 @@ public extension ActionJournal {
 }
 
 private enum TargetResolutionError: Error {
+    /// Another window is over the place, and there is no free one to use instead. `hidden`: the windows, when they hide
+    /// all of the target, or leave only other controls of it in sight.
+    case underWindow(ElementID, hidden: [Rect])
     case targetNotApproved(ElementID)
     /// The accessibility action failed in a way that is not a refusal, and a real click was not allowed in its
     /// place (see `ClickRoute`): nothing more was sent.
     case clickNotSent(ElementID, action: String, reason: String)
     case focusMoved(ElementID)
+    /// The progress bar was clicked twice and does not show the asked time.
+    case seekUnconfirmed
     case elementDisabled(ElementID)
     case noFocusedElement
     case noApprovedApplication
@@ -124,6 +146,8 @@ private enum TargetResolutionError: Error {
     /// The application never answered whether the field still has the focus (busy with earlier keys, or
     /// hung), so no key was sent after that check.
     case focusUnanswered(ElementID)
+    /// The text was written, and right after it the field did not hold it (N3).
+    case textNotKept(ElementID)
 }
 
 private extension ApprovedElementError {
@@ -146,10 +170,14 @@ private extension ApprovedElementError {
 private struct StepExecutionMetadata: Sendable {
     var previousValue: String?
     var usedAccessibilityAction: String?
+    var writtenField: ScreenElement?
     var openedApplication: AppRef?
+    var openedApplicationWasRunning: Bool?
     var effectApplied = false
     var targetChanged = false
     var inputLevel: InputLevel?
+    var hiddenBehind: [Rect] = []
+    var wheelPoint: Point?
 }
 
 private actor StepMetadataTracker {
@@ -159,12 +187,17 @@ private actor StepMetadataTracker {
         metadata.previousValue = value
     }
 
+    func setWrittenField(_ field: ScreenElement?) {
+        metadata.writtenField = field
+    }
+
     func setUsedAccessibilityAction(_ name: String?) {
         metadata.usedAccessibilityAction = name
     }
 
-    func setOpenedApplication(_ app: AppRef?) {
+    func setOpenedApplication(_ app: AppRef?, wasRunning: Bool?) {
         metadata.openedApplication = app
+        metadata.openedApplicationWasRunning = wasRunning
     }
 
     func markEffectApplied() {
@@ -174,6 +207,14 @@ private actor StepMetadataTracker {
     /// Only while nothing has been applied: after that, deciding the request again would repeat it.
     func markTargetChanged() {
         if !metadata.effectApplied { metadata.targetChanged = true }
+    }
+
+    func turnedWheel(at point: Point) {
+        metadata.wheelPoint = point
+    }
+
+    func hidden(behind windows: [Rect]) {
+        metadata.hiddenBehind = windows
     }
 
     /// Keeps the most intrusive level the step has used so far.
@@ -334,6 +375,7 @@ public struct ActionExecutor: Sendable {
     private let typingPacing: TypingPacing
     private let style: @Sendable () -> ActionStyle
     private let interruptSession: InterruptSession
+    private let trail = PointerTrail()
     private let logSink: (any LogSink)?
 
     /// - Parameters:
@@ -435,6 +477,70 @@ public struct ActionExecutor: Sendable {
         approvedApplication: AppRef?,
         openURLWith: AppRef?
     ) async -> ActionExecutionResult {
+        await executeStep(
+            step, approvedTarget: approvedTarget, approvedDropTarget: approvedDropTarget,
+            approvedApplication: approvedApplication, openURLWith: openURLWith, scrollPoint: nil
+        )
+    }
+
+    public func pointerSurroundings() async -> PointerSurroundings {
+        await input.pointerSurroundings()
+    }
+
+    /// The same, and for a scroll without a target the point the wheel goes to (`ScrollAreaChooser`):
+    /// `approvedTarget` is then the area to scroll, which needs no keyboard focus.
+    public func executeStep(
+        _ step: ActionStep,
+        approvedTarget: ScreenElement?,
+        approvedDropTarget: ScreenElement?,
+        approvedApplication: AppRef?,
+        openURLWith: AppRef?,
+        scrollPoint: Point?
+    ) async -> ActionExecutionResult {
+        await run(
+            step, approvedTarget: approvedTarget, approvedDropTarget: approvedDropTarget,
+            approvedApplication: approvedApplication, openURLWith: openURLWith, scrollPoint: scrollPoint, isLast: false
+        )
+    }
+
+    public func executeLastStep(
+        _ step: ActionStep,
+        approvedTarget: ScreenElement?,
+        approvedDropTarget: ScreenElement?,
+        approvedApplication: AppRef?,
+        openURLWith: AppRef?,
+        scrollPoint: Point?
+    ) async -> ActionExecutionResult {
+        await run(
+            step, approvedTarget: approvedTarget, approvedDropTarget: approvedDropTarget,
+            approvedApplication: approvedApplication, openURLWith: openURLWith, scrollPoint: scrollPoint, isLast: true
+        )
+    }
+
+    public func pointerGone() async { await trail.end() }
+
+    public var glidesScrolls: Bool { true }
+
+    public func glide(dx: Double, dy: Double, at point: Point, in app: AppRef, checksWindow: Bool) async -> Bool {
+        if checksWindow, await accessibility.windowInFront(of: app, at: point) == nil { return false }
+        guard !Task.isCancelled else { return false }
+        return (try? await input.execute(.scroll(at: point, dx: dx, dy: dy))) != nil
+    }
+
+    public func wheelReaches(_ area: ScreenElement, at point: Point) async -> Bool {
+        (try? await accessibility.pin(area, at: point)) != nil
+    }
+
+    private func run(
+        _ step: ActionStep,
+        approvedTarget: ScreenElement?,
+        approvedDropTarget: ScreenElement?,
+        approvedApplication: AppRef?,
+        openURLWith: AppRef?,
+        scrollPoint: Point?,
+        isLast: Bool
+    ) async -> ActionExecutionResult {
+        await trail.end()
         let clock = ContinuousClock()
         let start = clock.now
 
@@ -474,16 +580,37 @@ public struct ActionExecutor: Sendable {
         let pointer = StepPointer()
         let executionTask = Task<Void, Error> {
             do {
-                try await self.performAction(
-                    step.action,
-                    approvedTarget: approvedTarget,
-                    approvedDropTarget: approvedDropTarget,
-                    approvedApplication: approvedApplication,
-                    openURLWith: openURLWith,
-                    style: style,
-                    tracker: tracker,
-                    pointer: pointer
-                )
+                do {
+                    try await self.performAction(
+                        step.action,
+                        scrollPoint: scrollPoint,
+                        approvedTarget: approvedTarget,
+                        approvedDropTarget: approvedDropTarget,
+                        approvedApplication: approvedApplication,
+                        openURLWith: openURLWith,
+                        replacingAllowed: step.userAskedToReplaceText,
+                        replacesFieldText: step.replacesFieldText,
+                        readsBackText: step.rationale != ActionStep.directWriteRationale,
+                        style: style,
+                        tracker: tracker,
+                        pointer: pointer
+                    )
+                    try await self.confirmSeek(step) {
+                        try await self.performAction(
+                            step.action, scrollPoint: scrollPoint, approvedTarget: approvedTarget,
+                            approvedDropTarget: approvedDropTarget, approvedApplication: approvedApplication,
+                            openURLWith: openURLWith, replacingAllowed: false, style: style, tracker: tracker,
+                            pointer: pointer
+                        )
+                    }
+                } catch where Self.isCover(error) {
+                    // The place on the progress bar cannot be clicked: the bar's own steps take the media there.
+                    guard let goal = ScreenIntentResolver.barGoal(of: step.rationale), let bar = approvedTarget,
+                          bar.role == .slider,
+                          try await self.moveMedia(by: bar, to: goal, context: StepContext(
+                              style: style, approvedTarget: bar, approvedDropTarget: nil, tracker: tracker, pointer: pointer
+                          )) else { throw error }
+                }
             } catch let error as ApprovedElementError {
                 await tracker.markTargetChanged()
                 // A second check names the element by its private id; report the approved one instead.
@@ -498,8 +625,16 @@ public struct ActionExecutor: Sendable {
             } catch TargetResolutionError.focusUnanswered(let id) {
                 // Read under the live handle's private id; name the approved field instead.
                 throw TargetResolutionError.focusUnanswered(approvedTarget?.id ?? id)
+            } catch TargetResolutionError.textNotKept(let id) {
+                // Read under the live handle's private id; name the approved field instead.
+                throw TargetResolutionError.textNotKept(approvedTarget?.id ?? id)
             } catch let error as TargetResolutionError {
                 if case .appLeftFront = error { await tracker.markTargetChanged() }
+                if case let .underWindow(id, hidden) = error {
+                    await tracker.markTargetChanged()
+                    await tracker.hidden(behind: hidden)
+                    throw TargetResolutionError.underWindow(approvedTarget?.id ?? id, hidden: hidden)
+                }
                 throw error
             }
         }
@@ -527,13 +662,18 @@ public struct ActionExecutor: Sendable {
         // The action went out without waiting for the drawn cursor; the cursor still ends its trip, so the
         // person sees it reach the target. A step that did not succeed cuts it short, and so does an interruption.
         if outcome != .success { pointer.cancel() }
-        await withTaskCancellationHandler {
-            await pointer.settle()
-        } onCancel: {
-            pointer.cancel()
+        if isLast, outcome == .success {
+            // Nothing waits for the drawing here: the same trip ends behind, and whoever checks a step next waits for it.
+            trail.follow(pointer, guide: pointerGuide)
+        } else {
+            await withTaskCancellationHandler {
+                await pointer.settle()
+            } onCancel: {
+                pointer.cancel()
+            }
+            // Whatever happened, the cursor drawing goes away before the next safety check looks at the screen.
+            await pointerGuide?.finish()
         }
-        // Whatever happened, the cursor drawing goes away before the next safety check looks at the screen.
-        await pointerGuide?.finish()
 
         let interruptSource = await interruptSession.state.endStep(id: stepID)
         if interruptSource != nil {
@@ -563,7 +703,7 @@ public struct ActionExecutor: Sendable {
         if let eventBus {
             await eventBus.publish(.stepFinished(step, outcome))
         }
-        return ActionExecutionResult(
+        var result = ActionExecutionResult(
             step: step,
             outcome: outcome,
             duration: duration,
@@ -573,8 +713,13 @@ public struct ActionExecutor: Sendable {
             openedApplication: metadata.openedApplication,
             effectApplied: metadata.effectApplied,
             targetChanged: metadata.targetChanged,
-            inputLevel: metadata.inputLevel
+            inputLevel: metadata.inputLevel,
+            writtenField: outcome == .success ? metadata.writtenField : nil
         )
+        result.hiddenBehind = metadata.hiddenBehind
+        result.wheelPoint = metadata.wheelPoint
+        result.openedApplicationWasRunning = metadata.openedApplicationWasRunning
+        return result
     }
 
     /// What one step needs while it runs: the person's choices and the element the safety check approved.
@@ -602,12 +747,73 @@ public struct ActionExecutor: Sendable {
     private static let unansweredFocusReads = 12
     private static let unansweredFocusPause = Duration.milliseconds(50)
 
+    /// How often, and for how long, the window and the focus of an application just launched are looked for.
+    static let windowPoll = Duration.milliseconds(50)
+    static let windowChecks = 60
+    private static let windowWait = Duration.seconds(3)
+
+    /// An application just launched has no window for some hundreds of milliseconds, and typing then finds nothing
+    /// with the keyboard. Waits until it is in front with a window and names a focused element, which need not be a
+    /// text field (a calculator's display); never longer than `windowWait`. Both are asked of the application.
+    private func awaitWindow(of app: AppRef) async throws {
+        let started = ContinuousClock.now
+        for _ in 0..<Self.windowChecks where ContinuousClock.now - started < Self.windowWait {
+            if let front = try? await accessibility.frontmostApplication(), front.pid == app.pid,
+               let tree = try? await accessibility.snapshot(AccessibilityQuery(
+                   app: front, maxElements: 2, maxDepth: 0, interactiveOnly: false, includeOffscreen: false)),
+               tree.elements.contains(where: { $0.rawRole == "AXWindow" }),
+               (try? await accessibility.focusedElementNow(in: front)) != nil {
+                return
+            }
+            try await clock.sleep(for: Self.windowPoll)
+        }
+    }
+
+    /// The identity to open for `name`: the installed application the catalog knows by it, else the running
+    /// application whose bundle identifier it is (a system app the catalog does not list is still there to be
+    /// brought forward). Anything else is refused: a name is never handed to the system to guess.
+    private func applicationIdentifier(for name: String) async throws -> String {
+        guard let applicationResolver else { return name }
+        if let resolved = applicationResolver.resolveExactApplication(named: name) { return resolved.bundleID }
+        let running = try await applications.runningApplications()
+        guard let bundleID = running.compactMap(\.bundleID).first(where: { $0.caseInsensitiveCompare(name) == .orderedSame })
+        else { throw VersaillesError.invalidInput(ApplicationOpenFailure.unresolvedReason(name)) }
+        return bundleID
+    }
+
+    /// After a click that moves the media to a time, the bar is read back, and clicked once more when it is not
+    /// there. A bar that cannot be read is taken at its word: there is nothing to check against.
+    private func confirmSeek(_ step: ActionStep, again: () async throws -> Void) async throws {
+        guard let target = ScreenIntentResolver.seekTarget(of: step.rationale),
+              case let .click(.point(point), _, _) = step.action else { return }
+        if try await barShows(target, at: point) { return }
+        try await again()
+        guard try await barShows(target, at: point) else { throw TargetResolutionError.seekUnconfirmed }
+    }
+
+    private func barShows(_ target: Int, at point: Point) async throws -> Bool {
+        for _ in 0..<Self.seekReads {
+            guard let bar = try? await accessibility.element(at: point), bar.role == .slider,
+                  let now = ScreenIntentResolver.position(of: bar) else { return true }
+            if abs(now - target) <= Self.seekTolerance { return true }
+            try await clock.sleep(for: Self.frontPoll)
+        }
+        return false
+    }
+
+    private static let seekReads = 20
+    private static let seekTolerance = 3
+
     private func performAction(
         _ action: Action,
+        scrollPoint: Point?,
         approvedTarget: ScreenElement?,
         approvedDropTarget: ScreenElement?,
         approvedApplication: AppRef?,
         openURLWith: AppRef?,
+        replacingAllowed: Bool,
+        replacesFieldText: Bool = false,
+        readsBackText: Bool = true,
         style: ActionStyle,
         tracker: StepMetadataTracker,
         pointer: StepPointer
@@ -645,16 +851,55 @@ public struct ActionExecutor: Sendable {
         case let .drag(from, to):
             try await performDrag(from: from, to: to, context: context)
 
-        case let .scroll(target, dx, dy):
-            let (point, element) = try await resolvePoint(for: target, approvedTarget: approvedTarget)
+        case let .scroll(.focused, dx, dy) where scrollPoint != nil && approvedTarget == nil && approvedApplication != nil:
+            // The application did not answer in time: the wheel goes to its window, in front of all others by the
+            // system's own list, and nothing is asked of it here either.
+            guard var point = scrollPoint, let app = approvedApplication else { return }
+            guard await isFrontmost(app) else { throw TargetResolutionError.appLeftFront(app.name) }
+            if let cover = await accessibility.windowCover(overFrontWindowOf: app),
+               let over = cover.windows.first(where: { $0.frame.contains(point) }) {
+                logCover(by: "window", role: nil, app: over.app)
+                guard Self.mayGoAround(cover, on: cover.home), let free = FreePart.places(
+                    in: cover.home, under: cover.windows.map(\.frame), near: point).first
+                else { throw TargetResolutionError.underWindow(ElementID(rawValue: "window"), hidden: []) }
+                point = free
+            }
+            await awaitPointer(at: point, pulse: false, context: context)
             try Task.checkCancellation()
-            try await mouse(.scroll(at: point, dx: dx, dy: dy), at: point, on: element, pulse: false, context: context)
+            guard await accessibility.windowInFront(of: app, at: point) != nil else {
+                throw TargetResolutionError.appLeftFront(app.name)
+            }
+            await tracker.use(.mouse)
+            try await input.execute(.scroll(at: point, dx: dx, dy: dy))
+            await tracker.markEffectApplied()
+
+        case let .scroll(target, dx, dy):
+            let (point, element): (Point, ScreenElement?) = if target == .focused, let scrollPoint,
+                let approvedTarget {
+                // The mouse check right before the wheel still proves the point reaches this area.
+                (scrollPoint, approvedTarget)
+            } else {
+                try await resolvePoint(for: target, approvedTarget: approvedTarget)
+            }
+            try Task.checkCancellation()
+            try await mouse({ .scroll(at: $0, dx: dx, dy: dy) }, at: point, orElse: .anywhere, on: element, pulse: false,
+                            context: context)
             await tracker.markEffectApplied()
 
         case let .typeText(text, target):
-            let field = try await focusTarget(target ?? .focused, context: context)
+            var field = try await focusTarget(target ?? .focused, context: context)
             try Task.checkCancellation()
-            try await write(text, into: field, context: context)
+            let selects = replacesFieldText && !text.isEmpty && Self.holdsReplaceableText(field)
+            if selects {
+                guard !ControlCharacterPolicy.containsForbidden(text) else { throw TargetResolutionError.controlCharacter }
+                field = try await selectAll(in: field, context: context)
+            }
+            let written = try await write(
+                text, into: field, byKeys: selects, replaces: replacesFieldText, context: context)
+            if readsBackText {
+                await tracker.setWrittenField(
+                    try await confirmWritten(text, into: written, before: field.value, typed: true))
+            }
 
         case let .press(combo) where combo.targetsFrontApplication:
             guard let app = approvedApplication ?? approvedTarget?.app else {
@@ -667,11 +912,13 @@ public struct ActionExecutor: Sendable {
             await tracker.markEffectApplied()
 
         case let .press(combo):
-            let focused = try await confirmFocus(approvedTarget)
+            // The gate judged the control that has the focus: a key that acts on it goes to that one only.
+            let acts = Self.actsOnFocus(combo)
+            let focused = try await confirmFocus(approvedTarget, sameElement: acts, forKey: true)
             try Task.checkCancellation()
             // Keystrokes go to whichever application is in front, not to the one that owns the element.
             try await bringTargetToFront(approvedTarget)
-            _ = try await awaitFocus(focused)
+            _ = try await awaitFocus(focused, sameElement: acts, forKey: true)
             // The wait for the focus can take long enough for another application to come forward.
             try await requireFront(approvedTarget)
             await tracker.use(.keys)
@@ -679,18 +926,15 @@ public struct ActionExecutor: Sendable {
             await tracker.markEffectApplied()
 
         case let .openApplication(name):
-            let identifier: String
-            if let applicationResolver {
-                guard let resolved = applicationResolver.resolveExactApplication(named: name) else {
-                    throw VersaillesError.invalidInput(ApplicationOpenFailure.unresolvedReason(name))
-                }
-                identifier = resolved.bundleID
-            } else {
-                identifier = name
-            }
+            let identifier = try await applicationIdentifier(for: name)
+            let running = try? await applications.runningApplications()
             let opened = try await applications.open(application: identifier)
-            await tracker.setOpenedApplication(opened)
+            let wasRunning = running?.contains {
+                $0.pid == opened.pid || ($0.bundleID != nil && $0.bundleID == opened.bundleID)
+            }
+            await tracker.setOpenedApplication(opened, wasRunning: wasRunning)
             await tracker.markEffectApplied()
+            if wasRunning == false { try await awaitWindow(of: opened) }
 
         case let .openURL(url):
             if let openURLWith {
@@ -733,9 +977,27 @@ public struct ActionExecutor: Sendable {
             let element = try await pinElement(elementID, approvedTarget: approvedTarget)
             await tracker.setPreviousValue(element.value)
             try Task.checkCancellation()
+            let written: String
+            switch ExistingTextProtection.decide(
+                newValue: value, element: element, replacingAllowed: replacingAllowed
+            ) {
+            case .replace:
+                written = value
+            case let .append(whole):
+                logSink?.log(.info, category: "ActionExecutor",
+                             "set-value converted to append: kept existing text element=\(elementID.rawValue)")
+                written = whole
+            case .refuse:
+                logSink?.log(.info, category: "ActionExecutor",
+                             "set-value refused: existing text unreadable element=\(elementID.rawValue)")
+                throw VersaillesError.invalidInput(ExistingTextProtection.refusalReason)
+            }
             await tracker.use(.accessibility)
-            try await accessibility.setValue(value, on: element.id)
+            try await accessibility.setValue(written, on: element.id)
             await tracker.markEffectApplied()
+            if readsBackText {
+                _ = try await confirmWritten(written, into: element, before: element.value, typed: false)
+            }
 
         case let .wait(milliseconds):
             try await cooperativeWait(milliseconds: milliseconds)
@@ -812,14 +1074,265 @@ public struct ActionExecutor: Sendable {
         pulse: Bool,
         context: StepContext
     ) async throws -> ScreenElement? {
+        try await mouse({ _ in primitive }, at: point, orElse: .nowhere, on: element, pulse: pulse, context: context)
+    }
+
+    /// Where else the mouse may act when another window is over the point.
+    private enum Elsewhere {
+        /// A place chosen by the person, by a picture or by what it means (a time on a bar) is that place or none.
+        case nowhere
+        /// Any part of the element does the same: its largest free one.
+        case freePart
+        /// Any place of the area turns the same wheel.
+        case anywhere
+    }
+
+    @discardableResult
+    private func mouse(
+        _ primitive: (Point) -> InputPrimitive,
+        at wanted: Point,
+        orElse elsewhere: Elsewhere,
+        on element: ScreenElement?,
+        pulse: Bool,
+        context: StepContext
+    ) async throws -> ScreenElement? {
+        var point = wanted
         try await bringTargetToFront(context.approvedTarget)
         await awaitPointer(at: point, pulse: pulse, context: context)
         try Task.checkCancellation()
-        let live = try await confirmPoint(point, reaches: element)
+        let live: ScreenElement?
+        covered: do {
+            live = try await confirmPoint(point, reaches: element)
+        } catch ApprovedElementError.covered(let id) {
+            guard let element else { throw ApprovedElementError.covered(id) }
+            let pinned = try? await accessibility.pin(element)
+            let cover = if let pinned { await accessibility.windowCover(over: pinned) } else { WindowCover?.none }
+            let window = cover?.windows.first { $0.frame.contains(point) }
+            let hit = window == nil ? try? await accessibility.element(at: point) : nil
+            logCover(by: window == nil ? "element" : "window", role: hit?.rawRole, app: window == nil ? hit?.app : window?.app)
+            if let cover, window != nil || elsewhere == .anywhere {
+                let free = try await freePoint(of: pinned ?? element, instead: point, elsewhere, under: cover, id: id)
+                await awaitPointer(at: free, pulse: pulse, context: context)
+                try Task.checkCancellation()
+                // The same check, at the new place: what it refuses there is refused.
+                live = try await confirmPoint(free, reaches: element)
+                point = free
+                break covered
+            }
+            guard Self.revealsByHovering(primitive(point)) else { throw ApprovedElementError.covered(id) }
+            // Only a passive surface of the same app that holds the control (the video under its own progress
+            // bar) is worth a hover; a button, a field or a dialog in front means the target is really covered.
+            guard let hit, Self.mayHideControls(hit, over: element) else { throw ApprovedElementError.covered(id) }
+            // Players and toolbars hide their controls until the pointer is over them: the progress bar of a video
+            // is in the tree, but the hit test reaches the video above it (field test of 21/12/2026, 15h25: the
+            // seek failed twice as "covered"). The pointer goes there first, with no button down, and the same
+            // check runs once more; still covered, nothing is clicked.
+            try Task.checkCancellation()
+            await context.tracker.use(.mouse)
+            try await input.execute(.moveMouse(to: point))
+            try await clock.sleep(for: Self.hoverRevealDelay)
+            try Task.checkCancellation()
+            do {
+                live = try await confirmPoint(point, reaches: element)
+            } catch ApprovedElementError.covered {
+                throw ApprovedElementError.covered(id)
+            }
+        }
         try Task.checkCancellation()
         await context.tracker.use(.mouse)
-        try await input.execute(primitive)
+        try await input.execute(primitive(point))
+        if element != nil, case .scroll = primitive(point) { await context.tracker.turnedWheel(at: point) }
         return live
+    }
+
+    /// Another place of `element` for the mouse, out from under the windows over `point`. Throws when there is none, or
+    /// when one of them asks for an answer: that one is dealt with first, by the person.
+    private func freePoint(
+        of element: ScreenElement, instead point: Point, _ elsewhere: Elsewhere, under cover: WindowCover, id: ElementID
+    ) async throws -> Point {
+        let windows = cover.windows.map(\.frame)
+        guard let area = element.frame?.intersection(cover.home), Self.mayGoAround(cover, on: area) else {
+            throw TargetResolutionError.underWindow(id, hidden: [])
+        }
+        switch elsewhere {
+        case .nowhere:
+            break
+        case .freePart:
+            if let free = FreePart.point(of: area, under: windows),
+               !(await accessibility.isAnotherControl(at: free, inside: element)) { return free }
+            throw TargetResolutionError.underWindow(id, hidden: windows.filter { $0.intersection(area) != nil })
+        case .anywhere:
+            for place in FreePart.places(in: area, under: windows, near: point) {
+                try Task.checkCancellation()
+                if (try? await accessibility.pin(element, at: place)) != nil { return place }
+            }
+        }
+        guard windows.contains(where: { $0.contains(point) }) else { throw ApprovedElementError.covered(id) }
+        throw TargetResolutionError.underWindow(id, hidden: [])
+    }
+
+    /// Whether what is over `area` only floats there. A permission or password dialog, a password manager and anything
+    /// that waits for an answer stop the step, as before.
+    static func mayGoAround(_ cover: WindowCover, on area: Rect) -> Bool {
+        !cover.windows.contains { window in
+            window.frame.intersection(area) != nil && (window.asksForAnAnswer
+                || SurfaceClassifier.isSystemSecurityDialog(owner: window.app)
+                || SurfaceClassifier.isPasswordManagerSurface(app: window.app))
+        }
+    }
+
+    private static func isCover(_ error: any Error) -> Bool {
+        if case .covered? = error as? ApprovedElementError { return true }
+        if case .underWindow? = error as? TargetResolutionError { return true }
+        return false
+    }
+
+    /// Who is over the place, never what it says.
+    private func logCover(by what: String, role: String?, app: AppRef?) {
+        logSink?.log(.info, category: "ActionExecutor",
+                     "covered by=\(what) role=\(role ?? "-") app=\(app?.bundleID ?? app?.name ?? "-")")
+    }
+
+    // MARK: The media, by its bar
+
+    private static let barRead = Duration.milliseconds(25)
+    private static let barReads = 12
+
+    /// Takes the media to `goal` seconds by the steps of its progress bar: the bar's own increment, or an arrow key with
+    /// the focus on it. One step is sent, its size read, and the rest go together, never past what was asked. False with
+    /// the media where it was: the bar does not say or does not move, or the way is too long for steps.
+    private func moveMedia(by bar: ScreenElement, to goal: Int, context: StepContext) async throws -> Bool {
+        guard var live = try? await accessibility.pin(bar), let start = ScreenIntentResolver.position(of: live) else { return false }
+        // Over the bar, what waits for an answer comes first, and a key could be meant for it.
+        if let frame = live.frame, let cover = await accessibility.windowCover(over: live), !Self.mayGoAround(cover, on: frame) {
+            return false
+        }
+        var now = start
+        if abs(goal - now) > ProgressBarSteps.far {
+            guard let place = await freePlace(on: live, near: goal, from: now) else { return false }
+            try await mouse(.click(button: .left, at: place.point, count: 1), at: place.point, on: bar, pulse: true, context: context)
+            await context.tracker.markEffectApplied()
+            guard let read = try await position(of: bar, when: { abs($0 - place.second) <= place.slack }) else {
+                throw TargetResolutionError.seekUnconfirmed
+            }
+            now = read
+            live = try await accessibility.pin(bar)
+        }
+        if abs(goal - now) <= 1 { return true }
+        let forward = goal > now
+        let before = now
+        do {
+            try await step(live, of: bar, forward: forward, context: context)
+        } catch let error where !(error is CancellationError) && !Task.isCancelled {
+            // Not sent: the bar took neither.
+            logSink?.log(.info, category: "ActionExecutor", "bar steps sent=no")
+            if await context.tracker.snapshot().effectApplied { throw error }
+            return false
+        }
+        guard let read = try await position(of: bar, when: { ProgressBarSteps.size(from: before, to: $0, forward: forward) != nil }),
+              let size = ProgressBarSteps.size(from: before, to: read, forward: forward) else {
+            logSink?.log(.info, category: "ActionExecutor", "bar steps moved=no")
+            if await context.tracker.snapshot().effectApplied { throw TargetResolutionError.seekUnconfirmed }
+            return false
+        }
+        switch ProgressBarSteps.next(at: read, goal: goal, step: size, forward: forward) {
+        case .takeBack:
+            try await step(live, of: bar, forward: !forward, context: context)
+            logSink?.log(.info, category: "ActionExecutor", "bar steps size=\(size) taken back")
+            // After the click on the bar this is as near as its steps go.
+            return await context.tracker.snapshot().effectApplied
+        case let .go(more):
+            await context.tracker.markEffectApplied()
+            for _ in 0..<more {
+                try Task.checkCancellation()
+                try await step(live, of: bar, forward: forward, context: context)
+            }
+            let end = read + (forward ? 1 : -1) * more * size
+            guard try await position(of: bar, when: { forward ? $0 >= end - 1 : $0 <= end + 1 + more }) != nil else {
+                throw TargetResolutionError.seekUnconfirmed
+            }
+            logSink?.log(.info, category: "ActionExecutor", "bar steps size=\(size) count=\(more + 1)")
+            return true
+        }
+    }
+
+    /// The place of the bar nearest to `goal` that no window covers, when it is nearer than where the media is.
+    private func freePlace(on bar: ScreenElement, near goal: Int, from now: Int) async -> (point: Point, second: Int, slack: Int)? {
+        guard let frame = bar.frame, frame.size.width > 2,
+              let total = ScreenIntentResolver.timeShown(by: bar, in: [bar])?.total, total > 0,
+              let cover = await accessibility.windowCover(over: bar), Self.mayGoAround(cover, on: frame),
+              let point = FreePart.along(
+                  frame, nearest: frame.minX + Double(goal) / Double(total) * frame.size.width, under: cover.windows.map(\.frame))
+        else { return nil }
+        let second = Int(((point.x - frame.minX) / frame.size.width * Double(total)).rounded())
+        guard abs(goal - second) < abs(goal - now), abs(goal - second) <= ProgressBarSteps.far else { return nil }
+        // Two points of the bar, and the second or two the media plays meanwhile.
+        return (point, second, 3 + Int(2 * Double(total) / frame.size.width))
+    }
+
+    /// Reads the bar until it says what is expected; nil when it does not in time, or no longer can be read.
+    private func position(of bar: ScreenElement, when expected: (Int) -> Bool) async throws -> Int? {
+        for read in 0..<Self.barReads {
+            if read > 0 { try await clock.sleep(for: Self.barRead) }
+            try Task.checkCancellation()
+            guard let live = try? await accessibility.pin(bar), let now = ScreenIntentResolver.position(of: live) else { return nil }
+            if expected(now) { return now }
+        }
+        return nil
+    }
+
+    /// One step of the bar. A bar that offers none gets the arrow key, and only while it holds the focus.
+    private func step(_ live: ScreenElement, of bar: ScreenElement, forward: Bool, context: StepContext) async throws {
+        let action = forward ? "AXIncrement" : "AXDecrement"
+        if live.actions.contains(action) {
+            await context.tracker.use(.accessibility)
+            do {
+                return try await accessibility.perform(action, on: live.id)
+            } catch VersaillesError.timeout {
+                return // It may have worked: the bar says.
+            } catch AccessibilityActionError.unconfirmed {
+                return
+            } catch VersaillesError.unsupported {
+                // Offered and refused: the key.
+            }
+        }
+        try await bringTargetToFront(bar)
+        var focused = try await accessibility.pin(bar)
+        if !(await holdsFocus(focused)) {
+            await context.tracker.use(.accessibility)
+            try await accessibility.focus(focused.id)
+            for _ in 0..<Self.focusPolls {
+                focused = try await accessibility.pin(bar)
+                if await holdsFocus(focused) { break }
+                try await clock.sleep(for: Self.frontPoll)
+            }
+        }
+        guard await holdsFocus(focused) else { throw TargetResolutionError.focusMoved(bar.id) }
+        try await requireFront(bar)
+        try Task.checkCancellation()
+        await context.tracker.use(.keys)
+        try await input.execute(.press(KeyCombo(key: forward ? "right" : "left")))
+    }
+
+    /// How long a hover gets to bring hidden controls back before the click is checked again.
+    static let hoverRevealDelay = Duration.milliseconds(250)
+
+    /// The thing hit is a passive surface (a group, an image, a video, a scroll area) of the approved element's
+    /// own app, and it holds the approved element: what players and toolbars draw their hidden controls over.
+    static func mayHideControls(_ hit: ScreenElement, over approved: ScreenElement) -> Bool {
+        guard [.group, .image, .other, .scrollArea].contains(hit.role),
+              !["AXSheet", "AXWindow", "AXDialog"].contains(hit.rawRole),
+              !["AXDialog", "AXSystemDialog", "AXFloatingWindow"].contains(hit.subrole ?? "") else { return false }
+        if let hitApp = hit.app?.pid, let approvedApp = approved.app?.pid, hitApp != approvedApp { return false }
+        guard let outer = hit.frame, let inner = approved.frame else { return false }
+        return outer.minX <= inner.minX && outer.minY <= inner.minY
+            && outer.maxX >= inner.maxX && outer.maxY >= inner.maxY
+    }
+
+    /// A click (no button held, nothing dragged): hovering first changes nothing the person did not ask for.
+    static func revealsByHovering(_ primitive: InputPrimitive) -> Bool {
+        if case .click = primitive { return true }
+        return false
     }
 
     /// Checks that a real click at `point` reaches the approved element.
@@ -878,7 +1391,8 @@ public struct ActionExecutor: Sendable {
             return nil
 
         case let .element(elementID):
-            let element = try await pinEnabledElement(elementID, approvedTarget: context.approvedTarget)
+            let element = try await pinElement(elementID, approvedTarget: context.approvedTarget)
+            guard !element.refusesClicks else { throw TargetResolutionError.elementDisabled(elementID) }
             try Task.checkCancellation()
             return try await clickElement(element, approvedID: elementID, button: button, count: count, context: context)
 
@@ -929,7 +1443,7 @@ public struct ActionExecutor: Sendable {
             } catch VersaillesError.timeout {
                 // The application may have pressed it and answered late. Count that as applied, so the failure
                 // is reported instead of decided again, and never click: a real click could press it twice
-                // (orchestrator, 20/12/2026). The next reading of the screen shows what happened.
+                // The next reading of the screen shows what happened.
                 logClick(.none(.timeout), element: approvedID)
                 await context.tracker.markEffectApplied()
                 let live = try await accessibility.pin(element)
@@ -961,6 +1475,13 @@ public struct ActionExecutor: Sendable {
             mouseReason = element.actions.contains(preferred) ? .buttonOrCount : .noAccessibilityAction
         }
 
+        // A list row or cell with no press (Notes): selecting it is what the click is for, and accessibility
+        // does that without the pointer, where the click point may miss (M14, reteste 05:26).
+        if button == .left, count == 1, element.role == .row || element.role == .cell,
+           try await selectRow(element, approvedID: approvedID, context: context) {
+            return Self.selectionAttribute
+        }
+
         // The real mouse stands in only for the approved element itself, at a point inside it; the hit test
         // right before the click (`mouse` → `pin(_:at:)`) then checks that the point still reaches it, in its
         // own window, with nothing of another application over it.
@@ -969,14 +1490,46 @@ public struct ActionExecutor: Sendable {
         )
         try Task.checkCancellation()
         try await mouse(
-            .click(button: button, at: point, count: count),
+            { .click(button: button, at: $0, count: count) },
             at: point,
+            orElse: .freePart,
             on: element,
             pulse: true,
             context: context
         )
         logClick(.mouse(mouseReason), element: approvedID)
         return nil
+    }
+
+    /// What a row selected through accessibility reports as the action used.
+    static let selectionAttribute = "AXSelected"
+
+    /// Selects a row through accessibility, and says whether it is selected now, read again from the row.
+    /// False sends the caller on to the real click: selecting twice is harmless, so any failure here that is
+    /// not about the element itself (gone, changed, cancelled) leaves that to the check.
+    private func selectRow(_ element: ScreenElement, approvedID: ElementID, context: StepContext) async throws -> Bool {
+        try await bringTargetToFront(context.approvedTarget)
+        if let frame = element.frame { startPointer(at: frame.center, pulse: true, context: context) }
+        try Task.checkCancellation()
+        do {
+            await context.tracker.use(.accessibility)
+            try await accessibility.select(element.id)
+        } catch let error as ApprovedElementError {
+            throw error
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch VersaillesError.cancelled {
+            throw VersaillesError.cancelled
+        } catch VersaillesError.elementNotFound {
+            throw VersaillesError.elementNotFound(element.id)
+        } catch {
+            // Refused or failed: the selection read below decides.
+        }
+        try Task.checkCancellation()
+        guard let live = try? await accessibility.pin(element), live.isSelected else { return false }
+        await context.tracker.markEffectApplied()
+        logClick(.axSelect, element: approvedID)
+        return true
     }
 
     private func performDrag(from: Point, to: Point, context: StepContext) async throws {
@@ -1048,7 +1601,8 @@ public struct ActionExecutor: Sendable {
             } catch VersaillesError.cancelled {
                 throw VersaillesError.cancelled
             } catch VersaillesError.elementNotFound {
-                // The control is gone; whatever is at its old position was never approved.
+                // The control is gone; whatever is at its old position was never approved, unless the page put it there.
+                if let other = await successor(of: element, byName: true) { return other }
                 throw VersaillesError.elementNotFound(element.id)
             } catch {
                 guard let frame = element.frame else {
@@ -1072,22 +1626,112 @@ public struct ActionExecutor: Sendable {
 
     /// Checks that keyboard input still goes to `target`, and returns it as it is now. Without an approved
     /// element there is no proof of where the keys would land, so nothing is sent.
-    private func confirmFocus(_ target: ScreenElement?) async throws -> ScreenElement {
+    ///
+    /// The field that took the place of the approved one (`ReplacedField`) is returned instead of it. `forKey`: a key acts
+    /// on the field instead of writing in it, so it follows only from one search field to another.
+    private func confirmFocus(
+        _ target: ScreenElement?, sameElement: Bool = false, forKey: Bool = false
+    ) async throws -> ScreenElement {
         guard let target else { throw TargetResolutionError.noFocusedElement }
-        let live = try await pinAnswered(target)
-        guard live.isFocused else { throw TargetResolutionError.focusMoved(target.id) }
-        return live
+        var why: any Error = TargetResolutionError.focusMoved(target.id)
+        do {
+            let live = try await pinAnswered(target)
+            if await takesKeys(live, sameElement: sameElement) { return live }
+        } catch let error as ApprovedElementError {
+            why = error
+        }
+        if Self.isGone(why), FieldFinder.isTextField(target) {
+            // Another field may be on its way.
+            return try await awaitFocus(target, sameElement: sameElement, forKey: forKey)
+        }
+        if let other = await successor(of: target, forKey: forKey, byName: false) {
+            logReplaced(target)
+            return other
+        }
+        throw why
     }
 
-    /// `confirmFocus` for right after a focus request or an activation, which applications carry out late.
-    private func awaitFocus(_ target: ScreenElement) async throws -> ScreenElement {
-        var live = try await pinAnswered(target)
-        for _ in 0..<Self.focusPolls where !live.isFocused {
-            try await clock.sleep(for: Self.frontPoll)
-            live = try await pinAnswered(live)
+    /// `confirmFocus` for right after a focus request or an activation, which applications carry out late. So does a page
+    /// that puts another field in the place of the approved one: between the two, neither has the focus.
+    private func awaitFocus(
+        _ target: ScreenElement, sameElement: Bool = false, forKey: Bool = false
+    ) async throws -> ScreenElement {
+        var live = target
+        var why: any Error = TargetResolutionError.focusMoved(target.id)
+        for poll in 0...Self.focusPolls {
+            if poll > 0 { try await clock.sleep(for: Self.frontPoll) }
+            // One that is gone does not come back.
+            if !Self.isGone(why) {
+                do {
+                    live = try await pinAnswered(live)
+                    if await takesKeys(live, sameElement: sameElement) { return live }
+                } catch let error as ApprovedElementError {
+                    why = error
+                }
+            }
+            if let other = await successor(of: live, forKey: forKey, byName: Self.isGone(why)) {
+                logReplaced(live)
+                return other
+            }
+            // Only a field that left may have another one on its way.
+            if why is ApprovedElementError, !Self.isGone(why) || !FieldFinder.isTextField(live) { throw why }
         }
-        guard live.isFocused else { throw TargetResolutionError.focusMoved(target.id) }
-        return live
+        throw why
+    }
+
+    private static func isGone(_ error: any Error) -> Bool {
+        if case ApprovedElementError.vanished = error { true } else { false }
+    }
+
+    /// The field with the keyboard focus, when it is the one the page put in the place of `field`.
+    private func successor(of field: ScreenElement, forKey: Bool = false, byName: Bool) async -> ScreenElement? {
+        guard FieldFinder.isTextField(field), let app = field.app, await isFrontmost(app),
+              let other = try? await accessibility.pinFocused(inWindowOf: field),
+              ReplacedField.isSuccessor(other, of: field, byName: byName),
+              !forKey || (FieldFinder.isSearch(field) && FieldFinder.isSearch(other)) else { return nil }
+        return other
+    }
+
+    private func logReplaced(_ field: ScreenElement) {
+        logSink?.log(.info, category: "ActionExecutor", "field replaced by the page element=\(field.id.rawValue)")
+    }
+
+    /// Whether the keyboard focus is on `live`, by its own word or by its application's.
+    ///
+    /// The screen reading takes the focus from the element the application names, and some elements it names
+    /// (a display, a whole area) never say so themselves; an application may also hand out another object for the
+    /// same element on each request. So before giving the focus up, the application is asked again, and its answer
+    /// counts only when it is the approved element by everything that identifies one, in the application in front.
+    /// A password field never counts this way.
+    private func holdsFocus(_ live: ScreenElement) async -> Bool {
+        if live.isFocused { return true }
+        guard let app = live.app, live.frame != nil, await isFrontmost(app),
+              let named = try? await accessibility.focusedElementNow(in: app), named.frame != nil,
+              !ObservationValuePolicy.isSecureSingleElement(named),
+              !ObservationValuePolicy.isSecureSingleElement(live) else { return false }
+        return ElementIdentity.mismatch(approved: live, live: named) == nil
+    }
+
+    /// Whether keys may go out for `live`: it holds the focus, or neither it nor what holds the focus now takes
+    /// text, and both are in the same window of the application in front. An app that opens moves its focus from one
+    /// part of its window to another (Calculator: a group, then a scroll area), and the keys go to the same place.
+    /// With `sameElement`, only the element itself counts.
+    private func takesKeys(_ live: ScreenElement, sameElement: Bool) async -> Bool {
+        if await holdsFocus(live) { return true }
+        guard !sameElement, !Self.takesText(live), let app = live.app, await isFrontmost(app),
+              let beside = try? await accessibility.focusedElementBeside(live) else { return false }
+        return !Self.takesText(beside)
+    }
+
+    /// Return, Enter, the space bar and the two delete keys act on whatever has the focus, modifiers or not.
+    private static func actsOnFocus(_ combo: KeyCombo) -> Bool {
+        ["return", "enter", "space", "delete", "forward-delete"].contains(combo.key.lowercased())
+    }
+
+    private static func takesText(_ element: ScreenElement) -> Bool {
+        [.textField, .textArea, .comboBox].contains(element.role)
+            || ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"].contains(element.rawRole)
+            || ObservationValuePolicy.isSecureSingleElement(element)
     }
 
     /// `pin` for the focus checks before keys, when the application may simply be busy.
@@ -1117,34 +1761,49 @@ public struct ActionExecutor: Sendable {
     /// Text from the model reaches this point only after the safety check approved the step, and a secure
     /// field is refused there; the inserter refuses one again on its own. Keystrokes follow the keyboard focus
     /// wherever it goes, so `field` must have it before every group.
-    private func write(_ text: String, into field: ScreenElement, context: StepContext) async throws {
-        guard !text.isEmpty else { return }
+    /// With `byKeys` the text always goes as keys: it follows a shortcut, and the two arrive in order only by the same way.
+    /// `replaces`: the text takes the place of what the field holds. Returns the field that got the text: `field`, or the one
+    /// the page put in its place.
+    private func write(
+        _ text: String, into field: ScreenElement, byKeys: Bool = false, replaces: Bool = false, context: StepContext
+    ) async throws -> ScreenElement {
+        guard !text.isEmpty else { return field }
         // R1: the safety check refuses it first; this holds for any caller that skipped it.
         guard !ControlCharacterPolicy.containsForbidden(text) else { throw TargetResolutionError.controlCharacter }
         // B: with no application known, a direct insertion would go to whatever has the focus system-wide.
         guard context.approvedTarget?.app != nil else { throw TargetResolutionError.noApplicationForField }
 
-        let plan: TypingPlan = context.style.typingMode == .paste
-            ? .insertAtOnce
-            : TypingPlan.make(text, pacing: typingPacing)
+        // Any other control reads only the first character of a keyboard event, so it gets one event per character.
+        let keys = Self.takesTextInBlocks(field) ? nil : Self.keysOneByOne(text, limit: typingPacing.insertThreshold)
+        let plan: TypingPlan = if context.style.typingMode == .paste {
+            .insertAtOnce
+        } else if let keys {
+            .groups(keys, interval: max(Self.keyInterval, typingPacing.characterInterval))
+        } else {
+            TypingPlan.make(text, pacing: typingPacing)
+        }
 
         if context.style.visibility == .foreground, let pointerGuide {
-            await pointerGuide.beginTyping(near: context.approvedTarget?.frame?.center)
+            // Only a drawing: the keys do not wait for it, and it is over before the cursor is removed.
+            let center = context.approvedTarget?.frame?.center
+            context.pointer.add(Task { await pointerGuide.beginTyping(near: center) })
         }
 
         switch plan {
         case let .groups(groups, interval):
-            try await typeGroups(groups, interval: interval > .zero ? interval : nil, into: field, context: context)
+            return try await typeGroups(
+                groups, interval: interval > .zero ? interval : nil, into: field, replaces: replaces, context: context)
 
         case .insertAtOnce:
-            if let textInserter {
+            inserting: if let textInserter, !byKeys {
                 let focused = try await awaitFocus(field)
                 try Task.checkCancellation()
+                if Self.needsSelecting(focused, insteadOf: field, replaces: replaces) { break inserting }
                 do {
                     await context.tracker.use(.accessibility)
                     try await textInserter.insert(text, in: context.approvedTarget?.app, into: focused)
                     await context.tracker.markEffectApplied()
-                    return
+                    return focused
                 } catch TextInsertionError.notApplied {
                     // Nothing changed on screen, so writing it another way cannot duplicate it.
                 } catch TextInsertionError.focusChanged {
@@ -1161,7 +1820,186 @@ public struct ActionExecutor: Sendable {
             }
             // One burst, but every line break is a Return that can move the focus: the text after it is
             // checked like a group of its own.
-            try await typeGroups(TypingPlan.splittingLineBreaks(text), interval: nil, into: field, context: context)
+            return try await typeGroups(
+                keys ?? TypingPlan.splittingLineBreaks(text),
+                interval: keys == nil ? nil : Self.keyInterval,
+                into: field,
+                replaces: replaces,
+                context: context
+            )
+        }
+    }
+
+    // MARK: Replacing what a field holds
+
+    /// Whether there may be something to replace: a text field, not known to be empty. A field that takes several lines is a
+    /// document unless the router said it searches, and only what the router marked gets here.
+    private static func holdsReplaceableText(_ field: ScreenElement) -> Bool {
+        takesTextInBlocks(field) && field.value?.isEmpty != true
+    }
+
+    /// Whether what `focused` holds is still to be selected: the page put it in the place of `field`, which was.
+    private static func needsSelecting(_ focused: ScreenElement, insteadOf field: ScreenElement, replaces: Bool) -> Bool {
+        replaces && focused.id != field.id && holdsReplaceableText(focused)
+    }
+
+    /// Selects everything in `field`, so that the next text typed takes its place. The same checks as for any key come right
+    /// before it: elsewhere the shortcut would select a page or a whole list.
+    /// Returns the field where it was done.
+    /// `isReplacement`: `field` is already the one the page put in the place of the approved one.
+    private func selectAll(
+        in field: ScreenElement, isReplacement: Bool = false, context: StepContext
+    ) async throws -> ScreenElement {
+        // B: `write` refuses it too, but that is after the shortcut.
+        guard context.approvedTarget?.app != nil else { throw TargetResolutionError.noApplicationForField }
+        try await bringTargetToFront(context.approvedTarget)
+        let focused = try await awaitFocus(field, sameElement: true)
+        // The step was judged on a field that looked empty, or on another field's text: nobody was asked about a text that
+        // shows up now. Only a search on one line is typed over all the time.
+        let seen = context.approvedTarget?.value
+        let isAnotherText = (isReplacement || focused.id != field.id)
+            && !ElementIdentity.isSameValue(seen, focused.value, approvedIsRedacted: true)
+        if focused.value?.isEmpty == false, seen?.isEmpty == true || isAnotherText,
+           !FieldFinder.isSearch(focused) || ExistingTextProtection.isMultiline(focused) {
+            throw VersaillesError.invalidInput(ExistingTextProtection.unseenTextReason)
+        }
+        try await requireFront(context.approvedTarget)
+        try Task.checkCancellation()
+        await context.tracker.use(.keys)
+        try await input.execute(.press(Self.selectAllKey))
+        await context.tracker.markEffectApplied()
+        return focused
+    }
+
+    // MARK: Typing outside a text field
+
+    /// The wait between two keys sent to something that is not a text field. A text field needs none.
+    ///
+    /// Not measured yet: Calculator took 47*12= key by key and showed 564 (21/12/2026), but with whole steps in
+    /// between. This is `TypingPacing.minimumInterval`, the shortest wait the paced typing already uses.
+    static let keyInterval = Duration.milliseconds(10)
+
+    /// Whether `field` is a text field, which takes a whole block from one keyboard event.
+    static func takesTextInBlocks(_ field: ScreenElement) -> Bool {
+        [ElementRole.textField, .textArea, .comboBox].contains(field.role)
+            || WrittenTextCheck.textRawRoles.contains(field.rawRole)
+    }
+
+    /// `text` as one key per visible character; nil past `limit` characters. Nobody types that much into a
+    /// calculator: it is an editor whose role is not a text field's, and it keeps the blocks.
+    ///
+    /// A sum loses its spaces and gets the signs a keyboard has: × ÷ − are on no key.
+    static func keysOneByOne(_ text: String, limit: Int) -> [String]? {
+        let characters = Array(text.precomposedStringWithCanonicalMapping)
+        guard characters.count <= limit else { return nil }
+        return (sumKeys(characters) ?? characters).map { String($0) }
+    }
+
+    /// The keys of an arithmetic sum, nil for any other text (a phone or a card number has no sign of a sum). A line
+    /// break stays: it is the Return key, which gives the result too.
+    private static func sumKeys(_ characters: [Character]) -> [Character]? {
+        let keys: [Character] = characters.filter { !$0.isWhitespace || $0.isNewline }.map {
+            switch $0 {
+            case "×": "*"
+            case "÷": "/"
+            case "−": "-"
+            default: $0
+            }
+        }
+        guard keys.allSatisfy({ $0.isNewline || "0123456789+-*/=().,%".contains($0) }),
+              keys.contains(where: { "0123456789".contains($0) }),
+              keys.contains(where: { "+*/=".contains($0) }) else { return nil }
+        return keys
+    }
+
+    // MARK: Reading the text back (N3)
+
+    /// The pause before the field is read again, and before the second reading when keys may still be on their way.
+    /// Both together stay within 150 ms; the reader's own reading is short too.
+    static let writtenTextPause = Duration.milliseconds(60)
+
+    /// Why a step that wrote text failed when the text was not in the field right after (N3).
+    static let textNotKeptReason = "The text did not stay in the field: it was empty or unchanged right after writing"
+
+    /// The click was not sent because something else is drawn where it would land.
+    static func isCovered(_ reason: String) -> Bool { reason.hasPrefix(coveredReason) }
+    private static let coveredReason = "Approved element is covered at the click position"
+    /// The same, by another window: the pointer over the target would bring nothing back.
+    static func isUnderWindow(_ reason: String) -> Bool { reason.hasPrefix(coveredReason + byWindow) }
+    private static let byWindow = " by another window"
+
+    /// Whether `reason` is the failure of `confirmWritten`.
+    static func isTextNotKept(_ reason: String) -> Bool {
+        reason.hasPrefix(textNotKeptReason)
+    }
+
+    /// Reads the field once more right after writing into it (N3): the step fails when the text is not
+    /// there. From a retest: a field that loses the focus and clears itself got "Pronto" with nothing in it.
+    ///
+    /// Only text fields are read, never a secure one or one that shows its value masked (`WrittenTextCheck`). A
+    /// reader that cannot read the field again, or a reading that fails, changes nothing: the step stays as it was.
+    /// After `type`, keys may still be on their way when the field is still focused and unchanged, so it is read
+    /// one more time, after the same short pause; a field that lost the focus is final at once.
+    ///
+    /// A page may have put another field in the place of this one, which is then empty or gone: the text is looked for in
+    /// the field with the focus too (`ReplacedField`). Returns the field the text was seen in, nil when it was not seen.
+    private func confirmWritten(
+        _ text: String, into field: ScreenElement, before: String?, typed: Bool
+    ) async throws -> ScreenElement? {
+        guard accessibility.readsWrittenFields,
+              WrittenTextCheck.shouldRead(text: text, field: field, typed: typed) else { return nil }
+        let attempts = typed ? 2 : 1
+        for attempt in 1...attempts {
+            try await clock.sleep(for: Self.writtenTextPause)
+            try Task.checkCancellation()
+            let reading: WrittenFieldReading
+            do {
+                reading = try await accessibility.readWrittenField(field)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                logSink?.log(.info, category: "ActionExecutor", "written text not read back element=\(field.id.rawValue)")
+                return nil
+            }
+            guard case let .read(value, isFocused) = reading else { return nil }
+            let lost: Bool
+            if let value {
+                lost = WrittenTextCheck.isLost(written: text, before: before, now: value)
+            } else {
+                // Nothing to compare: after `type`, a field without the focus is where the keys did not stay.
+                lost = typed && !isFocused
+            }
+            guard lost else {
+                guard isFocused, ReplacedField.holds(text, value: value) else { return nil }
+                var written = field
+                written.value = value
+                written.isFocused = true
+                return written
+            }
+            var isReplaced = false
+            // A field that still holds what it held is the one on screen, unless it is gone.
+            let mayBeReplaced = WrittenTextCheck.folded(value ?? "").isEmpty ? true : await hasLeft(field)
+            if mayBeReplaced, !isFocused || attempt == attempts, let other = await successor(of: field, byName: true) {
+                if ReplacedField.holds(text, other) {
+                    logReplaced(field)
+                    return other
+                }
+                isReplaced = other.id != field.id
+            }
+            if typed, isFocused || isReplaced, attempt == 1 { continue }
+            logSink?.log(.info, category: "ActionExecutor",
+                         "written text not kept element=\(field.id.rawValue) focused=\(isFocused) typed=\(typed)")
+            throw TargetResolutionError.textNotKept(field.id)
+        }
+        return nil
+    }
+
+    private func hasLeft(_ field: ScreenElement) async -> Bool {
+        do {
+            _ = try await accessibility.pin(field)
+            return false
+        } catch {
+            return Self.isGone(error)
         }
     }
 
@@ -1172,21 +2010,28 @@ public struct ActionExecutor: Sendable {
         _ groups: [String],
         interval: Duration?,
         into field: ScreenElement,
+        replaces: Bool,
         context: StepContext
-    ) async throws {
+    ) async throws -> ScreenElement {
         try await bringTargetToFront(context.approvedTarget)
-        var focused = try await awaitFocus(field)
+        // A space or a line break typed on a button presses it.
+        let acts = groups.contains { $0.contains(where: \.isWhitespace) }
+        var focused = try await awaitFocus(field, sameElement: acts)
+        if Self.needsSelecting(focused, insteadOf: field, replaces: replaces) {
+            focused = try await selectAll(in: focused, isReplacement: true, context: context)
+        }
         await context.tracker.use(.keys)
         for (index, group) in groups.enumerated() {
             if index > 0 {
                 if let interval { try await clock.sleep(for: interval) }
                 // Checked against its previous state, so a field that grows with the text stays the same one.
-                focused = try await confirmFocus(focused)
+                focused = try await confirmFocus(focused, sameElement: acts)
             }
             try await requireFront(context.approvedTarget)
             try Task.checkCancellation()
             try await sendKeys(group, tracker: context.tracker)
         }
+        return focused
     }
 
     /// One keyboard burst. Cancellation during it counts as applied: the driver may have posted some of it.
@@ -1217,6 +2062,8 @@ public struct ActionExecutor: Sendable {
 
     // swiftlint:disable:next force_try
     private static let returnKey = try! KeyCombo(key: "return")
+    // swiftlint:disable:next force_try
+    private static let selectAllKey = try! KeyCombo(key: "a", modifiers: [.command])
     // swiftlint:disable:next force_try
     private static let tabKey = try! KeyCombo(key: "tab")
     // swiftlint:disable:next force_try
@@ -1272,7 +2119,7 @@ public struct ActionExecutor: Sendable {
             throw TargetResolutionError.noFocusedElement
         }
         let element = try await pinEnabledElement(approvedTarget.id, approvedTarget: approvedTarget)
-        guard element.isFocused else {
+        guard await holdsFocus(element) else {
             throw TargetResolutionError.focusMoved(approvedTarget.id)
         }
         return element
@@ -1302,17 +2149,21 @@ public struct ActionExecutor: Sendable {
             case let .changed(id, attribute):
                 return "Approved element changed before the action: \(id.rawValue) (\(attribute))"
             case let .covered(id):
-                return "Approved element is covered at the click position: \(id.rawValue)"
+                return "\(coveredReason): \(id.rawValue)"
             }
         }
         if let resolutionError = error as? TargetResolutionError {
             switch resolutionError {
+            case let .underWindow(id, _):
+                return "\(coveredReason)\(byWindow): \(id.rawValue)"
             case let .targetNotApproved(id):
                 return "Element was not approved for this action: \(id.rawValue)"
             case let .clickNotSent(id, action, reason):
                 return "\(action) failed (\(reason)) and a real click was not allowed in its place: \(id.rawValue)"
             case let .focusMoved(id):
                 return "Keyboard focus left the approved element: \(id.rawValue)"
+            case .seekUnconfirmed:
+                return "The progress bar did not move to the asked time"
             case let .elementDisabled(id):
                 return "Element is disabled: \(id.rawValue)"
             case .noFocusedElement:
@@ -1339,6 +2190,8 @@ public struct ActionExecutor: Sendable {
                 return controlCharacterReason
             case let .focusUnanswered(id):
                 return "The application did not answer whether \(id.rawValue) still has the focus, so nothing more was typed"
+            case let .textNotKept(id):
+                return "\(textNotKeptReason): \(id.rawValue)"
             }
         }
         if let versaillesError = error as? VersaillesError {
@@ -1405,6 +2258,8 @@ enum ClickRoute: Equatable, Sendable {
     }
 
     case ax
+    /// A list row selected through accessibility instead of clicked (M14).
+    case axSelect
     case mouse(MouseReason)
     /// The press failed and no real click was sent in its place.
     case none(FailureReason)
@@ -1412,6 +2267,7 @@ enum ClickRoute: Equatable, Sendable {
     var logLine: String {
         switch self {
         case .ax: "path=ax reason=ax-press"
+        case .axSelect: "path=ax reason=ax-select"
         case let .mouse(reason): "path=mouse reason=\(reason.rawValue)"
         case let .none(reason): "path=none reason=\(reason.rawValue)"
         }
@@ -1532,14 +2388,39 @@ final class PointerTrip: @unchecked Sendable {
 final class StepPointer: @unchecked Sendable {
     private let lock = NSLock()
     private var trips: [PointerTrip] = []
+    private var drawings: [Task<Void, Never>] = []
 
     func add(_ trip: PointerTrip) { lock.withLock { trips.append(trip) } }
+    func add(_ drawing: Task<Void, Never>) { lock.withLock { drawings.append(drawing) } }
 
     func settle() async {
         for trip in lock.withLock({ trips }) { await trip.settle() }
+        for drawing in lock.withLock({ drawings }) { await drawing.value }
     }
 
     func cancel() {
         lock.withLock { trips }.forEach { $0.cancel() }
+    }
+}
+
+/// The drawn cursor of a request's last step, ending its trip after the step came back.
+final class PointerTrail: @unchecked Sendable {
+    private let lock = NSLock()
+    private var ending: Task<Void, Never>?
+
+    func follow(_ pointer: StepPointer, guide: (any PointerGuide)?) {
+        guard let guide else { return }
+        let task = Task {
+            await pointer.settle()
+            await guide.finish()
+        }
+        lock.withLock { ending = task }
+    }
+
+    /// Returns once the cursor is off the screen; at once when there is none.
+    func end() async {
+        guard let task = lock.withLock({ ending }) else { return }
+        await task.value
+        lock.withLock { if ending == task { ending = nil } }
     }
 }

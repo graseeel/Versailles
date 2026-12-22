@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 import os
@@ -114,27 +115,32 @@ public final class CGEventInputDriver: InputDriver, @unchecked Sendable {
     /// Waits between the halves of a click (`ClickPacing`). Never throws: a cancelled wait ends early, so a
     /// button that went down is always released.
     private let pause: @Sendable (Duration) async -> Void
+    /// Runs before a volume key goes down, and is waited for: the sound lowered while the person spoke comes back first.
+    private let beforeVolumeKey: @Sendable () async -> Void
     /// The buttons the agent holds down (a `.mouseDown` with no `.mouseUp` yet). While one is held, a move is
     /// sent as that button's drag event, as a hand on the mouse would produce, not as a plain move.
     private let heldButtons = OSAllocatedUnfairLock<Set<MouseButton>>(initialState: [])
 
-    public convenience init(agentTag: Int64 = CGInputMapping.defaultAgentEventTag) {
+    public convenience init(agentTag: Int64 = CGInputMapping.defaultAgentEventTag,
+                            beforeVolumeKey: @escaping @Sendable () async -> Void = {}) {
         self.init(agentTag: agentTag, canPost: { CGPreflightPostEventAccess() },
                   modifierState: { CGEventSource.flagsState(.hidSystemState) },
-                  sink: { $0.post(tap: .cghidEventTap) })
+                  sink: { $0.post(tap: .cghidEventTap) }, beforeVolumeKey: beforeVolumeKey)
     }
 
     /// A test passes its own permission, modifier state and sink: nothing reaches the system. It may pass its
     /// own `pause` too, to record the waits of a click instead of spending them.
     init(agentTag: Int64 = CGInputMapping.defaultAgentEventTag, canPost: @escaping @Sendable () -> Bool,
          modifierState: @escaping @Sendable () -> CGEventFlags, sink: @escaping @Sendable (CGEvent) -> Void,
-         pause: @escaping @Sendable (Duration) async -> Void = { try? await ContinuousClock().sleep(for: $0, tolerance: ClickPacing.tolerance) }) {
+         pause: @escaping @Sendable (Duration) async -> Void = { try? await ContinuousClock().sleep(for: $0, tolerance: ClickPacing.tolerance) },
+         beforeVolumeKey: @escaping @Sendable () async -> Void = {}) {
         self.agentTag = agentTag
         self.classifier = CGUserInputClassifier(agentTag: agentTag)
         self.canPost = canPost
         self.modifierState = modifierState
         self.sink = sink
         self.pause = pause
+        self.beforeVolumeKey = beforeVolumeKey
     }
 
     deinit {
@@ -205,6 +211,10 @@ public final class CGEventInputDriver: InputDriver, @unchecked Sendable {
         }
         guard canPost() else {
             throw VersaillesError.permissionDenied(.accessibility)
+        }
+        if case let .press(combo) = primitive,
+           [KeyName.volumeUp, .volumeDown, .volumeMute].contains(where: { $0.rawValue == combo.key }) {
+            await beforeVolumeKey()
         }
         guard let source = CGEventSource(stateID: .privateState) else {
             throw VersaillesError.providerUnavailable("Unable to create private CGEventSource")
@@ -319,6 +329,19 @@ public final class CGEventInputDriver: InputDriver, @unchecked Sendable {
             }
             scrollEvent.location = point
             post(scrollEvent)
+
+        case let .press(combo) where Self.mediaKeyType(of: combo) != nil:
+            guard combo.modifiers.isEmpty, let type = Self.mediaKeyType(of: combo) else {
+                throw VersaillesError.invalidInput("A media key takes no modifiers: \(combo.key)")
+            }
+            // Down then up, as the keyboard's own media key sends them. Tagged like every event of the agent, so
+            // the shortcut monitor and the interrupt detector never take it for the person's key.
+            for down in [true, false] {
+                guard let event = Self.mediaKeyEvent(type: type, down: down) else {
+                    throw VersaillesError.providerUnavailable("Unable to construct media key event")
+                }
+                post(event)
+            }
 
         case let .press(combo):
             guard let keyCode = CGInputMapping.keyCode(forKey: combo.key) else {
@@ -612,12 +635,44 @@ public final class CGEventInputDriver: InputDriver, @unchecked Sendable {
         }
     }
 
+    /// The `NX_KEYTYPE_*` of a combo whose key is a media key, or nil for an ordinary key.
+    static func mediaKeyType(of combo: KeyCombo) -> Int32? {
+        KeyName(rawValue: combo.key).flatMap(CGInputMapping.mediaKeyType(for:))
+    }
+
+    /// A system media key event (`NX_SYSDEFINED`, subtype 8 "aux control button"), the only form in which macOS
+    /// accepts play/pause: it has no virtual key code. `data1` holds the key type in its upper 16 bits and the
+    /// state in the next byte (0xA down, 0xB up); the modifier flags carry the same state, as the keyboard sends.
+    static func mediaKeyEvent(type: Int32, down: Bool) -> CGEvent? {
+        let state = down ? 0xA : 0xB
+        return NSEvent.otherEvent(
+            with: .systemDefined, location: .zero, modifierFlags: NSEvent.ModifierFlags(rawValue: UInt(state << 8)),
+            timestamp: 0, windowNumber: 0, context: nil, subtype: mediaKeySubtype,
+            data1: (Int(type) << 16) | (state << 8), data2: -1
+        )?.cgEvent
+    }
+
+    /// `NX_SUBTYPE_AUX_CONTROL_BUTTONS`: volume, brightness and media keys.
+    static let mediaKeySubtype: Int16 = 8
+
     /// Marks `event` as the agent's own (`eventSourceUserData`), so the listening tap and the interrupt
     /// detector never take it for the person's input: an Esc sent to cancel a drag must not count as the
     /// first Esc of an "Esc×2". Every posted event, keys included, goes through here.
     func tagged(_ event: CGEvent) -> CGEvent {
         event.setIntegerValueField(.eventSourceUserData, value: agentTag)
         return event
+    }
+
+    public func pointerSurroundings() async -> PointerSurroundings {
+        var count: UInt32 = 0
+        var displays = [CGDirectDisplayID](repeating: 0, count: 16)
+        if CGGetActiveDisplayList(UInt32(displays.count), &displays, &count) != .success { count = 0 }
+        let screens = displays.prefix(Int(count)).map { display in
+            let bounds = CGDisplayBounds(display)
+            return Rect(x: bounds.minX, y: bounds.minY, width: bounds.width, height: bounds.height)
+        }
+        let location = CGEvent(source: nil)?.location
+        return PointerSurroundings(pointer: location.map { Point(x: $0.x, y: $0.y) }, screens: screens)
     }
 
     private func post(_ event: CGEvent) {

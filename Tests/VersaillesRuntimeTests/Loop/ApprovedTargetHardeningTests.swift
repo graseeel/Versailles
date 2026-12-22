@@ -377,7 +377,7 @@ struct ApprovedPlaceTests {
 
     /// V5: the owner allows the real mouse without a warning, as long as the element is still there. Only
     /// when the application refuses the press: after a timeout it may have worked, and a click would be a
-    /// second one (orchestrator, 20/12/2026).
+    /// second one (20/12/2026).
     @Test func fallbackClickStillHappensOnTheApprovedElement() async {
         let reader = liveReader()
         let approved = reader.capture().named("Arquivar")
@@ -394,7 +394,7 @@ struct ApprovedPlaceTests {
         #expect(input.recordedPrimitives() == [.click(button: .left, at: archiveFrame.center, count: 1)])
     }
 
-    /// Hulot (21/12/2026): a failure that is not a refusal (here a generic one) never turns into a real click.
+    /// A failure that is not a refusal (here a generic one) never turns into a real click.
     @Test(arguments: [
         VersaillesError.invalidInput("AX perform action failed with error -25200"),
         VersaillesError.permissionDenied(.accessibility),
@@ -835,13 +835,13 @@ extension ApprovedTargetCoordinatorTests {
     }
 
     @Test(arguments: [
-        (Action.typeText(text: "oi", into: nil), "Não sei em qual campo digitar. Clique no campo e peça de novo."),
-        (.typeText(text: "oi", into: .focused), "Não sei em qual campo digitar. Clique no campo e peça de novo."),
-        (combo("return"), "Não sei qual campo receberia essa tecla. Clique no campo e peça de novo."),
-        (combo("v", [.command]), "Não sei em qual campo colar. Clique no campo e peça de novo."),
-        (.click(target: .focused, button: .left, count: 1), "Não sei qual controle está em foco, então não fiz nada."),
+        (Action.typeText(text: "oi", into: nil), appText("Não sei em qual campo digitar. Clique no campo e peça de novo.", "I don't know which field to type in. Click the field and ask again.")),
+        (.typeText(text: "oi", into: .focused), appText("Não sei em qual campo digitar. Clique no campo e peça de novo.", "I don't know which field to type in. Click the field and ask again.")),
+        (combo("return"), appText("Não sei qual campo receberia essa tecla. Clique no campo e peça de novo.", "I don't know which field would get that key. Click the field and ask again.")),
+        (combo("v", [.command]), appText("Não sei em qual campo colar. Clique no campo e peça de novo.", "I don't know which field to paste into. Click the field and ask again.")),
+        (.click(target: .focused, button: .left, count: 1), appText("Não sei qual controle está em foco, então não fiz nada.", "I don't know which control is focused, so I didn't do anything.")),
         (.typeText(text: "oi", into: .point(Point(x: 900, y: 900))),
-         "Não encontrei um campo nesse ponto, então não digitei nada."),
+         appText("Não encontrei um campo nesse ponto, então não digitei nada.", "I couldn't find a field at that point, so I didn't type anything.")),
     ])
     func whatWouldBeRefusedIsNeverAsked(_ action: Action, _ message: String) async {
         let harness = Harness(reader: liveReader(), router: Self.oneStep(action)) { step, _ in Self.asking(step) }
@@ -864,7 +864,7 @@ extension ApprovedTargetCoordinatorTests {
         await harness.run()
 
         #expect(await harness.overlay.confirmationRequests.isEmpty)
-        #expect(await harness.overlay.shownDetails.contains("Esse controle está desativado agora, então não fiz nada."))
+        #expect(await harness.overlay.shownDetails.contains(appText("Esse controle está desativado agora, então não fiz nada.", "That control is turned off right now, so I didn't do anything.")))
     }
 
     @Test func shortcutWithUnknownFocusIsAskedAndThenDone() async throws {
@@ -904,7 +904,7 @@ extension ApprovedTargetCoordinatorTests {
         #expect(await router.continuationContexts.count == 1)
         #expect(await harness.overlay.confirmationRequests.isEmpty)
         #expect(await harness.overlay.shownDetails.contains(
-            "Não sei em qual campo digitar. Clique no campo e peça de novo."
+            appText("Não sei em qual campo digitar. Clique no campo e peça de novo.", "I don't know which field to type in. Click the field and ask again.")
         ))
     }
 }

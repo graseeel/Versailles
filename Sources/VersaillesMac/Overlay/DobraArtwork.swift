@@ -7,6 +7,15 @@ extension Color {
                   green: Double(rgb >> 8 & 255) / 255, blue: Double(rgb & 255) / 255)
     }
 
+    /// `rgb` over `other`, `amount` of it from 0 to 1.
+    init(dobra rgb: Int, mixedInto other: Int, _ amount: Double) {
+        func channel(_ shift: Int) -> Double {
+            let from = Double(other >> shift & 255), to = Double(rgb >> shift & 255)
+            return (from + (to - from) * amount) / 255
+        }
+        self.init(.sRGB, red: channel(16), green: channel(8), blue: channel(0))
+    }
+
     static let reflection = Color(dobra: 0x65f3ff)
     static let action = Color(dobra: 0xa9edff)
 }
@@ -103,7 +112,13 @@ struct GlassDrop: View {
             let release = min(1, max(0, (time - 0.31) / 0.18))
             let path = Self.outline(center: CGPoint(x: size.width / 2, y: y), radius: radius, neck: neck)
             let top = CGPoint(x: 0, y: max(0, y - radius))
-            let base = CGPoint(x: 0, y: max(1, y + radius))
+            // Where the glass really ends: near the notch it is wider than the drop and reaches lower.
+            let bottom = max(1, path.boundingRect.maxY)
+            let base = CGPoint(x: 0, y: bottom)
+            let glow = Self.glow(bottom: bottom)
+            func lit(_ light: Int, over body: Int, _ opacity: Double, _ bodyOpacity: Double) -> Color {
+                Color(dobra: light, mixedInto: body, glow).opacity(bodyOpacity + (opacity - bodyOpacity) * glow)
+            }
             let darkAppearance = theme == .dark || (theme == .liquidGlass && colorScheme == .dark)
             if darkAppearance {
                 let glassAlpha = theme == .liquidGlass && !opaque ? 0.65 : 1.0
@@ -112,17 +127,17 @@ struct GlassDrop: View {
                     .init(color: Color(dobra: 0x06070c), location: 0),
                     .init(color: Color(dobra: 0x12265e).opacity(0.9), location: 0.4),
                     .init(color: Color(dobra: 0x2559b1).opacity(0.68), location: 0.72),
-                    .init(color: Color(dobra: 0x84eeff).opacity(0.88), location: 0.91),
-                    .init(color: .white, location: 1)
+                    .init(color: lit(0x84eeff, over: 0x2559b1, 0.88, 0.68), location: 0.91),
+                    .init(color: lit(0xffffff, over: 0x2559b1, 1, 0.68), location: 1)
                 ]), startPoint: top, endPoint: base))
                 context.opacity = release * glassAlpha
                 context.fill(path, with: .linearGradient(Gradient(colors: [Color(dobra: 0x233866),
                     Color(dobra: 0x070e25), Color(dobra: 0x171d43)]), startPoint: top, endPoint: base))
                 context.opacity = 1
                 context.stroke(path, with: .linearGradient(Gradient(colors: [.clear, .action,
-                    Color(dobra: 0x85acff), .white]), startPoint: .zero, endPoint: base), lineWidth: 1.35)
-                context.opacity = 0.54 * (1 - release)
-                context.fill(path, with: .radialGradient(Gradient(colors: [.white, .clear]),
+                    Color(dobra: 0x85acff), lit(0xffffff, over: 0x85acff, 1, 0.6)]), startPoint: .zero, endPoint: base), lineWidth: 1.35)
+                context.opacity = 0.54 * (1 - release) * glow
+                context.fill(path, with: .radialGradient(Gradient(colors: [.white, .white.opacity(0)]),
                              center: CGPoint(x: size.width / 2 - 15, y: y - 5), startRadius: 0, endRadius: 17))
             } else {
                 let alpha = theme == .liquidGlass && !opaque ? 0.68 : 0.94
@@ -131,19 +146,23 @@ struct GlassDrop: View {
                     .init(color: Color(dobra: 0xf7f9fc), location: 0),
                     .init(color: Color(dobra: 0xc7eaff), location: 0.55),
                     .init(color: Color(dobra: 0x8ac6ff), location: 0.88),
-                    .init(color: .white, location: 1)
+                    .init(color: lit(0xffffff, over: 0x8ac6ff, 1, 1), location: 1)
                 ]), startPoint: top, endPoint: base))
                 context.opacity = 1
                 context.stroke(path, with: .linearGradient(Gradient(colors: [
                     .white.opacity(0.92), Color(dobra: 0x162a4d).opacity(0.28), .white.opacity(0.8)
                 ]), startPoint: .zero, endPoint: base), lineWidth: 1.35)
-                context.opacity = 0.6 * (1 - release)
-                context.fill(path, with: .radialGradient(Gradient(colors: [.white, .clear]),
+                context.opacity = 0.6 * (1 - release) * glow
+                context.fill(path, with: .radialGradient(Gradient(colors: [.white, .white.opacity(0)]),
                              center: CGPoint(x: size.width / 2 - 15, y: y - 5), startRadius: 0, endRadius: 17))
             }
         }
         .frame(width: 180, height: 116)
     }
+
+    /// How much of the white light at the base is left: all of it on a whole drop, none on the last sliver of glass
+    /// going into the notch, which otherwise was all light (22/12/2026: a white flash in the last 100 ms).
+    nonisolated static func glow(bottom: CGFloat) -> Double { DobraMotion.ease((bottom - 16) / 32) }
 
     nonisolated static func outline(center: CGPoint, radius: CGFloat, neck: CGFloat) -> Path {
         var path = Path()

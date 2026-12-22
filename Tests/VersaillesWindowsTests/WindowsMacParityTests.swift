@@ -1,0 +1,212 @@
+import CWinNative
+import Foundation
+import Testing
+import VersaillesCore
+import VersaillesPlatform
+import VersaillesRuntime
+@testable import VersaillesWindows
+
+@Suite struct WindowsMacParityTests {
+    // MARK: identity
+
+    @Test func identityHidesThePersonsFolderAndComesBack() throws {
+        let profile = try #require(ProcessInfo.processInfo.environment["USERPROFILE"])
+        let path = profile + "\\AppData\\Local\\Vendor\\App.exe"
+        let identity = applicationIdentity(ofPath: path)
+        #expect(identity == "%userprofile%\\appdata\\local\\vendor\\app.exe")
+        #expect(applicationPath(ofIdentity: identity).lowercased() == path.lowercased())
+        #expect(applicationIdentity(ofPath: "C:\\Windows\\Notepad.exe") == "c:\\windows\\notepad.exe")
+    }
+
+    @Test func browsersAndTheFileManagerAreKnownByTheirExecutable() {
+        #expect(KnownApplications.isBrowser("c:\\program files\\google\\chrome\\application\\chrome.exe"))
+        #expect(KnownApplications.isBrowser("%userprofile%\\appdata\\local\\vivaldi\\vivaldi.exe"))
+        #expect(!KnownApplications.isBrowser("c:\\chrome\\notepad.exe"))
+        #expect(KnownApplications.isFileManager("c:\\windows\\explorer.exe"))
+        #expect(!KnownApplications.isFileManager("explorer"))
+    }
+
+    // MARK: keys
+
+    @Test(arguments: [
+        ("f", [Modifier.command, .control], "f11", []), ("q", [.command], "f4", [Modifier.option]),
+        ("up", [.command], "home", [.control]), ("left-bracket", [.command], "left", [.option]),
+        ("w", [.command], "w", [.command]), ("q", [.control], "q", [.control]),
+    ] as [(String, [Modifier], String, [Modifier])])
+    func macCommandsBecomeTheirWindowsChord(key: String, modifiers: [Modifier], to: String, with: [Modifier]) throws {
+        let chord = WindowsInputDriver.windowsChord(for: try KeyCombo(key: key, modifiers: Set(modifiers)))
+        #expect(chord.key == to)
+        #expect(chord.modifiers == Set(with))
+    }
+
+    @Test func everyCanonicalKeyHasAVirtualKey() {
+        for key in KeyName.allCases.map(\.rawValue) { #expect(throws: Never.self) { try WindowsInputDriver.virtualKey(for: key) } }
+    }
+
+    @Test func foldersOpenByTheShellsOwnNames() {
+        var config = FastPathConfig.default
+        config.systemFolders = WindowsApplicationController.systemFolders
+        let engine = FastPathEngine(config: config)
+        let said = Transcript(id: UUID(), text: "abre a pasta downloads", isFinal: true, locale: "pt-BR", startedAt: .now,
+                              updatedAt: .now, providerID: FastPathEngine.typedProviderID)
+        let decision = engine.evaluate(transcript: said, sessionOpen: true, snapshot: nil, lastActionLine: nil)
+        #expect("\(decision)".contains("shell:Downloads"))
+    }
+
+    // MARK: screen
+
+    @Test func rolesHaveTheNamesThePortableCodeReads() {
+        #expect(WindowsAccessibilityReader.rawRole(controlType: "Document", isPage: true) == "AXWebArea")
+        #expect(WindowsAccessibilityReader.rawRole(controlType: "Document") == "AXTextArea")
+        #expect(WindowsAccessibilityReader.rawRole(controlType: "Tab") == "AXTabGroup")
+        #expect(WindowsAccessibilityReader.rawRole(controlType: "Pane", scrolls: true) == "AXScrollArea")
+        // The strip is not one of its tabs, or "the first tab" would be the strip.
+        #expect(WindowsAccessibilityReader.role(forControlTypeName: "Tab") == .group)
+        #expect(WindowsAccessibilityReader.role(forControlTypeName: "TabItem") == .tab)
+    }
+
+    @Test func whatIsInFrontIsTakenOutOfTheMask() {
+        let vault = Rect(x: 0, y: 0, width: 100, height: 100)
+        #expect(uncovered(vault, by: Rect(x: 0, y: 0, width: 200, height: 200)).isEmpty)
+        #expect(uncovered(vault, by: Rect(x: 200, y: 0, width: 10, height: 10)) == [vault])
+        let left = uncovered(vault, by: Rect(x: 25, y: 25, width: 50, height: 50))
+        #expect(left.reduce(0) { $0 + $1.size.width * $1.size.height } == 7500)
+    }
+
+    // MARK: gate
+
+    private func enrichment(_ action: Action, app: String, field: ScreenElement, clipboard: String? = nil,
+                            page: WebPageFacts? = nil) async -> StepGateContextEnrichment {
+        let snapshot = AccessibilitySnapshot(app: AppRef(bundleID: app, name: executableStem(ofPath: app), pid: 1), windowTitle: "x",
+                                             elements: [field], capturedAt: .now, focusedElement: field.id)
+        return await SessionGateEnrichment(readClipboard: { clipboard }, readPage: { _ in page })
+            .enrichment(for: ActionStep(id: UUID(), action: action, rationale: "", origin: .planner), snapshot: snapshot)
+    }
+
+    private let field = ScreenElement(id: ElementID(rawValue: "1"), role: .textField, rawRole: "AXTextField", title: "x",
+                                      isEnabled: true, isFocused: true, isSelected: false, actions: [], depth: 1)
+
+    @Test func theGateLearnsOfPagesConversationsAndTheClipboard() async throws {
+        let typing = Action.typeText(text: "oi", into: nil)
+        let bank = await enrichment(typing, app: "c:\\chrome.exe", field: field, page: WebPageFacts(url: URL(string: "https://www.bank.example/pix")))
+        #expect(bank.isWebPage == true && bank.sensitiveFlows.contains(.banking))
+        #expect(await enrichment(typing, app: "c:\\slack.exe", field: field).sensitiveFlows.contains(.messaging))
+        #expect(await enrichment(typing, app: "c:\\notepad.exe", field: field).sensitiveFlows.contains(.documentEditing))
+        let paste = Action.press(try KeyCombo(key: "v", modifiers: [.command]))
+        #expect(await enrichment(paste, app: "c:\\notepad.exe", field: field, clipboard: "sudo rm -rf /").clipboard?.containsShellSyntax == true)
+        #expect(await enrichment(paste, app: "c:\\notepad.exe", field: field).clipboard == nil)
+    }
+
+    // MARK: sound and history
+
+    @Test func callsAndGamesAreNotMedia() {
+        #expect(CoreAudioPlaybackProbe.countsAsMedia(path: "C:\\Spotify\\Spotify.exe"))
+        #expect(!CoreAudioPlaybackProbe.countsAsMedia(path: "C:\\Apps\\ms-teams.exe"))
+        #expect(!CoreAudioPlaybackProbe.countsAsMedia(path: "D:\\SteamLibrary\\steamapps\\common\\Game\\game.exe"))
+    }
+
+    @Test func theVolumeComesBackAfterListening() async {
+        final class Output: SoundOutput, @unchecked Sendable {
+            let lock = NSLock()
+            var level: Float = 0.8, lowest: Float = 1
+            func outputToLower() -> String? { "speakers" }
+            func volume(of output: String) -> Float? { lock.withLock { level } }
+            func setVolume(_ volume: Float, of output: String) -> Bool {
+                lock.withLock { level = volume; lowest = min(lowest, volume) }
+                return true
+            }
+        }
+        let output = Output()
+        let volume = ListeningVolume(output: output, anotherAppIsAudible: { true }, isEnabled: { true },
+                                     record: .init(load: { [:] }, save: { _ in }), sleep: { _ in })
+        volume.listeningBegan()
+        try? await Task.sleep(for: .milliseconds(200))
+        #expect(abs(output.lowest - 0.16) < 0.01)
+        volume.listeningEnded()
+        try? await Task.sleep(for: .milliseconds(200))
+        #expect(output.volume(of: "speakers") == 0.8)
+    }
+
+    @Test func aHistoryIsReadWithTheSQLiteOfWindows() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + " é/History")
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        var database: OpaquePointer?
+        #expect(sqlite3_open(file.path, &database) == SQLITE_OK)
+        sqlite3_exec(database, "CREATE TABLE urls(url TEXT, visit_count INTEGER); INSERT INTO urls VALUES('https://www.example.com/a', 7);", nil, nil, nil)
+        sqlite3_close(database)
+        let entries = BrowserHistoryReader.visits(in: file, limit: 10)
+        #expect(entries.map(\.visits) == [7])
+        #expect(BrowserHistoryIndex(entries: entries).site(named: "example")?.host() == "www.example.com")
+    }
+
+    /// On this very computer: only that the answers have the right form.
+    @Test func theSystemAnswers() async throws {
+        if let browser = WindowsApplicationController.defaultBrowser() { #expect(KnownApplications.isBrowser(browser.bundleID)) }
+        let apps = WindowsApplicationController().installedApplications()
+        #expect(apps.contains { $0.bundleID.hasSuffix(".exe") })
+        #expect(!apps.contains { $0.bundleID.contains("\\windows\\installer\\") })
+        #expect(await CoreAudioPlaybackProbe().isAnySoundPlaying() != nil || versailles_win_audio_processes(0, nil, 0) < 0)
+        #expect(!(await WindowsInputDriver().pointerSurroundings().screens.isEmpty))
+        let output = SystemSoundOutput()
+        if let name = output.outputToLower() { #expect((0...1).contains(output.volume(of: name) ?? -1)) }
+        #expect(output.volume(of: "no such device") == nil)
+    }
+
+    @Test func historiesAreFoundByShape() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = ["Local/Vendor/Product/User Data/Default/History", "Local/Vendor/Product/User Data/Profile 2/History",
+                     "Local/Vendor/Product/User Data/Crashpad/History", "Roaming/Vendor/Fox/Profiles/abc.default/places.sqlite",
+                     "Roaming/Opera Software/Opera Stable/History"].map(root.appendingPathComponent)
+        for file in files {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data().write(to: file)
+        }
+        let found = BrowserHistorySources.locate(environment: ["LOCALAPPDATA": root.appendingPathComponent("Local").path,
+                                                               "APPDATA": root.appendingPathComponent("Roaming").path])
+        #expect(found.count == 4)
+        #expect(!found.contains { $0.path.contains("Crashpad") })
+    }
+}
+
+@Suite struct WindowsPillTests {
+    /// The native window of this process with that class, if it is on the screen.
+    private func shown(_ name: String) -> Bool {
+        var window: HWND?
+        while true {
+            window = name.withCString(encodedAs: UTF16.self) { FindWindowExW(nil, window, $0, nil) }
+            guard let window else { return false }
+            var pid: DWORD = 0
+            GetWindowThreadProcessId(window, &pid)
+            if pid == GetCurrentProcessId() { return IsWindowVisible(window) }
+        }
+    }
+
+    private func settles(_ name: String, shown wanted: Bool) async -> Bool {
+        for _ in 0..<40 {
+            if shown(name) == wanted { return true }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return false
+    }
+
+    @Test func thePillAndTheAnswerReallyAppearAndLeave() async {
+        let host = WindowsUIHost()
+        defer { host.stop() }
+        let overlay = WindowsOverlay(host: host)
+        await overlay.show(state: .thinking, detail: nil)
+        #expect(await settles("VersaillesPill", shown: true))
+        await overlay.showAnswer("Paris", isComplete: false)
+        #expect(await settles("VersaillesAnswer", shown: true))
+        await overlay.hide()
+        #expect(await settles("VersaillesPill", shown: false))
+        #expect(await settles("VersaillesAnswer", shown: false))
+        // The session ends right after a failure: its words stay.
+        await overlay.show(state: .error, detail: "Falhou")
+        await overlay.show(state: .idle, detail: nil)
+        await overlay.hide()
+        try? await Task.sleep(for: .milliseconds(300))
+        #expect(shown("VersaillesPill"))
+    }
+}

@@ -1,13 +1,25 @@
 name: CI
 
+# One run per commit. A branch with an open pull request is tested by `pull_request` only; `push` runs just on
+# main (after a merge). Before, every push to a pull request branch started two runs that fought for the same
+# macOS runner.
 on:
   push:
+    branches: [main]
   pull_request:
+
+# A newer commit on a pull request cancels the run still going for the older one. Runs on main are never
+# cancelled: each merge keeps its own result.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   macos:
     name: macOS build and tests
-    runs-on: xcode-27
+    # The repository variable `MACOS_RUNNER` sends this job to another Mac (the label of a self-hosted runner) while the
+    # hosted queue is long. Without it, the job runs on the hosted runner.
+    runs-on: ${{ vars.MACOS_RUNNER || 'xcode-27' }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4

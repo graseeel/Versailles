@@ -1,0 +1,310 @@
+import Foundation
+import Testing
+import VersaillesCore
+import VersaillesPlatform
+import VersaillesProviders
+import VersaillesTestSupport
+@testable import VersaillesRuntime
+
+private let kit = DraftReviewTests()
+
+private func button(_ id: String, _ label: String) -> ScreenElement {
+    kit.element(id, .button, "AXButton", label: label, at: Rect(x: 10, y: 40, width: 80, height: 30), actions: ["AXPress"])
+}
+
+/// The screens of "abre os detalhes e confirma": the button, then what it brings, then something more.
+private let first = [button("a", "Detalhes")]
+private let second = [button("a", "Detalhes"), button("b", "Confirmar")]
+private let third = [button("c", "Aviso"), button("b", "Confirmar")]
+
+@Suite("The next round asked for before the screen settles", .timeLimit(.minutes(2)))
+struct EarlyRoundTests {
+    @Test("the same screen in the end: one call for the round, and nothing of it runs before the wait is over")
+    func used() async throws {
+        let session = makeSession(["click @a\n", "click @b\ndone\n"])
+        await session.observer.onWait { early in
+            early(.screen(reading(second, 2)))
+            #expect(await waitUntil { session.writer.requests.count == 2 }, "asked during the wait")
+            #expect(await waitUntil { session.writer.answered == 2 })
+            #expect(await session.executor.executedSteps.count == 1, "its answer is only held")
+            return reading(second, 3)
+        }
+        await session.run()
+        #expect(session.writer.requests.count == 2)
+        let steps = await session.executor.executedSteps
+        #expect(steps.map { LoopDiagnostics.verb(of: $0.action) } == ["click", "click"])
+        #expect(steps.last?.provenance?.snapshotGeneration == 3, "planned on the screen that was confirmed")
+        let line = try #require(session.early.first)
+        #expect(line.hasPrefix("early round=1 used=yes reason=same savedMs=") && line.hasSuffix(" wastedCalls=0"), "\(line)")
+        #expect(session.early.count == 1)
+    }
+
+    @Test("another screen in the end: the early answer is dropped and the round asked again on it")
+    func screenDiffers() async throws {
+        let session = makeSession(["click @a\n", "click @a\ndone\n", "click @c\ndone\n"])
+        await session.observer.onWait { early in
+            early(.screen(reading(second, 2)))
+            #expect(await waitUntil { session.writer.requests.count == 2 })
+            return reading(third, 3)
+        }
+        await session.run()
+        #expect(session.writer.requests.count == 3)
+        #expect(await session.executor.executedSteps.last?.action == .click(
+            target: .element(ElementID(rawValue: "c")), button: .left, count: 1))
+        #expect(await session.executor.executedSteps.count == 2, "no step of the early answer ran")
+        #expect(session.early == ["early round=1 used=no reason=request savedMs=0 wastedCalls=1"])
+    }
+
+    @Test("a change announced meanwhile ends the call at once, and there is no second early one")
+    func changeAnnounced() async throws {
+        let session = makeSession(["click @a\n", nil, "done\n"])
+        await session.observer.onWait { early in
+            early(.screen(reading(second, 2)))
+            #expect(await waitUntil { session.writer.requests.count == 2 })
+            early(.changed)
+            #expect(await waitUntil { session.writer.cancelled == 1 }, "the request itself is cancelled")
+            #expect(session.writer.requests.count == 2)
+            return reading(second, 3)
+        }
+        await session.run()
+        #expect(session.writer.requests.count == 3)
+        #expect(session.early == ["early round=1 used=no reason=changed savedMs=0 wastedCalls=1"])
+    }
+
+    @Test("a call refused before the wait is over is asked again, as if it had never been made")
+    func refused() async throws {
+        let session = makeSession(["click @a\n", "!", "done\n"])
+        await session.observer.onWait { early in
+            early(.screen(reading(second, 2)))
+            #expect(await waitUntil { session.writer.answered == 2 })
+            return reading(second, 3)
+        }
+        await session.run()
+        #expect(session.writer.requests.count == 3)
+        #expect(await session.overlay.states.filter { $0.0 == .error }.isEmpty)
+    }
+
+    @Test("a call refused only after the round took it is asked again too")
+    func refusedAfterwards() async throws {
+        let session = makeSession(["click @a\n", nil, "done\n"])
+        await session.observer.onWait { early in
+            early(.screen(reading(second, 2)))
+            #expect(await waitUntil { session.writer.requests.count == 2 })
+            return reading(second, 3)
+        }
+        let turn = Task { await session.run() }
+        // The line is written when the round has the answer.
+        #expect(await waitUntil { session.early.first?.contains("used=yes") == true })
+        session.writer.refuseOpenCalls()
+        await turn.value
+        #expect(session.writer.requests.count == 3)
+        #expect(await session.overlay.states.filter { $0.0 == .error }.isEmpty)
+    }
+
+    @Test("a call that had already failed is not taken")
+    func failedBefore() async throws {
+        let snapshot = kit.screen(second, generation: 1).snapshot
+        let request = GenerationRequest(messages: [])
+        let early = EarlyPlannerRound(request: request, snapshot: snapshot,
+                                      answer: AsyncThrowingStream { $0.finish(throwing: VersaillesError.timeout) })
+        #expect(await SignalWait.poll { early.isFailed })
+        #expect(early.take(for: request, on: snapshot, orElse: { AsyncThrowingStream { $0.finish() } }) == nil)
+        #expect(early.logLine(round: 1) == "early round=1 used=no reason=failed savedMs=0 wastedCalls=1")
+    }
+
+    @Test("stopping the turn during the wait cancels the early call too")
+    func interrupted() async throws {
+        let session = makeSession(["click @a\n", nil])
+        await session.observer.onWait { early in
+            early(.screen(reading(second, 2)))
+            #expect(await waitUntil { session.writer.requests.count == 2 })
+            // This wait does not end with the turn: the call must not depend on it.
+            Task { await session.coordinator.stop() }
+            #expect(await Task { await waitUntil { session.writer.cancelled == 1 } }.value)
+            throw CancellationError()
+        }
+        await session.run()
+        #expect(session.writer.requests.count == 2)
+        #expect(await session.executor.executedSteps.count == 1)
+    }
+
+    @Test("no early call when the answer has more to run or says it is done, nor after opening a page",
+          arguments: ["click @a\ndone\n", "click @a\npress down\n", "open-url https://example.com\n"])
+    func notAsked(answer: String) async throws {
+        let session = makeSession([answer, "done\n"])
+        await session.observer.onWait { early in
+            // The whole answer is in before the screen is handed out.
+            #expect(await waitUntil { session.log.lines.contains { $0.hasPrefix("call ") && $0.contains("round=0 ") } })
+            early(.screen(reading(second, 2)))
+            return reading(second, 3)
+        }
+        await session.run()
+        // A call that had been made would have its line, used or not.
+        #expect(session.early.isEmpty, "\(session.early)")
+    }
+
+    // MARK: - What makes the answer usable
+
+    @Test("the picture: other bytes of the same screen will do; one more or less, or another page, will not")
+    func pictures() async throws {
+        func request(_ text: String, _ picture: UInt8?) -> GenerationRequest {
+            var parts: [ContentPart] = [.text(text)]
+            if let picture {
+                parts.append(.image(ImagePayload(data: Data([picture]), mimeType: "image/jpeg", pixelWidth: 8, pixelHeight: 8)))
+            }
+            return GenerationRequest(messages: [ChatMessage(role: .user, content: parts)])
+        }
+        func taken(_ now: GenerationRequest, _ screen: [ScreenElement] = second, title: String = "Caixa de entrada") -> String {
+            let (answer, _) = AsyncThrowingStream<GenerationEvent, Error>.makeStream()
+            let early = EarlyPlannerRound(request: request("x", 1), snapshot: kit.screen(second, generation: 1).snapshot,
+                                          answer: answer)
+            func take(_ title: String) -> Bool {
+                early.take(for: now, on: kit.screen(screen, title: title, generation: 2).snapshot,
+                           orElse: { AsyncThrowingStream { $0.finish() } }) != nil
+            }
+            let events = take(title)
+            #expect(!take("Caixa de entrada"), "once")
+            return events ? "used" : early.logLine(round: 1).split(separator: " ")[3].description
+        }
+        #expect(taken(request("x", 1)) == "used")
+        #expect(taken(request("x", 2)) == "used")
+        #expect(taken(request("x", nil)) == "reason=picture")
+        #expect(taken(request("x", 2), title: "Enviados") == "reason=picture")
+        #expect(taken(request("y", 1)) == "reason=request")
+    }
+
+    @Test("reading ahead keeps the steps, their order and the error, and knows when nothing is left")
+    func readAhead() async throws {
+        let steps: [PlannedStep] = [.control(.cannot("a")), .control(.done)]
+        let ahead = PlannerAnswerAhead(makePlannedStream(steps))
+        #expect(await SignalWait.poll { ahead.endedAfter(2) })
+        #expect(!ahead.endedAfter(1))
+        var read: [PlannedStep] = []
+        for try await step in ahead.steps { read.append(step) }
+        #expect(read == steps)
+        let failing = PlannerAnswerAhead(AsyncThrowingStream { $0.finish(throwing: VersaillesError.timeout) })
+        await #expect(throws: VersaillesError.self) { for try await _ in failing.steps {} }
+        #expect(!failing.endedAfter(0))
+    }
+
+    // MARK: - Harness
+
+    private struct Session {
+        let coordinator: SessionCoordinator
+        let observer: ScriptedWait
+        let writer: ScriptedWriter
+        let executor: FakeStepExecutor
+        let overlay: LoopFakeOverlay
+        let log: RetestLogLines
+        var early: [String] { log.lines.filter { $0.hasPrefix("early ") } }
+
+        func run() async {
+            await coordinator.runTurn(transcript: kit.spoken("abre os detalhes e organiza o que aparecer", final: true))
+            await coordinator.stop()
+        }
+    }
+
+    private func makeSession(_ answers: [String?]) -> Session {
+        let writer = ScriptedWriter(answers), executor = FakeStepExecutor(), overlay = LoopFakeOverlay()
+        let observer = ScriptedWait(), log = RetestLogLines()
+        var engine = TurnRouterEngine(generator: writer)
+        engine.textModelWait = TextModelWaitLimits(firstText: .seconds(60), betweenText: .seconds(60),
+                                                   firstTextBeforeNewTry: .seconds(60))
+        engine.onPlannerCall = { log.append("call " + $0.logLine) }
+        let (activity, _) = AsyncStream.makeStream(of: UserInputEvent.self)
+        let coordinator = SessionCoordinator(
+            dependencies: SessionCoordinator.Dependencies(
+                router: engine, gate: FakeStepGate(), executor: executor, observer: observer, voice: FakeVoiceIO(),
+                overlay: overlay, journal: ActionJournal(), eventBus: EventBus(), userActivity: activity,
+                diagnostics: log.append),
+            configuration: SessionCoordinatorConfiguration(interruptedDisplayDuration: .milliseconds(20),
+                                                           reopenListeningOnAsk: false))
+        return Session(coordinator: coordinator, observer: observer, writer: writer, executor: executor, overlay: overlay,
+                       log: log)
+    }
+}
+
+private func reading(_ elements: [ScreenElement], _ generation: UInt64) -> ScreenObservation {
+    let now = ContinuousClock.now
+    var update = kit.screen(elements, generation: generation)
+    let metadata = ObservationMetadata(focusedApp: update.snapshot.app)
+    update.metadata = metadata
+    return ScreenObservation(
+        update: update, generation: generation, metadata: metadata,
+        measurement: ObservationMeasurement(
+            kind: .reobserve, generation: generation, operationStartedAt: now, operationFinishedAt: now, snapshotStartedAt: now,
+            snapshotFinishedAt: now, snapshotDuration: .zero, emittedElementCount: elements.count, snapshotTruncated: false,
+            imageIncluded: false))
+}
+
+/// An observer whose first wait after an action is the test's own; the later ones end at once on the same screen.
+private actor ScriptedWait: EarlyReadingObserver {
+    typealias Wait = @Sendable (@escaping @Sendable (EarlyReading) -> Void) async throws -> ScreenObservation
+    private var wait: Wait?
+    private var last = reading(first, 1)
+
+    func onWait(_ wait: @escaping Wait) { self.wait = wait }
+
+    func reobserveDetailed(
+        after action: Action, early: @escaping @Sendable (EarlyReading) -> Void
+    ) async throws -> ScreenObservation {
+        if let wait {
+            self.wait = nil
+            last = try await wait(early)
+        }
+        return last
+    }
+    func reobserveDetailed(after action: Action) async throws -> ScreenObservation {
+        try await reobserveDetailed(after: action) { _ in }
+    }
+    func reobserve(after action: Action) async throws -> ObservationUpdate { try await reobserveDetailed(after: action).update }
+    func currentObservation() async throws -> ObservationUpdate { last.update }
+    func currentDetailedObservation() async throws -> ScreenObservation { last }
+    func currentGeneration() async -> UInt64 { last.generation }
+    func validateElementReferences(in action: Action, generation: UInt64) async throws {}
+    func hitTest(_ point: Point) async -> ObservedHit? { nil }
+    func measurementEvents() async -> AsyncStream<ObservationMeasurement> { AsyncStream { $0.finish() } }
+}
+
+/// One answer per call: a text, nil for a call that never answers, "!" for one that is refused.
+private final class ScriptedWriter: GeneratorProvider, @unchecked Sendable {
+    let id = ProviderID(rawValue: "writer")
+    let kind = ProviderKind.generator
+    let displayName = "Scripted"
+    let capabilities: Set<Capability> = [.textInput, .textGeneration, .streamingOutput]
+    let canTurnThinkingOff = true
+    private let answers: [String?]
+    private let lock = NSLock()
+    private var stored: [GenerationRequest] = []
+    private var ended = (answered: 0, cancelled: 0)
+    private var open: [AsyncThrowingStream<GenerationEvent, Error>.Continuation] = []
+
+    init(_ answers: [String?]) { self.answers = answers }
+
+    var requests: [GenerationRequest] { lock.withLock { stored } }
+    var answered: Int { lock.withLock { ended.answered } }
+    var cancelled: Int { lock.withLock { ended.cancelled } }
+
+    func refuseOpenCalls() {
+        for call in lock.withLock({ open }) { call.finish(throwing: VersaillesError.unsupported("refused")) }
+    }
+
+    func generate(_ request: GenerationRequest) -> AsyncThrowingStream<GenerationEvent, Error> {
+        let index = lock.withLock { stored.append(request); return stored.count - 1 }
+        return AsyncThrowingStream { continuation in
+            guard let answer = answers[min(index, answers.count - 1)] else {
+                lock.withLock { open.append(continuation) }
+                continuation.onTermination = { _ in self.lock.withLock { self.ended.cancelled += 1 } }
+                return
+            }
+            if answer == "!" {
+                continuation.finish(throwing: VersaillesError.unsupported("refused"))
+            } else {
+                continuation.yield(.textDelta(answer))
+                continuation.yield(.finished(GenerationUsage(model: "scripted", total: .zero)))
+                continuation.finish()
+            }
+            lock.withLock { ended.answered += 1 }
+        }
+    }
+}

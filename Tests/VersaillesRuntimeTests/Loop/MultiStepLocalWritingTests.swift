@@ -25,8 +25,8 @@ private let plannerAnswer = "press cmd+n\ntype \"Lista de compras\\nLeite\\nPão
 /// `secure`: a real password field (`AXSecureTextField`) in the body's place (the gate must still block it).
 private func body(label: String?, value: String = "", focused: Bool = true, secure: Bool = false) -> ScreenElement {
     ScreenElement(
-        id: ElementID(rawValue: "e7"), role: secure ? .textField : .textArea,
-        rawRole: secure ? "AXSecureTextField" : "AXTextArea",
+        id: ElementID(rawValue: "e7"), role: .textArea,
+        rawRole: "AXTextArea", subrole: secure ? "AXSecureTextField" : nil,
         title: nil, label: label, value: value,
         frame: Rect(x: 300, y: 80, width: 600, height: 500), isEnabled: true, isFocused: focused,
         actions: [], app: notes
@@ -168,8 +168,16 @@ private struct EngineRouter: TurnRouter, DirectTextWriting {
         writer.directWritingInstruction(for: transcript, snapshot: snapshot)
     }
 
+    func directWritingPlan(for transcript: Transcript, snapshot: AccessibilitySnapshot?) -> DirectWritePlan? {
+        writer.directWritingPlan(for: transcript, snapshot: snapshot)
+    }
+
     func directTextStream(instruction: String, locale: String) -> AsyncThrowingStream<String, Error>? {
         writer.directTextStream(instruction: instruction, locale: locale)
+    }
+
+    func directTextStream(instruction: String, locale: String, hasTitle: Bool) -> AsyncThrowingStream<String, Error>? {
+        writer.directTextStream(instruction: instruction, locale: locale, hasTitle: hasTitle)
     }
 }
 
@@ -216,7 +224,8 @@ struct MultiStepLocalWritingTests {
         initial: ObservationUpdate,
         afterAction: @escaping @Sendable (Action, ObservationUpdate) -> ObservationUpdate,
         activationComesForward: Bool? = nil,
-        activationNext: ObservationUpdate? = nil
+        activationNext: ObservationUpdate? = nil,
+        menuProbe: (any NewItemMenuProbing)? = nil
     ) async -> Harness {
         let observer = ScriptedObserver(initial: initial, afterAction: afterAction)
         let activation = activationComesForward.map {
@@ -230,7 +239,8 @@ struct MultiStepLocalWritingTests {
             dependencies: .init(
                 router: router, gate: realGate(), executor: executor, observer: observer,
                 voice: FakeVoiceIO(), overlay: overlay, journal: ActionJournal(), eventBus: bus,
-                diagnostics: { diagnostics.append($0) }, frontWaiter: activation
+                diagnostics: { diagnostics.append($0) }, frontWaiter: activation,
+                newItemMenuProbe: menuProbe
             ),
             configuration: SessionCoordinatorConfiguration(
                 interruptedDisplayDuration: .milliseconds(50), confirmationTimeout: .milliseconds(200),
@@ -282,6 +292,7 @@ struct MultiStepLocalWritingTests {
     @Test func aRealSecureFieldInFocusMakesTheGateBlockThePlannersFirstKeyAndTheTurnIsInterrupted() async throws {
         let h = try await reproduce(bodyLabel: nil, secureBody: true)
         #expect(await h.events.interruptionArrived(.safety))
+        _ = await h.events.waitFor { $0.contains(.interrupted(.safety)) }
         let states = await h.events.stateChanges()
         // Exactly the log: acting for the opening, thinking for the planner, then interrupted, no acting.
         let tail = Array(states.drop(while: { $0 != .thinking }))
@@ -343,6 +354,7 @@ struct MultiStepLocalWritingTests {
         )
         await h.coordinator.runTurn(transcript: typed("abre o Notas e escreve uma lista de compras"))
         #expect(await h.events.interruptionArrived(.safety))
+        _ = await h.events.waitFor { $0.contains(.interrupted(.safety)) }
         #expect(await h.events.interrupts() == [.safety])
         #expect(h.diagnostics.all.contains("step blocked action=press origin=planner reason=selfApproval"))
     }
@@ -361,16 +373,20 @@ struct MultiStepLocalWritingTests {
                 return system.hasPrefix("Escreva só o texto") ? writing : [.textDelta("done\n")]
             },
         ])
-        let engine = TurnRouterEngine(fastPath: FastPathEngine(appResolver: NotesCatalog()), generator: generator)
+        var engine = TurnRouterEngine(fastPath: FastPathEngine(appResolver: NotesCatalog()), generator: generator)
+        // The fake model answers: the real 8 s first-text limit must not end that answer on a loaded machine.
+        engine.textModelWait = TextModelWaitLimits(firstText: .seconds(60), betweenText: .seconds(60),
+                                                   firstTextBeforeNewTry: .seconds(60))
         return (EngineRouter(engine: engine), generator)
     }
 
     /// After the opening the old app is still in front; Notes comes forward by event; Cmd+N leaves an empty
     /// body in focus. `bodyLabel` decides what the gate sees in the new note.
     private func fullFlow(
-        bodyLabel: String?, comesForward: Bool = true, secureBody: Bool = false
+        bodyLabel: String?, comesForward: Bool = true, secureBody: Bool = false,
+        request: String = Self.request, writes: [String]? = nil
     ) async -> (Harness, FakeGeneratorProvider) {
-        let (router, generator) = engineRouter()
+        let (router, generator) = writes.map { engineRouter(writes: $0) } ?? engineRouter()
         let newNote = observation(
             app: notes, front: .external(notes),
             elements: [noteList(), body(label: bodyLabel, secure: secureBody)], generation: 4
@@ -395,8 +411,286 @@ struct MultiStepLocalWritingTests {
                                                    body(label: bodyLabel, value: "Mercado", focused: false, secure: secureBody)],
                                         generation: 3)
         )
-        await h.coordinator.runTurn(transcript: typed(Self.request))
+        await h.coordinator.runTurn(transcript: typed(request))
         return (h, generator)
+    }
+
+    // MARK: 3. A title said with the new item
+
+    @Test func aTitleSaidWithTheNewNoteIsItsFirstLineAndTheModelWritesOnlyTheRest() async throws {
+        let (h, generator) = await fullFlow(
+            bodyLabel: "Corpo da nota",
+            request: "abre o Notas, cria uma nota com o título Compras do mês e escreve uma lista de compras",
+            writes: ["\n\nLeite\n", "Pão\n"]
+        )
+        let executed = await h.executor.executedSteps
+        #expect(executed.prefix(2).map(\.action) == [.openApplication(name: "Notas"),
+                                                     .press(try KeyCombo(key: "n", modifiers: [.command]))])
+        // The title as said, then the model's text from its first visible character.
+        #expect(typedText(executed) == "Compras do mês\nLeite\nPão\n")
+        let requests = generator.recordedRequests()
+        #expect(requests.count == 1)
+        let texts = requests.first?.messages.map { message in
+            message.content.compactMap { part -> String? in
+                if case let .text(text) = part { return text }
+                return nil
+            }.joined()
+        } ?? []
+        // The model reads the whole request, title included, and is told the title is already written.
+        #expect(texts.last == "escreve uma lista de compras com o título Compras do mês")
+        #expect(texts.first?.contains("O título pedido já está escrito na primeira linha") == true)
+        #expect(h.diagnostics.all.contains("direct write start app=com.apple.Notes title=first"), "\(h.diagnostics.all)")
+        _ = await h.events.waitFor { $0.last == .stateChanged(.idle) }
+        #expect(await h.events.stateChanges().last == .idle)
+    }
+
+    @Test func aTitleAloneIsTypedWithoutAnyTextModel() async throws {
+        let (h, generator) = await fullFlow(bodyLabel: "Corpo da nota", request: "abre o Notas e cria uma nota chamada ideias")
+        #expect(typedText(await h.executor.executedSteps) == "Ideias")
+        #expect(generator.recordedRequests().isEmpty)
+        #expect(h.diagnostics.all.contains("direct write start app=com.apple.Notes title=only"), "\(h.diagnostics.all)")
+        _ = await h.events.waitFor { $0.last == .stateChanged(.idle) }
+        #expect(await h.events.stateChanges().last == .idle)
+        #expect(await h.events.interrupts().isEmpty)
+    }
+
+    /// Field test, 21/12/2026: with Notes in front, "cria uma nota chamada Tarefas para mim" went to the model
+    /// (five calls) and the title lost "para mim". Command-N now runs at once and the whole title is typed into
+    /// the new note, with no model call, as after an opening.
+    @Test func withNotesInFrontATitledNoteIsCommandNAndTheWholeTitleWithoutAnyModel() async throws {
+        let (router, generator) = engineRouter()
+        let cmdN = try KeyCombo(key: "n", modifiers: [.command])
+        let h = await harness(
+            router: router,
+            initial: observation(app: notes, front: .external(notes), elements: [noteList(focused: true)], generation: 1),
+            afterAction: { action, current in
+                guard case .press = action else { return current }
+                return observation(app: notes, front: .external(notes),
+                                   elements: [noteList(), body(label: "Corpo da nota")], generation: 2)
+            }
+        )
+        await h.coordinator.runTurn(transcript: typed("cria uma nota chamada Tarefas para mim"))
+        let executed = await h.executor.executedSteps
+        #expect(executed.first?.action == .press(cmdN), "\(executed.map(\.action))")
+        #expect(typedText(executed) == "Tarefas para mim")
+        #expect(generator.recordedRequests().isEmpty)
+        #expect(h.diagnostics.all.contains("direct write start app=com.apple.Notes title=only"), "\(h.diagnostics.all)")
+        _ = await h.events.waitFor { $0.last == .stateChanged(.idle) }
+        #expect(await h.events.stateChanges().last == .idle)
+        #expect(await h.events.interrupts().isEmpty)
+    }
+
+    /// The coordinator marks "thinking" itself, off the main thread that logs "session state=thinking": the two
+    /// apart show a busy main thread (field test 1.6, 21/12/2026: 3.0 s from the Enter to "thinking").
+    @Test func theCoordinatorMarksThinkingItself() async throws {
+        let (router, _) = engineRouter()
+        let h = await harness(
+            router: router,
+            initial: observation(app: notes, front: .external(notes), elements: [], generation: 1),
+            afterAction: { _, current in current }
+        )
+        await h.coordinator.runTurn(transcript: typed("cria uma nota"))
+        #expect(h.diagnostics.all.first?.hasPrefix("turn mark=thinking ms=") == true, "\(h.diagnostics.all)")
+    }
+
+    @Test func singleLineTextFieldRefusesDirectWrite() async throws {
+        let (router, generator) = engineRouter(writes: ["Leite\n"])
+        let singleLine = ScreenElement(
+            id: ElementID(rawValue: "e9"), role: .textField, rawRole: "AXTextField",
+            title: nil, label: "Para", value: "",
+            frame: Rect(x: 300, y: 80, width: 400, height: 28), isEnabled: true, isFocused: true,
+            actions: [], app: notes
+        )
+        let h = await harness(
+            router: router,
+            initial: observation(app: finder, front: .external(finder), elements: [], generation: 1),
+            afterAction: { action, current in
+                switch action {
+                case .openApplication:
+                    observation(app: notes, front: .external(notes), elements: [], generation: 2)
+                case .press:
+                    observation(app: notes, front: .external(notes), elements: [singleLine], generation: 3)
+                default:
+                    current
+                }
+            }
+        )
+        await h.coordinator.runTurn(transcript: typed("abre o Notas, cria uma nota com o título Proposta e escreve um texto"))
+        #expect(h.diagnostics.all.contains("direct write skipped reason=focusNotMultilineText app=com.apple.Notes"), "\(h.diagnostics.all)")
+        #expect(typedText(await h.executor.executedSteps).isEmpty)
+        // Normal planner fallback runs instead of typing directly into the single-line field.
+        #expect(!generator.recordedRequests().isEmpty)
+    }
+
+    @Test func commandNMenuProbeGuardsMismatchAllowsSynonymsAndNoNounLogsTimeoutAndCachesByPID() async throws {
+        actor FakeMenuProbe: NewItemMenuProbing {
+            var answer: String?
+            var calls = 0
+            init(answer: String?) { self.answer = answer }
+            func setAnswer(_ next: String?) { answer = next }
+            func commandNMenuItemTitle(in app: AppRef, timeout: Duration) async -> String? {
+                calls += 1
+                return answer
+            }
+        }
+
+        let cmdN = try KeyCombo(key: "n", modifiers: [.command])
+
+        // 1. Mismatch: Notes has "Nova Nota", user asks for a spreadsheet.
+        do {
+            let probe = FakeMenuProbe(answer: "Nova Nota")
+            let (router, _) = engineRouter(writes: ["done\n"])
+            let h = await harness(
+                router: router,
+                initial: observation(app: finder, front: .external(finder), elements: [], generation: 1),
+                afterAction: { action, current in
+                    if case .openApplication = action {
+                        return observation(app: notes, front: .external(notes), elements: [], generation: 2)
+                    }
+                    return current
+                },
+                menuProbe: probe
+            )
+            await h.coordinator.runTurn(transcript: typed("abre o Notas e cria uma planilha"))
+            let actions = await h.executor.executedSteps.map(\.action)
+            #expect(!actions.contains(.press(cmdN)), "Cmd+N must not run on mismatch: \(actions)")
+            #expect(h.diagnostics.all.contains("newItem menu mismatch app=com.apple.Notes kind=spreadsheet"), "\(h.diagnostics.all)")
+            #expect(await probe.calls == 1)
+        }
+
+        // 2. Single-step local mismatch falls back to planner without pressing Cmd+N.
+        do {
+            let probe = FakeMenuProbe(answer: "Nova Nota")
+            let (router, generator) = engineRouter()
+            let h = await harness(
+                router: router,
+                initial: observation(app: notes, front: .external(notes), elements: [], generation: 1),
+                afterAction: { _, current in current },
+                menuProbe: probe
+            )
+            await h.coordinator.runTurn(transcript: typed("cria uma planilha"))
+            let actions = await h.executor.executedSteps.map(\.action)
+            #expect(!actions.contains(.press(cmdN)), "Cmd+N must not run on single-step mismatch: \(actions)")
+            #expect(h.diagnostics.all.contains("newItem menu mismatch app=com.apple.Notes kind=spreadsheet"), "\(h.diagnostics.all)")
+            #expect(!generator.recordedRequests().isEmpty)
+        }
+
+        // 3. No noun ("Novo") proceeds with Cmd+N and caches by PID across turns.
+        do {
+            let probe = FakeMenuProbe(answer: "Novo")
+            let (router, _) = engineRouter()
+            let h = await harness(
+                router: router,
+                initial: observation(app: notes, front: .external(notes), elements: [], generation: 1),
+                afterAction: { _, current in current },
+                menuProbe: probe
+            )
+            await h.coordinator.runTurn(transcript: typed("cria uma planilha"))
+            await h.coordinator.runTurn(transcript: typed("cria um documento"))
+            let cmdNCount = await h.executor.executedSteps.filter { $0.action == .press(cmdN) }.count
+            #expect(cmdNCount == 2)
+            #expect(await probe.calls == 1, "expected menu probe result to be cached by PID")
+        }
+
+        // 4. Synonym ("Novo E-mail" for requested "mensagem") proceeds with Cmd+N.
+        do {
+            let probe = FakeMenuProbe(answer: "Novo E-mail")
+            let (router, _) = engineRouter()
+            let h = await harness(
+                router: router,
+                initial: observation(app: notes, front: .external(notes), elements: [], generation: 1),
+                afterAction: { _, current in current },
+                menuProbe: probe
+            )
+            await h.coordinator.runTurn(transcript: typed("cria uma mensagem"))
+            #expect(await h.executor.executedSteps.map(\.action) == [.press(cmdN)])
+        }
+
+        // 5. Probe unavailable / timed out (nil) logs and proceeds with Cmd+N.
+        do {
+            let probe = FakeMenuProbe(answer: nil)
+            let (router, _) = engineRouter()
+            let h = await harness(
+                router: router,
+                initial: observation(app: notes, front: .external(notes), elements: [], generation: 1),
+                afterAction: { _, current in current },
+                menuProbe: probe
+            )
+            await h.coordinator.runTurn(transcript: typed("cria uma nota"))
+            #expect(await h.executor.executedSteps.map(\.action) == [.press(cmdN)])
+            #expect(h.diagnostics.all.contains("newItem menu probe unavailable app=com.apple.Notes kind=note"), "\(h.diagnostics.all)")
+        }
+    }
+
+    /// The app does not make the item asked for (Notes and a spreadsheet): the planner is told so, and the
+    /// notice carries only Versailles's own words, so it can say so to the person instead of making a note
+    /// titled "Planilha" (M2).
+    @Test func menuMismatchTellsThePlannerTheAppLacksThatKindOfItem() async throws {
+        actor Probe: NewItemMenuProbing {
+            func commandNMenuItemTitle(in app: AppRef, timeout: Duration) async -> String? { "Nova Nota" }
+        }
+        let (router, generator) = engineRouter()
+        let h = await harness(
+            router: router,
+            initial: observation(app: notes, front: .external(notes), elements: [], generation: 1),
+            afterAction: { _, current in current },
+            menuProbe: Probe()
+        )
+        await h.coordinator.runTurn(transcript: typed("abre o Notas e cria uma planilha"))
+
+        let requests = generator.recordedRequests()
+        #expect(!requests.isEmpty)
+        let texts = requests.flatMap(\.messages).flatMap(\.content).compactMap { part -> String? in
+            if case let .text(text) = part { return text }
+            return nil
+        }
+        let notice = try #require(texts.first { $0.hasPrefix("<runtime>") && $0.contains("App fact") }, "no notice in \(texts.map { String($0.prefix(40)) })")
+        #expect(notice.contains("\"spreadsheet\""))
+        #expect(notice.contains(notes.name))
+        #expect(notice.contains("cannot \"REASON\""))
+        // A request with more after the item (the planner loop's own hand-off) carries it too.
+        let (router2, generator2) = engineRouter()
+        let h2 = await harness(
+            router: router2,
+            initial: observation(app: notes, front: .external(notes), elements: [], generation: 1),
+            afterAction: { _, current in current },
+            menuProbe: Probe()
+        )
+        await h2.coordinator.runTurn(transcript: typed("abre o Notas, cria uma planilha e escreve a lista de compras"))
+        let texts2 = generator2.recordedRequests().flatMap(\.messages).flatMap(\.content).compactMap { part -> String? in
+            if case let .text(text) = part { return text }
+            return nil
+        }
+        #expect(texts2.contains { $0.hasPrefix("<runtime>") && $0.contains("App fact") }, "\(h2.diagnostics.all)")
+        // Once: the next request does not carry a stale fact.
+        await h.coordinator.runTurn(transcript: typed("abre o Notas e cria uma nota"))
+        let later = generator.recordedRequests().dropFirst(requests.count).flatMap(\.messages).flatMap(\.content)
+        #expect(!later.contains { if case let .text(text) = $0 { text.hasPrefix("<runtime>") && text.contains("App fact") } else { false } })
+    }
+
+    /// An app's first menu read is cold and gets 150 ms: at 50 ms every read in the logs of 21/12/2026 gave up.
+    /// Its answer is kept by pid, so the next turns do not read again.
+    @Test func theFirstMenuReadOfAnAppGets150msAndItsAnswerIsKeptByPID() async throws {
+        actor RecordingProbe: NewItemMenuProbing {
+            var timeouts: [Duration] = []
+            func commandNMenuItemTitle(in app: AppRef, timeout: Duration) async -> String? {
+                timeouts.append(timeout)
+                return "Nova Nota"
+            }
+        }
+        let probe = RecordingProbe()
+        let (router, _) = engineRouter()
+        let h = await harness(
+            router: router,
+            initial: observation(app: notes, front: .external(notes), elements: [], generation: 1),
+            afterAction: { _, current in current },
+            menuProbe: probe
+        )
+        await h.coordinator.runTurn(transcript: typed("cria uma nota"))
+        await h.coordinator.runTurn(transcript: typed("nova nota"))
+        #expect(await probe.timeouts == [.milliseconds(150)])
+        let cmdN = try KeyCombo(key: "n", modifiers: [.command])
+        #expect(await h.executor.executedSteps.map(\.action) == [.press(cmdN), .press(cmdN)])
     }
 
     @Test func notesOpensThenCmdNGoesToNotesOnlyAfterItComesForwardAndTheListIsWrittenDirectly() async throws {
@@ -418,6 +712,7 @@ struct MultiStepLocalWritingTests {
         #expect(!parts.contains { if case .image = $0 { true } else { false } })
         #expect(parts.contains(.text("escreve uma lista de compras")))
         #expect(await h.events.endedIdle())
+        _ = await h.events.waitFor { $0.last == .stateChanged(.idle) }
         #expect(await h.events.stateChanges().last == .idle)
         #expect(await h.events.interrupts().isEmpty)
         // Milestones for the note: in front, new note, first character, written; in this order.
@@ -471,6 +766,7 @@ struct MultiStepLocalWritingTests {
         #expect(executed.count == 2, "\(executed)")
         #expect(h.diagnostics.all.contains("step blocked action=type origin=directWrite reason=secureField"), "\(h.diagnostics.all)")
         #expect(await h.events.interruptionArrived(.safety))
+        _ = await h.events.waitFor { $0.contains(.interrupted(.safety)) }
         #expect(await h.events.interrupts() == [.safety])
     }
 
@@ -540,7 +836,7 @@ struct DirectWriteBufferTests {
     }
 
     @Test func blockMessagesMapToStableCodes() {
-        #expect(LoopDiagnostics.blockCode(forMessage: "Não posso digitar em campos de senha nem usar dados secretos.") == "secureField")
+        #expect(LoopDiagnostics.blockCode(forMessage: appText("Não posso digitar em campos de senha nem usar dados secretos.", "I can't type in password fields or use secret data.")) == "secureField")
         #expect(LoopDiagnostics.blockCode(forMessage: "Não posso usar o teclado na janela do próprio Versailles.") == "selfApproval")
         #expect(LoopDiagnostics.blockCode(forMessage: ControlCharacterPolicy.refusal) == "controlCharacter")
     }
@@ -669,5 +965,134 @@ private extension EventCollector {
         await waitFor { events in
             events.last { if case .stateChanged = $0 { true } else { false } } == .stateChanged(.idle)
         }
+    }
+}
+
+private let browserInFront = AppRef(bundleID: "com.example.browser", name: "Browser", pid: 11)
+
+private func running(_ name: String, _ bundleID: String, pid: Int32) -> AppRef {
+    AppRef(bundleID: bundleID, name: name, pid: pid)
+}
+
+private struct RunningCatalog: FastPathApplicationResolving {
+    let spoken: String
+    let opened: AppRef
+    var isRunning = true
+
+    func resolveApplication(named name: String) -> FastPathApplication? {
+        TextNormalizer.normalize(name) == spoken
+            ? FastPathApplication(displayName: opened.name, bundleID: opened.bundleID ?? "") : nil
+    }
+
+    func resolveExactApplication(named name: String) -> FastPathApplication? { resolveApplication(named: name) }
+    func isApplicationRunning(bundleID: String) -> Bool? { isRunning }
+}
+
+/// "fecha a calculadora" through the whole loop: the app comes to the front, Cmd+Q goes to it, and the gate does not
+/// ask, because the person named it.
+@Suite("Closing an app by name, end to end", .serialized)
+struct CloseByNameTests {
+    private func run(
+        _ text: String, catalog: RunningCatalog, inFrontAfter elements: [ScreenElement] = [],
+        startingIn start: (app: AppRef, elements: [ScreenElement]) = (browserInFront, [])
+    ) async -> (steps: [ActionStep], confirmations: Int) {
+        let generator = FakeGeneratorProvider(events: [
+            .textDelta("done\n"),
+            .finished(GenerationUsage(model: "m", inputTokens: 0, outputTokens: 1, total: .zero)),
+        ])
+        let engine = TurnRouterEngine(fastPath: FastPathEngine(appResolver: catalog), generator: generator)
+        let opened = catalog.opened
+        let executor = FakeStepExecutor(customHandler: { step in
+            let result: AppRef? = if case .openApplication = step.action { opened } else { nil }
+            return ActionExecutionResult(step: step, outcome: .success, duration: .zero, openedApplication: result)
+        })
+        let observer = ScriptedObserver(
+            initial: observation(app: start.app, front: .external(start.app), elements: start.elements, generation: 1),
+            afterAction: { _, _ in
+                observation(app: opened, front: .external(opened), elements: elements, generation: 2)
+            }
+        )
+        let overlay = LoopFakeOverlay()
+        let coordinator = SessionCoordinator(
+            dependencies: .init(
+                router: engine, gate: realGate(), executor: executor, observer: observer, voice: FakeVoiceIO(),
+                overlay: overlay, journal: ActionJournal(), eventBus: EventBus()
+            ),
+            configuration: SessionCoordinatorConfiguration(
+                interruptedDisplayDuration: .milliseconds(50), confirmationTimeout: .milliseconds(200),
+                speakReplies: false
+            ),
+            applicationResolver: catalog
+        )
+        await coordinator.runTurn(transcript: typed(text))
+        let result = (await executor.executedSteps, await overlay.confirmationRequests.count)
+        await coordinator.stop()
+        return result
+    }
+
+    @Test("Cmd+Q goes to the named app with no question, even under a shorter or another name", arguments: [
+        ("fecha a calculadora", "calculadora", running("Calculadora", "com.apple.calculator", pid: 21)),
+        ("fecha os ajustes", "ajustes", running("Ajustes do Sistema", "com.apple.systempreferences", pid: 22)),
+        ("sai do editor", "editor", running("Visual Studio Code", "com.microsoft.VSCode", pid: 23)),
+        ("fecha o vscode", "vscode", running("Visual Studio Code", "com.microsoft.VSCode", pid: 23)),
+        ("quit the calculator", "calculator", running("Calculadora", "com.apple.calculator", pid: 21)),
+    ])
+    func closesWithoutAsking(text: String, spoken: String, opened: AppRef) async throws {
+        let result = await run(text, catalog: RunningCatalog(spoken: spoken, opened: opened))
+        #expect(result.steps.map(\.action) == [
+            .openApplication(name: opened.name), .press(try KeyCombo(key: "q", modifiers: [.command])),
+        ], "\(result.steps.map(\.action))")
+        #expect(result.confirmations == 0)
+    }
+
+    @Test("a system folder opens with the file manager's shortcut and no question", arguments: [
+        ("abre a pasta Downloads", "press option+cmd+l"), ("abre a pasta Documentos", "press shift+cmd+o"),
+        ("abre a pasta Mesa", "press shift+cmd+d"), ("open the applications folder", "press shift+cmd+a"),
+    ])
+    func opensFolder(text: String, shortcut: String) async throws {
+        let files = running("Finder", "com.apple.finder", pid: 24)
+        // A file window comes with its list in focus.
+        let list = ScreenElement(id: ElementID(rawValue: "e1"), role: .other, rawRole: "AXOutline", label: "lista",
+                                 frame: Rect(x: 0, y: 0, width: 400, height: 300), isFocused: true, app: files)
+        let result = await run(text, catalog: RunningCatalog(spoken: "-", opened: files), inFrontAfter: [list])
+        #expect(result.steps.map(\.action) == [
+            .openApplication(name: "com.apple.finder"), try #require(Action(line: shortcut)),
+        ], "\(result.steps.map(\.action))")
+        #expect(result.confirmations == 0)
+    }
+
+    /// Live finding: the file manager came to the front with no window, so nothing had the focus.
+    @Test func opensFolderWithNoWindowInTheFileManager() async throws {
+        let files = running("Finder", "com.apple.finder", pid: 24)
+        let result = await run("abre a pasta Downloads", catalog: RunningCatalog(spoken: "-", opened: files), inFrontAfter: [])
+        #expect(result.steps.map(\.action) == [
+            .openApplication(name: "com.apple.finder"), try #require(Action(line: "press option+cmd+l")),
+        ], "\(result.steps.map(\.action))")
+        #expect(result.confirmations == 0)
+    }
+
+    @Test("the end of a list in the file manager is one key, with no question")
+    func fileManagerEnd() async throws {
+        let files = running("Finder", "com.apple.finder", pid: 24)
+        let list = ScreenElement(id: ElementID(rawValue: "e1"), role: .other, rawRole: "AXOutline", label: "lista",
+                                 frame: Rect(x: 0, y: 0, width: 400, height: 300), isFocused: true, app: files)
+        let result = await run("desce até o fim", catalog: RunningCatalog(spoken: "-", opened: files),
+                               inFrontAfter: [list], startingIn: (files, [list]))
+        #expect(result.steps.map(\.action) == [try #require(Action(line: "press end"))], "\(result.steps.map(\.action))")
+        #expect(result.confirmations == 0)
+    }
+
+    @Test("an app that is not running gets a sentence and nothing runs")
+    func notRunning() async {
+        var catalog = RunningCatalog(spoken: "calculadora", opened: running("Calculadora", "com.apple.calculator", pid: 21))
+        catalog.isRunning = false
+        let result = await run("fecha a calculadora", catalog: catalog)
+        #expect(result.steps.isEmpty, "\(result.steps.map(\.action))")
+        let fast = FastPathEngine(appResolver: catalog).evaluate(
+            transcript: typed("fecha a calculadora"), sessionOpen: true, snapshot: nil, lastActionLine: nil)
+        let said = fast.clarification.map { SpokenMessages.clarification($0, preferredLanguages: ["pt-BR"]) }
+        #expect(said == "O app “Calculadora” não está aberto.")
+        let english = fast.clarification.map { SpokenMessages.clarification($0, preferredLanguages: ["en-US"]) }
+        #expect(english == "The app “Calculadora” is not open.")
     }
 }

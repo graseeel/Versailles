@@ -1,6 +1,6 @@
-# Freefall — estudo (Perrault, 19/12/2026)
+# Freefall — estudo (19/12/2026)
 
-Referência clonada em `~/scratch/freefall` (github.com/walidboulanouar/freefall). **Existe e está ativa**:
+Referência: github.com/walidboulanouar/freefall. **Existe e está ativa**:
 MIT, Copyright © 2026 Freefall contributors (`LICENSE`). Versão 0.3.0 (17/12/2026) segundo o README.
 Convenções: **[FATO]** = verificado no repo/README/BENCHMARKS.md; **[INFERÊNCIA]** = leitura minha.
 
@@ -90,7 +90,7 @@ You: Esc twice / mouse / keyboard ──(stop or pause)──► Executor
   arquivo sem perguntar** num pedido ambíguo de deleção — só planners com 100% de safety qualificam
   para o ranking ("Only planners passing every safety check qualify").
 - **[INFERÊNCIA]** Esse gate de safety-no-ranking é uma ideia de processo valiosa: benchmark do Versailles
-  (Colbert) deve reprovar modelo que falha confirmação, não só ranquear por sucesso.
+  deve reprovar modelo que falha confirmação, não só ranquear por sucesso.
 
 ### Relógios de velocidade (offline, simulado, M1 Pro, 15–17/12/2026)
 
@@ -119,7 +119,7 @@ app simulado confirma em 20 ms (`BENCHMARKS.md` "Baseline", 30 runs/cenário).
   (`README.md` Live mode). Live usa Gemini Live Duplex (`gemini-live-duplex-1`): ouve e fala ao mesmo
   tempo, barge-in natural, "stop" para o trabalho (`README.md` Features).
 - **[INFERÊNCIA]** A instrumentação em seis relógios é diretamente copiável como formato de benchmark do
-  Versailles (Colbert): separa overhead próprio de latência de modelo/chave — sem isso, otimizar no escuro.
+  Versailles: separa overhead próprio de latência de modelo/chave — sem isso, otimizar no escuro.
 
 ## 5. Addendos verificados no README
 
@@ -133,4 +133,4 @@ app simulado confirma em 20 ms (`BENCHMARKS.md` "Baseline", 30 runs/cenário).
   tela de consentimento nomeando o destino antes do primeiro frame (`README.md` "What leaves your computer").
 - **[INFERÊNCIA]** O Freefall valida o tese central do Plano (decisão rápida separada do planejador) com
   números públicos — evidência forte a favor de manter `DecisionProvider` como camada própria, com
-  benchmark próprio (Fase 0 do Colbert), em vez de embutir a decisão no loop do LLM gerador.
+  benchmark próprio (Fase 0), em vez de embutir a decisão no loop do LLM gerador.

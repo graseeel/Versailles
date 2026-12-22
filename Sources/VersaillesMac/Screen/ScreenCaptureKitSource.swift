@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import CoreMedia
 import CoreVideo
@@ -20,13 +21,38 @@ public final class ScreenCaptureKitSource: ScreenSource, @unchecked Sendable {
     private let state = MacLockedState(State())
     private let ids = ScreenFrameIDAllocator()
     private let oneShotProcessor: ScreenFrameProcessor
+    /// What a picture on its own is taken with. Streams make their own.
+    private struct OneShot {
+        var display: SCDisplay
+        var filter: SCContentFilter
+    }
+    private let oneShots: KeptCaptureFilter<OneShot>
 
     public init() {
         self.oneShotProcessor = ScreenFrameProcessor(ids: ids)
+        oneShots = KeptCaptureFilter(surroundings: CaptureSurroundings.now) { request in
+            let content = try await Self.shareableContent()
+            let display = try Self.selectDisplay(from: content, requested: request.display)
+            let (filter, leftOut) = Self.makeContentFilter(
+                display: display, content: content, excludeOwnWindows: request.excludeOwnWindows)
+            let windows = content.windows.filter { $0.owningApplication.map { leftOut.contains($0.processID) } ?? false }
+            return .init(filter: OneShot(display: display, filter: filter), windows: Set(windows.map(\.windowID)), processes: leftOut)
+        }
+    }
+
+    public var isCaptureAllowed: Bool { CGPreflightScreenCaptureAccess() }
+
+    public func prepareCapture(_ config: CaptureConfiguration) async {
+        guard isCaptureAllowed else { return }
+        await oneShots.renewIfNeeded(for: Self.request(config))
+    }
+
+    private static func request(_ config: CaptureConfiguration) -> CaptureFilterRequest {
+        CaptureFilterRequest(display: config.display, excludeOwnWindows: config.excludeOwnWindows)
     }
 
     public func displays() async throws -> [DisplayInfo] {
-        let content = try await shareableContent()
+        let content = try await Self.shareableContent()
         let mainDisplayID = CGMainDisplayID()
         return content.displays.compactMap { display in
             guard let frame = displayFrameInPoints(for: display) else { return nil }
@@ -45,12 +71,15 @@ public final class ScreenCaptureKitSource: ScreenSource, @unchecked Sendable {
 
     public func capture(_ config: CaptureConfiguration) async throws -> ScreenFrame {
         try validate(config)
-        let content = try await shareableContent()
-        let display = try selectDisplay(from: content, config: config)
+        guard CGPreflightScreenCaptureAccess() else { throw VersaillesError.permissionDenied(.screenRecording) }
+        return try await oneShots.capture(Self.request(config)) { try await capture(config, with: $0) }
+    }
+
+    private func capture(_ config: CaptureConfiguration, with shot: OneShot) async throws -> ScreenFrame {
+        let (display, filter) = (shot.display, shot.filter)
         guard let frameInPoints = displayFrameInPoints(for: display) else {
             throw VersaillesError.unsupported("The selected display has invalid geometry")
         }
-        let filter = makeContentFilter(display: display, content: content, excludeOwnWindows: config.excludeOwnWindows)
         guard let outputSize = outputSize(for: display, filter: filter, maxDimension: config.maxDimension) else {
             throw VersaillesError.invalidInput("CaptureConfiguration.maxDimension must produce a positive output size")
         }
@@ -147,12 +176,13 @@ public final class ScreenCaptureKitSource: ScreenSource, @unchecked Sendable {
         emitter: ScreenStreamEmitter
     ) async throws -> ScreenStreamSession {
         try validate(config)
-        let content = try await shareableContent()
-        let display = try selectDisplay(from: content, config: config)
+        let content = try await Self.shareableContent()
+        let display = try Self.selectDisplay(from: content, requested: config.display)
         guard let frameInPoints = displayFrameInPoints(for: display) else {
             throw VersaillesError.unsupported("The selected display has invalid geometry")
         }
-        let filter = makeContentFilter(display: display, content: content, excludeOwnWindows: config.excludeOwnWindows)
+        let (filter, leftOut) = Self.makeContentFilter(
+            display: display, content: content, excludeOwnWindows: config.excludeOwnWindows)
         guard let outputSize = outputSize(for: display, filter: filter, maxDimension: config.maxDimension) else {
             throw VersaillesError.invalidInput("CaptureConfiguration.maxDimension must produce a positive output size")
         }
@@ -164,11 +194,12 @@ public final class ScreenCaptureKitSource: ScreenSource, @unchecked Sendable {
             display: DisplayID(rawValue: display.displayID),
             frameInPoints: frameInPoints,
             processor: ScreenFrameProcessor(ids: ids),
-            emitter: emitter
+            emitter: emitter,
+            showsPasswordManager: { PasswordManagerWindows.areOnScreen(besides: leftOut) }
         )
     }
 
-    private func shareableContent() async throws -> SCShareableContent {
+    private static func shareableContent() async throws -> SCShareableContent {
         guard CGPreflightScreenCaptureAccess() else {
             throw VersaillesError.permissionDenied(.screenRecording)
         }
@@ -199,8 +230,8 @@ public final class ScreenCaptureKitSource: ScreenSource, @unchecked Sendable {
         }
     }
 
-    private func selectDisplay(from content: SCShareableContent, config: CaptureConfiguration) throws -> SCDisplay {
-        if let requested = config.display {
+    private static func selectDisplay(from content: SCShareableContent, requested: DisplayID?) throws -> SCDisplay {
+        if let requested {
             guard let display = content.displays.first(where: { $0.displayID == requested.rawValue }) else {
                 throw VersaillesError.invalidInput("No captured display matches DisplayID \(requested.rawValue)")
             }
@@ -216,30 +247,27 @@ public final class ScreenCaptureKitSource: ScreenSource, @unchecked Sendable {
         return first
     }
 
-    private func makeContentFilter(
+    /// The whole display without the windows of `CaptureExclusion`, and the processes left out.
+    private static func makeContentFilter(
         display: SCDisplay,
         content: SCShareableContent,
         excludeOwnWindows: Bool
-    ) -> SCContentFilter {
-        guard excludeOwnWindows else {
-            return SCContentFilter(display: display, excludingWindows: [])
-        }
-
+    ) -> (filter: SCContentFilter, leftOut: Set<pid_t>) {
         let ownPID = ProcessInfo.processInfo.processIdentifier
         let ownBundleID = Bundle.main.bundleIdentifier
-        let ownApplications = content.applications.filter { application in
-            application.processID == ownPID ||
-            (ownBundleID != nil && application.bundleIdentifier == ownBundleID)
+        // An application listed only as the owner of a window counts too.
+        var leftOut: [pid_t: SCRunningApplication] = [:]
+        for application in content.applications + content.windows.compactMap(\.owningApplication)
+        where CaptureExclusion.leavesOut(
+            processID: application.processID, bundleIdentifier: application.bundleIdentifier,
+            name: application.applicationName, ownProcessID: ownPID, ownBundleIdentifier: ownBundleID,
+            excludeOwnWindows: excludeOwnWindows
+        ) {
+            leftOut[application.processID] = application
         }
-        if !ownApplications.isEmpty {
-            return SCContentFilter(display: display, excludingApplications: ownApplications, exceptingWindows: [])
-        }
-
-        let ownWindows = content.windows.filter { window in
-            window.owningApplication?.processID == ownPID ||
-            (ownBundleID != nil && window.owningApplication?.bundleIdentifier == ownBundleID)
-        }
-        return SCContentFilter(display: display, excludingWindows: ownWindows)
+        guard !leftOut.isEmpty else { return (SCContentFilter(display: display, excludingWindows: []), []) }
+        let filter = SCContentFilter(display: display, excludingApplications: Array(leftOut.values), exceptingWindows: [])
+        return (filter, Set(leftOut.keys))
     }
 
     private func outputSize(
@@ -318,6 +346,24 @@ public final class ScreenCaptureKitSource: ScreenSource, @unchecked Sendable {
     }
 }
 
+/// The filter of a stream is fixed when it starts: a password manager opened later is not in it.
+enum PasswordManagerWindows {
+    /// Whether one is on the screen now, of a process not in `leftOut`. Names and owners need no permission.
+    static func areOnScreen(besides leftOut: Set<pid_t>) -> Bool {
+        let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
+        guard let windows = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else { return true }
+        var owners: [pid_t: String] = [:]
+        for window in windows {
+            guard let owner = (window[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value else { continue }
+            owners[owner] = window[kCGWindowOwnerName as String] as? String ?? ""
+        }
+        return owners.contains { owner, name in
+            !leftOut.contains(owner) && KnownApplications.isPasswordManager(
+                NSRunningApplication(processIdentifier: owner)?.bundleIdentifier, name: name)
+        }
+    }
+}
+
 /// A finish-once box around a throwing stream continuation.
 final class ScreenStreamEmitter: @unchecked Sendable {
     private let continuation: AsyncThrowingStream<ScreenFrame, Error>.Continuation
@@ -373,6 +419,7 @@ final class ScreenStreamOutputHandler: NSObject, SCStreamOutput, @unchecked Send
     private let format: CaptureFormat
     private let changeThreshold: Double
     private let emitter: ScreenStreamEmitter
+    private let showsPasswordManager: @Sendable () -> Bool
 
     init(
         processor: ScreenFrameProcessor,
@@ -380,7 +427,8 @@ final class ScreenStreamOutputHandler: NSObject, SCStreamOutput, @unchecked Send
         frameInPoints: Rect,
         format: CaptureFormat,
         changeThreshold: Double,
-        emitter: ScreenStreamEmitter
+        emitter: ScreenStreamEmitter,
+        showsPasswordManager: @escaping @Sendable () -> Bool = { false }
     ) {
         self.processor = processor
         self.display = display
@@ -388,6 +436,7 @@ final class ScreenStreamOutputHandler: NSObject, SCStreamOutput, @unchecked Send
         self.format = format
         self.changeThreshold = changeThreshold
         self.emitter = emitter
+        self.showsPasswordManager = showsPasswordManager
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
@@ -400,6 +449,12 @@ final class ScreenStreamOutputHandler: NSObject, SCStreamOutput, @unchecked Send
                 format: format,
                 changeThreshold: changeThreshold
             ) {
+                // The stream ends with an error, so that its last frame is not used either; the next picture is taken
+                // on its own, with a filter made at that moment.
+                guard !showsPasswordManager() else {
+                    emitter.finish(throwing: VersaillesError.unsupported("A password manager opened during the capture"))
+                    return
+                }
                 emitter.yield(frame)
             }
         } catch {
@@ -475,6 +530,7 @@ final class ScreenStreamSession: NSObject, SCStreamDelegate, @unchecked Sendable
     private let frameInPoints: Rect
     private let processor: ScreenFrameProcessor
     private let emitter: ScreenStreamEmitter
+    private let showsPasswordManager: @Sendable () -> Bool
     private let state = MacLockedState(State())
     private let sampleQueue: DispatchQueue
 
@@ -485,7 +541,8 @@ final class ScreenStreamSession: NSObject, SCStreamDelegate, @unchecked Sendable
         display: DisplayID,
         frameInPoints: Rect,
         processor: ScreenFrameProcessor,
-        emitter: ScreenStreamEmitter
+        emitter: ScreenStreamEmitter,
+        showsPasswordManager: @escaping @Sendable () -> Bool = { false }
     ) {
         self.filter = filter
         self.outputSize = outputSize
@@ -494,6 +551,7 @@ final class ScreenStreamSession: NSObject, SCStreamDelegate, @unchecked Sendable
         self.frameInPoints = frameInPoints
         self.processor = processor
         self.emitter = emitter
+        self.showsPasswordManager = showsPasswordManager
         self.sampleQueue = DispatchQueue(label: "versailles.screen.\(UUID().uuidString)")
     }
 
@@ -509,7 +567,8 @@ final class ScreenStreamSession: NSObject, SCStreamDelegate, @unchecked Sendable
             frameInPoints: frameInPoints,
             format: config.format,
             changeThreshold: config.changeThreshold,
-            emitter: emitter
+            emitter: emitter,
+            showsPasswordManager: showsPasswordManager
         )
 
         let canStart = state.withValue { value -> Bool in

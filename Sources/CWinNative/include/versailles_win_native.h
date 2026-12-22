@@ -17,6 +17,8 @@
 
 #include <stddef.h>
 #include <stdint.h>
+// The SQLite that comes with Windows.
+#include <winsqlite/winsqlite3.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -97,6 +99,21 @@ int versailles_win_sapi_synthesize(
     int* out_sample_rate
 );
 
+// --- Shell and system sound -------------------------------------------------
+// Strings are malloc'd UTF-8 (release with versailles_win_free) or NULL.
+// The program a .lnk opens; NULL when it also passes arguments to it.
+char* versailles_win_shortcut_target(const char* path_utf8);
+// Executable that opens https addresses.
+char* versailles_win_default_browser(void);
+// Process ids with a running stream on any active endpoint (capturing: 1 =
+// microphones, 0 = outputs), system sounds left out. -1 = unknown.
+int versailles_win_audio_processes(int capturing, uint32_t* pids, int capacity);
+// Device id of the default output; NULL for headphones, muted or none.
+char* versailles_win_output_to_lower(void);
+// 0...1, or -1 when the device is not connected.
+float versailles_win_output_volume(const char* device_id_utf8);
+int versailles_win_set_output_volume(const char* device_id_utf8, float level);
+
 // --- Native Win32 Overlay, PointerGuide & Desktop Shell --------------------
 // action_id:
 //   1 = stop requested
@@ -129,7 +146,14 @@ void versailles_win_ui_overlay_pointer_intent(void* handle, double x, double y);
 // mode: 0=hidden, 1=moving, 2=clicking, 3=typing
 void versailles_win_ui_pointer_update(void* handle, double x, double y, int mode);
 void versailles_win_ui_overlay_confirm(void* handle, const char* request_id_utf8, const char* summary_utf8, const char* risk_utf8, int timeout_seconds);
+// One line under the question on the screen; does nothing without one.
+void versailles_win_ui_overlay_confirm_hint(void* handle, const char* hint_utf8);
+// All of the answer so far; complete, it closes by itself after the time it takes to read.
+void versailles_win_ui_overlay_answer(void* handle, const char* text_utf8, int is_complete);
 void versailles_win_ui_overlay_hide(void* handle);
+// The agent's own mouse and lookups by point must reach the app under the pill, never the pill's buttons: call it
+// right before each. The pill takes the mouse again 400 ms after the last call. Without a UI it does nothing.
+void versailles_win_ui_let_input_through(void);
 int versailles_win_ui_is_own_point(void* handle, double x, double y);
 
 void versailles_win_ui_show_invocation(void* handle, int focus_voice);

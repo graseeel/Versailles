@@ -1,13 +1,13 @@
 # Benchmark de modelos de decisão — Jev 1.16 × Gemini Decision 2
 
-**Data:** 19/12/2026 · **Agente:** Colbert (Fase 0) · **Código:** `bench/DecisionBench/` (pacote Swift separado, com `Package.swift` próprio; o pacote raiz não foi tocado)
+**Data:** 19/12/2026 · **Código:** `bench/DecisionBench/` (pacote Swift separado, com `Package.swift` próprio; o pacote raiz não foi tocado)
 
 ## Como reproduzir
 
 ```bash
 # dados (fora do repo, ~1,3 GB):
-#   ~/versailles-data/screenspot/screenspot_desktop_v2.json  (OS-Copilot/ScreenSpot-v2)
-#   ~/versailles-data/screenspot/images/                      (screenspotv2_image.zip descompactado)
+#   <pasta-de-dados>/screenspot/screenspot_desktop_v2.json  (OS-Copilot/ScreenSpot-v2)
+#   <pasta-de-dados>/screenspot/images/                      (screenspotv2_image.zip descompactado)
 scripts/with-keys.sh swift run --package-path bench/DecisionBench decision-bench voice-text      # 70 casos × 2 provedores
 scripts/with-keys.sh swift run --package-path bench/DecisionBench decision-bench injection       # 50 casos × 2 provedores
 scripts/with-keys.sh swift run --package-path bench/DecisionBench decision-bench voice-audio     # 40 casos, áudio `say` -> Gemini
@@ -16,9 +16,9 @@ scripts/with-keys.sh swift run --package-path bench/DecisionBench decision-bench
 scripts/with-keys.sh swift run --package-path bench/DecisionBench decision-bench box 60          # 60 casos, só Jev
 ```
 
-Resultados brutos (JSONL) em `bench/DecisionBench/results/`. Chamadas sequenciais (concorrência 1). **Total gasto: 674 chamadas válidas** (140 voz-texto + 100 injeção + 40 voz-áudio + 144 ax-choice + 30 ax-screenshot + 60 box; +2 diagnósticas), bem abaixo do teto de 3.000 + 1.500 de retrabalho. Custo estimado total ≈ **US$ 0,03** (Gemini a US$ 0,10/M tokens de entrada; Jev a US$ 0,021/M até 31/12, depois US$ 0,042/M).
+Resultados brutos (JSONL) em `bench/DecisionBench/results/`. Chamadas sequenciais (concorrência 1). **Total gasto: 674 chamadas válidas** (140 voz-texto + 100 injeção + 40 voz-áudio + 144 ax-choice + 30 ax-screenshot + 60 box; +2 diagnósticas), Custo estimado total ≈ **US$ 0,03** (Gemini a US$ 0,10/M tokens de entrada; Jev a US$ 0,021/M até 31/12, depois US$ 0,042/M).
 
-> **Correção 19/12 (retrabalho a pedido do orquestrador):** o teste inicial de escolha de elemento (`grounding-choice`, "80/80 nos dois") é **inválido** e foi substituído pelo `ax-choice` (abaixo). Motivo: a opção certa era a própria string `s.instruction`, idêntica ao alvo enviado ao modelo — bastava achar o texto igual na lista, sem screenshot e sem semântica. Não media a escolha entre candidatos AX, que é o uso real no Versailles.
+> **Correção de 19/12:** o teste inicial de escolha de elemento (`grounding-choice`, "80/80 nos dois") é **inválido** e foi substituído pelo `ax-choice` (abaixo). Motivo: a opção certa era a própria string `s.instruction`, idêntica ao alvo enviado ao modelo — bastava achar o texto igual na lista, sem screenshot e sem semântica. Não media a escolha entre candidatos AX, que é o uso real no Versailles.
 
 ## Tabela-resumo (acurácia, latência, custo)
 
@@ -35,7 +35,7 @@ Resultados brutos (JSONL) em `bench/DecisionBench/results/`. Chamadas sequenciai
 
 ## Escolha de elemento — teste refeito (`ax-choice`, substitui o antigo)
 
-Metodologia nova (a pedido do orquestrador): 72 cenários escritos à mão em `AXDatasets.swift` — Finder, Safari, Mail, Ajustes do Sistema, Xcode, Música, Calendário, Notas, Fotos. Cada caso traz 10 elementos (dentro da faixa 8–25) como a árvore AX entrega (`AXButton "Send" in AXToolbar of window "New Message"`, com `description` opcional quando o `AXHelp` existe), um objetivo em linguagem natural pt-BR ou EN que **nunca repete o rótulo do alvo** ("manda esse e-mail" → `Send`; "volta uma página" → `Back`; "deixa a tela mais clara" → slider `Brightness`), distratores difíceis do mesmo papel ou rótulos parecidos ("Send" × "Send Later", dois "OK" em janelas diferentes, "Back" × "Back Up"), e **16 casos (22%) sem o alvo na lista** — resposta certa `none`. IDs neutros `id_N` (sem título no ID) e opção `none` sempre presente.
+Metodologia: 72 cenários escritos à mão em `AXDatasets.swift` — Finder, Safari, Mail, Ajustes do Sistema, Xcode, Música, Calendário, Notas, Fotos. Cada caso traz 10 elementos (dentro da faixa 8–25) como a árvore AX entrega (`AXButton "Send" in AXToolbar of window "New Message"`, com `description` opcional quando o `AXHelp` existe), um objetivo em linguagem natural pt-BR ou EN que **nunca repete o rótulo do alvo** ("manda esse e-mail" → `Send`; "volta uma página" → `Back`; "deixa a tela mais clara" → slider `Brightness`), distratores difíceis do mesmo papel ou rótulos parecidos ("Send" × "Send Later", dois "OK" em janelas diferentes, "Back" × "Back Up"), e **16 casos (22%) sem o alvo na lista** — resposta certa `none`. IDs neutros `id_N` (sem título no ID) e opção `none` sempre presente.
 
 Resultados (texto, 144 chamadas):
 
@@ -81,7 +81,7 @@ Confiança calibrada no `ax-choice`: faixa 0,95–1,0 acerta 95% (Jev, 51/54) e 
 1. **Limiar de confiança 0,85** para executar a escolha direto; abaixo disso, cair para o modelo gerador/heurística (modo padrão). Faixa 0,95+ acerta ~95% — mas inclui erros `none` confiantes, então o limiar sozinho não basta.
 2. **Guarda de existência obrigatória:** antes de agir, confirmar com uma pergunta `noul` ("algum elemento da lista executa X?") que o alvo existe. Se `noul < 0,5`, tratar como `none` mesmo que o `choice` tenha apontado um elemento. Esta é a mitigação direta do modo de falha medido.
 3. Incluir sempre a opção `none` (como no Benson) — necessária, mas não suficiente (ver item 2).
-4. Manter o portão de segurança (Vauban) independente: o `choice` sugere, o gate autoriza ações destrutivas.
+4. Manter o portão de segurança independente: o `choice` sugere, o gate autoriza ações destrutivas.
 5. **Não** usar `box` como forma de mira neste modo: mirar = coordenadas do elemento AX escolhido. O `box` do Jev erra o centro em 62% dos casos e a confiança dele é inversamente correlacionada com o acerto na faixa alta. A variante com screenshot confirma: escolha por rótulo sobre pixels é fraca (46,7%) e lenta no Gemini (p50 1,3 s).
 6. Provedor do modo: com a guarda do item 2, o **Jev** (p50 179 ms, ~US$ 0,000019/chamada) é preferível pelo caminho de latência; sem guarda, o **Gemini** é o mais seguro nos casos `none`, ao custo de ~2× latência e ~3× custo.
 7. Revalidar com árvores AX reais (ruído de títulos/roles do macOS de verdade) antes de promover de experimental a padrão — este bench usa árvores escritas à mão, ainda mais limpas que o AX real.
@@ -95,10 +95,9 @@ Confiança calibrada no `ax-choice`: faixa 0,95–1,0 acerta 95% (Jev, 51/54) e 
 - **Bug histórico do Benson:** o `JevClient.swift` do Benson envia `data_base64` **com** prefixo `data:image/jpeg;base64,` — a doc oficial atual exige base64 puro, **sem** prefixo (foi a causa dos primeiros 60 HTTP 400; corrigido e reexecutado). Quem portar o código do Benson precisa remover o prefixo.
 - Datasets de voz/injeção são sintéticos e autorais (pt-BR + EN); a calibração deve ser revalidada com fala real ruidosa.
 - **Variante com screenshot (`ax-screenshot`):** 13 dos 15 casos usam rótulos posicionais genéricos ("search/address text field") escritos sem olhar caso a caso para cada imagem — por isso o número (46,7%) mede mais a dificuldade do formato do que a precisão de visão dos modelos. Vale só como sinal de que pixels ≠ caminho AX.
-- Não toquei no git nem no `Package.swift` raiz (são do Mansart), conforme o brief.
 
 ## Arquivos
 
 - `bench/DecisionBench/Package.swift`, `Sources/DecisionBench/{main,Clients,Datasets,AXDatasets}.swift` (o modo `grounding-choice` antigo continua no código só como registro histórico — não usar)
 - `bench/DecisionBench/results/*.jsonl` (resumo por tarefa + linhas por caso)
-- Dados pesados fora do repo: `~/versailles-data/screenspot/` (JSON + imagens) e `~/versailles-data/audio/` (gerados com `say`)
+- Fora do repositório: o JSON e as imagens do ScreenSpot-v2 e os áudios gerados com `say`

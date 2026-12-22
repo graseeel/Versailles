@@ -29,23 +29,19 @@ private actor PlannerCancellationProbe {
     // only bounds failure detection for a broken parser. A short deadline
     // would flake under parallel load, when task scheduling can stall.
     func waitForOutput() async -> Bool {
-        for _ in 0..<2_000 {
-            if outputReceived { return true }
-            try? await Task.sleep(for: .milliseconds(5))
-        }
-        return false
+        let deadline = ContinuousClock.now.advanced(by: SignalWait.limit)
+        while !outputReceived, ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(5)) }
+        return outputReceived
     }
 
     func waitForUpstreamTermination() async -> Bool {
-        for _ in 0..<2_000 {
-            if upstreamTerminated { return true }
-            try? await Task.sleep(for: .milliseconds(5))
-        }
-        return false
+        let deadline = ContinuousClock.now.advanced(by: SignalWait.limit)
+        while !upstreamTerminated, ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(5)) }
+        return upstreamTerminated
     }
 }
 
-@Suite("StreamingPlanParser")
+@Suite("StreamingPlanParser", .timeLimit(.minutes(2)))
 struct StreamingPlanParserTests {
     @Test func fragmentedDeltasParseLinesQuotesAndElementIDsCorrectly() async throws {
         let events: [GenerationEvent] = [
@@ -566,6 +562,23 @@ struct StreamingPlanParserTests {
             Issue.record("Expected VersaillesError.invalidInput, got \(String(describing: thrown))")
             return
         }
+    }
+
+    /// Rows and texts of a sidebar often say they are disabled and still take the click; typing into one is still cut.
+    @Test func aDisabledListItemCanBeClickedButNotTypedInto() async throws {
+        let row = PlannerTestFixtures.element("e1", role: .row, title: "Receitas", enabled: false)
+        let steps = try await PlannerTestFixtures.collect(
+            StreamingPlanParser().parse(
+                PlannerTestFixtures.throwingGenerationStream([
+                    .textDelta("click @e1\ntype @e1 \"oi\"\n"),
+                    .finished(PlannerTestFixtures.usage()),
+                ]),
+                snapshot: PlannerTestFixtures.snapshot(elements: [row])
+            )
+        )
+        #expect(PlannerTestFixtures.actions(from: steps).map(\.action)
+            == [.click(target: .element(ElementID(rawValue: "e1")), button: .left, count: 1)])
+        #expect(PlannerTestFixtures.lineErrors(from: steps).count == 1)
     }
 
     @Test func disabledElementReferencesAreRejected() async throws {

@@ -1,0 +1,83 @@
+import Foundation
+import VersaillesCore
+import VersaillesPlatform
+import VersaillesRuntime
+
+/// The panel's voice when the request was already heard: "Versailles, abre o YouTube" brings its own request, so
+/// no microphone opens. The panel gets the words as if they had just been said to it, and does the rest as always.
+public struct HeardVoice: InvocationVoiceControlling {
+    public let events: AsyncStream<VoiceEvent>
+    public let errors = AsyncStream<VersaillesError> { _ in }
+    public let level: AsyncStream<Float>
+    private let transcript: Transcript
+    private let speak: AsyncStream<VoiceEvent>.Continuation
+    private let sound: AsyncStream<Float>.Continuation
+
+    /// `soundWhileSaid`: whether this Mac played sound while the words were said. `isJudgedRequest`: they had no name and
+    /// passed `isForTheAssistant` in silence.
+    public init(request: String, origin: RequestOrigin, locale: String, soundWhileSaid: Bool? = nil, isJudgedRequest: Bool = false) {
+        let now = Date()
+        transcript = Transcript(id: UUID(), text: request, isFinal: true, locale: locale,
+                                startedAt: now, updatedAt: now, providerID: "apple-speech", origin: origin,
+                                soundWhileSaid: soundWhileSaid, isJudgedRequest: isJudgedRequest)
+        (events, speak) = AsyncStream.makeStream()
+        (level, sound) = AsyncStream.makeStream()
+    }
+
+    public func startListening(locale: String, format: AudioFormat) async throws {
+        sound.yield(0)
+        speak.yield(.userSpeechStarted)
+        speak.yield(.transcript(transcript))
+        speak.yield(.endpointReached)
+    }
+
+    /// Whether words heard in the open window, without the assistant's name, are for it. Decided on this Mac, before
+    /// anything opens or leaves it: talk with somebody else in the room goes nowhere (`OpenMicrophoneFilter`).
+    ///
+    /// `soundPlaying`: another process of this Mac is playing sound (nil: it cannot tell, read as playing). The words may
+    /// then come from the loudspeaker, and only what does no harm passes: media, volume, scrolling, stopping, going
+    /// back, a new tab or window. The rest needs the name or the shortcut.
+    public static func isForTheAssistant(
+        _ request: String, fastPath: FastPathEngine, locale: String, soundPlaying: Bool?
+    ) -> Bool {
+        let now = Date()
+        let heard = Transcript(id: UUID(), text: request, isFinal: true, locale: locale,
+                               startedAt: now, updatedAt: now, providerID: "apple-speech", origin: .openMicrophone,
+                               soundWhileSaid: soundPlaying != false)
+        let decision = fastPath.evaluate(transcript: heard, sessionOpen: true, snapshot: nil, lastActionLine: nil)
+        guard soundPlaying == false else { return decision.onlyMovesTheScreen(saying: request) }
+        return OpenMicrophoneFilter.isForTheAssistant(request, route: decision.route)
+    }
+
+    /// The same for a conversation the person opened, where the name is heard with the request: called by `names`, the
+    /// words pass whatever plays, and the safety gate asks before what cannot be taken back.
+    public static func isForTheConversation(
+        _ request: String, fastPath: FastPathEngine, locale: String, soundPlaying: Bool?, names: WakePhraseDetector
+    ) -> Bool {
+        if case .match(_, _?) = names.evaluate(request, isFinal: true) { return true }
+        return isForTheAssistant(request, fastPath: fastPath, locale: locale, soundPlaying: soundPlaying)
+    }
+
+    /// What to say when words of an open conversation were ignored only because something plays: how to be heard. Nil
+    /// when they are not a clear request, a whole local command or an order for something to be done, or when there is
+    /// no name to say. It runs nothing.
+    public static func hintOverSound(
+        for request: String, fastPath: FastPathEngine, locale: String, phrases: [String],
+        preferredLanguages: [String] = Locale.preferredLanguages
+    ) -> String? {
+        guard let name = phrases.first else { return nil }
+        let now = Date()
+        let heard = Transcript(id: UUID(), text: request, isFinal: true, locale: locale,
+                               startedAt: now, updatedAt: now, providerID: "apple-speech", origin: .openMicrophone)
+        let decision = fastPath.evaluate(transcript: heard, sessionOpen: true, snapshot: nil, lastActionLine: nil)
+        let isWholeCommand = decision.route == .local && !decision.stop && decision.clarification == nil && decision.remainder == nil
+        guard isWholeCommand || CalledByName.opensWithAnOrder(request) else { return nil }
+        return SpokenMessages.isPortuguese(preferredLanguages)
+            ? "Com som tocando, diga \(name) antes" : "While sound is playing, say \(name) first"
+    }
+
+    public func stopListening() async {
+        speak.finish()
+        sound.finish()
+    }
+}

@@ -256,15 +256,13 @@ struct ConfirmationCategoryTests {
     @Test func returnInARealSearchFieldRunsFree() throws {
         let subrole = element("eQ", role: .textField, rawRole: "AXTextField", subrole: "AXSearchField", app: safari)
         let labeled = element("eQ", role: .comboBox, rawRole: "AXComboBox", placeholder: "Pesquisar", app: safari)
-        for field in [subrole, labeled] {
+        let area = element("eA", role: .textArea, rawRole: "AXTextArea", label: "Pesquisar", app: safari)
+        for field in [subrole, labeled, area] {
             #expect(evaluate(try step("press return"), web(field), asks: defaults, request: "toca Lumière no YouTube").verdict == .allow)
         }
-        // A composer that also says "buscar" and a text area are not search fields.
+        // A composer that also says "buscar" is no search field.
         let mixed = element("eM", role: .textField, rawRole: "AXTextField", placeholder: "Buscar ou escrever uma mensagem", app: safari)
-        let area = element("eA", role: .textArea, rawRole: "AXTextArea", label: "Pesquisar", app: safari)
-        for field in [mixed, area] {
-            #expect(evaluate(try step("press return"), web(field), asks: defaults, request: "toca Lumière").verdict == .confirm)
-        }
+        #expect(evaluate(try step("press return"), web(mixed), asks: defaults, request: "toca Lumière").verdict == .confirm)
     }
 
     @Test func aNewLineInANoteStillRunsFree() {
@@ -274,9 +272,11 @@ struct ConfirmationCategoryTests {
                          request: "escreve uma lista de compras").verdict == .allow)
     }
 
-    @Test func iconOnlyButtonsOnTheWebAskAfterScreenText() throws {
+    @Test func iconOnlyButtonsOnTheWebDoNotAskAfterScreenText() throws {
         let icon = element("eIcon", app: safari)
-        #expect(evaluate(try step("click @eIcon"), web(icon), asks: defaults, request: "resume a página").verdict == .confirm)
+        // An icon with no words is only a click (voice test of 21/12/2026, 15h25: a video on YouTube asked). In a
+        // conversation it may be Send, so it asks (`EverydayActionsWithoutConfirmationTests`).
+        #expect(evaluate(try step("click @eIcon"), web(icon), asks: defaults, request: "resume a página").verdict == .allow)
         let next = element("eNext", title: "Próximo", app: safari)
         #expect(evaluate(try step("click @eNext"), web(next), asks: defaults, request: "resume a página").verdict == .allow)
         let link = element("eLink", role: .link, rawRole: "AXLink", app: safari)
@@ -307,11 +307,10 @@ struct ConfirmationCategoryTests {
                          request: "põe o telefone +55 11 98765-4321").verdict == .allow)
     }
 
-    @Test func shortcutsThatOpenOrGoPrivateAsk() throws {
-        // Review item A6.
+    @Test func shortcutsThatGoPrivateOrSendAskAndOpeningDoesNot() throws {
         let file = element("eFile", role: .row, rawRole: "AXRow", title: "instalador.dmg", app: finder)
         for line in ["press cmd+o", "press cmd+down"] {
-            #expect(evaluate(try step(line), native(finder, file), asks: defaults, request: "organiza a pasta").verdict == .confirm, "\(line)")
+            #expect(evaluate(try step(line), native(finder, file), asks: defaults, request: "organiza a pasta").verdict == .allow, "\(line)")
         }
         let body = element("eBody", role: .textArea, rawRole: "AXTextArea", label: "Corpo", app: notes)
         #expect(evaluate(try step("press cmd+down"), native(notes, body), asks: defaults, request: "vai pro fim").verdict == .allow)
@@ -332,14 +331,15 @@ struct ConfirmationCategoryTests {
         }
     }
 
-    // MARK: - The enrichment's web-page signal (orquestrador, after the web-page detection)
+    // MARK: - The enrichment's web-page signal (after the web-page detection)
 
     @Test func theWebPageSignalMakesFieldsConnectedEvenForAnUnlistedAppAndNoAddress() throws {
         // An app outside the browser list that shows a web page (an AXWebArea), with no address read.
         let shell = AppRef(bundleID: "com.example.webshell", name: "WebShell", pid: 499)
         let field = element("eQ", role: .textField, rawRole: "AXTextField", label: "Campo", app: shell)
         func context(web: Bool) -> SafetyContext {
-            SafetyContext(target: TargetContext(app: shell, element: field, isWebPage: web), now: now)
+            SafetyContext(target: TargetContext(app: shell, element: field, sensitiveFlows: web ? [] : [.documentEditing],
+                                                isWebPage: web), now: now)
         }
         let typed = evaluate(type("maria.silva@example.com"), context(web: true), asks: allOff, request: "pesquisa receitas")
         #expect(typed.verdict == .confirm)
@@ -349,8 +349,7 @@ struct ConfirmationCategoryTests {
         let enter = evaluate(try step("press return"), context(web: true), asks: allOff, request: "lê a página")
         #expect(enter.verdict == .confirm)
         #expect(enter.reasons.contains(.send))
-        // Without the signal the same Return is low risk, with no send (it still asks after screen text by A1,
-        // because a single-line field is neither a search nor a note).
+        // In an application that says it edits documents the same Return is low risk, with no send.
         let native = evaluate(try step("press return"), context(web: false), asks: allOff, request: "lê a página")
         #expect(native.risk == .low)
         #expect(!native.reasons.contains(.send))

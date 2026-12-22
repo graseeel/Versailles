@@ -19,7 +19,7 @@ public enum ConfirmationUtteranceClassification: Hashable, Sendable {
 /// `ConfirmationResponseEvaluator` whenever a `SafetyEvaluation` is attached.
 public enum ConfirmationMatcher: Sendable {
     private static let genericApprovalPhrases: Set<String> = [
-        "sim", "pode", "pode sim", "confirma", "confirmo", "confirmado", "aprovo", "aprovado",
+        "sim", "pode", "pode sim", "sim pode", "confirma", "confirmo", "confirmado", "aprovo", "aprovado",
         "autorizo", "autorizado", "yes", "yes confirm", "confirm", "confirmed", "approve", "approved",
         "allow", "allowed", "go ahead", "proceed",
     ]
@@ -63,6 +63,17 @@ public enum ConfirmationMatcher: Sendable {
         return voiceAllowed ? .approve : .nonAuthorizingAffirmative
     }
 
+    /// Whether `text` can only be an answer to a question: an approval, alone or naming what is approved ("pode mandar"), or a
+    /// refusal. What it answers, if anything, is `classify`'s to say.
+    static func isAnswer(_ text: String) -> Bool {
+        let words = normalize(text)
+        if genericApprovalPhrases.contains(words) || genericRejectionPhrases.contains(words) { return true }
+        return ["enviar", "pagar", "apagar", "fechar"].contains { term in
+            let said = ConfirmationResponseEvaluator.sayingTheTerms(words, [term])
+            return genericApprovalPhrases.contains { said == "\($0) \(term)" }
+        }
+    }
+
     private static func isExactAffirmative(
         _ normalized: String,
         evaluation: SafetyEvaluation?,
@@ -72,13 +83,13 @@ public enum ConfirmationMatcher: Sendable {
             return true
         }
 
-        guard evaluation?.risk == .high else { return false }
+        let normalized = ConfirmationResponseEvaluator.sayingTheTerms(normalized, expectedTerms)
         let terms = expectedTerms
             .map { normalize($0) }
             .filter { !$0.isEmpty }
         guard !terms.isEmpty else { return false }
 
-        // High-risk voice approval may repeat the critical terms, but the whole utterance
+        // An approval may repeat the critical terms, and at high risk it has to, but the whole utterance
         // still has to be exactly an approval variant plus those terms — nothing more.
         let termSequence = terms.joined(separator: " ")
         for approval in genericApprovalPhrases {

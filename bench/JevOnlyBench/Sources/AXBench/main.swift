@@ -20,7 +20,7 @@ func option(_ name: String) -> String? {
     return arguments[index + 1]
 }
 let samples = Int(option("--samples") ?? "") ?? 12
-let outPath = option("--out") ?? NSString(string: "~/versailles-data/bench/ax-bench.jsonl").expandingTildeInPath
+let outPath = option("--out") ?? NSString(string: "~/versailles-data/jev-only-bench/ax-bench.jsonl").expandingTildeInPath
 
 let allowlist: [String: String] = [
     "com.apple.Notes": "Notes", "com.apple.finder": "Finder", "com.apple.Safari": "Safari",

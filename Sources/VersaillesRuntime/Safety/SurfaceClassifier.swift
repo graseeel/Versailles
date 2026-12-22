@@ -103,8 +103,7 @@ public enum SurfaceClassifier {
     /// True for dedicated password-manager applications, including Apple Passwords.
     public static func isPasswordManagerSurface(app: AppRef?) -> Bool {
         guard let app else { return false }
-        if KnownApplications.isPasswordManager(app.bundleID) { return true }
-        return KnownApplications.passwordManagerNames.contains(app.name.lowercased())
+        return KnownApplications.isPasswordManager(app.bundleID, name: app.name)
     }
 
     /// True for the privileged system dialogs owned by SecurityAgent, TCC, LocalAuthentication,

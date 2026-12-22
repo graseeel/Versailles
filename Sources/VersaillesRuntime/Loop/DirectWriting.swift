@@ -8,6 +8,22 @@ import VersaillesProviders
 // request just created, without planning the screen. Every typed piece still goes through the normal
 // typing action and the `SafetyGate`.
 
+/// Plan for writing text directly into a newly created multiline editor.
+public struct DirectWritePlan: Sendable, Equatable {
+    /// Full instruction to send to the text model (when `titleOnly` is false).
+    public var instruction: String
+    /// Title captured directly from the new-item clause (never parsed from inside the writing instruction).
+    public var title: String?
+    /// True when the request only asked for a title and no text model call is needed.
+    public var titleOnly: Bool
+
+    public init(instruction: String, title: String? = nil, titleOnly: Bool = false) {
+        self.instruction = instruction
+        self.title = title
+        self.titleOnly = titleOnly
+    }
+}
+
 /// Writes new text for a request whose rest only asks for text, without planning the screen.
 ///
 /// Discovered on the turn router (`router as? any DirectTextWriting`), which already owns the request's
@@ -16,8 +32,23 @@ public protocol DirectTextWriting: Sendable {
     /// What to write, in the person's own words, when the request's local steps leave only "write …";
     /// nil when the rest is anything else or there is no rest.
     func directWritingInstruction(for transcript: Transcript, snapshot: AccessibilitySnapshot?) -> String?
+    /// Writing instruction plus any title attached to the new-item clause itself.
+    func directWritingPlan(for transcript: Transcript, snapshot: AccessibilitySnapshot?) -> DirectWritePlan?
     /// The text, piece by piece as the model writes it; nil without a text model.
     func directTextStream(instruction: String, locale: String) -> AsyncThrowingStream<String, Error>?
+    /// The text stream when the coordinator may already have typed a new-item title on the first line.
+    func directTextStream(instruction: String, locale: String, hasTitle: Bool) -> AsyncThrowingStream<String, Error>?
+}
+
+extension DirectTextWriting {
+    public func directWritingPlan(for transcript: Transcript, snapshot: AccessibilitySnapshot?) -> DirectWritePlan? {
+        guard let instruction = directWritingInstruction(for: transcript, snapshot: snapshot) else { return nil }
+        return DirectWritePlan(instruction: instruction)
+    }
+
+    public func directTextStream(instruction: String, locale: String, hasTitle: Bool) -> AsyncThrowingStream<String, Error>? {
+        directTextStream(instruction: instruction, locale: locale)
+    }
 }
 
 /// The production `DirectTextWriting`: the router's FastPath for the split, its text model for the words.
@@ -45,18 +76,33 @@ public struct DirectTextWriter: DirectTextWriting {
     }
 
     public func directWritingInstruction(for transcript: Transcript, snapshot: AccessibilitySnapshot?) -> String? {
+        directWritingPlan(for: transcript, snapshot: snapshot)?.instruction
+    }
+
+    public func directWritingPlan(for transcript: Transcript, snapshot: AccessibilitySnapshot?) -> DirectWritePlan? {
         let decision = fastPath.evaluate(transcript: transcript, sessionOpen: true, snapshot: snapshot, lastActionLine: nil)
-        guard decision.route == .planner, !decision.actions.isEmpty else { return nil }
-        return DirectWriteRequest.instruction(fromRemainder: decision.remainder)
+        guard decision.route == .planner, !decision.actions.isEmpty,
+              let instruction = DirectWriteRequest.instruction(fromRemainder: decision.remainder) else { return nil }
+        let title = decision.directWriteTitle
+        let titleOnly = title != nil && DirectWriteRequest.isTitleOnly(instruction)
+        return DirectWritePlan(instruction: instruction, title: title, titleOnly: titleOnly)
     }
 
     public func directTextStream(instruction: String, locale: String) -> AsyncThrowingStream<String, Error>? {
+        directTextStream(instruction: instruction, locale: locale, hasTitle: false)
+    }
+
+    public func directTextStream(instruction: String, locale: String, hasTitle: Bool) -> AsyncThrowingStream<String, Error>? {
         guard let generator else { return nil }
+        // Inside `TextModelRetry.$isSecondAttempt` (the coordinator's one new try) this is the next text model.
+        let (stream, called) = TextModelRetry.generate(
+            generator, Self.request(instruction: instruction, locale: locale, hasTitle: hasTitle)
+        )
         let upstream = TextModelWait.guarding(
-            generator.generate(Self.request(instruction: instruction, locale: locale)),
-            limits: limits,
-            providerID: generator.id.rawValue,
-            providerName: generator.displayName,
+            stream,
+            limits: limits.forAttempt(newTry: TextModelRetry.isSecondAttempt),
+            providerID: called.id.rawValue,
+            providerName: called.displayName,
             round: -1,
             report: onCall
         )
@@ -76,13 +122,22 @@ public struct DirectTextWriter: DirectTextWriting {
     }
 
     /// The short request: the text only, in the system's language, no comments. No screen, no image.
-    public static func request(instruction: String, locale: String) -> GenerationRequest {
+    ///
+    /// When `hasTitle` is true, the title attached to the new item was already typed on the first line:
+    /// the model reads it for context and is told not to write it again.
+    public static func request(instruction: String, locale: String, hasTitle: Bool = false) -> GenerationRequest {
         let portuguese = locale.lowercased().hasPrefix("pt")
-        let system = portuguese
+        var system = portuguese
             ? "Escreva só o texto pedido, no idioma do sistema (\(locale)), sem comentários, sem introdução e sem "
                 + "Markdown. Em listas, um item por linha, sem marcadores."
             : "Write only the requested text, in the system language (\(locale)), with no comments, no preamble "
                 + "and no Markdown. For lists, one item per line, without bullets."
+        if hasTitle {
+            system += portuguese
+                ? " O título pedido já está escrito na primeira linha: escreva só o que vem depois dele, sem repeti-lo."
+                : " The requested title is already written on the first line: write only what follows it, without "
+                    + "repeating it."
+        }
         return GenerationRequest(
             messages: [
                 ChatMessage(role: .system, content: [.text(system)]),
@@ -91,6 +146,12 @@ public struct DirectTextWriter: DirectTextWriting {
             maxOutputTokens: maxOutputTokens
         )
     }
+}
+
+/// Reads the title of the menu item whose shortcut is Command-N in an application.
+public protocol NewItemMenuProbing: Sendable {
+    /// Returns the title of the Command-N menu item in `app`, or nil when unavailable within `timeout`.
+    func commandNMenuItemTitle(in app: AppRef, timeout: Duration) async -> String?
 }
 
 /// Waits, by event, until an application is the one in front.
@@ -166,16 +227,18 @@ enum DirectWriteText {
 enum LoopDiagnostics {
     /// Maps the gate's user-facing block message (`SafetyBlockMessage`) to a stable code.
     static func blockCode(forMessage message: String) -> String {
-        if message == ControlCharacterPolicy.refusal { return "controlCharacter" }
-        if message.contains("do próprio Versailles") { return "selfApproval" }
-        if message.contains("pedido de permissão do sistema") { return "permissionDialog" }
-        if message == SafetyBlockMessage.paymentOrIdentityDataRefusal { return "paymentOrIdentityData" }
-        if message == SuspiciousScreenTextPolicy.refusal { return "suspiciousScreenText" }
-        if message.contains("campos de senha") { return "secureField" }
-        if message.contains("esse tipo de link") { return "dangerousURL" }
-        if message.contains("danificar o computador") { return "destructive" }
-        if message.contains("em que app essa ação ia acontecer") { return "unknownTarget" }
-        if message.contains("a segurança do Versailles bloqueou") { return "blocked" }
+        func says(_ portuguese: String, _ english: String) -> Bool { message.contains(portuguese) || message.contains(english) }
+        func either(_ refusal: ([String]) -> String) -> Bool { message == refusal(["pt-BR"]) || message == refusal(["en"]) }
+        if either(ControlCharacterPolicy.refusal(in:)) { return "controlCharacter" }
+        if says("do próprio Versailles", "Versailles's own window") { return "selfApproval" }
+        if says("pedido de permissão do sistema", "system permission request") { return "permissionDialog" }
+        if either(SafetyBlockMessage.paymentOrIdentityDataRefusal(in:)) { return "paymentOrIdentityData" }
+        if either(SuspiciousScreenTextPolicy.refusal(in:)) { return "suspiciousScreenText" }
+        if says("campos de senha", "password fields") { return "secureField" }
+        if says("esse tipo de link", "that kind of link") { return "dangerousURL" }
+        if says("danificar o computador", "damage the computer") { return "destructive" }
+        if says("em que app essa ação ia acontecer", "which app this would happen in") { return "unknownTarget" }
+        if says("a segurança do Versailles bloqueou", "Versailles blocked that action") { return "blocked" }
         return "other"
     }
 
@@ -265,10 +328,32 @@ struct HiddenFieldTyping: Sendable {
 extension ActionStep {
     /// The rationale that marks a piece of a direct write.
     static let directWriteRationale = "directWrite"
+    private static let newItemRationalePrefix = "newItem:"
+
+    /// Rationale encoding the generic item kind requested for a local Command-N step.
+    public static func newItemRationale(for kind: NewItemKind) -> String {
+        newItemRationalePrefix + kind.rawValue
+    }
+
+    /// Generic item kind requested for this step when encoded in `rationale`.
+    public var newItemKind: NewItemKind? {
+        guard let rationale, rationale.hasPrefix(Self.newItemRationalePrefix) else { return nil }
+        return NewItemKind(rawValue: String(rationale.dropFirst(Self.newItemRationalePrefix.count)))
+    }
 
     /// The origin the logs name: `directWrite` for a piece of a direct write, else `origin`. Safety still sees
     /// `.planner` for those pieces (their words come from a text model), so every rule for model text applies.
     public var loggedOrigin: String {
         rationale == Self.directWriteRationale ? Self.directWriteRationale : origin.rawValue
+    }
+}
+
+/// Whether the text model wrote any text in a direct write (the new try after a late answer needs it to have
+/// written nothing).
+actor DirectWriteProgress {
+    private(set) var wrote = false
+
+    func mark() {
+        wrote = true
     }
 }

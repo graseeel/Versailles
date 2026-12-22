@@ -72,7 +72,7 @@ struct SessionCoordinatorR7Tests {
             await harness.coordinator.state == .idle
         }
         #expect(expired)
-        let watchdogTeardown = await waitUntil(timeout: .seconds(5)) {
+        let watchdogTeardown = await waitUntil(timeout: .seconds(5).ceilingOnCI) {
             await observer.endCount == 1
         }
         #expect(watchdogTeardown)
@@ -113,16 +113,16 @@ struct SessionCoordinatorR7Tests {
 
         await harness.voice.emitError(.network("microphone died"))
 
-        let failed = await waitUntil(timeout: .seconds(5)) {
+        let failed = await waitUntil(timeout: .seconds(5).ceilingOnCI) {
             await harness.coordinator.state == .error
         }
         #expect(failed, "coordinator stayed stuck in .listening after a voice failure")
-        let sawFailure = await collector.waitFor(timeout: .seconds(5)) { events in
+        let sawFailure = await collector.waitFor(timeout: .seconds(5).ceilingOnCI) { events in
             events.contains { if case .failure = $0 { return true }; return false }
         }
         #expect(sawFailure)
-        let displayed = await waitUntil(timeout: .seconds(2)) {
-            await overlay.states.contains { $0.0 == .error && $0.1 == "Confira sua conexão com a internet." }
+        let displayed = await waitUntil(timeout: .seconds(2).ceilingOnCI) {
+            await overlay.states.contains { $0.0 == .error && $0.1 == appText("Confira sua conexão com a internet.", "Check your internet connection.") }
         }
         #expect(displayed)
         await collector.stop()

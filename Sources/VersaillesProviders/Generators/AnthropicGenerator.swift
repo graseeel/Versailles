@@ -28,9 +28,11 @@ public struct AnthropicGenerator: GeneratorProvider, Sendable {
         public var capabilities: Set<Capability>
         /// Effort sent when a request sets none (`output_config.effort`). Nil sends nothing.
         ///
-        /// `low` is the lowest effort of the Claude 5 models; turning thinking off (`thinking: disabled`) answers
-        /// HTTP 400 there. A model that does not take the field answers 400 too, and the request is then sent once
-        /// more without it (see `effortLadder`).
+        /// `low` is the lowest effort of the Claude 5 models. Effort does not turn thinking off. Claude Haiku 5.5
+        /// takes `thinking: disabled` (other Claude 5 models answer 400 to it), and gets it only when a request
+        /// says so (`GenerationRequest.thinking`): off for everything, the planner answered wrong more often. A model
+        /// that does not take the effort field answers 400, and the request is then sent once more without it (see
+        /// `effortLadder`).
         /// https://docs.claude.com/en/docs/build-with-claude/effort
         public var reasoningEffort: String?
         /// Marks the system prompt as a cacheable prefix (`cache_control`); see `systemPayload`.
@@ -72,11 +74,27 @@ public struct AnthropicGenerator: GeneratorProvider, Sendable {
 
     public let configuration: Configuration
     private let transport: any HTTPTransport
-    private let effortMemory = GeneratorSupport.EffortMemory()
+    private let effortMemory: GeneratorSupport.EffortMemory
+    /// Shared by every instance: the app builds its providers again for each invocation, and a model that
+    /// refused the effort must not be asked with it again while the app runs.
+    private static let processEffortMemory = GeneratorSupport.EffortMemory()
 
     public init(configuration: Configuration, transport: any HTTPTransport = URLSessionTransport()) {
+        self.init(configuration: configuration, transport: transport, effortMemory: Self.processEffortMemory)
+    }
+
+    /// With a memory of its own, so one test's refusals do not reach another's.
+    init(configuration: Configuration, transport: any HTTPTransport, effortMemory: GeneratorSupport.EffortMemory) {
         self.configuration = configuration
         self.transport = transport
+        self.effortMemory = effortMemory
+    }
+
+    public var canTurnThinkingOff: Bool { Self.acceptsThinkingOff(model: configuration.model) }
+
+    /// What the memory is kept under: a proxy's refusal says nothing about another endpoint.
+    private func memoryKey(model: String) -> String {
+        "\(configuration.baseURL.absoluteString) \(model)"
     }
 
     public func warmUp() async {
@@ -91,7 +109,7 @@ public struct AnthropicGenerator: GeneratorProvider, Sendable {
         let transport = transport
         return GeneratorSupport.withEffortFallback(
             ladder: Self.effortLadder(for: richRequest, configuration: config),
-            model: selectedModel,
+            model: memoryKey(model: selectedModel),
             memory: effortMemory
         ) { effort in
             var configured = config
@@ -130,7 +148,7 @@ public struct AnthropicGenerator: GeneratorProvider, Sendable {
         let transport = transport
         return GeneratorSupport.withEffortFallback(
             ladder: Self.effortLadder(for: request, configuration: config),
-            model: selectedModel,
+            model: memoryKey(model: selectedModel),
             memory: effortMemory
         ) { effort in
             var configured = config
@@ -218,11 +236,14 @@ public struct AnthropicGenerator: GeneratorProvider, Sendable {
         if let system = GeneratorSupport.systemText(from: base.messages) {
             payload["system"] = systemPayload(system, configuration: configuration)
         }
-        if let temperature = base.temperature {
+        if let temperature = base.temperature, acceptsSamplingParameters(model: model) {
             payload["temperature"] = temperature
         }
         if let effort = base.reasoningEffort ?? configuration.reasoningEffort, !effort.isEmpty {
             payload["output_config"] = ["effort": effort]
+        }
+        if base.thinking == .off, acceptsThinkingOff(model: model) {
+            payload["thinking"] = ["type": "disabled"]
         }
         if !base.stopSequences.isEmpty {
             payload["stop_sequences"] = base.stopSequences
@@ -252,6 +273,27 @@ public struct AnthropicGenerator: GeneratorProvider, Sendable {
             body: body,
             timeout: configuration.timeout
         )
+    }
+
+    /// Claude 4.6 and later (4-6, 5-x) refuse `temperature`, `top_p` and `top_k` with HTTP 400
+    /// (`"temperature" is deprecated for this model.`). Older models and names this does not recognize keep them.
+    static func acceptsSamplingParameters(model: String) -> Bool {
+        let lowered = model.lowercased()
+        let numbers = lowered.split(separator: "-").compactMap { part -> Int? in
+            // A date suffix such as 20250514 is not a version number.
+            part.count <= 2 ? Int(part) : nil
+        }
+        guard lowered.hasPrefix("claude"), let major = numbers.first else { return true }
+        let minor = numbers.count > 1 ? numbers[1] : 0
+        if major >= 5 { return false }
+        return !(major == 4 && minor >= 6)
+    }
+
+    /// Claude Haiku 5.x takes `thinking: {"type": "disabled"}` at effort `high` or below. The Opus, Sonnet and Fable
+    /// models of its generation answer 400, and older Haiku models do not think unless asked.
+    /// https://platform.claude.com/docs/en/build-with-claude/thinking/adaptive
+    static func acceptsThinkingOff(model: String) -> Bool {
+        model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("claude-haiku-5")
     }
 
     /// The system prompt, marked as the end of a cacheable prefix when `promptCaching` is on: one text block with

@@ -1,8 +1,8 @@
 # Apple Speech (SpeechAnalyzer) — spike de latência e qualidade
 
-**Data:** 19/12/2026 · **Agente:** Lully (voz) · **Código:** `spikes/SpeechSpike/` (pacote separado, executável `speech-spike`) · **Máquina:** iMac, Apple M1 (arm64), macOS 27.3 (build 26C62), Swift 6.4, SDK macOS 27.0
+**Data:** 19/12/2026 · **Código:** `spikes/SpeechSpike/` (pacote separado, executável `speech-spike`) · **Máquina:** Mac de desenvolvimento, Apple M1 (arm64), macOS 27.3 (build 26C62), Swift 6.4, SDK macOS 27.0
 
-Contexto: a meta do Versailles é reagir em ~300 ms do fim da fala até a ação. O orçamento do Colbert (`latencia-jev.md`, "Orçamento") supõe **STT final em ≤80 ms** depois do fim da fala, com STT local. Este spike mede se o padrão sem chave — Apple Speech (`SpeechAnalyzer` + `SpeechTranscriber`, macOS 26+) — cabe nesse orçamento, sem microfone (arquivos gerados com `say`).
+Contexto: a meta do Versailles é reagir em ~300 ms do fim da fala até a ação. O orçamento de latência (`latencia-jev.md`, "Orçamento") supõe **STT final em ≤80 ms** depois do fim da fala, com STT local. Este spike mede se o padrão sem chave — Apple Speech (`SpeechAnalyzer` + `SpeechTranscriber`, macOS 26+) — cabe nesse orçamento, sem microfone (arquivos gerados com `say`).
 
 ## Resumo executivo
 
@@ -10,16 +10,16 @@ Contexto: a meta do Versailles é reagir em ~300 ms do fim da fala até a ação
 2. **Qualidade pt-BR boa, en-US ruim com voz sintética.** WER médio 0,110 (pt-BR, CER 0,038) contra 0,512 (en-US, CER 0,399). Os piores casos en-US são sistematicamente da voz **Alex** (`click send` → `Play Kissing G.`, `stop` → `These thoughts.`), enquanto a voz Samantha acerta quase tudo — artefato da voz TTS, não necessariamente do modelo; mas é um sinal de que vozes mais "naturais" por fora podem degradar. Em pt-BR as duas vozes (Luciana e Eddy) se comportam bem.
 3. **O legado `SFSpeechRecognizer` on-device está morto nesta máquina**: os 80 casos falharam com `kLSRErrorDomain Code=201 "Siri and Dictation are disabled"`. Além disso, `supportsOnDeviceRecognition` é **falso para pt-BR** (só en-US tem). Não usar como fallback.
 4. **Disponibilidade:** 45 locales suportados pelo `SpeechTranscriber`; `pt_BR` já instalado; `en_US` precisou de download/instalação de **~9,4 s** na primeira sessão. `prepareToAnalyze` custa p50 ~23 ms (pt-BR) / ~36 ms (en-US) por sessão — ou seja, a sessão precisa estar **preparada com antecedência** (manter quente), senão o `prepare` entra no caminho crítico.
-5. **Primeira parcial** em ritmo real chega a ~530 ms (p50) depois do início da fala nos dois idiomas — o transcriber espera contexto antes de emitir volátil. Isso não afeta o fim→final, mas limita decisão especulativa "aos 50% da frase" que o Colbert mediu com texto cortado por palavras.
+5. **Primeira parcial** em ritmo real chega a ~530 ms (p50) depois do início da fala nos dois idiomas — o transcriber espera contexto antes de emitir volátil. Isso não afeta o fim→final, mas limita decisão especulativa "aos 50% da frase" medida com texto cortado por palavras.
 6. **TTS (`AVSpeechSynthesizer` + `write(_:toBufferCallback:)`)**: primeiro buffer em ~463 ms (pt-BR Luciana) e ~473 ms (en-US Samantha). Todas as vozes expostas são qualidade `q=1` (padrão) nesta máquina — não há enhanced/premium baixadas. 463 ms até o primeiro buffer é alto para interatividade: o caminho de voz de saída precisa de sessão quente ou de modelo local, senão o "falar rápido" vira o gargalo.
 
 ## Como reproduzir
 
 ```bash
 # 1) gerar o áudio de teste (say/afconvert) — ~2 min; say precisa rodar fora de sandbox
-python3 /tmp/lully_say.py   # ver "Reprodução do áudio" abaixo; escreve ~/versailles-data/lully/audio + reference.json
+#    (frases e vozes descritas abaixo; os áudios e reference.json ficam fora do repositório)
 
-# 2) compilar (SwiftPM falha dentro do sandbox do agente: sandbox-exec; usar swiftc direto)
+# 2) compilar
 swiftc -O -o spikes/SpeechSpike/.build/speech-spike \
   spikes/SpeechSpike/Sources/speech-spike/main.swift \
   -framework Speech -framework AVFoundation -framework AVFAudio -framework CoreMedia \
@@ -35,7 +35,7 @@ OUT=spikes/SpeechSpike/results spikes/SpeechSpike/.build/speech-spike baseline  
 spikes/SpeechSpike/.build/speech-spike tts
 ```
 
-- **Áudio de teste:** 30 frases pt-BR (comandos de computador + conversa paralela) e 10 en-US, duas vozes por idioma (pt-BR: Luciana, Eddy; en-US: Samantha, Alex), `say -v <voz> -o .aiff` → `afconvert` WAV mono 16 kHz Int16. Total 80 enunciados (0,6–2,8 s). Referências em `~/versailles-data/lully/reference.json`; áudios em `~/versailles-data/lully/audio/` (fora do repo; via `~/versailles-data/lully/` conforme a regra de dados).
+- **Áudio de teste:** 30 frases pt-BR (comandos de computador + conversa paralela) e 10 en-US, duas vozes por idioma (pt-BR: Luciana, Eddy; en-US: Samantha, Alex), `say -v <voz> -o .aiff` → `afconvert` WAV mono 16 kHz Int16. Total 80 enunciados (0,6–2,8 s). Áudios e referências ficam fora do repositório.
 - **Resultados:** `spikes/SpeechSpike/results/` (`stream-stdout.jsonl`, `fast-stdout.jsonl`, `baseline-stdout.jsonl`, `tts-stdout.jsonl` — 80 linhas cada nos três primeiros).
 
 ## 1. Disponibilidade e assets
@@ -126,9 +126,9 @@ Vozes disponíveis nesta máquina: 9 pt-BR e 28 en-US, **todas `q=1`** — não 
 
 ## 7. Autorização
 
-- `SFSpeechRecognizer.authorizationStatus()` a partir deste terminal: **`notDetermined`** — o binário CLI nunca disparou o prompt do sistema, e mesmo assim o `SpeechAnalyzer` transcreveu arquivos normalmente. Ou seja: **transcrição por arquivo via `SpeechAnalyzer` não exige a permissão de Reconhecimento de Fala** (o daemon do sistema decide sem prompt para este caminho).
+- `SFSpeechRecognizer.authorizationStatus()` a partir de um terminal: **`notDetermined`** — o binário CLI nunca disparou o prompt do sistema, e mesmo assim o `SpeechAnalyzer` transcreveu arquivos normalmente. Ou seja: **transcrição por arquivo via `SpeechAnalyzer` não exige a permissão de Reconhecimento de Fala** (o daemon do sistema decide sem prompt para este caminho).
 - Para captura por microfone na Fase 1b, a permissão pertinente é a de **Microfone** (e, conforme o desenho, talvez a de Reconhecimento de Fala para o app empacotado).
-- **O que o Gabriel precisa liberar (se o app empacotado pedir):** Ajustes do Sistema → Privacidade e Segurança → **Reconhecimento de Fala** → habilitar o **Versailles** (e Microfone, se aplicável); o binário deste spike (`speech-spike`) não precisa de nada para o caminho `SpeechAnalyzer` por arquivo. Nenhum bloqueio encontrado; nada foi contornado.
+- **O que a pessoa precisa liberar (se o app empacotado pedir):** Ajustes do Sistema → Privacidade e Segurança → **Reconhecimento de Fala** → habilitar o **Versailles** (e Microfone, se aplicável); o binário deste spike (`speech-spike`) não precisa de nada para o caminho `SpeechAnalyzer` por arquivo. Nenhum bloqueio encontrado; nada foi contornado.
 
 ## 8. Veredito sobre os 80 ms
 
@@ -143,7 +143,7 @@ Vozes disponíveis nesta máquina: 9 pt-BR e 28 en-US, **todas `q=1`** — não 
 
 ## 9. Orçamento revisado (proposta)
 
-Substituindo a linha "≤80 ms" do Colbert pelo medido, mantendo o total ~300 ms:
+Substituindo a linha "≤80 ms" do orçamento pelo medido, mantendo o total ~300 ms:
 
 | Etapa | Orçamento revisado | Base |
 |---|---|---|
@@ -163,7 +163,7 @@ O tempo de silêncio do VAD historicamente domina o fim→ação: um silêncio d
 1. **Wake word rápida** (Earlybird, hop de ~80 ms) abre a sessão e mantém o `SpeechAnalyzer` preparado — o `prepare` nunca entra no caminho.
 2. **Silero VAD** (CoreML) decide atividade frame a frame; o fim de turno começa como **timer de silêncio adaptativo** (ex.: 250 ms de silêncio sustentado, encurtando para comandos curtos conhecidos).
 3. **Smart Turn** (prosódia, ~8 s de janela, opt-in) refina: se a prosódia indica continuação, o timer estica; se indica fim, corta cedo. Falha aberta para o timer (nunca trava esperando o modelo).
-4. **Decisão especulativa do Colbert** aos ~50% da fala (só "é comigo?") roda em paralelo e não depende do fim de turno.
+4. **Decisão especulativa** aos ~50% da fala (só "é comigo?") roda em paralelo e não depende do fim de turno.
 5. Meio-duplex por construção: mic mudo durante o TTS (barge-in por evento físico — Esc×2, mouse, Option+Esc), sem depender de AEC para o caminho padrão.
 
 Nesta fase não meço o VAD; o ponto de decisão para a Fase 1b é que **o orçamento de 80 ms da §9 é só do STT** — o VAD precisa do seu próprio orçamento (proposta: ≤150 ms de silêncio para comandos, ≤300 ms para conversa), medido em spike separado com áudio real (misto de fala e pausas naturais, não TTS contínuo).
@@ -182,8 +182,8 @@ Nesta fase não meço o VAD; o ponto de decisão para a Fase 1b é que **o orça
 
 - `spikes/SpeechSpike/Package.swift`, `spikes/SpeechSpike/Sources/speech-spike/main.swift` (modos `probe|auth|stream|fast|baseline|tts`)
 - `spikes/SpeechSpike/results/` — `stream-stdout.jsonl`, `fast-stdout.jsonl`, `baseline-stdout.jsonl`, `tts-stdout.jsonl`
-- Áudios e referências (fora do repo): `~/versailles-data/lully/audio/` (80 WAVs), `~/versailles-data/lully/reference.json`
-- Compilar com `swiftc` direto (SwiftPM quebra no sandbox com `sandbox-exec`; fora do sandbox o `swift build` deve funcionar — não testado aqui):
+- Áudios e referências (80 WAVs) ficam fora do repositório
+- Compilar com `swiftc` direto (o `swift build` falha dentro de um sandbox com `sandbox-exec`):
 
 ```bash
 swiftc -O -o spikes/SpeechSpike/.build/speech-spike spikes/SpeechSpike/Sources/speech-spike/main.swift \

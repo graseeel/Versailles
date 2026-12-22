@@ -23,6 +23,12 @@ public final class InvocationPanelWindow {
     private var typingFocusDeadline: Task<Void, Never>?
     /// The last typing-focus line, for the tests.
     private(set) var typingFocusReportForTesting: String?
+    /// How long after losing the keyboard the pill says where it went, if it is still showing.
+    static let keyboardLossWait: Duration = .milliseconds(150)
+    /// Since when this showing of the pill has had the keyboard; nil while it has not taken it.
+    private var keyboardTakenAt: ContinuousClock.Instant?
+    private var keyboardLossObserver: (any NSObjectProtocol)?
+    private var keyboardLossReport: Task<Void, Never>?
 
     public init(model: InvocationPanelModel) {
         self.model = model
@@ -46,6 +52,11 @@ public final class InvocationPanelWindow {
 
     /// `focus`: take the keyboard (typing, or a pill that may be typed into). Without it the pill only shows: the
     /// app in front keeps the keyboard while the person holds the shortcut and talks.
+    /// An open conversation (`InvocationPanelController.isConversing`): the pill has no keyboard, so Escape is
+    /// watched everywhere, and a click elsewhere is the person working, not dismissing it.
+    public var isConversing: @MainActor () -> Bool = { false }
+    private var globalKeyMonitor: Any?
+
     public func show(focus: Bool = true, onKey: @escaping () -> Void, onCancel: @escaping () -> Void) {
         guard !panel.isVisible else { return }
         self.onKey = onKey
@@ -65,7 +76,18 @@ public final class InvocationPanelWindow {
             self?.handle(event) == true ? nil : event
         }
         globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
-            Task { @MainActor in self?.onCancel?() }
+            Task { @MainActor in
+                if self?.isConversing() != true { self?.onCancel?() }
+            }
+        }
+        globalKeyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            // The agent's own Escape ("fechar") is not the person's.
+            guard event.keyCode == 53,
+                  event.cgEvent?.getIntegerValueField(.eventSourceUserData) != CGInputMapping.defaultAgentEventTag
+            else { return }
+            Task { @MainActor in
+                if self?.isConversing() == true { self?.onCancel?() }
+            }
         }
     }
 
@@ -100,6 +122,52 @@ public final class InvocationPanelWindow {
             self?.endTypingFocusReport()
             self?.logTypingFocus(since: requested)
         }
+    }
+
+    /// Logs when the typing pill stops being the key window and still shows a moment later, with the app in front
+    /// then and whether the pill got the keyboard back. Field test 1.6, 21/12/2026: after an @ chip the pill
+    /// no longer got the keys. Closing it (a click elsewhere, Esc, a submission) says nothing.
+    private func watchKeyboardLoss() {
+        guard keyboardLossObserver == nil else { return }
+        keyboardLossObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didResignKeyNotification, object: panel, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.keyboardLost(at: .now) }
+        }
+    }
+
+    private func keyboardLost(at moment: ContinuousClock.Instant) {
+        guard panel.isVisible, keyboardLossReport == nil else { return }
+        let held = keyboardTakenAt.map { $0.duration(to: moment) } ?? .zero
+        keyboardLossReport = Task { [weak self] in
+            do { try await Task.sleep(for: Self.keyboardLossWait) } catch { return }
+            guard let self else { return }
+            self.keyboardLossReport = nil
+            guard self.panel.isVisible else { return }
+            let line = Self.keyboardLossLine(
+                heldMilliseconds: held.components.seconds * 1000 + held.components.attoseconds / 1_000_000_000_000_000,
+                keyAgain: self.panel.isKeyWindow, appActive: NSApp.isActive,
+                anotherWindowIsKey: NSApp.keyWindow.map { $0 !== self.panel } ?? false,
+                front: NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+            )
+            ShortcutTrace.log(line, level: .warning)
+        }
+    }
+
+    private func endKeyboardLossWatch() {
+        if let keyboardLossObserver { NotificationCenter.default.removeObserver(keyboardLossObserver) }
+        keyboardLossObserver = nil
+        keyboardLossReport?.cancel()
+        keyboardLossReport = nil
+        keyboardTakenAt = nil
+    }
+
+    /// Where the keys went when the typing pill lost them, `keyboardLossWait` later.
+    static func keyboardLossLine(
+        heldMilliseconds: Int64, keyAgain: Bool, appActive: Bool, anotherWindowIsKey: Bool, front: String?
+    ) -> String {
+        "typing focus lost: after=\(heldMilliseconds) ms keyAgain=\(keyAgain) appActive=\(appActive) "
+            + "anotherVersaillesWindowIsKey=\(anotherWindowIsKey) front=\(front ?? "?")"
     }
 
     private func endTypingFocusReport() {
@@ -145,6 +213,8 @@ public final class InvocationPanelWindow {
 
     private func takeKeyboard() {
         tookKeyboard = true
+        if keyboardTakenAt == nil { keyboardTakenAt = .now }
+        watchKeyboardLoss()
         NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
         // The panel and its field live for the whole run: the field's own first-show focus happens once, so every
@@ -190,10 +260,13 @@ public final class InvocationPanelWindow {
     /// Hides the pill; returns the app it gave the front back to, if it did.
     private func close() -> NSRunningApplication? {
         endTypingFocusReport()
+        endKeyboardLossWatch()
         if let localMonitor { NSEvent.removeMonitor(localMonitor) }
         if let globalMonitor { NSEvent.removeMonitor(globalMonitor) }
         localMonitor = nil
         globalMonitor = nil
+        if let globalKeyMonitor { NSEvent.removeMonitor(globalKeyMonitor) }
+        globalKeyMonitor = nil
         panel.orderOut(nil)
         let own = ProcessInfo.processInfo.processIdentifier
         let previous = previousApp

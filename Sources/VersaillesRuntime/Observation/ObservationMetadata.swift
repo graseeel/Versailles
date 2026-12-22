@@ -8,6 +8,14 @@ public enum ObservationSettleEvidence: Hashable, Sendable {
     case frameDiff(changeRatio: Double)
     /// A post-action accessibility notification arrived.
     case accessibilityChange(kind: AccessibilityChange.Kind)
+    /// The action's change was heard while it ran and is already in the tree: no need to wait out the ceiling.
+    case heardDuringAction
+    /// An application that announces its changes showed one and went quiet.
+    case quietAfterChange
+    /// After a change, two readings in a row said the same.
+    case sameTwice
+    /// The application just brought forward was in front with its window and focus, the same before and after the reading.
+    case ready
     /// No settlement signal arrived before the configured ceiling.
     case timeout
     /// The calling task was cancelled while waiting.
@@ -22,6 +30,30 @@ public enum ObservationMeasurementKind: String, Hashable, Sendable {
 }
 
 /// Timing and shape measurements for one observation, intended for `bench/LoopLatency`.
+/// What the wait after an action heard and found, for the log: counts, yes or no and a bundle identifier, never
+/// anything read from the screen.
+public struct SettleDiagnostics: Hashable, Sendable {
+    /// Accessibility notifications, and picture frames (all and changed ones), since right before the action when
+    /// the observer was listening, else since the wait began.
+    public var heard: Int
+    public var frames: Int
+    public var movedFrames: Int
+    /// Whether the new tree differs from the one the action was planned on.
+    public var changed: Bool?
+    /// Whether the notifications of the app in front were registered then, and at the end of the wait.
+    public var registeredBefore: Bool?
+    public var registeredAfter: Bool?
+    public var app: String?
+    /// How long registering that app's notifications took, and how long the observation had been on.
+    public var installMs: Int?
+    public var since: Int?
+    /// When the first and the last of those notifications arrived, in milliseconds from the end of the action
+    /// (negative: while it ran), and their kinds, sorted.
+    public var firstMs: Int? = nil
+    public var lastMs: Int? = nil
+    public var kinds: [String] = []
+}
+
 public struct ObservationMeasurement: Hashable, Sendable {
     public var kind: ObservationMeasurementKind
     public var generation: UInt64
@@ -44,6 +76,11 @@ public struct ObservationMeasurement: Hashable, Sendable {
     /// Monotonic instant at which a cached observation was returned. The original operation instants
     /// remain unchanged so consumers can distinguish capture time from reuse time.
     public var reusedAt: ContinuousClock.Instant?
+    /// The tree alone, and what was still waited for after it: the picture and the checks on it.
+    public var treeDuration: Duration?
+    public var pictureWait: Duration?
+    /// Only for the read after an action.
+    public var settleDiagnostics: SettleDiagnostics?
 
     public init(
         kind: ObservationMeasurementKind,
@@ -236,6 +273,22 @@ public struct ObservedHit: Hashable, Sendable {
     }
 }
 
+/// What the wait after an action finds before it is over.
+public enum EarlyReading: Sendable {
+    /// The screen right after the action. It may still change, and nothing may act on it.
+    case screen(ScreenObservation)
+    /// Something announced a change after that reading: it no longer counts.
+    case changed
+}
+
+/// An observer that can hand out the screen while it still waits for it to settle.
+public protocol EarlyReadingObserver: DetailedObserver {
+    /// `reobserveDetailed(after:)`, with at most one `.screen` and one `.changed` on the way. `early` must not block.
+    func reobserveDetailed(
+        after action: Action, early: @escaping @Sendable (EarlyReading) -> Void
+    ) async throws -> ScreenObservation
+}
+
 /// Generation-aware observer surface for the coordinator and composition layer.
 ///
 /// This protocol is the stable integration point for transporting `(ElementID, generation)`
@@ -266,8 +319,25 @@ public protocol DetailedObserver: Observer {
     func currentDetailedObservation() async throws -> ScreenObservation
     /// Invalidates the current generation, waits for settlement and returns a detailed observation.
     func reobserveDetailed(after action: Action) async throws -> ScreenObservation
+    /// The same; without the picture when nothing says a model will look at this screen. The next `currentObservation`
+    /// then reads the screen again, with it.
+    func reobserveDetailed(after action: Action, picture: Bool) async throws -> ScreenObservation
+    /// The same, after `app`, which was already running, was brought forward: the wait also ends once it is ready, that is
+    /// in front with its window and a focus, and still so after the reading. An application with no window yet, or that
+    /// changes it, keeps the whole wait.
+    func reobserveDetailed(after action: Action, picture: Bool, bringing app: AppRef) async throws -> ScreenObservation
     /// Emits measurements intended for the latency bench.
     func measurementEvents() async -> AsyncStream<ObservationMeasurement>
+}
+
+extension DetailedObserver {
+    public func reobserveDetailed(after action: Action, picture: Bool) async throws -> ScreenObservation {
+        try await reobserveDetailed(after: action)
+    }
+
+    public func reobserveDetailed(after action: Action, picture: Bool, bringing app: AppRef) async throws -> ScreenObservation {
+        try await reobserveDetailed(after: action, picture: picture)
+    }
 }
 
 /// Recoverable errors produced by generation-aware element validation.

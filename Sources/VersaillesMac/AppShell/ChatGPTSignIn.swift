@@ -10,11 +10,11 @@ import VersaillesRuntime
 
 // MARK: - Button
 
-/// "Entrar com ChatGPT" / "Conectado · Sair", for the ChatGPT provider in the Texto group.
+/// "Sign In with ChatGPT" / "Connected · Sign Out", for the ChatGPT provider in the Text group.
 /// Place it where the other providers have the API key field.
 struct ChatGPTSignInControl: View {
     let model: ChatGPTSignInModel
-    private let planNotice = "Você está usando seu plano do ChatGPT"
+    private let planNotice = appText("Você está usando seu plano do ChatGPT", "You're using your ChatGPT plan")
     @State private var showPlanNotice = false
     @Environment(\.colorScheme) private var scheme
 
@@ -22,20 +22,20 @@ struct ChatGPTSignInControl: View {
         VStack(alignment: .leading, spacing: 9) {
             switch model.phase {
             case .loading:
-                progress("Verificando conta…")
+                progress(appText("Verificando conta…", "Checking account…"))
             case let .signedOut(lastEmail):
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 8) { signInButtons(hasAccount: lastEmail != nil) }
                     VStack(alignment: .leading, spacing: 6) { signInButtons(hasAccount: lastEmail != nil) }
                 }
-                Text("O login abre no navegador. Use seu plano para gerar texto sem chave de API.")
+                Text(appText("O login abre no navegador. Use seu plano para gerar texto sem chave de API.", "Sign-in opens in your browser. Use your plan to generate text without an API key."))
                     .font(.callout).fixedSize(horizontal: false, vertical: true)
             case .waiting:
                 HStack {
-                    progress("Continue no navegador…")
+                    progress(appText("Continue no navegador…", "Continue in your browser…"))
                     Spacer(minLength: 4)
-                    Button("Cancelar login") { model.cancel() }
-                        .accessibilityLabel("Cancelar login do ChatGPT")
+                    Button(appText("Cancelar login", "Cancel Sign-In")) { model.cancel() }
+                        .accessibilityLabel(appText("Cancelar login do ChatGPT", "Cancel ChatGPT sign-in"))
                 }
             case let .connected(email):
                 HStack(spacing: 9) {
@@ -43,14 +43,14 @@ struct ChatGPTSignInControl: View {
                         .foregroundStyle(Color(dobra: scheme == .dark ? 0x63e4a4 : 0x087542))
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Conectado").font(.headline)
+                        Text(appText("Conectado", "Connected")).font(.headline)
                         if let email {
                             Text(verbatim: email).lineLimit(1).truncationMode(.middle)
                                 .help(email).privacySensitive()
                         }
                     }.accessibilityElement(children: .combine)
                     Spacer(minLength: 4)
-                    Button("Sair") { model.signOut() }.accessibilityLabel("Sair do ChatGPT")
+                    Button(appText("Sair", "Sign Out")) { model.signOut() }.accessibilityLabel(appText("Sair do ChatGPT", "Sign out of ChatGPT"))
                 }
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 10) { usage }
@@ -61,7 +61,7 @@ struct ChatGPTSignInControl: View {
                 SetupWarning(message: message)
             }
             if case .signedOut = model.phase {
-                Link("Disponível para planos elegíveis do ChatGPT", destination: ChatGPTSubscriptionError.eligibilityURL)
+                Link(appText("Disponível para planos elegíveis do ChatGPT", "Available for eligible ChatGPT plans"), destination: ChatGPTSubscriptionError.eligibilityURL)
                     .font(.callout).buttonStyle(.link)
             }
         }
@@ -82,11 +82,11 @@ struct ChatGPTSignInControl: View {
     }
 
     @ViewBuilder private func signInButtons(hasAccount: Bool) -> some View {
-        Button(model.message == nil ? "Entrar com ChatGPT" : "Tente de novo") {
+        Button(model.message == nil ? appText("Entrar com ChatGPT", "Sign In with ChatGPT") : appText("Tente de novo", "Try Again")) {
             model.signIn(newAccount: model.retryNewAccount)
         }.buttonStyle(SetupButtonStyle(prominent: true))
         if hasAccount {
-            Button(model.retryNewAccount ? "Usar conta anterior" : "Usar outra conta") {
+            Button(model.retryNewAccount ? appText("Usar conta anterior", "Use Previous Account") : appText("Usar outra conta", "Use Another Account")) {
                 model.signIn(newAccount: !model.retryNewAccount)
             }
         }
@@ -96,16 +96,18 @@ struct ChatGPTSignInControl: View {
         if showPlanNotice {
             Text(planNotice).fontWeight(.medium).fixedSize(horizontal: false, vertical: true)
         }
-        Link("Gerenciar uso", destination: ChatGPTSubscriptionError.manageUsageURL).buttonStyle(.link)
+        Link(appText("Gerenciar uso", "Manage Usage"), destination: ChatGPTSubscriptionError.manageUsageURL).buttonStyle(.link)
     }
 
     private var announcement: String {
         if let message = model.message { return message }
         switch model.phase {
-        case .loading: return "Verificando conta do ChatGPT."
-        case .signedOut: return "ChatGPT desconectado. Entrar com ChatGPT."
-        case .waiting: return "Continue o login do ChatGPT no navegador."
-        case let .connected(email): return email.map { "ChatGPT conectado como \($0)." } ?? "ChatGPT conectado."
+        case .loading: return appText("Verificando conta do ChatGPT.", "Checking ChatGPT account.")
+        case .signedOut: return appText("ChatGPT desconectado. Entrar com ChatGPT.", "ChatGPT disconnected. Sign in with ChatGPT.")
+        case .waiting: return appText("Continue o login do ChatGPT no navegador.", "Continue the ChatGPT sign-in in your browser.")
+        case let .connected(email):
+            return email.map { appText("ChatGPT conectado como \($0).", "ChatGPT connected as \($0).") }
+                ?? appText("ChatGPT conectado.", "ChatGPT connected.")
         }
     }
 }
@@ -126,7 +128,7 @@ final class ChatGPTSignInModel {
         return false
     }
 
-    /// Outcome worth telling the person, in pt-BR. Never contains codes or tokens.
+    /// Outcome worth telling the person, in their language. Never contains codes or tokens.
     private(set) var message: String?
 
     private let defaults: UserDefaults
@@ -186,7 +188,7 @@ final class ChatGPTSignInModel {
         retryNewAccount = false
         start(phase: .loading) { [session, weak self] in
             if try await !session.signOut() {
-                self?.message = "Você saiu neste Mac, mas o ChatGPT não confirmou o encerramento. Se quiser garantir, desconecte o Versailles nos ajustes do ChatGPT."
+                self?.message = appText("Você saiu neste Mac, mas o ChatGPT não confirmou o encerramento. Se quiser garantir, desconecte o Versailles nos ajustes do ChatGPT.", "You signed out on this Mac, but ChatGPT didn't confirm it. To be sure, disconnect Versailles in ChatGPT's settings.")
             }
             return try await session.account()
         }
@@ -414,10 +416,10 @@ final class LoopbackCallbackListener: @unchecked Sendable {
     func callback(where isExpected: @Sendable ([URLQueryItem]) -> Bool) async throws -> [URLQueryItem] {
         for await request in requests {
             if isExpected(request.callback) {
-                await respond(200, "Tudo certo. Pode fechar esta página e voltar ao Versailles.", on: request.connection)
+                await respond(200, appText("Tudo certo. Pode fechar esta página e voltar ao Versailles.", "All set. You can close this page and return to Versailles."), on: request.connection)
                 return request.callback
             }
-            await respond(400, "Este pedido de login não é válido.", on: request.connection)
+            await respond(400, appText("Este pedido de login não é válido.", "This sign-in request isn't valid."), on: request.connection)
         }
         throw ChatGPTSignInError.cancelled
     }
@@ -471,7 +473,7 @@ final class LoopbackCallbackListener: @unchecked Sendable {
               // In a form-encoded query "+" is a space; an encoded plus arrives as %2B.
               let target = URLComponents(string: line[1].replacingOccurrences(of: "+", with: "%20")),
               target.path == path else {
-            Task { await respond(404, "Página não encontrada.", on: connection) }
+            Task { await respond(404, appText("Página não encontrada.", "Page not found."), on: connection) }
             return
         }
         received.yield(Request(callback: target.queryItems ?? [], connection: connection))
@@ -479,7 +481,7 @@ final class LoopbackCallbackListener: @unchecked Sendable {
 
     private func respond(_ status: Int, _ text: String, on connection: NWConnection) async {
         let page = """
-        <!doctype html><html lang="pt-BR"><meta charset="utf-8"><title>Versailles</title>\
+        <!doctype html><html lang="\(appText("pt-BR", "en"))"><meta charset="utf-8"><title>Versailles</title>\
         <body style="font:17px -apple-system,sans-serif;margin:20vh auto;max-width:28em;text-align:center">\
         <p>\(text)</p></body></html>
         """

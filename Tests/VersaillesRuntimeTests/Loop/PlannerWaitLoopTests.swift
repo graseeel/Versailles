@@ -13,7 +13,10 @@ import VersaillesTestSupport
 struct PlannerWaitLoopTests {
     private static let limit: Duration = .milliseconds(300)
 
-    private static func engine(_ model: ScriptedTextModel, clock: TextModelWaitClock = .continuous) -> TurnRouterEngine {
+    /// `limit` is short only for the test that hangs, on its own clock. The others get an answer, which on the real
+    /// clock must never be late, however loaded the machine is.
+    private static func engine(_ model: ScriptedTextModel, clock: TextModelWaitClock = .continuous,
+                               limit: Duration = .seconds(60)) -> TurnRouterEngine {
         var engine = TurnRouterEngine(
             fastPath: FastPathEngine(appResolver: InstalledAppsCatalog(initialApps: [
                 InstalledApp(displayName: "Ardia", bundleID: "dev.test.ardia", path: "/Applications/Ardia.app"),
@@ -21,7 +24,7 @@ struct PlannerWaitLoopTests {
             ])),
             generator: model
         )
-        engine.textModelWait = TextModelWaitLimits(firstText: limit, betweenText: limit)
+        engine.textModelWait = TextModelWaitLimits(firstText: limit, betweenText: limit, firstTextBeforeNewTry: limit)
         engine.textModelWaitClock = clock
         return engine
     }
@@ -52,29 +55,27 @@ struct PlannerWaitLoopTests {
         await harness.overlay.states.filter { $0.0 == .error }.compactMap(\.1)
     }
 
-    @Test("Log 18:41 t=213799: the app opens, the model stays silent, the pill says it took too long")
+    @Test("Log 18:41 t=213799: the app opens, the model stays silent twice, the pill says it did not answer in time")
     func silentModelAfterTheOpeningEndsWithTheReason() async {
         // The limit runs on a clock the test moves: the turn ends when time reaches it, not when a loaded
         // machine happens to. Time moves only while the watchdog and the model are both asleep.
+        // The opening ran, but nothing of the model's answer did, so the round gets its one new try (the
+        // opening is in the history it is asked with, and is not done again). Silent again: the plain sentence.
         let clock = ManualWaitClock()
         let model = ScriptedTextModel(rounds: [[.hang]], sleep: { try await clock.sleep(for: $0) })
-        let harness = LoopTestHarness(router: Self.router(Self.engine(model, clock: clock.waitClock)))
+        let harness = LoopTestHarness(router: Self.router(Self.engine(model, clock: clock.waitClock, limit: Self.limit)))
 
         await clock.run(isQuiet: { true }) {
             await harness.coordinator.runTurn(transcript: Self.typed(Self.ardiaRequest))
             #expect(await waitUntil { await harness.coordinator.state == .error })
         }
 
-        // Past the limit by at most one recheck of the watchdog.
-        #expect(clock.elapsed >= Self.limit && clock.elapsed <= Self.limit + TextModelWait.recheck)
+        // Each call past the limit by at most one recheck of the watchdog.
+        #expect(clock.elapsed >= Self.limit * 2 && clock.elapsed <= (Self.limit + TextModelWait.recheck) * 2)
         #expect(await harness.executor.executedSteps.map(\.action) == Self.ardiaLocalSteps)
-        let expected = SpokenMessages.textModelFailure(
-            TextModelTimedOut(phase: .firstText, limit: Self.limit, providerName: "QuebraGalho")
-        )
-        #expect(await errorMessages(harness) == [expected].compactMap { $0 })
-        #expect(expected?.contains("demorou demais para responder") == true
-            || expected?.contains("took too long to answer") == true)
-        #expect(await waitUntil { model.cancelledRequests == 1 })
+        #expect(model.requestCount == 2)
+        #expect(await errorMessages(harness) == [TextModelRetry.lateAgainMessage()])
+        #expect(await waitUntil { model.cancelledRequests == 2 })
         await harness.coordinator.stop()
     }
 
@@ -121,57 +122,58 @@ struct PlannerWaitLoopTests {
         await harness.coordinator.stop()
     }
 
-    /// The loop's own share of the gap between two visible actions, with a model that answers at once:
-    /// observe again, build the prompt, parse, gate and hand the step over. The model's own time (1.9 s for
-    /// muse-ember-1.1 through QuebraGalho with reasoning "low", measured 20/12/2026) comes on top.
-    @Test("The loop adds little between the opening and the model's first action")
+    /// Between two visible actions the loop only works: it observes again, builds the prompt, parses, gates and
+    /// hands the step over. It waits for nothing. The model answers at once here and the clocks never move, so a
+    /// wait on one of them keeps the turn from ending; a wait written straight on the real clock is found in the
+    /// sources. No limit on the time the work takes: that depends on the machine. (The model's own time comes on
+    /// top: 1.9 s for muse-ember-1.1 through QuebraGalho with reasoning "low", measured 20/12/2026.)
+    @Test("The loop adds no wait between the opening and the model's first action", .timeLimit(.minutes(2)))
     func loopOverheadBetweenActionsIsSmall() async throws {
         let model = ScriptedTextModel(rounds: [
             [.text("open-url https://www.youtube.com/results?search_query=Clair+de+Lune+Debussy\n")],
             [.text("done\n")],
         ])
-        let times = TimeLog()
-        let executor = FakeStepExecutor(customHandler: { step in
-            times.started(step.action)
-            defer { times.finished(step.action) }
-            return ActionExecutionResult(step: step, outcome: .success, duration: .zero, effectApplied: true)
-        })
-        let harness = LoopTestHarness(router: Self.router(Self.engine(model)), executor: executor)
+        let modelClock = ManualWaitClock()
+        let harness = LoopTestHarness(router: Self.router(Self.engine(model, clock: modelClock.waitClock)))
 
-        await harness.coordinator.runTurn(transcript: Self.typed(Self.ardiaRequest))
-        #expect(await waitUntil { await harness.coordinator.state == .idle })
-
-        let actions = await harness.executor.executedSteps.map(\.action)
-        #expect(actions.count == 3)
-        let gap = try #require(times.gapBeforeModelStep())
-        #expect(gap < .milliseconds(250), "loop overhead between actions: \(gap)")
-        #expect(await errorMessages(harness).isEmpty)
+        let turn = Task { await harness.coordinator.runTurn(transcript: Self.typed(Self.ardiaRequest)) }
+        let ended = await waitUntil {
+            let actions = await harness.executor.executedSteps.count
+            let state = await harness.coordinator.state
+            return actions == 3 && state == .idle
+        }
+        #expect(ended, "waiting: \(harness.time.sleeperCount) on the loop's clock, \(modelClock.sleeperCount) on the model's")
         await harness.coordinator.stop()
-    }
-}
+        if ended { await turn.value } else { turn.cancel() }
 
-/// When each fake action started and finished.
-final class TimeLog: @unchecked Sendable {
-    private let lock = NSLock()
-    private var starts: [ContinuousClock.Instant] = []
-    private var ends: [ContinuousClock.Instant] = []
-
-    func started(_ action: Action) { lock.withLock { starts.append(.now) } }
-    func finished(_ action: Action) { lock.withLock { ends.append(.now) } }
-
-    /// From the end of the last local step (the YouTube search page, direct writing) to the model's first action.
-    func gapBeforeModelStep() -> Duration? {
-        lock.withLock {
-            guard ends.count >= 2, starts.count >= 3 else { return nil }
-            return ends[1].duration(to: starts[2])
-        }
+        #expect(await errorMessages(harness).isEmpty)
+        #expect(try Self.waitsOnTheRealClock() == [
+            // Bounds how long the whole page is read; a reading that is done does not wait for it.
+            "SessionCoordinator.swift: try? await Task.sleep(for: limit)",
+            // Listens for sound while a question waits for its answer: beside the loop, never between two actions.
+            "SpokenApproval.swift: while !Task.isCancelled, await self?.read() != nil { try? await Task.sleep(for: Self.interval) }",
+            // The real clock behind the model's waits, plain and on time, which the test above replaces.
+            "TextModelWait.swift: sleep: { try await Task.sleep(until: $0, clock: .continuous) },",
+            "TextModelWait.swift: sleepOnTime: { try await Task.sleep(until: $0, tolerance: .milliseconds(2), clock: .continuous) }",
+        ], "a new wait in the loop must go through a clock a test can hold")
     }
 
-    /// From the end of the first action to the start of the second.
-    func gapBetweenFirstTwo() -> Duration? {
-        lock.withLock {
-            guard ends.count >= 1, starts.count >= 2 else { return nil }
-            return ends[0].duration(to: starts[1])
+    /// Lines of the loop and the routing that sleep on the real clock.
+    private static func waitsOnTheRealClock() throws -> [String] {
+        var root = URL(fileURLWithPath: #filePath)
+        for _ in 0..<4 { root.deleteLastPathComponent() }
+        var found: [String] = []
+        for folder in ["Loop", "Routing"] {
+            let directory = root.appendingPathComponent("Sources/VersaillesRuntime/\(folder)")
+            for name in try FileManager.default.subpathsOfDirectory(atPath: directory.path) where name.hasSuffix(".swift") {
+                let source = try String(contentsOf: directory.appendingPathComponent(name), encoding: .utf8)
+                for line in source.split(whereSeparator: \.isNewline) {
+                    let code = line.trimmingCharacters(in: .whitespaces)
+                    let sleeps = ["Task.sleep", "Thread.sleep", "usleep(", "asyncAfter"].contains { code.contains($0) }
+                    if sleeps, !code.hasPrefix("//") { found.append("\(name): \(code)") }
+                }
+            }
         }
+        return found.sorted()
     }
 }

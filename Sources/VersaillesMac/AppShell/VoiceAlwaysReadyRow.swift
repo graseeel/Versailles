@@ -8,13 +8,10 @@ struct VoiceAlwaysReadyCopy: Equatable, Sendable {
     let detail: String
 
     init(preferredLanguages: [String] = Locale.preferredLanguages) {
-        if SpokenMessages.isPortuguese(preferredLanguages) {
-            title = "Manter a voz sempre pronta"
-            detail = "Responde mais rápido ao apertar o atalho, mas ocupa cerca de 1,3 GB de memória o tempo todo."
-        } else {
-            title = "Keep voice always ready"
-            detail = "Responds faster when you press the shortcut, but uses about 1.3 GB of memory all the time."
-        }
+        title = appText("Manter a voz sempre pronta", "Keep voice always ready", preferredLanguages: preferredLanguages)
+        detail = appText("Responde mais rápido ao apertar o atalho, mas ocupa cerca de 1,3 GB de memória o tempo todo.",
+                         "Responds faster when you press the shortcut, but uses about 1.3 GB of memory all the time.",
+                         preferredLanguages: preferredLanguages)
     }
 }
 
@@ -47,19 +44,32 @@ struct VoiceAlwaysReadyRow: View {
 
     var body: some View {
         let copy = VoiceAlwaysReadyCopy(preferredLanguages: preferredLanguages)
+        SettingSwitchRow(title: copy.title, detail: copy.detail, isOn: keepLoaded, disabled: disabled, onChange: onChange)
+    }
+}
+
+/// A switch in Settings with its explanation below the title.
+struct SettingSwitchRow: View {
+    let title: String
+    let detail: String
+    let isOn: Bool
+    let disabled: Bool
+    let onChange: @MainActor (Bool) -> Void
+
+    var body: some View {
         HStack(spacing: 12) {
-            Toggle(isOn: Binding(get: { keepLoaded }, set: onChange)) {
+            Toggle(isOn: Binding(get: { isOn }, set: onChange)) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(copy.title).font(.headline)
-                    Text(copy.detail)
+                    Text(title).font(.headline)
+                    Text(detail)
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .toggleStyle(SetupSwitch())
-            .accessibilityLabel(copy.title)
-            .accessibilityHint(Text(copy.detail))
+            .accessibilityLabel(title)
+            .accessibilityHint(Text(detail))
             .disabled(disabled)
             .opacity(disabled ? 0.5 : 1)
             Spacer(minLength: 0)

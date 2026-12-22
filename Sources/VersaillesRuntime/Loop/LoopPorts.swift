@@ -49,17 +49,90 @@ public struct ObservationUpdate: Sendable {
 public protocol Observer: Sendable {
     /// Warms up accessibility reading and active screen capture when listening starts.
     func beginActiveObservation() async
+    /// The same, and whether to read the screen ahead: not when the request's own words say a light reading is enough,
+    /// which the whole one would only hold up.
+    func beginActiveObservation(readingAhead: Bool) async
     /// Relaxes observation back to idle mode when a turn ends.
     func endActiveObservation() async
     /// Captures the current accessibility snapshot and optional screen frame.
     func currentObservation() async throws -> ObservationUpdate
+    /// Asked right before an action that stays on its screen, so the next re-observation also counts what changed
+    /// while it ran.
+    func listenBeforeAction() async
     /// Re-observes the screen after executing an action.
     func reobserve(after action: Action) async throws -> ObservationUpdate
+    /// The same; without the picture when nothing says a model will look at this screen.
+    func reobserve(after action: Action, picture: Bool) async throws -> ObservationUpdate
+    /// The screen as it is this instant, with no wait for it to settle: for watching something arrive.
+    func readNow() async throws -> ObservationUpdate
+    /// Before a step that needs no element of the screen: a cheap check, repeated, that `app` is in front with a
+    /// window and, to type, that a text field that is not a password has the focus. No tree is read. Nil when the
+    /// observer cannot tell, and the screen is re-observed as usual.
+    func readiness(of app: AppRef, forTyping: Bool) async -> StepReadiness?
+    /// How the screen is right before the last action of a request. Nil when the observer cannot tell.
+    func watchBeforeAction(on target: ElementID?) async -> ScreenWatch?
+    /// Waits for the first sign that something changed since then, at most the usual ceiling. Nil when nothing did.
+    func firstChange(since watch: ScreenWatch) async -> ScreenChangeSign?
+    /// The application in front, its window and the focus, read once and without the tree. Nil for whatever a decision
+    /// may hang on (a system dialog, a password field in focus, no window): the screen is then read in full.
+    func glance() async -> ObservationUpdate?
+    /// The window in front and only the controls of the page it shows, with no picture (`ScreenNeed.controls`). Nil when
+    /// the observer has none, or has the whole screen at hand: that one is then used.
+    func controls() async -> ObservationUpdate?
+    /// `controls`, read now whatever is at hand: something the screen read before does not show was just brought up.
+    func controlsNow() async -> ObservationUpdate?
+    /// The application in front and where its window is, as the system knows them, with nothing asked of the application:
+    /// for when it does not answer `glance` in time. Nil when the observer cannot tell.
+    func frontNow() async -> ObservationUpdate?
+    /// The whole screen with no picture (`ScreenNeed.tree`). Nil when the observer has none, or has the screen at hand.
+    func tree() async -> ObservationUpdate?
+    /// Reads the screen again while the person is still saying a request, so that the request finds it read. False when it
+    /// had just been read, or is being read. An observer that keeps no reading does nothing.
+    func readWhileSpeaking() async -> Bool
+    /// Asked right before the picture of `update` leaves the Mac: false when another application came to the front
+    /// or the focus went into a secure field since. The tree is sent either way, only without the picture.
+    func mayStillSendPicture(of update: ObservationUpdate) async -> Bool
+}
+
+public enum StepReadiness: Sendable {
+    /// What the gate judges the next step against: the application, its window and the focused element, no values.
+    case ready(ObservationUpdate)
+    /// Not by the usual ceiling: the screen is read as it is.
+    case notReady
 }
 
 public extension Observer {
+    func readiness(of app: AppRef, forTyping: Bool) async -> StepReadiness? { nil }
+    func watchBeforeAction(on target: ElementID?) async -> ScreenWatch? { nil }
+    func firstChange(since watch: ScreenWatch) async -> ScreenChangeSign? { nil }
+    func glance() async -> ObservationUpdate? { nil }
+    func controls() async -> ObservationUpdate? { nil }
+    func controlsNow() async -> ObservationUpdate? { nil }
+    func frontNow() async -> ObservationUpdate? { nil }
+    func reobserve(after action: Action, picture: Bool) async throws -> ObservationUpdate { try await reobserve(after: action) }
+    func tree() async -> ObservationUpdate? { nil }
+    func beginActiveObservation(readingAhead: Bool) async { await beginActiveObservation() }
+    func readWhileSpeaking() async -> Bool { false }
+    func readNow() async throws -> ObservationUpdate { try await reobserve(after: .wait(milliseconds: 0)) }
     func beginActiveObservation() async {}
+    func listenBeforeAction() async {}
     func endActiveObservation() async {}
+    /// Default for observers that take no picture of the real screen.
+    func mayStillSendPicture(of update: ObservationUpdate) async -> Bool { true }
+}
+
+/// The question a picture of the screen carries with it to the point where it is sent (`Observer.mayStillSendPicture`).
+/// Two are equal when they are about the same routing of the same reading.
+public struct ScreenPictureCheck: Hashable, Sendable {
+    private let id = UUID()
+    private let ask: @Sendable () async -> Bool
+
+    public init(_ ask: @escaping @Sendable () async -> Bool) { self.ask = ask }
+
+    public func maySend() async -> Bool { await ask() }
+
+    public static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
+    public func hash(into hasher: inout Hasher) { hasher.combine(id) }
 }
 
 /// Context passed to `TurnRouter` when speculating, routing, or continuing a planner loop.
@@ -87,6 +160,22 @@ public struct RoutingContext: Sendable {
     /// builder uses to omit placeholder/help text. `nil` when unknown -- never borrowed from
     /// another observation.
     public var observationMetadata: ObservationMetadata?
+    /// What the loop tells the text model about its previous answer in this round (an unreadable step, and the
+    /// steps after it the loop kept). Written by the loop from the parser's own words, never from screen or
+    /// request text; nil on every ordinary round.
+    public var plannerNote: String? = nil
+    /// The canonical line of the last scroll of an earlier turn, only while `ScrollFollowUp.window` has not
+    /// passed since it ran: "mais", "more" then scroll again. Nil otherwise, and on every round after the first.
+    public var recentScrollLine: String? = nil
+    /// Whether another process is sending sound out, read for a play or pause only; nil when not asked or unknown.
+    public var audioPlaying: Bool? = nil
+    /// The speech a partial belongs to, however many requests are said in it: paid drafts are counted by it. Nil when
+    /// nobody says; each final then ends one.
+    public var speech: UUID? = nil
+    /// Asked before `screenImage` is sent anywhere; nil when there is nothing to ask.
+    public var pictureCheck: ScreenPictureCheck? = nil
+    /// The answer already asked for on the screen right after the last action (`EarlyRoundPlanning`).
+    public var earlyRound: EarlyPlannerRound? = nil
 
     public init(
         snapshot: AccessibilitySnapshot? = nil,
@@ -127,6 +216,9 @@ public enum TurnRoute: Sendable {
     case planner(stream: AsyncThrowingStream<PlannedStep, Error>)
     /// Utterance was not addressed to the agent or requires no action.
     case ignore
+    /// One step repeated until the person stops it ("continua rolando pra baixo até eu falar pare"): run by
+    /// `ContinuousActionRunner`, each step through the same gate and executor as any other.
+    case continuous(ContinuousActionRequest)
 }
 
 /// Routes transcripts to local FastPath, decision batch, streaming planner, or ignore.
@@ -138,6 +230,8 @@ public protocol TurnRouter: Sendable {
     /// Speculates over a volatile (partial) transcript. Must never execute actions.
     /// Returns the prepared payload to be handed back to `route` for the same final turn.
     func speculate(transcript: Transcript, context: RoutingContext) async -> PreparedRoute?
+    /// The person gave up the words being said: ends whatever was started for them, network calls included, now.
+    func cancelSpeculation() async
     /// Decides the route for a final transcript and produces steps or a planner stream.
     ///
     /// This legacy overload remains the source-compatible requirement during the RT3/RT4
@@ -165,6 +259,7 @@ public extension TurnRouter {
         _ = context
         return nil
     }
+    func cancelSpeculation() async {}
     func route(
         transcript: Transcript,
         context: RoutingContext,
@@ -229,8 +324,17 @@ public struct StepGateContext: Sendable {
     /// The person's own words for this turn (never screen text). The safety gate applies the confirmation
     /// preferences of Ajustes to a planner step only when these words ask for that kind of action.
     public var userRequestText: String?
+    /// The turn those words belong to: one request releases one action of its kind (`RequestLedger`). Without it
+    /// nothing is counted.
+    public var turnID: UUID?
+    /// Who may have said those words: the person, or possibly a video (`Transcript.speaker(soundPlaying:)`).
+    public var speaker: RequestSpeaker
     /// The enrichment's web-page signal (`StepGateContextEnrichment.isWebPage`).
     public var isWebPage: Bool
+    /// The application in front is the one this request opened (`SessionCoordinator`, never the model).
+    public var frontApplicationWasOpenedByThisRequest = false
+    /// A password manager or a terminal was in front in the last minute (`TargetContext.followsSensitiveApplication`).
+    public var followsSensitiveApplication = false
     /// Legacy surface hints (default `false`). The coordinator never sets them; the official
     /// `SafetyStepGate` ORs them conservatively with its own raw-fact derivation. Kept so the
     /// official gate compiles against this port until Runtime/Safety drops the legacy path.
@@ -274,10 +378,14 @@ public struct StepGateContext: Sendable {
         resolvedApplicationDisplayName: String? = nil,
         applicationNameFromUserRequest: Bool = false,
         userRequestText: String? = nil,
+        turnID: UUID? = nil,
+        speaker: RequestSpeaker = .person,
         isWebPage: Bool = false
     ) {
+        self.speaker = speaker
         self.isWebPage = isWebPage
         self.userRequestText = userRequestText
+        self.turnID = turnID
         self.snapshot = snapshot
         self.focusedApp = focusedApp
         self.elementOwner = elementOwner
@@ -395,6 +503,37 @@ public protocol StepExecutor: Sendable {
         approvedApplication: AppRef?,
         openURLWith: AppRef?
     ) async -> ActionExecutionResult
+    /// The same, and for a scroll without a target the point the wheel goes to: `approvedTarget` is then the
+    /// area chosen for it, which needs no keyboard focus.
+    func executeStep(
+        _ step: ActionStep,
+        approvedTarget: ScreenElement?,
+        approvedDropTarget: ScreenElement?,
+        approvedApplication: AppRef?,
+        openURLWith: AppRef?,
+        scrollPoint: Point?
+    ) async -> ActionExecutionResult
+    /// The same, for a step with none after it: comes back once the action went out, and the drawn cursor ends its trip
+    /// behind. `pointerGone` says when it is off the screen.
+    func executeLastStep(
+        _ step: ActionStep,
+        approvedTarget: ScreenElement?,
+        approvedDropTarget: ScreenElement?,
+        approvedApplication: AppRef?,
+        openURLWith: AppRef?,
+        scrollPoint: Point?
+    ) async -> ActionExecutionResult
+    /// Returns once no drawn cursor is left from an earlier step: asked before the safety check of the next one.
+    func pointerGone() async
+    /// Where the pointer is and what the screens show, to choose where a scroll goes.
+    func pointerSurroundings() async -> PointerSurroundings
+    /// Whether a continuous scroll goes on by `glide` after a first whole step.
+    var glidesScrolls: Bool { get }
+    /// One more small turn of the wheel where the last whole step turned it. `checksWindow`: only while the window of
+    /// `app` is still the one there. False when nothing was sent.
+    func glide(dx: Double, dy: Double, at point: Point, in app: AppRef, checksWindow: Bool) async -> Bool
+    /// Whether the wheel at `point` still reaches `area`: the check of a whole step, with nothing sent.
+    func wheelReaches(_ area: ScreenElement, at point: Point) async -> Bool
     func resetInterruptState() async
     func stopMonitoring()
 }
@@ -423,9 +562,84 @@ public extension StepExecutor {
             approvedApplication: approvedApplication
         )
     }
+
+    /// Default for executors that choose no point of their own.
+    func executeStep(
+        _ step: ActionStep,
+        approvedTarget: ScreenElement?,
+        approvedDropTarget: ScreenElement?,
+        approvedApplication: AppRef?,
+        openURLWith: AppRef?,
+        scrollPoint: Point?
+    ) async -> ActionExecutionResult {
+        await executeStep(
+            step, approvedTarget: approvedTarget, approvedDropTarget: approvedDropTarget,
+            approvedApplication: approvedApplication, openURLWith: openURLWith
+        )
+    }
+
+    /// Default for executors that draw no cursor.
+    func executeLastStep(
+        _ step: ActionStep,
+        approvedTarget: ScreenElement?,
+        approvedDropTarget: ScreenElement?,
+        approvedApplication: AppRef?,
+        openURLWith: AppRef?,
+        scrollPoint: Point?
+    ) async -> ActionExecutionResult {
+        await executeStep(
+            step, approvedTarget: approvedTarget, approvedDropTarget: approvedDropTarget,
+            approvedApplication: approvedApplication, openURLWith: openURLWith, scrollPoint: scrollPoint
+        )
+    }
+
+    func pointerGone() async {}
+
+    func pointerSurroundings() async -> PointerSurroundings { PointerSurroundings() }
+
+    /// Default for executors that only run whole steps.
+    var glidesScrolls: Bool { false }
+    func glide(dx: Double, dy: Double, at point: Point, in app: AppRef, checksWindow: Bool) async -> Bool { false }
+    func wheelReaches(_ area: ScreenElement, at point: Point) async -> Bool { false }
 }
 
 extension ActionExecutor: StepExecutor {}
+
+/// The microphone opened only to hear a stop phrase, or a change of direction, while a continuous action runs.
+///
+/// Recognition runs on this Mac, with no model and no network; nothing heard is published, journaled or routed,
+/// and nothing but a `ContinuousVoiceCommand` (a stop, `StopPhrases`, or a direction) ever comes out.
+/// `StopOnlyListener` conforms.
+public protocol StopOnlyListening: Sendable {
+    /// Opens the microphone for those commands. The stream yields each one heard and finishes when listening
+    /// ends: at `close()`, or because it was lost and could not come back. Never throws: when the microphone cannot
+    /// open, the stream is already finished.
+    func open(locale: String) async -> AsyncStream<ContinuousVoiceCommand>
+    /// The same, saying what runs meanwhile. By default nothing changes.
+    func open(locale: String, during activity: StopListeningActivity) async -> AsyncStream<ContinuousVoiceCommand>
+    /// Whether it really hears now. False when the microphone or the recognizer could not open.
+    var isListening: Bool { get async }
+    /// When the name before the last answer was first heard; nil when it is not known.
+    var answerBegan: ContinuousClock.Instant? { get async }
+    /// Closes the microphone and ends the stream. Idempotent, also while `open` is still under way.
+    func close() async
+}
+
+/// What runs while the stop-only microphone is open.
+public enum StopListeningActivity: Hashable, Sendable {
+    /// A continuous scroll: a stop or a direction, and in doubt a stop.
+    case scroll
+    /// A request: only a stop, and only when it is one, because giving up a request in the middle costs more.
+    case request
+}
+
+extension StopOnlyListening {
+    public var answerBegan: ContinuousClock.Instant? { get async { nil } }
+
+    public func open(locale: String, during activity: StopListeningActivity) async -> AsyncStream<ContinuousVoiceCommand> {
+        await open(locale: locale)
+    }
+}
 
 /// Voice I/O port consumed by `SessionCoordinator`.
 ///

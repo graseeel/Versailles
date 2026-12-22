@@ -1,16 +1,28 @@
-import Foundation
+import AppKit
 import VersaillesCore
+import VersaillesRuntime
+
+/// Read once: the pill redraws many times a second.
+private enum DobraTitles {
+    static let idle = appText("Pronto", "Ready")
+    static let listening = appText("Ouvindo", "Listening")
+    static let thinking = appText("Pensando", "Thinking")
+    static let acting = appText("Agindo", "Working")
+    static let awaitingConfirmation = appText("Confirmação", "Confirmation")
+    static let interrupted = appText("Interrompido", "Interrupted")
+    static let error = appText("Erro", "Error")
+}
 
 extension AgentState {
     package var dobraTitle: String {
         switch self {
-        case .idle: "Pronto"
-        case .listening: "Ouvindo"
-        case .thinking: "Pensando"
-        case .acting: "Agindo"
-        case .awaitingConfirmation: "Confirmação"
-        case .interrupted: "Interrompido"
-        case .error: "Erro"
+        case .idle: DobraTitles.idle
+        case .listening: DobraTitles.listening
+        case .thinking: DobraTitles.thinking
+        case .acting: DobraTitles.acting
+        case .awaitingConfirmation: DobraTitles.awaitingConfirmation
+        case .interrupted: DobraTitles.interrupted
+        case .error: DobraTitles.error
         }
     }
 
@@ -42,6 +54,19 @@ struct DobraLayout {
         availableWidth = 2 * min(middle - screen.minX, screen.maxX - middle) - 16
     }
 
+    /// A pill wide enough for the two lines of an error or a question, at the smallest size its face shrinks them to.
+    static func messageWidth(_ message: String, controls: PillControls, least: CGFloat, most: CGFloat = 640) -> CGFloat {
+        let font = NSFont.systemFont(ofSize: 15 * 0.85, weight: .semibold)
+        let line = ceil(font.ascender - font.descender + font.leading)
+        // The mark, the paddings and the buttons, with a little to spare.
+        let around = 88 + controls.width
+        return stride(from: least, to: most, by: 10).first { width in
+            let room = CGSize(width: width - around, height: .greatestFiniteMagnitude)
+            return (message as NSString).boundingRect(
+                with: room, options: .usesLineFragmentOrigin, attributes: [.font: font]).height <= 2 * line + 1
+        } ?? most
+    }
+
     // AppKit's origin is the bottom left of the primary display, even on other screens.
     static func convert(_ rect: Rect, primaryTop: CGFloat) -> CGRect? {
         guard rect.minX.isFinite, rect.minY.isFinite, rect.maxX.isFinite, rect.maxY.isFinite,
@@ -67,24 +92,40 @@ struct DobraMotion {
     let opening: Bool
     let closing: Bool
     let reduced: Bool
+    /// The height the pill comes from: an answer of several lines is taller than the other states.
+    var fromHeight: CGFloat = 56
+    /// When this motion was asked for: `start` is earlier when it goes on from a drop already on screen.
+    var asked: TimeInterval?
+    /// How visible the pill and its words were then: whatever interrupts them goes on from there.
+    var fromOpacity: Double?
+    var fromContent = 1.0
+    /// Fades where the capsule is, without the drop: "Pensando" takes the place of the pill that listened.
+    var inPlace = false
+    /// The width the words were laid out for. A pill that closes while still opening is narrower than its words.
+    var faceWidth: CGFloat?
+    var contentWidth: CGFloat { faceWidth ?? (closing ? fromWidth : toWidth) }
     var duration: TimeInterval { reduced ? 0.16 : closing ? 0.657 : opening ? 0.85 : 0.38 }
 
     /// Seconds from `start` until the pill's text reaches full readability.
     var readableDelay: TimeInterval {
         if closing { return 0 }
-        if reduced { return 0.16 }
+        if reduced || inPlace { return 0.16 }
         return opening ? 0.62 : 0.16
     }
 
     // Resume from the visible drop when a new state or a dismissal interrupts the pull.
     static func transition(from previous: Self?, at now: Double, width: CGFloat,
-                           closing: Bool, reduced: Bool) -> Self {
+                           closing: Bool, reduced: Bool, inPlace: Bool = false) -> Self {
         let frame = previous?.frame(at: now)
         let drop = reduced ? nil : frame?.dropTime
         let opening = !closing && (previous == nil || drop != nil)
         let elapsed = drop.map { closing ? 0.265 + (0.49 - $0) / 1.25 : $0 } ?? 0
         return Self(start: now - elapsed, fromWidth: opening ? 56 : frame?.width ?? 56,
-                    toWidth: closing ? 56 : width, opening: opening, closing: closing, reduced: reduced)
+                    toWidth: closing ? 56 : width, opening: opening, closing: closing, reduced: reduced,
+                    asked: now, fromOpacity: drop == nil ? frame?.opacity : nil, fromContent: frame?.contentOpacity ?? 1,
+                    // A drop on screen is never swapped for a fade.
+                    inPlace: inPlace && !reduced && drop == nil && (opening || closing),
+                    faceWidth: closing ? previous?.contentWidth : nil)
     }
 
     struct Frame {
@@ -96,6 +137,21 @@ struct DobraMotion {
         var dropTime: Double?
         var opacity: Double
         var contentOpacity: Double
+    }
+
+    /// The height goes back to the capsule's together with the width, before the drop goes up.
+    func height(at now: TimeInterval) -> CGFloat {
+        guard fromHeight != 56, !(reduced && closing) else { return fromHeight }
+        guard !reduced else { return 56 }
+        guard closing else { return 56 + (fromHeight - 56) * (1 - Self.ease((now - start) / 0.24)) }
+        return 56 + (fromHeight - 56) * (1 - Self.ease(shrinkingTime(at: now) / 0.2))
+    }
+
+    static let contentFade: TimeInterval = 0.1
+
+    /// Closing, the capsule keeps its size until its words are nearly gone.
+    private func shrinkingTime(at now: TimeInterval) -> TimeInterval {
+        max(0, now - (asked ?? start) - 0.05 * fromContent)
     }
 
     static func ease(_ value: Double) -> Double {
@@ -116,18 +172,25 @@ struct DobraMotion {
             return Frame(width: closing ? fromWidth : toWidth, dropTime: nil,
                          opacity: closing ? 1 - fade : fade, contentOpacity: 1)
         }
+        let fade = Self.ease(t / 0.16)
+        if inPlace {
+            return Frame(width: closing ? fromWidth : toWidth, dropTime: nil,
+                         opacity: closing ? (fromOpacity ?? 1) * (1 - fade) : fade, contentOpacity: closing ? fromContent : 1)
+        }
         let drop = closing ? 0.49 - max(0, t - 0.265) * 1.25 : opening ? t : 0.49
-        let age = opening ? t - 0.42 : t
+        let age = opening ? t - 0.42 : closing ? shrinkingTime(at: now) : t
         // Start spreading before landing. Taper the residual spring displacement
         // to zero with zero velocity before the timeline stops.
-        let spring = Self.spring(age, response: opening ? 0.41281 : 0.32,
-                                 damping: opening ? 0.96 : 0.84)
+        let spring = Self.spring(age, response: opening ? 0.41281 : closing ? 0.28 : 0.32,
+                                 damping: opening ? 0.96 : closing ? 0.9 : 0.84)
         let settle = opening ? Self.ease((t - 0.64) / (duration - 0.64)) : (t >= duration ? 1.0 : 0.0)
         let progress = spring + (1 - spring) * settle
         let width = fromWidth + (toWidth - fromWidth) * progress
+        // A capsule caught half faded in (a very short "Pensando") goes on to full from there.
+        let shown = opening || closing ? 1 : (fromOpacity ?? 1) + (1 - (fromOpacity ?? 1)) * fade
         return Frame(width: max(56, width), dropTime: drop < 0.49 ? max(0, drop) : nil,
-                     opacity: Self.ease((drop - 0.305) / 0.185),
-                     contentOpacity: closing ? 1 - Self.ease(t / 0.12) : Self.ease(age / (opening ? readableDelay - 0.42 : 0.16)))
+                     opacity: shown * Self.ease((drop - 0.305) / 0.185),
+                     contentOpacity: closing ? fromContent * (1 - Self.ease((now - (asked ?? start)) / Self.contentFade)) : Self.ease(age / (opening ? readableDelay - 0.42 : 0.16)))
     }
 }
 

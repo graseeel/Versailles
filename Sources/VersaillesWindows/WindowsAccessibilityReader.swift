@@ -2,15 +2,17 @@ import Foundation
 import WinSDK
 import VersaillesCore
 import VersaillesPlatform
+import CWinNative
 import CWinUIA
 
 /// UI Automation reader on Windows, over the CWinUIA COM bridge.
 ///
 /// Element ids are UIA runtime ids joined with commas, stable for the
 /// element's lifetime, so `pin` re-resolves the same element and checks it
-/// with `ElementIdentity` exactly like the macOS reader. Password elements
-/// carry subrole `secureTextField`, which the Runtime surface classifier
-/// recognizes. `changes(for:)` is backed by the CWinUIA WinEvent watcher.
+/// with `ElementIdentity` exactly like the macOS reader. Roles and subroles
+/// are given by the names macOS uses (`AXWebArea`, `AXSecureTextField`...):
+/// the portable code reads tabs, pages, dialogs and secret fields by them.
+/// `changes(for:)` is backed by the CWinUIA WinEvent watcher.
 public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked Sendable {
     private struct ElementJSON: Decodable {
         var id: String
@@ -30,21 +32,34 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
         var help: String?
         var selected: Bool?
         var actions: [String]?
+        var framework: String
+        var automationID: String
+        /// The root of a web page; `value` is its address.
+        var web: Bool
+        var dialog: Bool
+        var scrolls: Bool
+        var multiline: Bool
+        var toggle: Int?
+        /// Value, minimum and maximum.
+        var range: [Double]?
 
         enum CodingKeys: String, CodingKey {
             case id, name, role, rect, enabled, focusable, focused, offscreen, password, value, depth, parent, pid
-            case help, selected, actions
+            case help, selected, actions, framework, web, dialog, scrolls, multiline, toggle, range
+            case automationID = "automation_id"
             case className = "class_name"
         }
     }
 
     private struct SnapshotJSON: Decodable {
         var truncated: Bool
+        var offscreenLeftOut: Bool
         var focusedId: String?
         var elements: [ElementJSON]
 
         enum CodingKeys: String, CodingKey {
             case truncated, elements
+            case offscreenLeftOut = "offscreen_left_out"
             case focusedId = "focused_id"
         }
     }
@@ -149,15 +164,19 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
         if let rootWindow {
             jsonText = Self.string(from: versailles_uia_snapshot_for_window(
                 uintptr_t(bitPattern: UnsafeRawPointer(rootWindow.handle)),
-                Int32(max(1, query.maxElements)),
-                Int32(max(0, query.maxDepth)),
-                query.interactiveOnly ? 1 : 0
+                Int32(clamping: max(1, query.maxElements)),
+                Int32(clamping: max(0, query.maxShownInPage ?? 0)),
+                Int32(clamping: max(0, query.maxDepth)),
+                query.interactiveOnly ? 1 : 0,
+                query.includeOffscreen ? 1 : 0
             ))
         } else {
             jsonText = Self.string(from: versailles_uia_snapshot_desktop(
-                Int32(max(1, query.maxElements)),
-                Int32(max(0, query.maxDepth)),
-                query.interactiveOnly ? 1 : 0
+                Int32(clamping: max(1, query.maxElements)),
+                Int32(clamping: max(0, query.maxShownInPage ?? 0)),
+                Int32(clamping: max(0, query.maxDepth)),
+                query.interactiveOnly ? 1 : 0,
+                query.includeOffscreen ? 1 : 0
             ))
         }
         guard let jsonText, let data = jsonText.data(using: .utf8),
@@ -167,14 +186,12 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
             throw VersaillesError.system(operation: "uia.snapshot", code: 0)
         }
 
-        var processNames: [Int: String] = [:]
+        var apps: [Int: AppRef] = [:]
         func appForPid(_ pid: Int) -> AppRef {
-            if let cached = processNames[pid] {
-                return AppRef(bundleID: nil, name: cached, pid: Int32(pid))
-            }
-            let name = processExecutableName(pid: Int32(pid)) ?? "pid-\(pid)"
-            processNames[pid] = name
-            return AppRef(bundleID: nil, name: name, pid: Int32(pid))
+            if let cached = apps[pid] { return cached }
+            let app = processAppRef(pid: Int32(pid))
+            apps[pid] = app
+            return app
         }
 
         var elements = decoded.elements.enumerated().map { index, element in
@@ -188,38 +205,38 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
             _ = index
         }
         if !query.includeOffscreen {
-            elements = elements.filter { element in
-                !(decoded.elements.first(where: { $0.id == element.id.rawValue })?.offscreen ?? false)
-            }
+            elements = zip(elements, decoded.elements).filter { !$1.offscreen }.map(\.0)
         }
         if let roles = query.roles {
             elements = elements.filter { roles.contains($0.role) }
         }
-        let truncated = decoded.truncated || elements.count != decoded.elements.count
 
         let rootPid = decoded.elements.first?.pid ?? Int(rootWindow?.pid ?? 0)
         let app = query.app ?? appForPid(rootPid)
-        return AccessibilitySnapshot(
+        var snapshot = AccessibilitySnapshot(
             app: app,
             windowTitle: rootWindow?.title,
             elements: elements,
             capturedAt: Date(),
-            truncated: truncated,
+            truncated: decoded.truncated,
             focusedElement: decoded.focusedId.map(ElementID.init(rawValue:))
         )
+        snapshot.offscreenLeftOut = decoded.offscreenLeftOut
+        return snapshot
     }
 
     public func element(at point: Point) async throws -> ScreenElement? {
         guard point.x.isFinite, point.y.isFinite, abs(point.x) <= 1_000_000_000, abs(point.y) <= 1_000_000_000 else {
             return nil
         }
+        versailles_win_ui_let_input_through()
         guard let text = Self.string(from: versailles_uia_element_from_point(Int32(point.x), Int32(point.y))),
               let data = text.data(using: .utf8),
               let decoded = try? JSONDecoder().decode(ElementJSON.self, from: data) else {
             return nil
         }
         return buildElement(decoded, id: ElementID(rawValue: decoded.id), parent: nil, appForPid: { pid in
-            AppRef(bundleID: nil, name: processExecutableName(pid: Int32(pid)) ?? "pid-\(pid)", pid: Int32(pid))
+            processAppRef(pid: Int32(pid))
         })
     }
 
@@ -235,7 +252,7 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
             throw ApprovedElementError.vanished(approved.id)
         }
         let live = buildElement(decoded, id: approved.id, parent: approved.parent, appForPid: { pid in
-            AppRef(bundleID: nil, name: processExecutableName(pid: Int32(pid)) ?? "pid-\(pid)", pid: Int32(pid))
+            processAppRef(pid: Int32(pid))
         })
         if let attribute = ElementIdentity.mismatch(approved: approved, live: live) {
             throw ApprovedElementError.changed(approved.id, attribute: attribute)
@@ -277,6 +294,62 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
         }
     }
 
+    public func select(_ element: ElementID) async throws {
+        switch versailles_uia_perform(element.rawValue, "AXSelect") {
+        case 0: return
+        case 3: throw AccessibilityActionError.unconfirmed(element, action: "AXSelect")
+        default: throw VersaillesError.unsupported("This element cannot be selected")
+        }
+    }
+
+    public var readsWrittenFields: Bool { true }
+
+    public func readWrittenField(_ element: ScreenElement) async throws -> WrittenFieldReading {
+        guard let live = Self.decode(versailles_uia_element_by_runtime_id(element.id.rawValue)) else {
+            throw ApprovedElementError.vanished(element.id)
+        }
+        return .reading(rawRole: Self.rawRole(of: live), subrole: Self.subrole(of: live), value: live.value,
+                        isFocused: live.focused)
+    }
+
+    public func focusedElementNow(in app: AppRef) async throws -> ScreenElement? {
+        guard let focused = await focusedElement(), focused.app?.pid == app.pid else { return nil }
+        return focused
+    }
+
+    public func focusedElementBeside(_ approved: ScreenElement) async throws -> ScreenElement? {
+        guard let focused = await focusedElement(), focused.app?.pid == approved.app?.pid,
+              versailles_uia_same_window(approved.id.rawValue, focused.id.rawValue) != 0 else { return nil }
+        return focused
+    }
+
+    /// `approved` may be gone, and then nothing tells which window it was in: only the same element or one beside it counts.
+    public func pinFocused(inWindowOf approved: ScreenElement) async throws -> ScreenElement? {
+        guard let focused = try await focusedElementBeside(approved),
+              !WrittenFieldReading.isSecure(rawRole: focused.rawRole, subrole: focused.subrole),
+              !WrittenFieldReading.isMasked(focused.value) else { return nil }
+        return focused
+    }
+
+    public func windowInFront(of app: AppRef, at point: Point?) async -> Rect? {
+        guard let window = foregroundWindow(), window.pid == app.pid else { return nil }
+        if let point {
+            guard point.x.isFinite, point.y.isFinite, abs(point.x) < 1e9, abs(point.y) < 1e9 else { return nil }
+            versailles_win_ui_let_input_through()
+            guard let hit = WindowFromPoint(POINT(x: LONG(point.x), y: LONG(point.y))),
+                  let root = GetAncestor(hit, UINT(GA_ROOT)), handleValue(root) == handleValue(window.handle) else { return nil }
+        }
+        return window.frame
+    }
+
+    /// The address and the title of the page a browser shows, for the safety gate. Never part of a snapshot.
+    static func page(of app: AppRef) -> (url: URL, title: String)? {
+        guard let window = largestVisibleWindow(pid: app.pid),
+              let page = decode(versailles_uia_page_address(uintptr_t(bitPattern: UnsafeRawPointer(window.handle)))),
+              let url = page.value.flatMap(URL.init(string:)), url.scheme != nil else { return nil }
+        return (url, page.name)
+    }
+
     public func focus(_ element: ElementID) async throws {
         switch versailles_uia_set_focus(element.rawValue) {
         case 0:
@@ -312,13 +385,9 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
     /// The element holding keyboard focus right now, or nil when UIA reports
     /// none.
     public func focusedElement() async -> ScreenElement? {
-        guard let text = Self.string(from: versailles_uia_focused_element()),
-              let data = text.data(using: .utf8),
-              let decoded = try? JSONDecoder().decode(ElementJSON.self, from: data) else {
-            return nil
-        }
+        guard let decoded = Self.decode(versailles_uia_focused_element()) else { return nil }
         return buildElement(decoded, id: ElementID(rawValue: decoded.id), parent: nil, appForPid: { pid in
-            AppRef(bundleID: nil, name: processExecutableName(pid: Int32(pid)) ?? "pid-\(pid)", pid: Int32(pid))
+            processAppRef(pid: Int32(pid))
         })
     }
 
@@ -329,12 +398,12 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
             app: app, maxElements: 400, maxDepth: 12, interactiveOnly: false, includeOffscreen: false
         )) else { return [] }
         return snapshot.elements.compactMap { element in
-            element.subrole == "secureTextField" ? element.frame : nil
+            element.subrole == "AXSecureTextField" ? element.frame : nil
         }
     }
 
     private func appRef(pid: Int32, fallbackName: String) -> AppRef {
-        AppRef(bundleID: nil, name: processExecutableName(pid: pid) ?? (fallbackName.isEmpty ? "pid-\(pid)" : fallbackName), pid: pid)
+        processAppRef(pid: pid, fallbackName: fallbackName)
     }
 
     private func buildElement(_ element: ElementJSON, id: ElementID, parent: ElementID?, appForPid: (Int) -> AppRef) -> ScreenElement {
@@ -342,14 +411,19 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
             guard rect.count == 4 else { return nil }
             return Rect(x: rect[0], y: rect[1], width: rect[2], height: rect[3])
         }
-        return ScreenElement(
+        // A slider's own number, with its ends; what it shows in words ("1:23") goes apart.
+        let range = element.role == "Slider" ? element.range.flatMap { $0.count == 3 ? $0 : nil } : nil
+        // The page's address is private and is not text on the screen: it is read apart (`page(of:)`).
+        let value = element.password || element.web ? nil
+            : range.map { String($0[0]) } ?? element.toggle.map(String.init) ?? element.value
+        var built = ScreenElement(
             id: id,
-            role: Self.role(forControlTypeName: element.role),
-            rawRole: element.role,
-            subrole: element.password ? "secureTextField" : nil,
+            role: Self.role(of: element),
+            rawRole: Self.rawRole(of: element),
+            subrole: Self.subrole(of: element),
             title: element.name.isEmpty ? nil : element.name,
             label: nil,
-            value: element.password ? nil : element.value,
+            value: value,
             placeholder: nil,
             help: (element.help?.isEmpty == false) ? element.help : nil,
             frame: frame,
@@ -361,9 +435,71 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
             depth: element.depth,
             app: appForPid(element.pid)
         )
+        if let range {
+            (built.minValue, built.maxValue) = (range[1], range[2])
+            built.valueDescription = element.value
+        }
+        return built
     }
 
-    private static func role(forControlTypeName name: String) -> ElementRole {
+    private static func rawRole(of element: ElementJSON) -> String {
+        rawRole(controlType: element.role, isPage: element.web, isMultiline: element.multiline, scrolls: element.scrolls)
+    }
+
+    /// The macOS name of what a UI Automation control type is.
+    static func rawRole(controlType: String, isPage: Bool = false, isMultiline: Bool = false, scrolls: Bool = false) -> String {
+        switch controlType {
+        case "Document": isPage ? "AXWebArea" : "AXTextArea"
+        case "Edit": isMultiline ? "AXTextArea" : "AXTextField"
+        case "Group", "Pane", "Custom": scrolls ? "AXScrollArea" : "AXGroup"
+        case "Button": "AXButton"
+        case "SplitButton": "AXMenuButton"
+        case "Hyperlink": "AXLink"
+        case "CheckBox": "AXCheckBox"
+        case "RadioButton", "TabItem": "AXRadioButton"
+        case "Tab": "AXTabGroup"
+        case "Menu": "AXMenu"
+        case "MenuBar": "AXMenuBar"
+        case "MenuItem": "AXMenuItem"
+        case "ToolBar": "AXToolbar"
+        case "Tree": "AXOutline"
+        case "List": "AXList"
+        case "DataGrid", "Table": "AXTable"
+        case "ListItem", "DataItem", "TreeItem": "AXRow"
+        case "Header", "HeaderItem": "AXCell"
+        case "Image": "AXImage"
+        case "Text": "AXStaticText"
+        case "Window": "AXWindow"
+        case "ComboBox": "AXComboBox"
+        case "Slider": "AXSlider"
+        case "Spinner": "AXIncrementor"
+        case "ScrollBar": "AXScrollBar"
+        case "ProgressBar": "AXProgressIndicator"
+        case "ToolTip": "AXHelpTag"
+        default: "AXUnknown"
+        }
+    }
+
+    private static func subrole(of element: ElementJSON) -> String? {
+        if element.password { return "AXSecureTextField" }
+        if element.role == "TabItem" { return "AXTabButton" }
+        if element.dialog { return element.role == "Window" ? "AXDialog" : "AXApplicationDialog" }
+        // Only the system draws these: a page can give its own button any identifier.
+        guard element.role == "Button", element.framework == "Win32" else { return nil }
+        return ["Close": "AXCloseButton", "Minimize": "AXMinimizeButton", "Maximize": "AXZoomButton",
+                "Restore": "AXZoomButton"][element.automationID]
+    }
+
+    private static func role(of element: ElementJSON) -> ElementRole {
+        switch rawRole(of: element) {
+        case "AXWebArea": .other
+        case "AXTextArea": .textArea
+        case "AXScrollArea": .scrollArea
+        default: role(forControlTypeName: element.role)
+        }
+    }
+
+    static func role(forControlTypeName name: String) -> ElementRole {
         switch name {
         case "Button": return .button
         case "Hyperlink": return .link
@@ -376,7 +512,9 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
         case "MenuBar": return .menuBar
         case "ToolBar": return .toolbar
         case "Tree": return .list
-        case "TabItem", "Tab": return .tab
+        case "TabItem": return .tab
+        // The strip that holds the tabs is not one of them.
+        case "Tab": return .group
         case "List", "DataGrid": return .list
         case "ListItem", "DataItem", "HeaderItem", "TreeItem": return .row
         case "Table": return .list
@@ -388,9 +526,12 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
         case "SplitButton": return .popUpButton
         case "ComboBox": return .comboBox
         case "Slider": return .slider
-        case "ScrollBar": return .scrollArea
         default: return .other
         }
+    }
+
+    private static func decode(_ json: UnsafeMutablePointer<CChar>?) -> ElementJSON? {
+        string(from: json).flatMap { try? JSONDecoder().decode(ElementJSON.self, from: Data($0.utf8)) }
     }
 
     private static func string(from pointer: UnsafeMutablePointer<CChar>?) -> String? {
@@ -413,8 +554,8 @@ private final class ChangeEventBox: @unchecked Sendable {
     private let continuation: AsyncStream<AccessibilityChange>.Continuation
     private let isOwnWindow: @Sendable (Int32) -> Bool
     private let scopedApp: AppRef?
-    /// pid -> exe name cache; only touched on the hook thread.
-    private var appNames: [Int32: String] = [:]
+    /// Only touched on the hook thread.
+    private var apps: [Int32: AppRef] = [:]
 
     init(
         continuation: AsyncStream<AccessibilityChange>.Continuation,
@@ -464,12 +605,10 @@ private final class ChangeEventBox: @unchecked Sendable {
 
     private func appRef(forPid pid: Int32) -> AppRef? {
         if let scopedApp { return scopedApp }
-        if let name = appNames[pid] {
-            return AppRef(bundleID: nil, name: name, pid: pid)
-        }
-        let name = processExecutableName(pid: pid) ?? "pid-\(pid)"
-        appNames[pid] = name
-        return AppRef(bundleID: nil, name: name, pid: pid)
+        if let app = apps[pid] { return app }
+        let app = processAppRef(pid: pid)
+        apps[pid] = app
+        return app
     }
 
     /// Stops the WinEvent watcher and releases the unmanaged retain. Runs

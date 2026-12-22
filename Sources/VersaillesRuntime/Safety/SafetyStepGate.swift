@@ -43,8 +43,16 @@ public struct SafetyStepGateInput: Sendable {
     public var applicationNameFromUserRequest: Bool
     /// The person's own words for this turn, for the confirmation preferences.
     public var userRequestText: String?
+    /// The turn of those words (`StepGateContext.turnID`).
+    public var turnID: UUID?
+    /// Who may have said those words (`StepGateContext.speaker`).
+    public var speaker: RequestSpeaker
     /// The enrichment's web-page signal: fields there count as connected even without an address.
     public var isWebPage: Bool
+    /// `StepGateContext.frontApplicationWasOpenedByThisRequest`.
+    public var frontApplicationWasOpenedByThisRequest = false
+    /// `StepGateContext.followsSensitiveApplication`.
+    public var followsSensitiveApplication = false
 
     public init(
         snapshot: AccessibilitySnapshot? = nil,
@@ -68,10 +76,14 @@ public struct SafetyStepGateInput: Sendable {
         resolvedApplicationDisplayName: String? = nil,
         applicationNameFromUserRequest: Bool = false,
         userRequestText: String? = nil,
+        turnID: UUID? = nil,
+        speaker: RequestSpeaker = .person,
         isWebPage: Bool = false
     ) {
+        self.speaker = speaker
         self.isWebPage = isWebPage
         self.userRequestText = userRequestText
+        self.turnID = turnID
         self.snapshot = snapshot
         self.observationMetadata = observationMetadata
         self.focusedApp = focusedApp
@@ -132,15 +144,20 @@ public struct SafetyStepGate: StepGate {
     /// The confirmation tab of Ajustes, read at every evaluation so a change applies to the next step.
     public let preferencesStore: any ConfirmationPreferencesStore
     private let requestFactory: ConfirmationRequestFactory
+    private let requestLedger = RequestLedger()
     private let redactor: PrivacyRedactor
+    /// Gets one line when the gate asks or refuses (`SafetyLogFormatter.decisionLine`).
+    private let diagnostics: (@Sendable (String) -> Void)?
 
     public init(
         safetyGate: SafetyGate = SafetyGate(),
         taintTracker: TaintTracker = TaintTracker(),
         confirmationTimeout: Duration? = nil,
         ownProcessIdentity: AgentProcessIdentity = AgentProcessIdentity(),
-        preferencesStore: any ConfirmationPreferencesStore = UserDefaultsConfirmationPreferencesStore()
+        preferencesStore: any ConfirmationPreferencesStore = UserDefaultsConfirmationPreferencesStore(),
+        diagnostics: (@Sendable (String) -> Void)? = nil
     ) {
+        self.diagnostics = diagnostics
         self.preferencesStore = preferencesStore
         self.safetyGate = safetyGate
         self.taintTracker = taintTracker
@@ -163,7 +180,7 @@ public struct SafetyStepGate: StepGate {
             containsScreenReadText: context.containsScreenReadText,
             screenTextSource: context.screenTextSource
         )
-        let input = SafetyStepGateInput(
+        var input = SafetyStepGateInput(
             snapshot: context.snapshot,
             observationMetadata: metadata,
             focusedApp: context.focusedApp,
@@ -185,9 +202,26 @@ public struct SafetyStepGate: StepGate {
             resolvedApplicationDisplayName: context.resolvedApplicationDisplayName,
             applicationNameFromUserRequest: context.applicationNameFromUserRequest,
             userRequestText: context.userRequestText,
+            turnID: context.turnID,
+            speaker: context.speaker,
             isWebPage: context.isWebPage
         )
+        input.frontApplicationWasOpenedByThisRequest = context.frontApplicationWasOpenedByThisRequest
+        input.followsSensitiveApplication = context.followsSensitiveApplication
         return await evaluate(step: step, input: input)
+    }
+
+    /// Whether a page holds `element`; true too when nothing in the snapshot holds it, since then nobody knows.
+    private static func isInsidePage(_ element: ScreenElement?, in snapshot: AccessibilitySnapshot?) -> Bool {
+        guard let element, let elements = snapshot?.elements, let place = elements.firstIndex(where: { $0.id == element.id }) else { return true }
+        // Containment is the preorder and the depth, which hold when a holder in between was left out.
+        var depth = element.depth, isHeld = false
+        for holder in elements[..<place].reversed() where holder.depth < depth {
+            if holder.rawRole == "AXWebArea" { return true }
+            depth = holder.depth
+            isHeld = true
+        }
+        return !isHeld
     }
 
     /// Evaluates one step against the decided raw-fact input shape.
@@ -305,7 +339,7 @@ public struct SafetyStepGate: StepGate {
         let isPasswordManagerSurface = SurfaceClassifier.isPasswordManagerSurface(app: elementOwner)
             || SurfaceClassifier.isPasswordManagerSurface(app: surfaceApp)
 
-        let target = TargetContext(
+        var target = TargetContext(
             app: elementOwner ?? surfaceApp,
             windowTitle: input.snapshot?.windowTitle,
             url: targetURL,
@@ -322,6 +356,10 @@ public struct SafetyStepGate: StepGate {
             focusedElementFrame: focusedElementFrame,
             isWebPage: input.isWebPage
         )
+        target.wasOpenedByThisRequest = input.frontApplicationWasOpenedByThisRequest
+        target.followsSensitiveApplication = input.followsSensitiveApplication
+        target.isInsidePage = input.isWebPage && Self.isInsidePage(element, in: input.snapshot)
+        target.dialogText = input.snapshot.flatMap { DialogText.around(element, in: $0) }
         let safetyContext = SafetyContext(
             target: target,
             clipboard: input.clipboard,
@@ -329,12 +367,29 @@ public struct SafetyStepGate: StepGate {
             now: input.now
         )
 
-        let evaluation = safetyGate.evaluate(step: step, context: safetyContext, taint: taint,
-            bundleIdentifier: input.resolvedApplicationBundleID,
-            applicationDisplayName: input.resolvedApplicationDisplayName,
-            applicationNameFromUserRequest: input.applicationNameFromUserRequest,
-            asksBefore: preferencesStore.load().asksBefore,
-            requestText: input.userRequestText)
+        let asksBefore = preferencesStore.load().asksBefore
+        let evaluate = { (requestText: String?) in
+            safetyGate.evaluate(step: step, context: safetyContext, taint: taint,
+                bundleIdentifier: input.resolvedApplicationBundleID,
+                applicationDisplayName: input.resolvedApplicationDisplayName,
+                applicationNameFromUserRequest: input.applicationNameFromUserRequest,
+                asksBefore: asksBefore,
+                requestText: requestText,
+                speaker: input.speaker)
+        }
+        var evaluation = evaluate(input.userRequestText)
+        if evaluation.verdict == .allow, step.origin == .planner, let turnID = input.turnID {
+            // Allowed only because the person asked: the words release one action of the kind, not several.
+            let unasked = evaluate(nil)
+            if unasked.verdict == .confirm,
+               await !requestLedger.covers(step, context: safetyContext, unasked: unasked, turnID: turnID,
+                                           requestText: input.userRequestText) {
+                evaluation = unasked
+            }
+        }
+        if evaluation.verdict != .allow {
+            diagnostics?(SafetyLogFormatter.decisionLine(for: evaluation, step: step, element: element))
+        }
         switch evaluation.verdict {
         case .allow:
             return .allow

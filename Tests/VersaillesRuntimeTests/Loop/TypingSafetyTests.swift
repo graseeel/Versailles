@@ -158,7 +158,7 @@ struct TextWithoutApplicationTests {
             let refusal = try #require(StepRefusal.check(action, target: field, application: LoopTestFixtures.sampleApp))
             #expect(refusal.reason == "No application known for the approved field")
             #expect(refusal.userMessage.contains("app"))
-            #expect(refusal.userMessage.hasPrefix("Não sei"))
+            #expect(refusal.userMessage.hasPrefix(appText("Não sei", "I don't know")))
         }
     }
 

@@ -62,11 +62,21 @@ struct OpenApplicationConfirmationTests {
     // MARK: Still confirmed
 
     @Test func plannerOpenWithHighInjectionScoreIsBlocked() {
-        // Opening an app right after suspicious screen text is an absolute block.
+        // Opening an app right after suspicious screen text is an absolute block, unless the person named
+        // that other app themselves (see `plannerOpenOfAnotherAppThePersonNamedIsNotBlockedBySuspiciousText`).
         let result = evaluate("Calculadora", origin: .planner, bundleIdentifier: "com.apple.calculator",
-                              fromUser: true, injection: 0.9)
+                              fromUser: false, injection: 0.9)
         #expect(result.verdict == .block)
         #expect(result.reasons.contains(.suspiciousScreenText))
+    }
+
+    @Test func plannerOpenOfAnotherAppThePersonNamedIsNotBlockedBySuspiciousText() {
+        // L7: the page is still on the screen, and the person asks for something unrelated in another app.
+        // The block is for steps that act on the page or its app; it asks before opening, never refuses.
+        let result = evaluate("Calculadora", origin: .planner, bundleIdentifier: "com.apple.calculator",
+                              fromUser: true, injection: 0.9)
+        #expect(result.verdict != .block, "\(result.verdict) \(result.reasons)")
+        #expect(!result.reasons.contains(.suspiciousScreenText))
     }
 
     @Test func plannerOpenOfInstalledAppThePersonDidNotNameIsAllowed() {
@@ -92,7 +102,7 @@ struct OpenApplicationConfirmationTests {
         let result = gate.evaluate(step: step, context: SafetyContext(target: frontmost, now: now), taint: .clean,
                                    bundleIdentifier: "com.ardia.browser", applicationDisplayName: "Ardia")
         #expect(result.verdict == .confirm)
-        #expect(result.summary == "Abrir o app Ardia?")
+        #expect(result.summary == localizedText("Abrir o app Ardia?", "Open the app Ardia?"))
         #expect(!result.sessionRememberAllowed)
     }
 
@@ -156,11 +166,11 @@ struct OpenApplicationConfirmationTests {
                               rationale: ApplicationClarification.rationale, origin: .planner)
         let result = gate.evaluate(step: step, context: SafetyContext(target: frontmost, now: now), taint: .clean,
                                    bundleIdentifier: "com.apple.calculator")
-        #expect(result.summary == "Abrir o app Calculadora?")
-        #expect(result.summary.contains("Calculadora"))
+        #expect(result.summary == localizedText("Abrir o app Calculadora?", "Open the app Calculator?"))
+        #expect(result.summary.contains(localizedText("Calculadora", "Calculator")))
         #expect(!result.summary.contains("Finder"))
         #expect(!result.summary.contains("com.apple.calculator"))
-        #expect(!result.summary.contains(" em "))
+        #expect(!result.summary.contains(localizedText(" em ", " in ")))
     }
 
     @Test func catalogDisplayNameWinsOverBundleIdentifier() {
@@ -172,7 +182,7 @@ struct OpenApplicationConfirmationTests {
 
     @Test func bareBundleIdentifierWithoutKnownNameIsNotShown() {
         let result = evaluate("com.example.unknownapp", origin: .user, bundleIdentifier: nil)
-        #expect(result.summary.contains("abrir um app"))
+        #expect(result.summary.contains(localizedText("abrir um app", "open an app")))
         #expect(!result.summary.contains("com.example"))
         #expect(!result.summary.contains("Finder"))
     }
@@ -181,6 +191,6 @@ struct OpenApplicationConfirmationTests {
         #expect(SafetyTextAnalysis.isBundleIdentifierLike("com.apple.calculator"))
         #expect(!SafetyTextAnalysis.isBundleIdentifierLike("Safari"))
         #expect(!SafetyTextAnalysis.isBundleIdentifierLike("Ajustes do Sistema"))
-        #expect(SafetyTextAnalysis.openApplicationDescription(name: "Safari", displayName: nil) == "abrir o app Safari")
+        #expect(SafetyTextAnalysis.openApplicationDescription(name: "Safari", displayName: nil, preferredLanguages: ["pt-BR"]) == "abrir o app Safari")
     }
 }

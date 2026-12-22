@@ -8,6 +8,8 @@ import VersaillesRuntime
 /// Rules for a recorded shortcut. Pure, so tests can drive them without a window.
 @MainActor
 enum ShortcutRules {
+    /// The space bar, as keycaps and VoiceOver name it.
+    nonisolated static let space = appText("Espaço", "Space")
     /// The modifiers a shortcut can carry. Caps Lock and the numeric-pad flag are ignored on purpose.
     static let relevant = ModifierChord.relevant
     private static let trigger: NSEvent.ModifierFlags = [.control, .option, .command]
@@ -22,16 +24,16 @@ enum ShortcutRules {
 
         var message: String {
             switch self {
-            case .needsModifier: "Use Command, Option ou Control com uma tecla, ou duas modificadoras juntas, como Fn + Control. Só F1 a F20 servem sozinhas."
-            case .fnNeedsModifiers: "O Fn só funciona junto de outras modificadoras, como Fn + Control."
-            case .reserved: "Esse atalho é reservado pelo macOS. Escolha outro."
-            case .unsupportedKey: "Essa tecla não funciona em atalhos. Tente outra."
-            case .invalid: "Esse atalho não é válido. Tente outro."
-            case .inUse: "Esse atalho já está em uso por outro app"
-            case .takenElsewhere: "O macOS ou outro app já usa essa combinação. Escolha outra."
-            case .needsInputMonitoring: "Esse atalho precisa do Monitoramento de Entrada. Libere no passo Permissões."
-            case .saveFailed: "Não foi possível salvar o atalho. Tente de novo."
-            case .previousLost: "Outro app tomou o atalho anterior. Grave um novo."
+            case .needsModifier: appText("Use Command, Option ou Control com uma tecla, ou duas modificadoras juntas, como Fn + Control. Só F1 a F20 servem sozinhas.", "Use Command, Option, or Control with a key, or two modifier keys together, such as Fn + Control. Only F1 to F20 work on their own.")
+            case .fnNeedsModifiers: appText("O Fn só funciona junto de outras modificadoras, como Fn + Control.", "Fn only works together with other modifier keys, such as Fn + Control.")
+            case .reserved: appText("Esse atalho é reservado pelo macOS. Escolha outro.", "macOS reserves that shortcut. Choose another.")
+            case .unsupportedKey: appText("Essa tecla não funciona em atalhos. Tente outra.", "That key doesn't work in shortcuts. Try another.")
+            case .invalid: appText("Esse atalho não é válido. Tente outro.", "That shortcut isn't valid. Try another.")
+            case .inUse: appText("Esse atalho já está em uso por outro app", "Another app is already using that shortcut")
+            case .takenElsewhere: appText("O macOS ou outro app já usa essa combinação. Escolha outra.", "macOS or another app already uses that combination. Choose another.")
+            case .needsInputMonitoring: appText("Esse atalho precisa da permissão \(OnboardingStrings.permissionName(.inputMonitoring)). Libere em Permissões.", "That shortcut needs \(OnboardingStrings.permissionName(.inputMonitoring)). Allow it in Permissions.")
+            case .saveFailed: appText("Não foi possível salvar o atalho. Tente de novo.", "Couldn't save the shortcut. Try again.")
+            case .previousLost: appText("Outro app tomou o atalho anterior. Grave um novo.", "Another app took the previous shortcut. Record a new one.")
             }
         }
     }
@@ -125,6 +127,16 @@ enum ShortcutRules {
         return out
     }
 
+    /// A stored value as it is written in a sentence: "Fn+Control", "Option+Espaço". A longer one takes the symbols of the
+    /// keys ("⌃⌥Espaço"), so the sentence still fits its line.
+    static func written(_ value: String) -> String {
+        let names = value.split(separator: "+", omittingEmptySubsequences: true).map { spoken(String($0)) }
+        let whole = names.joined(separator: "+")
+        guard whole.count > 13 else { return whole }
+        let symbols = ["Control": "⌃", "Option": "⌥", "Shift": "⇧", "Command": "⌘"]
+        return names.map { symbols[$0] ?? $0 }.joined()
+    }
+
     /// What VoiceOver should say for a stored value such as `Option+Space`.
     static func spoken(_ value: String) -> String {
         value.split(separator: "+", omittingEmptySubsequences: true).map { part in
@@ -134,26 +146,26 @@ enum ShortcutRules {
             case "control", "ctrl": "Control"
             case "shift": "Shift"
             case "fn", "function": "Fn"
-            case "space": "Espaço"
-            case "up": "Seta para cima"
-            case "down": "Seta para baixo"
-            case "left": "Seta para a esquerda"
-            case "right": "Seta para a direita"
+            case "space": space
+            case "up": appText("Seta para cima", "Up Arrow")
+            case "down": appText("Seta para baixo", "Down Arrow")
+            case "left": appText("Seta para a esquerda", "Left Arrow")
+            case "right": appText("Seta para a direita", "Right Arrow")
             default: part.count == 1 || isFunctionKey(String(part)) ? part.uppercased() : display(String(part))
             }
         }.joined(separator: " ")
     }
 }
 
-/// Texts the recorder button shows and VoiceOver reads. VoiceOver adds "botão" between label and hint.
+/// Texts the recorder button shows and VoiceOver reads. VoiceOver adds "button" between label and hint.
 @MainActor
 enum ShortcutStrings {
-    static let idleTitle = "Clique e pressione o novo atalho"
-    static let recordingTitle = "Pressione as teclas…"
-    static let recordingLabel = "Gravando atalho"
-    static let recordingHint = "Pressione as teclas. Esc cancela."
-    static let idleHint = "Clique para gravar um novo"
-    static func idleLabel(current value: String) -> String { "Atalho atual: " + ShortcutRules.spoken(value) }
+    static let idleTitle = appText("Clique e pressione o novo atalho", "Click and press the new shortcut")
+    static let recordingTitle = appText("Pressione as teclas…", "Press the keys…")
+    static let recordingLabel = appText("Gravando atalho", "Recording shortcut")
+    static let recordingHint = appText("Pressione as teclas. Esc cancela.", "Press the keys. Esc cancels.")
+    static let idleHint = appText("Clique para gravar um novo", "Click to record a new one")
+    static func idleLabel(current value: String) -> String { appText("Atalho atual: ", "Current shortcut: ") + ShortcutRules.spoken(value) }
 }
 
 /// Records a shortcut from the keys the person presses.
@@ -176,7 +188,7 @@ final class ShortcutRecorder {
 
     var isRecording: Bool { phase != .idle }
     /// Shown by the large keys while a recording is on screen.
-    var liveKeys: [String] { ShortcutRules.symbols(heldModifiers) + (pressedKey.map { [$0 == "Space" ? "Espaço" : $0] } ?? []) }
+    var liveKeys: [String] { ShortcutRules.symbols(heldModifiers) + (pressedKey.map { [$0 == "Space" ? ShortcutRules.space : $0] } ?? []) }
 
     @ObservationIgnored private let suspend: @MainActor () -> Void
     @ObservationIgnored private let resume: @MainActor () throws -> Void

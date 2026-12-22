@@ -1,0 +1,83 @@
+import Foundation
+import Testing
+import VersaillesCore
+@testable import VersaillesRuntime
+
+@Suite("Language of the app and of the speech")
+struct SpeechLanguageTests {
+    @Test func sentencesArePortugueseOnlyWhenItIsTheFirstLanguage() {
+        func text(_ languages: [String]) -> String { appText("Ajustes", "Settings", preferredLanguages: languages) }
+        #expect(text(["pt-BR"]) == "Ajustes")
+        #expect(text(["pt-PT", "en-US"]) == "Ajustes")
+        #expect(text(["en-US", "pt-BR"]) == "Settings")
+        #expect(text(["de-DE"]) == "Settings")
+        #expect(text([]) == "Settings")
+        #expect(OnboardingLocale.system(preferredLanguages: ["pt-BR"]) == .ptBR)
+        #expect(OnboardingLocale.system(preferredLanguages: ["fr-FR", "pt-BR"]) == .en)
+    }
+
+    @Test(arguments: [
+        (["pt-BR"], "US", "pt-BR"),
+        (["en-US", "pt-PT"], "US", "pt-BR"),
+        (["en-US"], "BR", "pt-BR"),
+        (["en-GB"], "PT", "pt-BR"),
+        (["en-US"], "US", "en-US"),
+        (["de-DE"], nil, "en-US"),
+        ([], nil, "en-US"),
+    ] as [([String], String?, String)])
+    func automaticSpeechFollowsAnyLanguageOrTheRegion(languages: [String], region: String?, expected: String) {
+        #expect(SpeechLanguage.automatic.locale(preferredLanguages: languages, region: region) == expected)
+        #expect(SpeechLanguage.portuguese.locale(preferredLanguages: languages, region: region) == "pt-BR")
+        #expect(SpeechLanguage.english.locale(preferredLanguages: languages, region: region) == "en-US")
+        #expect(WakeSettings.recognizerLocale(language: .automatic, preferredLanguages: languages, region: region) == expected)
+    }
+
+    @Test func theChoiceIsKept() throws {
+        let name = "SpeechLanguageTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        #expect(SpeechLanguage.current(in: defaults) == .automatic)
+        defaults.set(SpeechLanguage.english.rawValue, forKey: SpeechLanguage.defaultsKey)
+        #expect(SpeechLanguage.current(in: defaults) == .english)
+        #expect(SpeechLanguage.currentLocale(in: defaults) == "en-US")
+        defaults.set("klingon", forKey: SpeechLanguage.defaultsKey)
+        #expect(SpeechLanguage.current(in: defaults) == .automatic)
+    }
+
+    @Test func theSelectorReadsInBothLanguages() {
+        #expect(SpeechLanguage.settingTitle(preferredLanguages: ["pt-BR"]) == "Idioma da fala")
+        #expect(SpeechLanguage.settingTitle(preferredLanguages: ["en-US"]) == "Speech language")
+        #expect(SpeechLanguage.allCases.map { $0.title(preferredLanguages: ["pt-BR"]) } == ["Automático", "Português", "English"])
+        #expect(SpeechLanguage.allCases.map { $0.title(preferredLanguages: ["en-US"]) } == ["Automatic", "Português", "English"])
+    }
+
+    /// Setup saved in one language opens in the language of the system.
+    @Test func everySetupTextExistsInBothLanguages() {
+        for step in OnboardingStep.allCases {
+            #expect(OnboardingStrings.stepTitle(step, locale: .en) != OnboardingStrings.stepTitle(step, locale: .ptBR))
+            #expect(OnboardingStrings.stepBody(step, locale: .en) != OnboardingStrings.stepBody(step, locale: .ptBR))
+            #expect(OnboardingStrings.primaryActionLabel(step, locale: .en) != OnboardingStrings.primaryActionLabel(step, locale: .ptBR))
+            #expect((OnboardingStrings.skipActionLabel(step, locale: .en) == nil) == (OnboardingStrings.skipActionLabel(step, locale: .ptBR) == nil))
+        }
+        #expect(OnboardingStrings.permissionTitle(.screenRecording, locale: .en) == "Screen & System Audio Recording")
+    }
+
+    /// The code in the log does not depend on the language the refusal was said in.
+    @Test(arguments: [
+        (SafetyReason.controlCharacter, "controlCharacter"), (.selfApproval, "selfApproval"), (.permissionDialog, "permissionDialog"),
+        (.paymentOrIdentityData, "paymentOrIdentityData"), (.suspiciousScreenText, "suspiciousScreenText"),
+        (.secureField, "secureField"), (.dangerousURLScheme, "dangerousURL"), (.catastrophicDestruction, "destructive"),
+        (.unknownTarget, "unknownTarget"),
+    ])
+    func aRefusalHasTheSameCodeInBothLanguages(reason: SafetyReason, code: String) {
+        let evaluation = SafetyEvaluation(
+            verdict: .block, risk: .high, reasons: [reason], summary: "",
+            requiresPhysicalConfirmation: false, voiceConfirmationAllowed: false, sessionRememberAllowed: false)
+        let step = ActionStep(id: UUID(), action: .typeText(text: "oi", into: nil), origin: .planner)
+        let portuguese = SafetyBlockMessage.message(for: evaluation, step: step, preferredLanguages: ["pt-BR"])
+        let english = SafetyBlockMessage.message(for: evaluation, step: step, preferredLanguages: ["en-US"])
+        #expect(portuguese != english)
+        #expect(LoopDiagnostics.blockCode(forMessage: portuguese) == code)
+        #expect(LoopDiagnostics.blockCode(forMessage: english) == code)
+    }
+}

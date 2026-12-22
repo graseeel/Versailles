@@ -14,21 +14,30 @@ extern "C" {
 // actions return small integer codes (0 ok, 1 element not found,
 // 2 pattern/action unavailable or never sent, 3 failed after sending).
 //
-// Snapshot JSON: {"truncated":bool,"focused_id":string|null,"elements":[
+// Snapshot JSON: {"truncated":bool,"offscreen_left_out":bool,"focused_id":string|null,"elements":[
 //   {"id":runtime-id,"name":string,"role":control-type-name,
 //    "rect":[x,y,w,h]|null,"enabled":bool,"focusable":bool,"focused":bool,
 //    "offscreen":bool,"password":bool,"value":string|null,"depth":int,
 //    "parent":index|null,"pid":int,"class_name":string,
-//    "help":string,"selected":bool,"actions":[string]}]}
+//    "help":string,"selected":bool,"framework":string,
+//    "automation_id":string,"web":bool,"dialog":bool,"scrolls":bool,
+//    "multiline":bool,"toggle":int?,"range":[value,min,max]?,
+//    "actions":[string]}]}
+// "web" is the root of a page; its value is the page's address.
+// max_in_page: elements read of pages, beside max_elements for the window
+// around them; 0 = max_elements covers both.
 // Single-element JSON: one element object, or NULL when there is none.
 // "actions" lists canonical action names derived from cached pattern
 // availability (AXPress/AXToggle/AXSelect/AXExpand/AXCollapse/AXFocus).
 
-char* versailles_uia_snapshot_for_window(uintptr_t hwnd, int max_elements, int max_depth, int interactive_only);
-char* versailles_uia_snapshot_desktop(int max_elements, int max_depth, int interactive_only);
+char* versailles_uia_snapshot_for_window(uintptr_t hwnd, int max_elements, int max_in_page, int max_depth, int interactive_only, int include_offscreen);
+char* versailles_uia_snapshot_desktop(int max_elements, int max_in_page, int max_depth, int interactive_only, int include_offscreen);
 char* versailles_uia_element_from_point(int x, int y);
 char* versailles_uia_element_by_runtime_id(const char* runtime_id);
 char* versailles_uia_focused_element(void);
+// The page shown in a window, as single-element JSON, or NULL.
+char* versailles_uia_page_address(uintptr_t hwnd);
+int versailles_uia_same_window(const char* one_runtime_id, const char* other_runtime_id);
 int versailles_uia_is_descendant_of(const char* ancestor_runtime_id, const char* descendant_runtime_id);
 
 // UIA change events. kind: 0=treeChanged, 1=focusChanged, 2=valueChanged,

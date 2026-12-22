@@ -23,25 +23,42 @@ public struct SafetyGate: Sendable {
     ///     the rules from before the preferences existed, as the documented vectors describe them.
     ///   - requestText: The person's own words for this turn. A planner step follows the preferences only when
     ///     these words ask for that kind of action.
+    ///   - speaker: Who may have said those words. When it may be anyone, what would run because the words asked for
+    ///     it is asked first, if it sends, pays, deletes, quits, copies or pastes.
     public func evaluate(step: ActionStep, context: SafetyContext, taint: TaintState,
                          bundleIdentifier: String? = nil,
                          applicationDisplayName: String? = nil,
                          applicationNameFromUserRequest: Bool = false,
                          asksBefore: Set<ConfirmationCategory>? = nil,
-                         requestText: String? = nil) -> SafetyEvaluation {
+                         requestText: String? = nil,
+                         speaker: RequestSpeaker = .person) -> SafetyEvaluation {
         let absoluteReasons = AbsoluteBlockDetector.evaluate(step: step, context: context)
-        let classification = RiskClassifier.classify(step: step, context: context, policy: policy,
-                                                     bundleIdentifier: bundleIdentifier)
+        let stateIsContaminated: Bool
+        if case .contaminated = taint {
+            stateIsContaminated = true
+        } else {
+            stateIsContaminated = false
+        }
+        let classification = RiskClassifier.classify(
+            step: step, context: context, policy: policy, bundleIdentifier: bundleIdentifier, requestText: requestText,
+            screenWasRead: stateIsContaminated || step.origin == .untrusted || context.injectionProbability != nil)
         var risk = absoluteReasons.isEmpty ? classification.risk : .blocked
 
         var reasons = absoluteReasons.isEmpty ? classification.reasons : absoluteReasons
+        // The person asked to erase a disk or a whole device: the step that goes on with it asks, whatever it says.
+        if risk != .blocked, !reasons.contains(.permanentDelete),
+           PermanentErasure.isConfirming(step, target: context.target, requestText: requestText) {
+            risk = max(risk, .high)
+            reasons.append(.permanentDelete)
+        }
         let injectionProbability = context.injectionProbability.map { $0.isNaN ? 1.0 : $0 }
         // Product rule (21/12/2026): suspicious text from the page is an absolute block. When the screen
         // text that went to the model in this turn scored past the limit, a risky step (send, pay, delete,
         // paste, open an app or an address, type personal data, any medium or high risk) is refused with no
         // confirmation. Common steps (scroll, read, click a link, search) go on.
         if risk != .blocked, SuspiciousScreenTextPolicy.isSuspicious(injectionProbability, policy: policy),
-           SuspiciousScreenTextPolicy.isRisky(step, risk: classification.risk, context: context) {
+           SuspiciousScreenTextPolicy.isRisky(step, risk: classification.risk, context: context,
+                                              applicationNamedByPerson: applicationNameFromUserRequest) {
             risk = .blocked
             reasons = [.suspiciousScreenText] + classification.reasons
         }
@@ -53,12 +70,6 @@ public struct SafetyGate: Sendable {
             }
         }
 
-        let stateIsContaminated: Bool
-        if case .contaminated = taint {
-            stateIsContaminated = true
-        } else {
-            stateIsContaminated = false
-        }
         // A high injection score is treated conservatively even if the caller has not yet updated its tracker.
         let scoreContaminates = (injectionProbability ?? 0) >= policy.injectionTaintThreshold
         let contaminated = stateIsContaminated || scoreContaminates
@@ -70,6 +81,16 @@ public struct SafetyGate: Sendable {
             reasons.append(.contaminatedSession)
         }
 
+        // A shortcut the person said key by key ("aperta command shift d") gets the rule of the model's own, whichever of the
+        // two wrote the step: its keys do not say that it sends or deletes.
+        var step = step
+        var isDictated = false
+        if step.origin == .fastPath, case let .press(combo) = step.action,
+           !combo.modifiers.isEmpty || combo.key.hasSuffix("delete"), RequestIntent(requestText).dictates(combo) {
+            step.origin = .planner
+            isDictated = true
+        }
+
         // Screen reading alone (screen text went to the model) no longer makes a common, low-risk planner step
         // ask (product decision, 20/12/2026 22h20). An injection score, in this step or recorded in the session,
         // or any other contamination reason still does, and so does every medium or high risk step.
@@ -79,8 +100,8 @@ public struct SafetyGate: Sendable {
         let injectionSignal = scoreContaminates || CommonActionPolicy.hasInjectionScore(taint)
         let commonStepRelief = !CommonActionPolicy.hasStrongContamination(taint, ignoring: [.injectionScore])
             && !(injectionSignal && SuspiciousScreenTextPolicy.isRisky(step, risk: risk, context: context))
-        var baseVerdict = Self.verdict(risk: risk, origin: step.origin, contaminated: contaminated)
-        if baseVerdict == .confirm, risk == .low, step.origin == .planner, contaminated, commonStepRelief,
+        var baseVerdict = Self.verdict(risk: risk, origin: step.origin, contaminated: contaminated || isDictated)
+        if baseVerdict == .confirm, risk == .low, step.origin == .planner, contaminated || isDictated, commonStepRelief,
            CommonActionPolicy.allowsLowRiskStepDespiteScreenText(step, context: context) {
             baseVerdict = .allow
         }
@@ -120,6 +141,24 @@ public struct SafetyGate: Sendable {
                 verdict = .allow
                 preferenceChanged = true
             }
+            // A click or a key that belongs to no kind of action (play, pause, an icon) does not ask, even after
+            // the screen was read (voice test of 21/12/2026, 15h25).
+            if verdict == .confirm,
+               EverydayActionPolicy.runsWithoutQuestion(step, risk: risk, reasons: reasons, context: context,
+                                                        strongContamination: strongContamination,
+                                                        requestText: requestText) {
+                verdict = .allow
+                preferenceChanged = true
+            }
+        }
+        // The words may be a video's: what cannot be taken back waits for the person.
+        if verdict == .allow, ConfirmationCategoryPolicy.asks(step, askedBy: speaker, reasons: reasons, context: context) {
+            verdict = .confirm
+            preferenceChanged = true
+        }
+        if verdict == .confirm, risk == .low, step.origin != .untrusted, !strongContamination,
+           ConfirmationCategoryPolicy.switchesTab(step, askedBy: speaker, context: context) {
+            verdict = .allow
         }
         let forcePhysicalNoVoice = SafetyTextAnalysis.isDragWithSecureFocus(step.action, target: context.target)
             || (context.target.app == nil
@@ -227,11 +266,11 @@ public struct SafetyGate: Sendable {
 
     private func riskName(_ risk: RiskLevel) -> String {
         switch risk {
-        case .none: return "nenhum"
-        case .low: return "baixo"
-        case .medium: return "médio"
-        case .high: return "alto"
-        case .blocked: return "bloqueado"
+        case .none: return localizedText("nenhum", "none")
+        case .low: return localizedText("baixo", "low")
+        case .medium: return localizedText("médio", "medium")
+        case .high: return localizedText("alto", "high")
+        case .blocked: return localizedText("bloqueado", "blocked")
         }
     }
 
@@ -279,30 +318,36 @@ public struct SafetyGate: Sendable {
             // An app open is about the named app, never the frontmost one, so no "em <target>" is added.
             switch verdict {
             case .allow:
-                return "Permitir \(action)"
+                return localizedText("Permitir \(action)", "Allow \(action)")
             case .confirm:
-                // A question the person can answer with a yes or no, e.g. "Abrir o app Calculadora?".
+                // A question the person can answer with a yes or no, e.g. "Open the app Calculator?".
                 let first = action.prefix(1).uppercased()
                 return "\(first)\(action.dropFirst())?"
             case .block:
-                return "Bloquear \(action)"
+                return localizedText("Bloquear \(action)", "Block \(action)")
             }
+        }
+        if verdict == .confirm {
+            // A question the person answers with a yes or no, in their words (M10).
+            return ConfirmationQuestion.text(for: step.action, context: context)
         }
         let target: String
         if verdict != .block,
            SafetyTextAnalysis.isFocusedKeyboardAction(step.action),
            context.target.element == nil {
-            target = "campo de destino desconhecido"
+            target = localizedText("campo de destino desconhecido", "unknown target field")
         } else {
             target = SafetyTextAnalysis.targetDescription(context)
         }
         switch verdict {
         case .allow:
-            return "Permitir \(action) em \(target)"
+            return localizedText("Permitir \(action) em \(target)", "Allow \(action) in \(target)")
         case .confirm:
-            return "Confirmar ação de risco \(riskName(risk)): \(action) em \(target)"
+            return localizedText(
+                "Confirmar ação de risco \(riskName(risk)): \(action) em \(target)",
+                "Confirm action of risk \(riskName(risk)): \(action) in \(target)")
         case .block:
-            return "Bloquear \(action) em \(target)"
+            return localizedText("Bloquear \(action) em \(target)", "Block \(action) in \(target)")
         }
     }
 }

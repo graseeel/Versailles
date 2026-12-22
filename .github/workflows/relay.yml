@@ -1,0 +1,30 @@
+name: Relay
+
+# The small server that receives "Report a problem". It has its own run, so a change in it does not wait for the
+# Mac build, and the rest of the project does not start this one.
+on:
+  push:
+    branches: [main]
+    paths: ['relay/**', '.github/workflows/relay.yml']
+  pull_request:
+    paths: ['relay/**', '.github/workflows/relay.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: relay-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: Relay tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Same Node version as relay/Dockerfile. No packages to install; GitHub is a fake in the tests.
+    container: node:26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test
+        working-directory: relay
+        run: node --test

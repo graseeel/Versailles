@@ -25,7 +25,7 @@ public enum FastPathReason: String, Sendable, Hashable, Codable, CaseIterable {
     case notAddressed
     case openEndedTask
     /// Volume intent that the current `KeyName` enum cannot yet serialize
-    /// (no volume keys exist — corpus drift, see notas-1b). Routed `.local`
+    /// (no volume keys exist — corpus drift, a known contract gap). Routed `.local`
     /// with no canonical action until the contract gains volume keys.
     case volumeUp
     case volumeDown
@@ -52,6 +52,16 @@ public struct FastPathDecision: Sendable, Hashable {
     /// the rest of the request, in the person's own words. The route is then `.planner` and `actions`
     /// holds only that first step; the model does the rest from the screen the first step leaves.
     public var remainder: String?
+    /// Explicit title attached to a new-item step in a compound request (for example
+    /// "abre o Notas, cria uma nota com o título Compras e escreve …"). Only set when the title introducer
+    /// appeared right after the new item, never inferred from inside a writing instruction.
+    public var directWriteTitle: String?
+    /// Generic item kind requested for each local action when known (parallel to `actions`, or `nil` for
+    /// non-new-item actions). Used to check whether an app's Command-N menu item matches the requested kind.
+    public var actionItemKinds: [NewItemKind?]
+    /// A screen command closed locally but resolved on the screen by the caller (full screen, media, seek,
+    /// continuous scroll). Set only with `route == .local`, `stop == false` and no `actions`.
+    public var intent: ScreenIntent?
 
     public init(
         addressed: Bool,
@@ -60,7 +70,10 @@ public struct FastPathDecision: Sendable, Hashable {
         actions: [Action] = [],
         reason: FastPathReason? = nil,
         clarification: FastPathClarification? = nil,
-        remainder: String? = nil
+        remainder: String? = nil,
+        directWriteTitle: String? = nil,
+        actionItemKinds: [NewItemKind?] = [],
+        intent: ScreenIntent? = nil
     ) {
         self.addressed = addressed
         self.stop = stop
@@ -69,6 +82,9 @@ public struct FastPathDecision: Sendable, Hashable {
         self.reason = reason
         self.clarification = clarification
         self.remainder = remainder
+        self.directWriteTitle = directWriteTitle
+        self.actionItemKinds = actionItemKinds
+        self.intent = intent
     }
 
     /// The canonical lines for `actions`, or empty when an action cannot serialize.
@@ -77,16 +93,24 @@ public struct FastPathDecision: Sendable, Hashable {
     }
 }
 
-/// An open-application request whose name matches no installed app for sure, but sounds like one.
+/// An open request that is answered with a sentence instead of an action: nothing is clicked and no model is
+/// asked, so nothing on the screen can be taken for what the person named.
 ///
-/// The grammar no longer produces this: since 20/12/2026 an installed app opens without confirmation, so a
-/// name that only sounds like one opens the closest app (`FastPathApplicationResolving.similarApplications`).
-/// The type stays because the router still reads it.
+/// Since 20/12/2026 an installed app opens without confirmation, so a name that only sounds like one opens the
+/// closest app (`FastPathApplicationResolving.similarApplications`), and `confirmApplication` is no longer
+/// produced (the router still reads it).
 public enum FastPathClarification: Sendable, Hashable {
     /// One installed app sounds like the name heard. It opens only after the person confirms.
     case confirmApplication(heard: String, FastPathApplication)
-    /// Several installed apps sound like it. Nothing happens until the person says which.
+    /// Several installed apps answer to the name equally well. Nothing happens until the person says which.
     case chooseApplication(heard: String, [FastPathApplication])
+    /// The name asked for matches no installed app, not even by ear (issue #90). The name is as the person
+    /// wrote or said it.
+    case applicationNotFound(name: String)
+    /// The app to close or quit is not running; it is not opened just to be closed.
+    case applicationNotRunning(name: String)
+    /// An address with a scheme other than http and https ("javascript:", "file:", "data:"): never opened.
+    case unsupportedAddress(scheme: String)
 }
 
 /// Tunables for the local FastPath (docs/arquitetura/fastpath.md §1.2, §4, §7).
@@ -99,6 +123,8 @@ public struct FastPathConfig: Sendable, Hashable, Codable {
     public var appAliases: [String: String]
     /// Normalized stop phrases (verb position only, fastpath.md §2).
     public var stopPhrases: [String]
+    /// Normalized folder name -> what opens it, where the file manager has no shortcut for that folder.
+    public var systemFolders: [String: String] = [:]
 
     public init(
         followUpTimeout: Duration = .seconds(8),

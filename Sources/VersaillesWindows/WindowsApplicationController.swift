@@ -3,6 +3,7 @@ import WinSDK
 import VersaillesCore
 import VersaillesPlatform
 import VersaillesRuntime
+import CWinNative
 
 /// Application launching/activation on Windows.
 ///
@@ -31,13 +32,13 @@ public final class WindowsApplicationController: ApplicationController, @uncheck
     /// existing `.exe`/`.lnk` is accepted as-is: the FastPath hands us the
     /// installed app's `bundleID`, which on Windows is its path.
     public func resolveApplication(_ name: String) -> ResolvedApplication? {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = applicationPath(ofIdentity: name.trimmingCharacters(in: .whitespacesAndNewlines))
         let loweredPath = trimmed.lowercased()
         if (loweredPath.hasSuffix(".exe") || loweredPath.hasSuffix(".lnk")),
            FileManager.default.fileExists(atPath: trimmed) {
             return ResolvedApplication(
                 path: trimmed,
-                displayName: Self.displayName(ofPath: trimmed),
+                displayName: executableStem(ofPath: trimmed),
                 isShortcut: loweredPath.hasSuffix(".lnk")
             )
         }
@@ -51,17 +52,35 @@ public final class WindowsApplicationController: ApplicationController, @uncheck
         return nil
     }
 
+    /// The person's folders the grammar opens by name, by the shell's own names for them.
+    static let systemFolders: [String: String] = {
+        let spoken: [String: [String]] = [
+            "shell:Downloads": ["downloads", "download"],
+            "shell:Personal": ["documentos", "documents"],
+            "shell:Desktop": ["mesa", "area de trabalho", "desktop"],
+            "shell:My Pictures": ["imagens", "fotos", "pictures"],
+            "shell:AppsFolder": ["aplicativos", "aplicacoes", "apps", "applications"],
+        ]
+        return Dictionary(uniqueKeysWithValues: spoken.flatMap { folder, names in names.map { ($0, folder) } })
+    }()
+
     public func open(application: String) async throws -> AppRef {
+        if Self.systemFolders.values.contains(application) {
+            try shellExecute(application)
+            var pid: DWORD = 0
+            if let shell = GetShellWindow() { _ = GetWindowThreadProcessId(shell, &pid) }
+            return processAppRef(pid: Int32(bitPattern: pid), fallbackName: "explorer")
+        }
         guard let resolved = resolveApplication(application) else {
             throw VersaillesError.invalidInput("Application is not a plain catalogued name: \(application)")
         }
         if resolved.isShortcut {
             try shellExecute(resolved.path)
             let pid = try await Self.awaitNewPID()
-            return AppRef(bundleID: resolved.path, name: resolved.displayName, pid: pid)
+            return AppRef(bundleID: applicationIdentity(ofPath: resolved.path), name: resolved.displayName, pid: pid)
         }
         let pid = try launchExecutable(resolved.path)
-        return AppRef(bundleID: resolved.path, name: resolved.displayName, pid: pid)
+        return AppRef(bundleID: applicationIdentity(ofPath: resolved.path), name: resolved.displayName, pid: pid)
     }
 
     public func open(url: URL) async throws {
@@ -85,24 +104,33 @@ public final class WindowsApplicationController: ApplicationController, @uncheck
         try shellExecute(url.absoluteString)
     }
 
-    /// Browser executable stems (without `.exe`) recognized for URL handoff.
-    private static let browserExecutableStems: Set<String> = [
-        "chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "arc",
-    ]
+    /// The system's default web browser: the app that opens an https address.
+    @Sendable static func defaultBrowser() -> FastPathApplication? {
+        guard let path = nativeString(versailles_win_default_browser()),
+              KnownApplications.isBrowser(path) else { return nil }
+        return FastPathApplication(displayName: knownApplications[executableStem(ofPath: path).lowercased()]?.0
+            ?? executableStem(ofPath: path), bundleID: applicationIdentity(ofPath: path))
+    }
 
-    /// Resolves the AppRef to a browser .exe path. `bundleID` carries the
-    /// resolved filesystem path for apps opened through this controller;
-    /// other AppRefs resolve through the catalog by name.
+    /// Identifiers of the applications with a window open.
+    static func openIdentities() -> Set<String> {
+        Set(Set(collectWindows().filter { $0.isVisible }.map(\.pid)).compactMap { processAppRef(pid: $0).bundleID })
+    }
+
+    /// By the program's file name: what the catalog opens may be a launcher or a shortcut of the program that runs.
+    @Sendable static func isRunning(bundleID: String) -> Bool? {
+        let asked = executableStem(ofPath: bundleID).lowercased()
+        return openIdentities().contains { executableStem(ofPath: $0) == asked }
+    }
+
+    /// Resolves the AppRef to a browser .exe path. `bundleID` identifies its
+    /// executable; other AppRefs resolve through the catalog by name.
     private func browserExecutablePath(for app: AppRef) -> String? {
         func isBrowserPath(_ path: String) -> Bool {
-            var last = path.split(separator: "\\").last.map(String.init)
-                ?? path.split(separator: "/").last.map(String.init)
-                ?? path
-            if last.lowercased().hasSuffix(".exe") { last = String(last.dropLast(4)) }
-            return Self.browserExecutableStems.contains(last.lowercased())
+            path.lowercased().hasSuffix(".exe") && KnownApplications.isBrowser(path)
         }
-        if let bundleID = app.bundleID, isBrowserPath(bundleID) {
-            return bundleID
+        if let path = app.bundleID.map(applicationPath(ofIdentity:)), isBrowserPath(path) {
+            return path
         }
         for candidate in [app.name, app.bundleID].compactMap({ $0 }) {
             if let resolved = resolveApplication(candidate), isBrowserPath(resolved.path) {
@@ -162,48 +190,46 @@ public final class WindowsApplicationController: ApplicationController, @uncheck
         return apps
     }
 
+    /// exe-stem -> (displayName, alternateNames) for known Windows apps.
+    private static let knownApplications: [String: (String, [String])] = [
+        "notepad": ("Notepad", ["Bloco de Notas"]),
+        "calc": ("Calculator", ["Calculadora"]),
+        "calculator": ("Calculator", ["Calculadora"]),
+        "mspaint": ("Paint", ["Microsoft Paint"]),
+        "paint": ("Paint", []),
+        "explorer": ("File Explorer", ["Explorer", "Explorador de Arquivos"]),
+        "cmd": ("Command Prompt", ["Prompt de Comando"]),
+        "powershell": ("Windows PowerShell", ["PowerShell"]),
+        "pwsh": ("PowerShell", []),
+        "regedit": ("Registry Editor", ["Editor do Registro"]),
+        "taskmgr": ("Task Manager", ["Gerenciador de Tarefas"]),
+        "msedge": ("Microsoft Edge", ["Edge"]),
+        "chrome": ("Google Chrome", ["Chrome"]),
+        "firefox": ("Mozilla Firefox", ["Firefox"]),
+        "brave": ("Brave", ["Brave Browser"]),
+        "opera": ("Opera", []),
+        "vivaldi": ("Vivaldi", []),
+        "arc": ("Arc", []),
+    ]
+
     /// Deduplicated installed apps for `InstalledAppsCatalog` and
     /// `FastPathEngine`: every catalog entry becomes an `InstalledApp`,
     /// with well-known Windows apps getting canonical display names and
     /// localized alternate names.
     public func installedApplications() -> [InstalledApp] {
-        /// exe-stem -> (displayName, alternateNames) for known Windows apps.
-        let known: [String: (String, [String])] = [
-            "notepad": ("Notepad", ["Bloco de Notas"]),
-            "calc": ("Calculator", ["Calculadora"]),
-            "calculator": ("Calculator", ["Calculadora"]),
-            "mspaint": ("Paint", ["Microsoft Paint"]),
-            "paint": ("Paint", []),
-            "explorer": ("File Explorer", ["Explorer"]),
-            "cmd": ("Command Prompt", ["Prompt de Comando"]),
-            "powershell": ("Windows PowerShell", ["PowerShell"]),
-            "pwsh": ("PowerShell", []),
-            "regedit": ("Registry Editor", ["Editor do Registro"]),
-            "taskmgr": ("Task Manager", ["Gerenciador de Tarefas"]),
-            "msedge": ("Microsoft Edge", ["Edge"]),
-            "chrome": ("Google Chrome", ["Chrome"]),
-            "firefox": ("Mozilla Firefox", ["Firefox"]),
-            "brave": ("Brave", ["Brave Browser"]),
-            "opera": ("Opera", []),
-            "vivaldi": ("Vivaldi", []),
-            "arc": ("Arc", []),
-        ]
         var byPath: [String: InstalledApp] = [:]
         for resolved in catalog().values {
             let path = resolved.path
             let lowered = path.lowercased()
             guard lowered.hasSuffix(".exe") || lowered.hasSuffix(".lnk") else { continue }
-            var stem = (path as NSString).lastPathComponent.lowercased()
-            for suffix in [".exe", ".lnk"] where stem.hasSuffix(suffix) {
-                stem = String(stem.dropLast(suffix.count))
-            }
-            let entry = known[stem]
+            let entry = Self.knownApplications[executableStem(ofPath: path).lowercased()]
             let displayName = entry?.0 ?? resolved.displayName
             // The exe file name itself ("calc.exe") is an alternate name so
             // spoken aliases that resolve to exe names still match.
             var alternates = Set(entry?.1 ?? [])
             alternates.insert((path as NSString).lastPathComponent)
-            if var existing = byPath[path] {
+            let identity = applicationIdentity(ofPath: path)
+            if var existing = byPath[identity] {
                 var merged = Set(existing.alternateNames)
                 merged.formUnion(alternates)
                 if existing.displayName != displayName { merged.insert(displayName) }
@@ -212,10 +238,10 @@ public final class WindowsApplicationController: ApplicationController, @uncheck
                     existing.displayName = preferred
                 }
                 existing.alternateNames = merged.sorted()
-                byPath[path] = existing
+                byPath[identity] = existing
             } else {
-                byPath[path] = InstalledApp(
-                    displayName: displayName, bundleID: path, path: path, alternateNames: alternates.sorted()
+                byPath[identity] = InstalledApp(
+                    displayName: displayName, bundleID: identity, path: path, alternateNames: alternates.sorted()
                 )
             }
         }
@@ -248,24 +274,22 @@ public final class WindowsApplicationController: ApplicationController, @uncheck
                 catalog[key] = resolved
             }
             for (key, path) in Self.appPathsCatalog() where catalog[key] == nil {
-                catalog[key] = ResolvedApplication(path: path, displayName: Self.displayName(ofPath: path), isShortcut: false)
+                catalog[key] = ResolvedApplication(path: path, displayName: executableStem(ofPath: path), isShortcut: false)
             }
             for (key, path) in Self.startMenuCatalog() where catalog[key] == nil {
-                catalog[key] = ResolvedApplication(path: path, displayName: Self.displayName(ofPath: path), isShortcut: true)
+                // The program itself when the shortcut only points at it, so that what is opened and what is running have
+                // the same identity. An installer's "advertised" shortcut points at an icon.
+                let target = nativeString(versailles_win_shortcut_target(path)).flatMap { target -> String? in
+                    let lowered = target.lowercased()
+                    return lowered.hasSuffix(".exe") && !lowered.contains("\\windows\\installer\\")
+                        && FileManager.default.fileExists(atPath: target) ? target : nil
+                }
+                catalog[key] = ResolvedApplication(
+                    path: target ?? path, displayName: executableStem(ofPath: path), isShortcut: target == nil)
             }
             cachedCatalog = catalog
             return catalog
         }
-    }
-
-    private static func displayName(ofPath path: String) -> String {
-        var last = path.split(separator: "\\").last.map(String.init) ?? path
-        if last.lowercased().hasSuffix(".lnk") {
-            last = String(last.dropLast(4))
-        } else if last.lowercased().hasSuffix(".exe") {
-            last = String(last.dropLast(4))
-        }
-        return last
     }
 
     /// Registry `App Paths`: subkey named `<exe>.exe`, default value is the
@@ -371,7 +395,7 @@ public final class WindowsApplicationController: ApplicationController, @uncheck
         struct Entry {
             var aliases: [String]
             var displayName: String
-            /// Candidate paths relative to System32, first existing wins.
+            /// Candidate paths relative to System32 or the Windows folder, first existing wins.
             var candidates: [String]
         }
         let entries: [Entry] = [
@@ -388,7 +412,7 @@ public final class WindowsApplicationController: ApplicationController, @uncheck
         var catalog: [String: ResolvedApplication] = [:]
         for entry in entries {
             guard let path = entry.candidates
-                .map({ system32 + "\\" + $0 })
+                .flatMap({ [system32 + "\\" + $0, windir + "\\" + $0] })
                 .first(where: { FileManager.default.fileExists(atPath: $0) }) else { continue }
             let resolved = ResolvedApplication(path: path, displayName: entry.displayName, isShortcut: false)
             for alias in entry.aliases {

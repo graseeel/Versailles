@@ -595,6 +595,11 @@ public protocol InstalledApplicationRefreshing: Sendable {
     func refresh()
 }
 
+/// Sources with a quick first answer, before the full scan.
+public protocol InstalledApplicationFolderScanning: Sendable {
+    func scanFoldersOnly() async throws -> [InstalledApp]
+}
+
 /// Folder + Spotlight source. The full list stays local and is filtered by the scanner.
 ///
 /// By default (`liveUpdates: false`), each scan gathers once with a short-lived
@@ -605,7 +610,7 @@ public protocol InstalledApplicationRefreshing: Sendable {
 /// `NSMetadataQueryDidUpdate`, coalesces bursts over `debounceInterval`, and incrementally
 /// re-reads only added or changed bundles while removing deleted ones directly.
 public final class SpotlightInstalledApplicationSource: InstalledApplicationScanSourcing,
-    InstalledApplicationRefreshing, @unchecked Sendable
+    InstalledApplicationRefreshing, InstalledApplicationFolderScanning, @unchecked Sendable
 {
     private struct RefreshState {
         var stopped = false
@@ -665,6 +670,11 @@ public final class SpotlightInstalledApplicationSource: InstalledApplicationScan
                 await self?.flushDelta(delta)
             }
         }
+    }
+
+    /// The application folders alone, without waiting for Spotlight, which can take many seconds on a busy Mac.
+    public func scanFoldersOnly() async throws -> [InstalledApp] {
+        try await scanner.scanFolders(roots: roots, spotlightApps: [])
     }
 
     public func scan() async throws -> [InstalledApp] {

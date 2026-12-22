@@ -1,0 +1,170 @@
+import AudioToolbox
+import CoreAudio
+import Foundation
+
+/// Where this Mac's sound comes out, as far as the microphone is concerned. Property reads only.
+struct SystemOutput: Equatable, Sendable {
+    var device: AudioObjectID
+    /// The default microphone: the way from the loudspeaker to it is what an echo canceller learns.
+    var input: AudioObjectID?
+    /// In the person's ears: the microphone does not hear it.
+    var isHeadphones: Bool
+    /// The volume as a linear factor, 0 when muted; nil when the device does not say it in decibels.
+    var gain: Float?
+    /// Some process, perhaps this one, sends sound to it.
+    var isRunning = true
+
+    static func current() -> SystemOutput? {
+        guard let device = device(kAudioHardwarePropertyDefaultOutputDevice) else { return nil }
+        return SystemOutput(device: device, input: self.device(kAudioHardwarePropertyDefaultInputDevice),
+                            isHeadphones: isHeadphones(device), gain: gain(of: device),
+                            isRunning: isRunning(device))
+    }
+
+    /// A device that cannot say counts as running: the processes are asked then.
+    private static func isRunning(_ device: AudioObjectID) -> Bool {
+        number(device, kAudioDevicePropertyDeviceIsRunningSomewhere, kAudioObjectPropertyScopeGlobal, UInt32(0)) != 0
+    }
+
+    /// What the device says of itself. USB devices give the USB terminal types; Bluetooth that says nothing counts as
+    /// headphones: at worst the microphone stays as it was.
+    static func isHeadphones(terminal: UInt32?, source: UInt32?, transport: UInt32?) -> Bool {
+        let headphones: [UInt32] = [kAudioStreamTerminalTypeHeadphones, 0x0302, 0x0402]
+        if let terminal, headphones.contains(terminal) { return true }
+        if source == 0x6864_706E { return true } // 'hdpn'
+        if terminal == kAudioStreamTerminalTypeSpeaker || terminal == 0x0301 { return false }
+        return transport == kAudioDeviceTransportTypeBluetooth || transport == kAudioDeviceTransportTypeBluetoothLE
+    }
+
+    private static func isHeadphones(_ device: AudioObjectID) -> Bool {
+        let output = kAudioObjectPropertyScopeOutput
+        var property = address(kAudioDevicePropertyStreams, output)
+        var stream = AudioObjectID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout<AudioObjectID>.size)
+        // Only the first stream fits, and only it is asked.
+        let found = AudioObjectGetPropertyData(device, &property, 0, nil, &size, &stream) == noErr
+            && stream != kAudioObjectUnknown
+        return isHeadphones(
+            terminal: found
+                ? number(stream, kAudioStreamPropertyTerminalType, kAudioObjectPropertyScopeGlobal, UInt32(0)) : nil,
+            source: number(device, kAudioDevicePropertyDataSource, output, UInt32(0)),
+            transport: number(device, kAudioDevicePropertyTransportType, kAudioObjectPropertyScopeGlobal, UInt32(0)))
+    }
+
+    /// The volume in decibels is what the loudspeaker does. The 0...1 of the slider is not linear (from 0.5625 to 0.1125
+    /// are 26 dB), and `kAudioDevicePropertyVolumeScalarToDecibels` answers by another curve than the device follows.
+    private static func gain(of device: AudioObjectID) -> Float? {
+        let output = kAudioObjectPropertyScopeOutput
+        if number(device, kAudioDevicePropertyMute, output, UInt32(0)) == 1
+            || number(device, kAudioDevicePropertyVolumeScalar, output, Float32(0)) == 0 { return 0 }
+        return number(device, kAudioDevicePropertyVolumeDecibels, output, Float32(0)).map { pow(10, $0 / 20) }
+    }
+
+    private static func device(_ selector: AudioObjectPropertySelector) -> AudioObjectID? {
+        let device = number(AudioObjectID(kAudioObjectSystemObject), selector, kAudioObjectPropertyScopeGlobal,
+                            AudioObjectID(kAudioObjectUnknown))
+        return device == kAudioObjectUnknown ? nil : device
+    }
+
+    private static func number<Number: BitwiseCopyable>(
+        _ object: AudioObjectID, _ selector: AudioObjectPropertySelector, _ scope: AudioObjectPropertyScope,
+        _ initial: Number, _ element: AudioObjectPropertyElement = kAudioObjectPropertyElementMain
+    ) -> Number? {
+        var property = address(selector, scope, element)
+        guard AudioObjectHasProperty(object, &property) else { return nil }
+        var value = initial
+        var size = UInt32(MemoryLayout<Number>.size)
+        guard AudioObjectGetPropertyData(object, &property, 0, nil, &size, &value) == noErr else { return nil }
+        return value
+    }
+
+    fileprivate static func address(
+        _ selector: AudioObjectPropertySelector, _ scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal,
+        _ element: AudioObjectPropertyElement = kAudioObjectPropertyElementMain
+    ) -> AudioObjectPropertyAddress {
+        AudioObjectPropertyAddress(mSelector: selector, mScope: scope, mElement: element)
+    }
+}
+
+/// Says when the output device, its volume or its mute changes, and when it starts or stops playing, until it is
+/// cancelled.
+///
+/// With the listener function, not the block: a Swift closure becomes a new block at every call, so the one given to
+/// `AudioObjectRemovePropertyListenerBlock` never matches and the listener stays. The function finds its watch by a
+/// number, so a late call after the watch is gone finds nothing.
+final class SystemOutputWatch: @unchecked Sendable {
+    private struct Weak { weak var watch: SystemOutputWatch? }
+    private static let watches = MacLockedState<(next: UInt, byNumber: [UInt: Weak])>((1, [:]))
+    private static let listener: AudioObjectPropertyListenerProc = { object, _, _, number in
+        guard let number else { return noErr }
+        let watch = watches.read { $0.byNumber[UInt(bitPattern: number)]?.watch }
+        watch?.heard(from: object)
+        return noErr
+    }
+
+    private let queue: DispatchQueue
+    private let changed: @Sendable () -> Void
+    private let number: UInt
+    // Touched only on `queue`.
+    private var listening: [(object: AudioObjectID, address: AudioObjectPropertyAddress)] = []
+    private var cancelled = false
+
+    /// `changed` runs on `queue`.
+    init(queue: DispatchQueue, changed: @escaping @Sendable () -> Void) {
+        self.queue = queue
+        self.changed = changed
+        number = Self.watches.withValue { state in
+            defer { state.next += 1 }
+            return state.next
+        }
+        Self.watches.withValue { $0.byNumber[number] = Weak(watch: self) }
+        queue.async { self.listen() }
+    }
+
+    func cancel() {
+        queue.async { [self] in
+            cancelled = true
+            forget()
+            Self.watches.withValue { $0.byNumber[number] = nil }
+        }
+    }
+
+    private func heard(from object: AudioObjectID) {
+        queue.async { [self] in
+            guard !cancelled else { return }
+            // Another device: its volume is the one to follow.
+            if object == AudioObjectID(kAudioObjectSystemObject) { listen() }
+            changed()
+        }
+    }
+
+    private func listen() {
+        guard !cancelled else { return }
+        forget()
+        let system = AudioObjectID(kAudioObjectSystemObject)
+        add(system, SystemOutput.address(kAudioHardwarePropertyDefaultOutputDevice))
+        add(system, SystemOutput.address(kAudioHardwarePropertyDefaultInputDevice))
+        guard let device = SystemOutput.current()?.device else { return }
+        add(device, SystemOutput.address(kAudioDevicePropertyDeviceIsRunningSomewhere))
+        for selector in [kAudioDevicePropertyVolumeDecibels, kAudioDevicePropertyVolumeScalar, kAudioDevicePropertyMute] {
+            add(device, SystemOutput.address(selector, kAudioObjectPropertyScopeOutput,
+                                             kAudioObjectPropertyElementWildcard))
+        }
+    }
+
+    private func add(_ object: AudioObjectID, _ address: AudioObjectPropertyAddress) {
+        var address = address
+        guard AudioObjectAddPropertyListener(object, &address, Self.listener,
+                                             UnsafeMutableRawPointer(bitPattern: number)) == noErr else { return }
+        listening.append((object, address))
+    }
+
+    private func forget() {
+        for entry in listening {
+            var address = entry.address
+            AudioObjectRemovePropertyListener(entry.object, &address, Self.listener,
+                                              UnsafeMutableRawPointer(bitPattern: number))
+        }
+        listening = []
+    }
+}

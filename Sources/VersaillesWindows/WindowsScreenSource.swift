@@ -2,6 +2,37 @@ import Foundation
 import WinSDK
 import VersaillesCore
 import VersaillesPlatform
+
+/// What shows on screen of the windows of password managers: painted over in every picture. What another window covers is
+/// left alone, unless that window may be see-through.
+func passwordManagerRects() -> [Rect] {
+    let windows = collectWindows().filter { $0.isVisible && !IsIconic($0.handle) }
+    // Front to back: `covers` is what is in front of the window being looked at.
+    var covers: [Rect] = [], shown: [Rect] = []
+    for window in windows where window.frame.size.width > 0 && window.frame.size.height > 0 {
+        let app = window.appRef
+        if KnownApplications.isPasswordManager(app.bundleID, name: app.name) {
+            shown += covers.reduce([window.frame]) { left, cover in left.flatMap { uncovered($0, by: cover) } }
+        } else {
+            var cloaked: DWORD = 0
+            _ = DwmGetWindowAttribute(window.handle, DWORD(DWMWA_CLOAKED.rawValue), &cloaked, DWORD(MemoryLayout<DWORD>.size))
+            let isLayered = GetWindowLongPtrW(window.handle, GWL_EXSTYLE) & LONG_PTR(WS_EX_LAYERED) != 0
+            if cloaked == 0, !isLayered { covers.append(window.frame) }
+        }
+    }
+    return shown
+}
+
+/// The parts of `rect` outside `cover`.
+func uncovered(_ rect: Rect, by cover: Rect) -> [Rect] {
+    guard let common = rect.intersection(cover), common.size.width > 0, common.size.height > 0 else { return [rect] }
+    return [
+        Rect(x: rect.minX, y: rect.minY, width: rect.size.width, height: common.minY - rect.minY),
+        Rect(x: rect.minX, y: common.maxY, width: rect.size.width, height: rect.maxY - common.maxY),
+        Rect(x: rect.minX, y: common.minY, width: common.minX - rect.minX, height: common.size.height),
+        Rect(x: common.maxX, y: common.minY, width: rect.maxX - common.maxX, height: common.size.height),
+    ].filter { $0.size.width > 0 && $0.size.height > 0 }
+}
 import CWinNative
 
 /// Screen capture on Windows via GDI `BitBlt` + `GetDIBits`, encoded with

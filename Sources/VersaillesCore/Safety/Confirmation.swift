@@ -28,7 +28,7 @@ public struct ConfirmationRequestFactory: Sendable {
 /// Interprets textual approval or rejection. It does not authenticate the voice channel by itself.
 public enum ConfirmationResponseEvaluator {
     private static let approvalPhrases: Set<String> = [
-        "sim", "pode", "pode sim", "confirma", "confirmo", "confirmado", "aprovo", "aprovado",
+        "sim", "pode", "pode sim", "sim pode", "confirma", "confirmo", "confirmado", "aprovo", "aprovado",
         "autorizo", "autorizado", "yes", "yes confirm", "confirm", "confirmed", "approve", "approved",
         "allow", "allowed", "go ahead", "proceed",
     ]
@@ -47,7 +47,7 @@ public enum ConfirmationResponseEvaluator {
         evaluation: SafetyEvaluation,
         expectedTerms: [String]
     ) -> Bool {
-        let text = SafetyTextAnalysis.normalized(normalized)
+        let text = sayingTheTerms(normalized, expectedTerms)
         guard !text.isEmpty, evaluation.voiceConfirmationAllowed, !evaluation.requiresPhysicalConfirmation else { return false }
         guard !isRejectionText(text) else { return false }
 
@@ -59,6 +59,23 @@ public enum ConfirmationResponseEvaluator {
         }
 
         return containsApprovalIntent(text)
+    }
+
+    /// `text` with every form or synonym of a critical term's verb written as the term: "pode mandar" says "enviar" as well
+    /// as "pode enviar" does.
+    public static func sayingTheTerms(_ text: String, _ terms: [String]) -> String {
+        let families = terms.compactMap { term -> (term: String, verbs: Set<String>)? in
+            switch SafetyTextAnalysis.normalized(term) {
+            case "enviar": (term, ActionVerbs.send.union(ActionVerbs.forward))
+            case "pagar": (term, ActionVerbs.pay)
+            case "apagar": (term, ActionVerbs.delete.union(ActionVerbs.empty))
+            case "fechar": (term, ActionVerbs.close.union(ActionVerbs.quit))
+            default: nil
+            }
+        }
+        return SafetyTextAnalysis.normalized(text).split(separator: " ").map { word in
+            families.first { $0.verbs.contains(String(word)) }?.term ?? String(word)
+        }.joined(separator: " ")
     }
 
     /// Returns whether normalized text is a safe rejection, cancellation or stop command.

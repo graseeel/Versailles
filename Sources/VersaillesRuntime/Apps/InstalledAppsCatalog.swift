@@ -101,12 +101,21 @@ public final class InstalledAppsCatalog: InstalledAppResolving, @unchecked Senda
         resolver().hasApplicationAlias(normalizedName)
     }
 
+    /// Asked for every word of a sentence, so finding nothing is the usual answer: it starts no rescan.
+    public func application(wholeNamed name: String) -> FastPathApplication? {
+        resolver().application(wholeNamed: name)
+    }
+
     public func isApplicationNameContinued(_ name: String) -> Bool? {
         resolver().isApplicationNameContinued(name)
     }
 
     public func similarApplications(to name: String) -> [FastPathApplication] {
         resolver().similarApplications(to: name)
+    }
+
+    public func tiedApplications(for name: String) -> [FastPathApplication] {
+        resolver().tiedApplications(for: name)
     }
 
     /// Vocabulary restricted to on-device speech recognition engines.

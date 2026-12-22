@@ -1,4 +1,4 @@
-# Provedores de decisão — estado dos fatos (Perrault, 19/12/2026)
+# Provedores de decisão — estado dos fatos (19/12/2026)
 
 Convenções: **[FATO]** = fonte citada; **[INFERÊNCIA]** = minha avaliação. Preços USD por 1M tokens de entrada
 salvo indicação contrária. Todos os preços foram reportados pelos docs/páginas dos provedores em dez/2026.
@@ -23,7 +23,7 @@ ao adicionar perguntas (Google AI Studio, Decisions API).
 
 Fontes: Google AI Studio (`aistudio.google.com/docs/decisions-api`, `learn/getting-started-with-gemini-decisions-api`),
 OpenAI Developers (`/api/docs/guides/decisions`), OpenRouter docs (`/docs/guides/features/decisions`, páginas de modelo),
-Benson (`~/scratch/benson/Sources/Jarvis/Brain/JevClient.swift`).
+Benson (`Sources/Jarvis/Brain/JevClient.swift`).
 
 ## 3. Diferenças que importam
 

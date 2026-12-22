@@ -40,11 +40,11 @@ struct ActionStyleSettingsViewTests {
         #expect(updated.selectedVisibility == .background)
     }
 
-    @Test func optionCopyMatchesExpectedLabelsAndShortPortugueseDescriptions() {
-        #expect(TypingMode.fastTyping.settingsTitlePtBR == "Digitar rápido")
-        #expect(TypingMode.paste.settingsTitlePtBR == "Só colar")
-        #expect(ActionVisibility.foreground.settingsTitlePtBR == "Agir na frente da tela")
-        #expect(ActionVisibility.background.settingsTitlePtBR == "Preferir segundo plano")
+    @Test func optionCopyMatchesExpectedLabelsAndShortDescriptions() {
+        #expect(TypingMode.fastTyping.settingsTitlePtBR == appText("Digitar rápido", "Type Quickly"))
+        #expect(TypingMode.paste.settingsTitlePtBR == appText("Só colar", "Paste Only"))
+        #expect(ActionVisibility.foreground.settingsTitlePtBR == appText("Agir na frente da tela", "Act in the Foreground"))
+        #expect(ActionVisibility.background.settingsTitlePtBR == appText("Preferir segundo plano", "Prefer the Background"))
 
         for mode in TypingMode.allCases {
             #expect(!mode.settingsSummaryPtBR.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)

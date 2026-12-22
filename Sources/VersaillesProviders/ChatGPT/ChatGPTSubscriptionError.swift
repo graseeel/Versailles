@@ -33,28 +33,28 @@ public enum ChatGPTSubscriptionError: Error, Hashable, Sendable {
     // Invariant: static compile-time URL literal.
     public static let eligibilityURL = URL(string: "https://help.openai.com/articles/20001542")!
 
-    /// Ready-to-show message in Brazilian Portuguese.
+    /// Ready-to-show message in the person's language.
     public var messagePtBR: String {
         switch self {
         case .signInRequired:
-            return "Entre de novo com o ChatGPT."
+            return localizedText("Entre de novo com o ChatGPT.", "Sign in with ChatGPT again.")
         case .planUseNotGranted:
-            return "O login funcionou, mas faltou permitir o uso do seu plano do ChatGPT. Entre de novo e aceite essa permissão."
+            return localizedText("O login funcionou, mas faltou permitir o uso do seu plano do ChatGPT. Entre de novo e aceite essa permissão.", "You signed in, but you didn't allow the use of your ChatGPT plan. Sign in again and accept that permission.")
         case .planNotEligible:
-            return "O ChatGPT não liberou o uso do plano para esta conta. Confira seu plano, o workspace e a região, ou use uma chave de API."
+            return localizedText("O ChatGPT não liberou o uso do plano para esta conta. Confira seu plano, o workspace e a região, ou use uma chave de API.", "ChatGPT doesn't allow plan use for this account. Check your plan, workspace, and region, or use an API key.")
         case .usageLimitReached:
-            return "Você chegou ao limite de uso do ChatGPT. Confira o limite do plano e o deste app nos ajustes de uso do ChatGPT."
+            return localizedText("Você chegou ao limite de uso do ChatGPT. Confira o limite do plano e o deste app nos ajustes de uso do ChatGPT.", "You've reached your ChatGPT usage limit. Check the limits for your plan and for this app in ChatGPT's usage settings.")
         case .temporarilyUnavailable:
-            return "O ChatGPT está indisponível agora. Tente de novo em instantes."
+            return localizedText("O ChatGPT está indisponível agora. Tente de novo em instantes.", "ChatGPT is unavailable right now. Try again in a moment.")
         case .incompleteResponse:
-            return "O ChatGPT interrompeu a resposta antes do fim. Tente de novo."
+            return localizedText("O ChatGPT interrompeu a resposta antes do fim. Tente de novo.", "ChatGPT stopped the answer before the end. Try again.")
         case let .requestRejected(status, reason):
             if let reason {
-                return "O ChatGPT recusou o pedido (\(status)): \(reason)"
+                return localizedText("O ChatGPT recusou o pedido (\(status)): \(reason)", "ChatGPT rejected the request (\(status)): \(reason)")
             }
-            return "O ChatGPT recusou o pedido (\(status)). Confira o modelo escolhido."
+            return localizedText("O ChatGPT recusou o pedido (\(status)). Confira o modelo escolhido.", "ChatGPT rejected the request (\(status)). Check the selected model.")
         case .storageFailed:
-            return "Não foi possível acessar o login salvo nas Chaves do Mac. Tente de novo."
+            return localizedText("Não foi possível acessar o login salvo nas Chaves do Mac. Tente de novo.", "Couldn't access the sign-in saved in the Mac's keychain. Try again.")
         }
     }
 
@@ -73,21 +73,21 @@ public enum ChatGPTSubscriptionError: Error, Hashable, Sendable {
                 || body.contains("chatpass_v2_")
             if isIntegrationFault {
                 let reason = serverReason(from: body, secret: secret)
-                    ?? "rota ou recurso não suportado pela integração"
+                    ?? localizedText("rota ou recurso não suportado pela integração", "route or feature not supported by the integration")
                 return .requestRejected(status: 403, reason: reason)
             }
             return .planNotEligible
         case 429: return .usageLimitReached
         case let status? where (400..<500).contains(status) && status != 408:
             let fallback = body.contains("subscription_sharing_unsupported_capability")
-                ? "entrada ou ajuste não suportado por este modelo"
+                ? localizedText("entrada ou ajuste não suportado por este modelo", "input or setting not supported by this model")
                 : nil
             return .requestRejected(status: status, reason: serverReason(from: body, secret: secret) ?? fallback)
         default:
             if body.contains("subscription_sharing_unsupported_capability") {
                 return .requestRejected(
                     status: status ?? 400,
-                    reason: serverReason(from: body, secret: secret) ?? "entrada ou ajuste não suportado por este modelo"
+                    reason: serverReason(from: body, secret: secret) ?? localizedText("entrada ou ajuste não suportado por este modelo", "input or setting not supported by this model")
                 )
             }
             return .temporarilyUnavailable

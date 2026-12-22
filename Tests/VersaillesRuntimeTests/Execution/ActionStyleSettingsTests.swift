@@ -83,7 +83,7 @@ struct TypingPlanTests {
         if case let .groups(groups, interval) = plan { (groups, interval) } else { nil }
     }
 
-    /// Orchestrator, 20/12/2026: by default text goes out in blocks of one keyboard event each,
+    /// 20/12/2026: by default text goes out in blocks of one keyboard event each,
     /// with no wait; the focus is still checked before every block by the executor.
     @Test func aShortPhraseGoesOutInBlocksWithNoWaitByDefault() throws {
         let phrase = "Não, você já fez a ação às 10h"

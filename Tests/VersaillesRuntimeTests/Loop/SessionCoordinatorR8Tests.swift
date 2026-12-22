@@ -131,11 +131,11 @@ struct SessionCoordinatorR8Tests {
         #expect(await harness.coordinator.state == .listening)
 
         await voice.emitError(.network("microphone died"))
-        let failed = await waitUntil(timeout: .seconds(5)) {
+        let failed = await waitUntil(timeout: .seconds(5).ceilingOnCI) {
             await harness.coordinator.state == .error
         }
         #expect(failed, "coordinator stayed stuck in .listening after a voice failure post-watchdog (L-R7-1)")
-        let sawFailure = await collector.waitFor(timeout: .seconds(5)) { events in
+        let sawFailure = await collector.waitFor(timeout: .seconds(5).ceilingOnCI) { events in
             events.contains { if case .failure = $0 { return true }; return false }
         }
         #expect(sawFailure)
@@ -166,7 +166,7 @@ struct SessionCoordinatorR8Tests {
             await harness.coordinator.state == .idle
         }
         #expect(expired)
-        let watchdogTeardown = await waitUntil(timeout: .seconds(5)) {
+        let watchdogTeardown = await waitUntil(timeout: .seconds(5).ceilingOnCI) {
             await observer.endCount == 1
         }
         #expect(watchdogTeardown)

@@ -165,10 +165,28 @@ public enum ElementRole: String, CaseIterable, Hashable, Codable, Sendable {
     case comboBox
     case slider
     case other
+
+    /// Something that does its own thing when clicked.
+    public var isControl: Bool {
+        switch self {
+        case .button, .link, .textField, .textArea, .checkbox, .radio, .menuItem, .menu, .menuBar, .tab, .popUpButton,
+             .comboBox, .slider: true
+        case .list, .row, .cell, .image, .staticText, .window, .group, .toolbar, .scrollArea, .other: false
+        }
+    }
 }
 
 /// One element in an accessibility snapshot.
 public struct ScreenElement: Hashable, Codable, Sendable {
+    /// Set by the reader on the buttons of a video's floating (picture-in-picture) window, which are not part of
+    /// the window being read.
+    public static let floatingPlayerSubrole = "VersaillesFloatingPlayer"
+
+    /// What a slider says of itself besides its value, when the reader has it: its ends, and its value in words.
+    public var minValue: Double? = nil
+    public var maxValue: Double? = nil
+    public var valueDescription: String? = nil
+
     public var id: ElementID
     public var role: ElementRole
     public var rawRole: String
@@ -234,6 +252,12 @@ public struct AccessibilitySnapshot: Hashable, Codable, Sendable {
     public var capturedAt: Date
     public var truncated: Bool
     public var focusedElement: ElementID?
+    /// Which web page this is (`PageAddress`), when the application says. Only to tell one page from another: the
+    /// address itself is not kept, and no model is shown this.
+    public var pageFingerprint: UInt64?
+    /// True when everything the page shows is here (`truncated` says otherwise) and something outside it is not: the
+    /// last of a list or of a row of tabs may be another one.
+    public var offscreenLeftOut: Bool?
 
     public init(
         app: AppRef,
@@ -241,7 +265,8 @@ public struct AccessibilitySnapshot: Hashable, Codable, Sendable {
         elements: [ScreenElement],
         capturedAt: Date,
         truncated: Bool = false,
-        focusedElement: ElementID? = nil
+        focusedElement: ElementID? = nil,
+        pageFingerprint: UInt64? = nil
     ) {
         self.app = app
         self.windowTitle = windowTitle
@@ -249,5 +274,32 @@ public struct AccessibilitySnapshot: Hashable, Codable, Sendable {
         self.capturedAt = capturedAt
         self.truncated = truncated
         self.focusedElement = focusedElement
+        self.pageFingerprint = pageFingerprint
+    }
+
+    /// Whether the two are known to be different web pages. An address that could not be read says nothing.
+    public func isAnotherPage(than other: AccessibilitySnapshot) -> Bool {
+        guard let pageFingerprint, let theirs = other.pageFingerprint else { return false }
+        return pageFingerprint != theirs
+    }
+}
+
+/// The address of a web page, reduced to a number: enough to know that a page is another one, with nothing in it to
+/// read (an address can carry a name, a search or a key).
+public enum PageAddress {
+    public static func fingerprint(of url: URL) -> UInt64 {
+        var text = url.absoluteString
+        // "#top" is a place in the page; "#/orders/1001" is how some sites say which page it is.
+        if let mark = text.firstIndex(of: "#"), !text[mark...].contains("/") { text = String(text[..<mark]) }
+        // FNV-1a: the same in every process.
+        return text.utf8.reduce(0xcbf2_9ce4_8422_2325) { ($0 ^ UInt64($1)) &* 0x100_0000_01b3 }
+    }
+}
+
+extension ScreenElement {
+    /// Whether a click on it does nothing because it is disabled: a greyed button, a menu item, a field. Rows, cells,
+    /// texts, images and groups of a sidebar, a list or a file tree often say they are disabled and still take the click.
+    public var refusesClicks: Bool {
+        !isEnabled && ![.row, .cell, .list, .staticText, .image, .group].contains(role)
     }
 }

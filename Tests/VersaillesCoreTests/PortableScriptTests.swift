@@ -63,10 +63,33 @@ func portableCheckAcceptsOnlyDocumentedTrapAllowances() throws {
     #expect(undocumentedResult.output.contains("Bad.swift"))
 }
 
+#if os(Windows)
+@Test(.disabled("check-portable.sh requires a POSIX shell; run it manually on Windows"))
+#else
+@Test
+#endif
+func portableCheckReadsTheImportsOfThePortableTests() throws {
+    let file = "Tests/VersaillesRuntimeTests/Bad.swift"
+    for source in ["import os\n", "import Foundation\n@testable import AppKit\n", "#if DEBUG\nimport Darwin\n#endif\n"] {
+        let result = try PortableCheckFixture(source: source, file: file).run()
+
+        #expect(result.status != 0, "Script accepted \(source.debugDescription): \(result.output)")
+        #expect(result.output.contains("Bad.swift"))
+    }
+    for source in [
+        "#if canImport(Darwin)\nimport Darwin\n#else\nimport Glibc\n#endif\n",
+        "#if os(macOS)\nimport os\n#endif\n",
+    ] {
+        let result = try PortableCheckFixture(source: source, file: file).run()
+
+        #expect(result.status == 0, "Script rejected \(source.debugDescription): \(result.output)")
+    }
+}
+
 private struct PortableCheckFixture {
     var root: URL
 
-    init(source: String) throws {
+    init(source: String, file: String = "Sources/VersaillesCore/Bad.swift") throws {
         root = FileManager.default.temporaryDirectory
             .appendingPathComponent("versailles-portable-check-\(UUID().uuidString)")
 
@@ -88,8 +111,10 @@ private struct PortableCheckFixture {
 
         let script = try String(contentsOf: repositoryRoot().appendingPathComponent("scripts/check-portable.sh"), encoding: .utf8)
         try script.write(to: scriptTarget.appendingPathComponent("check-portable.sh"), atomically: true, encoding: .utf8)
+        let bad = root.appendingPathComponent(file)
+        try FileManager.default.createDirectory(at: bad.deletingLastPathComponent(), withIntermediateDirectories: true)
         try source.write(
-            to: root.appendingPathComponent("Sources/VersaillesCore/Bad.swift"),
+            to: bad,
             atomically: true,
             encoding: .utf8
         )

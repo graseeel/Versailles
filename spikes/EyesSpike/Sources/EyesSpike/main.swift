@@ -19,7 +19,7 @@ struct CommandOptions: Sendable {
     static func parse(_ arguments: [String]) throws -> CommandOptions {
         var command: Command = .all
         var outputDirectory = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("versailles-data/lenotre", isDirectory: true)
+            .appendingPathComponent("versailles-data/eyes-spike", isDirectory: true)
         var jpegQuality = 0.80
         var streamDurationSeconds = 4.0
         var writeReport = true
@@ -84,7 +84,7 @@ enum UsageError: Error, CustomStringConvertible {
             return """
             Usage: eyes-spike [probe|ax|capture|synthetic|all] [--output-dir PATH] [--jpeg-quality 0.8] [--stream-duration 4] [--no-write]
 
-            Defaults to `all`. Metrics JSON is written to ~/versailles-data/lenotre unless --no-write is passed.
+            Defaults to `all`. Metrics JSON is written to ~/versailles-data/eyes-spike unless --no-write is passed.
             The spike never clicks, types, prompts for TCC, modifies TCC, or persists screenshots/pixels.
             """
         }
@@ -171,7 +171,7 @@ struct EyesSpikeMain {
         }
 
         if !probe.axIsProcessTrusted || !probe.cgPreflightScreenCaptureAccess {
-            notes.append("No permission prompt was requested. The Gabriel checklist in docs/pesquisa/olhos-ax-captura.md is the intended path for granting access.")
+            notes.append("No permission prompt was requested. See docs/pesquisa/olhos-ax-captura.md for how to grant access.")
         }
 
         return EyesSpikeReport(

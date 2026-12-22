@@ -1,6 +1,6 @@
 import Foundation
 
-/// Internal switch for the "Jev only" step loop (`docs/pesquisa/so-jev.md`).
+/// Internal switch for the "Jev only" step loop: Jev picks each step when there is no text model.
 ///
 /// Off by default. With it on and no text model connected, a request whose rest needs the screen is stepped by
 /// one grouped Jev choice per step over options the app builds locally. Nothing about the safety gate changes:

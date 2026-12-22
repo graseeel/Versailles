@@ -27,6 +27,10 @@ enum MentionPanelStrings: Sendable {
         isPortuguese(preferredLanguages) ? "Pronto. Fale ou digite." : "Ready. Speak or type."
     }
 
+    static func speakNow(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages) ? "Pode falar" : "Go ahead"
+    }
+
     static func fallbackFailure(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
         isPortuguese(preferredLanguages) ? "Algo deu errado. Tente de novo." : "Something went wrong. Try again."
     }
@@ -77,6 +81,7 @@ enum MentionPanelStrings: Sendable {
 public struct InvocationPanel: View {
     private let model: InvocationPanelModel
     private let initiallySettled: Bool
+    static let width = editorWidth
 
     public init(model: InvocationPanelModel) {
         self.model = model
@@ -140,7 +145,9 @@ private struct InvocationEditor: View {
     }
 
     private var title: String {
+        if model.phase == .typing, let question = model.question { return question }
         if model.phase == .typing || model.mode == .textOnly { return MentionPanelStrings.typingTitle() }
+        if model.showsLiveWords { return model.liveNote ?? MentionPanelStrings.listeningTitle() }
         if let announcement = model.announcement { return announcement }
         if model.phase == .listening { return MentionPanelStrings.listeningTitle() }
         return MentionPanelStrings.readyTitle()
@@ -158,7 +165,7 @@ private struct InvocationEditor: View {
                         .opacity((1 - frame.opacity) * DobraMotion.ease(time / 0.09))
                 }
                 VStack(spacing: 8) {
-                    editor(palette: palette)
+                    editor(palette: palette, talking: model.showsLiveWords)
                         .opacity(reduced ? 1 : frame.contentOpacity)
                         .clipShape(shape)
                         .background(DobraSurface(shape: shape, theme: theme))
@@ -188,6 +195,8 @@ private struct InvocationEditor: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .onChange(of: title, initial: true) { _, title in
+            // The person's own words take the line: nothing to say over them.
+            if model.showsLiveWords, model.liveNote == nil { return }
             let message = model.phase == .ready && model.mode == .unified ? model.announcement ?? title : title
             AccessibilityNotification.Announcement(message).post()
         }
@@ -198,26 +207,41 @@ private struct InvocationEditor: View {
         }
     }
 
-    private let shape = RoundedRectangle(cornerRadius: 26, style: .continuous)
+    private let shape = RoundedRectangle(cornerRadius: 28, style: .continuous)
 
-    private func editor(palette: DobraPalette) -> some View {
-        VStack(spacing: 10) {
-            HStack(spacing: 10) {
+    /// `talking`: the pill only listens, one line high. The field stays there, closed, so a key typed in an open
+    /// conversation still lands in it and opens it.
+    private func editor(palette: DobraPalette, talking: Bool) -> some View {
+        VStack(spacing: talking ? 0 : 10) {
+            HStack(spacing: talking ? 12 : 10) {
                 DobraRibbon().accessibilityHidden(true)
-                Text(title).font(.system(size: 15, weight: .semibold))
-                Spacer(minLength: 0)
-                if model.phase == .listening && model.mode != .textOnly {
-                    levelMeter(palette: palette)
+                if talking {
+                    LiveWordsLine(words: model.heard, note: model.liveNote,
+                                  width: liveWidth + (noteNeedsTheWave ? waveWidth : 0), palette: palette, reduced: reduced)
+                        .transition(.opacity)
+                } else {
+                    // A question asked back can be long: it wraps instead of being cut.
+                    Text(title).font(.system(size: 15, weight: .semibold))
+                        .lineLimit(4)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .transition(.opacity)
                 }
-                Button(action: model.cancel) {
-                    Image(systemName: "xmark").frame(width: 28, height: 28)
-                        .foregroundStyle(palette.secondaryButtonForeground)
-                        .background(palette.secondaryButtonFill(hovered: false), in: Circle())
-                        .overlay(Circle().strokeBorder(palette.secondaryButtonBorder,
-                                                       lineWidth: palette.buttonBorderWidth))
+                if !talking { Spacer(minLength: 0) }
+                if talking ? !noteNeedsTheWave : model.phase == .listening && model.mode != .textOnly {
+                    levelMeter(palette: palette).transition(LiveWordsLine.oneAfterTheOther)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(MentionPanelStrings.closeLabel())
+                // Held, the hand is on the keys and letting go is what ends it.
+                if !(talking && model.listening == .held) {
+                    Button(action: model.cancel) {
+                        Image(systemName: "xmark").frame(width: 28, height: 28)
+                            .foregroundStyle(palette.secondaryButtonForeground)
+                            .background(palette.secondaryButtonFill(hovered: false), in: Circle())
+                            .overlay(Circle().strokeBorder(palette.secondaryButtonBorder,
+                                                           lineWidth: palette.buttonBorderWidth))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(MentionPanelStrings.closeLabel())
+                }
             }
             MentionTextEditor(
                 model: model,
@@ -239,11 +263,32 @@ private struct InvocationEditor: View {
                 palette.fieldBorder,
                 lineWidth: palette.fieldBorderWidth
             ))
+            .frame(height: talking ? 0 : nil, alignment: .top)
+            .opacity(talking ? 0 : 1)
+            .allowsHitTesting(!talking)
+            .accessibilityHidden(talking)
         }
         .foregroundStyle(palette.primaryText)
         .tint(palette.accentTint)
-        .padding(panelPadding)
+        .padding(.horizontal, panelPadding)
+        .padding(.vertical, talking ? 12 : panelPadding)
         .frame(width: editorWidth)
+        .animation(reduced ? .easeOut(duration: 0.12) : .spring(duration: 0.32, bounce: 0.1), value: talking)
+        .animation(.easeOut(duration: 0.16), value: noteNeedsTheWave)
+    }
+
+    /// The seven bars and the space before them.
+    private let waveWidth: CGFloat = 39 + 12
+
+    /// A notice longer than the line would be written smaller, or cut: the wave gives it its place meanwhile.
+    private var noteNeedsTheWave: Bool {
+        guard model.showsLiveWords, let note = model.liveNote else { return false }
+        return LiveWordsLayout.noteWidth(note) > liveWidth
+    }
+
+    /// What the ribbon, the wave and the close button leave for the words.
+    private var liveWidth: CGFloat {
+        editorWidth - 2 * panelPadding - 32 - 12 - waveWidth - (model.listening == .held ? 0 : 28 + 12)
     }
 
     private func levelMeter(palette: DobraPalette) -> some View {
@@ -886,7 +931,8 @@ private struct FailedPill: View {
 
     var body: some View {
         let state = AgentState.error
-        let motion = DobraMotion(start: start, fromWidth: editorWidth, toWidth: max(state.pillWidth, 350),
+        let width = DobraLayout.messageWidth(message, controls: .none, least: 350, most: editorWidth)
+        let motion = DobraMotion(start: start, fromWidth: editorWidth, toWidth: width,
                                  opening: false, closing: false, reduced: reduced)
         DobraPill(state: state, detail: message, controls: .none, motion: motion, signals: signals)
             .task {

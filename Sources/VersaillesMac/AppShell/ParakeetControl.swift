@@ -4,6 +4,7 @@ import VersaillesCore
 import VersaillesProviders
 import protocol VersaillesRuntime.ParakeetModelAvailabilityProvider
 import enum VersaillesRuntime.ParakeetModelState
+import func VersaillesRuntime.appText
 
 /// The model belongs to the application, so leaving the voice page never
 /// restarts a transfer. Only the explicit download button starts a request.
@@ -154,7 +155,7 @@ final class ParakeetControl {
             } catch {
                 if Task.isCancelled { status = await service.current() }
                 else if case .failed = status { return }
-                else { status = .failed("O download foi interrompido. Tente novamente.") }
+                else { status = .failed(appText("O download foi interrompido. Tente novamente.", "The download was interrupted. Try again.")) }
             }
         }
     }
@@ -174,7 +175,7 @@ final class ParakeetControl {
                 try await service.remove()
                 status = await service.current()
             } catch {
-                status = .failed("Não foi possível remover o modelo.")
+                status = .failed(appText("Não foi possível remover o modelo.", "Couldn't remove the model."))
             }
         }
     }
@@ -192,6 +193,8 @@ struct ParakeetService: Sendable {
     let warmUp: @Sendable () async throws -> Void
     let readyProvider: @Sendable () async -> (any SpeechToTextProvider)?
     let voiceResidencyChanged: @Sendable () async -> Void
+    /// The press that prepared listening did not become speech: what happened to the model it prepared.
+    let listeningNotNeeded: @Sendable () async -> ParakeetListeningRelease
 
     init(
         attribution: String,
@@ -203,7 +206,8 @@ struct ParakeetService: Sendable {
         remove: @escaping @Sendable () async throws -> Void,
         warmUp: @escaping @Sendable () async throws -> Void,
         readyProvider: @escaping @Sendable () async -> (any SpeechToTextProvider)?,
-        voiceResidencyChanged: @escaping @Sendable () async -> Void = {}
+        voiceResidencyChanged: @escaping @Sendable () async -> Void = {},
+        listeningNotNeeded: @escaping @Sendable () async -> ParakeetListeningRelease = { .nothing }
     ) {
         self.attribution = attribution
         self.size = size
@@ -215,6 +219,7 @@ struct ParakeetService: Sendable {
         self.warmUp = warmUp
         self.readyProvider = readyProvider
         self.voiceResidencyChanged = voiceResidencyChanged
+        self.listeningNotNeeded = listeningNotNeeded
     }
 }
 

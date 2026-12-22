@@ -45,7 +45,7 @@ struct LiveSpeechTests {
         advance(.milliseconds(300))
         let opening = coordinator.poll()
         #expect(opening.count == 1)
-        #expect(opening[0].detail == "Abrindo Notas")
+        #expect(opening[0].detail == localizedText("Abrindo Notas", "Opening Notas"))
         guard case let .immediate(first) = opening[0].kind else { Issue.record("opening was not immediate"); return }
         #expect(first.text == "abre o Notas")
         _ = coordinator.ingest(transcript("abre o Notas e cria uma nova nota e preenche"))
@@ -142,9 +142,10 @@ struct LiveSpeechTests {
             _ = coordinator.ingest(transcript(text))
             advance(.milliseconds(300))
             let result = coordinator.poll()
+            // Never a local action: at most a turn of its own, which the session's safety gate decides.
             #expect(result.allSatisfy {
-                if case .deferred = $0.kind { return true }
-                return false
+                if case .immediate = $0.kind { return false }
+                return true
             }, "unexpected early action for \(text)")
         }
     }
@@ -169,6 +170,7 @@ struct LiveSpeechTests {
         advance(.milliseconds(300))
         let alone = coordinator.poll()
         #expect(alone.count == 1)
-        guard case .deferred = alone[0].kind else { Issue.record("creation ran without an app opened by the request"); return }
+        // Not the early Cmd+N: a turn of its own, where the session finds the app in front and its gate decides.
+        guard case .clauseTurn = alone[0].kind else { Issue.record("creation ran without an app opened by the request"); return }
     }
 }

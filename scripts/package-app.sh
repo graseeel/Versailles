@@ -10,6 +10,12 @@
 # never touches TCC (no tccutil, no TCC.db, no sudo): only the user grants
 # permissions.
 #
+# VERSAILLES_VERSION, when set, marks a release (scripts/release.sh sets it): it
+# replaces the version in Info.plist and removes this Mac's paths from the binary.
+#
+# VERSAILLES_REPORT_URL, when set, is the HTTPS address that receives "Report a
+# problem". Without it the app only offers to copy or save the report.
+#
 # Usage:
 #   scripts/package-app.sh             build + sign, leave bundle in the scratch path
 #   scripts/package-app.sh --install   also install to ~/Applications/Versailles.app
@@ -69,7 +75,12 @@ cd "$ROOT"
 # 1. Build in release, outside the repository.
 echo "[package-app] Building VersaillesApp (release, scratch=${SCRATCH_PATH})..."
 mkdir -p "$SCRATCH_PATH"
-swift build -c release --product VersaillesApp --scratch-path "$SCRATCH_PATH" --jobs 2
+set --
+if [ -n "${VERSAILLES_VERSION:-}" ]; then
+    # A file meant for download must not show the account name of who built it.
+    set -- -Xswiftc -file-prefix-map -Xswiftc "${HOME}=/build"
+fi
+swift build -c release --product VersaillesApp --scratch-path "$SCRATCH_PATH" --jobs 2 "$@"
 
 BIN_DIR=$(swift build -c release --product VersaillesApp --scratch-path "$SCRATCH_PATH" --show-bin-path)
 BIN="$BIN_DIR/VersaillesApp"
@@ -127,6 +138,8 @@ chmod 755 "$APP_DEST/Contents/MacOS/Versailles"
 
 mkdir -p "$APP_DEST/Contents/Resources"
 cp "$ROOT/Resources/AppIcon/AppIcon.icns" "$APP_DEST/Contents/Resources/AppIcon.icns"
+# The Apache license and the attributions travel with every copy of the app.
+cp "$ROOT/LICENSE" "$ROOT/NOTICE" "$APP_DEST/Contents/Resources/"
 
 # Optional optical layer. SwiftPM builds use the native glass/material alone.
 MARE_SOURCE="$ROOT/Sources/VersaillesMac/AppShell/Shaders/Mare.metal"
@@ -163,6 +176,11 @@ cat > "$APP_DEST/Contents/Info.plist" <<'PLIST'
     <string>dev.versailles.app</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
+    <key>CFBundleLocalizations</key>
+    <array>
+        <string>en</string>
+        <string>pt-BR</string>
+    </array>
     <key>CFBundleName</key>
     <string>Versailles</string>
     <key>CFBundlePackageType</key>
@@ -176,14 +194,50 @@ cat > "$APP_DEST/Contents/Info.plist" <<'PLIST'
     <key>LSUIElement</key>
     <true/>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Ouvir seus comandos quando você ativa a escuta.</string>
+    <string>To hear your commands when you start listening.</string>
     <key>NSSpeechRecognitionUsageDescription</key>
-    <string>Transcrever comandos de voz para o Versailles.</string>
+    <string>To transcribe voice commands for Versailles.</string>
 </dict>
 </plist>
 PLIST
 
-plutil -lint "$APP_DEST/Contents/Info.plist"
+if [ -n "${VERSAILLES_VERSION:-}" ]; then
+    /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSAILLES_VERSION}" "$APP_DEST/Contents/Info.plist"
+fi
+
+if [ -n "${VERSAILLES_REPORT_URL:-}" ]; then
+    plutil -insert VersaillesReportURL -string "$VERSAILLES_REPORT_URL" "$APP_DEST/Contents/Info.plist"
+fi
+
+# macOS shows these two sentences in the permission requests, in the person's language.
+mkdir -p "$APP_DEST/Contents/Resources/en.lproj" "$APP_DEST/Contents/Resources/pt-BR.lproj"
+cat > "$APP_DEST/Contents/Resources/en.lproj/InfoPlist.strings" <<'STRINGS'
+"NSMicrophoneUsageDescription" = "To hear your commands when you start listening.";
+"NSSpeechRecognitionUsageDescription" = "To transcribe voice commands for Versailles.";
+STRINGS
+cat > "$APP_DEST/Contents/Resources/pt-BR.lproj/InfoPlist.strings" <<'STRINGS'
+"NSMicrophoneUsageDescription" = "Ouvir seus comandos quando você ativa a escuta.";
+"NSSpeechRecognitionUsageDescription" = "Transcrever comandos de voz para o Versailles.";
+STRINGS
+
+plutil -lint "$APP_DEST/Contents/Info.plist" "$APP_DEST/Contents/Resources/en.lproj/InfoPlist.strings" \
+    "$APP_DEST/Contents/Resources/pt-BR.lproj/InfoPlist.strings"
+
+# A file meant for download must not carry this Mac's paths: they show the
+# account name. Before signing, because both commands change the binary.
+if [ -n "${VERSAILLES_VERSION:-}" ]; then
+    EXECUTABLE="$APP_DEST/Contents/MacOS/Versailles"
+    xcrun strip -S "$EXECUTABLE"
+    xcrun otool -l "$EXECUTABLE" |
+        awk '$1 == "cmd" { rpath = ($2 == "LC_RPATH") }
+             rpath && $1 == "path" { sub(/^[ \t]*path /, ""); sub(/ \(offset [0-9]+\)$/, ""); print }' |
+        while IFS= read -r rpath; do
+            case "$rpath" in
+                /usr/lib/*|@*) ;;
+                *) xcrun install_name_tool -delete_rpath "$rpath" "$EXECUTABLE" ;;
+            esac
+        done
+fi
 PLIST_ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_DEST/Contents/Info.plist")
 if [ "$PLIST_ID" != "$BUNDLE_ID" ]; then
     echo "[package-app] ERROR: CFBundleIdentifier is '$PLIST_ID', expected '$BUNDLE_ID'" >&2
@@ -208,7 +262,8 @@ if [ -n "$SIGN_IDENTITY" ]; then
     echo "[package-app] Signing ${APP_NAME} with VERSAILLES_SIGN_IDENTITY..."
     set -- --force --sign "$SIGN_IDENTITY" --options runtime \
         --entitlements "$SIGN_ENTITLEMENTS" --identifier "$BUNDLE_ID"
-    if [ "$DEVELOPER_ID" -eq 1 ]; then
+    # A release always needs Apple's timestamp, also when the identity is a fingerprint and does not say what it is.
+    if [ "$DEVELOPER_ID" -eq 1 ] || [ -n "${VERSAILLES_VERSION:-}" ]; then
         set -- "$@" --timestamp
     else
         set -- "$@" --timestamp=none

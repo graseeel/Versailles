@@ -3,7 +3,7 @@ import Testing
 import VersaillesMac
 import VersaillesRuntime
 
-/// Orchestrator, round 2 (20/12/2026): each block of the typing plan must go out as exactly one keyboard
+/// Round 2 (20/12/2026): each block of the typing plan must go out as exactly one keyboard
 /// event, with its surrogate pairs, accents and cedillas whole, also when a character would cross the 20-unit limit.
 @Suite("Typing blocks as keyboard events (round 2)")
 struct BlockTypingEventTests {

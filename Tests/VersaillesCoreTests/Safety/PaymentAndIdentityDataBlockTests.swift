@@ -143,8 +143,9 @@ struct PaymentAndIdentityDataBlockTests {
         let result = gate.evaluate(step: step, context: context(field("CVV", app: safari), app: safari), taint: .clean)
         let message = SafetyBlockMessage.message(for: result, step: step)
         #expect(message == SafetyBlockMessage.paymentOrIdentityDataRefusal)
-        #expect(message.contains("cartão") && message.contains("CPF") && message.contains("por segurança"))
-        #expect(!message.contains("senha"))
+        #expect(message.contains(localizedText("cartão", "card")) && message.contains("CPF")
+            && message.contains(localizedText("por segurança", "For your security")))
+        #expect(!message.contains(localizedText("senha", "password")))
     }
 
     // MARK: Recognizer

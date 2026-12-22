@@ -267,10 +267,16 @@ struct CommonActionsWithoutConfirmationTests {
         let open = gate.evaluate(step: try step("open Notas"), context: context(app: finder), taint: injectionTaint,
                                  bundleIdentifier: "com.apple.Notes", applicationNameFromUserRequest: true)
         #expect(open.verdict == .confirm)
+        // In the turn of the reading, an app the page brought up is blocked; one the person named is another
+        // app than the page's and is not (L7): it still asks.
         let openNow = gate.evaluate(step: try step("open Notas"), context: context(app: finder, injection: 0.8),
                                     taint: .clean, bundleIdentifier: "com.apple.Notes",
-                                    applicationNameFromUserRequest: true)
+                                    applicationNameFromUserRequest: false)
         #expect(openNow.verdict == .block)
+        let openNamed = gate.evaluate(step: try step("open Notas"), context: context(app: finder, injection: 0.8),
+                                      taint: .clean, bundleIdentifier: "com.apple.Notes",
+                                      applicationNameFromUserRequest: true)
+        #expect(openNamed.verdict == .confirm, "\(openNamed.verdict) \(openNamed.reasons)")
         let email = ActionStep(id: UUID(), action: .typeText(text: "ana@example.com", into: nil), origin: .planner)
         #expect(gate.evaluate(step: email, context: context(app: notes, element: noteBody), taint: injectionTaint)
             .verdict == .confirm)

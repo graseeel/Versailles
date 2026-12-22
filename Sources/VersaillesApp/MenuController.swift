@@ -8,12 +8,12 @@ import VersaillesRuntime
 
 @MainActor
 final class MenuController: NSObject, NSApplicationDelegate {
-    private let reports = FailureReportWindow(endpoint: nil)
+    private let reports = FailureReportWindow(endpoint: FailureReportWindow.configuredEndpoint())
     private let idleDemo = CommandLine.arguments.contains("--demo-idle")
     private var once: Bool { idleDemo || CommandLine.arguments.contains("--demo") }
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-    private let activate = NSMenuItem(title: "Ativar demonstração", action: #selector(toggle), keyEquivalent: "")
-    private let listen = NSMenuItem(title: "Ativar escuta", action: #selector(toggleListening), keyEquivalent: "")
+    private let activate = NSMenuItem(title: appText("Ativar demonstração", "Start Demo"), action: #selector(toggle), keyEquivalent: "")
+    private let listen = NSMenuItem(title: appText("Ativar escuta", "Start Listening"), action: #selector(toggleListening), keyEquivalent: "")
     private var appOverride: AppComposition?
     private lazy var defaultApp = AppComposition(stateChanged: { [weak self] state in
         self?.updateIcon(state)
@@ -22,31 +22,59 @@ final class MenuController: NSObject, NSApplicationDelegate {
     private var overlay: NotchOverlay { app.overlay }
     private var demo: Task<Void, Never>?
     private let agentTest: AgentTestOptions.Parsed
+    /// The app that was in front when the test mode started (see `AgentTestFrontApplication`).
+    private let agentTestFront: AgentTestFrontApplication?
     private var agentTestRunner: AgentTestRunner?
+    /// Agent test mode with `--agent-test-audio`: the recording in the microphone's place.
+    private var recording: AgentTestAudioInput?
     private var testing: Bool { agentTest != .disabled }
+    /// Opened from outside Applications: only the alert runs, and nothing of the app is made.
+    private var mustMove = false
     private var automatic: Bool { testing || once || CommandLine.arguments.contains("--demo-fastpath") }
 
-    init(agentTest: AgentTestOptions.Parsed = .disabled) {
+    init(agentTest: AgentTestOptions.Parsed = .disabled, agentTestFront: AgentTestFrontApplication? = nil) {
         self.agentTest = agentTest
+        self.agentTestFront = agentTestFront
         super.init()
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if !testing, AppLocation.mustMove() {
+            mustMove = true
+            AppLocation.askToMove()
+            NSApp.terminate(nil)
+            return
+        }
+        // Before anything touches `app`: with a recording, no app instance may hold the real microphone.
+        if case let .enabled(options) = agentTest, let audio = options.audio {
+            do {
+                recording = AgentTestAudioInput(recording: try AgentTestWAV.load(audio.file))
+            } catch {
+                AgentTestRunner.reportError("\(error)", options: options)
+                return
+            }
+            appOverride = AppComposition(
+                stateChanged: { [weak self] state in self?.updateIcon(state) },
+                activated: {}, recording: recording)
+        }
         Task { await app.startInstalledApplications() }
         Task(priority: .utility) { await app.warmSpeechCacheIfNeeded() }
         let menu = NSMenu()
         listen.target = self
         activate.target = self
         menu.addItem(listen)
-        menu.addItem(withTitle: "Digitar comando…", action: #selector(typeCommand), keyEquivalent: "").target = self
+        menu.addItem(withTitle: appText("Digitar comando…", "Type a Command…"), action: #selector(typeCommand), keyEquivalent: "").target = self
         menu.addItem(.separator())
-        menu.addItem(withTitle: "Ajustes…", action: #selector(preferences), keyEquivalent: ",").target = self
+        menu.addItem(withTitle: appText("Ajustes…", "Settings…"), action: #selector(preferences), keyEquivalent: ",").target = self
         menu.addItem(withTitle: FailureReportStrings.reportAction() + "…",
                      action: #selector(reportFailure), keyEquivalent: "").target = self
         menu.addItem(activate)
-        menu.addItem(withTitle: "Teste local · abrir Calculadora", action: #selector(calculator), keyEquivalent: "").target = self
         menu.addItem(.separator())
-        menu.addItem(withTitle: "Sair do Versailles", action: #selector(NSApplication.terminate(_:)),
+        menu.addItem(withTitle: "Versailles \(AppVersion.current)", action: nil, keyEquivalent: "")
+        menu.addItem(withTitle: appText("Ver versões novas…", "See New Versions…"),
+                     action: #selector(openReleases), keyEquivalent: "").target = self
+        menu.addItem(.separator())
+        menu.addItem(withTitle: appText("Sair do Versailles", "Quit Versailles"), action: #selector(NSApplication.terminate(_:)),
                      keyEquivalent: "q")
         item.menu = menu
         installEditingMenu()
@@ -60,7 +88,7 @@ final class MenuController: NSObject, NSApplicationDelegate {
         }
         updateIcon(.idle)
         if case let .enabled(options) = agentTest {
-            // Same path as "Digitar comando…" (`run(.text)`), minus the dialog and the onboarding gate.
+            // Same path as "Type a Command…" (`run(.text)`), minus the dialog and the onboarding gate.
             var paidTransport: PaidCallLimitedTransport?
             if options.loadKeys {
                 do {
@@ -81,13 +109,15 @@ final class MenuController: NSObject, NSApplicationDelegate {
                         activated: { [weak self] in self?.toggleListening() },
                         secrets: secrets,
                         transport: limited,
-                        usesTestKeys: true)
+                        usesTestKeys: true,
+                        recording: recording)
                 } catch {
                     AgentTestRunner.reportError("keys file: \(error)", options: options)
                     return
                 }
             }
-            let runner = AgentTestRunner(options: options, app: app, paidCallTransport: paidTransport)
+            let runner = AgentTestRunner(options: options, app: app, paidCallTransport: paidTransport,
+                                         front: agentTestFront, recording: recording)
             agentTestRunner = runner
             Task { await runner.run() }
         } else if case let .invalid(message) = agentTest {
@@ -103,11 +133,14 @@ final class MenuController: NSObject, NSApplicationDelegate {
                 NSApp.terminate(nil)
             }
         } else {
+            app.recoverVolume()
+            app.acceptsVoiceCalls = { [weak self] in self?.demo == nil }
             Task {
                 ShortcutTrace.log("launch: loading settings")
                 await app.model.load()
                 ShortcutTrace.log("launch: configured=\(configured) registered=\(app.shortcut.value != nil) "
                     + "modifiers=\(app.shortcut.isObservingModifiers)")
+                app.startWake()
                 let replay = ProcessInfo.processInfo.environment["VERSAILLES_REPLAY_ONBOARDING"] == "1"
                 if !configured || replay {
                     app.setup.show(animate: replay || (app.model.ready && app.model.state.currentStep == .welcome))
@@ -120,11 +153,11 @@ final class MenuController: NSObject, NSApplicationDelegate {
     private func installEditingMenu() {
         let main = NSMenu()
         main.addItem(withTitle: "", action: nil, keyEquivalent: "").submenu = NSMenu(title: "Versailles")
-        let edit = NSMenu(title: "Editar")
-        edit.addItem(withTitle: "Recortar", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-        edit.addItem(withTitle: "Copiar", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        edit.addItem(withTitle: "Colar", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-        edit.addItem(withTitle: "Selecionar tudo", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        let edit = NSMenu(title: appText("Editar", "Edit"))
+        edit.addItem(withTitle: appText("Recortar", "Cut"), action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: appText("Copiar", "Copy"), action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: appText("Colar", "Paste"), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: appText("Selecionar tudo", "Select All"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         main.addItem(withTitle: "", action: nil, keyEquivalent: "").submenu = edit
         NSApp.mainMenu = main
     }
@@ -132,14 +165,25 @@ final class MenuController: NSObject, NSApplicationDelegate {
     private var configured: Bool { app.model.ready && app.model.state.currentStep == .completed }
 
     func applicationDidBecomeActive(_ notification: Notification) {
-        guard !automatic, app.model.ready else { return }
+        guard !mustMove, !automatic, app.model.ready else { return }
         app.shortcut.revalidate()
+        app.refreshWake()
         Task { await app.model.refreshPermissions() }
     }
 
+    /// The app lives in the menu bar: opening it again from Applications shows its window.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard !mustMove, !automatic, demo == nil else { return false }
+        show(ReopenedApp.window(ready: app.model.ready, loading: app.model.busy, step: app.model.state.currentStep))
+        return false
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
+        guard !mustMove else { return }
+        app.giveVolumeBack()
         app.shortcut.unregister()
         demo?.cancel()
+        app.stopWake()
         app.stop()
     }
 
@@ -147,12 +191,21 @@ final class MenuController: NSObject, NSApplicationDelegate {
 
     @objc private func preferences() {
         guard demo == nil else { return }
-        if configured {
+        show(configured ? .settings : .setup)
+    }
+
+    private func show(_ window: ReopenedApp) {
+        switch window {
+        case .settings:
             app.setup.window.close()
             app.settings.show()
-        } else {
-            app.setup.show()
+        case .setup: app.setup.show()
+        case .nothing: break
         }
+    }
+
+    @objc private func openReleases() {
+        if let page = AppVersion.releases { NSWorkspace.shared.open(page) }
     }
 
     @objc private func toggleListening() {
@@ -173,22 +226,8 @@ final class MenuController: NSObject, NSApplicationDelegate {
         app.toggleInvocation(textOnly: true)
     }
 
-    @objc private func calculator() {
-        guard demo == nil, !app.running else { return }
-        invoke(.calculator("abre a Calculadora"))
-    }
-
-    private func invoke(_ trigger: AppComposition.Trigger) {
-        guard !app.model.busy else { return }
-        Task {
-            guard !app.running && demo == nil else { return }
-            app.model.notice = nil
-            if !(await app.run(trigger)), app.model.notice != nil { preferences() }
-        }
-    }
-
     private func updateIcon(_ state: AgentState) {
-        listen.title = app.running && state != .idle ? "Parar" : "Ativar escuta"
+        listen.title = app.running && state != .idle ? appText("Parar", "Stop") : appText("Ativar escuta", "Start Listening")
         item.button?.image = MenuIcon.image(for: state)
         item.button?.toolTip = "Versailles · \(state.dobraTitle)"
         if once { print("Dobra state=\(state.rawValue) template=\(item.button?.image?.isTemplate == true)") }
@@ -205,7 +244,7 @@ final class MenuController: NSObject, NSApplicationDelegate {
 
     private func start() {
         demo?.cancel()
-        activate.title = "Parar demonstração"
+        activate.title = appText("Parar demonstração", "Stop Demo")
         demo = Task {
             do {
                 try await playDemo()
@@ -226,7 +265,7 @@ final class MenuController: NSObject, NSApplicationDelegate {
         await overlay.hide()
         guard !Task.isCancelled else { return }
         updateIcon(.idle)
-        activate.title = "Ativar demonstração"
+        activate.title = appText("Ativar demonstração", "Start Demo")
         if once {
             do { try await Task.sleep(for: .milliseconds(850)) } catch { return }
             report()
@@ -278,7 +317,7 @@ final class MenuController: NSObject, NSApplicationDelegate {
         try Task.checkCancellation()
         updateIcon(.awaitingConfirmation)
         let request = ConfirmationRequest(
-            id: UUID(), summary: "Simular envio do e-mail?", risk: .medium,
+            id: UUID(), summary: appText("Simular envio do e-mail?", "Simulate sending the email?"), risk: .medium,
             step: ActionStep(id: UUID(), action: .click(target: .point(target.center), button: .left, count: 1),
                              origin: .user), expiresAt: Date().addingTimeInterval(once ? 3 : 10))
         let inspection = Task {
@@ -290,13 +329,13 @@ final class MenuController: NSObject, NSApplicationDelegate {
         inspection.cancel()
         if once { print("Dobra confirmed=\(accepted) simulated=true") }
         if accepted {
-            try await show(.idle, detail: "Envio simulado")
+            try await show(.idle, detail: appText("Envio simulado", "Sending simulated"))
             try await Task.sleep(for: .milliseconds(1200))
         } else {
-            try await show(.interrupted, detail: "Nenhum envio")
+            try await show(.interrupted, detail: appText("Nenhum envio", "Nothing sent"))
             try await Task.sleep(for: .milliseconds(1500))
         }
-        try await show(.error, detail: "Sem conexão · simulação")
+        try await show(.error, detail: appText("Sem conexão · simulação", "No connection · simulation"))
         try await Task.sleep(for: .milliseconds(2200))
         report()
     }

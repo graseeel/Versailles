@@ -98,6 +98,24 @@ public enum KeyName: String, CaseIterable, Hashable, Codable, Sendable {
     case semicolon = "semicolon"
     case quote = "quote"
     case grave = "grave"
+    /// The system's play/pause media key. It has no virtual key code: the Mac driver sends it as a system media
+    /// event, and it takes no modifiers.
+    case mediaPlayPause = "media-play-pause"
+    /// The system's other media and sound keys, sent the same way.
+    case mediaNext = "media-next"
+    case mediaPrevious = "media-previous"
+    case volumeUp = "volume-up"
+    case volumeDown = "volume-down"
+    case volumeMute = "volume-mute"
+
+    /// A key of the system's own, not of the keyboard's layout: no virtual key code, no modifiers, and it types
+    /// nothing anywhere.
+    public var isSystemKey: Bool {
+        switch self {
+        case .mediaPlayPause, .mediaNext, .mediaPrevious, .volumeUp, .volumeDown, .volumeMute: true
+        default: false
+        }
+    }
 }
 
 /// A keyboard key plus its active modifiers.
@@ -257,6 +275,9 @@ public enum Action: Hashable, Codable, Sendable {
         case let .press(combo):
             if !KeyCombo.isValidKeyName(combo.key) { return "key is not a documented canonical key name" }
             if combo.key != combo.key.lowercased() { return "key must be normalized to lowercase" }
+            if KeyName(rawValue: combo.key)?.isSystemKey == true, !combo.modifiers.isEmpty {
+                return "a media key takes no modifiers"
+            }
             return nil
         case let .typeText(_, target):
             guard let target else { return nil }
@@ -489,6 +510,17 @@ public struct ActionStep: Hashable, Codable, Sendable {
     /// Snapshot evidence for this step, when the producer derived it from an observation.
     /// Optional and defaulting to nil so JSON written before this field existed still decodes.
     public var provenance: StepProvenance?
+    /// For a `set-value` on a multi-line field that already has text: whether the person's own request asked
+    /// to replace or erase that text. Set by the loop from the request, never decoded: a planner or a stored
+    /// journal cannot grant it. Without it the executor keeps the existing text (`ExistingTextProtection`).
+    public var userAskedToReplaceText: Bool = false
+    /// For typing into a one-line field the person named: the new text takes the place of what the field holds. Set by the
+    /// router from the person's own words, never decoded, as above.
+    public var replacesFieldText: Bool = false
+
+    private enum CodingKeys: String, CodingKey {
+        case id, action, rationale, risk, origin, provenance
+    }
 
     public init(
         id: UUID,

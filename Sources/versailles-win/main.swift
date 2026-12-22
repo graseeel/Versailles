@@ -142,11 +142,18 @@ func probe(_ arguments: [String] = []) async throws -> Int {
         print("foreground window (Win32): \"\(summary.title)\" origin=(\(Int(frame.origin.x)),\(Int(frame.origin.y))) size=\(Int(frame.size.width))x\(Int(frame.size.height))")
     }
     let scopedApp = flagValue("--app-pid", in: arguments).flatMap { Int32($0) }.map { AppRef(bundleID: nil, name: "pid-\($0)", pid: $0) }
-    if let snapshot = try? await reader.snapshot(AccessibilityQuery(app: scopedApp, maxElements: 120, maxDepth: 6, interactiveOnly: false, includeOffscreen: true)) {
+    // The very reading a session makes, with its cost and what it was made of.
+    var query = ScreenObserverConfiguration().snapshotQuery
+    query.app = scopedApp
+    let started = ContinuousClock.now
+    if let snapshot = try? await reader.snapshot(query) {
+        let elapsed = ContinuousClock.now - started
+        let roles = Dictionary(grouping: snapshot.elements, by: \.rawRole).mapValues(\.count).sorted { $0.value > $1.value }
+        print("uia reading: \(elapsed.formatted(.units(allowed: [.milliseconds]))) \(roles.map { "\($0.key)=\($0.value)" }.joined(separator: " "))")
         print("uia snapshot: app=\(snapshot.app.name) elements=\(snapshot.elements.count) truncated=\(snapshot.truncated) focused=\(snapshot.focusedElement?.rawValue ?? "none")")
         for element in snapshot.elements.prefix(60) {
             guard let frame = element.frame else { continue }
-            let secure = element.subrole == "secureTextField" ? " PASSWORD" : ""
+            let secure = element.subrole == "AXSecureTextField" ? " PASSWORD" : ""
             let focused = element.isFocused ? " FOCUSED" : ""
             let valueText = element.value.map { " value=\"\($0.prefix(60))\"" } ?? ""
             print("  @\(element.id.rawValue) \(element.role.rawValue) \"\(element.title ?? "")\" origin=(\(Int(frame.origin.x)),\(Int(frame.origin.y))) size=\(Int(frame.size.width))x\(Int(frame.size.height))\(valueText)\(secure)\(focused)")
@@ -456,7 +463,7 @@ func runAgent(_ arguments: [String]) async throws -> Int {
         )
         let coreStep = ActionStep(id: UUID(), action: action, origin: .planner, provenance: provenance)
         let assessment = ScreenInstructionDetector.assess(snapshot: snapshot)
-        let secureIDs = Set(snapshot.elements.filter { $0.subrole == "secureTextField" }.map(\.id))
+        let secureIDs = Set(snapshot.elements.filter { $0.subrole == "AXSecureTextField" }.map(\.id))
         let focusedElement = snapshot.focusedElement.flatMap { id in snapshot.elements.first { $0.id == id } }
             ?? snapshot.elements.first(where: { $0.isFocused })
         let resolvedApp = openApplicationResolution(for: action, controller: controller)
@@ -469,11 +476,11 @@ func runAgent(_ arguments: [String]) async throws -> Int {
             focusedApp: frontmostApp,
             elementOwner: resolved?.app,
             secureElementIDs: secureIDs,
-            focusedElementIsSecure: focusedElement?.subrole == "secureTextField",
+            focusedElementIsSecure: focusedElement?.subrole == "AXSecureTextField",
             screenTextInPrompt: true,
             injectionProbability: assessment.probability,
             resolvedElement: resolved,
-            pointHitIsSecure: resolved?.subrole == "secureTextField",
+            pointHitIsSecure: resolved?.subrole == "AXSecureTextField",
             stepProvenance: provenance,
             resolvedApplicationBundleID: resolvedApp?.path,
             resolvedApplicationDisplayName: resolvedApp?.displayName,
@@ -581,7 +588,7 @@ func elementDirectory(_ snapshot: AccessibilitySnapshot) -> String {
     for element in snapshot.elements.prefix(50) {
         let name = element.title ?? element.label ?? ""
         let focused = element.isFocused ? " [FOCUSED]" : ""
-        let secure = element.subrole == "secureTextField" ? " [SECURE FIELD]" : ""
+        let secure = element.subrole == "AXSecureTextField" ? " [SECURE FIELD]" : ""
         lines.append("- @\(element.id.rawValue) \(element.role.rawValue) \"\(name)\"\(focused)\(secure)")
     }
     return lines.joined(separator: "\n")

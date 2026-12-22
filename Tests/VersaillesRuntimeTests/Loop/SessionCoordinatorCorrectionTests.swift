@@ -145,7 +145,7 @@ private func correctionMetadata(
     )
 }
 
-@Suite("SessionCoordinator corrections", .serialized)
+@Suite("SessionCoordinator corrections", .serialized, .timeLimit(.minutes(2)))
 struct SessionCoordinatorCorrectionTests {
     // MARK: F2/L1 — cancellation after the gate and before the executor
 
@@ -165,6 +165,28 @@ struct SessionCoordinatorCorrectionTests {
 
         #expect(await executor.executedSteps.isEmpty)
         #expect(await harness.journal.entries().isEmpty)
+    }
+
+    @Test("Typing does not wait for the highlight, and an interruption ends the drawing too")
+    func typingDoesNotWaitForTheHighlight() async {
+        let step = LoopTestFixtures.step(.typeText(text: "bolo", into: .element(ElementID(rawValue: "e1"))))
+        let router = FakeTurnRouter { _, _ in .local(steps: [step]) }
+        let latch = LoopLatch()
+        let executor = FakeStepExecutor { step in
+            await latch.enterAndWait()
+            return ActionExecutionResult(step: step, outcome: .success, duration: .zero)
+        }
+        let overlay = SlowHighlightOverlay()
+        let harness = makeCorrectionCoordinator(router: router, executor: executor, overlay: overlay)
+
+        let turn = Task { await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("digita bolo")) }
+        await overlay.waitUntilHighlightStarted()
+        // The highlight is still open: before, nothing got past it.
+        #expect(await waitUntil { await !executor.executedSteps.isEmpty })
+        await harness.coordinator.interrupt(source: .ui)
+        await latch.open()
+        await turn.value
+        #expect(await harness.coordinator.state != .acting)
     }
 
     // MARK: F3/L2 — coordinator-owned confirmation expiry
@@ -207,7 +229,7 @@ struct SessionCoordinatorCorrectionTests {
         // Order proof: the turn expired and concluded while the overlay latch was held.
         #expect(await executor.executedSteps.isEmpty)
         #expect(await harness.journal.entries().last?.outcome == .skipped(reason: "confirmation expired"))
-        #expect(await harness.voice.spokenTexts.contains("A confirmação expirou, cancelei a ação."))
+        #expect(await harness.voice.spokenTexts.contains(appText("A confirmação expirou, cancelei a ação.", "The confirmation timed out, so I canceled the action.")))
         let hidOverlay = await waitUntil { await overlay.hideCount >= 1 }
         #expect(hidOverlay)
         await overlay.latch.open()
@@ -243,8 +265,8 @@ struct SessionCoordinatorCorrectionTests {
         // passes on the test's time, once the router has handed over the stalled stream.
         _ = await waitUntil { await router.routedTranscripts.count == 1 }
         await harness.time.expireWatchdog()
-        let finished = await waitUntil(timeout: .seconds(5)) {
-            let spokeLimit = await voice.spokenTexts.contains("Atingi o limite de tempo deste turno.")
+        let finished = await waitUntil(timeout: .seconds(5).ceilingOnCI) {
+            let spokeLimit = await voice.spokenTexts.contains(appText("Atingi o limite de tempo deste turno.", "I reached the time limit for this request."))
             let state = await harness.coordinator.state
             return spokeLimit && state == .idle
         }
@@ -258,7 +280,7 @@ struct SessionCoordinatorCorrectionTests {
 
         #expect(finished)
         #expect(await executor.executedSteps.isEmpty)
-        let drained = await waitUntil(timeout: .seconds(5)) {
+        let drained = await waitUntil(timeout: .seconds(5).ceilingOnCI) {
             await timing.events.contains { $0.stage == .turnFinished }
         }
         #expect(drained)
@@ -315,7 +337,7 @@ struct SessionCoordinatorCorrectionTests {
         let router = FakeTurnRouter { _, _ in
             .local(steps: [LoopTestFixtures.step(.wait(milliseconds: 20))])
         }
-        let executor = FakeStepExecutor(stepDelay: .milliseconds(500))
+        let executor = FakeStepExecutor(stepDelay: .seconds(60))
         let harness = makeCorrectionCoordinator(router: router, executor: executor, overlay: LoopFakeOverlay())
         let collector = await EventCollector(bus: harness.eventBus)
 
@@ -430,7 +452,7 @@ struct SessionCoordinatorCorrectionTests {
         await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("dois cliques"))
 
         #expect(await executor.executedSteps.map(\.id) == [first.id])
-        #expect(await harness.voice.spokenTexts.contains("Não consegui concluir essa ação."))
+        #expect(await harness.voice.spokenTexts.contains(appText("Não consegui concluir essa ação.", "I couldn't complete that action.")))
         #expect(await harness.coordinator.state == .idle)
     }
 
@@ -450,7 +472,7 @@ struct SessionCoordinatorCorrectionTests {
 
         await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("abre o Ardia"))
 
-        #expect(await harness.voice.spokenTexts.contains("Não achei o app Ardia."))
+        #expect(await harness.voice.spokenTexts.contains(appText("Não achei o app Ardia.", "I couldn't find the app Ardia.")))
         #expect(await harness.coordinator.state == .idle)
     }
 
@@ -465,7 +487,7 @@ struct SessionCoordinatorCorrectionTests {
         await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("ruim depois bom"))
 
         #expect(await executor.executedSteps.isEmpty)
-        #expect(await harness.voice.spokenTexts.contains("Não encontrei esse elemento na tela."))
+        #expect(await harness.voice.spokenTexts.contains(appText("Não encontrei esse elemento na tela.", "I couldn't find that item on the screen.")))
     }
 
     @Test("Planner execution failure replans once with the error described")
@@ -505,7 +527,7 @@ struct SessionCoordinatorCorrectionTests {
 
         #expect(await router.continuationContexts.count == 1)
         #expect(await executor.executedSteps.count == 2)
-        #expect(await harness.voice.spokenTexts.contains("Não consegui concluir essa ação."))
+        #expect(await harness.voice.spokenTexts.contains(appText("Não consegui concluir essa ação.", "I couldn't complete that action.")))
         #expect(await harness.coordinator.state == .idle)
     }
 
@@ -825,6 +847,8 @@ struct SessionCoordinatorCorrectionTests {
         await harness.coordinator.beginListening()
         await harness.coordinator.handleVoiceEvent(.endpointReached)
         await harness.coordinator.handleVoiceEvent(.endpointReached)
+        // The collector appends on its own; the pause after the first one gives a duplicate time to show.
+        #expect(await waitUntil { await timing.events.contains { $0.stage == .speechEnded } })
         try? await Task.sleep(for: .milliseconds(20))
 
         #expect(await timing.events.filter { $0.stage == .speechEnded }.count == 1)
@@ -835,7 +859,7 @@ struct SessionCoordinatorCorrectionTests {
     @Test("Cancellation emits exactly one turnFinished with real elapsed time")
     func cancellationTurnFinishedIsSingleAndReal() async {
         let router = FakeTurnRouter { _, _ in .local(steps: [LoopTestFixtures.step(.wait(milliseconds: 10))]) }
-        let executor = FakeStepExecutor(stepDelay: .milliseconds(300))
+        let executor = FakeStepExecutor(stepDelay: .seconds(60))
         let harness = makeCorrectionCoordinator(router: router, executor: executor, overlay: LoopFakeOverlay())
         let timing = await TimingCollector(coordinator: harness.coordinator)
 
@@ -845,7 +869,7 @@ struct SessionCoordinatorCorrectionTests {
         await harness.coordinator.interrupt(source: .ui)
 
         // The collector may lag the interrupt return; poll instead of racing it.
-        let drained = await waitUntil(timeout: .seconds(5)) {
+        let drained = await waitUntil(timeout: .seconds(5).ceilingOnCI) {
             await timing.events.contains { $0.stage == .turnFinished }
         }
         #expect(drained)

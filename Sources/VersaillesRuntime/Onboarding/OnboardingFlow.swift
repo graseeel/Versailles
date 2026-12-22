@@ -589,9 +589,9 @@ public typealias OnboardingConnectionTester =
 /// Portable state machine coordinating Versailles onboarding without UI or macOS imports.
 public actor OnboardingFlow {
     /// Minimum permissions required before Versailles can safely observe, act, and be stopped.
+    /// Not Screen Recording: the screen is read through Accessibility, and a request goes on without the picture.
     public static let minimumRequiredPermissions: Set<Permission> = [
         .accessibility,
-        .screenRecording,
         .inputMonitoring,
     ]
 

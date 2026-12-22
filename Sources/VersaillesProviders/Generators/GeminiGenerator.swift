@@ -116,7 +116,7 @@ public struct GeminiGenerator: GeneratorProvider, Sendable {
                 transport: transport,
                 initialModel: selectedModel,
                 reasoningEffort: request.reasoningEffort ?? attempt.reasoningEffort,
-                httpErrorMapper: { Self.mapModelNotFoundHTTPError($0, model: selectedModel) },
+                httpErrorMapper: { Self.mapHTTPError($0, model: selectedModel) },
                 processEvent: { sseEvent, state in
                     try Self.processSSEEvent(sseEvent, state: &state, includeToolCalls: false)
                         .mapToGenerationEvents()
@@ -156,7 +156,7 @@ public struct GeminiGenerator: GeneratorProvider, Sendable {
                 transport: transport,
                 initialModel: selectedModel,
                 reasoningEffort: request.base.reasoningEffort ?? attempt.reasoningEffort,
-                httpErrorMapper: { Self.mapModelNotFoundHTTPError($0, model: selectedModel) },
+                httpErrorMapper: { Self.mapHTTPError($0, model: selectedModel) },
                 processEvent: { sseEvent, state in
                     try Self.processSSEEvent(sseEvent, state: &state, includeToolCalls: true)
                 },
@@ -400,6 +400,15 @@ public struct GeminiGenerator: GeneratorProvider, Sendable {
     static func normalizedModelName(_ rawModel: String) -> String {
         let trimmed = rawModel.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.hasPrefix("models/") ? String(trimmed.dropFirst("models/".count)) : trimmed
+    }
+
+    /// The errors Gemini words its own way: a bad key sent as 400 and a model that is gone.
+    static func mapHTTPError(_ error: any Error, model: String) -> (any Error)? {
+        if case let .http(status, bodyPreview)? = error as? VersaillesError,
+           GoogleKeyRefusal.status(status, body: bodyPreview) != status {
+            return VersaillesError.http(status: 401, bodyPreview: bodyPreview)
+        }
+        return mapModelNotFoundHTTPError(error, model: model)
     }
 
     /// Maps a transport-level HTTP 404 that Google reports for a retired/unavailable model

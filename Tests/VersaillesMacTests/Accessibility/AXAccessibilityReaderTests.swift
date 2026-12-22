@@ -78,7 +78,7 @@ func accessibilityReaderRecordsSnapshotLatencyMeasurements() async throws {
         "assertedP50UpperBoundMilliseconds": 225,
     ]
     let directory = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("versailles-data/lenotre", isDirectory: true)
+        .appendingPathComponent("versailles-data/accessibility", isDirectory: true)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     let data = try JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys])
     try data.write(to: directory.appendingPathComponent("ax-snapshot-performance.json"))
@@ -239,6 +239,19 @@ func pinReturnsALivePrivateHandleAndRefusesAnotherIdentity() async throws {
     #expect(!contains(4, 1))
     #expect(!contains(4, 4))
     #expect(!contains(1, 9))
+}
+
+/// Card 1 holds button 3, whose picture is 4, and text 5.
+@Test func aPointOnAButtonOfTheCardIsNotTheCard() {
+    let parents = [2: 1, 3: 2, 4: 3, 5: 2, 9: 8, 8: 9]
+    func isOther(_ hit: Int, inside element: Int) -> Bool {
+        AccessibilityAncestry.isOfAnotherControl(
+            hit, inside: element, parent: { parents[$0] }, isSame: ==, isControl: { $0 == 3 })
+    }
+    #expect(isOther(3, inside: 1) && isOther(4, inside: 1), "the button, and the picture in it")
+    #expect(!isOther(5, inside: 1) && !isOther(1, inside: 1))
+    #expect(!isOther(4, inside: 3), "the button itself was asked for")
+    #expect(isOther(7, inside: 1) && isOther(9, inside: 1), "not inside it, or a tree that turns on itself")
 }
 
 @Test(

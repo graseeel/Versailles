@@ -60,7 +60,7 @@ struct WindowsVirtualKeyTests {
 struct WindowsTextInsertionPolicyTests {
     @Test("secure fields are always refused")
     func secureField() {
-        #expect(WindowsTextInsertionPolicy.refusal(appName: "Notepad", bundleID: nil, subrole: "secureTextField") == .secureField)
+        #expect(WindowsTextInsertionPolicy.refusal(appName: "Notepad", bundleID: nil, subrole: "AXSecureTextField") == .secureField)
     }
 
     @Test("terminal apps are unsuitable for UIA value writes")

@@ -179,7 +179,8 @@ private let query = AccessibilityQuery(app: nil, maxElements: 80, maxDepth: 16, 
     let apps = FakeApplicationController()
     let assembly = SessionAssembly(screen: FakeScreenSource(), accessibility: reader, input: FakeInputDriver(),
         applications: apps, microphone: FakeAudioInput(), speakers: FakeAudioOutput(),
-        overlay: FakeOverlay(defaultConfirmationResponse: false), confirmationPreferences: InMemoryConfirmationPreferencesStore())
+        overlay: FakeOverlay(defaultConfirmationResponse: false), confirmationPreferences: InMemoryConfirmationPreferencesStore(),
+        mediaPlayback: FakeMediaPlayback())
     let session = try assembly.makeSession(router: await RoutingServices(registry: ProviderRegistry()).makeRouter(),
         speech: FakeSpeechToText(), synthesis: FakeTextToSpeech(), silent: true, events: EventBus())
     await session.start()
@@ -313,7 +314,7 @@ private struct ProbeWindow {
 
     /// Moves the window where the window server lists no other window that is smaller than the whole
     /// display, so a stray alert or another app (AB-02: a UserNotificationCenter alert sits at the screen
-    /// center on the imac) never covers the probe. Full-display windows, like the Dock's click-through
+    /// center on the test Mac) never covers the probe. Full-display windows, like the Dock's click-through
     /// layer, are kept: they are exactly the case the geometry policy must survive.
     func moveToFreeArea() throws {
         let screen = try #require(NSScreen.screens.first)

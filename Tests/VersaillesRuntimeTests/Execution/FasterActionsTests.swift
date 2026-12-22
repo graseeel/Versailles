@@ -5,7 +5,7 @@ import VersaillesPlatform
 @testable import VersaillesRuntime
 import VersaillesTestSupport
 
-// Hulot (21/12/2026): actions that do not wait for the drawn cursor, a click route that never switches to the
+// Actions that do not wait for the drawn cursor, a click route that never switches to the
 // mouse in silence, and drags made of small steps.
 
 private let notes = AppRef(bundleID: "com.apple.Notes", name: "Notes", pid: 51)
@@ -98,7 +98,7 @@ private final class TimedGuide: PointerGuide, @unchecked Sendable {
 
 private func step(_ action: Action) -> ActionStep { ActionStep(id: UUID(), action: action, origin: .planner) }
 
-@Suite("Faster actions (Hulot)")
+@Suite("Faster actions")
 struct FasterActionsTests {
     private func executor(
         reader: any AccessibilityReader,
@@ -128,9 +128,9 @@ struct FasterActionsTests {
     /// press, with a cursor that takes as long as the real one, for a short and a long trip. It was the whole
     /// trip (106 to 216 ms); now the press goes out at once and only the end of the step waits for the cursor.
     ///
-    /// Wall-clock, so it runs only when asked: `HULOT_MEASURE=1 swift test --filter FasterActionsTests`. The
+    /// Wall-clock, so it runs only when asked: `VERSAILLES_MEASURE=1 swift test --filter FasterActionsTests`. The
     /// deterministic proof is `thePressDoesNotWaitForTheDrawnCursor` (round 3), with a cursor held mid-way.
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["HULOT_MEASURE"] == "1"), arguments: [0.0, 1_000.0])
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["VERSAILLES_MEASURE"] == "1"), arguments: [0.0, 1_000.0])
     func thePressGoesOutWithoutWaitingForTheCursor(distance: Double) async throws {
         let snapshot = makeSnapshot()
         let reader = TimingReader(base: FakeAccessibilityReader(snapshots: [snapshot], frontmost: notes))
@@ -145,13 +145,47 @@ struct FasterActionsTests {
 
         let press = try #require(reader.performs.first)
         let trip = PointerTravel.duration(distance: distance) + .milliseconds(16)
-        print("hulot-measure ax-press distance=\(Int(distance)) press=\(press) step=\(result.duration) trip=\(trip)")
+        print("versailles-measure ax-press distance=\(Int(distance)) press=\(press) step=\(result.duration) trip=\(trip)")
         #expect(result.outcome == .success)
         #expect(arrivedAtPress.value == 0, "pressed before the cursor arrived")
         #expect(press < .milliseconds(40), "the press waited \(press)")
         // The cursor still arrives before it is removed: the step lasts about the trip, not trip + press.
         #expect(guide.arrivals.value == 1)
         #expect(result.duration >= trip)
+    }
+
+    /// The last step of a request comes back once the click went out; the same trip and pulse end behind it, and the
+    /// cursor is off the screen before anyone may check another step.
+    @Test(.timeLimit(.minutes(1))) func theLastClickDoesNotWaitForTheCursorButTheNextCheckDoes() async {
+        let snapshot = makeSnapshot()
+        let guide = FakePointerGuide(holdTravel: true)
+        let executor = executor(reader: FakeAccessibilityReader(snapshots: [snapshot], frontmost: notes), guide: guide)
+        // Held mid-way: only not waiting for it lets this come back.
+        let back = LockedValue<ActionOutcome?>(nil)
+        let clicking = Task {
+            let result = await executor.executeLastStep(
+                step(.click(target: .element(button), button: .left, count: 1)), approvedTarget: target(button),
+                approvedDropTarget: nil, approvedApplication: nil, openURLWith: nil, scrollPoint: nil)
+            back.mutate { $0 = result.outcome }
+        }
+        guard await waitUntil({ back.value != nil }) else {
+            Issue.record("the step waited for the cursor")
+            guide.releaseTravel()
+            return await clicking.value
+        }
+        #expect(back.value == .success)
+        #expect(!guide.recordedCalls().contains(.finish))
+        let gone = LockedValue(false)
+        let checking = Task {
+            await executor.pointerGone()
+            gone.mutate { $0 = true }
+        }
+        #expect(await SignalWait.poll(every: .milliseconds(1)) { guide.recordedCalls().count == 1 })
+        #expect(!gone.value)
+        guide.releaseTravel()
+        await checking.value
+        #expect(guide.recordedCalls().suffix(2) == [.click, .finish])
+        await executor.pointerGone()
     }
 
     @Test func aRealClickWaitsForTheCursorAtMost40Milliseconds() async {
@@ -167,11 +201,7 @@ struct FasterActionsTests {
                 step(.click(target: .element(canvas), button: .left, count: 1)), approvedTarget: target(canvas)
             )
         }
-        var clicked = false
-        for _ in 0..<100_000 where !clicked {
-            clicked = !input.recordedPrimitives().isEmpty
-            await Task.yield()
-        }
+        let clicked = await SignalWait.poll(every: .milliseconds(1)) { !input.recordedPrimitives().isEmpty }
         // The cursor is still held mid-way, yet the click went out after the 40 ms cap.
         #expect(clicked)
         #expect(pointerClock.sleeps == [.milliseconds(40)])
@@ -204,21 +234,21 @@ struct FasterActionsTests {
         #expect(trip.hasArrived)
     }
 
-    /// A step that fails does not wait for the cursor: its trip is cut short (here one that would take 10 s).
-    @Test func aFailedStepCutsTheCursorShort() async {
+    /// A step that fails does not wait for the cursor: its trip is cut short (here one that would take an hour,
+    /// so only the cut can end it; the time limit catches a regression, and no wall-clock bound is measured).
+    @Test(.timeLimit(.minutes(1))) func aFailedStepCutsTheCursorShort() async {
         let snapshot = makeSnapshot()
         let reader = TimingReader(
             base: FakeAccessibilityReader(snapshots: [snapshot], frontmost: notes),
             performError: .providerUnavailable("boom")
         )
-        let guide = TimedGuide(fixed: .seconds(10))
+        let guide = TimedGuide(fixed: .seconds(3_600))
         let executor = executor(reader: reader, guide: guide)
 
         let result = await executor.executeStep(
             step(.click(target: .element(button), button: .left, count: 1)), approvedTarget: target(button)
         )
         #expect(result.outcome != .success)
-        #expect(result.duration < .seconds(5), "did not wait for the whole trip: \(result.duration)")
     }
 
     // MARK: 2. Which way the click went, and the rule for the mouse

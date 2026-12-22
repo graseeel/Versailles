@@ -20,6 +20,9 @@ public struct GeneratorFallback: GeneratorProvider, Sendable {
     /// that takes no images goes without its image.
     public var capabilities: Set<Capability> { generators[0].capabilities }
 
+    /// Like the capabilities: the request is built for the first generator, and a later one ignores what it lacks.
+    public var canTurnThinkingOff: Bool { generators[0].canTurnThinkingOff }
+
     /// Nil without generators; the single generator itself when there is only one.
     public static func make(_ generators: [any GeneratorProvider]) -> (any GeneratorProvider)? {
         guard let first = generators.first else { return nil }
@@ -72,12 +75,15 @@ public struct GeneratorFallback: GeneratorProvider, Sendable {
 
     /// Failures that say this generator cannot answer at all, so the next one may.
     static func movesOn(after error: Error) -> Bool {
+        // The person's Claude Code could not answer (no acceptance, not installed, signed out, plan limit, process
+        // ended): the next text model in the list may.
+        if let error = error as? ClaudeCodeError { return error.movesToNextProvider }
         guard let error = error as? VersaillesError else { return false }
         switch error {
         case let .http(status, _):
-            // Key, session or plan refused (401, 402, 403), model unknown to this account (404),
-            // rate limited (429) or the service is down (5xx).
-            return [401, 402, 403, 404, 429].contains(status) || (500...599).contains(status)
+            // Request refused (400: a parameter this model does not take), key, session or plan refused
+            // (401, 402, 403), model unknown to this account (404), rate limited (429) or the service is down (5xx).
+            return [400, 401, 402, 403, 404, 429].contains(status) || (500...599).contains(status)
         case .network, .providerUnavailable, .missingCapability, .unsupported:
             return true
         case .timeout, .cancelled, .decoding, .invalidInput, .permissionDenied, .system, .elementNotFound:

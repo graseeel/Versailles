@@ -1,4 +1,6 @@
+#if canImport(ApplicationServices)
 import ApplicationServices
+#endif
 import Foundation
 import VersaillesCore
 
@@ -17,8 +19,11 @@ public struct WebPageFacts: Sendable, Hashable {
 /// Generic, site-agnostic classification of a web page into `SensitiveFlow`s.
 ///
 /// Signals come only from the page address, the window title and the *labels* of fields in the
-/// accessibility snapshot (never their values, which can hold what the person typed). A match can
-/// only make the gate stricter, so ambiguous pages err toward the sensitive side.
+/// accessibility snapshot (never their values, which can hold what the person typed).
+///
+/// Paying and banking are facts about the page. Writing to other people is a fact about what the step touches:
+/// the message box, or a button beside a text box (`ConversationTarget`). A comment box somewhere on the page
+/// says nothing about its video.
 enum WebPageClassifier {
     // MARK: Signal tables (generic words, no site names)
 
@@ -48,7 +53,10 @@ enum WebPageClassifier {
 
     // MARK: Classification
 
-    static func flows(url: URL?, title: String?, snapshot: AccessibilitySnapshot?) -> Set<SensitiveFlow> {
+    /// The flows of the page for `step`; without a step, `.messaging` tells whether the page has a place to
+    /// write to other people.
+    static func flows(url: URL?, title: String?, snapshot: AccessibilitySnapshot?,
+                      step: ActionStep? = nil) -> Set<SensitiveFlow> {
         var flows = Set<SensitiveFlow>()
         let urlTokens = tokens(of: url.map(addressText) ?? "")
         let titleTokens = tokens(of: title ?? "")
@@ -56,15 +64,14 @@ enum WebPageClassifier {
         // One pass over the text inputs: each label is normalized once.
         var cardField = false
         var writingArea = false
-        var writingAreaTalksAboutMessages = false
+        var messageFields: Set<ElementID> = []
         for element in snapshot?.elements ?? [] where isTextInput(element) {
             writingArea = true
             let label = normalized(labelText(of: element))
             if label.isEmpty { continue }
             if !cardField, containsCardPhrase(normalizedLabel: label) { cardField = true }
-            if !writingAreaTalksAboutMessages,
-               label.split(separator: " ").contains(where: { messageWords.contains(String($0)) }) {
-                writingAreaTalksAboutMessages = true
+            if label.split(separator: " ").contains(where: { messageWords.contains(String($0)) }) {
+                messageFields.insert(element.id)
             }
         }
 
@@ -81,9 +88,17 @@ enum WebPageClassifier {
             flows.insert(.banking)
         }
 
-        let conversationPage = !conversationPageWords.isDisjoint(with: urlTokens)
-            || !conversationPageWords.isDisjoint(with: titleTokens)
-        if writingAreaTalksAboutMessages || (conversationPage && writingArea) {
+        let conversationPage = writingArea && (!conversationPageWords.isDisjoint(with: urlTokens)
+            || !conversationPageWords.isDisjoint(with: titleTokens))
+        if let step, let snapshot {
+            let writesToPeople = { (field: ScreenElement) in
+                (conversationPage || messageFields.contains(field.id)) && !ComposerNeighborhood.isSearchField(field)
+            }
+            if ConversationTarget(step.action, in: snapshot)
+                .isInAConversation(writesToPeople: writesToPeople, unknown: conversationPage) {
+                flows.insert(.messaging)
+            }
+        } else if conversationPage || !messageFields.isEmpty {
             flows.insert(.messaging)
         }
         return flows
@@ -127,8 +142,93 @@ enum WebPageClassifier {
             .joined(separator: " ")
     }
 
-    private static func isTextInput(_ element: ScreenElement) -> Bool {
+    static func isTextInput(_ element: ScreenElement) -> Bool {
         element.role == .textArea || element.role == .textField || element.role == .comboBox
+    }
+}
+
+/// What a step touches, to tell whether it may write or send to other people. The same rule serves a page and
+/// an application whose whole purpose is conversation.
+struct ConversationTarget {
+    private enum Touch {
+        /// Goes to the element that has the focus; nil when the snapshot does not say which one.
+        case focus(ScreenElement?)
+        case element(ScreenElement?)
+        case point(Point)
+        /// Scrolling, waiting, opening something: nothing is written.
+        case nothing
+        case unknown
+    }
+
+    private let touch: Touch
+    private let snapshot: AccessibilitySnapshot
+    private let isReturn: Bool
+
+    init(_ action: Action, in snapshot: AccessibilitySnapshot) {
+        self.snapshot = snapshot
+        switch action {
+        // Cmd+Return is a shortcut to send.
+        case let .press(combo): isReturn = ["return", "enter"].contains(combo.key) && !combo.modifiers.contains(.command)
+        // Each line break is typed as Return.
+        case let .typeText(text, _), let .setValue(_, text): isReturn = text.contains(where: \.isNewline)
+        default: isReturn = false
+        }
+        func element(_ id: ElementID?) -> ScreenElement? { id.flatMap { id in snapshot.elements.first { $0.id == id } } }
+        let focus = element(snapshot.focusedElement) ?? snapshot.elements.first(where: \.isFocused)
+        if SessionGateEnrichment.isPasteAction(action, snapshot: snapshot) {
+            touch = .focus(focus)
+            return
+        }
+        func target(_ target: ActionTarget) -> Touch {
+            switch target {
+            case let .element(id): return .element(element(id))
+            case .focused: return .focus(focus)
+            case let .point(point): return .point(point)
+            }
+        }
+        switch action {
+        case .press: touch = .focus(focus)
+        case let .typeText(_, into): touch = into.map(target) ?? .focus(focus)
+        case let .click(into, _, _): touch = target(into)
+        case let .setValue(id, _), let .performElementAction(id, _): touch = .element(element(id))
+        case .scroll, .wait, .moveMouse, .openApplication, .openURL, .activate: touch = .nothing
+        case .drag: touch = .unknown
+        }
+    }
+
+    /// The text field where this step presses Return, alone or as a line break of a text; nil when it presses none, or
+    /// the snapshot does not show where.
+    var fieldThatGetsReturn: ScreenElement? {
+        guard isReturn else { return nil }
+        switch touch {
+        case let .focus(field?), let .element(field?): return WebPageClassifier.isTextInput(field) ? field : nil
+        default: return nil
+        }
+    }
+
+    /// Whether the step names a control or a place on the screen.
+    var isAControl: Bool {
+        switch touch {
+        // An e-mail or a conversation of the list opens; it sends nothing.
+        case let .element(element?): return !ComposerNeighborhood.isNamedItem(element)
+        case .element, .point: return true
+        case .focus, .nothing, .unknown: return false
+        }
+    }
+
+    /// - Parameters:
+    ///   - writesToPeople: whether what is written in a text field goes to other people.
+    ///   - unknown: the answer when the snapshot does not show what the step touches.
+    func isInAConversation(writesToPeople: (ScreenElement) -> Bool, unknown: Bool) -> Bool {
+        switch touch {
+        case .nothing: return false
+        case .unknown, .focus(nil), .element(nil): return unknown
+        case let .point(point):
+            return ComposerNeighborhood.maySend(at: point, in: snapshot, isConversation: writesToPeople)
+        case let .focus(element?), let .element(element?):
+            if WebPageClassifier.isTextInput(element) { return writesToPeople(element) }
+            return ComposerNeighborhood.maySend(element, in: snapshot, isConversation: writesToPeople)
+        }
     }
 }
 
@@ -144,6 +244,7 @@ public enum WebPageReader {
         return snapshot?.elements.contains { $0.rawRole == "AXWebArea" } ?? false
     }
 
+    #if canImport(ApplicationServices)
     static let messagingTimeout: Float = 0.2
     static let nodeLimit = 500
     static let depthLimit = 14
@@ -242,4 +343,5 @@ public enum WebPageReader {
         if let text = value as? String { return URL(string: text) }
         return nil
     }
+    #endif
 }

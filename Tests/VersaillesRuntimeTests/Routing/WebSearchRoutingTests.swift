@@ -1,0 +1,155 @@
+import Foundation
+import Testing
+@testable import VersaillesRuntime
+import VersaillesCore
+import VersaillesProviders
+import VersaillesTestSupport
+
+/// Voice test of 21/12/2026: the same "pesquisa X" gave three different results. A search that names no site is closed by
+/// what is in front, with no model, always the same way.
+@Suite("WebSearchRouting")
+struct WebSearchRoutingTests {
+    private static let said = "Pesquisa receita de bolo de cenoura com cobertura de chocolate"
+    private static let words = "receita de bolo de cenoura com cobertura de chocolate"
+
+    private struct Outcome {
+        var actions: [Action]
+        var isLocal: Bool
+        var modelCalls: Int
+        var page: URLComponents? {
+            guard case let .openURL(url)? = actions.first, actions.count == 1 else { return nil }
+            return URLComponents(url: url, resolvingAgainstBaseURL: false)
+        }
+    }
+
+    private static func screen(_ bundleID: String, _ title: String, _ elements: [ScreenElement]) -> AccessibilitySnapshot {
+        AccessibilitySnapshot(app: AppRef(bundleID: bundleID, name: "Front", pid: 77), windowTitle: title, elements: elements,
+                              capturedAt: Date(timeIntervalSince1970: 0))
+    }
+
+    private static func field(_ value: String? = nil, placeholder: String = "Pesquisar", rawRole: String = "AXSearchField") -> ScreenElement {
+        OrdinalFixtures.element("s9", .textField, nil, x: 300, y: 100, width: 300, rawRole: rawRole, placeholder: placeholder, value: value)
+    }
+
+    private static let text = OrdinalFixtures.element("t1", .staticText, "Um texto qualquer", x: 20, y: 200)
+
+    private static func route(_ said: String = said, on snapshot: AccessibilitySnapshot?) async throws -> Outcome {
+        let decider = FakeDecisionProvider(answers: ["route": .choice(key: "agent_task", scores: ["agent_task": 0.9])])
+        let writer = FakeGeneratorProvider(events: [.textDelta("done\n"), .finished(GenerationUsage(model: "fake", total: .zero))])
+        let decision = try await TurnRouterEngine(decisionProvider: decider, generator: writer, plannerSpeculationEnabled: false).route(
+            transcript: OrdinalFixtures.transcript(said), snapshot: snapshot, screenImage: nil,
+            context: RouterSessionContext(sessionOpen: true, snapshotGeneration: 1), speculated: nil)
+        var (actions, isLocal): ([Action], Bool) = ([], false)
+        switch decision {
+        case let .steps(steps, _, .local): (actions, isLocal) = (steps.map(\.action), true)
+        case let .planned(stream, _): for try await _ in stream {}
+        default: break
+        }
+        let decided = await decider.recordedRequests().count
+        return Outcome(actions: actions, isLocal: isLocal, modelCalls: decided + writer.recordedRequests().count)
+    }
+
+    /// Another page of a browser, with or without a search field of its own, a terminal, nothing readable.
+    @Test func anywhereElseTheSearchOpensInTheBrowser() async throws {
+        let fronts: [AccessibilitySnapshot?] = [
+            Self.screen("com.apple.Safari", "Receitas Caseiras", [Self.text]),
+            Self.screen("com.google.Chrome", "Receitas Caseiras - Google Chrome", [Self.text, Self.field(), Self.field("velho")]),
+            OrdinalFixtures.resultList(), Self.screen("com.example.terminal", "zsh", [Self.text]),
+            Self.screen("com.example.empty", "", []), nil,
+        ]
+        for front in fronts {
+            let outcome = try await Self.route(on: front)
+            #expect(outcome.isLocal)
+            #expect(outcome.modelCalls == 0)
+            #expect(outcome.page?.host == "www.google.com")
+            #expect(outcome.page?.queryItems?.first?.value == Self.words)
+        }
+    }
+
+    @Test func aSiteWithAKnownSearchInFrontIsSearchedItself() async throws {
+        let empty = try await Self.route(on: Self.screen("com.apple.Safari", "Início - YouTube", [Self.text, Self.field()]))
+        #expect(empty.actions.first == .typeText(text: Self.words, into: .element(ElementID(rawValue: "s9"))))
+        for elements in [[Self.text], [Self.text, Self.field("jazz")]] {
+            let other = try await Self.route(on: Self.screen("com.apple.Safari", "Início - YouTube", elements))
+            #expect(other.page?.host == "www.youtube.com")
+            #expect(other.page?.queryItems?.first?.value == Self.words)
+            #expect(other.modelCalls == 0)
+        }
+    }
+
+    @Test func anAppWithItsOwnSearchStaysAsItWas() async throws {
+        let typed = try await Self.route(on: Self.screen("com.example.notes", "Notas", [Self.text, Self.field()]))
+        #expect(typed.actions.first == .typeText(text: Self.words, into: .element(ElementID(rawValue: "s9"))))
+        let button = OrdinalFixtures.element("b1", .button, "Buscar", x: 900, y: 20, width: 30)
+        for own in [Self.field("velho"), button] {
+            let planned = try await Self.route(on: Self.screen("com.example.notes", "Notas", [Self.text, own]))
+            #expect(!planned.isLocal)
+            #expect(planned.modelCalls >= 1)
+        }
+    }
+
+    @Test func thePageNamedInTheRequestIsSearchedInItsOwnField() async throws {
+        let outcome = try await Self.route(
+            "pesquisa bolo de fubá no Receitas Caseiras",
+            on: Self.screen("com.apple.Safari", "Receitas Caseiras", [Self.text, Self.field()]))
+        #expect(outcome.actions.first == .typeText(text: "bolo de fubá", into: .element(ElementID(rawValue: "s9"))))
+    }
+
+    /// The first request after the app opens: the history arrives while the router waits for it, and no model is asked.
+    @Test func theRouterWaitsForTheFirstHistory() async throws {
+        let sites = ArrivingSites()
+        let decider = FakeDecisionProvider(answers: [:])
+        let writer = FakeGeneratorProvider(events: [])
+        let decision = try await TurnRouterEngine(
+            fastPath: FastPathEngine(appResolver: sites), decisionProvider: decider, generator: writer
+        ).route(transcript: OrdinalFixtures.transcript("Abriu um X."), snapshot: nil, screenImage: nil,
+                context: RouterSessionContext(sessionOpen: true), speculated: nil)
+        guard case let .steps(steps, _, .local) = decision else {
+            Issue.record("expected the site to open locally, got \(decision)")
+            return
+        }
+        #expect(steps.map(\.action) == [.openURL(try #require(URL(string: "https://x.com")))])
+        #expect(await decider.recordedRequests().isEmpty)
+        #expect(writer.recordedRequests().isEmpty)
+    }
+
+    private final class ArrivingSites: FastPathApplicationResolving, @unchecked Sendable {
+        private let lock = NSLock()
+        private var arrived = false
+        func resolveApplication(named name: String) -> FastPathApplication? { nil }
+        func resolveExactApplication(named name: String) -> FastPathApplication? { nil }
+        func knownSite(named name: String) -> URL? {
+            name == "x" && lock.withLock { arrived } ? URL(string: "https://x.com") : nil
+        }
+        func firstKnownSitesArrived() async -> Bool {
+            lock.withLock { arrived = true }
+            return true
+        }
+    }
+
+    /// The two forms the planner wrote in the voice test, through the whole gate, with the screen read; and twice in a turn.
+    @Test func thePlannersOwnSearchPageIsNotAskedAbout() async throws {
+        let gate = SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore())
+        let front = Self.screen("com.apple.Safari", "Receitas Caseiras", [Self.text])
+        func opens(_ address: String, turn: UUID) async throws -> Bool {
+            await gate.evaluate(
+                step: ActionStep(id: UUID(), action: .openURL(try #require(URL(string: address))), origin: .planner),
+                context: StepGateContext(snapshot: front, focusedApp: front.app, screenTextInPrompt: true, clipboard: nil,
+                                         userRequestText: Self.said, turnID: turn)) == .allow
+        }
+        let turn = UUID()
+        for mark in ["+", "%20", "+"] {
+            let address = "https://www.google.com/search?q=" + Self.words.replacingOccurrences(of: " ", with: mark)
+            #expect(try await opens(address, turn: turn))
+        }
+        #expect(try await !opens("https://www.google.com/search?q=U2VuaGEg+ZG8gYmFu+Y286IDEy+MzQ1Njc4+OTA", turn: turn))
+        #expect(try await !opens("https://example.com/?m=o%20exame%20deu%20positivo%20e%20a%20consulta%20ficou", turn: turn))
+    }
+
+    @Test(arguments: ["procura preço nesta página", "acha o contrato na pasta", "procura o contrato na pasta"])
+    func lookingForSomethingHereIsNoWebSearch(_ said: String) async throws {
+        let outcome = try await Self.route(said, on: Self.screen("com.apple.Safari", "Receitas Caseiras", [Self.text]))
+        #expect(outcome.page == nil)
+        #expect(outcome.modelCalls >= 1)
+    }
+}

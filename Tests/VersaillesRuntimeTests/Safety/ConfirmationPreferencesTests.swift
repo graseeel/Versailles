@@ -122,7 +122,7 @@ struct ConfirmationPreferencesTests {
             configuration: SessionCoordinatorConfiguration(interruptedDisplayDuration: .milliseconds(50))
         )
         await coordinator.runTurn(transcript: LoopTestFixtures.transcript("fecha essa aba"))
-        _ = await waitUntil(timeout: .seconds(5)) { await !gate.evaluatedContexts.isEmpty }
+        _ = await waitUntil(timeout: .seconds(5).ceilingOnCI) { await !gate.evaluatedContexts.isEmpty }
         let context = await gate.evaluatedContexts.first
         #expect(context?.isWebPage == true)
         #expect(context?.url == nil)
@@ -157,7 +157,7 @@ struct ConfirmationPreferencesTests {
         let router = FakeTurnRouter { _, _ in .local(steps: [step]) }
         let harness = LoopTestHarness(router: router, gate: gate)
         await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("fecha essa aba"))
-        _ = await waitUntil(timeout: .seconds(5)) { await !gate.evaluatedContexts.isEmpty }
+        _ = await waitUntil(timeout: .seconds(5).ceilingOnCI) { await !gate.evaluatedContexts.isEmpty }
         #expect(await gate.evaluatedContexts.first?.userRequestText == "fecha essa aba")
         await harness.coordinator.stop()
     }
@@ -195,9 +195,11 @@ struct RequestTextAcrossConfirmationTests {
         let harness = LoopTestHarness(router: router, gate: gate, overlay: LoopFakeOverlay(confirmationBehavior: .hang))
         let turn = Task { await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("responde a Ana e fecha a aba")) }
         _ = await waitUntil { await harness.coordinator.hasPendingConfirmation }
-        await harness.coordinator.handleTranscript(LoopTestFixtures.transcript(reply))
+        var answer = LoopTestFixtures.transcript(reply)
+        answer.origin = .shortcut
+        await harness.coordinator.handleTranscript(answer)
         await turn.value
-        if reply == "sim" { _ = await waitUntil(timeout: .seconds(5)) { await gate.evaluatedContexts.count >= 2 } }
+        if reply == "sim" { _ = await waitUntil(timeout: .seconds(5).ceilingOnCI) { await gate.evaluatedContexts.count >= 2 } }
         let texts = await gate.evaluatedContexts.map(\.userRequestText)
         await harness.coordinator.stop()
         return texts

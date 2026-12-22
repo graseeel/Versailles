@@ -44,8 +44,18 @@ struct SetAsideRequestTests {
         #expect(try await reply(to: "abre o") == SpokenMessages.notARequest(.incomplete))
     }
 
-    @Test func aVolumeRequestSaysItCannotYet() async throws {
-        #expect(try await reply(to: "aumenta o volume") == SpokenMessages.volumeNotSupported())
+    /// It used to be set aside with "I cannot yet": the system's volume keys do it now.
+    @Test func aVolumeRequestPressesTheSystemsVolumeKey() async throws {
+        let router = await RoutingServices(registry: ProviderRegistry()).makeRouter()
+        let route = try await router.route(
+            transcript: spoken("aumenta o volume"), context: RoutingContext(snapshot: screen, sessionOpen: true)
+        )
+        guard case let .local(steps, _) = route else {
+            Issue.record("expected local steps, got \(route)")
+            return
+        }
+        let up = try #require(Action(line: "press volume-up"))
+        #expect(steps.map(\.action) == [up, up])
     }
 
     @Test func aPartialStillNeverActsNorAnswers() async throws {

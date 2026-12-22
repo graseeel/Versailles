@@ -1,0 +1,92 @@
+import Testing
+import VersaillesCore
+@testable import VersaillesRuntime
+
+/// Sixty sentences that start with the name: half said to the assistant, half about the palace. None of them is in the
+/// code. The two possible mistakes are counted apart: obeying a documentary, and making the person say it again.
+@Suite("The name as a call or as a subject")
+struct CalledByNameTests {
+    private let detector = WakePhraseDetector(settings: WakeSettings(isEnabled: true, preferredLanguages: ["pt-BR"]))
+
+    private static func said(_ rest: String) -> String {
+        rest.hasPrefix(",") ? "Versailles" + rest : "Versailles " + rest
+    }
+
+    static let calls = [
+        "abre as Notas", ", abre as Notas", "eu quero ouvir Adele", "qual a previsão do tempo",
+        "fecha essa janela", ", manda um oi pra Ana", "me mostra as fotos de ontem", "por favor aumenta o volume",
+        "pode abrir o Safari", "toca a próxima música", ", traduz esse parágrafo", "quanto é doze vezes sete",
+        "onde fica a pasta Downloads", "vai para o fim da página", ", nova aba", "dá pra diminuir o brilho",
+        ", desfragmenta o disco", "tem algum e-mail novo", "cria um evento às nove",
+        "open my last note", ", turn the volume down", "what's on my calendar today", "can you read this aloud",
+        "I need a taxi to the airport", "set a timer for ten minutes", ", summarize this page", "is it raining outside",
+        "how do I export this file", "please close the window", ", compress this folder",
+    ].map(said)
+
+    static let mentions = [
+        "recebeu dez milhões de visitantes", "custou uma fortuna", "abre às nove da manhã", "fecha às segundas",
+        "vai receber uma exposição de Monet", "conta com setecentos quartos", ", símbolo do poder absoluto, encanta o mundo",
+        "abrigava a corte inteira", "atrai turistas do mundo todo", "fica a vinte quilômetros de Paris",
+        ", cidade a oeste de Paris", "passa por uma grande reforma", "não abre às segundas", "volta a cobrar entrada",
+        "hoje abre todos os dias", "virou patrimônio da humanidade", "nas mãos de Luís XIV cresceu muito",
+        ", o palácio mais famoso da França, reabriu",
+        "was built by Louis XIII", "became the seat of power", "opened its doors to the public", "attracts millions of visitors",
+        ", once the home of kings, is now a museum", "set the standard for European palaces", "can hold thousands of guests",
+        "remains the largest palace in France", ", a town west of Paris", "and its gardens cover 800 hectares",
+        "hosted the peace treaty of 1919", "in winter looks completely different",
+    ].map(said)
+
+    @Test func thereAreSixty() {
+        #expect(Self.calls.count == 30 && Self.mentions.count == 30)
+    }
+
+    @Test(arguments: calls)
+    func aRequestIsACall(_ sentence: String) {
+        guard case .match = detector.evaluate(sentence, isFinal: true) else {
+            Issue.record("the person has to say it again")
+            return
+        }
+        // Heard word by word, it is never given up before the end.
+        let words = sentence.split(separator: " ")
+        for count in 1...words.count {
+            #expect(detector.evaluate(words.prefix(count).joined(separator: " "), isFinal: false) != .noMatch, "after \(count) words")
+        }
+    }
+
+    @Test(arguments: mentions)
+    func talkAboutThePalaceIsNoCall(_ sentence: String) {
+        #expect(detector.evaluate(sentence, isFinal: true) == .noMatch)
+    }
+
+    @Test("questions that open with 'será que', with somebody speaking of themselves, or in the English past", arguments: [
+        "será que ainda dá tempo", ", será que a loja está aberta", "está me escutando", "tá me vendo", "who sent this file",
+        "who called me yesterday", "where did my download go", "when was the last backup", "when did Ana write",
+    ])
+    func aQuestionIsACall(_ rest: String) {
+        guard case .match = detector.evaluate(Self.said(rest), isFinal: true) else {
+            Issue.record("the person has to say it again")
+            return
+        }
+    }
+
+    @Test("the same words telling about the name", arguments: [
+        "será palco de uma cúpula", "será reaberto em maio", "está fechado hoje", ", who lost two to nil, plays again on Sunday",
+        ", where the treaty was signed, reopens", ", where was signed the treaty of 1919, reopens",
+    ])
+    func theSameWordsAboutThePalaceAreNoCall(_ rest: String) {
+        #expect(detector.evaluate(Self.said(rest), isFinal: true) == .noMatch)
+    }
+
+    @Test func inTheOpenWindowASentenceAboutTheNameIsNoRequestEither() {
+        #expect(Self.mentions.allSatisfy(detector.onlyMentionsTheName))
+        #expect(!Self.calls.contains(where: detector.onlyMentionsTheName))
+        #expect(!detector.onlyMentionsTheName("abre as Notas") && !detector.onlyMentionsTheName("Versailles"))
+    }
+
+    @Test func whatIsToldAfterTheNameWasHeardIsNoRequest() {
+        #expect(CalledByName.tellsAboutTheName("recebeu dez milhões de visitantes no ano passado."))
+        for request in ["recebeu algum e-mail da Ana?", "abre as Notas", "grava um áudio", "estou com fome", "previsão do tempo"] {
+            #expect(!CalledByName.tellsAboutTheName(request), "\(request)")
+        }
+    }
+}

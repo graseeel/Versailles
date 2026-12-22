@@ -5,7 +5,7 @@ import VersaillesPlatform
 import VersaillesRuntime
 import VersaillesTestSupport
 
-// Orchestrator, round 2 (20/12/2026): at 50 ms a character, a list of about 80 characters took about
+// Round 2 (20/12/2026): at 50 ms a character, a list of about 80 characters took about
 // 4 s to type. Text now goes out in blocks of at most 20 UTF-16 code units, one keyboard event each, with no wait;
 // the focus and the application in front are still checked before every block, and every line break is a Return
 // of its own. No letter, accent, line break or emoji may be lost or split.

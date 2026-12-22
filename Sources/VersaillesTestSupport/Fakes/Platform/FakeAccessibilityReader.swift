@@ -9,6 +9,7 @@ public struct RecordedAccessibilityAction: Hashable, Sendable {
         case perform
         case setValue
         case focus
+        case select
     }
 
     public var kind: Kind
@@ -28,6 +29,9 @@ public final class FakeAccessibilityReader: AccessibilityReader, @unchecked Send
         var snapshots: [AccessibilitySnapshot]
         var frontmost: AppRef?
         var actions: [RecordedAccessibilityAction] = []
+        var selectable: Set<ElementID> = []
+        var queries: [AccessibilityQuery] = []
+        var announcesChanges: Bool?
     }
 
     private let state: LockedState<State>
@@ -81,6 +85,28 @@ public final class FakeAccessibilityReader: AccessibilityReader, @unchecked Send
         state.withValue { $0.actions }
     }
 
+    /// The focused element of the scripted snapshot of `app`.
+    public func focusedElementNow(in app: AppRef) async throws -> ScreenElement? {
+        state.withValue { value in
+            guard let snapshot = value.snapshots.first(where: { $0.app.pid == app.pid }) else { return nil }
+            return snapshot.elements.first { $0.id == snapshot.focusedElement } ?? snapshot.elements.first(where: \.isFocused)
+        }
+    }
+
+    /// Every snapshot query received, in order.
+    public func recordedQueries() -> [AccessibilityQuery] {
+        state.withValue { $0.queries }
+    }
+
+    /// What `observesChanges` answers; nil by default, as a reader that cannot tell.
+    public func setAnnouncesChanges(_ value: Bool?) {
+        state.withValue { $0.announcesChanges = value }
+    }
+
+    public func observesChanges(of app: AppRef) -> Bool? {
+        state.withValue { $0.announcesChanges }
+    }
+
     /// Emits a scripted accessibility change to subscribers.
     public func emitChange(_ change: AccessibilityChange) {
         changeBroadcast.yield(change)
@@ -94,6 +120,7 @@ public final class FakeAccessibilityReader: AccessibilityReader, @unchecked Send
 
     public func snapshot(_ query: AccessibilityQuery) async throws -> AccessibilitySnapshot {
         try state.withValue { value in
+            value.queries.append(query)
             guard let base = selectSnapshot(from: value.snapshots, queryApp: query.app, frontmost: value.frontmost) else {
                 throw VersaillesError.invalidInput("FakeAccessibilityReader has no matching snapshot")
             }
@@ -170,6 +197,30 @@ public final class FakeAccessibilityReader: AccessibilityReader, @unchecked Send
 
     public func setValue(_ value: String, on element: ElementID) async throws {
         try record(.init(kind: .setValue, element: element, value: value), element: element)
+    }
+
+    /// Lets `select` set these elements, as an app whose rows take `AXSelected` would. Any other element
+    /// refuses, as by default.
+    public func allowSelection(of elements: Set<ElementID>) {
+        state.withValue { $0.selectable.formUnion(elements) }
+    }
+
+    /// Marks the element selected in every scripted snapshot, and its siblings not, as a single-selection list.
+    public func select(_ element: ElementID) async throws {
+        guard state.withValue({ $0.selectable.contains(element) }) else {
+            throw VersaillesError.unsupported("Element \(element.rawValue) cannot be selected")
+        }
+        try record(.init(kind: .select, element: element), element: element)
+        state.withValue { value in
+            for index in value.snapshots.indices {
+                guard let selected = value.snapshots[index].elements.first(where: { $0.id == element }) else { continue }
+                for other in value.snapshots[index].elements.indices
+                    where value.snapshots[index].elements[other].parent == selected.parent {
+                    value.snapshots[index].elements[other].isSelected =
+                        value.snapshots[index].elements[other].id == element
+                }
+            }
+        }
     }
 
     public func focus(_ element: ElementID) async throws {

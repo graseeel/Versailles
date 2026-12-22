@@ -66,6 +66,13 @@ enum LoopTestFixtures {
         )
     }
 
+    /// Said with the shortcut held: the person, for sure.
+    static func asked(_ text: String) -> Transcript {
+        var transcript = transcript(text)
+        transcript.origin = .shortcut
+        return transcript
+    }
+
     static func transcript(
         _ text: String,
         isFinal: Bool = true,
@@ -166,6 +173,102 @@ actor FakeObserver: Observer {
         endCount += 1
     }
 
+    /// What `readiness` answers, made from the application asked about; nil: this observer cannot tell.
+    private var readinessAnswer: (@Sendable (AppRef) -> StepReadiness)?
+    private(set) var readinessAsked: [(app: AppRef, forTyping: Bool)] = []
+    private var reobserveHold: LoopLatch?
+    private var reobserveError: (any Error)?
+
+    func answerReadiness(_ answer: @escaping @Sendable (AppRef) -> StepReadiness) {
+        readinessAnswer = answer
+    }
+
+    func holdReobserve(on latch: LoopLatch, thenThrow error: (any Error)? = nil) {
+        reobserveHold = latch
+        reobserveError = error
+    }
+
+    /// The sign `firstChange` gives once the latch opens; nil: this observer cannot watch.
+    private var changeAnswer: (sign: ScreenChangeSign?, hold: LoopLatch)?
+    private(set) var watched: [ElementID?] = []
+    func answerChange(_ sign: ScreenChangeSign?, on latch: LoopLatch) { changeAnswer = (sign, latch) }
+    func watchBeforeAction(on target: ElementID?) async -> ScreenWatch? {
+        guard changeAnswer != nil else { return nil }
+        watched.append(target)
+        return ScreenWatch(before: ScreenLook(pid: 1), heard: 0, signs: nil)
+    }
+    func firstChange(since watch: ScreenWatch) async -> ScreenChangeSign? {
+        await changeAnswer?.hold.enterAndWait()
+        return changeAnswer?.sign
+    }
+
+    /// What `glance` answers; nil: the screen has to be read in full.
+    private var glanceAnswer: ObservationUpdate?
+    func answerGlance(_ update: ObservationUpdate) { glanceAnswer = update }
+    private var glanceHold: LoopLatch?
+    /// The application is busy: `glance` answers when the latch opens.
+    func holdGlance(on latch: LoopLatch) { glanceHold = latch }
+    func glance() async -> ObservationUpdate? {
+        await glanceHold?.enterAndWait()
+        return glanceAnswer
+    }
+    /// What the system knows of the front, asked when `glance` does not answer in time.
+    private var frontAnswer: ObservationUpdate?
+    private(set) var frontsAsked = 0
+    func answerFront(_ update: ObservationUpdate) { frontAnswer = update }
+    func frontNow() async -> ObservationUpdate? {
+        frontsAsked += 1
+        return frontAnswer
+    }
+    /// What `controls` answers; nil: the screen has to be read in full.
+    private var controlsAnswer: ObservationUpdate?
+    private(set) var controlsAsked = 0
+    func answerControls(_ update: ObservationUpdate) { controlsAnswer = update }
+    func controls() async -> ObservationUpdate? {
+        controlsAsked += 1
+        return controlsAnswer
+    }
+    /// What `controlsNow` answers, after something was brought up.
+    private var controlsNowAnswer: ObservationUpdate?
+    func answerControlsNow(_ update: ObservationUpdate) { controlsNowAnswer = update }
+    func controlsNow() async -> ObservationUpdate? { controlsNowAnswer }
+    /// Whether each reading after a step asked for the picture.
+    private(set) var pictures: [Bool] = []
+    func reobserve(after action: Action, picture: Bool) async throws -> ObservationUpdate {
+        pictures.append(picture)
+        var update = try await reobserve(after: action)
+        if !picture { (update.image, update.imageFrameInPoints) = (nil, nil) }
+        return update
+    }
+    /// What `tree` answers; nil: the screen has to be read with its picture.
+    private var treeAnswer: ObservationUpdate?
+    private(set) var treesAsked = 0
+    func answerTree(_ update: ObservationUpdate) { treeAnswer = update }
+    func tree() async -> ObservationUpdate? {
+        treesAsked += 1
+        return treeAnswer
+    }
+    private(set) var readsAhead: [Bool] = []
+    func beginActiveObservation(readingAhead: Bool) async {
+        readsAhead.append(readingAhead)
+        beginCount += 1
+    }
+    private(set) var speechReadings = 0
+    private(set) var speechReadingsDone = 0
+    private var speechHold: LoopLatch?
+    func holdSpeechReading(on latch: LoopLatch) { speechHold = latch }
+    func readWhileSpeaking() async -> Bool {
+        speechReadings += 1
+        await speechHold?.enterAndWait()
+        speechReadingsDone += 1
+        return true
+    }
+
+    func readiness(of app: AppRef, forTyping: Bool) async -> StepReadiness? {
+        readinessAsked.append((app, forTyping))
+        return readinessAnswer?(app)
+    }
+
     func currentObservation() async throws -> ObservationUpdate {
         currentCount += 1
         if let currentWaitGate {
@@ -177,6 +280,11 @@ actor FakeObserver: Observer {
 
     func reobserve(after action: Action) async throws -> ObservationUpdate {
         reobserveActions.append(action)
+        if let reobserveHold {
+            await reobserveHold.enterAndWait()
+            try Task.checkCancellation()
+            if let reobserveError { throw reobserveError }
+        }
         let index = reobserveActions.count - 1
         if let reobserveHandler {
             let next = reobserveHandler(action, index)
@@ -189,10 +297,23 @@ actor FakeObserver: Observer {
 
 // MARK: - Fake TurnRouter
 
-actor FakeTurnRouter: TurnRouter {
+actor FakeTurnRouter: TurnRouter, ScreenlessRouting {
+    /// What each request needs to see.
+    nonisolated let need: @Sendable (Transcript, RoutingContext) -> ScreenNeed
+    nonisolated func screenNeed(_ transcript: Transcript, context: RoutingContext) -> ScreenNeed { need(transcript, context) }
+    nonisolated let decidesAlone: @Sendable (Transcript, AccessibilitySnapshot, RoutingContext) -> Bool
+    nonisolated func needsNoModel(_ transcript: Transcript, on snapshot: AccessibilitySnapshot, context: RoutingContext) -> Bool {
+        decidesAlone(transcript, snapshot, context)
+    }
+    nonisolated let settled: @Sendable (Transcript, AccessibilitySnapshot, RoutingContext) -> Bool
+    nonisolated func settles(_ transcript: Transcript, on snapshot: AccessibilitySnapshot, context: RoutingContext) -> Bool {
+        settled(transcript, snapshot, context)
+    }
+
     private(set) var warmUpCount = 0
     private(set) var speculatedTexts: [String] = []
     private(set) var speculatedContexts: [RoutingContext] = []
+    private(set) var speculatedTranscripts: [Transcript] = []
     private(set) var routedTranscripts: [Transcript] = []
     private(set) var routedContexts: [RoutingContext] = []
     private(set) var continuationContexts: [RoutingContext] = []
@@ -205,8 +326,15 @@ actor FakeTurnRouter: TurnRouter {
     init(
         routeHandler: @escaping @Sendable (Transcript, RoutingContext) async throws -> TurnRoute,
         speculateHandler: @escaping @Sendable (Transcript, RoutingContext) async -> PreparedRoute? = { _, _ in nil },
-        continueHandler: (@Sendable (Transcript, RoutingContext) async throws -> AsyncThrowingStream<PlannedStep, Error>?)? = nil
+        continueHandler: (@Sendable (Transcript, RoutingContext) async throws -> AsyncThrowingStream<PlannedStep, Error>?)? = nil,
+        screenless: Bool = false,
+        need: (@Sendable (Transcript, RoutingContext) -> ScreenNeed)? = nil,
+        settled: @escaping @Sendable (Transcript, AccessibilitySnapshot, RoutingContext) -> Bool = { _, _, _ in false },
+        decidesAlone: @escaping @Sendable (Transcript, AccessibilitySnapshot, RoutingContext) -> Bool = { _, _, _ in false }
     ) {
+        self.settled = settled
+        self.decidesAlone = decidesAlone
+        self.need = need ?? { _, _ in screenless ? .nothing : .wholeScreen }
         self.routeHandler = routeHandler
         self.speculateHandler = speculateHandler
         self.continueHandler = continueHandler
@@ -218,6 +346,7 @@ actor FakeTurnRouter: TurnRouter {
 
     func speculate(transcript: Transcript, context: RoutingContext) async -> PreparedRoute? {
         speculatedTexts.append(transcript.text)
+        speculatedTranscripts.append(transcript)
         speculatedContexts.append(context)
         return await speculateHandler(transcript, context)
     }
@@ -286,6 +415,19 @@ actor FakeStepExecutor: StepExecutor {
         self.stepDelay = stepDelay
         self.time = time
         self.customHandler = customHandler
+    }
+
+    /// What each step was approved on, and where its wheel went.
+    private(set) var approvedTargets: [ScreenElement?] = []
+    private(set) var scrollPoints: [Point?] = []
+
+    func executeStep(
+        _ step: ActionStep, approvedTarget: ScreenElement?, approvedDropTarget: ScreenElement?, approvedApplication: AppRef?,
+        openURLWith: AppRef?, scrollPoint: Point?
+    ) async -> ActionExecutionResult {
+        approvedTargets.append(approvedTarget)
+        scrollPoints.append(scrollPoint)
+        return await executeStep(step, approvedTarget: approvedTarget)
     }
 
     func executeStep(_ step: ActionStep, approvedTarget: ScreenElement?) async -> ActionExecutionResult {
@@ -424,7 +566,9 @@ actor LoopFakeOverlay: Overlay {
     private(set) var highlights: [(Rect, HighlightStyle)] = []
     private(set) var pointerIntents: [Point] = []
     private(set) var confirmationRequests: [ConfirmationRequest] = []
+    private(set) var hints: [String] = []
     private(set) var hideCount = 0
+    private(set) var answers: [(text: String, isComplete: Bool)] = []
 
     private var confirmationBehavior: ConfirmationBehavior
 
@@ -439,6 +583,12 @@ actor LoopFakeOverlay: Overlay {
     func show(state: AgentState, detail: String?) async {
         states.append((state, detail))
     }
+
+    func showAnswer(_ text: String, isComplete: Bool) async {
+        answers.append((text, isComplete))
+    }
+
+    func showConfirmationHint(_ text: String) async { hints.append(text) }
 
     func highlight(_ rect: Rect, style: HighlightStyle) async {
         highlights.append((rect, style))
@@ -514,7 +664,7 @@ actor EventCollector {
     }
 
     func waitFor(
-        timeout: Duration = .seconds(3),
+        timeout: Duration = .seconds(3).ceilingOnCI,
         predicate: @Sendable ([AgentEvent]) -> Bool
     ) async -> Bool {
         let deadline = ContinuousClock().now.advanced(by: timeout)
@@ -591,7 +741,10 @@ struct LoopTestHarness {
         overlay: LoopFakeOverlay = LoopFakeOverlay(),
         configuration: SessionCoordinatorConfiguration = SessionCoordinatorConfiguration(
             interruptedDisplayDuration: .milliseconds(120)
-        )
+        ),
+        diagnostics: (@Sendable (String) -> Void)? = nil,
+        mediaPlayback: (any MediaPlaybackProbing)? = nil,
+        newItemMenuProbe: (any NewItemMenuProbing)? = nil
     ) {
         let (activityStream, activityContinuation) = AsyncStream.makeStream(
             of: UserInputEvent.self,
@@ -619,7 +772,10 @@ struct LoopTestHarness {
                 overlay: overlay,
                 journal: journal,
                 eventBus: eventBus,
-                userActivity: activityStream
+                userActivity: activityStream,
+                diagnostics: diagnostics,
+                newItemMenuProbe: newItemMenuProbe,
+                mediaPlayback: mediaPlayback
             ),
             configuration: configuration,
             timeSource: time.source
@@ -637,7 +793,7 @@ func makePlannedStream(_ steps: [PlannedStep]) -> AsyncThrowingStream<PlannedSte
 }
 
 func waitUntil(
-    timeout: Duration = .seconds(30),
+    timeout: Duration = SignalWait.onCI ? .seconds(60) : .seconds(30),
     _ condition: @Sendable () async -> Bool
 ) async -> Bool {
     let deadline = ContinuousClock().now.advanced(by: timeout)
@@ -675,7 +831,7 @@ actor LoopLatch {
     }
 
     func waitUntilEntered() async -> Bool {
-        await waitUntil(timeout: .seconds(30)) { await self.hasEntered }
+        await waitUntil(timeout: .seconds(30).ceilingOnCI) { await self.hasEntered }
     }
 
     var hasEntered: Bool { isEntered }
@@ -713,17 +869,22 @@ final class ManualTimeSource: @unchecked Sendable {
 
     var elapsed: Duration { lock.withLock { offset } }
     var sleeperCount: Int { lock.withLock { sleepers.count } }
+    /// When the earliest sleeper wakes, counted as `elapsed`.
+    var nextWake: Duration? { lock.withLock { sleepers.map(\.wake).min() } }
 
     private func sleep(until wake: Duration) async throws {
         let id = lock.withLock { () -> Int in nextID += 1; return nextID }
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                let due = lock.withLock { () -> Bool in
-                    if wake <= offset { return true }
+                let answer = lock.withLock { () -> Result<Void, Error>? in
+                    // Cancelled before it slept: `onCancel` already ran and found nobody, so it would never wake.
+                    // The real clock throws here too.
+                    if Task.isCancelled { return .failure(CancellationError()) }
+                    if wake <= offset { return .success(()) }
                     sleepers.append(Sleeper(id: id, wake: wake, continuation: continuation))
-                    return false
+                    return nil
                 }
-                if due { continuation.resume() }
+                if let answer { continuation.resume(with: answer) }
             }
         } onCancel: {
             let cancelled = lock.withLock { () -> Sleeper? in

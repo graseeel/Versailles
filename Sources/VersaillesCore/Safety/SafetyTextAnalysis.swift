@@ -339,18 +339,42 @@ enum SafetyTextAnalysis {
     /// single-line text field or combo box whose own label, title or placeholder says search and nothing about
     /// writing a message or a comment. A text area or a secure field never is.
     static func isSearchField(_ element: ScreenElement?) -> Bool {
-        guard let element, !isSecureElementEvidence(element), element.role != .textArea else { return false }
+        guard let element, !isSecureElementEvidence(element) else { return false }
         if normalized(element.subrole ?? "").contains("axsearchfield") { return true }
-        guard element.role == .textField || element.role == .comboBox else { return false }
+        // A page may use a text area for its search box.
+        guard [.textField, .comboBox, .textArea].contains(element.role) else { return false }
         let hints = normalized([element.label, element.title, element.placeholder].compactMap { $0 }.joined(separator: " "))
-        guard containsAnyTerm(hints, ["search", "pesquisar", "pesquisa", "buscar", "busca", "procurar"]) else {
+        guard containsAnyTerm(hints, [
+            "search", "find", "pesquisar", "pesquise", "pesquisa", "buscar", "busque", "busca", "procurar", "procure",
+            "o que voce procura", "o que voce esta procurando", "o que voce quer ouvir", "o que voce quer assistir",
+            "what are you looking for", "what do you want to listen to", "what do you want to play", "what do you want to watch",
+        ]) else {
             return false
         }
-        return !containsAnyTerm(hints, [
-            "mensagem", "message", "comentario", "comment", "responder", "resposta", "reply", "escrever", "escreva",
-            "write", "compose", "chat", "conversa", "enviar", "send", "post", "publicar", "ask", "perguntar",
+        return !containsAnyTerm(hints, peopleTerms + [
+            "escrever", "escreva", "write", "compose", "enviar", "send", "post", "publicar", "ask", "perguntar",
         ])
     }
+
+    private static let peopleTerms = [
+        "mensagem", "message", "comentario", "comment", "responder", "resposta", "reply", "chat", "conversa",
+    ]
+
+    /// Whether the field holds an item of a list of tasks: it says so, or its window does, and neither says anything about
+    /// writing to people. In a field nobody can name, Return may send.
+    static func mayHoldATask(_ target: TargetContext) -> Bool {
+        guard let element = target.element, !isSecureTextField(target),
+              !PaymentAndIdentityData.isBlockedField(element, flows: target.sensitiveFlows) else { return false }
+        let hints = normalized([element.label, element.title, element.placeholder].compactMap { $0 }.joined(separator: " "))
+        let window = normalized([target.windowTitle, target.app?.name].compactMap { $0 }.joined(separator: " "))
+        return !containsAnyTerm(hints, peopleTerms) && !containsAnyTerm(window, peopleTerms)
+            && (containsAnyTerm(hints, taskTerms + ["lista", "list", "item", "itens", "items"]) || containsAnyTerm(window, taskTerms))
+    }
+
+    private static let taskTerms = [
+        "tarefa", "tarefas", "task", "tasks", "todo", "todos", "to do", "to-do", "lembrete", "lembretes", "reminder", "reminders", "afazeres",
+        "pendencias", "checklist", "todoist", "ticktick",
+    ]
 
     /// A web page: the enrichment said so, or a known browser is the target's app (fallback when the signal
     /// is missing, e.g. in a caller that does not enrich).
@@ -369,6 +393,12 @@ enum SafetyTextAnalysis {
         guard let element else { return "" }
         return normalized([element.title, element.label, element.value, element.help]
             .compactMap { $0 }.joined(separator: " ")).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Whether the label carries an amount of money: "R$ 90,00", "$9.99".
+    static func namesAnAmount(_ element: ScreenElement) -> Bool {
+        let label = [element.title, element.label].compactMap { $0 }.joined(separator: " ")
+        return label.contains { "$€£¥₿".contains($0) } && label.contains(where: \.isNumber)
     }
 
     /// Returns true when the action delivers keyboard input to whatever holds accessibility focus
@@ -550,28 +580,6 @@ enum SafetyTextAnalysis {
         return normalizedText != text && SecretPatternMatcher.containsSecret(normalizedText)
     }
 
-    /// Whether path, query or fragment carry a substantial encoded blob that can exfiltrate local data.
-    static func urlCarriesBulkEncodedData(_ url: URL) -> Bool {
-        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return false }
-        var candidates: [String] = []
-        if let query = components.percentEncodedQuery { candidates.append(query) }
-        if let fragment = components.percentEncodedFragment { candidates.append(fragment) }
-        candidates.append(components.percentEncodedPath)
-
-        for candidate in candidates {
-            for piece in candidate.split(whereSeparator: { "=&#/?".contains($0) }) {
-                let value = String(piece)
-                guard value.count >= 32 else { continue }
-                let base64Like = value.allSatisfy { character in
-                    character.isLetter || character.isNumber || character == "+" || character == "/" || character == "=" || character == "-" || character == "_"
-                }
-                let hexLike = value.allSatisfy(\.isHexDigit)
-                if base64Like || hexLike { return true }
-            }
-        }
-        return false
-    }
-
     /// Whether a file URL names a common executable, installer or script.
     static func isExecutableFileURL(_ url: URL) -> Bool {
         guard url.scheme?.lowercased() == "file" else { return false }
@@ -671,83 +679,92 @@ enum SafetyTextAnalysis {
     }
 
     /// A payload-free, user-facing action label suitable for confirmations and logs.
-    static func actionDescription(_ action: Action, applicationDisplayName: String? = nil) -> String {
+    static func actionDescription(
+        _ action: Action, applicationDisplayName: String? = nil,
+        preferredLanguages: [String] = Locale.preferredLanguages
+    ) -> String {
         PrivacyRedactor().redactText(
-            unredactedActionDescription(action, applicationDisplayName: applicationDisplayName)
+            unredactedActionDescription(action, applicationDisplayName: applicationDisplayName, preferredLanguages)
         ).text
     }
 
-    private static func unredactedActionDescription(_ action: Action, applicationDisplayName: String? = nil) -> String {
+    private static func unredactedActionDescription(
+        _ action: Action, applicationDisplayName: String?, _ languages: [String]
+    ) -> String {
+        func say(_ portuguese: String, _ english: String) -> String { localizedText(portuguese, english, languages) }
         switch action {
         case let .click(_, button, count):
             let base: String
             switch button {
-            case .left: base = "clicar"
-            case .right: base = "clicar com o botão direito"
-            case .middle: base = "clicar com o botão do meio"
+            case .left: base = say("clicar", "click")
+            case .right: base = say("clicar com o botão direito", "right-click")
+            case .middle: base = say("clicar com o botão do meio", "middle-click")
             }
-            if count == 2 { return button == .left ? "clicar duas vezes" : "\(base) duas vezes" }
-            if count > 2 { return "\(base) \(count) vezes" }
+            if count == 2 { return button == .left ? say("clicar duas vezes", "double-click") : say("\(base) duas vezes", "\(base) twice") }
+            if count > 2 { return say("\(base) \(count) vezes", "\(base) \(count) times") }
             return base
         case .moveMouse:
-            return "mover o cursor"
+            return say("mover o cursor", "move the pointer")
         case .drag:
-            return "arrastar"
+            return say("arrastar", "drag")
         case .scroll:
-            return "rolar"
+            return say("rolar", "scroll")
         case let .typeText(text, _):
             switch returnKeyCount(in: text) {
-            case 0: return "digitar texto"
-            case 1: return "digitar texto e apertar Return"
-            case let count: return "digitar texto e apertar Return \(count) vezes"
+            case 0: return say("digitar texto", "type text")
+            case 1: return say("digitar texto e apertar Return", "type text and press Return")
+            case let count: return say("digitar texto e apertar Return \(count) vezes", "type text and press Return \(count) times")
             }
         case let .press(combo):
-            return "pressionar \(keyComboDescription(combo))"
+            return say("pressionar", "press") + " " + keyComboDescription(combo)
         case let .openApplication(name):
-            return openApplicationDescription(name: name, displayName: applicationDisplayName)
+            return openApplicationDescription(name: name, displayName: applicationDisplayName, preferredLanguages: languages)
         case .openURL:
-            return "abrir uma URL"
+            return say("abrir uma URL", "open a URL")
         case let .activate(app):
             if let name = displayText(app.name, limit: 60) {
-                return "ativar o app \(name)"
+                return say("ativar o app \(name)", "switch to the app \(name)")
             }
-            return "ativar um app"
+            return say("ativar um app", "switch to an app")
         case let .performElementAction(_, name):
             if let name = displayText(name, limit: 60) {
-                return "executar a ação de acessibilidade \(name)"
+                return say("executar a ação de acessibilidade \(name)", "perform the accessibility action \(name)")
             }
-            return "executar uma ação de acessibilidade"
+            return say("executar uma ação de acessibilidade", "perform an accessibility action")
         case .setValue:
-            return "definir o valor de um campo"
+            return say("definir o valor de um campo", "set the value of a field")
         case .wait:
-            return "aguardar"
+            return say("aguardar", "wait")
         }
     }
 
     /// Display names for common Apple apps, keyed by lowercased bundle identifier. Used only when the
     /// caller supplies no name from the installed-app catalog.
-    private static let knownApplicationNames: [String: String] = [
-        "com.apple.calculator": "Calculadora",
-        "com.apple.safari": "Safari",
-        "com.apple.finder": "Finder",
-        "com.apple.terminal": "Terminal",
-        "com.apple.systempreferences": "Ajustes do Sistema",
-        "com.apple.systemsettings": "Ajustes do Sistema",
-        "com.apple.diskutility": "Utilitário de Disco",
-        "com.apple.keychainaccess": "Acesso às Chaves",
-        "com.apple.passwords": "Senhas",
+    private static let knownApplicationNames: [String: (portuguese: String, english: String)] = [
+        "com.apple.calculator": ("Calculadora", "Calculator"),
+        "com.apple.safari": ("Safari", "Safari"),
+        "com.apple.finder": ("Finder", "Finder"),
+        "com.apple.terminal": ("Terminal", "Terminal"),
+        "com.apple.systempreferences": ("Ajustes do Sistema", "System Settings"),
+        "com.apple.systemsettings": ("Ajustes do Sistema", "System Settings"),
+        "com.apple.diskutility": ("Utilitário de Disco", "Disk Utility"),
+        "com.apple.keychainaccess": ("Acesso às Chaves", "Keychain Access"),
+        "com.apple.passwords": ("Senhas", "Passwords"),
     ]
 
     /// Names an application in a confirmation. Uses the catalog display name when given, then a known
     /// name for the bundle identifier, then the name itself unless it is a bare bundle identifier.
     /// Never names the frontmost application.
-    static func openApplicationDescription(name: String, displayName: String?) -> String {
+    static func openApplicationDescription(
+        name: String, displayName: String?, preferredLanguages languages: [String] = Locale.preferredLanguages
+    ) -> String {
         let key = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let fallback = isBundleIdentifierLike(name) ? nil : displayText(name, limit: 60)
-        if let known = displayText(displayName, limit: 60) ?? knownApplicationNames[key] ?? fallback {
-            return "abrir o app \(known)"
+        let apple = knownApplicationNames[key].map { localizedText($0.portuguese, $0.english, languages) }
+        if let known = displayText(displayName, limit: 60) ?? apple ?? fallback {
+            return localizedText("abrir o app \(known)", "open the app \(known)", languages)
         }
-        return "abrir um app"
+        return localizedText("abrir um app", "open an app", languages)
     }
 
     /// Whether text has the reverse-DNS shape of a bundle identifier, such as `com.apple.calculator`.
@@ -778,9 +795,15 @@ enum SafetyTextAnalysis {
 /// field like Return. Only the line break (`\n`, `\r`) and Tab stay: the executor presses each as its own key,
 /// with the focus checked before the next piece.
 public enum ControlCharacterPolicy {
-    /// For the person, in pt-BR: why nothing was typed.
-    public static let refusal =
-        "Não digitei: o texto tem um caractere de controle invisível, que pode agir como uma tecla, como o Enter."
+    /// For the person: why nothing was typed.
+    public static var refusal: String { refusal(in: Locale.preferredLanguages) }
+
+    package static func refusal(in languages: [String]) -> String {
+        localizedText(
+            "Não digitei: o texto tem um caractere de controle invisível, que pode agir como uma tecla, como o Enter.",
+            "I didn't type it: the text has an invisible control character, which can act like a key, such as Enter.",
+            languages)
+    }
 
     /// Whether `text` has a C0 control character (U+0000 to U+001F), DEL (U+007F) or an AppKit function-key
     /// code (U+F700 to U+F8FF) other than `\n`, `\r` and Tab.

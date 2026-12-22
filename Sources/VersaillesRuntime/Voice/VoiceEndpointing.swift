@@ -11,6 +11,10 @@ public struct VoiceEndpointingConfiguration: Hashable, Sendable {
     /// Minimum RMS level at or below which audio counts as silence. The detector raises the
     /// effective level from noise measured at the start of listening and slowly while quiet.
     public var noiseFloorThreshold: Float
+    /// Whether measured background noise may raise the floor above ``noiseFloorThreshold``.
+    /// Enabled by default, preserving the existing estimator. `false` restores the fixed floor
+    /// for A/B measurement; no new cap or estimator is introduced.
+    public var adaptiveNoiseFloorEnabled: Bool
     /// How long the input must stay silent before endpointing fires.
     public var silenceDuration: Duration
     /// RMS level above which speech is detected for barge-in.
@@ -62,6 +66,7 @@ public struct VoiceEndpointingConfiguration: Hashable, Sendable {
 
     public init(
         noiseFloorThreshold: Float = 0.02,
+        adaptiveNoiseFloorEnabled: Bool = true,
         silenceDuration: Duration = .milliseconds(700),
         speechThreshold: Float = 0.08,
         echoSuppressionWindow: Duration = .milliseconds(300),
@@ -72,6 +77,7 @@ public struct VoiceEndpointingConfiguration: Hashable, Sendable {
         bargeInEchoMargin: Float = 2.0
     ) {
         self.noiseFloorThreshold = noiseFloorThreshold
+        self.adaptiveNoiseFloorEnabled = adaptiveNoiseFloorEnabled
         self.silenceDuration = silenceDuration
         self.speechThreshold = speechThreshold
         self.echoSuppressionWindow = echoSuppressionWindow
@@ -93,6 +99,8 @@ public struct VoiceEndpointingConfiguration: Hashable, Sendable {
     public static let bargeInMinimumSpeechMillisecondsKey = "Versailles.voice.bargeInMinimumSpeechMilliseconds"
     /// `UserDefaults` key overriding ``bargeInEchoMargin`` (0, or 1...8).
     public static let bargeInEchoMarginKey = "Versailles.voice.bargeInEchoMargin"
+    /// `UserDefaults` key overriding ``adaptiveNoiseFloorEnabled`` (Boolean, default true).
+    public static let adaptiveNoiseFloorKey = "Versailles.voice.adaptiveNoiseFloor"
 
     /// The defaults, with any override saved under the keys above. A missing key, a value of
     /// another type or one out of range keeps the default, so a typo cannot make listening
@@ -109,6 +117,9 @@ public struct VoiceEndpointingConfiguration: Hashable, Sendable {
         }
         if let margin = number(defaults, bargeInEchoMarginKey), margin == 0 || (1...8).contains(margin) {
             configuration.bargeInEchoMargin = Float(margin)
+        }
+        if let enabled = number(defaults, adaptiveNoiseFloorKey), enabled == 0 || enabled == 1 {
+            configuration.adaptiveNoiseFloorEnabled = enabled == 1
         }
         return configuration
     }
@@ -333,6 +344,7 @@ public struct VoiceEndpointingDetector: Sendable {
     private var calibrationNanos: UInt64 = 0
     private var silenceStartedAtNanos: UInt64?
     private var ended = false
+    private var lastChunkNanos: UInt64 = 0
 
     public init(configuration: VoiceEndpointingConfiguration = .default) {
         self.configuration = configuration
@@ -342,6 +354,15 @@ public struct VoiceEndpointingDetector: Sendable {
     /// speech-level audio) was observed since the last reset.
     public var sawSpeech: Bool { hasSpeech }
 
+    /// Speech-level audio now (somebody talks, or something plays), a silence after it, or nothing over the floor yet.
+    var background: WordsEndpoint.Background {
+        guard hasSpeech else { return .lowVoice }
+        return elapsedNanos(since: silenceStartedAtNanos, at: lastChunkNanos) < Self.dipNanos ? .sound : .silence
+    }
+
+    /// Shorter than this, a fall below the floor is a dip in what plays (between two beats), not silence.
+    private static let dipNanos: UInt64 = 200_000_000
+
     /// Whether the endpoint already fired for this utterance.
     public var isEnded: Bool { ended }
 
@@ -349,6 +370,7 @@ public struct VoiceEndpointingDetector: Sendable {
     /// reported at most once per utterance (until ``reset()``).
     public mutating func ingest(_ chunk: AudioChunk) -> VoiceActivityEvent? {
         guard !ended else { return nil }
+        lastChunkNanos = chunk.hostTimeNanos
         guard hasSpeech else { return ingestBeforeSpeech(chunk) }
         let windows = windows(of: chunk)
         let chunkDuration = windows.reduce(UInt64(0)) { $0.saturatingAdding($1.nanos ?? 0) }
@@ -373,6 +395,12 @@ public struct VoiceEndpointingDetector: Sendable {
             }
         }
         return nil
+    }
+
+    /// The silence that just ended the utterance was a pause in the middle of it: waits for another one as long.
+    mutating func waitForAnotherSilence() {
+        ended = false
+        silenceStartedAtNanos = nil
     }
 
     /// Resets the detector for the next utterance.
@@ -457,7 +485,8 @@ public struct VoiceEndpointingDetector: Sendable {
     }
 
     private var effectiveNoiseFloor: Float {
-        max(configuration.noiseFloorThreshold, (measuredNoiseFloor ?? 0) * 2 + 0.002)
+        guard configuration.adaptiveNoiseFloorEnabled else { return configuration.noiseFloorThreshold }
+        return max(configuration.noiseFloorThreshold, (measuredNoiseFloor ?? 0) * 2 + 0.002)
     }
 
     private func elapsedNanos(since start: UInt64?, at now: UInt64) -> UInt64 {

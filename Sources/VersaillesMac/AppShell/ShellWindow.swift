@@ -59,10 +59,11 @@ public final class ShellWindow: NSObject, NSWindowDelegate {
         }
         super.init()
         window.delegate = self
-        window.title = onboarding ? "Configurar Versailles" : "Ajustes do Versailles"
+        window.title = onboarding ? appText("Configurar Versailles", "Set Up Versailles") : appText("Ajustes do Versailles", "Versailles Settings")
         window.isReleasedWhenClosed = false
         window.hasShadow = true
-        if !onboarding { window.contentMinSize = NSSize(width: 596, height: 445) }
+        // Narrower, the names of the tabs would be cut.
+        if !onboarding { window.contentMinSize = NSSize(width: 800, height: 445) }
         window.center()
         (window as? SetupWindow)?.escape = { [weak self] in
             guard let self else { return }

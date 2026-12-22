@@ -10,7 +10,7 @@ import VersaillesTestSupport
 
 /// The Fn + Control shortcut stopped answering after the pill flashed open and closed (20/12/2026).
 /// These tests pin the cause and the guarantees of the fix.
-@Suite("Shortcut recovery") @MainActor
+@Suite("Shortcut recovery", .timeLimit(.minutes(2))) @MainActor
 struct ShortcutRecoveryTests {
     // MARK: - Cause
 
@@ -98,44 +98,85 @@ struct ShortcutRecoveryTests {
     @Test func aMicrophoneFailureIsWrittenInThePillThenCloses() async {
         let model = InvocationPanelModel()
         var dismissed = 0
+        // The error stays until the test ends its hold, however slow the machine is.
+        let hold = WatchdogClock()
         var reported: String?
         let controller = InvocationPanelController(
             model: model, voice: RecoveryFailingVoice(), coordinator: RecoveryCoordinatorFake(),
             idleTimeout: UnexercisedClocks.idleTimeout, failureHold: .milliseconds(80),
+            failureSleep: { _ in try await hold.wait() },
             watchdogSleep: UnexercisedClocks.watchdogSleep,
             present: {}, dismiss: { dismissed += 1 }, announce: { _ in }, onFailure: { reported = $0 })
         controller.open()
         await waitUntil { model.phase == .failed }
         #expect(model.phase == .failed)
-        #expect(model.announcement == "Não foi possível abrir o microfone.")
-        #expect(reported == "Não foi possível abrir o microfone.")
+        #expect(model.announcement == appText("Não foi possível abrir o microfone.", "Couldn't open the microphone."))
+        #expect(reported == appText("Não foi possível abrir o microfone.", "Couldn't open the microphone."))
         #expect(controller.isActive)
         #expect(controller.isShowingFailure)
         #expect(!controller.hasIdleTimer)
+        await hold.expireAll()
         await waitUntil { model.phase == .hidden }
         #expect(model.phase == .hidden)
         #expect(!controller.isActive)
         #expect(dismissed == 1)
     }
 
-    @Test func theShortcutClosesAShownErrorAtOnce() async {
+    @Test func theShortcutTurnsAShownErrorIntoTheTypingField() async {
         let model = InvocationPanelModel()
         var dismissed = 0
+        // The error stays until the test ends its hold, however slow the machine is.
+        let hold = WatchdogClock()
+        var focused = 0
+        let controller = InvocationPanelController(
+            model: model, voice: RecoveryFailingVoice(), coordinator: RecoveryCoordinatorFake(),
+            idleTimeout: UnexercisedClocks.idleTimeout, failureHold: .milliseconds(80),
+            failureSleep: { _ in try await hold.wait() },
+            watchdogSleep: UnexercisedClocks.watchdogSleep,
+            present: {}, dismiss: { dismissed += 1 }, announce: { _ in },
+            focusForTyping: { focused += 1 })
+        controller.open(hold: true)
+        await waitUntil { model.phase == .failed }
+        controller.shortcutPressed()
+        #expect(model.phase == .typing)
+        #expect(model.mode == .textOnly)
+        // What a tap while held says (`endHold(.tap)`), not the error.
+        #expect(model.announcement == InvocationConfiguration.Announcements.textOnlyReady)
+        #expect(controller.isActive)
+        #expect(!controller.isShowingFailure)
+        #expect(focused == 1)
+        // The error's own close (after `failureHold`) does not come later.
+        await hold.expireAll()
+        for _ in 0..<200 { await Task.yield() }
+        #expect(model.phase == .typing)
+        #expect(dismissed == 0)
+        controller.cancel()
+        #expect(model.phase == .hidden)
+        #expect(dismissed == 1)
+    }
+
+    @Test func theShortcutClosesAShownErrorWhenTheSessionBehindItStopped() async {
+        let model = InvocationPanelModel()
+        var dismissed = 0
+        var focused = 0
         let controller = InvocationPanelController(
             model: model, voice: RecoveryFailingVoice(), coordinator: RecoveryCoordinatorFake(),
             idleTimeout: UnexercisedClocks.idleTimeout, failureHold: .seconds(30),
             watchdogSleep: UnexercisedClocks.watchdogSleep,
-            present: {}, dismiss: { dismissed += 1 }, announce: { _ in })
-        controller.open()
+            present: {}, dismiss: { dismissed += 1 }, announce: { _ in },
+            focusForTyping: { focused += 1 })
+        controller.open(hold: true)
         await waitUntil { model.phase == .failed }
+        controller.sessionStopped()
         controller.shortcutPressed()
         #expect(model.phase == .hidden)
         #expect(!controller.isActive)
         #expect(dismissed == 1)
-        // Reopening works and the error is gone.
+        #expect(focused == 0)
+        // Reopening works, the error is gone, and a new opening forgets the stopped session.
         controller.open(voiceSkippedInOnboarding: true)
         #expect(model.phase == .typing)
-        #expect(model.announcement != "Não foi possível abrir o microfone.")
+        #expect(model.announcement != appText("Não foi possível abrir o microfone.", "Couldn't open the microphone."))
         controller.cancel()
     }
 
@@ -153,7 +194,7 @@ struct ShortcutRecoveryTests {
         voice.emit(.endpointReached)
         await waitUntil { model.phase == .failed }
         #expect(model.phase == .failed)
-        #expect(model.announcement == "Não entendi o pedido. Tente de novo.")
+        #expect(model.announcement == appText("Não entendi o pedido. Tente de novo.", "I didn't understand the request. Try again."))
         #expect(await coordinator.turns == 0)
         // Late voice events cannot reopen anything while the error shows.
         voice.emit(.userSpeechStarted)
@@ -168,14 +209,17 @@ struct ShortcutRecoveryTests {
     @Test func aTimeoutWithoutSpeechIsWrittenInThePill() async {
         let model = InvocationPanelModel()
         var dismissed = 0
+        let hold = WatchdogClock()
         let controller = InvocationPanelController(
             model: model, voice: RecoveryVoiceFake(), coordinator: RecoveryCoordinatorFake(),
             idleTimeout: .milliseconds(5), failureHold: .milliseconds(60),
+            failureSleep: { _ in try await hold.wait() },
             watchdogSleep: UnexercisedClocks.watchdogSleep,
             present: {}, dismiss: { dismissed += 1 }, announce: { _ in })
         controller.open()
         await waitUntil { model.phase == .failed }
-        #expect(model.announcement == "Não ouvi nenhum pedido. Segure o atalho e fale de novo.")
+        #expect(model.announcement == appText("Não ouvi nenhum pedido. Segure o atalho e fale de novo.", "I didn't hear a request. Hold the shortcut and speak again."))
+        await hold.expireAll()
         await waitUntil { model.phase == .hidden }
         #expect(model.phase == .hidden)
         #expect(dismissed == 1)
@@ -204,8 +248,10 @@ struct ShortcutRecoveryTests {
         voice.emit(.userSpeechStarted)
         await waitUntil { model.phase == .failed }
         #expect(model.phase == .failed)
-        #expect(model.announcement == "A transcrição não respondeu. Tente de novo.")
+        #expect(model.announcement == appText("A transcrição não respondeu. Tente de novo.", "Transcription didn't respond. Try again."))
         controller.shortcutPressed()
+        #expect(model.phase == .typing)
+        controller.cancel()
         #expect(model.phase == .hidden)
     }
 
@@ -223,8 +269,10 @@ struct ShortcutRecoveryTests {
         // The start hangs; the limit runs out now, however slow the machine is.
         await clock.expireAll()
         await waitUntil { model.phase == .failed }
-        #expect(model.announcement == "O microfone não respondeu. Tente de novo.")
+        #expect(model.announcement == appText("O microfone não respondeu. Tente de novo.", "The microphone didn't respond. Try again."))
         controller.shortcutPressed()
+        #expect(model.phase == .typing)
+        controller.cancel()
         #expect(model.phase == .hidden)
     }
 
@@ -236,7 +284,7 @@ struct ShortcutRecoveryTests {
             watchdogSleep: UnexercisedClocks.watchdogSleep, present: {}, dismiss: {}, announce: { _ in })
         controller.open()
         await waitUntil { model.phase == .failed }
-        #expect(model.announcement == "O microfone não abriu. Tente de novo.")
+        #expect(model.announcement == appText("O microfone não abriu. Tente de novo.", "The microphone didn't open. Try again."))
         controller.cancel()
         #expect(model.phase == .hidden)
     }
@@ -254,7 +302,7 @@ struct ShortcutRecoveryTests {
         await waitUntil { controller.microphoneListeningForTesting }
         await clock.expireAll()
         await waitUntil { model.phase == .failed }
-        #expect(model.announcement == "O microfone não está mandando som. Confira a entrada de áudio.")
+        #expect(model.announcement == appText("O microfone não está mandando som. Confira a entrada de áudio.", "No sound is coming from the microphone. Check the audio input."))
         controller.cancel()
     }
 
@@ -296,12 +344,9 @@ struct ShortcutRecoveryTests {
         for _ in 0..<20 { await Task.yield() }
     }
 
-    /// Ends as soon as the condition holds; `signalWaitLimit` is only the ceiling (60 s on CI).
+    /// Ends when the condition holds; only the suite's time limit ends a wait for what never comes.
     private func waitUntil(_ condition: () -> Bool) async {
-        let deadline = ContinuousClock.now.advanced(by: TestEnvironment.signalWaitLimit)
-        while !condition(), ContinuousClock.now < deadline {
-            try? await Task.sleep(for: .milliseconds(2))
-        }
+        await waitWhile(every: .milliseconds(2)) { !condition() }
     }
 
     private func finishes<T: Sendable>(_ task: Task<T, Never>, within limit: Duration) async -> Bool {

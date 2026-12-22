@@ -43,6 +43,9 @@ constexpr UINT WM_APP_DRAIN = WM_APP + 1;
 constexpr UINT_PTR IDT_PILL_ANIM = 1;
 constexpr UINT_PTR IDT_HIGHLIGHT_PULSE = 2;
 constexpr UINT_PTR IDT_POINTER_PULSE = 3;
+constexpr UINT_PTR IDT_ANSWER_READ = 4;
+constexpr UINT_PTR IDT_PILL_READ = 5;
+constexpr UINT_PTR IDT_INPUT_BACK = 6;
 constexpr int HOTKEY_ID = 0x565349; // "VSI"
 
 // ---------------------------------------------------------------------------
@@ -151,6 +154,7 @@ struct UiEngine {
     std::string confirmId;
     std::string confirmSummary;
     std::string confirmRisk;
+    std::string confirmHint;
     int confirmRemaining = 0;
     std::atomic<float> audioLevel{0.0f};
     std::mutex pillRectMutex;
@@ -162,6 +166,20 @@ struct UiEngine {
     int pillHoverButton = 0; // 0=none, 1=stop, 2=approve, 3=deny
     std::atomic<bool> pillVisible{false};
     int pillAnimPhase = 0;
+    bool pillHolding = false; // a failure or a notice still being read
+
+    // Streaming answer panel (same layered surface and placement as the pill).
+    HWND answerHwnd = nullptr;
+    std::string answerText;
+    bool answerComplete = false;
+    bool answerVisible = false;
+    bool answerAutoScroll = true;
+    int answerScroll = 0;
+    int answerContentHeight = 0;
+    int answerViewportHeight = 0;
+    std::atomic<bool> answerShown{false};
+    std::mutex answerRectMutex;
+    RECT answerScreenRect{};
 
     // Highlight + pointer state
     HWND highlightHwnd = nullptr;
@@ -199,6 +217,8 @@ struct UiEngine {
     HWND settingsSttEnabled = nullptr;// coss::Switch
     HWND settingsSttModel = nullptr;   // EDIT child
     HWND settingsSilent = nullptr;     // coss::Switch
+    HWND settingsBrowserHistory = nullptr; // coss::Switch
+    HWND settingsLowersSound = nullptr;    // coss::Switch
     std::string settingsStatusText;
     int settingsStatusOk = -1;
     std::string settingsHardwareText;
@@ -245,6 +265,8 @@ struct UiEngine {
         RECT rowStt{}, swStt{};
         RECT lblSttModel{}, boxSttModel{};
         RECT rowSilent{}, swSilent{};
+        RECT rowBrowserHistory{}, swBrowserHistory{};
+        RECT rowLowersSound{}, swLowersSound{};
         RECT btnTest{}, btnClose{}, btnSave{};
     };
     SettingsLayout settingsLayout;
@@ -1028,8 +1050,10 @@ const wchar_t* kProviderItems[] = {
     L"anthropic",
     L"gemini",
     L"jev",
+    L"OpenRouter",
+    L"Claude (assinatura)",
 };
-constexpr int kProviderCount = 6;
+constexpr int kProviderCount = 8;
 
 std::string providerLabelUtf8(int index) {
     if (index < 0 || index >= kProviderCount) return {};
@@ -1075,6 +1099,7 @@ void applyProviderPreset(UiEngine* e, const std::string& provider) {
         "https://api.quebragalho.dev",
         "https://api.openai.com/v1",
         "https://api.anthropic.com",
+        "https://openrouter.ai/api/v1",
     };
     std::string currentURL = editTextUtf8(e->settingsBaseURL);
     bool urlIsPreset = currentURL.empty();
@@ -1094,17 +1119,32 @@ void applyProviderPreset(UiEngine* e, const std::string& provider) {
         newURL = "https://api.openai.com/v1";
     } else if (provider == "anthropic") {
         newURL = "https://api.anthropic.com";
-    } else if (provider == "gemini" || provider == "jev") {
+    } else if (provider == "gemini" || provider == "jev" || provider == "Claude (assinatura)") {
         clearURL = true;
+    } else if (provider == "OpenRouter") {
+        newURL = "https://openrouter.ai/api/v1";
     }
     if (urlIsPreset) {
         if (clearURL) setEditTextUtf8(e->settingsBaseURL, "");
         else if (!newURL.empty()) setEditTextUtf8(e->settingsBaseURL, newURL);
     }
     std::string currentModel = editTextUtf8(e->settingsModel);
-    if (!newModel.empty() && (currentModel.empty() || currentModel == "muse-ember-1.1")) {
+    if (provider == "Claude (assinatura)") newModel = "sonnet";
+    // "sonnet" is only that preset's: no other provider keeps it.
+    if (currentModel == "sonnet" ||
+        (!newModel.empty() && (currentModel.empty() || currentModel == "muse-ember-1.1"))) {
         setEditTextUtf8(e->settingsModel, newModel);
     }
+}
+
+void updateProviderFields(UiEngine* e) {
+    if (!e) return;
+    bool subscription = e->selectedProvider >= 0 && e->selectedProvider < kProviderCount &&
+                        providerLabelUtf8(e->selectedProvider) == "Claude (assinatura)";
+    EnableWindow(e->settingsBaseURL, subscription ? FALSE : TRUE);
+    EnableWindow(e->settingsApiKey, subscription ? FALSE : TRUE);
+    if (e->settingsBaseURL) InvalidateRect(e->settingsBaseURL, nullptr, FALSE);
+    if (e->settingsApiKey) InvalidateRect(e->settingsApiKey, nullptr, FALSE);
 }
 
 void closeSelectPopup(UiEngine* e) {
@@ -1126,6 +1166,7 @@ void applyProviderSelection(UiEngine* e, int index) {
     e->selectedProvider = index;
     syncSelectTriggerText(e);
     applyProviderPreset(e, providerLabelUtf8(index));
+    updateProviderFields(e);
 }
 
 LRESULT CALLBACK selectPopupProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
@@ -1407,9 +1448,12 @@ PillLayout computePillLayout(UiEngine* e, HWND dpiHwnd, Graphics& measureG) {
         SizeF riskSize = measureText(measureG, risk, smallFont, 200);
         REAL headerH = px(30);
         SizeF summarySize = measureText(measureG, summary, summaryFont, layout.width - padX * 2);
+        std::wstring hint = wideFromUtf8(e->confirmHint);
+        SizeF hintSize = hint.empty() ? SizeF(0, 0) : measureText(measureG, hint, smallFont, layout.width - padX * 2);
         REAL summaryTop = padY + headerH + px(12);
         REAL footerH = px(56);
-        layout.height = static_cast<int>(summaryTop + summarySize.Height + px(14) + footerH + padY);
+        REAL hintBlock = hint.empty() ? 0 : px(6) + hintSize.Height;
+        layout.height = static_cast<int>(summaryTop + summarySize.Height + hintBlock + px(14) + footerH + padY);
         // Buttons: Recusar (destructive outline) + Aprovar (primary), right aligned.
         REAL btnH = px(32);
         REAL btnY = layout.height - padY - btnH;
@@ -1610,7 +1654,20 @@ void renderPill(UiEngine* e) {
         RectF summaryBox(card.X + padX, summaryTop, card.Width - padX * 2,
                          card.Height - (summaryTop - card.Y) - px(56) - px(14));
         if (summaryBox.Height > 1) {
-            drawWrappedText(g, wideFromUtf8(e->confirmSummary.c_str()), summaryFont, secondaryBrush, summaryBox);
+            std::wstring summary = wideFromUtf8(e->confirmSummary);
+            std::wstring hint = wideFromUtf8(e->confirmHint);
+            SizeF summarySize = measureText(g, summary, summaryFont, summaryBox.Width);
+            SizeF hintSize = hint.empty() ? SizeF(0, 0) : measureText(g, hint, smallFont, summaryBox.Width);
+            REAL hintBlock = hint.empty() ? 0 : px(6) + hintSize.Height;
+            REAL summaryHeight = min(summarySize.Height, summaryBox.Height - hintBlock);
+            drawWrappedText(g, summary, summaryFont, secondaryBrush,
+                            RectF(summaryBox.X, summaryBox.Y, summaryBox.Width, summaryHeight));
+            if (!hint.empty() && summaryBox.Height - hintBlock > 0) {
+                REAL hintY = summaryBox.Y + summaryHeight + px(6);
+                RectF hintBox(summaryBox.X, hintY, summaryBox.Width,
+                              min(hintSize.Height, summaryBox.Y + summaryBox.Height - hintY));
+                drawWrappedText(g, hint, smallFont, mutedBrush, hintBox);
+            }
         }
 
         // Footer divider.
@@ -1725,6 +1782,7 @@ void renderPill(UiEngine* e) {
     int x = workArea.left + (workArea.right - workArea.left - surfW) / 2;
     int y = workArea.top + static_cast<int>(px(18));
     presentLayered(e->pillHwnd, surface, x, y);
+    ShowWindow(e->pillHwnd, SW_SHOWNOACTIVATE);
 
     {
         std::lock_guard<std::mutex> lock(e->pillRectMutex);
@@ -1738,13 +1796,154 @@ void renderPill(UiEngine* e) {
     e->pillVisible.store(true);
 }
 
+// The marks of an action leave with it: the highlight and where the pointer was going.
+void clearMarks(UiEngine* e) {
+    e->hlVisible = false;
+    for (HWND hwnd : {e->highlightHwnd, e->pointerHwnd}) {
+        if (hwnd) ShowWindow(hwnd, SW_HIDE);
+    }
+    if (e->highlightHwnd) KillTimer(e->highlightHwnd, IDT_HIGHLIGHT_PULSE);
+    if (e->pointerHwnd) KillTimer(e->pointerHwnd, IDT_POINTER_PULSE);
+}
+
 void hidePill(UiEngine* e) {
+    clearMarks(e);
     if (e->pillHwnd) {
+        KillTimer(e->pillHwnd, IDT_PILL_ANIM);
+        KillTimer(e->pillHwnd, IDT_PILL_READ);
         ShowWindow(e->pillHwnd, SW_HIDE);
     }
     e->pillVisible.store(false);
+    e->pillHolding = false;
     e->confirmRemaining = 0;
     e->pillHoverButton = 0;
+    e->confirmHint.clear();
+}
+
+// Whether the pill and the answer let the mouse (and lookups by point) reach what is under them.
+void setInputThrough(UiEngine* e, bool through) {
+    for (HWND hwnd : {e->pillHwnd, e->answerHwnd}) {
+        if (!hwnd) continue;
+        LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        LONG_PTR wanted = through ? (style | WS_EX_TRANSPARENT) : (style & ~static_cast<LONG_PTR>(WS_EX_TRANSPARENT));
+        if (wanted != style) SetWindowLongPtrW(hwnd, GWL_EXSTYLE, wanted);
+    }
+}
+
+void hideAnswer(UiEngine* e) {
+    if (!e) return;
+    if (e->answerHwnd) {
+        KillTimer(e->answerHwnd, IDT_ANSWER_READ);
+        ShowWindow(e->answerHwnd, SW_HIDE);
+    }
+    e->answerVisible = false;
+    e->answerShown.store(false);
+    e->answerText.clear();
+    e->answerComplete = false;
+    e->answerScroll = 0;
+    {
+        std::lock_guard<std::mutex> lock(e->answerRectMutex);
+        e->answerScreenRect = {};
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Streaming answer panel
+// ---------------------------------------------------------------------------
+
+void renderAnswer(UiEngine* e) {
+    if (!e || !e->answerHwnd || !e->answerVisible) return;
+    HWND hwnd = e->answerHwnd;
+    UINT dpi = dpiForWindow(hwnd);
+    auto px = [&](float v) { return v * static_cast<float>(dpi) / 96.0f; };
+
+    LayeredSurface scratch;
+    if (!scratch.create(8, 8)) return;
+    Graphics measureG(scratch.memDC);
+    measureG.SetSmoothingMode(SmoothingModeAntiAlias);
+    FontFamily family(pickFamily(L"Segoe UI Variable Text", L"Segoe UI"));
+    Font answerFont(&family, px(13), FontStyleRegular, UnitPixel);
+    std::wstring text = wideFromUtf8(e->answerText);
+    REAL padX = px(18), padY = px(14);
+    int maxCardW = static_cast<int>(px(480));
+    SizeF singleSize = measureText(measureG, text, answerFont, 10000);
+    int cardW = static_cast<int>(ceil(singleSize.Width + padX * 2));
+    cardW = max(cardW, static_cast<int>(px(220)));
+    cardW = min(cardW, maxCardW);
+    REAL textW = cardW - padX * 2;
+    SizeF wrappedSize = measureText(measureG, text, answerFont, textW);
+    int contentH = max(static_cast<int>(ceil(wrappedSize.Height)), static_cast<int>(px(20)));
+
+    RECT workArea{};
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0);
+    int maxCardH = (workArea.bottom - workArea.top) * 3 / 5;
+    maxCardH = max(maxCardH, static_cast<int>(px(44)));
+    int cardH = min(contentH + static_cast<int>(padY * 2), maxCardH);
+    int viewportH = max(1, cardH - static_cast<int>(padY * 2));
+    int maxScroll = max(0, contentH - viewportH);
+    if (e->answerAutoScroll) e->answerScroll = maxScroll;
+    e->answerScroll = min(max(0, e->answerScroll), maxScroll);
+    e->answerContentHeight = contentH;
+    e->answerViewportHeight = viewportH;
+    scratch.destroy();
+
+    int shadowPad = static_cast<int>(px(12));
+    int surfW = cardW + shadowPad * 2;
+    int surfH = cardH + shadowPad * 2 + static_cast<int>(px(8));
+    LayeredSurface surface;
+    if (!surface.create(surfW, surfH)) return;
+    Graphics g(surface.memDC);
+    g.SetSmoothingMode(SmoothingModeAntiAlias);
+    g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+    g.SetCompositingQuality(CompositingQualityHighQuality);
+
+    RectF card(static_cast<REAL>(shadowPad), static_cast<REAL>(shadowPad),
+               static_cast<REAL>(cardW), static_cast<REAL>(cardH));
+    REAL radius = min(px(16), card.Height / 2);
+    GraphicsPath cardPath;
+    roundRectPath(cardPath, card, radius);
+    for (int i = 0; i < 3; ++i) {
+        REAL off = px(3 + i * 3);
+        REAL grow = px(i * 1.5f);
+        GraphicsPath shadowPath;
+        roundRectPath(shadowPath, RectF(card.X - grow, card.Y - grow + off,
+                                       card.Width + grow * 2, card.Height + grow * 2), radius + grow);
+        SolidBrush shadow(Color(16 - i * 5, 0, 0, 0));
+        g.FillPath(&shadow, &shadowPath);
+    }
+    SolidBrush cardBrush(Color(246, GetRValue(coss::kPillBg), GetGValue(coss::kPillBg), GetBValue(coss::kPillBg)));
+    g.FillPath(&cardBrush, &cardPath);
+    Pen cardBorder(Color(255, GetRValue(coss::kPillBorder), GetGValue(coss::kPillBorder), GetBValue(coss::kPillBorder)), 1.0f);
+    g.DrawPath(&cardBorder, &cardPath);
+    Pen sheenPen(coss::kSheen, 1.0f);
+    g.DrawLine(&sheenPen, card.X + radius, card.Y + 0.5f, card.X + card.Width - radius, card.Y + 0.5f);
+
+    Font drawFont(&family, px(13), FontStyleRegular, UnitPixel);
+    SolidBrush textBrush(Color(255, GetRValue(coss::kFgSecondary), GetGValue(coss::kFgSecondary), GetBValue(coss::kFgSecondary)));
+    StringFormat format;
+    format.SetTrimming(StringTrimmingNone);
+    RectF textBox(card.X + padX, card.Y + padY - e->answerScroll,
+                  card.Width - padX * 2, static_cast<REAL>(contentH));
+    g.SetClip(RectF(card.X + padX, card.Y + padY,
+                    card.Width - padX * 2, static_cast<REAL>(viewportH)), CombineModeIntersect);
+    g.DrawString(text.c_str(), -1, &drawFont, textBox, &format, &textBrush);
+    g.ResetClip();
+
+    int x = workArea.left + (workArea.right - workArea.left - surfW) / 2;
+    // Under the pill, which keeps showing the state and its stop button.
+    int y = workArea.top + static_cast<int>(px(18));
+    if (e->pillVisible.load()) {
+        std::lock_guard<std::mutex> lock(e->pillRectMutex);
+        y = max(y, static_cast<int>(e->pillScreenRect.bottom));
+    }
+    presentLayered(hwnd, surface, x, y);
+    ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    {
+        std::lock_guard<std::mutex> lock(e->answerRectMutex);
+        e->answerScreenRect = {x + shadowPad, y + shadowPad,
+                               x + shadowPad + cardW, y + shadowPad + cardH};
+    }
+    e->answerShown.store(true);
 }
 
 // ---------------------------------------------------------------------------
@@ -1785,6 +1984,7 @@ void renderHighlight(UiEngine* e) {
         }
     }
     presentLayered(e->highlightHwnd, surface, x, y);
+    ShowWindow(e->highlightHwnd, SW_SHOWNOACTIVATE);
 }
 
 // ---------------------------------------------------------------------------
@@ -2095,7 +2295,7 @@ LRESULT CALLBACK invocationBarProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
         EndPaint(hwnd, &ps);
         return 0;
     }
-    if (msg == WM_CTLCOLOREDIT) {
+    if (msg == WM_CTLCOLOREDIT || msg == WM_CTLCOLORSTATIC) { // STATIC: a disabled edit
         HDC hdc = reinterpret_cast<HDC>(wParam);
         SetTextColor(hdc, coss::kFg);
         SetBkColor(hdc, coss::kInvocationInput);
@@ -2132,6 +2332,8 @@ constexpr int ID_SET_STATUS = 3008;
 constexpr int ID_SET_TEST = 3009;
 constexpr int ID_SET_SAVE = 3010;
 constexpr int ID_SET_CLOSE = 3011;
+constexpr int ID_SET_BROWSER_HISTORY = 3012;
+constexpr int ID_SET_LOWERS_SOUND = 3013;
 
 std::string settingsFormJSON(UiEngine* e) {
     auto checkedOf = [&](HWND hwnd) -> bool {
@@ -2146,7 +2348,9 @@ std::string settingsFormJSON(UiEngine* e) {
     json += "\"apiKey\":\"" + jsonEscape(editTextUtf8(e->settingsApiKey)) + "\",";
     json += "\"sttEnabled\":" + std::string(checkedOf(e->settingsSttEnabled) ? "true" : "false") + ",";
     json += "\"sttModel\":\"" + jsonEscape(editTextUtf8(e->settingsSttModel)) + "\",";
-    json += "\"silentMode\":" + std::string(checkedOf(e->settingsSilent) ? "true" : "false");
+    json += "\"silentMode\":" + std::string(checkedOf(e->settingsSilent) ? "true" : "false") + ",";
+    json += "\"useBrowserHistory\":" + std::string(checkedOf(e->settingsBrowserHistory) ? "true" : "false") + ",";
+    json += "\"lowersSound\":" + std::string(checkedOf(e->settingsLowersSound) ? "true" : "false");
     json += "}";
     return json;
 }
@@ -2180,6 +2384,9 @@ void populateSettingsForm(UiEngine* e, const std::string& json) {
     };
     setSwitch(e->settingsSttEnabled, jsonGetBool(json, "sttEnabled", false));
     setSwitch(e->settingsSilent, jsonGetBool(json, "silentMode", false));
+    setSwitch(e->settingsBrowserHistory, jsonGetBool(json, "useBrowserHistory", true));
+    setSwitch(e->settingsLowersSound, jsonGetBool(json, "lowersSound", true));
+    updateProviderFields(e);
     if (e->settingsHwnd) InvalidateRect(e->settingsHwnd, nullptr, FALSE);
 }
 
@@ -2256,8 +2463,8 @@ void computeSettingsLayout(UiEngine* e, HWND hwnd) {
     // ---- Frame 2: Voz e comportamento ----
     int rowH1 = px(40);
     int rowH2 = px(38);
-    int sepH = px(14);
-    int panel2ContentH = rowH1 + sepH + rowH2;
+    int sepH = px(10);
+    int panel2ContentH = rowH1 + sepH + rowH2 + px(8) + rowH2;
     int panel2H = panelPadY * 2 + panel2ContentH;
     int panelTop2 = y + headerH + framePad;
     L.frame2.left = padX; L.frame2.top = y; L.frame2.right = contentRight;
@@ -2278,10 +2485,16 @@ void computeSettingsLayout(UiEngine* e, HWND hwnd) {
                      sttInputRight, cy + (rowH1 - sttInputH) / 2 + sttInputH};
     L.lblSttModel = {};
     cy += rowH1 + sepH;
-    L.rowSilent = {p2x, cy, p2x + p2w, cy + rowH2};
-    L.swSilent = {L.panel2.right - panelPadX - px(38), cy + (rowH2 - px(22)) / 2,
-                  L.panel2.right - panelPadX, cy + (rowH2 - px(22)) / 2 + px(22)};
-    cy += rowH2;
+    // Two half-width rows side by side, then a full one: with one row each the window would not fit 1080p at 150%.
+    auto placeSwitch = [&](RECT& row, RECT& sw, int left, int right) {
+        row = {left, cy, right, cy + rowH2};
+        sw = {right - px(38), cy + (rowH2 - px(22)) / 2, right, cy + (rowH2 - px(22)) / 2 + px(22)};
+    };
+    int half = (p2w - px(24)) / 2;
+    placeSwitch(L.rowSilent, L.swSilent, p2x, p2x + half);
+    placeSwitch(L.rowLowersSound, L.swLowersSound, p2x + p2w - half, p2x + p2w);
+    cy += rowH2 + px(8);
+    placeSwitch(L.rowBrowserHistory, L.swBrowserHistory, p2x, p2x + p2w);
 
     y = L.frame2.bottom + frameGap;
 
@@ -2321,6 +2534,7 @@ void relayoutSettings(UiEngine* e) {
     HWND fontChildren[] = {
         e->settingsProvider, e->settingsBaseURL, e->settingsModel, e->settingsApiKey,
         e->settingsSttModel, e->settingsSttEnabled, e->settingsSilent,
+        e->settingsBrowserHistory, e->settingsLowersSound,
         GetDlgItem(hwnd, ID_SET_TEST), GetDlgItem(hwnd, ID_SET_CLOSE), GetDlgItem(hwnd, ID_SET_SAVE),
     };
     for (HWND c : fontChildren) {
@@ -2355,6 +2569,8 @@ void relayoutSettings(UiEngine* e) {
     }
     move(e->settingsSttEnabled, L.swStt);
     move(e->settingsSilent, L.swSilent);
+    move(e->settingsBrowserHistory, L.swBrowserHistory);
+    move(e->settingsLowersSound, L.swLowersSound);
     // Footer buttons are children too — they were created with fixed ids.
     HWND testBtn = GetDlgItem(hwnd, ID_SET_TEST);
     HWND closeBtn = GetDlgItem(hwnd, ID_SET_CLOSE);
@@ -2557,6 +2773,9 @@ void drawSettingsChrome(UiEngine* e, HWND hwnd, Graphics& g) {
     };
     drawRowLabel(L.rowStt, L"Reconhecimento de voz", L"Habilita microfone na barra de invoca\u00e7\u00e3o");
     drawRowLabel(L.rowSilent, L"Modo silencioso", L"Desativa respostas faladas por voz");
+    drawRowLabel(L.rowLowersSound, L"Abaixar o som", L"Enquanto voc\u00ea fala");
+    drawRowLabel(L.rowBrowserHistory, L"Hist\u00f3rico dos navegadores",
+                 L"Abre sites pelo nome; lido s\u00f3 neste computador");
 
     // Separators inside frame 2 panel.
     {
@@ -2672,7 +2891,7 @@ LRESULT CALLBACK settingsProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
     if (msg == WM_ERASEBKGND) {
         return 1;
     }
-    if (msg == WM_CTLCOLOREDIT) {
+    if (msg == WM_CTLCOLOREDIT || msg == WM_CTLCOLORSTATIC) { // STATIC: a disabled edit
         HDC hdc = reinterpret_cast<HDC>(wParam);
         SetTextColor(hdc, coss::kFg);
         SetBkColor(hdc, coss::kInputBg);
@@ -2705,6 +2924,8 @@ LRESULT CALLBACK settingsProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             e->settingsSttEnabled = nullptr;
             e->settingsSttModel = nullptr;
             e->settingsSilent = nullptr;
+            e->settingsBrowserHistory = nullptr;
+            e->settingsLowersSound = nullptr;
             e->settingsHardwareText.clear();
             e->settingsPermissionsText.clear();
             e->inputBoxes.clear();
@@ -2788,6 +3009,16 @@ void createSettingsWindow(UiEngine* e) {
                                          L.swSilent.right - L.swSilent.left,
                                          L.swSilent.bottom - L.swSilent.top,
                                          kBtnSwitch, e->setFontEdit, inst);
+    e->settingsBrowserHistory = createCossButton(hwnd, L"Hist\u00f3rico dos navegadores", ID_SET_BROWSER_HISTORY,
+                                                 L.swBrowserHistory.left, L.swBrowserHistory.top,
+                                                 L.swBrowserHistory.right - L.swBrowserHistory.left,
+                                                 L.swBrowserHistory.bottom - L.swBrowserHistory.top,
+                                                 kBtnSwitch, e->setFontEdit, inst);
+    e->settingsLowersSound = createCossButton(hwnd, L"Abaixar o som", ID_SET_LOWERS_SOUND,
+                                              L.swLowersSound.left, L.swLowersSound.top,
+                                              L.swLowersSound.right - L.swLowersSound.left,
+                                              L.swLowersSound.bottom - L.swLowersSound.top,
+                                              kBtnSwitch, e->setFontEdit, inst);
 
     // Footer buttons.
     createCossButton(hwnd, L"Testar conex\u00e3o", ID_SET_TEST,
@@ -2998,9 +3229,20 @@ LRESULT CALLBACK pillProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 return 0;
             }
         }
+        // A click takes a failure or a notice away before its time.
+        if (e->pillHolding) hidePill(e);
         return 0;
     }
     case WM_TIMER:
+        if (wParam == IDT_INPUT_BACK && e) {
+            KillTimer(hwnd, IDT_INPUT_BACK);
+            setInputThrough(e, false);
+            return 0;
+        }
+        if (wParam == IDT_PILL_READ && e) {
+            hidePill(e);
+            return 0;
+        }
         if (wParam == IDT_PILL_ANIM && e) {
             e->pillAnimPhase++;
             if (e->pillState == 4) {
@@ -3019,6 +3261,44 @@ LRESULT CALLBACK pillProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         }
         break;
     case WM_DESTROY:
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+LRESULT CALLBACK answerProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    UiEngine* e = g_engine;
+    if (!e) return DefWindowProcW(hwnd, msg, wParam, lParam);
+    switch (msg) {
+    case WM_MOUSEACTIVATE:
+        return MA_NOACTIVATE;
+    case WM_LBUTTONDOWN:
+    case WM_RBUTTONDOWN:
+        // While it is being written the next words would only bring it back.
+        if (e->answerComplete) hideAnswer(e);
+        return 0;
+    case WM_MOUSEWHEEL: {
+        if (!e->answerVisible) return 0;
+        e->answerAutoScroll = false;
+        int delta = GET_WHEEL_DELTA_WPARAM(wParam);
+        int line = max(1, S(hwnd, 24));
+        e->answerScroll -= MulDiv(delta, line, WHEEL_DELTA);
+        int maxScroll = max(0, e->answerContentHeight - e->answerViewportHeight);
+        e->answerScroll = min(max(0, e->answerScroll), maxScroll);
+        renderAnswer(e);
+        return 0;
+    }
+    case WM_TIMER:
+        if (wParam == IDT_ANSWER_READ) {
+            hideAnswer(e);
+            return 0;
+        }
+        break;
+    case WM_DESTROY:
+        if (e->answerHwnd == hwnd) {
+            e->answerHwnd = nullptr;
+            e->answerShown.store(false);
+        }
         return 0;
     }
     return DefWindowProcW(hwnd, msg, wParam, lParam);
@@ -3099,6 +3379,11 @@ HWND createOverlayWindow(const wchar_t* className, WNDPROC proc, int width, int 
 void registerOverlayClasses() {
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = answerProc;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpszClassName = L"VersaillesAnswer";
+    RegisterClassExW(&wc);
+
     wc.lpfnWndProc = pillProc;
     wc.hInstance = GetModuleHandleW(nullptr);
     wc.lpszClassName = L"VersaillesPill";
@@ -3149,6 +3434,12 @@ DWORD WINAPI uiThreadProc(LPVOID param) {
     if (e->pillHwnd) {
         excludeFromCapture(e->pillHwnd);
         ShowWindow(e->pillHwnd, SW_HIDE);
+    }
+
+    e->answerHwnd = createOverlayWindow(L"VersaillesAnswer", answerProc, 8, 8);
+    if (e->answerHwnd) {
+        excludeFromCapture(e->answerHwnd);
+        ShowWindow(e->answerHwnd, SW_HIDE);
     }
 
     // Highlight (click-through).
@@ -3269,15 +3560,55 @@ void versailles_win_ui_overlay_show(void* handle, int state_code, const char* ti
     if (!e) return;
     postCommand(e, [e, state_code, title = std::string(title_utf8 ? title_utf8 : ""),
                     detail = std::string(detail_utf8 ? detail_utf8 : "")] {
+        // Only `overlay_confirm` puts a question on the screen, as on the Mac.
+        if (state_code == 4 || (state_code == 0 && e->pillHolding)) return;
+        if (state_code != 3) clearMarks(e);
+        if (state_code != 0) hideAnswer(e);
+        // The session ends right after a failure or a notice: its words stay for as long as on the Mac.
+        e->pillHolding = !detail.empty() && (state_code == 6 || state_code == 7);
         e->pillState = state_code;
         e->pillTitle = title;
         e->pillDetail = detail;
         if (e->pillHwnd) {
             renderPill(e);
+            if (e->pillHolding) SetTimer(e->pillHwnd, IDT_PILL_READ, state_code == 7 ? 6000 : 3000, nullptr);
+            else if (state_code == 0) SetTimer(e->pillHwnd, IDT_PILL_READ, 1500, nullptr);
+            else KillTimer(e->pillHwnd, IDT_PILL_READ);
             // Ensure animation timer runs (confirmation countdown is
             // driven by the same 100ms tick in pillProc).
             SetTimer(e->pillHwnd, IDT_PILL_ANIM, 100, nullptr);
         }
+    });
+}
+
+void versailles_win_ui_overlay_confirm_hint(void* handle, const char* hint_utf8) {
+    UiEngine* e = static_cast<UiEngine*>(handle);
+    if (!e) return;
+    postCommand(e, [e, hint = std::string(hint_utf8 ? hint_utf8 : "")] {
+        if (e->pillState != 4 || !e->pillVisible.load()) return;
+        e->confirmHint = hint;
+        renderPill(e);
+    });
+}
+
+void versailles_win_ui_overlay_answer(void* handle, const char* text_utf8, int is_complete) {
+    UiEngine* e = static_cast<UiEngine*>(handle);
+    if (!e) return;
+    postCommand(e, [e, text = std::string(text_utf8 ? text_utf8 : ""), is_complete] {
+        // A question on the screen is never covered.
+        if (!e->answerHwnd || text.empty() || (e->pillState == 4 && e->pillVisible.load())) return;
+        e->answerText = text;
+        e->answerComplete = is_complete != 0;
+        e->answerVisible = true;
+        if (is_complete) {
+            e->answerAutoScroll = false;
+            size_t readMs = (std::min<size_t>)((std::max<size_t>)(wideFromUtf8(text).size() * 60, 6000), 60000);
+            SetTimer(e->answerHwnd, IDT_ANSWER_READ, static_cast<UINT>(readMs), nullptr);
+        } else {
+            e->answerAutoScroll = true;
+            KillTimer(e->answerHwnd, IDT_ANSWER_READ);
+        }
+        renderAnswer(e);
     });
 }
 
@@ -3336,6 +3667,10 @@ void versailles_win_ui_overlay_confirm(void* handle, const char* request_id_utf8
         e->confirmId = id;
         e->confirmSummary = summary;
         e->confirmRisk = risk;
+        e->confirmHint.clear();
+        e->pillHolding = false;
+        KillTimer(e->pillHwnd, IDT_PILL_READ);
+        hideAnswer(e);
         e->confirmRemaining = timeout_seconds > 0 ? timeout_seconds : 30;
         e->pillState = 4;
         renderPill(e);
@@ -3347,14 +3682,28 @@ void versailles_win_ui_overlay_hide(void* handle) {
     UiEngine* e = static_cast<UiEngine*>(handle);
     if (!e) return;
     postCommand(e, [e] {
-        hidePill(e);
-        KillTimer(e->pillHwnd, IDT_PILL_ANIM);
+        if (!e->pillHolding) hidePill(e);
+        // A whole answer stays for as long as it takes to read, as on the Mac.
+        if (!e->answerComplete) hideAnswer(e);
     });
+}
+
+void versailles_win_ui_let_input_through(void) {
+    UiEngine* e = g_engine;
+    if (!e || !e->pillHwnd) return;
+    setInputThrough(e, true);
+    // ponytail: a person's click on "Parar" in these 400 ms also goes through; Esc twice still stops.
+    postCommand(e, [e] { SetTimer(e->pillHwnd, IDT_INPUT_BACK, 400, nullptr); });
 }
 
 int versailles_win_ui_is_own_point(void* handle, double x, double y) {
     UiEngine* e = static_cast<UiEngine*>(handle);
     if (!e) return 0;
+    if (e->answerShown.load()) {
+        std::lock_guard<std::mutex> lock(e->answerRectMutex);
+        if (x >= e->answerScreenRect.left && x < e->answerScreenRect.right &&
+            y >= e->answerScreenRect.top && y < e->answerScreenRect.bottom) return 1;
+    }
     if (!e->pillVisible.load()) return 0;
     std::lock_guard<std::mutex> lock(e->pillRectMutex);
     return (x >= e->pillScreenRect.left && x < e->pillScreenRect.right &&

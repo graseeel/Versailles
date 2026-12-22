@@ -3,18 +3,25 @@ import VersaillesCore
 import VersaillesPlatform
 
 /// A scripted audio input; it can load a small PCM WAV fixture from disk.
+///
+/// The capture ends with its script, as a recording does, unless `staysOpen`: then it is an open microphone and ends
+/// only at `stop()`.
 public final class FakeAudioInput: AudioInput, @unchecked Sendable {
     private struct State {
         var chunks: [AudioChunk]
         var configurations: [AudioInputConfiguration] = []
         var running = false
         var stopCount = 0
+        var open: AsyncThrowingStream<AudioChunk, Error>.Continuation?
     }
 
     private let state: LockedState<State>
     private let levelBroadcast = Broadcast<Float>()
 
-    public init(chunks: [AudioChunk] = []) {
+    private let staysOpen: Bool
+
+    public init(chunks: [AudioChunk] = [], staysOpen: Bool = false) {
+        self.staysOpen = staysOpen
         self.state = LockedState(State(chunks: chunks))
     }
 
@@ -45,6 +52,7 @@ public final class FakeAudioInput: AudioInput, @unchecked Sendable {
         }
 
         return AsyncThrowingStream { continuation in
+            if staysOpen { state.withValue { $0.open = continuation } }
             let task = Task {
                 for chunk in chunks {
                     let stillRunning = self.state.withValue { $0.running }
@@ -52,17 +60,21 @@ public final class FakeAudioInput: AudioInput, @unchecked Sendable {
                     self.levelBroadcast.yield(Self.rmsLevel(for: chunk))
                     continuation.yield(chunk)
                 }
-                continuation.finish()
+                let stillOpen = self.staysOpen && self.state.withValue { $0.running }
+                if !stillOpen { continuation.finish() }
             }
             continuation.onTermination = { _ in task.cancel() }
         }
     }
 
     public func stop() async {
-        state.withValue { value in
+        let open = state.withValue { value in
             value.running = false
             value.stopCount += 1
+            defer { value.open = nil }
+            return value.open
         }
+        open?.finish()
     }
 
     /// Parses a PCM WAV file into one audio chunk.
@@ -174,6 +186,16 @@ public final class FakeAudioInput: AudioInput, @unchecked Sendable {
             (UInt32(bytes[offset + 2]) << 16) |
             (UInt32(bytes[offset + 3]) << 24)
     }
+}
+
+/// What the Mac is playing, as the test says it: silent unless told otherwise. Nothing is read or heard.
+public struct FakeMediaPlayback: MediaPlaybackProbing {
+    private let playing: Bool
+
+    public init(playing: Bool = false) { self.playing = playing }
+
+    public func isAudioPlaying() async -> Bool? { playing }
+    public func isAnySoundPlaying() async -> Bool? { playing }
 }
 
 /// An audio output fake that records every chunk it plays.

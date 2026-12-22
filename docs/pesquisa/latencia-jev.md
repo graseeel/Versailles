@@ -1,8 +1,8 @@
 # Latência do Jev 1.16 — medição no `DecisionBench`
 
-**Data:** 19/12/2026 · **Agente:** Colbert · **Código:** `bench/DecisionBench/` (modo novo `latency`, pacote separado; o pacote raiz não foi tocado) · **Provedor:** Jev 1.16 (`jev-1.16.0`, `POST https://api.typesafe.ai/v1/systemone`), HTTP/2
+**Data:** 19/12/2026 · **Código:** `bench/DecisionBench/` (modo novo `latency`, pacote separado; o pacote raiz não foi tocado) · **Provedor:** Jev 1.16 (`jev-1.16.0`, `POST https://api.typesafe.ai/v1/systemone`), HTTP/2
 
-Contexto: o Jev 1.16 é o provedor de decisão padrão por enquanto e a meta é o Versailles responder quase instantaneamente, como o Skydive. Medição anterior (curl, HTTP/2, Mac do Gabriel): ping ~5 ms, TLS 15–20 ms, reutilizar conexão economiza só 20–40 ms, TTFB 175–225 ms; `api.us.typesafe.ai` pior (370 ms em conexão nova). Este documento separa esse tempo e testa as alavancas: agrupar perguntas, tamanho da lista AX, conexão reaproveitada, hedging, decisão especulativa e o piso do servidor.
+Contexto: o Jev 1.16 é o provedor de decisão padrão por enquanto e a meta é o Versailles responder quase instantaneamente, como o Skydive. Medição anterior (curl, HTTP/2, Mac de desenvolvimento): ping ~5 ms, TLS 15–20 ms, reutilizar conexão economiza só 20–40 ms, TTFB 175–225 ms; `api.us.typesafe.ai` pior (370 ms em conexão nova). Este documento separa esse tempo e testa as alavancas: agrupar perguntas, tamanho da lista AX, conexão reaproveitada, hedging, decisão especulativa e o piso do servidor.
 
 ## Como reproduzir
 
@@ -12,7 +12,7 @@ scripts/with-keys.sh swift run --package-path bench/DecisionBench decision-bench
 ```
 
 - Resultados brutos: `bench/DecisionBench/results/latency-jev.jsonl` (320 linhas) + `latency-summary.jsonl`.
-- **Total: 348 chamadas Jev** (teto do brief: 1.500), sequenciais exceto onde indicado. Custo estimado a US$ 0,021/M tokens de entrada: ~US$ 0,01 (o exp. 2 com 200 elementos responde pela maior parte dos tokens).
+- **Total: 348 chamadas Jev**, sequenciais exceto onde indicado. Custo estimado a US$ 0,021/M tokens de entrada: ~US$ 0,01 (o exp. 2 com 200 elementos responde pela maior parte dos tokens).
 - Bateria completa com 10 casos de agrupamento, 12 repetições por tamanho AX, 50 do piso, 10 de conexão quente × 10 de conexão nova, 2 ciclos de idle de 60 s (frio e aquecido), 10 de hedging e 18 frases especulativas.
 
 ## Resumo executivo
@@ -67,7 +67,7 @@ Estado com a lista completa de elementos (`id_0` = alvo "Send", distratores cres
 | 1ª chamada após 60 s parado (frio) | 2 | 206 ms (252, 205) | — | 229 ms |
 | 1ª chamada após 60 s com ping leve aos 20 s (aquecido) | 2 | 181 ms (181, 238) | — | 210 ms |
 
-**Leitura:** a conexão quente economiza **~40 ms no p50** e ~114 ms no p95 vs conexão nova — consistente com a medição de curl do Gabriel (20–40 ms). O efeito do idle de 60 s é pequeno e dentro do ruído (n=2): frio 229 ms vs aquecido 210 ms em média. Um ping leve a cada ~20 s parado **não se justifica como otimização de latência** (e custa uma chamada por ping); no máximo, ele serve para manter o caminho de rede "testado" e evitar um cold-start de DNS/TLS mais longo em redes ruins. Nosso cliente já reaproveita a conexão (URLSession única, HTTP/2); o ganho real é não criar sessão nova por chamada.
+**Leitura:** a conexão quente economiza **~40 ms no p50** e ~114 ms no p95 vs conexão nova — consistente com a medição anterior com curl (20–40 ms). O efeito do idle de 60 s é pequeno e dentro do ruído (n=2): frio 229 ms vs aquecido 210 ms em média. Um ping leve a cada ~20 s parado **não se justifica como otimização de latência** (e custa uma chamada por ping); no máximo, ele serve para manter o caminho de rede "testado" e evitar um cold-start de DNS/TLS mais longo em redes ruins. Nosso cliente já reaproveita a conexão (URLSession única, HTTP/2); o ganho real é não criar sessão nova por chamada.
 
 ## 4. Requisição duplicada (hedging): 2 iguais, usa a primeira
 

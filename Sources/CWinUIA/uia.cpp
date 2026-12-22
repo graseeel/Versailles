@@ -125,11 +125,13 @@ std::string jsonEscape(const std::string& input) {
     return out;
 }
 
-std::string runtimeIdString(IUIAutomationElement* element) {
+std::string runtimeIdString(IUIAutomationElement* element, bool cached = false) {
     // RuntimeId has no Current* getter on IUIAutomationElement; read it as a property.
     VARIANT value;
     VariantInit(&value);
-    if (FAILED(element->GetCurrentPropertyValue(UIA_RuntimeIdPropertyId, &value)) || value.vt != (VT_ARRAY | VT_I4) || !value.parray) {
+    const HRESULT read = cached ? element->GetCachedPropertyValue(UIA_RuntimeIdPropertyId, &value)
+                                : element->GetCurrentPropertyValue(UIA_RuntimeIdPropertyId, &value);
+    if (FAILED(read) || value.vt != (VT_ARRAY | VT_I4) || !value.parray) {
         VariantClear(&value);
         return "";
     }
@@ -270,6 +272,17 @@ struct NodeInfo {
     std::string value;
     std::string className;
     std::string help;
+    std::string framework;
+    std::string automationId;
+    std::string aria;
+    int toggleState = -1;  // ToggleState, -1 without the pattern
+    bool dialog = false;
+    bool modal = false;
+    bool scrollAvailable = false;
+    bool textAvailable = false;
+    bool rangeAvailable = false;
+    bool hasRange = false;
+    double rangeValue = 0, rangeMin = 0, rangeMax = 0;
     int controlType = 0;
     int pid = 0;
     int depth = 0;
@@ -321,6 +334,15 @@ bool cachedInt(IUIAutomationElement* element, PROPERTYID id, int& out) {
     return ok;
 }
 
+bool cachedDouble(IUIAutomationElement* element, PROPERTYID id, double& out) {
+    VARIANT value;
+    VariantInit(&value);
+    bool ok = SUCCEEDED(element->GetCachedPropertyValue(id, &value)) && value.vt == VT_R8 && std::isfinite(value.dblVal);
+    if (ok) out = value.dblVal;
+    VariantClear(&value);
+    return ok;
+}
+
 bool cachedRect(IUIAutomationElement* element, RECT& out) {
     // Cached BoundingRectangle arrives as VT_ARRAY|VT_R8 with four doubles:
     // left, top, width, height. readNode falls back to
@@ -360,15 +382,24 @@ std::string truncateUtf8(const std::string& input, size_t maxBytes) {
     return input.substr(0, cut);
 }
 
-NodeInfo readNode(IUIAutomationElement* element, IUIAutomationCacheRequest* cache, int depth, const std::string& focusedId) {
+// The page of a browser (or of an app made of one), not a text document: browsers expose the page root as Document.
+bool isWebDocument(const NodeInfo& node) {
+    return node.controlType == UIA_DocumentControlTypeId
+        && (node.framework == "Chrome" || node.framework == "Gecko" || node.framework == "InternetExplorer" || node.framework == "MicrosoftEdge");
+}
+
+// `prefetched`: the walker already brought the cached properties with the element, in the same call.
+NodeInfo readNode(IUIAutomationElement* element, IUIAutomationCacheRequest* cache, int depth, const std::string& focusedId,
+                  bool prefetched = false) {
     NodeInfo node;
     node.depth = depth;
-    node.runtimeId = runtimeIdString(element);
+    if (prefetched) node.runtimeId = runtimeIdString(element, true);
+    if (node.runtimeId.empty()) node.runtimeId = runtimeIdString(element);
     elementHandleCache().put(node.runtimeId, element);
     node.focused = !focusedId.empty() && node.runtimeId == focusedId;
     ComPtr<IUIAutomationElement> updated;
     IUIAutomationElement* cachedSource = element;
-    if (cache) {
+    if (cache && !prefetched) {
         if (SUCCEEDED(element->BuildUpdatedCache(cache, updated.out())) && updated) {
             cachedSource = updated.get();
         }
@@ -376,6 +407,17 @@ NodeInfo readNode(IUIAutomationElement* element, IUIAutomationCacheRequest* cach
     cachedString(cachedSource, UIA_NamePropertyId, node.name);
     cachedString(cachedSource, UIA_ClassNamePropertyId, node.className);
     cachedString(cachedSource, UIA_HelpTextPropertyId, node.help);
+    cachedString(cachedSource, UIA_FrameworkIdPropertyId, node.framework);
+    cachedString(cachedSource, UIA_AutomationIdPropertyId, node.automationId);
+    cachedString(cachedSource, UIA_AriaPropertiesPropertyId, node.aria);
+    cachedBool(cachedSource, UIA_IsDialogPropertyId, node.dialog);
+    cachedBool(cachedSource, UIA_WindowIsModalPropertyId, node.modal);
+    cachedBool(cachedSource, UIA_IsScrollPatternAvailablePropertyId, node.scrollAvailable);
+    cachedBool(cachedSource, UIA_IsTextPatternAvailablePropertyId, node.textAvailable);
+    cachedBool(cachedSource, UIA_IsRangeValuePatternAvailablePropertyId, node.rangeAvailable);
+    node.hasRange = node.rangeAvailable && cachedDouble(cachedSource, UIA_RangeValueValuePropertyId, node.rangeValue)
+        && cachedDouble(cachedSource, UIA_RangeValueMinimumPropertyId, node.rangeMin)
+        && cachedDouble(cachedSource, UIA_RangeValueMaximumPropertyId, node.rangeMax);
     cachedInt(cachedSource, UIA_ControlTypePropertyId, node.controlType);
     cachedInt(cachedSource, UIA_ProcessIdPropertyId, node.pid);
     cachedBool(cachedSource, UIA_IsEnabledPropertyId, node.enabled);
@@ -384,6 +426,7 @@ NodeInfo readNode(IUIAutomationElement* element, IUIAutomationCacheRequest* cach
     cachedBool(cachedSource, UIA_SelectionItemIsSelectedPropertyId, node.selected);
     cachedBool(cachedSource, UIA_IsInvokePatternAvailablePropertyId, node.invokeAvailable);
     cachedBool(cachedSource, UIA_IsTogglePatternAvailablePropertyId, node.toggleAvailable);
+    if (node.toggleAvailable) cachedInt(cachedSource, UIA_ToggleToggleStatePropertyId, node.toggleState);
     cachedBool(cachedSource, UIA_IsExpandCollapsePatternAvailablePropertyId, node.expandCollapseAvailable);
     cachedBool(cachedSource, UIA_IsSelectionItemPatternAvailablePropertyId, node.selectionItemAvailable);
     cachedBool(cachedSource, UIA_IsValuePatternAvailablePropertyId, node.valueAvailable);
@@ -423,16 +466,12 @@ NodeInfo readNode(IUIAutomationElement* element, IUIAutomationCacheRequest* cach
     if (!node.password) {
         // ValuePattern where offered (Edit, Document, and rich editors that
         // expose it despite a Custom control type, like modern Notepad).
-        ComPtr<IUIAutomationValuePattern> pattern;
-        if (SUCCEEDED(element->GetCurrentPatternAs(UIA_ValuePatternId, __uuidof(IUIAutomationValuePattern), reinterpret_cast<void**>(pattern.out()))) && pattern) {
-            BSTR bstr = nullptr;
-            if (SUCCEEDED(pattern->get_CurrentValue(&bstr)) && bstr) {
-                node.value = truncateUtf8(utf8FromBSTR(bstr), 500);
-                node.hasValue = true;
-                SysFreeString(bstr);
-            }
+        if (node.valueAvailable && cachedString(cachedSource, UIA_ValueValuePropertyId, node.value)) {
+            // An address is only useful whole.
+            node.value = truncateUtf8(node.value, isWebDocument(node) ? 4096 : 500);
+            node.hasValue = true;
         }
-        if (!node.hasValue && node.focusable) {
+        if (!node.hasValue && node.focusable && node.textAvailable && !isWebDocument(node)) {
             // TextPattern fallback for focusable rich-text surfaces.
             ComPtr<IUIAutomationTextPattern> textPattern;
             if (SUCCEEDED(element->GetCurrentPatternAs(UIA_TextPatternId, __uuidof(IUIAutomationTextPattern), reinterpret_cast<void**>(textPattern.out()))) && textPattern) {
@@ -494,6 +533,16 @@ std::string elementJson(const NodeInfo& node) {
     out += ",\"class_name\":\"" + jsonEscape(node.className) + "\"";
     out += ",\"help\":\"" + jsonEscape(node.help) + "\"";
     out += ",\"selected\":" + std::string(node.selected ? "true" : "false");
+    out += ",\"framework\":\"" + jsonEscape(node.framework) + "\"";
+    out += ",\"automation_id\":\"" + jsonEscape(node.automationId) + "\"";
+    out += ",\"web\":" + std::string(isWebDocument(node) ? "true" : "false");
+    out += ",\"dialog\":" + std::string(node.dialog || node.modal || node.className == "#32770" ? "true" : "false");
+    out += ",\"scrolls\":" + std::string(node.scrollAvailable ? "true" : "false");
+    out += ",\"multiline\":" + std::string(node.aria.find("multiline=true") != std::string::npos ? "true" : "false");
+    if (node.toggleState >= 0) out += ",\"toggle\":" + std::to_string(node.toggleState);
+    if (node.hasRange) {
+        out += ",\"range\":[" + std::to_string(node.rangeValue) + "," + std::to_string(node.rangeMin) + "," + std::to_string(node.rangeMax) + "]";
+    }
     std::vector<std::string> actions;
     if (node.invokeAvailable || node.toggleAvailable || node.selectionItemAvailable) {
         actions.emplace_back("AXPress");
@@ -503,6 +552,10 @@ std::string elementJson(const NodeInfo& node) {
     if (node.expandCollapseAvailable) {
         actions.emplace_back("AXExpand");
         actions.emplace_back("AXCollapse");
+    }
+    if (node.rangeAvailable && node.controlType == UIA_SliderControlTypeId) {
+        actions.emplace_back("AXIncrement");
+        actions.emplace_back("AXDecrement");
     }
     if (node.focusable) actions.emplace_back("AXFocus");
     out += ",\"actions\":[";
@@ -544,6 +597,10 @@ ComPtr<IUIAutomationCacheRequest> makeCacheRequest(IUIAutomation* uia) {
         UIA_IsInvokePatternAvailablePropertyId, UIA_IsTogglePatternAvailablePropertyId,
         UIA_IsExpandCollapsePatternAvailablePropertyId, UIA_IsSelectionItemPatternAvailablePropertyId,
         UIA_IsValuePatternAvailablePropertyId, UIA_IsScrollItemPatternAvailablePropertyId,
+        UIA_ValueValuePropertyId, UIA_IsTextPatternAvailablePropertyId, UIA_IsScrollPatternAvailablePropertyId,
+        UIA_ToggleToggleStatePropertyId, UIA_FrameworkIdPropertyId, UIA_AutomationIdPropertyId, UIA_AriaPropertiesPropertyId,
+        UIA_IsDialogPropertyId, UIA_WindowIsModalPropertyId, UIA_IsRangeValuePatternAvailablePropertyId,
+        UIA_RangeValueValuePropertyId, UIA_RangeValueMinimumPropertyId, UIA_RangeValueMaximumPropertyId,
     };
     for (PROPERTYID id : properties) {
         cache->AddProperty(id);
@@ -566,12 +623,21 @@ struct WalkState {
     bool interactiveOnly = false;
     bool truncated = false;
     std::vector<NodeInfo> nodes;
+    // Pages are read after the window around them: a long page must not leave the tabs and the address bar out.
+    struct Page { ComPtr<IUIAutomationElement> element; int depth; int index; };
+    std::vector<Page> pages;
+    bool readingPage = false;
+    bool includeOffscreen = true;
+    bool leftOut = false;
+    std::chrono::steady_clock::time_point deadline = (std::chrono::steady_clock::time_point::max)();
 };
 
-void walkNode(WalkState& state, IUIAutomationElement* element, int depth, int parentIndex) {
+void walkChildren(WalkState& state, IUIAutomationElement* element, int depth, int index);
+
+void walkNode(WalkState& state, IUIAutomationElement* element, int depth, int parentIndex, bool prefetched = false) {
     // Bound total work, not just emitted nodes: with interactiveOnly most
     // visited nodes are skipped, so emitted count alone does not cap cost.
-    if (++state.visited > state.maxVisited) {
+    if (++state.visited > state.maxVisited || std::chrono::steady_clock::now() > state.deadline) {
         state.truncated = true;
         return;
     }
@@ -579,7 +645,12 @@ void walkNode(WalkState& state, IUIAutomationElement* element, int depth, int pa
         state.truncated = true;
         return;
     }
-    NodeInfo node = readNode(element, state.cache, depth, state.focusedId);
+    NodeInfo node = readNode(element, state.cache, depth, state.focusedId, prefetched);
+    // What is out of sight takes its content with it. One without a size may still hold something that shows.
+    if (!state.includeOffscreen && depth > 0 && node.offscreen) {
+        state.leftOut = true;
+        if (node.hasRect && node.rect.right > node.rect.left && node.rect.bottom > node.rect.top) return;
+    }
     int myIndex = -1;
     if (!state.interactiveOnly || depth == 0 || isInteractive(node)) {
         node.parentIndex = parentIndex;
@@ -587,24 +658,66 @@ void walkNode(WalkState& state, IUIAutomationElement* element, int depth, int pa
         state.nodes.push_back(node);
     }
     if (depth >= state.maxDepth) return;
+    const int index = myIndex >= 0 ? myIndex : parentIndex;
+    if (!state.readingPage && depth > 0 && isWebDocument(node)) {
+        element->AddRef();
+        state.pages.push_back({ComPtr<IUIAutomationElement>(element), depth, index});
+        return;
+    }
+    walkChildren(state, element, depth, index);
+}
+
+void walkChildren(WalkState& state, IUIAutomationElement* element, int depth, int index) {
     if (static_cast<int>(state.nodes.size()) >= state.maxElements) {
         state.truncated = true;
         return;
     }
     ComPtr<IUIAutomationElement> child;
-    if (FAILED(state.walker->GetFirstChildElement(element, child.out())) || !child) return;
+    if (FAILED(state.walker->GetFirstChildElementBuildCache(element, state.cache, child.out())) || !child) return;
+    // Past the bottom of a long list: this many in a row out of sight, after one that shows, and the rest is too.
+    constexpr int kOutOfSightInARow = 40;
+    bool anyShown = false;
+    int outOfSight = 0;
     while (child) {
-        walkNode(state, child.get(), depth + 1, myIndex >= 0 ? myIndex : parentIndex);
+        bool hidden = false;
+        if (!state.includeOffscreen && cachedBool(child.get(), UIA_IsOffscreenPropertyId, hidden) && hidden) {
+            if (anyShown && ++outOfSight > kOutOfSightInARow) {
+                state.leftOut = true;
+                break;
+            }
+        } else {
+            anyShown = true;
+            outOfSight = 0;
+        }
+        walkNode(state, child.get(), depth + 1, index, true);
         if (static_cast<int>(state.nodes.size()) >= state.maxElements) {
             state.truncated = true;
             break;
         }
         ComPtr<IUIAutomationElement> next;
-        if (FAILED(state.walker->GetNextSiblingElement(child.get(), next.out())) || !next) break;
-        child.reset();
-        child.ptr = next.ptr;
-        next.ptr = nullptr;
+        if (FAILED(state.walker->GetNextSiblingElementBuildCache(child.get(), state.cache, next.out())) || !next) break;
+        child = std::move(next);
     }
+}
+
+// Back to the order of the tree: what was read of a page goes after the page, not at the end.
+void restoreTreeOrder(std::vector<NodeInfo>& nodes) {
+    std::vector<std::vector<int>> children(nodes.size() + 1);
+    for (int i = 0; i < static_cast<int>(nodes.size()); ++i) children[static_cast<size_t>(nodes[i].parentIndex + 1)].push_back(i);
+    std::vector<int> place(nodes.size(), -1), pending(children[0].rbegin(), children[0].rend());
+    std::vector<NodeInfo> ordered;
+    ordered.reserve(nodes.size());
+    while (!pending.empty()) {
+        const int i = pending.back();
+        pending.pop_back();
+        place[static_cast<size_t>(i)] = static_cast<int>(ordered.size());
+        ordered.push_back(std::move(nodes[static_cast<size_t>(i)]));
+        // A parent always comes before its children, so its new place is known.
+        if (ordered.back().parentIndex >= 0) ordered.back().parentIndex = place[static_cast<size_t>(ordered.back().parentIndex)];
+        const auto& inside = children[static_cast<size_t>(i) + 1];
+        pending.insert(pending.end(), inside.rbegin(), inside.rend());
+    }
+    nodes = std::move(ordered);
 }
 
 // True when `focused` lives inside `root`'s tree. RuntimeId prefixes do
@@ -636,7 +749,7 @@ bool isInRootTree(IUIAutomation* uia, IUIAutomationTreeWalker* walker, IUIAutoma
     return false;
 }
 
-char* snapshotJson(IUIAutomationElement* root, int maxElements, int maxDepth, int interactiveOnly) {
+char* snapshotJson(IUIAutomationElement* root, int maxElements, int maxInPage, int maxDepth, int interactiveOnly, int includeOffscreen) {
     IUIAutomation* uia = sharedUIA();
     if (!uia || !root) return nullptr;
     ComPtr<IUIAutomationTreeWalker> walker;
@@ -648,9 +761,21 @@ char* snapshotJson(IUIAutomationElement* root, int maxElements, int maxDepth, in
     state.focusedId = focusedRuntimeId(uia);
     state.maxElements = maxElements > 0 ? maxElements : 200;
     state.maxVisited = state.maxElements * 20 + 500;
-    state.maxDepth = maxDepth > 0 ? maxDepth : 8;
+    // 0 is the window alone, what a short check asks for.
+    state.maxDepth = maxDepth >= 0 ? maxDepth : 8;
     state.interactiveOnly = interactiveOnly != 0;
+    state.includeOffscreen = includeOffscreen != 0;
     walkNode(state, root, 0, -1);
+    if (!state.pages.empty()) {
+        state.readingPage = true;
+        const int allowed = maxInPage > 0 ? maxInPage : state.maxElements;
+        state.maxElements = maxInPage > 0 ? static_cast<int>(state.nodes.size()) + allowed : state.maxElements;
+        state.maxVisited = state.visited + allowed * 20 + 500;
+        // A reading of what shows is waited for; one of the whole page is not.
+        if (maxInPage > 0 && !state.includeOffscreen) state.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(600);
+        for (auto& page : state.pages) walkChildren(state, page.element.get(), page.depth, page.index);
+        restoreTreeOrder(state.nodes);
+    }
     // The focused element must always be present (contract: keyboard input
     // only goes to a focused element that was seen), even past maxElements
     // or when the walk pruned/skipped it.
@@ -671,6 +796,8 @@ char* snapshotJson(IUIAutomationElement* root, int maxElements, int maxDepth, in
 
     std::string json = "{\"truncated\":";
     json += state.truncated ? "true" : "false";
+    json += ",\"offscreen_left_out\":";
+    json += state.leftOut ? "true" : "false";
     json += ",\"focused_id\":";
     json += state.focusedId.empty() ? "null" : "\"" + jsonEscape(state.focusedId) + "\"";
     json += ",\"elements\":[";
@@ -839,27 +966,27 @@ DWORD WINAPI uiEventThreadProc(LPVOID param) {
 
 extern "C" {
 
-char* versailles_uia_snapshot_for_window(uintptr_t hwnd, int max_elements, int max_depth, int interactive_only) {
+char* versailles_uia_snapshot_for_window(uintptr_t hwnd, int max_elements, int max_in_page, int max_depth, int interactive_only, int include_offscreen) {
     try {
         ensureThreadCOM();
         IUIAutomation* uia = sharedUIA();
         if (!uia || hwnd == 0) return nullptr;
         ComPtr<IUIAutomationElement> root;
         if (FAILED(uia->ElementFromHandle(reinterpret_cast<HWND>(hwnd), root.out())) || !root) return nullptr;
-        return snapshotJson(root.get(), max_elements, max_depth, interactive_only);
+        return snapshotJson(root.get(), max_elements, max_in_page, max_depth, interactive_only, include_offscreen);
     } catch (...) {
         return nullptr;
     }
 }
 
-char* versailles_uia_snapshot_desktop(int max_elements, int max_depth, int interactive_only) {
+char* versailles_uia_snapshot_desktop(int max_elements, int max_in_page, int max_depth, int interactive_only, int include_offscreen) {
     try {
         ensureThreadCOM();
         IUIAutomation* uia = sharedUIA();
         if (!uia) return nullptr;
         ComPtr<IUIAutomationElement> root;
         if (FAILED(uia->GetRootElement(root.out())) || !root) return nullptr;
-        return snapshotJson(root.get(), max_elements, max_depth, interactive_only);
+        return snapshotJson(root.get(), max_elements, max_in_page, max_depth, interactive_only, include_offscreen);
     } catch (...) {
         return nullptr;
     }
@@ -913,7 +1040,22 @@ int versailles_uia_perform(const char* runtime_id, const char* action) {
             if (SUCCEEDED(element->GetCurrentPatternAs(UIA_TogglePatternId, __uuidof(IUIAutomationTogglePattern), reinterpret_cast<void**>(toggle.out()))) && toggle) {
                 return SUCCEEDED(toggle->Toggle()) ? 0 : 3;
             }
+            // A tab or a list item is pressed by selecting it.
+            ComPtr<IUIAutomationSelectionItemPattern> item;
+            if (SUCCEEDED(element->GetCurrentPatternAs(UIA_SelectionItemPatternId, __uuidof(IUIAutomationSelectionItemPattern), reinterpret_cast<void**>(item.out()))) && item) {
+                return SUCCEEDED(item->Select()) ? 0 : 3;
+            }
             return 2;
+        }
+        if (name == "axincrement" || name == "axdecrement") {
+            ComPtr<IUIAutomationRangeValuePattern> range;
+            double value = 0, step = 0, low = 0, high = 0;
+            if (!(SUCCEEDED(element->GetCurrentPatternAs(UIA_RangeValuePatternId, __uuidof(IUIAutomationRangeValuePattern), reinterpret_cast<void**>(range.out()))) && range)
+                || FAILED(range->get_CurrentValue(&value)) || FAILED(range->get_CurrentMinimum(&low))
+                || FAILED(range->get_CurrentMaximum(&high)) || !(high > low)) return 2;
+            if (FAILED(range->get_CurrentSmallChange(&step)) || !(step > 0)) step = (high - low) / 20;
+            value += name == "axincrement" ? step : -step;
+            return SUCCEEDED(range->SetValue((std::min)(high, (std::max)(low, value)))) ? 0 : 3;
         }
         if (name == "toggle" || name == "axtoggle") {
             ComPtr<IUIAutomationTogglePattern> toggle;
@@ -1002,6 +1144,58 @@ char* versailles_uia_focused_element(void) {
         return dupJson(elementJson(node));
     } catch (...) {
         return nullptr;
+    }
+}
+
+char* versailles_uia_page_address(uintptr_t hwnd) {
+    try {
+        ensureThreadCOM();
+        IUIAutomation* uia = sharedUIA();
+        ComPtr<IUIAutomationElement> root;
+        if (!uia || hwnd == 0 || FAILED(uia->ElementFromHandle(reinterpret_cast<HWND>(hwnd), root.out())) || !root) return nullptr;
+        VARIANT type, no;
+        type.vt = VT_I4;
+        type.lVal = UIA_DocumentControlTypeId;
+        no.vt = VT_BOOL;
+        no.boolVal = VARIANT_FALSE;
+        ComPtr<IUIAutomationCondition> isDocument, isShown, both;
+        if (FAILED(uia->CreatePropertyCondition(UIA_ControlTypePropertyId, type, isDocument.out()))
+            || FAILED(uia->CreatePropertyCondition(UIA_IsOffscreenPropertyId, no, isShown.out()))
+            || FAILED(uia->CreateAndCondition(isDocument.get(), isShown.get(), both.out()))) return nullptr;
+        ComPtr<IUIAutomationElement> page;
+        if (FAILED(root->FindFirst(TreeScope_Subtree, both.get(), page.out())) || !page) return nullptr;
+        auto cache = makeCacheRequest(uia);
+        NodeInfo node = readNode(page.get(), cache.get(), 0, "");
+        return isWebDocument(node) ? dupJson(elementJson(node)) : nullptr;
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+int versailles_uia_same_window(const char* one_runtime_id, const char* other_runtime_id) {
+    try {
+        ensureThreadCOM();
+        IUIAutomation* uia = sharedUIA();
+        ComPtr<IUIAutomationTreeWalker> walker;
+        if (!uia || FAILED(uia->get_ControlViewWalker(walker.out())) || !walker) return 0;
+        auto window = [&](const char* id) -> HWND {
+            ComPtr<IUIAutomationElement> cursor;
+            if (!resolveElement(id ? id : "", cursor)) return nullptr;
+            for (int level = 0; level < 64 && cursor; ++level) {
+                UIA_HWND handle = nullptr;
+                if (SUCCEEDED(cursor->get_CurrentNativeWindowHandle(&handle)) && handle) {
+                    return GetAncestor(static_cast<HWND>(handle), GA_ROOT);
+                }
+                ComPtr<IUIAutomationElement> parent;
+                if (FAILED(walker->GetParentElement(cursor.get(), parent.out()))) break;
+                cursor = std::move(parent);
+            }
+            return nullptr;
+        };
+        const HWND one = window(one_runtime_id);
+        return one && one == window(other_runtime_id) ? 1 : 0;
+    } catch (...) {
+        return 0;
     }
 }
 

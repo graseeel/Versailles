@@ -1,4 +1,7 @@
+import AppKit
+import AVFoundation
 import Foundation
+import os
 import VersaillesCore
 import VersaillesPlatform
 import VersaillesProviders
@@ -10,14 +13,35 @@ public struct RoutingServices: Sendable {
     public let fastPath: FastPathEngine
     public let prompt = PlannerPromptBuilder()
     public let parser = StreamingPlanParser()
+    private let citedApplications: CitedApplicationFinder?
+    /// What the person reads when a request needs a decision model and there is none.
+    public var missingDecision: SpokenMessages.DecisionProblem = .notConfigured
 
     public init(registry: ProviderRegistry,
                 applications: (any FastPathApplicationResolving)? = nil) {
         self.registry = registry
+        citedApplications = applications.map {
+            CitedApplicationFinder(applications: $0, openBundleIDs: {
+                Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
+            })
+        }
         var config = FastPathConfig.default
         config.appAliases["calculadora"] = "com.apple.calculator"
         config.appAliases["calculator"] = "com.apple.calculator"
-        fastPath = FastPathEngine(config: config, appResolver: applications)
+        // "abre o X": a short name that is no installed app opens the site the browsers' history knows by it. The
+        // index refreshes in the background, at most every few minutes; a lookup never waits for it. The first one starts
+        // when the app opens, once the setup is finished (`BrowserHistorySites.setupFinished`).
+        let sites = BrowserHistorySites.shared
+        if applications != nil { sites.refreshIfStale() }
+        fastPath = FastPathEngine(
+            config: config,
+            appResolver: applications.map {
+                DefaultBrowserApplicationResolver(base: $0, defaultBrowser: DefaultBrowser.current,
+                                                  knownSite: { sites.site(named: $0) },
+                                                  firstKnownSitesArrived: { await sites.firstIndexArrived() },
+                                                  isRunning: RunningApplication.isRunning)
+            }
+        )
     }
 
     public func makeRouter() async -> any TurnRouter {
@@ -26,7 +50,7 @@ public struct RoutingServices: Sendable {
         // session) hands the turn to the next instead of ending it.
         let generators = await registry.generatorProviders(requiring: [.textGeneration, .streamingOutput])
         let generator = GeneratorFallback.make(generators)
-        // Internal switch, off by default (`docs/pesquisa/so-jev.md`): with no text model, the Jev steps the
+        // Internal switch, off by default: with no text model, the Jev steps the
         // request over options built from the screen. The log line carries timings and counts only.
         let jevOnly = decision.flatMap { provider -> JevOnlyPlanner? in
             guard JevOnlySettings.isEnabled() else { return nil }
@@ -50,6 +74,18 @@ public struct RoutingServices: Sendable {
         engine.onDecisionCall = { report in ShortcutTrace.log(report.logLine, category: "router") }
         // Each paid planner draft: started, reused by the final, or discarded with the reason. Counts only.
         engine.onSpeculation = { event in ShortcutTrace.log(event.logLine, category: "router") }
+        // Screen commands ("tela cheia"): the menu step presses the front app's menu item by title. One line each.
+        engine.menuCommand = AXMenuCommand()
+        // A browser whose tab strip cannot be read is asked through its own tab search. One line each.
+        engine.tabSearch = TabSearch(menu: AXMenuCommand(), surface: AXTabSearchSurface(),
+                                     onReport: { report in ShortcutTrace.log(report.logLine, category: "router") })
+        // The planner is told which of the apps named in the request exist here and whether they are open.
+        engine.citedApplications = citedApplications
+        engine.missingDecision = missingDecision
+        engine.onScreenIntent = { report in ShortcutTrace.log(report.logLine, category: "router") }
+        engine.onOrdinalGiveUp = { report in ShortcutTrace.log(report.logLine, category: "router") }
+        // Off unless `Versailles.debug.logTranscripts` is set on this Mac: the text the grammar and the planner read.
+        engine.onStageText = { stage, text in ShortcutTrace.transcripts.record(stage, text) }
         return InvokedRouter(engine: engine)
     }
 }
@@ -69,11 +105,53 @@ public protocol InvocationFastPathProviding {
     var invocationFastPath: FastPathEngine { get }
 }
 
+/// The router of one press of the shortcut.
+public enum PressedRouter {
+    /// Starts building it now and, as soon as it exists, opens its connections. Whoever awaits the value waits for the
+    /// router, never for the network.
+    public static func prepare(_ make: @escaping @Sendable () async -> any TurnRouter) -> Task<any TurnRouter, Never> {
+        Task {
+            let router = await make()
+            Task { await router.warmUp() }
+            return router
+        }
+    }
+}
+
+/// Runs its work the first time; whoever asks again, meanwhile or later, waits for that one.
+private final class OnceTask: Sendable {
+    private let task = OSAllocatedUnfairLock<Task<Void, Never>?>(initialState: nil)
+
+    func run(_ work: @escaping @Sendable () async -> Void) async {
+        await task.withLock { task in
+            if let task { return task }
+            let started = Task { await work() }
+            task = started
+            return started
+        }.value
+    }
+}
+
 /// Preserve the invocation's privacy boundary during speculation and final routing.
-struct InvokedRouter: TurnRouter, InvocationFastPathProviding, DirectTextWriting {
+struct InvokedRouter: TurnRouter, InvocationFastPathProviding, DirectTextWriting, EarlyRoundPlanning, ScreenlessRouting {
     let engine: TurnRouterEngine
+    private let warming = OnceTask()
+
+    init(engine: TurnRouterEngine) { self.engine = engine }
 
     var invocationFastPath: FastPathEngine { engine.fastPath }
+
+    func screenNeed(_ transcript: Transcript, context: RoutingContext) -> ScreenNeed {
+        transcript.isFinal ? engine.screenNeed(transcript, context: context) : .wholeScreen
+    }
+
+    func settles(_ transcript: Transcript, on snapshot: AccessibilitySnapshot, context: RoutingContext) -> Bool {
+        engine.settles(transcript, on: snapshot, context: context)
+    }
+
+    func needsNoModel(_ transcript: Transcript, on snapshot: AccessibilitySnapshot, context: RoutingContext) -> Bool {
+        engine.needsNoModel(transcript, on: snapshot, context: context)
+    }
 
     /// Direct writing uses the planner's own split and text model, fallback and limits included.
     private var writer: DirectTextWriter {
@@ -85,14 +163,26 @@ struct InvokedRouter: TurnRouter, InvocationFastPathProviding, DirectTextWriting
         writer.directWritingInstruction(for: transcript, snapshot: nil)
     }
 
+    func directWritingPlan(for transcript: Transcript, snapshot: AccessibilitySnapshot?) -> DirectWritePlan? {
+        writer.directWritingPlan(for: transcript, snapshot: nil)
+    }
+
     func directTextStream(instruction: String, locale: String) -> AsyncThrowingStream<String, Error>? {
         writer.directTextStream(instruction: instruction, locale: locale)
     }
 
+    func directTextStream(instruction: String, locale: String, hasTitle: Bool) -> AsyncThrowingStream<String, Error>? {
+        writer.directTextStream(instruction: instruction, locale: locale, hasTitle: hasTitle)
+    }
+
+    /// Once per router, that is, per press: the press asks for it, and so does the session when the pill opens.
     func warmUp() async {
-        await engine.jevOnly?.prewarm()
-        await engine.decisionProvider?.warmUp()
-        await engine.generator?.warmUp()
+        await warming.run { [engine] in
+            async let grammar: Void? = engine.jevOnly?.prewarm()
+            async let decision: Void? = engine.decisionProvider?.warmUp()
+            async let writing: Void? = engine.generator?.warmUp()
+            _ = await (grammar, decision, writing)
+        }
     }
 
     // Keep the original observation available to the safety gate. Only the outbound
@@ -142,31 +232,8 @@ struct InvokedRouter: TurnRouter, InvocationFastPathProviding, DirectTextWriting
         return await engine.speculate(transcript: transcript, context: outbound)
     }
 
-    // The engine checks image presence. Also discard a prepared batch or prompt
-    // when the latest frame differs from the one embedded in the partial.
-    private func reusable(_ route: PreparedRoute?, image: ImagePayload?) -> PreparedRoute? {
-        guard let route else { return nil }
-        switch route.payload {
-        case .local:
-            return route
-        case let .decision(request):
-            let visual = engine.decisionProvider?.capabilities.contains(.imageInput) == true
-            let expected = visual ? image : nil
-            for evidence in request.evidence {
-                if case let .image(embedded) = evidence.value, embedded != expected { return nil }
-            }
-        case let .planner(request):
-            let expected = engine.generator?.capabilities.contains(.imageInput) == true ? image : nil
-            for part in request.messages.flatMap(\.content) {
-                if case let .image(embedded) = part, embedded != expected { return nil }
-            }
-        case let .speculativePlanner(stream):
-            let expected = engine.generator?.capabilities.contains(.imageInput) == true ? image : nil
-            for part in stream.request.messages.flatMap(\.content) {
-                if case let .image(embedded) = part, embedded != expected { return nil }
-            }
-        }
-        return route
+    func cancelSpeculation() async {
+        await engine.cancelSpeculation()
     }
 
     func route(transcript: Transcript, context: RoutingContext) async throws -> TurnRoute {
@@ -176,23 +243,30 @@ struct InvokedRouter: TurnRouter, InvocationFastPathProviding, DirectTextWriting
     func route(transcript: Transcript, context: RoutingContext, preparedRoute: PreparedRoute?) async throws -> TurnRoute {
         guard transcript.isFinal else { return .ignore }
         let snapshot = Self.externalSnapshot(context.snapshot, metadata: context.observationMetadata)
-        let session = RouterSessionContext(sessionOpen: context.sessionOpen,
-            lastActionLine: context.history.last?.redactedLine, actionHistory: context.history,
-            snapshotGeneration: context.snapshotGeneration, screenImageFrameInPoints: context.screenImageFrameInPoints,
-            observationMetadata: context.observationMetadata)
+        let session = RouterSessionContext(context)
         // Keep the spoken explanation for an unavailable route.
         switch try await engine.route(transcript: transcript, snapshot: snapshot,
             screenImage: context.screenImage, context: session,
-            speculated: reusable(preparedRoute, image: context.screenImage)) {
+            speculated: preparedRoute) {
+        // A menu item already did it (`screenIntentDecision`): there is nothing to run and nothing to explain.
+        case let .steps(steps, _, .local) where steps.isEmpty
+            && engine.fastPath.evaluate(transcript: transcript, sessionOpen: context.sessionOpen, snapshot: snapshot,
+                                        lastActionLine: context.history.last?.redactedLine).intent != nil:
+            return .local(steps: [], spokenReply: nil)
         case let .steps(steps, _, .local) where steps.isEmpty:
             return .local(steps: [], spokenReply: setAsideReply(transcript, context: context, snapshot: snapshot))
-        case let .steps(steps, _, .local): return .local(steps: steps)
+        case let .steps(steps, _, .local):
+            // A search opened in the browser (the screen could not be read) says so on the pill.
+            let searched = steps.count == 1 && steps[0].rationale == SearchSites.browserSearchRationale
+            return .local(steps: steps, spokenReply: searched ? SpokenMessages.searchedInBrowser() : nil)
         case let .steps(steps, _, .decision): return .decision(steps: steps)
         case let .planned(stream, _): return .planner(stream: stream)
         case let .unableToDecide(message, _): return .local(steps: [], spokenReply: message)
-        // The person pressed the shortcut on purpose: a request set aside is answered on the pill, never with
-        // silence ("thinking" then idle in 60 ms, nothing done and nothing said).
+        // A request made with the shortcut or the keyboard is set aside only when it is noise or half a sentence.
+        // The person called on purpose, so it is answered on the pill, never with silence ("thinking" then idle
+        // in 60 ms, nothing done and nothing said).
         case .ignored: return .local(steps: [], spokenReply: setAsideReply(transcript, context: context, snapshot: snapshot))
+        case let .continuous(request, _): return .continuous(request)
         case .steps: return .ignore
         }
     }
@@ -205,11 +279,10 @@ struct InvokedRouter: TurnRouter, InvocationFastPathProviding, DirectTextWriting
                                             snapshot: snapshot, lastActionLine: context.history.last?.redactedLine)
         let words = TextNormalizer.words(TextNormalizer.normalize(transcript.text)).count
         ShortcutTrace.log("router: set aside reason=\(fast.reason?.rawValue ?? "none") words=\(words) "
-            + "input=\(transcript.providerID == FastPathEngine.typedProviderID ? "typed" : "voice")", category: "router")
+            + "input=\(transcript.providerID == FastPathEngine.typedProviderID ? "typed" : "voice") "
+            + "origin=\(transcript.origin.rawValue)", category: "router")
         if fast.stop { return nil }
         switch fast.reason {
-        case .volumeUp, .volumeDown, .volumeMute:
-            return SpokenMessages.volumeNotSupported()
         case .incompleteUtterance:
             return SpokenMessages.notARequest(.incomplete)
         case .trivialFragment:
@@ -228,6 +301,12 @@ struct InvokedRouter: TurnRouter, InvocationFastPathProviding, DirectTextWriting
         var outbound = context
         outbound.snapshot = Self.externalSnapshot(context.snapshot, metadata: context.observationMetadata)
         return try await engine.continuePlanner(transcript: transcript, context: outbound)
+    }
+
+    func earlyRound(transcript: Transcript, context: RoutingContext) async -> EarlyPlannerRound? {
+        var outbound = context
+        outbound.snapshot = Self.externalSnapshot(context.snapshot, metadata: context.observationMetadata)
+        return await engine.earlyRound(transcript: transcript, context: outbound)
     }
 }
 
@@ -256,6 +335,12 @@ public struct SessionAssembly: Sendable {
     /// The confirmation preferences the gate reads at every step: the app's defaults in production, an
     /// in-memory store in tests (so no test reads the machine's settings).
     let confirmationPreferences: any ConfirmationPreferencesStore
+    /// Whether the Mac is playing sound: Core Audio in the app, a fixed answer in tests.
+    private let mediaPlayback: any MediaPlaybackProbing
+
+    /// Replaces the microphone-permission question of the stop-only microphone when the audio does not come
+    /// from a device (agent test mode with a recording).
+    let mayOpenStopMicrophone: (@Sendable () -> Bool)?
 
     public init(screen: any ScreenSource, accessibility: any AccessibilityReader,
                 input: any InputDriver, applications: any ApplicationController,
@@ -264,10 +349,14 @@ public struct SessionAssembly: Sendable {
                 gateEnrichment: any StepGateContextEnrichmentProvider = SessionGateEnrichment(),
                 installedApplications: (any FastPathApplicationResolving)? = nil,
                 acceptsInput: @escaping @MainActor @Sendable (UserInputEvent, Point?) -> Bool = { _, _ in true },
-                confirmationPreferences: any ConfirmationPreferencesStore = UserDefaultsConfirmationPreferencesStore()) {
+                confirmationPreferences: any ConfirmationPreferencesStore = UserDefaultsConfirmationPreferencesStore(),
+                mayOpenStopMicrophone: (@Sendable () -> Bool)? = nil,
+                mediaPlayback: any MediaPlaybackProbing = CoreAudioPlaybackProbe()) {
+        self.mediaPlayback = mediaPlayback
+        self.mayOpenStopMicrophone = mayOpenStopMicrophone
         self.confirmationPreferences = confirmationPreferences
         let selected = observer ?? ScreenObserver(accessibilityReader: accessibility, screenSource: screen,
-            configuration: .init(ownProcessID: ShellIdentity.pid, ownBundleIdentifiers: ShellIdentity.bundles))
+            configuration: Self.observation)
         self.observer = selected
         self.screenObserver = selected as? ScreenObserver
         self.accessibility = accessibility
@@ -281,17 +370,26 @@ public struct SessionAssembly: Sendable {
         self.acceptsInput = acceptsInput
     }
 
+    /// The app listens for notifications only (no frame stream), and the first notification does not end a wait.
+    static var observation: ScreenObserverConfiguration {
+        var configuration = ScreenObserverConfiguration(
+            ownProcessID: ShellIdentity.pid, ownBundleIdentifiers: ShellIdentity.bundles)
+        configuration.notificationsEndWait = false
+        return configuration
+    }
+
     // Keep the tracker scoped to one invocation, even when the assembly is reused.
     private func makeGate() -> SafetyStepGate {
         SafetyStepGate(taintTracker: TaintTracker(), ownProcessIdentity: ShellIdentity.agent,
-                       preferencesStore: confirmationPreferences)
+                       preferencesStore: confirmationPreferences, diagnostics: { ShortcutTrace.log($0) })
     }
 
     /// Create a fresh stream subscription only for an explicitly invoked, authorized session.
     @MainActor
     public func makeSession(router: any TurnRouter, speech: any SpeechToTextProvider,
                             synthesis: (any TextToSpeechProvider)?, silent: Bool,
-                            events: EventBus, reopenListeningOnAsk: Bool = false) throws -> SessionCoordinator {
+                            events: EventBus, reopenListeningOnAsk: Bool = false,
+                            answerShortcut: String? = nil) throws -> SessionCoordinator {
         let filtered = try filteredActivity()
         let executor = ActionExecutor(input: input, applications: applications,
                                       accessibility: accessibility, eventBus: events,
@@ -301,12 +399,27 @@ public struct SessionAssembly: Sendable {
                                       logSink: StderrLogSink())
         let voice = VoicePipeline(dependencies: .init(audioInput: microphone, speechToText: speech,
                                                       textToSpeech: synthesis, audioOutput: speakers))
+        // While a continuous scroll runs, the same microphone hears only stop phrases, recognized on this Mac
+        // whatever recognizer the person chose for requests. It never asks for the microphone permission.
+        let stopListener = StopOnlyListener(
+            audioInput: microphone, recognizer: (speech as? AppleSpeechProvider) ?? AppleSpeechProvider(),
+            mayOpenMicrophone: mayOpenStopMicrophone ?? { AVCaptureDevice.authorizationStatus(for: .audio) == .authorized },
+            names: { WakePhraseDetector(settings: .load()) }, diagnostics: { ShortcutTrace.log($0) })
         return SessionCoordinator(dependencies: .init(router: router, gate: makeGate(), executor: executor,
             observer: observer, voice: voice, overlay: overlay, journal: journal, eventBus: events,
             userActivity: filtered, gateContextEnrichmentProvider: gateEnrichment,
-            diagnostics: { ShortcutTrace.log($0) }, frontWaiter: WorkspaceFrontApplicationWaiter()),
-            configuration: .init(silentMode: silent, reopenListeningOnAsk: reopenListeningOnAsk),
+            diagnostics: { ShortcutTrace.log($0) }, frontWaiter: WorkspaceFrontApplicationWaiter(),
+            newItemMenuProbe: AXNewItemMenuProbe(), stopListener: stopListener,
+            mediaPlayback: mediaPlayback),
+            configuration: .init(silentMode: silent, reopenListeningOnAsk: reopenListeningOnAsk,
+                                 answerShortcut: answerShortcut),
             applicationResolver: installedApplications)
+    }
+
+    /// The microphone of an answer said with the shortcut held (`HeldAnswer`), beside a session whose own may be closed.
+    @MainActor
+    public func makeAnswerVoice(speech: any SpeechToTextProvider) async -> any InvocationVoiceControlling {
+        await InvocationVoiceAdapter(pipeline: VoicePipeline(dependencies: .init(audioInput: microphone, speechToText: speech)))
     }
 
     /// A dedicated, text-only turn. A skipped or interrupted action cannot complete onboarding.
@@ -321,7 +434,8 @@ public struct SessionAssembly: Sendable {
         }
         let before = await journal.entries().map(\.id)
         let now = Date()
-        let transcript = Transcript(id: UUID(), text: command, isFinal: true, locale: "pt-BR",
+        let portuguese = command == OnboardingStrings.demoCommand(locale: .ptBR)
+        let transcript = Transcript(id: UUID(), text: command, isFinal: true, locale: portuguese ? "pt-BR" : "en-US",
                                     startedAt: now, updatedAt: now, providerID: "local-demo")
         let completed = await TurnCompletion.run(transcript, using: session)
         let newEntries = await journal.entries().filter { !before.contains($0.id) }
@@ -337,3 +451,6 @@ public struct SessionAssembly: Sendable {
         return .succeeded
     }
 }
+
+/// Apple's recognizer runs on this Mac (`SpeechAnalyzer`): it may serve the stop-only microphone.
+extension AppleSpeechProvider: OnDeviceSpeechRecognizing {}

@@ -6,10 +6,10 @@ import VersaillesCore
 @testable import VersaillesMac
 import VersaillesPlatform
 
-/// Hulot (21/12/2026): a press is held ~28 ms before its release, the clicks of a double click are ~80 ms
+/// A press is held ~28 ms before its release, the clicks of a double click are ~80 ms
 /// apart, and a move with the button held goes out as a drag event. Nothing reaches the system: the events
 /// are collected, and the waits recorded instead of spent.
-@Suite("Click pacing and drag events (Hulot)")
+@Suite("Click pacing and drag events")
 struct ClickPacingAndDragEventTests {
     /// What the driver did, in order: an event posted, or a wait.
     private enum Step: Equatable, CustomStringConvertible {

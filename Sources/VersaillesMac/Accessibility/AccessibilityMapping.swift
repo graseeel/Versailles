@@ -5,7 +5,10 @@ import VersaillesPlatform
 
 /// Pure mapping between raw platform accessibility roles and the normalized Versailles roles.
 enum AccessibilityRoleMapper {
-    static func role(rawRole: String?) -> ElementRole {
+    /// `subrole` tells a tab from any other radio button: browsers and file windows give their tabs as
+    /// `AXRadioButton` of subrole `AXTabButton`.
+    static func role(rawRole: String?, subrole: String? = nil) -> ElementRole {
+        if subrole == "AXTabButton" { return .tab }
         switch rawRole {
         case "AXButton": return .button
         case "AXLink": return .link
@@ -55,6 +58,40 @@ enum AccessibilityRoleMapper {
     }
 }
 
+/// Pure choice of how to select a row without the mouse (M14).
+enum AccessibilitySelection {
+    enum Plan: Equatable {
+        /// Set `AXSelected` on the element at this index of the chain.
+        case selected(Int)
+        /// Set `AXSelectedRows` of the list at `list` to the row at `row`.
+        case selectedRows(list: Int, row: Int)
+    }
+
+    static let listRoles: Set<String> = ["AXTable", "AXOutline", "AXList"]
+    static let rowRoles: Set<String> = ["AXRow", "AXCell"]
+
+    /// - Parameters:
+    ///   - roles: the raw roles from the element (index 0) up through its ancestors, ending at the list when
+    ///     one was met.
+    ///   - isSettable: whether the element at an index lets the attribute be set.
+    /// - Returns: the first row or cell, from the element up, whose `AXSelected` can be set; else the list's
+    ///   `AXSelectedRows`, set to the outermost row below it; nil when the element is in no row, or nothing can
+    ///   be set.
+    static func plan(roles: [String?], isSettable: (Int, String) -> Bool) -> Plan? {
+        let listIndex = roles.firstIndex { listRoles.contains($0 ?? "") }
+        let rows = roles.indices.filter { index in
+            (listIndex.map { index < $0 } ?? true) && rowRoles.contains(roles[index] ?? "")
+        }
+        guard !rows.isEmpty else { return nil }
+        if let settable = rows.first(where: { isSettable($0, "AXSelected") }) { return .selected(settable) }
+        if let listIndex, let row = rows.last(where: { roles[$0] == "AXRow" }),
+           isSettable(listIndex, "AXSelectedRows") {
+            return .selectedRows(list: listIndex, row: row)
+        }
+        return nil
+    }
+}
+
 /// Pure containment check over the accessibility tree.
 enum AccessibilityAncestry {
     /// Parents followed before giving up, so a malformed tree with a cycle still ends.
@@ -75,6 +112,19 @@ enum AccessibilityAncestry {
         }
         return false
     }
+
+    /// Whether `hit` is, or is part of, a control that `element` holds. True when `hit` is not inside `element`.
+    static func isOfAnotherControl<Node>(
+        _ hit: Node, inside element: Node, parent: (Node) -> Node?, isSame: (Node, Node) -> Bool, isControl: (Node) -> Bool
+    ) -> Bool {
+        var current = hit
+        for _ in 0..<maximumDepth {
+            if isSame(current, element) { return false }
+            guard !isControl(current), let next = parent(current) else { return true }
+            current = next
+        }
+        return true
+    }
 }
 
 /// A platform-neutral draft produced during traversal before filtering and snapshot materialization.
@@ -94,6 +144,9 @@ struct AccessibilityDraftElement: Equatable, Sendable {
     var isFocused: Bool
     var isSelected: Bool
     var actions: [String]
+    var minValue: Double? = nil
+    var maxValue: Double? = nil
+    var valueDescription: String? = nil
 
     init(
         id: ElementID,
@@ -147,7 +200,7 @@ enum AccessibilityTreePruner {
         app: AppRef,
         focusedID: ElementID? = nil
     ) -> AccessibilityPruneResult {
-        let elementCap = max(0, query.maxElements)
+        let elementCap = max(0, query.maxElements, query.maxShownInPage ?? 0)
         var selected: [AccessibilityDraftElement] = []
         var truncated = false
 
@@ -168,14 +221,15 @@ enum AccessibilityTreePruner {
         }
 
         let includedIDs = Set(selected.map(\.id))
+        let namesOfRows = Self.rowNames(in: drafts, app: app)
         let elements = selected.map { draft -> ScreenElement in
-            ScreenElement(
+            var element = ScreenElement(
                 id: draft.id,
-                role: AccessibilityRoleMapper.role(rawRole: draft.rawRole),
+                role: AccessibilityRoleMapper.role(rawRole: draft.rawRole, subrole: draft.subrole),
                 rawRole: draft.rawRole,
                 subrole: draft.subrole,
                 title: draft.title,
-                label: draft.label,
+                label: namesOfRows[draft.id] ?? draft.label,
                 value: draft.value,
                 placeholder: draft.placeholder,
                 help: draft.help,
@@ -188,6 +242,10 @@ enum AccessibilityTreePruner {
                 depth: draft.depth,
                 app: app
             )
+            element.minValue = draft.minValue
+            element.maxValue = draft.maxValue
+            element.valueDescription = draft.valueDescription
+            return element
         }
 
         return AccessibilityPruneResult(
@@ -197,6 +255,19 @@ enum AccessibilityTreePruner {
         )
     }
 
+    /// Names for the rows and cells that have none of their own (`ListRowName`), read from every draft of the
+    /// traversal: the texts inside a row count even when the query leaves them out (an interactive-only query
+    /// keeps the row and drops its texts), which is how the row still reaches the planner by its name (M12).
+    static func rowNames(in drafts: [AccessibilityDraftElement], app: AppRef?) -> [ElementID: String] {
+        let rowRoles: Set<String> = ["AXRow", "AXCell"]
+        guard drafts.contains(where: { rowRoles.contains($0.rawRole) }) else { return [:] }
+        return ListRowName.names(in: drafts.map { draft in
+            var element = ScreenElement(draft: draft, app: app)
+            element.parent = draft.parent
+            return element
+        })
+    }
+
     static func includes(_ draft: AccessibilityDraftElement, in query: AccessibilityQuery) -> Bool {
         guard draft.depth <= max(0, query.maxDepth) else { return false }
         guard query.includeOffscreen || hasVisibleFrame(draft.frame) else { return false }
@@ -204,7 +275,7 @@ enum AccessibilityTreePruner {
            !AccessibilityRoleMapper.isInteractive(rawRole: draft.rawRole, actions: draft.actions) {
             return false
         }
-        let normalizedRole = AccessibilityRoleMapper.role(rawRole: draft.rawRole)
+        let normalizedRole = AccessibilityRoleMapper.role(rawRole: draft.rawRole, subrole: draft.subrole)
         if let roles = query.roles, !roles.contains(normalizedRole) {
             return false
         }

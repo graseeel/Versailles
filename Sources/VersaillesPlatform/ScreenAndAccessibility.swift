@@ -55,6 +55,15 @@ public protocol ScreenSource: Sendable {
     func frames(_ config: CaptureConfiguration) -> AsyncThrowingStream<ScreenFrame, Error>
     /// Changes capture activity between low-power idle and active high-frame-rate modes.
     func setActivity(_ level: CaptureActivity) async
+    /// A picture may be asked for soon: whatever makes it quicker is done now, behind.
+    func prepareCapture(_ config: CaptureConfiguration) async
+    /// False while the person has not allowed pictures of the screen: none is asked for, and nothing waits for one.
+    var isCaptureAllowed: Bool { get }
+}
+
+extension ScreenSource {
+    public func prepareCapture(_ config: CaptureConfiguration) async {}
+    public var isCaptureAllowed: Bool { true }
 }
 
 /// Constraints for an accessibility snapshot query.
@@ -68,6 +77,26 @@ public struct AccessibilityQuery: Hashable, Codable, Sendable {
     public var interactiveOnly: Bool
     public var includeOffscreen: Bool
     public var roles: Set<ElementRole>?
+    /// What a page shows is narrowed to what is pressed or dragged: its buttons, sliders, fields and links. The window
+    /// around it is read whole, and so is an application with no page.
+    public var controlsOnly = false
+    /// Of what a web page shows, up to this many elements are read while the reading is still quick; `maxElements`
+    /// limits everything else. Nil: `maxElements` for that too.
+    public var maxShownInPage: Int?
+    /// What becomes of the elements read.
+    public var record = Record.steps
+    /// For a reading of everything that is only looked at: names it, so that one cut short goes on from where it stopped
+    /// when it is asked for again. The limits then hold for each part.
+    public var sweep: UUID?
+
+    public enum Record: String, Hashable, Codable, Sendable {
+        /// The steps that follow point at them.
+        case steps
+        /// Kept beside the ones steps point at, numbered apart; the reading waits for no other.
+        case beside
+        /// Only looked at; the reading waits for no other.
+        case nothing
+    }
 
     public init(
         app: AppRef? = nil,
@@ -75,14 +104,29 @@ public struct AccessibilityQuery: Hashable, Codable, Sendable {
         maxDepth: Int,
         interactiveOnly: Bool,
         includeOffscreen: Bool,
-        roles: Set<ElementRole>? = nil
+        roles: Set<ElementRole>? = nil,
+        maxShownInPage: Int? = nil
     ) {
         self.app = app
         self.maxElements = maxElements
+        self.maxShownInPage = maxShownInPage
         self.maxDepth = maxDepth
         self.interactiveOnly = interactiveOnly
         self.includeOffscreen = includeOffscreen
         self.roles = roles
+    }
+
+    /// The same query without its limit of elements, for what a sweep read in several parts.
+    public var unlimited: Self {
+        var query = self
+        query.maxElements = .max
+        return query
+    }
+
+    /// The window of `app` and the focus, without the tree: it waits for no other reading.
+    public init(shortCheckOf app: AppRef) {
+        self.init(app: app, maxElements: 2, maxDepth: 0, interactiveOnly: false, includeOffscreen: false)
+        record = .beside
     }
 }
 
@@ -151,11 +195,53 @@ public enum AccessibilityActionError: Error, Hashable, Sendable {
     case notSent(ElementID, action: String)
 }
 
+/// What an element says of itself in one short question, to tell whether an action changed it. Never the text of a field.
+public struct ElementSigns: Hashable, Sendable {
+    /// The element is not there any more.
+    public var isGone: Bool
+    /// The address of a page (`PageAddress`), and whether it is all loaded.
+    public var address: UInt64?
+    public var isLoaded: Bool?
+    public var isSelected: Bool?
+    /// The state of a switch, and the name, as numbers that only tell one from another.
+    public var state: Double?
+    public var name: Int?
+
+    public init(isGone: Bool = false, address: UInt64? = nil, isLoaded: Bool? = nil, isSelected: Bool? = nil,
+                state: Double? = nil, name: Int? = nil) {
+        (self.isGone, self.address, self.isLoaded) = (isGone, address, isLoaded)
+        (self.isSelected, self.state, self.name) = (isSelected, state, name)
+    }
+
+    /// Whether `later` tells of a change. A page that ends loading was already on its way, and what only one of the two
+    /// knows says nothing.
+    public func changed(to later: ElementSigns) -> Bool {
+        func differ<Value: Equatable>(_ old: Value?, _ new: Value?) -> Bool {
+            guard let old, let new else { return false }
+            return old != new
+        }
+        if later.isGone { return !isGone }
+        return differ(address, later.address) || (isLoaded == true && later.isLoaded == false)
+            || differ(isSelected, later.isSelected) || differ(state, later.state) || differ(name, later.name)
+    }
+}
+
 public protocol AccessibilityReader: Sendable {
     /// Returns the frontmost application, when one exists; nil when unknown or when Versailles is in front.
     func frontmostApplication() async throws -> AppRef?
     /// Returns the frontmost application, telling Versailles itself apart from an unknown answer.
     func frontmostResolution() async throws -> FrontmostResolution
+    /// Where the window of `app` in front of all others is, from the system alone: nothing is asked of `app`. Nil when
+    /// another application's window is in front of it, or the system does not say; with `point`, also when the mouse would
+    /// reach something else there.
+    func windowInFront(of app: AppRef, at point: Point?) async -> Rect?
+    /// The windows over the one that holds `element`, or over the window of `app` in front. Asked only once a point was
+    /// found covered. Nil when the reader cannot tell: nothing then moves to another place.
+    func windowCover(over element: ScreenElement) async -> WindowCover?
+    func windowCover(overFrontWindowOf app: AppRef) async -> WindowCover?
+    /// Whether a click at `point`, inside `element`, would press another control that `element` holds: the button of a card,
+    /// not the card. Asked before a click moves to another part of its target. True when that cannot be told.
+    func isAnotherControl(at point: Point, inside element: ScreenElement) async -> Bool
     /// Captures an accessibility snapshot matching a query.
     func snapshot(_ query: AccessibilityQuery) async throws -> AccessibilitySnapshot
     /// Returns the deepest known element at a global screen point.
@@ -179,16 +265,77 @@ public protocol AccessibilityReader: Sendable {
     func setValue(_ value: String, on element: ElementID) async throws
     /// Moves accessibility focus to an element.
     func focus(_ element: ElementID) async throws
+    /// Selects a list row or cell the way a click on it would, without the mouse: its own `AXSelected`, or the
+    /// selected rows of the list that holds it, whichever the application lets be set. Throws
+    /// `VersaillesError.unsupported` when neither can be set, before anything was changed.
+    func select(_ element: ElementID) async throws
     /// Streams accessibility changes, optionally scoped to one application.
     func changes(for app: AppRef?) -> AsyncStream<AccessibilityChange>
+    /// Reads once more the value and the focus of a field just written into (`element`, as `pin` returned it),
+    /// without checking its identity again. `WrittenFieldReading.notRead` for secure or masked fields, and from
+    /// readers that cannot (the default).
+    func readWrittenField(_ element: ScreenElement) async throws -> WrittenFieldReading
+    /// The element of `app` that has the keyboard focus right now, read on its own: no tree, and no handle or id of
+    /// the last snapshot changes. Its id names nothing. Nil when unknown, and from readers that cannot (the default).
+    func focusedElementNow(in app: AppRef) async throws -> ScreenElement?
+    /// The element of `approved`'s app that has the keyboard focus now, only when it is in the same window as
+    /// `approved`, an element this reader pinned (a sheet or a dialog is another window). Nil otherwise, and from
+    /// readers that cannot tell (the default).
+    func focusedElementBeside(_ approved: ScreenElement) async throws -> ScreenElement?
+    /// The element that has the keyboard focus now, pinned under an id of its own, when it is in the window `approved` was
+    /// read in. `approved` itself may be gone: this is for a page that puts another field in its place. Nil for a secure
+    /// or masked field, for a focus somewhere else, and from readers that cannot tell (the default).
+    func pinFocused(inWindowOf approved: ScreenElement) async throws -> ScreenElement?
+    /// A way to ask those elements of the last reading, again and again, what they say of themselves: one short question
+    /// each, on the very elements, whatever is read meanwhile. In the order given, nil for one that does not answer.
+    /// Nil from readers that cannot (the default).
+    func signs(of elements: [ElementID]) async -> (@Sendable () async -> [ElementSigns?])?
+    /// Whether `readWrittenField` can read at all; without it, nothing waits to read a field after writing.
+    var readsWrittenFields: Bool { get }
+
+    /// Whether the change notifications of `app` are registered now; nil when the reader cannot tell. For the log
+    /// of why a wait ran out: it decides nothing.
+    func observesChanges(of app: AppRef) -> Bool?
+
+    /// How many milliseconds registering the notifications of `app` took; nil when unknown. For the same log.
+    func observationInstallMilliseconds(of app: AppRef) -> Int?
 }
 
 extension AccessibilityReader {
+    public func observesChanges(of app: AppRef) -> Bool? { nil }
+    public func signs(of elements: [ElementID]) async -> (@Sendable () async -> [ElementSigns?])? { nil }
+    public func windowInFront(of app: AppRef, at point: Point?) async -> Rect? { nil }
+    public func windowCover(over element: ScreenElement) async -> WindowCover? { nil }
+    public func windowCover(overFrontWindowOf app: AppRef) async -> WindowCover? { nil }
+    public func isAnotherControl(at point: Point, inside element: ScreenElement) async -> Bool {
+        guard let hit = try? await self.element(at: point) else { return true }
+        return hit.id != element.id && hit.role.isControl
+    }
+    public func observationInstallMilliseconds(of app: AppRef) -> Int? { nil }
+
     /// Default for readers that cannot recognize their own process: nil from `frontmostApplication()`
     /// is unknown.
     public func frontmostResolution() async throws -> FrontmostResolution {
         guard let app = try await frontmostApplication() else { return .unknown }
         return .external(app)
+    }
+
+    /// Default for readers that cannot read one element again: nothing is checked after writing.
+    public func readWrittenField(_ element: ScreenElement) async throws -> WrittenFieldReading {
+        .notRead
+    }
+
+    /// Default for readers that cannot read the focus alone.
+    public func focusedElementNow(in app: AppRef) async throws -> ScreenElement? { nil }
+    public func focusedElementBeside(_ approved: ScreenElement) async throws -> ScreenElement? { nil }
+    public func pinFocused(inWindowOf approved: ScreenElement) async throws -> ScreenElement? { nil }
+
+    /// Default for readers that cannot read one element again.
+    public var readsWrittenFields: Bool { false }
+
+    /// Default for readers that cannot select: the caller clicks instead.
+    public func select(_ element: ElementID) async throws {
+        throw VersaillesError.unsupported("This accessibility reader cannot select elements")
     }
 
     /// Default for readers that keep no element handles: fails closed, so nothing is acted on by id alone.

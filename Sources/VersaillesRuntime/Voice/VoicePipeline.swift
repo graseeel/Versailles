@@ -92,7 +92,7 @@ private struct ContinuousVoicePipelineClock: VoicePipelineClock {
 /// Every `start` reads the person's choice ("Reduzir ruído") from
 /// ``Dependencies/voiceInput``, which by default is the value saved in
 /// `UserDefaults` (see ``VoiceInputSettings``), and opens the microphone with
-/// the matching `voiceProcessing` flag. With it off, nothing cancels the echo of the
+/// the matching `voiceProcessing` flag. With it off, the default, nothing cancels the echo of the
 /// assistant's own voice, so barge-in depends only on the level threshold and
 /// the echo-suppression window above.
 ///
@@ -161,6 +161,9 @@ public actor VoicePipeline {
     private var isMuted = false
     private var speechGeneration: UInt64 = 0
     private var detector = VoiceEndpointingDetector()
+    private var words = WordsEndpoint(marksPauses: false)
+    /// `userSpeechStarted` went out for this utterance.
+    private var speechAnnounced = false
     /// Echo versus person while the assistant speaks (#29). Active exactly while `isSpeaking`.
     private var bargeIn = BargeInGate()
     /// Barge-ins so far: the listening loop tells a reply the person talked over from one that ended.
@@ -375,7 +378,7 @@ public actor VoicePipeline {
     /// barge-in) stops playback immediately.
     ///
     /// In silent mode this is a no-op that returns immediately.
-    public func speak(_ text: String, voice: String? = nil, locale: String = "pt-BR") async throws {
+    public func speak(_ text: String, voice: String? = nil, locale: String = SpeechLanguage.currentLocale()) async throws {
         guard !isMuted else { return }
         guard let tts = dependencies.textToSpeech, let output = dependencies.audioOutput else {
             throw VersaillesError.unsupported("VoicePipeline was created without TTS/audio output")
@@ -605,9 +608,14 @@ public actor VoicePipeline {
 
         do {
             var held = ReplyHeldAudio(limit: Self.heldAudioBeforeBargeIn)
+            words = WordsEndpoint(marksPauses: session.marksPauses)
+            speechAnnounced = false
             listening: for try await chunk in stream {
                 if Task.isCancelled { break }
                 for transcript in pending.drain() {
+                    words.hear(transcript)
+                    // Too low for the detector, and still words: the person is talking.
+                    if !manualEndpointing, words.hasWords { announceSpeech() }
                     eventsContinuation.yield(.transcript(transcript))
                 }
                 let level = ChunkRMSLevel.level(of: chunk)
@@ -639,10 +647,15 @@ public actor VoicePipeline {
     private func forward(
         _ chunk: AudioChunk, session: any SpeechToTextSession, pending: PendingTranscripts, generation: UInt64
     ) async -> Bool {
-        let activity = detector.ingest(chunk)
-        if case .userSpeechStarted? = activity {
-            eventsContinuation.yield(.userSpeechStarted)
+        var activity = detector.ingest(chunk)
+        let wordsEnded = words.ends(after: ReplyHeldAudio.duration(of: chunk), in: detector.background)
+        if case .endpointReached? = activity, !manualEndpointing, words.areStillComing() {
+            detector.waitForAnotherSilence()
+            activity = nil
+        } else if activity == nil, wordsEnded, !manualEndpointing {
+            activity = .endpointReached(hostTimeNanos: chunk.hostTimeNanos)
         }
+        if case .userSpeechStarted? = activity { announceSpeech() }
         do {
             try await session.append(chunk)
         } catch {
@@ -652,6 +665,7 @@ public actor VoicePipeline {
         if case .endpointReached? = activity, manualEndpointing {
             // Held to talk: a pause is not the end. The person's release is.
             detector.reset()
+            speechAnnounced = false
         } else if case .endpointReached? = activity {
             do {
                 try await session.finishInput()
@@ -670,9 +684,17 @@ public actor VoicePipeline {
                 eventsContinuation.yield(.transcript(transcript))
             }
             detector.reset()
+            words.reset()
+            speechAnnounced = false
             eventsContinuation.yield(.endpointReached)
         }
         return true
+    }
+
+    private func announceSpeech() {
+        guard !speechAnnounced else { return }
+        speechAnnounced = true
+        eventsContinuation.yield(.userSpeechStarted)
     }
 
     /// The end of a `finishUtterance()`: the microphone is closed and its last chunks were appended.

@@ -13,7 +13,7 @@ import VersaillesTestSupport
 /// The video showed, for each action said while holding: the listening pill vanished, the session's own pill came
 /// with "Agindo", then "Pronto", then nothing. While the keys are down the pill stays listening; what was done shows
 /// in it as a short line; only the release ends it.
-@Suite("AppShell pill kept listening while held")
+@Suite("AppShell pill kept listening while held", .timeLimit(.minutes(2)))
 @MainActor
 struct HeldPillTests {
     private actor Voice: InvocationVoiceControlling {
@@ -62,10 +62,11 @@ struct HeldPillTests {
         let controller = InvocationPanelController(
             model: model, voice: voice, coordinator: coordinator,
             // The fake microphone sends no level: its watchdog must not end the hold during the test.
-            audioLimit: .seconds(60),
+            idleTimeout: UnexercisedClocks.idleTimeout,
+            audioLimit: .seconds(60), watchdogSleep: UnexercisedClocks.watchdogSleep,
             present: {}, dismiss: { screen.dismissals += 1 }, announce: { _ in },
             releaseFocus: { screen.focusReleases += 1 },
-            frontmostApplication: { screen.front }, frontmostLimit: .seconds(3))
+            frontmostApplication: { screen.front }, frontmostLimit: UnexercisedClocks.frontmostLimit)
         let catalog = InstalledAppsCatalog(initialApps: [
             InstalledApp(displayName: "Notas", bundleID: "com.apple.Notes", path: "/System/Applications/Notes.app")
         ])
@@ -81,9 +82,7 @@ struct HeldPillTests {
     }
 
     private func waitFor(_ condition: @MainActor () async -> Bool) async {
-        for _ in 0..<600 where await !condition() {
-            try? await Task.sleep(for: .milliseconds(5))
-        }
+        await waitWhile { await !condition() }
     }
 
     /// The person's request, with Apple's real partials: open, new note, then the list, all while holding.
@@ -92,19 +91,19 @@ struct HeldPillTests {
         f.controller.open(hold: true)
         for partial in ["Abre", "Abre as", "Abre as notas"] { f.voice.emit(.transcript(transcript(partial, final: false))) }
         await waitFor { await f.coordinator.transcripts.count == 1 }
-        await waitFor { f.model.announcement == "Abri Notas" }
+        await waitFor { f.model.announcement == appText("Abri Notas", "Opened Notas") }
         #expect(f.controller.isHolding)
         #expect(f.model.phase == .listening, "the pill keeps listening while the keys are down")
-        #expect(f.model.announcement == "Abri Notas", "what was done shows as a short line, never \"Pronto\"")
+        #expect(f.model.announcement == appText("Abri Notas", "Opened Notas"), "what was done shows as a short line, never \"Pronto\"")
         #expect(f.screen.focusReleases == 0, "the held pill never took the keyboard: it must not vanish for the action")
         #expect(f.screen.dismissals == 0)
 
         f.voice.emit(.transcript(transcript("Abre as notas cria uma nova nota e escreve", final: false)))
         f.screen.front = "com.apple.Notes"
         await waitFor { await f.coordinator.transcripts.count == 2 }
-        await waitFor { f.model.announcement == "Criei uma nova nota" }
+        await waitFor { f.model.announcement == appText("Criei uma nova nota", "Created a new note") }
         #expect(f.model.phase == .listening)
-        #expect(f.model.announcement == "Criei uma nova nota")
+        #expect(f.model.announcement == appText("Criei uma nova nota", "Created a new note"))
         #expect(f.screen.focusReleases == 0)
         #expect(f.controller.isHolding)
 
@@ -192,13 +191,16 @@ struct HeldPillTests {
         let model = InvocationPanelModel()
         let controller = InvocationPanelController(
             model: model, voice: await InvocationVoiceAdapter(pipeline: pipeline),
-            coordinator: InvocationCoordinatorAdapter(session: session), audioLimit: .seconds(60),
+            coordinator: InvocationCoordinatorAdapter(session: session),
+            idleTimeout: UnexercisedClocks.idleTimeout,
+            audioLimit: .seconds(60), watchdogSleep: UnexercisedClocks.watchdogSleep,
             present: {}, dismiss: {}, announce: { _ in })
         box.controller = controller
         controller.configureLiveSpeech(fastPath: RoutingServices(registry: ProviderRegistry(), applications: catalog).fastPath)
         controller.open(hold: true)
         await pipeline.emitForInvocationTest(.transcript(transcript("abre o Notas e cria uma nova nota", final: false)))
-        await waitFor { model.announcement == "Abri Notas" }
+        // It opened, and the pill went on to the next words: appText("Abri Notas", "Opened Notas") itself may leave as soon as it comes.
+        await waitFor { !apps.recordedOpenedApplications().isEmpty && model.announcement != "Abrindo Notas" }
         #expect(apps.recordedOpenedApplications() == ["com.apple.Notes"])
         #expect(controller.isHolding)
         #expect(model.phase == .listening)

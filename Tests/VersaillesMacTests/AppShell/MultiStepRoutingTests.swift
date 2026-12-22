@@ -44,7 +44,11 @@ struct MultiStepRoutingTests {
         ])
         await services.registry.register(stale, priority: 95)
         await services.registry.register(quebraGalho, priority: 85)
-        let router = await services.makeRouter()
+        // The router the app builds, with limits no loaded machine reaches: both fake models answer at once.
+        var engine = try #require(await services.makeRouter() as? InvokedRouter).engine
+        engine.textModelWait = TextModelWaitLimits(firstText: .seconds(60), betweenText: .seconds(60),
+                                                   firstTextBeforeNewTry: .seconds(60))
+        let router = InvokedRouter(engine: engine)
         let request = typed("Abre o Ardia, entra no YouTube e coloca Clair de Lune")
         // The opening runs first; the rest is planned on the new screen by the model that answers.
         let more = try #require(try await router.continuePlanner(

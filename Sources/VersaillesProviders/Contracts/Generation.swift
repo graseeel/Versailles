@@ -25,6 +25,12 @@ public struct ChatMessage: Hashable, Codable, Sendable {
     }
 }
 
+/// Whether the model may reason before it writes.
+public enum ThinkingChoice: String, Hashable, Codable, Sendable {
+    /// Write at once. Only a generator whose `canTurnThinkingOff` is true obeys; the others ignore it.
+    case off
+}
+
 /// A text-generation request; planners use canonical action lines rather than tool calling in v1.
 public struct GenerationRequest: Hashable, Codable, Sendable {
     public var messages: [ChatMessage]
@@ -33,6 +39,8 @@ public struct GenerationRequest: Hashable, Codable, Sendable {
     public var temperature: Double?
     public var reasoningEffort: String?
     public var stopSequences: [String]
+    /// Nil leaves the model's own default.
+    public var thinking: ThinkingChoice?
 
     public init(
         messages: [ChatMessage],
@@ -40,7 +48,8 @@ public struct GenerationRequest: Hashable, Codable, Sendable {
         maxOutputTokens: Int? = nil,
         temperature: Double? = nil,
         reasoningEffort: String? = nil,
-        stopSequences: [String] = []
+        stopSequences: [String] = [],
+        thinking: ThinkingChoice? = nil
     ) {
         self.messages = messages
         self.modelOverride = modelOverride
@@ -48,6 +57,7 @@ public struct GenerationRequest: Hashable, Codable, Sendable {
         self.temperature = temperature
         self.reasoningEffort = reasoningEffort
         self.stopSequences = stopSequences
+        self.thinking = thinking
     }
 }
 
@@ -95,8 +105,11 @@ public protocol GeneratorProvider: Provider {
     func generate(_ request: GenerationRequest) -> AsyncThrowingStream<GenerationEvent, Error>
     /// Opens the provider's transport without generating text or incurring model usage.
     func warmUp() async
+    /// Whether `GenerationRequest.thinking == .off` is obeyed by the model this generator is set to.
+    var canTurnThinkingOff: Bool { get }
 }
 
 public extension GeneratorProvider {
     func warmUp() async {}
+    var canTurnThinkingOff: Bool { false }
 }

@@ -1,0 +1,57 @@
+import Foundation
+
+/// How the words of a transcript came to the assistant: whether the person called it, or it only overheard.
+///
+/// Whoever opens the way in says so (the panel's voice for the shortcut, the field for the keyboard); nothing
+/// downstream guesses it from the words. It grants nothing: every step still goes through the safety gate, which
+/// asks more when the words may have come from a loudspeaker (`speaker(soundPlaying:)`).
+public enum RequestOrigin: String, Hashable, Codable, Sendable, CaseIterable {
+    /// Typed into the assistant's own field.
+    case typed
+    /// Spoken after pressing the shortcut, held or tapped.
+    case shortcut
+    /// Spoken after calling the assistant by its name.
+    case wakePhrase
+    /// Heard by a microphone nobody opened for this sentence: one left open after a request. The default, so
+    /// that words with no stated origin still go through the side-conversation filter.
+    case openMicrophone
+
+    /// The person called the assistant for these words: they are a request, whatever their first word.
+    public var isDeliberate: Bool { self != .openMicrophone }
+
+    /// Who may have said the words. A key was pressed for `typed` and `shortcut`. A name can also be said by a video,
+    /// so it counts only when this Mac plays nothing. Speech in an open microphone could be anybody's.
+    ///
+    /// `soundPlaying`: whether another process of this Mac was playing sound when the words arrived, calls and games
+    /// included; nil when nobody could tell, which is read as playing.
+    public func speaker(soundPlaying: Bool?) -> RequestSpeaker {
+        switch self {
+        case .typed, .shortcut: .person
+        case .wakePhrase: soundPlaying == false ? .caller : .loudspeaker
+        case .openMicrophone: soundPlaying == true ? .loudspeaker : .anyone
+        }
+    }
+}
+
+/// Whether this Mac was playing sound while an open conversation heard some words.
+///
+/// The person opened that microphone and asked to be listened to, so in silence the words are theirs. While another
+/// process plays, they may be what the loudspeaker said.
+public enum ConversationSound: String, Hashable, Codable, Sendable {
+    case silence
+    case playing
+}
+
+/// Who the safety gate may take the words of a request for.
+public enum RequestSpeaker: String, Hashable, Codable, Sendable {
+    /// The person at this Mac.
+    case person
+    /// Whoever said the name with this Mac silent: the person, or a voice in the room. What that asks about is
+    /// `ConfirmationCategoryPolicy.asksWhenCalledInSilence`.
+    case caller
+    /// Somebody near a microphone that was left open: the person, or somebody else in the room.
+    case anyone
+    /// Possibly what this Mac was playing: a video, a call, a voice message. It asks all that `anyone` does, and before
+    /// pressing any button not known to be harmless.
+    case loudspeaker
+}

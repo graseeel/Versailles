@@ -6,6 +6,11 @@ import VersaillesPlatform
 public enum OnboardingLocale: String, CaseIterable, Hashable, Codable, Sendable {
     case ptBR = "pt-BR"
     case en = "en"
+
+    /// The language of this Mac, by the rule of `appText`.
+    public static func system(preferredLanguages: [String] = Locale.preferredLanguages) -> OnboardingLocale {
+        appText("pt-BR", "en", preferredLanguages: preferredLanguages) == "en" ? .en : .ptBR
+    }
 }
 
 /// Short, jargon-free localized strings for the onboarding flow (consumed by the UI layer).
@@ -50,9 +55,9 @@ public enum OnboardingStrings: Sendable {
     public static func stepBody(_ step: OnboardingStep, locale: OnboardingLocale) -> String {
         switch (step, locale) {
         case (.welcome, .ptBR):
-            return "O Versailles vê a sua tela e age por você. Você interrompe a qualquer hora com Esc×2, voz ou mouse, e ações arriscadas pedem confirmação."
+            return "O Versailles vê a sua tela e age por você. Você interrompe a qualquer hora com Esc×2, voz ou mouse. Antes de apagar algo para sempre, ele pergunta."
         case (.welcome, .en):
-            return "Versailles sees your screen and acts for you. Stop anytime with Esc×2, voice, or mouse, and risky actions always ask for confirmation."
+            return "Versailles sees your screen and acts for you. Stop anytime with Esc×2, voice, or mouse. It asks before deleting anything permanently."
         case (.permissions, .ptBR):
             return "Ative as permissões nos Ajustes do Sistema. O Versailles nunca aprova nada sozinho e revalida quando você volta ao app."
         case (.permissions, .en):
@@ -62,9 +67,9 @@ public enum OnboardingStrings: Sendable {
         case (.voice, .en):
             return "Choose how to turn your speech into text. Nothing is preselected: check the recommendation for your Mac, or skip and use text only."
         case (.providers, .ptBR):
-            return "Adicione uma chave para a decisão (Jev ou Gemini Decision) ou ative o modo local (FastPath). Texto e voz são opcionais: você pode usar um provedor compatível com OpenAI, como o QuebraGalho, com a sua chave."
+            return "Para entender pedidos, o Versailles precisa de uma chave de decisão, do Jev ou do Gemini. Sem ela, só comandos simples funcionam. Texto e voz são opcionais."
         case (.providers, .en):
-            return "Add a key for Jev 1.16 (default decision) or enable local-only mode (FastPath). Text generators are optional."
+            return "To understand requests, Versailles needs a decision key, from Jev or Gemini. Without one, only simple commands work. Text and voice are optional."
         case (.shortcutAndDemo, .ptBR):
             return "Defina o atalho global e faça um teste seguro, como \"abre a Calculadora\". Segure o atalho para falar; um toque rápido abre o campo para digitar."
         case (.shortcutAndDemo, .en):
@@ -79,11 +84,11 @@ public enum OnboardingStrings: Sendable {
     public static func primaryActionLabel(_ step: OnboardingStep, locale: OnboardingLocale) -> String {
         switch (step, locale) {
         case (.welcome, .ptBR): return "Começar"
-        case (.welcome, .en): return "Get started"
+        case (.welcome, .en): return "Get Started"
         case (.permissions, .ptBR): return "Continuar"
         case (.permissions, .en): return "Continue"
         case (.voice, .ptBR): return "Salvar voz"
-        case (.voice, .en): return "Save voice"
+        case (.voice, .en): return "Save Voice"
         case (.providers, .ptBR): return "Continuar"
         case (.providers, .en): return "Continue"
         case (.shortcutAndDemo, .ptBR): return "Concluir"
@@ -96,22 +101,28 @@ public enum OnboardingStrings: Sendable {
     public static func skipActionLabel(_ step: OnboardingStep, locale: OnboardingLocale) -> String? {
         switch (step, locale) {
         case (.voice, .ptBR): return "Pular por enquanto"
-        case (.voice, .en): return "Skip for now"
+        case (.voice, .en): return "Skip for Now"
         case (.providers, .ptBR): return "Usar só modo local"
-        case (.providers, .en): return "Use local-only mode"
+        case (.providers, .en): return "Use Local-Only Mode"
         case (.shortcutAndDemo, .ptBR): return "Pular teste"
-        case (.shortcutAndDemo, .en): return "Skip test"
+        case (.shortcutAndDemo, .en): return "Skip Test"
         default: return nil
         }
     }
 
+    /// The name macOS gives the permission, for any sentence that mentions it: written here only.
+    public static func permissionName(_ permission: Permission, preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        permissionTitle(permission, locale: .system(preferredLanguages: preferredLanguages))
+    }
+
+    /// The name in the list of Privacy & Security, as macOS writes it in each language.
     public static func permissionTitle(_ permission: Permission, locale: OnboardingLocale) -> String {
         switch (permission, locale) {
         case (.accessibility, .ptBR): return "Acessibilidade"
         case (.accessibility, .en): return "Accessibility"
-        case (.screenRecording, .ptBR): return "Gravação de Tela"
-        case (.screenRecording, .en): return "Screen Recording"
-        case (.inputMonitoring, .ptBR): return "Monitoramento de Entrada"
+        case (.screenRecording, .ptBR): return "Gravação do Áudio do Sistema e da Tela"
+        case (.screenRecording, .en): return "Screen & System Audio Recording"
+        case (.inputMonitoring, .ptBR): return "Monitoração de Entrada"
         case (.inputMonitoring, .en): return "Input Monitoring"
         case (.microphone, .ptBR): return "Microfone"
         case (.microphone, .en): return "Microphone"
@@ -124,8 +135,8 @@ public enum OnboardingStrings: Sendable {
         switch (permission, locale) {
         case (.accessibility, .ptBR): return "Lê botões e campos da janela atual e executa cliques seguros."
         case (.accessibility, .en): return "Reads buttons and fields in the active window and performs safe clicks."
-        case (.screenRecording, .ptBR): return "Vê a tela quando um comando precisa de contexto visual."
-        case (.screenRecording, .en): return "Sees the screen when a command needs visual context."
+        case (.screenRecording, .ptBR): return "Vê a tela quando um comando precisa de contexto visual e ouve você melhor com música tocando no Mac."
+        case (.screenRecording, .en): return "Sees the screen when a command needs visual context, and hears you better while music plays on your Mac."
         case (.inputMonitoring, .ptBR): return "Detecta Esc×2, mouse e teclado para parar na hora."
         case (.inputMonitoring, .en): return "Detects Esc×2, mouse, and keyboard so you can stop immediately."
         case (.microphone, .ptBR): return "Ouve seus comandos de voz quando você aciona o app."
@@ -169,14 +180,14 @@ public enum OnboardingStrings: Sendable {
     public static func testConnectionWithRealCallLabel(locale: OnboardingLocale) -> String {
         switch locale {
         case .ptBR: return "Testar com chamada real (pode custar centavos)"
-        case .en: return "Test with a real call (may cost a few cents)"
+        case .en: return "Test with a Real Call (May Cost a Few Cents)"
         }
     }
 
     public static func testConnectionLabel(locale: OnboardingLocale) -> String {
         switch locale {
         case .ptBR: return "Testar conexão"
-        case .en: return "Test connection"
+        case .en: return "Test Connection"
         }
     }
 
@@ -258,17 +269,17 @@ public enum OnboardingStrings: Sendable {
         case .appleSpeech:
             if supportsParakeet {
                 return locale == .ptBR
-                    ? "Seu Mac tem macOS \(osVersion.major).\(osVersion.minor) e \(roundedGB) GB de memória: o Apple Speech já vem no sistema, sem download e sem pesar na memória."
-                    : "Your Mac runs macOS \(osVersion.major).\(osVersion.minor) with \(roundedGB) GB of memory: Apple Speech is built in with no download and lighter memory use."
+                    ? "Seu Mac tem macOS \(osVersion.major).\(osVersion.minor) e \(roundedGB) GB de memória: o Apple Speech já vem no sistema e pesa pouco na memória."
+                    : "Your Mac runs macOS \(osVersion.major).\(osVersion.minor) with \(roundedGB) GB of memory: Apple Speech is built in and light on memory."
             }
             if !isAppleSiliconWithANE {
                 return locale == .ptBR
-                    ? "Seu macOS \(osVersion.major).\(osVersion.minor) já traz o Apple Speech sem chave e sem download. O Parakeet exige Apple Silicon com Neural Engine."
-                    : "macOS \(osVersion.major).\(osVersion.minor) includes Apple Speech with no key or download. Parakeet requires Apple Silicon with Neural Engine."
+                    ? "Seu macOS \(osVersion.major).\(osVersion.minor) já traz o Apple Speech, sem chave. O Parakeet exige Apple Silicon com Neural Engine."
+                    : "macOS \(osVersion.major).\(osVersion.minor) includes Apple Speech, with no key. Parakeet requires Apple Silicon with Neural Engine."
             }
             return locale == .ptBR
-                ? "Seu macOS \(osVersion.major).\(osVersion.minor) já traz o Apple Speech sem chave e sem download. O Parakeet exige pelo menos 8 GB de memória."
-                : "macOS \(osVersion.major).\(osVersion.minor) includes Apple Speech with no key or download. Parakeet requires at least 8 GB of memory."
+                ? "Seu macOS \(osVersion.major).\(osVersion.minor) já traz o Apple Speech, sem chave. O Parakeet exige pelo menos 8 GB de memória."
+                : "macOS \(osVersion.major).\(osVersion.minor) includes Apple Speech, with no key. Parakeet requires at least 8 GB of memory."
         case .cloudBYOK:
             if !isAppleSiliconWithANE {
                 return locale == .ptBR
@@ -334,9 +345,9 @@ public enum OnboardingStrings: Sendable {
     public static func speechOptionSummary(_ option: SpeechEngineOption, locale: OnboardingLocale) -> String {
         switch (option, locale) {
         case (.appleSpeech, .ptBR):
-            return "Funciona direto no macOS 26+, sem chave, sem servidor e sem download."
+            return "Já vem no macOS 26+, sem chave e sem servidor. O macOS pode baixar o idioma uma vez."
         case (.appleSpeech, .en):
-            return "Built into macOS 26+: no API key, no server, and no download."
+            return "Built into macOS 26+: no API key and no server. macOS may download the language once."
         case (.parakeetLocal, .ptBR):
             return "Transcrição local no Neural Engine, sem chave e sem nuvem. O modelo é baixado uma vez e fica neste Mac."
         case (.parakeetLocal, .en):

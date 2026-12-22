@@ -1,4 +1,5 @@
 import Foundation
+import WinSDK
 import VersaillesCore
 import VersaillesPlatform
 import VersaillesProviders
@@ -81,7 +82,7 @@ enum WindowsTrace {
 /// `InvokedRouter`: the outbound snapshot is pruned of our own UI and stripped
 /// of secure/hidden values before it can reach a provider, and a FastPath
 /// "set aside" still produces the spoken explanation instead of silence.
-struct WindowsInvokedRouter: TurnRouter {
+struct WindowsInvokedRouter: TurnRouter, DirectTextWriting, EarlyRoundPlanning, ScreenlessRouting {
     let engine: TurnRouterEngine
     let agent: AgentProcessIdentity
 
@@ -128,42 +129,60 @@ struct WindowsInvokedRouter: TurnRouter {
     }
 
     func warmUp() async {
-        await engine.jevOnly?.prewarm()
-        await engine.decisionProvider?.warmUp()
-        await engine.generator?.warmUp()
+        async let grammar: Void? = engine.jevOnly?.prewarm()
+        async let decision: Void? = engine.decisionProvider?.warmUp()
+        async let writing: Void? = engine.generator?.warmUp()
+        _ = await (grammar, decision, writing)
+    }
+
+    func screenNeed(_ transcript: Transcript, context: RoutingContext) -> ScreenNeed {
+        transcript.isFinal ? engine.screenNeed(transcript, context: context) : .wholeScreen
+    }
+
+    func settles(_ transcript: Transcript, on snapshot: AccessibilitySnapshot, context: RoutingContext) -> Bool {
+        engine.settles(transcript, on: snapshot, context: context)
+    }
+
+    func needsNoModel(_ transcript: Transcript, on snapshot: AccessibilitySnapshot, context: RoutingContext) -> Bool {
+        engine.needsNoModel(transcript, on: snapshot, context: context)
+    }
+
+    /// Direct writing uses the planner's own split and text model, fallback and limits included.
+    private var writer: DirectTextWriter {
+        DirectTextWriter(fastPath: engine.fastPath, generator: engine.generator,
+                         limits: engine.textModelWait, onCall: engine.onPlannerCall)
+    }
+
+    func directWritingInstruction(for transcript: Transcript, snapshot: AccessibilitySnapshot?) -> String? {
+        writer.directWritingInstruction(for: transcript, snapshot: nil)
+    }
+
+    func directWritingPlan(for transcript: Transcript, snapshot: AccessibilitySnapshot?) -> DirectWritePlan? {
+        writer.directWritingPlan(for: transcript, snapshot: nil)
+    }
+
+    func directTextStream(instruction: String, locale: String) -> AsyncThrowingStream<String, Error>? {
+        writer.directTextStream(instruction: instruction, locale: locale)
+    }
+
+    func directTextStream(instruction: String, locale: String, hasTitle: Bool) -> AsyncThrowingStream<String, Error>? {
+        writer.directTextStream(instruction: instruction, locale: locale, hasTitle: hasTitle)
+    }
+
+    func cancelSpeculation() async {
+        await engine.cancelSpeculation()
+    }
+
+    func earlyRound(transcript: Transcript, context: RoutingContext) async -> EarlyPlannerRound? {
+        var outbound = context
+        outbound.snapshot = externalSnapshot(context.snapshot, metadata: context.observationMetadata)
+        return await engine.earlyRound(transcript: transcript, context: outbound)
     }
 
     func speculate(transcript: Transcript, context: RoutingContext) async -> PreparedRoute? {
         var outbound = context
         outbound.snapshot = externalSnapshot(context.snapshot, metadata: context.observationMetadata)
         return await engine.speculate(transcript: transcript, context: outbound)
-    }
-
-    // The engine checks image presence. Also discard a prepared batch or prompt
-    // when the latest frame differs from the one embedded in the partial.
-    private func reusable(_ route: PreparedRoute?, image: ImagePayload?) -> PreparedRoute? {
-        guard let route else { return nil }
-        switch route.payload {
-        case .local:
-            return route
-        case let .decision(request):
-            let visual = engine.decisionProvider?.capabilities.contains(.imageInput) == true
-            let expected = visual ? image : nil
-            for evidence in request.evidence {
-                if case let .image(embedded) = evidence.value, embedded != expected { return nil }
-            }
-        case let .planner(request):
-            let expected = engine.generator?.capabilities.contains(.imageInput) == true ? image : nil
-            for part in request.messages.flatMap(\.content) {
-                if case let .image(embedded) = part, embedded != expected { return nil }
-            }
-        case let .speculativePlanner(stream):
-            let expected = engine.generator?.capabilities.contains(.imageInput) == true ? image : nil
-            for part in stream.request.messages.flatMap(\.content) {
-                if case let .image(embedded) = part, embedded != expected { return nil }
-            }
-        }
-        return route
     }
 
     func route(transcript: Transcript, context: RoutingContext) async throws -> TurnRoute {
@@ -173,22 +192,26 @@ struct WindowsInvokedRouter: TurnRouter {
     func route(transcript: Transcript, context: RoutingContext, preparedRoute: PreparedRoute?) async throws -> TurnRoute {
         guard transcript.isFinal else { return .ignore }
         let snapshot = externalSnapshot(context.snapshot, metadata: context.observationMetadata)
-        let session = RouterSessionContext(sessionOpen: context.sessionOpen,
-            lastActionLine: context.history.last?.redactedLine, actionHistory: context.history,
-            snapshotGeneration: context.snapshotGeneration, screenImageFrameInPoints: context.screenImageFrameInPoints,
-            observationMetadata: context.observationMetadata)
         switch try await engine.route(transcript: transcript, snapshot: snapshot,
-            screenImage: context.screenImage, context: session,
-            speculated: reusable(preparedRoute, image: context.screenImage)) {
+            screenImage: context.screenImage, context: RouterSessionContext(context),
+            speculated: preparedRoute) {
+        // A menu item already did it: there is nothing to run and nothing to explain.
+        case let .steps(steps, _, .local) where steps.isEmpty
+            && engine.fastPath.evaluate(transcript: transcript, sessionOpen: context.sessionOpen, snapshot: snapshot,
+                                        lastActionLine: context.history.last?.redactedLine).intent != nil:
+            return .local(steps: [], spokenReply: nil)
         case let .steps(steps, _, .local) where steps.isEmpty:
             return .local(steps: [], spokenReply: setAsideReply(transcript, context: context, snapshot: snapshot))
-        case let .steps(steps, _, .local): return .local(steps: steps)
+        case let .steps(steps, _, .local):
+            let searched = steps.count == 1 && steps[0].rationale == SearchSites.browserSearchRationale
+            return .local(steps: steps, spokenReply: searched ? SpokenMessages.searchedInBrowser() : nil)
         case let .steps(steps, _, .decision): return .decision(steps: steps)
         case let .planned(stream, _): return .planner(stream: stream)
         case let .unableToDecide(message, _): return .local(steps: [], spokenReply: message)
         // The person invoked the assistant on purpose: a request set aside is
         // answered, never met with silence.
         case .ignored: return .local(steps: [], spokenReply: setAsideReply(transcript, context: context, snapshot: snapshot))
+        case let .continuous(request, _): return .continuous(request)
         case .steps: return .ignore
         }
     }
@@ -204,8 +227,6 @@ struct WindowsInvokedRouter: TurnRouter {
             + "input=\(transcript.providerID == FastPathEngine.typedProviderID ? "typed" : "voice")")
         if fast.stop { return nil }
         switch fast.reason {
-        case .volumeUp, .volumeDown, .volumeMute:
-            return SpokenMessages.volumeNotSupported()
         case .incompleteUtterance:
             return SpokenMessages.notARequest(.incomplete)
         case .trivialFragment:
@@ -277,6 +298,9 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     private let secrets: any SecretStore
     private let configurationStore: ConfigurationStore
     private let secureRects = SecureFieldRectCache()
+    /// Lowers the sound of the computer while the person speaks, and gives it back.
+    private let listeningVolume = ListeningVolume()
+    private var listeningTask: Task<Void, Never>?
     /// Serializes session creation/teardown; held across `await` on purpose so
     /// two concurrent `ensureSession` callers cannot build two coordinators.
     private let sessionLock = NSLock()
@@ -311,7 +335,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
 
         screen = WindowsScreenSource()
         accessibility = WindowsAccessibilityReader(includeConsoleHostsAsOwn: includeConsoleHostsAsOwn)
-        input = WindowsInputDriver()
+        input = WindowsInputDriver(beforeVolumeKey: { [listeningVolume] in await listeningVolume.giveBackNow() })
         applications = WindowsApplicationController()
         textInserter = WindowsTextInserter(reader: accessibility)
         microphone = WindowsAudioInput()
@@ -330,8 +354,11 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             primary: WindowsCredentialStore(),
             fallback: EnvironmentSecretStore()
         )
-        screenObserver = ScreenObserver(accessibilityReader: accessibility, screenSource: screen)
-        screen.secureRectsProvider = { [secureRects] in secureRects.rects }
+        var observation = ScreenObserverConfiguration()
+        // As in the Mac app: the first notification is often only the start of a change.
+        observation.notificationsEndWait = false
+        screenObserver = ScreenObserver(accessibilityReader: accessibility, screenSource: screen, configuration: observation)
+        screen.secureRectsProvider = { [secureRects] in secureRects.rects + passwordManagerRects() }
     }
 
     // MARK: - Session lifecycle
@@ -353,6 +380,8 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         secureRectsTask?.cancel()
         secureRectsTask = nil
         secureRects.update([])
+        listeningTask?.cancel()
+        listeningVolume.giveBackBeforeQuitting()
         if let current {
             await current.stop()
         }
@@ -383,6 +412,15 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             return true
         }
         guard claimed else { return }
+        listeningVolume.recover()
+        let events = await eventBus.subscribe()
+        listeningTask?.cancel()
+        listeningTask = Task { [listeningVolume] in
+            for await event in events {
+                guard case let .stateChanged(state) = event else { continue }
+                if state == .listening { listeningVolume.listeningBegan() } else { listeningVolume.listeningEnded() }
+            }
+        }
         await coordinator.start(monitorVoice: true)
         startSecureRectsRefresh()
     }
@@ -428,8 +466,10 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
                 journal: journal,
                 eventBus: eventBus,
                 userActivity: filteredActivity(),
+                gateContextEnrichmentProvider: SessionGateEnrichment(),
                 diagnostics: { WindowsTrace.log($0) },
-                frontWaiter: WindowsFrontApplicationWaiter()
+                frontWaiter: WindowsFrontApplicationWaiter(),
+                mediaPlayback: CoreAudioPlaybackProbe()
             ),
             configuration: sessionConfiguration(),
             applicationResolver: catalog
@@ -454,7 +494,15 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         fastPathConfig.appAliases["calculator"] = "calc.exe"
         fastPathConfig.appAliases["bloco de notas"] = "notepad.exe"
         fastPathConfig.appAliases["notepad"] = "notepad.exe"
-        let fastPath = FastPathEngine(config: fastPathConfig, appResolver: catalog)
+        fastPathConfig.systemFolders = WindowsApplicationController.systemFolders
+        // "abre o X": a short name that is no installed app opens the site the browsers' history knows by it.
+        let sites = BrowserHistorySites.shared
+        sites.setupFinished()
+        let resolver = DefaultBrowserApplicationResolver(
+            base: catalog, defaultBrowser: WindowsApplicationController.defaultBrowser,
+            knownSite: { sites.site(named: $0) }, firstKnownSitesArrived: { await sites.firstIndexArrived() },
+            isRunning: WindowsApplicationController.isRunning)
+        let fastPath = FastPathEngine(config: fastPathConfig, appResolver: resolver)
 
         let decision = await registry.decisionProvider(requiring: [.decisionChoice, .decisionNoul])
         let generators = await registry.generatorProviders(requiring: [.textGeneration, .streamingOutput])
@@ -485,6 +533,12 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         engine.onPlannerCall = { report in WindowsTrace.log(report.logLine) }
         engine.onDecisionCall = { report in WindowsTrace.log(report.logLine) }
         engine.onSpeculation = { event in WindowsTrace.log(event.logLine) }
+        // The planner is told which of the apps named in the request exist here and whether they are open.
+        engine.citedApplications = CitedApplicationFinder(
+            applications: resolver, openBundleIDs: { WindowsApplicationController.openIdentities() })
+        engine.onScreenIntent = { report in WindowsTrace.log(report.logLine) }
+        engine.onOrdinalGiveUp = { report in WindowsTrace.log(report.logLine) }
+        engine.onStageText = { stage, text in ShortcutTrace.transcripts.record(stage, text) }
         return WindowsInvokedRouter(engine: engine, agent: agentIdentity())
     }
 
@@ -604,6 +658,10 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         }
     }
 
+    /// The settings window's label of the person's own Claude plan, used through their Claude Code.
+    private static let claudeSubscriptionLabel = "Claude (assinatura)"
+    private static let openRouterLabel = "OpenRouter"
+
     private static func boolValue(_ object: [String: Any], _ key: String) -> Bool {
         switch object[key] {
         case let value as Bool: return value
@@ -637,6 +695,12 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             } else if primary.id.rawValue == "quebragalho-anthropic"
                 || (primary.type == .anthropic && primary.baseURL?.host?.lowercased() == "api.quebragalho.dev") {
                 providerType = "QuebraGalho (Anthropic)"
+            } else if primary.type == .claudeCodeSubscription {
+                providerType = Self.claudeSubscriptionLabel
+            } else if primary.baseURL?.host?.lowercased() == "openrouter.ai",
+                      primary.secretRef.map({ $0.name == Self.secretRefName(forProviderLabel: Self.openRouterLabel) }) ?? true {
+                // A key saved before this preset existed lives under the generic type and stays there.
+                providerType = Self.openRouterLabel
             } else {
                 providerType = primary.type.rawValue
             }
@@ -658,6 +722,8 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             "sttEnabled": speech != nil,
             "sttModel": speech?.model ?? "",
             "silentMode": silentMode,
+            "useBrowserHistory": PrivacySettings.isUsingBrowserHistory(),
+            "lowersSound": ListeningVolume.isEnabled(),
         ]
         let hardware = await WindowsHardwareProfileProvider().current()
         let memoryGB = hardware.physicalMemoryBytes / 1_000_000_000
@@ -691,8 +757,21 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             UserDefaults.standard.set(value, forKey: Self.silentModeDefaultsKey)
             await currentSession()?.setSilentMode(value)
         }
+        // Both are read again at every use, so they apply at once.
+        if object["useBrowserHistory"] != nil {
+            PrivacySettings(useBrowserHistory: Self.boolValue(object, "useBrowserHistory")).save()
+        }
+        if object["lowersSound"] != nil {
+            UserDefaults.standard.set(Self.boolValue(object, "lowersSound"), forKey: ListeningVolume.enabledKey)
+        }
         var configuration = (try? configurationStore.load()) ?? ProvidersConfiguration()
         let model = Self.stringValue(object, "model").trimmingCharacters(in: .whitespacesAndNewlines)
+        // Without the person's yes to the risk nothing about the provider changes.
+        let label = Self.stringValue(object, "providerType")
+        if label == Self.claudeSubscriptionLabel, !acceptsClaudeRisk() {
+            uiHost?.settingsSetTestResult(message: ClaudeCodeError.riskNotAccepted.message(), ok: false)
+            return
+        }
         if !model.isEmpty {
             let ref = SecretRef(name: Self.secretRefName(forProviderLabel: Self.stringValue(object, "providerType")))
             let apiKey = Self.stringValue(object, "apiKey").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -708,7 +787,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
                 // Replace whichever managed generator entry was active so
                 // switching presets in Settings never leaves two primaries.
                 configuration.providers.removeAll {
-                    ["primary", "quebragalho", "quebragalho-anthropic"].contains($0.id.rawValue)
+                    ["primary", "quebragalho", "quebragalho-anthropic"].contains($0.id.rawValue) || $0.type == .claudeCodeSubscription
                 }
                 configuration.providers.append(provider)
             }
@@ -716,8 +795,12 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         // Speech-to-text: enabled with a model reuses the primary credential.
         let sttEnabled = Self.boolValue(object, "sttEnabled")
         let sttModel = Self.stringValue(object, "sttModel").trimmingCharacters(in: .whitespacesAndNewlines)
-        configuration.providers.removeAll { $0.type == .openAISpeech && $0.effectiveKind == .speechToText }
-        if sttEnabled, !sttModel.isEmpty {
+        // The Claude plan has no address and no key to lend to speech: a recognizer already set up stays as it is.
+        let keepsSpeech = label == Self.claudeSubscriptionLabel && sttEnabled
+        if !keepsSpeech {
+            configuration.providers.removeAll { $0.type == .openAISpeech && $0.effectiveKind == .speechToText }
+        }
+        if sttEnabled, !sttModel.isEmpty, !keepsSpeech {
             let refName = Self.secretRefName(forProviderLabel: Self.stringValue(object, "providerType"))
             let sttStoredKey = (try? await secrets.secret(for: SecretRef(name: refName))) != nil
             let hasKey = !Self.stringValue(object, "apiKey").isEmpty
@@ -744,6 +827,10 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     public func testConnection(json: String) async {
         guard let data = json.data(using: .utf8),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+        if Self.stringValue(object, "providerType") == Self.claudeSubscriptionLabel, !acceptsClaudeRisk() {
+            uiHost?.settingsSetTestResult(message: ClaudeCodeError.riskNotAccepted.message(), ok: false)
+            return
+        }
         let ref = SecretRef(name: Self.secretRefName(forProviderLabel: Self.stringValue(object, "providerType")))
         let apiKey = Self.stringValue(object, "apiKey").trimmingCharacters(in: .whitespacesAndNewlines)
         let storedKey = (try? await secrets.secret(for: ref)) != nil
@@ -756,6 +843,18 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         uiHost?.settingsSetTestResult(message: report.messagePtBR, ok: report.isSuccess)
     }
 
+    /// The person's yes to using their Claude plan here, asked once, with the notice the Mac app shows. "No" is the default.
+    private func acceptsClaudeRisk() -> Bool {
+        let consent = ClaudeCodeRiskConsent()
+        if consent.isAccepted { return true }
+        let text = ClaudeCodeRiskNotice.body() + "\n\n" + ClaudeCodeRiskNotice.acceptButton() + "?"
+        let answer = MessageBoxW(nil, wideString(text), wideString(ClaudeCodeRiskNotice.title()),
+                                 UINT(MB_YESNO) | UINT(MB_ICONWARNING) | UINT(MB_DEFBUTTON2) | UINT(MB_SETFOREGROUND) | UINT(MB_TOPMOST))
+        guard answer == IDYES else { return false }
+        consent.accept()
+        return true
+    }
+
     /// Secret reference for the provider selected in the settings window.
     /// QuebraGalho presets use the canonical preset refs (also mapped by
     /// `EnvironmentSecretStore`); other types keep the legacy
@@ -764,6 +863,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         switch label {
         case "QuebraGalho": return "provider.quebragalho.apiKey"
         case "QuebraGalho (Anthropic)": return "provider.quebragalho-anthropic.apiKey"
+        case openRouterLabel: return "provider.openrouter.apiKey"
         default:
             let type = ConfiguredProviderType(rawValue: label) ?? .openAICompatible
             return "provider.\(type.rawValue.lowercased()).apikey"
@@ -794,6 +894,8 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             if let parsedBaseURL, parsedBaseURL.scheme != nil { provider.baseURL = parsedBaseURL }
             provider.secretRef = hasKey ? ref : nil
             return (provider, ref)
+        case Self.claudeSubscriptionLabel:
+            return (.claudeCodeSubscription(model: model, priority: 85), ref)
         default:
             let providerType = ConfiguredProviderType(rawValue: label) ?? .openAICompatible
             let provider = ConfiguredProvider(

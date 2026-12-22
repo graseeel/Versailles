@@ -1,5 +1,6 @@
 import AppKit
 import Testing
+import VersaillesRuntime
 @testable import VersaillesMac
 
 private let aquaSessionAvailable: Bool = {
@@ -111,7 +112,7 @@ struct AppShellShortcutRulesTests {
         for (code, flags) in cases {
             #expect(ShortcutRules.evaluate(keyCode: code, flags: flags) == .refused(.needsModifier))
         }
-        #expect(ShortcutRules.Refusal.needsModifier.message.contains("F1 a F20"))
+        #expect(ShortcutRules.Refusal.needsModifier.message.contains(appText("F1 a F20", "F1 to F20")))
     }
 
     @Test func reservedSystemShortcutsAreRefused() {
@@ -124,7 +125,7 @@ struct AppShellShortcutRulesTests {
         for (code, flags) in reserved {
             #expect(ShortcutRules.evaluate(keyCode: code, flags: flags) == .refused(.reserved), "\(code) \(flags)")
         }
-        #expect(ShortcutRules.Refusal.reserved.message.contains("reservado"))
+        #expect(ShortcutRules.Refusal.reserved.message.contains(appText("reservado", "reserves")))
         // Only the exact combination is reserved.
         #expect(ShortcutRules.evaluate(keyCode: Key.space, flags: [.command, .shift]) == .accepted("Shift+Command+Space"))
         #expect(ShortcutRules.evaluate(keyCode: Key.q, flags: [.option]) == .accepted("Option+Q"))
@@ -171,12 +172,12 @@ struct AppShellShortcutRulesTests {
     }
 
     @Test func voiceOverSpeaksTheShortcutInWords() {
-        #expect(ShortcutStrings.idleLabel(current: "Option+Space") == "Atalho atual: Option Espaço")
+        #expect(ShortcutStrings.idleLabel(current: "Option+Space") == appText("Atalho atual: Option Espaço", "Current shortcut: Option Space"))
         #expect(ShortcutRules.spoken("Command+Shift+V") == "Command Shift V")
         #expect(ShortcutRules.spoken("Ctrl+Opt+F5") == "Control Option F5")
         #expect(ShortcutRules.spoken("function+ctrl") == "Fn Control")
-        #expect(ShortcutStrings.idleHint == "Clique para gravar um novo")
-        #expect(ShortcutStrings.recordingLabel == "Gravando atalho")
+        #expect(ShortcutStrings.idleHint == appText("Clique para gravar um novo", "Click to record a new one"))
+        #expect(ShortcutStrings.recordingLabel == appText("Gravando atalho", "Recording shortcut"))
     }
 }
 
@@ -232,7 +233,7 @@ struct AppShellShortcutRecorderTests {
         #expect(h.log == ["suspend", "resume", "apply"])
         #expect(h.recorder.phase == .idle)
         #expect(h.recorder.warning == nil)
-        #expect(h.spoken == ["Gravando atalho"])
+        #expect(h.spoken == [appText("Gravando atalho", "Recording shortcut")])
     }
 
     @Test func functionKeyAloneCompletesTheRecording() async throws {
@@ -307,7 +308,7 @@ struct AppShellShortcutRecorderTests {
         _ = h.recorder.consume(try flagsChanged(Key.controlKey, [.control]))
         _ = h.recorder.consume(try flagsChanged(Key.optionKey, [.control, .option]))
         _ = h.recorder.consume(try keyDown(Key.space, [.control, .option]))
-        #expect(h.recorder.liveKeys == ["⌃", "⌥", "Espaço"])
+        #expect(h.recorder.liveKeys == ["⌃", "⌥", ShortcutRules.space])
         #expect(h.recorder.pressedKey == "Space")
     }
 
@@ -424,7 +425,7 @@ struct AppShellShortcutRecorderTests {
         try h.hold([[.function], [.function, .control], []])
         await h.recorder.settle()
         let notice = try #require(h.recorder.notice)
-        #expect(notice.contains("emojis") && notice.contains("Ajustes do Sistema › Teclado"))
+        #expect(notice.contains(appText("emojis", "emoji")) && notice.contains(appText("Ajustes do Sistema › Teclado", "System Settings › Keyboard")))
         #expect(h.spoken.last == notice)
         h.recorder.refreshNotice(for: "Option+Space")
         #expect(h.recorder.notice == nil)
@@ -438,10 +439,10 @@ struct AppShellShortcutRecorderTests {
         h.recorder.start(window: nil, held: [])
         _ = h.recorder.consume(try keyDown(Key.v, [.control, .option]))
         await h.recorder.settle()
-        #expect(h.recorder.warning == "Esse atalho já está em uso por outro app")
+        #expect(h.recorder.warning == appText("Esse atalho já está em uso por outro app", "Another app is already using that shortcut"))
         #expect(h.log == ["suspend", "resume", "apply"])
         #expect(h.recorder.phase == .idle)
-        #expect(h.spoken.last == "Esse atalho já está em uso por outro app")
+        #expect(h.spoken.last == appText("Esse atalho já está em uso por outro app", "Another app is already using that shortcut"))
     }
 
     @Test func otherApplyFailuresGetTheirOwnMessage() async throws {
@@ -468,12 +469,12 @@ struct AppShellShortcutRecorderTests {
         let h = Harness()
         h.recorder.start(window: nil, held: [])
         _ = h.recorder.consume(try keyDown(Key.v))
-        #expect(h.spoken == ["Gravando atalho", ShortcutRules.Refusal.needsModifier.message])
+        #expect(h.spoken == [appText("Gravando atalho", "Recording shortcut"), ShortcutRules.Refusal.needsModifier.message])
         h.recorder.cancel()
         #expect(h.recorder.phase == .idle)
         #expect(h.recorder.editorWarning == nil)
         #expect(h.recorder.warning == nil)
-        #expect(h.spoken == ["Gravando atalho", ShortcutRules.Refusal.needsModifier.message])
+        #expect(h.spoken == [appText("Gravando atalho", "Recording shortcut"), ShortcutRules.Refusal.needsModifier.message])
     }
 
     /// A warning that outlives the attempt is still announced once on cancel, even after a refusal.
@@ -484,7 +485,7 @@ struct AppShellShortcutRecorderTests {
         _ = h.recorder.consume(try keyDown(Key.space, [.command]))
         h.recorder.cancel()
         #expect(h.recorder.editorWarning == ShortcutRules.Refusal.previousLost.message)
-        #expect(h.spoken == ["Gravando atalho", ShortcutRules.Refusal.reserved.message,
+        #expect(h.spoken == [appText("Gravando atalho", "Recording shortcut"), ShortcutRules.Refusal.reserved.message,
                              ShortcutRules.Refusal.previousLost.message])
     }
 
@@ -515,7 +516,7 @@ struct AppShellShortcutRecorderTests {
         window.isReleasedWhenClosed = false
         h.recorder.start(window: window, held: [])
         NotificationCenter.default.post(name: NSWindow.willCloseNotification, object: window)
-        for _ in 0..<20 where h.recorder.isRecording { await Task.yield() }
+        await pollWhile(every: .milliseconds(1)) { h.recorder.isRecording }
         #expect(h.recorder.phase == .idle)
         #expect(h.log == ["suspend", "resume"])
     }
@@ -527,7 +528,7 @@ struct AppShellShortcutRecorderTests {
         window.isReleasedWhenClosed = false
         h.recorder.start(window: window, held: [])
         NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
-        for _ in 0..<20 where h.recorder.isRecording { await Task.yield() }
+        await pollWhile(every: .milliseconds(1)) { h.recorder.isRecording }
         #expect(h.log == ["suspend", "resume"])
     }
 
@@ -645,7 +646,7 @@ struct AppShellGlobalShortcutSuspensionTests {
         recorder.start(window: nil, held: [])
         _ = recorder.consume(try keyDown(0x28, [.control, .option, .command]))   // K
         await recorder.settle()
-        #expect(recorder.warning == "Esse atalho já está em uso por outro app")
+        #expect(recorder.warning == appText("Esse atalho já está em uso por outro app", "Another app is already using that shortcut"))
         #expect(global.value == "Ctrl+Opt+Cmd+J" && !global.isSuspended)
     }
 

@@ -1,4 +1,5 @@
 import Foundation
+import VersaillesRuntime
 
 /// What macOS does when Fn (🌐) is pressed on its own: System Settings › Keyboard › "Press 🌐 key to".
 /// Read only. Versailles explains the conflict and never changes the setting.
@@ -23,16 +24,18 @@ enum FnKeyUsage: Equatable {
         return FnKeyUsage(preference: CFPreferencesCopyAppValue("AppleFnUsageType" as CFString, domain) as? Int)
     }
 
-    /// Shown with a shortcut that uses Fn. Menu names match macOS in pt-BR.
+    /// Shown with a shortcut that uses Fn. Menu names match macOS.
     var notice: String? {
         let conflict: String
         switch self {
         case .nothing: return nil
-        case .inputSource: conflict = "O macOS usa a tecla 🌐 (Fn) para alterar o layout de teclado."
-        case .emoji: conflict = "O macOS usa a tecla 🌐 (Fn) para mostrar emojis e símbolos."
-        case .dictation: conflict = "O macOS usa a tecla 🌐 (Fn) duas vezes para iniciar o ditado."
-        case .unknown: conflict = "O macOS pode usar a tecla 🌐 (Fn) para emojis, ditado ou troca de idioma."
+        case .inputSource: conflict = appText("O macOS usa a tecla 🌐 (Fn) para alterar o layout de teclado.", "macOS uses the 🌐 (Fn) key to change the input source.")
+        case .emoji: conflict = appText("O macOS usa a tecla 🌐 (Fn) para mostrar emojis e símbolos.", "macOS uses the 🌐 (Fn) key to show emoji and symbols.")
+        case .dictation: conflict = appText("O macOS usa a tecla 🌐 (Fn) duas vezes para iniciar o ditado.", "macOS uses the 🌐 (Fn) key pressed twice to start Dictation.")
+        case .unknown: conflict = appText("O macOS pode usar a tecla 🌐 (Fn) para emojis, ditado ou troca de idioma.", "macOS may use the 🌐 (Fn) key for emoji, Dictation, or switching languages.")
         }
-        return conflict + " Se atrapalhar, abra Ajustes do Sistema › Teclado e, em “Pressionar a tecla 🌐 para”, escolha “Não Fazer Nada”."
+        return conflict + appText(
+            " Se atrapalhar, abra Ajustes do Sistema › Teclado e, em “Pressionar a tecla 🌐 para”, escolha “Não Fazer Nada”.",
+            " If it gets in the way, open System Settings › Keyboard and, under “Press 🌐 key to”, choose “Do Nothing”.")
     }
 }

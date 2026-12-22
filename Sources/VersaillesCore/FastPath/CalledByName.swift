@@ -1,0 +1,387 @@
+import Foundation
+
+/// Whether a sentence that starts with the assistant's name talks **to** it or **about** it.
+///
+/// "Versailles, abre as Notas" and "Versailles qual a previsão do tempo" are requests; "Versailles recebeu dez milhões de
+/// visitantes" and "Versailles, a antiga residência dos reis, …" are talk about the palace. The words after the name
+/// decide, by grammar: a request opens with an imperative, a question, or the person's own wish; a statement goes on
+/// with a verb that has the name for its subject, or with what the name is. In doubt it is no request: saying it again
+/// costs less than obeying a documentary.
+///
+/// Known limit: in Portuguese "mostra" is both "show me" and "shows". A verb the assistant is asked for every day counts
+/// as an order unless what follows is a timetable ("abre às nove").
+public enum CalledByName {
+    public enum Reading: Hashable, Sendable {
+        /// Said to the assistant.
+        case request
+        /// Said about the name: more words will not change it.
+        case about
+        /// Neither shows, yet.
+        case unclear
+    }
+
+    /// Reads `rest`, the words after the name. `paused`: a comma or another pause mark separates them from it.
+    public static func reading(of rest: String, paused: Bool) -> Reading {
+        let asks = rest.contains("?")
+        let hasComma = rest.dropLast().contains(",")
+        var words = Self.words(rest)
+        while let word = words.first {
+            if word == "por", words.dropFirst().first == "favor" { words.removeFirst(2) } else if courtesy.contains(word) {
+                words.removeFirst()
+            } else { break }
+        }
+        guard let first = words.first else { return .request }
+        let next = words.count > 1 ? words[1] : ""
+
+        if isAboutTheScreenOrTheMac(words) || asksAboutSomebody(words, paused: paused, asks: asks) { return .request }
+        if opensWish(words) || opensQuestion(words, paused: paused, asks: asks) || opensCommandWithoutVerb(words, paused: paused) {
+            return .request
+        }
+        if imperatives.contains(first) {
+            return !asks && (tells(words) || isWhatThePlaceDoes(words)) ? .about : .request
+        }
+        if paused, asks { return .request }
+        // "Versailles, a antiga residência…", "Versailles, símbolo do poder, …".
+        if paused {
+            if ["nao", "don't", "dont"].contains(first), imperatives.contains(next) { return .request }
+            return isUnknownImperative(first, before: next) && !hasComma ? .request : .unclear
+        }
+        // "dá pra…", "tem como…": the verb that settles it is still to come.
+        if (first == "da" && ["pra", "para"].contains(next)) || (first == "tem" && next == "como") { return .unclear }
+        if subjectFollowers.contains(first) || isPast(first) { return .about }
+        return .unclear
+    }
+
+    /// Requests that name a thing of this Mac, or of the day, and no verb: "battery level", "modo não perturbe", "brightness
+    /// down", "e o tempo amanhã", "any new emails", "lembrete pra regar as plantas".
+    private static func isAboutTheScreenOrTheMac(_ words: [String]) -> Bool {
+        var rest = words[...]
+        if ["e", "and", "any", "algum", "alguma", "o", "a", "the", "what", "about", "new", "novo", "nova", "novos", "novas", "tem"].contains(rest.first ?? ""),
+           rest.count > 1 {
+            let opened = rest.first ?? ""
+            rest = rest.drop { ["e", "and", "any", "algum", "alguma", "o", "a", "the", "what", "about", "new", "novo", "nova", "novos", "novas", "tem"].contains($0) }
+            // "a agenda do palácio" is the palace's; "e a agenda de hoje" asks.
+            if ["o", "a", "the"].contains(opened), rest.count != 1 { return false }
+        }
+        guard let first = rest.first, macNouns.contains(first), words.count <= 8 else { return false }
+        return !rest.dropFirst().contains { isPast($0) || subjectVerbs.contains($0) }
+    }
+
+    /// Verbs that make the noun before them the subject of a statement.
+    private static let subjectVerbs: Set<String> = ["is", "are", "was", "were", "has", "foi", "era", "sao", "tem", "fica"]
+    private static let macNouns: Set<String> = [
+        "battery", "bateria", "volume", "brightness", "brilho", "modo", "mode", "lembrete", "reminder", "alarme", "alarm", "timer", "cronometro",
+        "wifi", "wi-fi", "bluetooth", "weather", "clima", "tempo", "previsao", "forecast", "noticias", "news", "agenda", "calendario", "calendar",
+        "screenshot", "email", "emails", "e-mail", "e-mails", "mail", "mensagem", "mensagens", "message", "messages", "notificacoes", "notifications",
+        "dolar", "euro", "placar", "score", "cotacao", "tela", "screen", "microfone", "microphone", "dark",
+    ]
+
+    /// A question about somebody or something with no question word in front: "o Paulo já confirmou presença?", "já chegou o
+    /// e-mail da Ana", "did Marcus write back". After a pause an article goes on about the name ("Versailles, a residência que
+    /// abrigou…"), so only a question mark tells it apart.
+    private static func asksAboutSomebody(_ words: [String], paused: Bool, asks: Bool) -> Bool {
+        let first = words[0], next = words.count > 1 ? words[1] : "", third = words.count > 2 ? words[2] : ""
+        if ["cade", "kd"].contains(first) { return !next.isEmpty }
+        if first == "did" { return words.count > 2 && !["not", "indeed", "eventually", "so", "much", "little"].contains(next) }
+        // The subject comes after the verb, so it is not the name.
+        if first == "ja" || first == "ainda", arrivals.contains(next) {
+            return ["o", "a", "os", "as", "algum", "alguma", "meu", "minha", "meus", "minhas", "alguem", "um", "uma"].contains(third)
+        }
+        guard ["o", "a", "os", "as"].contains(first), words.count > 2 else { return false }
+        if asks { return true }
+        return !paused && words.dropFirst(2).prefix(2).contains { isPast($0) && !["era", "foi"].contains($0) } && !words.contains("que")
+    }
+
+    private static let arrivals: Set<String> = [
+        "chegou", "chegaram", "saiu", "sairam", "caiu", "cairam", "veio", "vieram", "terminou", "terminaram", "acabou", "acabaram", "comecou",
+        "comecaram", "respondeu", "responderam", "baixou", "carregou",
+    ]
+
+    /// An order in form that says what the palace, the town or the team does: in Portuguese the third person is written the
+    /// same. What it does it to belongs to such a place, or the sentence says to the world, why or since when, as news do.
+    private static func isWhatThePlaceDoes(_ words: [String]) -> Bool {
+        let rest = words.dropFirst()
+        guard let last = words[0].last, last == "a" || last == "e", !rest.isEmpty,
+              Set(rest).isDisjoint(with: forTheAssistant) else { return false }
+        if searches.contains(words[0]) { return false }
+        if !Set(rest).isDisjoint(with: placeNouns) { return true }
+        let joined = " " + rest.joined(separator: " ") + " "
+        return newsTurns.contains { joined.contains(" \($0) ") }
+    }
+
+    /// Words of somebody who asks for something, or of a thing on this Mac.
+    private static let forTheAssistant: Set<String> = [
+        "me", "mim", "meu", "minha", "meus", "minhas", "aqui", "isso", "esse", "essa", "esses", "essas", "este", "esta", "arquivo", "arquivos",
+        "pasta", "pastas", "nota", "notas", "foto", "fotos", "documento", "documentos", "planilha", "site", "pagina", "aba", "janela", "app",
+        "aplicativo", "mensagem", "e-mail", "email", "video", "musica", "texto", "linha", "tela", "link", "lista", "lembrete", "reuniao", "google",
+        "youtube", "wikipedia", "safari", "maps",
+    ]
+    private static let searches: Set<String> = [
+        "pesquisa", "pesquise", "procura", "procure", "busca", "busque", "acha", "ache", "explica", "explique", "resume", "resuma", "traduz",
+        "traduza", "lista", "liste", "calcula", "calcule", "anota", "anote", "toca", "toque",
+    ]
+    private static let placeNouns: Set<String> = [
+        "palacio", "castelo", "jardim", "jardins", "parque", "visitante", "visitantes", "turista", "turistas", "publico", "exposicao", "exposicoes",
+        "restauro", "restauracao", "obra", "obras", "quadro", "quadros", "tapecaria", "tapecarias", "estatua", "estatuas", "escultura", "esculturas",
+        "fonte", "fontes", "rei", "reis", "rainha", "nobreza", "corte", "museu", "leilao", "seculo", "torcida", "torcedores", "jogador", "atacante",
+        "zagueiro", "goleiro", "tecnico", "elenco", "time", "gol", "gols", "campeonato", "lideranca", "temporada", "rodada", "partida", "tratado",
+        "patrimonio", "franca", "frances", "francesa", "franceses", "paris", "prefeitura", "moradores", "bilheteria", "cerimonia", "galeria",
+        "espelhos", "salao", "saloes", "portoes", "monumento",
+    ]
+    private static let newsTurns: [String] = [
+        "ao mundo", "a partir de", "por causa", "em leilao", "da sua historia", "de sua historia", "sua historia", "apos", "pela primeira vez",
+        "ao publico", "de novo as portas", "preco da entrada", "precos da entrada",
+    ]
+
+    /// Whether `text`, heard after the name, only goes on telling about it ("recebeu dez milhões de visitantes"): its
+    /// first word is a verb in the past and nothing is asked.
+    public static func tellsAboutTheName(_ text: String) -> Bool {
+        guard !text.contains("?"), let first = words(text).first else { return false }
+        return isPast(first) && !imperatives.contains(first)
+    }
+
+    /// Whether `text`, said without the name, opens with an order for something to be done: "manda um oi pra Ana", but
+    /// not "abre às nove da manhã", nor "olha só que legal", whose verb only calls for attention.
+    public static func opensWithAnOrder(_ text: String) -> Bool {
+        let words = Array(Self.words(text).drop(while: courtesy.contains))
+        guard let first = words.first, words.count > 1, imperatives.contains(first), !attention.contains(first) else { return false }
+        return !tells(words)
+    }
+
+    /// Verbs that ask for attention or time, or keep a conversation going, more often than for something to be done.
+    private static let attention: Set<String> = [
+        "olha", "olhe", "ve", "veja", "vai", "va", "diz", "diga", "fala", "fale", "conta", "conte", "espera", "espere", "chega", "segue",
+        "siga", "aguenta", "continua", "continue", "deixa", "deixe", "lembra", "lembre", "look", "let", "say", "tell", "wait", "go",
+        "keep", "get", "take", "do", "try", "come", "give", "listen", "watch",
+    ]
+
+    /// An imperative in form that is a statement by what follows: "abre às nove", "vai receber uma mostra", "set the standard".
+    private static func tells(_ words: [String]) -> Bool {
+        let first = words[0], next = words.count > 1 ? words[1] : ""
+        return isTimetable(first, words.dropFirst()) || isStatement(first, words.dropFirst()) || isOldPast(first, next, words)
+    }
+
+    // MARK: - What opens a request
+
+    /// "eu quero ouvir Adele", "me mostra", "você pode abrir", "dá pra fechar", "can you", "I need".
+    private static func opensWish(_ words: [String]) -> Bool {
+        let first = words[0], next = words.count > 1 ? words[1] : "", third = words.count > 2 ? words[2] : ""
+        if ["me", "quero", "queria", "preciso", "gostaria", "vamos", "let's", "lets", "please"].contains(first) { return true }
+        switch first {
+        case "eu": return ["quero", "queria", "preciso", "gostaria", "vou", "posso", "to", "estou", "tenho", "nao"].contains(next)
+        case "i": return ["want", "need", "would", "wanna", "have", "am"].contains(next)
+        case "i'd", "i'm": return true
+        case "voce", "vc": return ["pode", "consegue", "poderia", "sabe", "podia"].contains(next)
+        case "pode", "poderia", "podia", "consegue":
+            return next == "me" || (next.hasSuffix("r") && imperatives.contains(next))
+        case "da": return ["pra", "para"].contains(next) && third.hasSuffix("r")
+        case "tem": return next == "como" ? third.hasSuffix("r") : ["algum", "alguma", "alguem"].contains(next)
+        case "can", "could", "would", "will": return next == "you" || next == "i"
+        default: return false
+        }
+    }
+
+    /// "que horas são", "qual a previsão", "onde fica", "is it going to rain".
+    private static func opensQuestion(_ words: [String], paused: Bool, asks: Bool) -> Bool {
+        let first = words[0], next = words.count > 1 ? words[1] : "", third = words.count > 2 ? words[2] : ""
+        switch first {
+        case "qual", "quais", "quanto", "quanta", "quantos", "quantas", "quem", "what", "what's", "whats", "how", "why":
+            return true
+        case "por", "o": return next == "que"
+        case "que": return ["horas", "hora", "dia", "data", "mes", "ano", "temperatura", "musica", "filme"].contains(next)
+        case "onde", "quando", "como", "when", "where":
+            // "Versailles, onde viveu Luís XIV" is a relative clause.
+            return asks || next == "did" || (["was", "were"].contains(next) && ["i", "my", "it", "the", "we", "you"].contains(third))
+                || ["fica", "ficam", "esta", "estao", "e", "se", "faco", "faz", "eu", "encontro", "vai", "is", "are", "do",
+                            "does", "can", "will"].contains(next)
+        case "is", "are", "do", "does", "will", "am", "was":
+            return ["it", "there", "i", "you", "my", "we", "anyone", "they"].contains(next)
+        // "será que vai chover" asks; "será palco de uma cúpula" tells.
+        case "sera": return next == "que"
+        // Somebody is speaking to it about themselves: "tá me ouvindo", "está me vendo".
+        case "ta", "esta", "tas", "estas": return next == "me"
+        // "who won the game". After a pause it goes on about the name: "Versailles, who lost two to nil, …".
+        case "who": return asks || (!paused && !next.isEmpty)
+        case "which": return asks
+        default: return false
+        }
+    }
+
+    /// Requests with no verb: "nova aba", "tela cheia", "de novo", "próxima", "para".
+    private static func opensCommandWithoutVerb(_ words: [String], paused: Bool) -> Bool {
+        let joined = words.joined(separator: " ")
+        if words.count <= 3, let first = words.first, bareCommands.contains(first) { return true }
+        if joined == "de novo" || joined == "mais uma vez" || joined == "outra vez" { return true }
+        return NewItemRequest.match(ArraySlice(words)) != nil || MediaCommands.startsWithIntent(words: words)
+            || MediaCommands.isMediaPause(words: words) || StopPhrases.isBarePause(normalized: joined, config: .default)
+            || (paused && StopPhrases.isStop(normalized: joined, config: .default))
+    }
+
+    /// With a pause after the name, a verb nobody listed: "Versailles, desfragmenta o disco", "Versailles, compress this
+    /// folder". What it does is a thing pointed at, so a word that only says what the name is never fits ("Versailles,
+    /// cidade da França").
+    private static func isUnknownImperative(_ word: String, before next: String) -> Bool {
+        guard word.count > 3, !functionWords.contains(word), !isPast(word) else { return false }
+        if ["o", "a", "os", "as", "esse", "essa", "este", "esta", "isso", "meu", "minha", "meus", "minhas",
+            "tudo"].contains(next) {
+            // "-dade" only makes nouns: "Versailles, cidade a oeste de Paris".
+            return (word.hasSuffix("a") || word.hasSuffix("e")) && !word.hasSuffix("dade")
+        }
+        return ["the", "this", "that", "these", "my", "all", "it"].contains(next)
+            && (!word.hasSuffix("s") || word.hasSuffix("ss")) && !word.hasSuffix("ly") && !word.hasSuffix("ing")
+    }
+
+    // MARK: - What makes it the subject
+
+    /// "abre às nove", "fecha às segundas", "abre todos os dias", "toca no domingo": the third person of a timetable.
+    /// Only for the verbs a place is the subject of, in the form both readings share.
+    private static func isTimetable(_ verb: String, _ rest: ArraySlice<String>) -> Bool {
+        guard ["abre", "fecha", "encerra", "comeca", "toca", "funciona", "para", "vai", "volta", "muda"].contains(verb) else {
+            return false
+        }
+        let words = Array(rest)
+        return words.indices.contains { index in
+            let next = index + 1 < words.count ? words[index + 1] : ""
+            switch words[index] {
+            case "as", "aos", "das", "em", "no", "na", "nos", "nas", "de", "desde", "ate", "ao":
+                return isTime(next) || next == "publico"
+            case "durante": return index == 0
+            case "todos", "todas": return ["os", "as"].contains(next) && index + 2 < words.count && isTime(words[index + 2])
+            case "diariamente", "sempre", "somente", "apenas": return index == 0
+            default: return false
+            }
+        }
+    }
+
+    /// The same form with what only a statement puts after it: "vai receber uma mostra", "volta a cobrar entrada", "conta
+    /// com 700 quartos", "passa por reforma", "vira museu", "continua fechado".
+    private static func isStatement(_ verb: String, _ rest: ArraySlice<String>) -> Bool {
+        let next = rest.first ?? "", after = rest.dropFirst().first ?? ""
+        switch verb {
+        case "vai": return next.count > 3 && next.hasSuffix("r")
+        case "volta", "comeca", "chega", "continua", "passa", "ajuda":
+            if next == "a", after.count > 2, after.hasSuffix("r") { return true }
+            if verb == "passa" { return next == "por" }
+            if verb == "chega" { return ["a", "ao", "aos"].contains(next) }
+            return verb == "continua" && (next.hasSuffix("ado") || next.hasSuffix("ido") || ["aberto", "sendo"].contains(next))
+        case "segue": return next.hasSuffix("ado") || next.hasSuffix("ido") || ["aberto", "sendo"].contains(next)
+        case "conta": return next == "com"
+        case "vira": return !next.isEmpty && !["a", "o", "as", "os", "para", "pra", "essa", "esse", "de"].contains(next)
+        default: return false
+        }
+    }
+
+    private static func isTime(_ word: String) -> Bool {
+        word.first?.isNumber == true || times.contains(word)
+    }
+
+    /// English verbs whose past is written like the order: "Versailles set the standard", "put France on the map".
+    private static func isOldPast(_ verb: String, _ next: String, _ words: [String]) -> Bool {
+        guard ["set", "put", "let", "cut", "hit"].contains(verb) else { return false }
+        if verb == "let" { return next != "me" }
+        return !["a", "an", "my", "it", "this", "that"].contains(next) && !words.contains("to")
+    }
+
+    /// A verb in the past or the imperfect, third person: "recebeu", "virou", "custaram", "abrigava", "opened".
+    private static func isPast(_ word: String) -> Bool {
+        if irregularPast.contains(word) { return true }
+        guard word.count >= 4, !notPast.contains(word) else { return false }
+        return ["ou", "eu", "iu", "aram", "eram", "iram", "ava", "avam"].contains(where: word.hasSuffix)
+            || (word.count >= 5 && word.hasSuffix("ed"))
+    }
+
+    /// Words in lowercase, without accents, an apostrophe kept inside ("let's").
+    static func words(_ text: String) -> [String] {
+        text.replacingOccurrences(of: "\u{2019}", with: "'")
+            .split(whereSeparator: { !$0.isLetter && !$0.isNumber && $0 != "'" && $0 != "-" })
+            .map { $0.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil) }
+    }
+
+    // MARK: - Words
+
+    /// Said before a request without being part of it, or before a statement ("hoje abre às nove").
+    private static let courtesy: Set<String> = [
+        "agora", "entao", "ai", "hoje", "ok", "ei", "oi", "now", "so", "just", "rapido", "bom",
+        "socorro", "actually",
+    ]
+    private static let bareCommands: Set<String> = [
+        "proxima", "proximo", "anterior", "mais", "next", "previous", "again", "repeat", "zoom", "undo", "redo", "mute",
+    ]
+    /// Right after the name with no pause, these have it for their subject or describe it.
+    private static let subjectFollowers: Set<String> = [
+        "e", "foi", "era", "sera", "fica", "ficou", "ficava", "tem", "tinha", "teve", "esta", "estava", "de", "do", "da",
+        "dos", "das", "no", "na", "nos", "nas", "em", "que", "ou", "tambem", "nao", "ja", "ainda", "nunca", "sempre", "com",
+        "is", "was", "has", "had", "isn't", "wasn't", "of", "in", "that", "which", "who", "and", "or", "too", "will", "can",
+        "must", "may", "might", "does", "doesn't", "never", "always", "also", "still", "at", "on", "with", "itself",
+    ]
+    private static let irregularPast: Set<String> = [
+        "deu", "viu", "leu", "fez", "veio", "quis", "pos", "trouxe", "disse", "teve", "foi", "era", "serviu",
+        "became", "began", "stood", "took", "gave", "went", "came", "saw", "grew", "kept", "made", "lost", "won", "held",
+        "cost", "drew", "fell", "rose", "sat", "got", "was", "were", "had",
+    ]
+    private static let notPast: Set<String> = [
+        "need", "feed", "speed", "embed", "seed", "indeed", "museu", "ateu", "chapeu", "europeu", "estou", "trava", "lava",
+        "oitava", "brava",
+    ]
+    /// Closed classes, never a verb the person orders.
+    private static let functionWords: Set<String> = [
+        "once", "then", "when", "where", "while", "with", "under", "over", "near", "inside", "outside", "like", "unlike",
+        "from", "into", "after", "before", "since", "until", "despite", "during", "behind", "beside", "besides", "through",
+        "both", "even", "half", "home", "perhaps", "because", "although", "though", "above", "below", "around", "across",
+        "entre", "sobre", "para", "contra", "durante", "onde", "embora", "hoje", "ontem", "agora", "toda", "este", "esta",
+        "esse", "essa", "aquela", "aquele", "sede", "obra", "casa", "antiga", "grande",
+    ]
+    private static let times: Set<String> = [
+        "uma", "duas", "tres", "quatro", "cinco", "seis", "sete", "oito", "nove", "dez", "onze", "doze", "meio-dia", "meia-noite",
+        "segunda", "terca", "quarta", "quinta", "sexta", "sabado", "domingo", "segundas", "tercas", "quartas", "quintas",
+        "sextas", "sabados", "domingos", "segunda-feira", "terca-feira", "quarta-feira", "quinta-feira", "sexta-feira",
+        "segundas-feiras", "janeiro", "fevereiro", "marco", "abril", "maio", "junho", "julho", "agosto", "setembro",
+        "outubro", "novembro", "dezembro", "verao", "inverno", "outono", "primavera", "dia", "dias", "ano", "anos", "seculo",
+        "feriados", "semana", "semanas", "manhas", "tardes", "noites", "fins",
+    ]
+
+    /// Verbs the assistant is asked for, in every form of the order. A form of a verb, never a sentence.
+    static let imperatives: Set<String> = {
+        let regular = ActionVerbs.forms([
+            "abrir", "fechar", "rolar", "clicar", "digitar", "escrever", "pressionar", "apertar", "salvar", "imprimir",
+            "minimizar", "maximizar", "selecionar", "voltar", "avancar", "recarregar", "atualizar", "aumentar", "diminuir",
+            "abaixar", "baixar", "tirar", "colar", "copiar", "recortar", "mandar", "enviar", "encaminhar", "responder",
+            "lembrar", "criar", "ligar", "desligar", "ativar", "desativar", "reiniciar", "organizar", "resumir", "contar",
+            "arrastar", "procurar", "falar", "repetir", "achar", "encontrar", "pesquisar", "buscar", "tocar", "colocar",
+            "botar", "entrar", "acessar", "mostrar", "pular", "pausar", "despausar", "continuar", "parar", "cancelar",
+            "apagar", "excluir", "deletar", "remover", "arquivar", "mover", "renomear", "traduzir", "corrigir", "marcar",
+            "desmarcar", "agendar", "adicionar", "anotar", "ajudar", "explicar", "verificar", "checar", "calcular",
+            "converter", "comparar", "comprar", "pagar", "reservar", "publicar", "postar", "comentar", "compartilhar",
+            "anexar", "trocar", "mudar", "passar", "deixar", "esperar", "olhar", "virar", "conectar", "desconectar",
+            "instalar", "encerrar", "iniciar", "comecar", "terminar", "completar", "preencher", "esvaziar", "limpar",
+            "ordenar", "filtrar", "listar", "gravar", "tentar", "chamar", "avisar", "escutar", "silenciar", "alternar",
+            "travar", "destravar", "bloquear", "puxar", "levar", "guardar", "juntar", "girar", "ampliar", "reduzir", "navegar", "visitar", "assistir",
+            "acordar", "destacar", "sublinhar", "realcar", "esconder", "ocultar", "duplicar", "agrupar", "inserir", "conectar", "emparelhar",
+            "soletrar", "formatar", "alinhar", "centralizar", "cronometrar", "descartar",
+        ])
+        let irregular: Set<String> = [
+            "sobe", "suba", "subir", "desce", "desca", "descer", "le", "leia", "ler", "ve", "veja", "ver", "vai", "va", "ir",
+            "faz", "faca", "fazer", "diz", "diga", "dizer", "poe", "ponha", "por", "sai", "saia", "sair", "desfaz", "desfaca",
+            "desfazer", "refaz", "refaca", "refazer", "ouve", "ouca", "ouvir", "traz", "traga", "trazer", "da", "de", "dar",
+            "mantem", "mantenha", "segue", "siga", "seguir", "sugere", "sugira", "traduz", "traduza", "reduz", "reduza",
+            "pede", "peca", "pedir", "renomeia", "renomeie", "bloqueia", "bloqueie", "confere", "confira", "conferir", "forca", "force", "chega", "cancela", "aguenta",
+        ]
+        let english: Set<String> = [
+            "open", "close", "scroll", "click", "type", "write", "press", "select", "undo", "redo", "reload", "refresh",
+            "go", "turn", "mute", "unmute", "save", "print", "call", "send", "remind", "create", "make", "add", "search",
+            "play", "find", "show", "visit", "enter", "exit", "skip", "jump", "pause", "unpause", "resume", "continue",
+            "stop", "cancel", "delete", "remove", "archive", "move", "rename", "translate", "fix", "correct", "mark",
+            "schedule", "book", "buy", "order", "pay", "reply", "forward", "email", "text", "tell", "read", "give", "get",
+            "help", "explain", "check", "calculate", "convert", "compare", "copy", "paste", "cut", "drag", "drop", "zoom",
+            "minimize", "maximize", "switch", "change", "set", "put", "let", "take", "bring", "keep", "wait", "start",
+            "launch", "run", "quit", "log", "sign", "share", "post", "publish", "attach", "download", "upload", "install",
+            "restart", "shut", "lower", "raise", "increase", "decrease", "summarize", "summarise", "dim", "brighten", "sort", "filter", "list",
+            "look", "watch", "listen", "record", "join", "fill", "clear", "empty", "do", "try", "repeat", "organize",
+            "organise", "note", "draft", "answer", "ask", "say", "speak", "rewind", "navigate", "draw", "count", "define",
+            "lock", "unlock", "spell", "highlight", "underline", "hide", "eject", "connect", "disconnect", "wake", "snooze", "duplicate", "insert",
+            "replace", "crop", "rotate", "resize", "shrink", "enlarge", "export", "import", "pin", "unpin", "shuffle", "silence", "reboot", "bold",
+        ]
+        // Words that are something else far more often: "de" and "por" open what the name is, "da" too.
+        return regular.union(irregular).union(english).subtracting(["de", "da", "por", "ordem", "do"])
+    }()
+}

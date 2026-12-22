@@ -1,0 +1,172 @@
+// Shell and Core Audio questions with one-shot answers: shortcut targets, the
+// default browser, who is playing sound, and the volume of the output in use.
+
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+
+#include "versailles_win_native.h"
+#include "com_ptr.h"
+
+#include <windows.h>
+#include <objbase.h>
+#include <shlobj.h>
+#include <shlwapi.h>
+#include <mmdeviceapi.h>
+#include <audiopolicy.h>
+#include <endpointvolume.h>
+
+#include <cstdlib>
+#include <cstring>
+#include <string>
+
+namespace {
+
+const GUID kClsidMMDeviceEnumerator = {
+    0xBCDE0395, 0xE52F, 0x467C, {0x8E, 0x3D, 0xC4, 0x57, 0x92, 0x91, 0x69, 0x2E}
+};
+// PKEY_AudioEndpoint_FormFactor; no import lib on this toolchain defines it.
+const PROPERTYKEY kFormFactor = {
+    {0x1DA5D803, 0xD492, 0x4EDD, {0x8C, 0x23, 0xE0, 0xC0, 0xFF, 0xEE, 0x7F, 0x0E}}, 0
+};
+
+// Balanced per call: these run on whatever thread asks.
+struct ThreadCOM {
+    const bool owned = SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
+    ~ThreadCOM() { if (owned) CoUninitialize(); }
+};
+
+char* utf8Copy(const wchar_t* text) {
+    if (!text || !*text) return nullptr;
+    const int needed = WideCharToMultiByte(CP_UTF8, 0, text, -1, nullptr, 0, nullptr, nullptr);
+    if (needed <= 1) return nullptr;
+    char* copy = static_cast<char*>(std::malloc(static_cast<size_t>(needed)));
+    if (copy) WideCharToMultiByte(CP_UTF8, 0, text, -1, copy, needed, nullptr, nullptr);
+    return copy;
+}
+
+std::wstring wide(const char* text) {
+    if (!text) return L"";
+    const int needed = MultiByteToWideChar(CP_UTF8, 0, text, -1, nullptr, 0);
+    if (needed <= 1) return L"";
+    std::wstring out(static_cast<size_t>(needed), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, text, -1, out.data(), needed);
+    out.resize(static_cast<size_t>(needed - 1));
+    return out;
+}
+
+bool enumerator(ComPtr<IMMDeviceEnumerator>& out) {
+    return SUCCEEDED(CoCreateInstance(kClsidMMDeviceEnumerator, nullptr, CLSCTX_ALL,
+                                      __uuidof(IMMDeviceEnumerator), ppv(out))) && out;
+}
+
+bool endpointVolume(const char* deviceId, ComPtr<IAudioEndpointVolume>& volume) {
+    ComPtr<IMMDeviceEnumerator> devices;
+    ComPtr<IMMDevice> device;
+    DWORD state = 0;
+    return enumerator(devices) && SUCCEEDED(devices->GetDevice(wide(deviceId).c_str(), device.out())) && device
+        && SUCCEEDED(device->GetState(&state)) && state == DEVICE_STATE_ACTIVE
+        && SUCCEEDED(device->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr, ppv(volume))) && volume;
+}
+
+} // namespace
+
+extern "C" {
+
+char* versailles_win_shortcut_target(const char* path_utf8) {
+    ThreadCOM com;
+    ComPtr<IShellLinkW> link;
+    ComPtr<IPersistFile> file;
+    if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, __uuidof(IShellLinkW), ppv(link))) || !link
+        || FAILED(link->QueryInterface(__uuidof(IPersistFile), ppv(file))) || !file
+        || FAILED(file->Load(wide(path_utf8).c_str(), STGM_READ))) return nullptr;
+    wchar_t arguments[INFOTIPSIZE] = {};
+    // What it opens is more than the program: the shortcut stays the way to open it.
+    if (FAILED(link->GetArguments(arguments, INFOTIPSIZE)) || arguments[0]) return nullptr;
+    wchar_t target[MAX_PATH * 4] = {};
+    if (link->GetPath(target, ARRAYSIZE(target), nullptr, 0) != S_OK) return nullptr;
+    return utf8Copy(target);
+}
+
+char* versailles_win_default_browser(void) {
+    wchar_t path[MAX_PATH * 4] = {};
+    DWORD size = ARRAYSIZE(path);
+    if (FAILED(AssocQueryStringW(ASSOCF_IS_PROTOCOL, ASSOCSTR_EXECUTABLE, L"https", L"open", path, &size))) return nullptr;
+    return utf8Copy(path);
+}
+
+int versailles_win_audio_processes(int capturing, uint32_t* pids, int capacity) {
+    ThreadCOM com;
+    ComPtr<IMMDeviceEnumerator> devices;
+    ComPtr<IMMDeviceCollection> endpoints;
+    UINT count = 0;
+    if (!pids || !enumerator(devices)
+        || FAILED(devices->EnumAudioEndpoints(capturing ? eCapture : eRender, DEVICE_STATE_ACTIVE, endpoints.out())) || !endpoints
+        || FAILED(endpoints->GetCount(&count))) return -1;
+    int found = 0;
+    for (UINT i = 0; i < count; ++i) {
+        ComPtr<IMMDevice> device;
+        ComPtr<IAudioSessionManager2> manager;
+        ComPtr<IAudioSessionEnumerator> sessions;
+        int total = 0;
+        if (FAILED(endpoints->Item(i, device.out())) || !device
+            || FAILED(device->Activate(__uuidof(IAudioSessionManager2), CLSCTX_ALL, nullptr, ppv(manager))) || !manager
+            || FAILED(manager->GetSessionEnumerator(sessions.out())) || !sessions
+            || FAILED(sessions->GetCount(&total))) continue;
+        for (int s = 0; s < total && found < capacity; ++s) {
+            ComPtr<IAudioSessionControl> control;
+            ComPtr<IAudioSessionControl2> details;
+            AudioSessionState state = AudioSessionStateInactive;
+            DWORD pid = 0;
+            if (FAILED(sessions->GetSession(s, control.out())) || !control
+                || FAILED(control->GetState(&state)) || state != AudioSessionStateActive
+                || FAILED(control->QueryInterface(__uuidof(IAudioSessionControl2), ppv(details))) || !details
+                || details->IsSystemSoundsSession() == S_OK
+                || FAILED(details->GetProcessId(&pid)) || pid == 0) continue;
+            pids[found++] = pid;
+        }
+    }
+    return found;
+}
+
+char* versailles_win_output_to_lower(void) {
+    ThreadCOM com;
+    ComPtr<IMMDeviceEnumerator> devices;
+    ComPtr<IMMDevice> device;
+    ComPtr<IPropertyStore> properties;
+    if (!enumerator(devices) || FAILED(devices->GetDefaultAudioEndpoint(eRender, eConsole, device.out())) || !device) return nullptr;
+    if (SUCCEEDED(device->OpenPropertyStore(STGM_READ, properties.out())) && properties) {
+        PROPVARIANT form;
+        PropVariantInit(&form);
+        const bool worn = SUCCEEDED(properties->GetValue(kFormFactor, &form)) && form.vt == VT_UI4
+            && (form.ulVal == Headphones || form.ulVal == Headset || form.ulVal == Handset);
+        PropVariantClear(&form);
+        if (worn) return nullptr;
+    }
+    ComPtr<IAudioEndpointVolume> volume;
+    BOOL muted = FALSE;
+    if (FAILED(device->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr, ppv(volume))) || !volume
+        || FAILED(volume->GetMute(&muted)) || muted) return nullptr;
+    LPWSTR id = nullptr;
+    if (FAILED(device->GetId(&id))) return nullptr;
+    char* copy = utf8Copy(id);
+    CoTaskMemFree(id);
+    return copy;
+}
+
+float versailles_win_output_volume(const char* device_id_utf8) {
+    ThreadCOM com;
+    ComPtr<IAudioEndpointVolume> volume;
+    float level = -1;
+    if (!endpointVolume(device_id_utf8, volume) || FAILED(volume->GetMasterVolumeLevelScalar(&level))) return -1;
+    return level;
+}
+
+int versailles_win_set_output_volume(const char* device_id_utf8, float level) {
+    ThreadCOM com;
+    ComPtr<IAudioEndpointVolume> volume;
+    return level >= 0 && level <= 1 && endpointVolume(device_id_utf8, volume)
+        && SUCCEEDED(volume->SetMasterVolumeLevelScalar(level, nullptr)) ? 1 : 0;
+}
+
+} // extern "C"

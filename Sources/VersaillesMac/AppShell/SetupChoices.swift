@@ -10,32 +10,34 @@ struct PermissionRows: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            ReopenAppRow(model: model)
             ForEach(model.rows, id: \.permission) { item in
                 let granted = item.status == .granted
                 HStack(spacing: 10) {
                     DobraIcon(systemName: granted ? "checkmark.circle.fill" : "circle")
                         .font(.system(size: 19)).foregroundStyle(granted ? Color.green : .secondary)
                         .contentTransition(reduced ? .opacity : .symbolEffect(.replace))
-                        .accessibilityLabel(granted ? "Concedida" : "Pendente")
+                        .accessibilityLabel(granted ? appText("Concedida", "Granted") : appText("Pendente", "Pending"))
                     VStack(alignment: .leading, spacing: 2) {
                         Text(item.title).font(.system(size: 14, weight: .semibold))
-                        Text((item.isRequired ? "" : "Opcional · ") + item.reason).font(.system(size: 12)).foregroundStyle(.secondary)
+                        Text((item.isRequired ? "" : appText("Opcional · ", "Optional · ")) + item.reason).font(.system(size: 12)).foregroundStyle(.secondary)
                         if !granted && item.title != item.panelName {
                             Text(item.panelName).font(.caption).foregroundStyle(Color.setupAccent)
                         }
+                        PermissionHelpText(item: item, asked: model.askedPermissions.contains(item.permission))
                     }.fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
                     if granted {
-                        Text("Concedida").foregroundStyle(.secondary)
+                        Text(appText("Concedida", "Granted")).foregroundStyle(.secondary)
                             .transition(reduced ? .opacity : .scale.combined(with: .opacity))
                     } else {
                         HStack {
                             Button(item.openSettingsLabel) {
-                                Task { await model.flow.openSystemSettings(for: item.permission) }
+                                Task { await model.openSettings(for: item.permission) }
                             }.buttonStyle(.plain).foregroundStyle(Color.setupAccent).accessibilityLabel(item.openSettingsLabel + " · " + item.title)
                             if item.status == .notDetermined || item.status == .unknown {
-                                Button("Solicitar") { model.perform { await model.request(item.permission) } }
-                                    .accessibilityLabel("Solicitar " + item.title)
+                                Button(appText("Solicitar", "Request")) { model.perform { await model.request(item.permission) } }
+                                    .accessibilityLabel(appText("Solicitar ", "Request ") + item.title)
                             }
                         }.fixedSize()
                     }
@@ -45,12 +47,12 @@ struct PermissionRows: View {
                 .animation(reduced ? .easeOut(duration: 0.16) : .spring(response: 0.36, dampingFraction: 0.73),
                            value: granted)
                 .onChange(of: granted) { _, enabled in
-                    if enabled { AccessibilityNotification.Announcement(item.title + " concedida").post() }
+                    if enabled { AccessibilityNotification.Announcement(item.title + appText(" concedida", " granted")).post() }
                 }
                 Divider()
             }
         }
-        if !onboarding { Button("Verificar novamente") { Task { await model.refreshPermissions() } } }
+        if !onboarding { Button(appText("Verificar novamente", "Check Again")) { Task { await model.refreshPermissions() } } }
     }
 }
 
@@ -75,7 +77,7 @@ struct VoiceChoices: View {
                                  use: { model.perform { try await model.choose(.parakeetLocal) } }, remove: control.remove)
                         .disabled(!option.isAvailableNow || control.pendingRemoval)
                         .task { await control.observe() }
-                    if !option.isAvailableNow { Text("Requer um Mac com Apple Silicon e Neural Engine.").font(.caption) }
+                    if !option.isAvailableNow { Text(appText("Requer um Mac com Apple Silicon e Neural Engine.", "Requires a Mac with Apple silicon and the Neural Engine.")).font(.caption) }
                     if VoiceAlwaysReadyRow.isVisible(
                         onboarding: onboarding,
                         selectedEngine: model.state.selectedSpeechEngine,
@@ -108,12 +110,16 @@ struct VoiceChoices: View {
                 }
             }
             if model.state.selectedSpeechEngine == .cloudBYOK {
-                Text("Seu áudio será enviado ao provedor. Adicione e ative OpenAI Speech-to-Text em Provedores.")
+                Text(appText("Seu áudio será enviado ao provedor. Adicione e ative OpenAI Speech-to-Text em Provedores.", "Your audio will be sent to the provider. Add and turn on OpenAI Speech-to-Text in Providers."))
             }
         }
-        Toggle("Modo silencioso · desativar respostas faladas",
+        Toggle(appText("Modo silencioso · desativar respostas faladas", "Silent mode · turn off spoken replies"),
                isOn: Binding(get: { model.silent }, set: model.mute))
-            .accessibilityLabel("Modo silencioso").disabled(model.busy)
+            .accessibilityLabel(appText("Modo silencioso", "Silent mode")).disabled(model.busy)
+        if !onboarding {
+            LowerSoundRow(isOn: model.lowersSound, disabled: model.busy, onChange: model.setLowersSound)
+            ReduceNoiseRow(isOn: model.reduceNoise, disabled: model.busy, onChange: model.setReduceNoise)
+        }
     }
 }
 
@@ -124,19 +130,25 @@ private struct MicrophonePreview: View {
     @State private var listening = false
     @State private var samples = [Double](repeating: 0, count: 48)
     @State private var failed = false
+    // Read once: the level redraws this view many times a second.
+    private static let levelLabel = appText("Nível do microfone", "Microphone level")
+    private static let stopLabel = appText("Parar teste", "Stop Test")
+    private static let testLabel = appText("Testar microfone", "Test Microphone")
+    private static let deniedLabel = appText("Microfone sem permissão", "Microphone not allowed")
+    private static let failedLabel = appText("Não foi possível testar o microfone.", "Couldn't test the microphone.")
 
     var body: some View {
         HStack {
             MareWave(level: samples.suffix(6).max() ?? 0, live: listening && active && !reduced)
                 .frame(height: 68)
-            .accessibilityElement().accessibilityLabel("Nível do microfone")
+            .accessibilityElement().accessibilityLabel(Self.levelLabel)
             .accessibilityValue("\(Int((samples.last ?? 0) * 100))%")
             Spacer()
             if granted {
-                Button(listening ? "Parar teste" : "Testar microfone") { listening.toggle() }
+                Button(listening ? Self.stopLabel : Self.testLabel) { listening.toggle() }
                     .disabled(!active)
             } else {
-                Text("Microfone sem permissão").font(.callout).foregroundStyle(.secondary)
+                Text(Self.deniedLabel).font(.callout).foregroundStyle(.secondary)
             }
         }
         .onChange(of: active && granted) { _, allowed in if !allowed { listening = false } }
@@ -166,7 +178,7 @@ private struct MicrophonePreview: View {
             }
             await input.stop()
         }
-        if failed { Text("Não foi possível testar o microfone.").foregroundStyle(.secondary) }
+        if failed { Text(Self.failedLabel).foregroundStyle(.secondary) }
     }
 }
 
@@ -193,7 +205,7 @@ struct PermissionDial: View {
             }
         }
         .frame(width: 110, height: 110).padding(6)
-        .accessibilityElement().accessibilityLabel("\(count) de 5 permissões concedidas")
+        .accessibilityElement().accessibilityLabel(appText("\(count) de 5 permissões concedidas", "\(count) of 5 permissions granted"))
     }
 }
 

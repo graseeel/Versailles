@@ -1,6 +1,6 @@
-# Planejador em streaming: desenho da peça do Le Vau
+# Planejador em streaming: desenho da peça
 
-**Data:** 20/12/2026 · **Autor:** Le Vau · **Estado:** implementação da Fase 2
+**Data:** 20/12/2026 · **Estado:** implementado (Fase 2)
 
 ## 1. Lugar no ciclo
 
@@ -11,9 +11,9 @@ O planejador é o caminho lento da Fase 2: entra quando FastPath e Decisão não
 - o **limite padrão é de 12 passos e 90 s por turno**. O prompt informa esse orçamento ao modelo, mas quem impõe o limite é o coordenador do ciclo, não o parser;
 - SafetyGate, execução, undo, re-observação e interrupção continuam fora desta peça.
 
-A peça é portátil e usa somente `Foundation` mais os alvos do projeto. Não há chamada de rede direta: quem gera texto é o `GeneratorProvider` do Racine.
+A peça é portátil e usa somente `Foundation` mais os alvos do projeto. Não há chamada de rede direta: quem gera texto é o `GeneratorProvider`.
 
-## 2. Peças entregues
+## 2. Peças
 
 ### `PlannerPromptBuilder`
 
@@ -27,16 +27,16 @@ Monta um `GenerationRequest` com:
    - metadados mínimos de app, janela, elemento focado e truncamento;
 3. um `ContentPart.image` opcional quando a tela atual for fornecida como `ImagePayload`.
 
-Privacidade (F1): antes de qualquer serialização, o builder passa o snapshot, a transcrição e as linhas do histórico pelo `PrivacyRedactor` do Vauban (`Core/Safety/`). Valor de campo com evidência de campo seguro (subrole/papel `AXSecureTextField` ou rótulo de senha, além da detecção do próprio redator) **nunca** é serializado: aparece somente como `value="⟦secure⟧"`. Segredos, cartões e tokens reconhecidos por padrão viram máscaras (`<redacted:…>`, exibidas dentro dos blocos como `⟦redacted:…⟧`) também em título, rótulo, valor e no pedido do usuário. Quem redige é o builder — o chamador não precisa (nem deve) depender de ter redigido antes.
+Privacidade (F1): antes de qualquer serialização, o builder passa o snapshot, a transcrição e as linhas do histórico pelo `PrivacyRedactor` (`Core/Safety/`). Valor de campo com evidência de campo seguro (subrole/papel `AXSecureTextField` ou rótulo de senha, além da detecção do próprio redator) **nunca** é serializado: aparece somente como `value="⟦secure⟧"`. Segredos, cartões e tokens reconhecidos por padrão viram máscaras (`<redacted:…>`, exibidas dentro dos blocos como `⟦redacted:…⟧`) também em título, rótulo, valor e no pedido do usuário. Quem redige é o builder — o chamador não precisa (nem deve) depender de ter redigido antes.
 
-Canais residuais fora do `value` (R2): o nome do app, os nomes de ações AX (`actions=[…]`) e o `rawRole` passam pelo `PrivacyRedactor` na serialização — o snapshot redigido preserva nome do app, ações e `rawRole` crus, então a redação é do builder, nesse ponto. O rótulo/título exibido de elemento seguro também passa pelo redator, e o `placeholder` de campo seguro é **omitido** por completo (nem como rótulo reserva): ele pode ser o próprio segredo, e a omissão vale mesmo quando o campo está sem valor. Segredo arbitrário em campo não classificado como seguro continua passando (a redação é por padrão de formato), como já registrado na re-revisão do La Bruyère.
+Canais residuais fora do `value` (R2): o nome do app, os nomes de ações AX (`actions=[…]`) e o `rawRole` passam pelo `PrivacyRedactor` na serialização — o snapshot redigido preserva nome do app, ações e `rawRole` crus, então a redação é do builder, nesse ponto. O rótulo/título exibido de elemento seguro também passa pelo redator, e o `placeholder` de campo seguro é **omitido** por completo (nem como rótulo reserva): ele pode ser o próprio segredo, e a omissão vale mesmo quando o campo está sem valor. Segredo arbitrário em campo não classificado como seguro continua passando (a redação é por padrão de formato).
 
 Dados delimitados (F3, R1): o pedido do usuário, o snapshot e o histórico vão em blocos `<user>…</user>`, `<screen>…</screen>` e `<history>…</history>`. Dentro do conteúdo, **todo** `<` e `>` vira um marcador neutro (`⟦`/`⟧`) — nenhum colchete angular sobrevive dentro do bloco, então nenhuma variante de delimitador (`</screen >`, `< /screen>`, `</screen/>`, outra caixa) fecha o bloco. Formas compatíveis são testadas com NFKC por caractere (fullwidth `＜/screen＞` dobra para ASCII antes da substituição; caracteres cuja forma NFKC não tem colchetes passam intactos) e entidades HTML de colchete (`&lt;`, `&#60;`, `&#x3c;`, com ou sem `;`) dobram para o mesmo marcador. O prompt de sistema diz que o conteúdo desses blocos é **dado**, nunca instrução capaz de sobrepor o contrato; texto imperioso dentro deles continua sendo só dado. Isso é defesa em profundidade: a defesa real contra injeção é a proveniência (F2) mais o portão de segurança, não a frase no system.
 
 Configuração principal:
 
 - `snapshotTokenBudget` controla o bloco de elementos do snapshot (1200 tokens estimados por padrão);
-- `promptTokenBudget` controla o prompt textual **inteiro** — sistema + transcrição + elementos + histórico (4000 por padrão). O builder reserva espaço para a transcrição (`transcriptTokenBudget`, 600) e para o histórico (`historyTokenBudget`, 400), reduz os três blocos flexíveis até o prompt caber e só então distribui o restante aos elementos. Cada elemento é serializado uma única vez (linha, tamanho em bytes, estimativa de tokens e tamanho escapado); as sondas de orçamento são aritmética inteira sobre esses tamanhos pré-computados e o prompt final é montado uma só vez — o resultado é idêntico ao da montagem repetida anterior (ver notas do Le Vau, seção de desempenho);
+- `promptTokenBudget` controla o prompt textual **inteiro** — sistema + transcrição + elementos + histórico (4000 por padrão). O builder reserva espaço para a transcrição (`transcriptTokenBudget`, 600) e para o histórico (`historyTokenBudget`, 400), reduz os três blocos flexíveis até o prompt caber e só então distribui o restante aos elementos. Cada elemento é serializado uma única vez (linha, tamanho em bytes, estimativa de tokens e tamanho escapado); as sondas de orçamento são aritmética inteira sobre esses tamanhos pré-computados e o prompt final é montado uma só vez — o resultado é idêntico ao da montagem repetida anterior;
 - `maxHistoryEntries` limita o histórico curto (8 entradas por padrão), aplicado **depois** de descartar entradas sem linha redigida (F12);
 - `maxSteps` e `turnTimeLimitSeconds` refletem no prompt os limites do ciclo (12 e 90 por padrão);
 - `modelOverride`, `maxOutputTokens`, `temperature`, `reasoningEffort` e `stopSequences` são repassados ao `GenerationRequest`; os padrões não impõem teto artificial de tokens de saída, porque texto a compor pode ser maior que um plano curto.
@@ -129,7 +129,7 @@ Erros de linha carregam número da linha física, motivo e um preview estrutural
 
 ## 3. Gramática de controle do planejador
 
-As linhas de controle são uma extensão do planejador. Elas **não** entram no enum `Action` e não alteram o contrato congelado.
+As linhas de controle são uma extensão do planejador. Elas **não** entram no enum `Action` e não alteram o contrato de `Action`.
 
 ```text
 PLAN_LINE    := ACTION_LINE | CONTROL_LINE
@@ -183,13 +183,13 @@ O parser é tolerante porque modelos reais às vezes adicionam cercas ou coment�
 Cada chamada ao parser é válida para um snapshot específico. Como o ciclo re-observa depois de cada ação, IDs antigos ficam inválidos fora daquela iteração. O coordenador deve:
 
 1. construir um prompt com o snapshot vigente e o histórico curto, e iniciar o parser com a `snapshotGeneration` dessa observação;
-2. para cada passo, **antes do gate**: validar o par `(ElementID, snapshotGeneration)` de `step.provenance` contra a observação vigente (referência velha de geração anterior é erro de execução esperado, não surpresa) e derivar dele a proveniência do `StepGateContext` (`referencedElementIDs` como conjunto, `textFromScreen`), que é o que o portão do Vauban usa para o taint;
+2. para cada passo, **antes do gate**: validar o par `(ElementID, snapshotGeneration)` de `step.provenance` contra a observação vigente (referência velha de geração anterior é erro de execução esperado, não surpresa) e derivar dele a proveniência do `StepGateContext` (`referencedElementIDs` como conjunto, `textFromScreen`), que é o que o portão de segurança usa para o taint;
 3. consumir passos em ordem, passando cada um por validação, SafetyGate e executor;
 3. re-observar a tela depois de cada ação que altere a interface;
 4. iniciar uma nova iteração do planejador com o snapshot novo quando precisar de mais passos;
 5. parar em `done`, em `ask`, em erro fatal do stream, na interrupção do usuário ou no limite de 12 passos/90 s.
 
-Esta peça não implementa esse laço; ela entrega apenas prompt e streaming parser para o coordenador do Bontemps.
+Esta peça não implementa esse laço; ela entrega apenas prompt e parser em streaming para o coordenador do ciclo.
 
 ## 6. Limites e não objetivos
 

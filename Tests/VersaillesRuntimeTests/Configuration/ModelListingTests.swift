@@ -376,7 +376,7 @@ import VersaillesTestSupport
             let entry = ConfiguredProvider.quebraGalho()
             let report = unavailable(try await tester(for: entry, transport: transport).listModels(for: entry))
             #expect(report?.failure == .decoding, "body: \(body)")
-            #expect(report?.messagePtBR.contains("nenhum modelo") == true, "body: \(body)")
+            #expect(report?.messagePtBR.contains(appText("nenhum modelo", "no models")) == true, "body: \(body)")
         }
     }
 
@@ -387,7 +387,7 @@ import VersaillesTestSupport
         let transport = StubTransport { [self] _ in json(body) }
         let entry = ConfiguredProvider.gemini()
         let report = unavailable(try await tester(for: entry, transport: transport).listModels(for: entry))
-        #expect(report?.messagePtBR.contains("nenhum modelo") == true)
+        #expect(report?.messagePtBR.contains(appText("nenhum modelo", "no models")) == true)
     }
 
     @Test func htmlBodyAndErrorBodyGetDistinctMessages() async throws {
@@ -395,7 +395,7 @@ import VersaillesTestSupport
         let html = StubTransport { _ in HTTPResponse(statusCode: 200, body: Data("<html><body>Welcome</body></html>".utf8)) }
         let htmlReport = unavailable(try await tester(for: entry, transport: html).listModels(for: entry))
         #expect(htmlReport?.failure == .decoding)
-        #expect(htmlReport?.messagePtBR.contains("página ou texto") == true)
+        #expect(htmlReport?.messagePtBR.contains(appText("página ou texto", "page or text")) == true)
 
         let errorBody = StubTransport { _ in HTTPResponse(statusCode: 200, body: Data("{\"error\":{\"message\":\"x\"}}".utf8)) }
         let errorReport = unavailable(try await tester(for: entry, transport: errorBody).listModels(for: entry))

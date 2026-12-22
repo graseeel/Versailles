@@ -54,7 +54,7 @@ actor BenchExecutor: StepExecutor {
 
     init(stepDelay: Duration = .zero) { self.stepDelay = stepDelay }
 
-    func executeStep(_ step: ActionStep) async -> ActionExecutionResult {
+    func executeStep(_ step: ActionStep, approvedTarget: ScreenElement?) async -> ActionExecutionResult {
         executed += 1
         let clock = ContinuousClock()
         let start = clock.now
@@ -195,7 +195,7 @@ actor CountingRouter: TurnRouter {
 
     func speculate(transcript: Transcript, context: RoutingContext) async {
         speculations += 1
-        await inner.speculate(transcript: transcript, context: context)
+        _ = await inner.speculate(transcript: transcript, context: context)
     }
 
     func route(transcript: Transcript, context: RoutingContext) async throws -> TurnRoute {

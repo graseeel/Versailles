@@ -267,7 +267,7 @@ struct BurstRound3Tests {
 
 @Suite("Approved target, round 3: AXPress")
 struct PressRound3Tests {
-    /// N2, after Hulot (21/12/2026): the press no longer waits for the drawn cursor, so there is no travel
+    /// N2: the press no longer waits for the drawn cursor, so there is no travel
     /// window any more. The button is checked right before the press: one that became another is not pressed,
     /// and what the cursor's trip does afterwards cannot change that.
     @Test func thePressChecksTheButtonRightBeforeItGoesOut() async {
@@ -303,7 +303,7 @@ struct PressRound3Tests {
         #expect(result.failureReason == "Element is disabled: e1")
     }
 
-    /// Hulot (21/12/2026): the press goes out while the drawn cursor is still on its way, and the step still
+    /// The press goes out while the drawn cursor is still on its way, and the step still
     /// waits for the cursor to arrive before it ends.
     @Test func thePressDoesNotWaitForTheDrawnCursor() async {
         let reader = liveReader()
@@ -317,11 +317,7 @@ struct PressRound3Tests {
                 approvedTarget: approved
             )
         }
-        var pressed = false
-        for _ in 0..<100_000 where !pressed {
-            pressed = !reader.effects.isEmpty
-            await Task.yield()
-        }
+        let pressed = await SignalWait.poll(every: .milliseconds(1)) { !reader.effects.isEmpty }
         #expect(pressed, "pressed while the cursor is held mid-way")
         #expect(!guide.recordedCalls().contains(.finish), "the drawn cursor is not removed mid-trip")
         guide.releaseTravel()
@@ -331,7 +327,7 @@ struct PressRound3Tests {
         #expect(guide.recordedCalls().last == .finish)
     }
 
-    /// V5, decided by the orchestrator: a press that timed out may have worked, so no real click follows.
+    /// V5: a press that timed out may have worked, so no real click follows.
     @Test func aPressThatTimedOutIsNeverFollowedByARealClick() async {
         let reader = liveReader()
         let approved = reader.capture().named("Arquivar")

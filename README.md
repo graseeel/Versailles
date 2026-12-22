@@ -1,41 +1,93 @@
 # Versailles
 
-Versailles is an open-source, real-time computer-use agent for macOS. You
-speak or type, it sees your screen, acts, and can be interrupted at any
-moment.
+Versailles is an open-source voice assistant that uses your Mac for you. You
+speak or type, it looks at the screen, clicks, types and scrolls, and you can
+stop it at any moment.
 
-It is bring-your-own-key (BYOK): you provide your own API keys and choose
-the models for decision-making, text generation, and voice. Nothing is
-locked to a built-in configuration.
+It is bring-your-own-key (BYOK): you choose the models and use your own API
+keys or subscriptions. It is written in Swift 6.
 
-## Build requirements
+**Pre-alpha.** Things change quickly and some of them will break.
 
-Xcode 27 / Swift 6.4 or newer. Swift 6.3 (Xcode 26) crashes the compiler while
-building `Sources/VersaillesMac/AppShell/ShellWindow.swift`.
+## What it does today
 
-## Run locally
+- **Voice or text.** Hold ⌥Space to talk, or tap it to type. Optionally, call it
+  by name ("Versailles, open YouTube"). It can hear you over music your Mac is
+  playing through speakers. It also turns that sound down while you hold the
+  shortcut, or speak after calling its name (not with headphones). You can
+  switch this off in Settings › Voice.
+- **Acts on the screen.** Opens and closes apps, clicks, types, scrolls and
+  works through requests with several steps.
+- **Browser.** Opens sites by name, switches tabs, and searches YouTube, Google,
+  Wikipedia, GitHub, Amazon and Mercado Livre.
+- **Music and video.** Play, pause, skip, seek, volume and full screen.
+- **Questions and sums.** Answers appear in the pill, the small panel where you
+  talk to it, and can be read aloud. Simple arithmetic is worked out on the Mac.
+- **Confirmations.** By default it asks before deleting something for good and
+  before using password managers or installers. In Settings you can also have it
+  ask before sending, paying, quitting apps and more. Some things, such as
+  password and card fields, are always blocked.
+- **Stops when told.** Say "stop" (or "pare"), press Escape, or take the mouse.
 
-Build a signed `Versailles.app` bundle (stable local signing identity, so
-macOS permissions stay attached to the app across rebuilds) and install it
-to `~/Applications`:
+Simple commands run on the Mac without calling a model. Everything else needs a
+decision model.
+
+The app follows your Mac's language: Portuguese if that is the first one, English
+otherwise. Commands work in both.
+
+## Model providers
+
+You add them in Settings. Keys are stored in the macOS Keychain.
+
+| Used for | Options |
+|---|---|
+| Decisions (what to do next) | TypeSafe Jev, Google Gemini Decisions, or none (local commands only) |
+| Text (multi-step requests, writing, answers) | OpenAI, Anthropic, Google Gemini, OpenRouter, Ollama, LM Studio, QuebraGalho, any OpenAI- or Anthropic-compatible endpoint, your ChatGPT plan, or your Claude subscription through an installed Claude Code (after a risk notice) |
+| Speech to text | Apple Speech (on the Mac, macOS 26+), Parakeet Ultra (on the Mac, Apple Silicon, 25 languages including English and Portuguese, downloaded on request), or OpenAI (cloud) |
+| Spoken replies | Off until you turn them on in Settings; the macOS voices or OpenAI |
+
+## Download
+
+You need a Mac with Apple Silicon and macOS 14 or later.
+
+1. Get `Versailles-<version>.dmg` and its `.sha256` file from
+   [Releases](https://github.com/graseeel/Versailles/releases).
+2. To check the download, run this in the folder with both files:
+   `shasum -a 256 -c Versailles-<version>.dmg.sha256`
+3. Open the `.dmg`, drag Versailles to Applications, and open it from there. It
+   lives in the menu bar and walks you through the setup.
+
+To update, quit Versailles and replace the copy in Applications.
+
+## Build from source
+
+You need macOS 14 or later and Xcode 27 / Swift 6.4 or newer. Swift 6.3
+(Xcode 26) crashes while compiling
+`Sources/VersaillesMac/AppShell/ShellWindow.swift`.
 
 ```sh
+git clone https://github.com/graseeel/Versailles
+cd Versailles
 scripts/package-app.sh --install
 open ~/Applications/Versailles.app
 ```
 
-Running the bare SwiftPM executable from a terminal would attach macOS
-permissions to the terminal app instead of to Versailles. The bundle is
-built outside the repository (`~/.versailles-build/app-local/`); without
-`--install` the signed bundle is only left there, not installed.
+The script signs the app with a stable local identity, so macOS permissions
+survive rebuilds. The build stays outside the repository, in
+`~/.versailles-build/`. Do not run the bare SwiftPM executable: macOS would give
+the permissions to your terminal instead.
 
-On first use macOS asks, and only you can grant:
+## Permissions
 
-- **Microphone** and **Speech Recognition** — prompted by the app when voice
-  is first used.
-- **Screen &amp; System Audio Recording**, **Accessibility**, and **Input
-  Monitoring** — under System Settings &gt; Privacy &amp; Security, when the app
-  asks for them; the app can open the right pane for you.
+Only you can grant them. The app shows what is missing and opens the right pane
+in System Settings.
+
+| Permission | Why | Required |
+|---|---|---|
+| Accessibility | Read what is on screen and act on it | Yes |
+| Screen & System Audio Recording | See images on the screen, and take the sound your Mac plays out of the microphone | No. Without it, the app only knows the text and buttons that apps report, and music on the speakers can cover your voice |
+| Input Monitoring | Notice when you take over | Yes |
+| Microphone, Speech Recognition | Voice | Only for voice |
 
 ## Windows
 
@@ -94,6 +146,27 @@ OpenAI-compatible server; they are unverified without one.
 - `hardware`, `permissions`, `secrets` and `speak` are diagnostics and
   utilities (`secrets status` reports present/missing only, never values).
 
+### What it shares with the Mac app
+
+Requests go through the same grammar, planner and safety gate, so these work
+the same: tabs by voice, by position or by name; the player ("pausa",
+"próxima música", "pula 30 segundos", full screen) and the volume; continuous
+scrolling; requests in several steps; opening a site by the short name your
+browsers' history knows; the system's default browser; writing straight into
+the field; the sound of the computer lowered while you speak; the answer to a question
+written under the pill while it comes; and your Claude
+plan through an installed Claude Code (`claude.exe`), after a notice of the
+risk. The gate also gets the same facts: the clipboard before a paste, the
+address and kind of a web page (payment, bank, conversation), and dialogs.
+
+Mac shortcuts are translated on the way out (`Cmd+Q` is `Alt+F4`, full screen
+is `F11`, back is `Alt+Left`; the others are the same key with `Ctrl`).
+
+Not on Windows: calling by name and the stop-only microphone (they need a
+recognizer on the device), local recognition with Parakeet, music and echo
+filtering of the microphone, the tab search of a browser whose tab strip
+cannot be read, ChatGPT sign-in, and the installer.
+
 ### Implemented platform layer
 
 - **Capture**: WIC JPEG/PNG encoding (`--format`, `--quality`), per-monitor
@@ -118,8 +191,8 @@ OpenAI-compatible server; they are unverified without one.
 
 - `--build-system native` is currently required on Swift 6.4.4 Windows:
   `swiftbuild` does not propagate `INCLUDE` to the C++ targets.
-- Screenshot masking covers UIA-reported password fields only; there is no
-  OCR-based masking.
+- Screenshot masking covers UIA-reported password fields and what shows of
+  the windows of known password managers; there is no OCR-based masking.
 - `activate` surfaces Windows' foreground denial as an error instead of
   bypassing it; with `--app-pid` the capture is cropped to that window only
   (otherwise the whole monitor). Config-file ownership is not verified on
@@ -127,9 +200,35 @@ OpenAI-compatible server; they are unverified without one.
   accepted inside the user profile directory. A wrong-port connection may
   be reported as a timeout instead of unreachable (corelibs URLSession).
 
-## Status
+## Privacy
 
-Pre-alpha. Under active development; APIs and behavior may change.
+- **No telemetry.** The app sends no usage data or error reports on its own.
+  The local error log is off until you turn it on.
+- **Voice is transcribed on your Mac** with Apple Speech or Parakeet. If you
+  choose cloud transcription, your audio goes to that provider.
+- **Models see what they need.** Your decision and text providers can receive
+  your request, text from the screen and screenshots.
+- **Listening for the name is off by default.** When on, the microphone stays
+  open (macOS shows the orange dot) and audio is checked on the Mac until you
+  call.
+- **The Mac's sound cleans the microphone.** With the microphone open (also
+  while it waits for its name) and another app playing through a speaker, the
+  app captures the Mac's sound too. It stays in memory: it is not saved to a file
+  or sent anywhere. macOS shows its recording sign meanwhile.
+- **Browser history** is read locally to open sites by name. You can turn this
+  off in Settings.
+
+## Not there yet
+
+- Linux. Parts of the code are portable, but there is no app.
+- A TV, another device or people talking nearby can still confuse it. It only
+  removes sound that comes from this Mac.
+- The MCP server (`versailles-mcp`) is only a placeholder.
+
+## Documentation
+
+Design notes, measurements and the security model are in [`docs/`](docs/), in
+Portuguese. Start with [`docs/PLANO.md`](docs/PLANO.md).
 
 ## License
 

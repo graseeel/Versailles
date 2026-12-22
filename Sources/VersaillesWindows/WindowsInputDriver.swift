@@ -162,8 +162,12 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
     public let agentTag: UInt
 
     private let hub: WindowsUserActivityHub
+    /// Runs before a volume key: the volume may be lowered while the person speaks.
+    private let beforeVolumeKey: @Sendable () async -> Void
 
-    public init(agentTag: UInt = UInt(truncatingIfNeeded: 0x5645_5253_4149_4C4C)) {
+    public init(agentTag: UInt = UInt(truncatingIfNeeded: 0x5645_5253_4149_4C4C),
+                beforeVolumeKey: @escaping @Sendable () async -> Void = {}) {
+        self.beforeVolumeKey = beforeVolumeKey
         self.agentTag = agentTag
         self.hub = WindowsUserActivityHub(agentTag: agentTag)
     }
@@ -176,7 +180,17 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
         hub.userActivityWithPoint
     }
 
+    public func pointerSurroundings() async -> PointerSurroundings {
+        var cursor = POINT()
+        return PointerSurroundings(
+            pointer: GetCursorPos(&cursor) ? Point(x: Double(cursor.x), y: Double(cursor.y)) : nil,
+            screens: collectDisplays().map {
+                Rect(x: Double($0.left), y: Double($0.top), width: Double($0.width), height: Double($0.height))
+            })
+    }
+
     public func execute(_ primitive: InputPrimitive) async throws {
+        if case let .press(combo) = primitive, combo.key.hasPrefix("volume-") { await beforeVolumeKey() }
         try Self.executeSync(primitive, agentTag: agentTag)
     }
 
@@ -225,6 +239,7 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
     }
 
     private static func move(to point: Point) {
+        versailles_win_ui_let_input_through()
         _ = SetCursorPos(clampedInt32(point.x), clampedInt32(point.y))
     }
 
@@ -284,7 +299,27 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
         }
     }
 
+    /// Commands whose Mac chord is another one on Windows, not the same key with Ctrl. The rest of the app, the safety
+    /// gate included, speaks the Mac's; only what is typed changes.
+    static func windowsChord(for combo: KeyCombo) -> (key: String, modifiers: Set<Modifier>) {
+        switch (combo.key, combo.modifiers) {
+        case ("f", [.command, .control]): ("f11", [])
+        case ("q", [.command]): ("f4", [.option])
+        case ("up", [.command]): ("home", [.control])
+        case ("down", [.command]): ("end", [.control])
+        case ("left-bracket", [.command]): ("left", [.option])
+        case ("right-bracket", [.command]): ("right", [.option])
+        default: (combo.key, combo.modifiers)
+        }
+    }
+
     private static func pressInputs(_ combo: KeyCombo, agentTag: UInt) throws -> [INPUT] {
+        let chord = windowsChord(for: combo)
+        // With the desktop or the taskbar in front, Alt+F4 asks to shut the computer down.
+        if chord.key == "f4", chord.modifiers.contains(.option),
+           foregroundWindow().map({ ["Progman", "WorkerW", "Shell_TrayWnd"].contains(windowClass($0.handle)) }) ?? true {
+            throw VersaillesError.invalidInput("No application window in front to close")
+        }
         var inputs: [INPUT] = []
         // Modifier press order: ctrl, alt, shift; release in reverse.
         // `.command` maps to Ctrl, never the Win key: canonical planner lines
@@ -298,7 +333,7 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
             (.shift, WORD(VK_SHIFT)),
         ]
         var heldVirtualKeys: [WORD] = []
-        for (modifier, virtualKey) in modifierKeys where combo.modifiers.contains(modifier) {
+        for (modifier, virtualKey) in modifierKeys where chord.modifiers.contains(modifier) {
             if !heldVirtualKeys.contains(virtualKey) {
                 heldVirtualKeys.append(virtualKey)
             }
@@ -308,7 +343,7 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
         }
         // .function has no Windows modifier key; it is dropped rather than
         // mapped to something unrelated.
-        let (key, extended) = try virtualKey(for: combo.key)
+        let (key, extended) = try virtualKey(for: chord.key)
         let flags = extended ? DWORD(KEYEVENTF_EXTENDEDKEY) : 0
         inputs.append(keyInput(virtualKey: key, flags: flags, agentTag: agentTag))
         inputs.append(keyInput(virtualKey: key, flags: flags | DWORD(KEYEVENTF_KEYUP), agentTag: agentTag))
@@ -330,6 +365,8 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
             "backslash": (0xDC, false), "minus": (0xBD, false), "equal": (0xBB, false),
             "left-bracket": (0xDB, false), "right-bracket": (0xDD, false),
             "semicolon": (0xBA, false), "quote": (0xDE, false), "grave": (0xC0, false),
+            "media-play-pause": (0xB3, true), "media-next": (0xB0, true), "media-previous": (0xB1, true),
+            "volume-up": (0xAF, true), "volume-down": (0xAE, true), "volume-mute": (0xAD, true),
         ]
         if let entry = named[canonicalKey] {
             return (WORD(entry.0), entry.1)

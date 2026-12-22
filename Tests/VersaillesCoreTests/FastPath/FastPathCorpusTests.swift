@@ -71,12 +71,10 @@ private func snapshot(named name: String?) -> AccessibilitySnapshot? {
 /// The corpus freezes legacy spellings (fastpath.md is the contract).
 /// Map them to the lines the current `Action` codec actually emits
 /// (KeyName raw values + Modifier order ctrl+opt+shift+cmd+fn),
-/// and the corpus-only `volup/voldn/volumute` (no KeyName exists yet):
-/// those compare as the mapped canonical form so the drift is explicit.
-/// Volume keys have no KeyName — the FastPath emits them via the codec only
-/// when the enum gains them; until then these 6 cases are handled as
-/// documented drift in the loop below (route must still be local) and are
-/// tracked in notas-1b as a contract request (add volume keys to KeyName).
+/// and the corpus-only `volup/voldn/volumute` spellings.
+/// Volume is answered with an intent and a volume reason, not with a `press`
+/// line, so those cases are rebuilt from the reason in the loop below (route
+/// must still be local).
 
 private func canonicalizeExpected(_ line: String) -> String {
     var result = line
@@ -115,11 +113,9 @@ private func canonicalizeExpected(_ line: String) -> String {
         if decision.stop != c.stop { problems.append("stop=\(decision.stop) esperado=\(c.stop)") }
         if decision.addressed != c.addressed { problems.append("addressed=\(decision.addressed) esperado=\(c.addressed)") }
         let expected = (c.expected ?? []).map(canonicalizeExpected)
-        // Documented contract drift (notas-1b): the corpus freezes legacy
-        // `volup`/`voldn`/`volumute` keys that `KeyName` does not have yet.
-        // The FastPath routes volume locally with a volume reason and no
-        // action; reconstruct the legacy line from the reason so the drift
-        // stays explicit instead of hiding the case.
+        // The corpus spells volume as `press volup`/`voldn`/`volumute`. The
+        // FastPath routes volume locally with a volume reason and no action;
+        // rebuild the corpus line from the reason so the case stays checked.
         let legacyVolumeLine: String? = switch decision.reason {
         case .volumeUp: "press volup"
         case .volumeDown: "press voldn"

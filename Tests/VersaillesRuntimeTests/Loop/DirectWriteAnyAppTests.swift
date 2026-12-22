@@ -21,8 +21,9 @@ private let createdInEditor = AppRef(bundleID: "com.example.editor", name: "Edit
 private func document(app: AppRef = editor, label: String? = nil, value: String? = nil, focused: Bool = true,
                       secure: Bool = false) -> ObservationUpdate {
     let body = ScreenElement(
-        id: ElementID(rawValue: "e2"), role: secure ? .textField : .textArea,
-        rawRole: secure ? "AXSecureTextField" : "AXTextArea", title: nil, label: label, value: value,
+        id: ElementID(rawValue: "e2"), role: .textArea,
+        rawRole: "AXTextArea", subrole: secure ? "AXSecureTextField" : nil,
+        title: nil, label: label, value: value,
         frame: Rect(x: 200, y: 100, width: 700, height: 600), isEnabled: true, isFocused: focused, actions: [], app: app
     )
     let snapshot = AccessibilitySnapshot(app: app, windowTitle: "Sem título", elements: [body], capturedAt: Date(),
@@ -62,8 +63,14 @@ private struct EngineRouter: TurnRouter, DirectTextWriting {
     func directWritingInstruction(for transcript: Transcript, snapshot: AccessibilitySnapshot?) -> String? {
         writer.directWritingInstruction(for: transcript, snapshot: snapshot)
     }
+    func directWritingPlan(for transcript: Transcript, snapshot: AccessibilitySnapshot?) -> DirectWritePlan? {
+        writer.directWritingPlan(for: transcript, snapshot: snapshot)
+    }
     func directTextStream(instruction: String, locale: String) -> AsyncThrowingStream<String, Error>? {
         writer.directTextStream(instruction: instruction, locale: locale)
+    }
+    func directTextStream(instruction: String, locale: String, hasTitle: Bool) -> AsyncThrowingStream<String, Error>? {
+        writer.directTextStream(instruction: instruction, locale: locale, hasTitle: hasTitle)
     }
 }
 

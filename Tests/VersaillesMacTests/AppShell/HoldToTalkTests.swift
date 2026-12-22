@@ -7,7 +7,7 @@ import VersaillesRuntime
 @testable import VersaillesMac
 
 /// Hold the shortcut to talk, tap it to type (20/12/2026).
-@Suite("Hold to talk") @MainActor
+@Suite("Hold to talk", .timeLimit(.minutes(2))) @MainActor
 struct HoldToTalkTests {
     private let t0 = ContinuousClock.now
 
@@ -151,7 +151,7 @@ struct HoldToTalkTests {
         controller.endHold(.tap)
         try? await Task.sleep(for: .milliseconds(200))
         #expect(model.phase == .typing)
-        #expect(!(model.announcement ?? "").contains("microfone"), "\(model.announcement ?? "")")
+        #expect(!(model.announcement ?? "").contains(appText("microfone", "microphone")), "\(model.announcement ?? "")")
         #expect(!controller.isShowingFailure)
         #expect(await !voice.isListening)
     }
@@ -233,12 +233,25 @@ struct HoldToTalkTests {
     @Test func releasingWithoutSpeakingSaysSoInsteadOfSendingNothing() async {
         let model = InvocationPanelModel()
         let voice = HoldVoiceFake(finalText: "  ")
+        // The error must still be there when the test looks: its hold does not run out here.
+        let controller = makeController(model: model, voice: voice, failureHold: UnexercisedClocks.idleTimeout)
+        controller.open(hold: true)
+        await waitUntil { await voice.isListening }
+        controller.endHold(.talk)
+        await waitUntil { model.phase == .failed }
+        #expect(model.announcement == appText("Não entendi o pedido. Tente de novo.", "I didn't understand the request. Try again."))
+        #expect(await coordinator.transcripts.isEmpty)
+    }
+
+    @Test func wordsInALanguageThePersonDoesNotUseAreSaidNotUnderstoodAndReachNoModel() async {
+        let model = InvocationPanelModel()
+        let voice = HoldVoiceFake(finalText: "Ouais mais c'est bon.")
         let controller = makeController(model: model, voice: voice)
         controller.open(hold: true)
         await waitUntil { await voice.isListening }
         controller.endHold(.talk)
         await waitUntil { model.phase == .failed }
-        #expect(model.announcement == "Não entendi o pedido. Tente de novo.")
+        #expect(model.announcement == InvocationPanelController.notUnderstood)
         #expect(await coordinator.transcripts.isEmpty)
     }
 
@@ -295,23 +308,20 @@ struct HoldToTalkTests {
 
     private func makeController(model: InvocationPanelModel, voice: HoldVoiceFake,
                                 dismiss: @escaping () -> Void = {},
-                                shown: PresentLog? = nil) -> InvocationPanelController {
+                                shown: PresentLog? = nil,
+                                failureHold: Duration = .milliseconds(10)) -> InvocationPanelController {
         InvocationPanelController(
             model: model, voice: voice, coordinator: coordinator,
-            idleTimeout: UnexercisedClocks.idleTimeout, failureHold: .milliseconds(10),
+            idleTimeout: UnexercisedClocks.idleTimeout, failureHold: failureHold,
             microphoneLimit: .seconds(5), audioLimit: .seconds(5), watchdogSleep: UnexercisedClocks.watchdogSleep,
             present: { shown?.entries.append("present") }, dismiss: dismiss, announce: { _ in },
             presentForVoice: { shown?.entries.append("voice") },
             focusForTyping: { shown?.entries.append("focus") })
     }
 
-    /// Ends as soon as the condition holds; `signalWaitLimit` is only the ceiling (60 s on CI).
+    /// Ends when the condition holds; only the suite's time limit ends a wait for what never comes.
     private func waitUntil(_ condition: () async -> Bool) async {
-        let deadline = ContinuousClock.now.advanced(by: TestEnvironment.signalWaitLimit)
-        while ContinuousClock.now < deadline {
-            if await condition() { return }
-            try? await Task.sleep(for: .milliseconds(2))
-        }
+        await waitWhile(every: .milliseconds(2)) { await !condition() }
     }
 }
 

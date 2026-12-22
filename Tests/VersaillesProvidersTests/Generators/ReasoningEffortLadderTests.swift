@@ -143,7 +143,10 @@ struct ReasoningEffortLadderTests {
     """
 
     private func anthropic(_ transport: SequencedTransport) -> AnthropicGenerator {
-        AnthropicGenerator(configuration: .init(model: "claude-haiku-5-5", apiKey: Self.key), transport: transport)
+        AnthropicGenerator(
+            configuration: .init(model: "claude-haiku-5-5", apiKey: Self.key), transport: transport,
+            effortMemory: .init()
+        )
     }
 
     private func outputEffort(_ body: [String: Any]) -> String? {
@@ -164,6 +167,21 @@ struct ReasoningEffortLadderTests {
         let (text, _) = try await run(anthropic(transport).generate(request()))
         #expect(text == "ok")
         #expect(bodies(transport).map(outputEffort) == ["low", nil])
+    }
+
+    @Test func anthropicRemembersARefusalInTheNextInstance() async throws {
+        let transport = SequencedTransport(
+            steps: [Self.refusal, .sse(Self.anthropicAnswer), .sse(Self.anthropicAnswer)]
+        )
+        // A model of its own: the public initializer's memory lives as long as the test process.
+        let model = "claude-test-\(UUID().uuidString)"
+        for _ in 0..<2 {
+            let generator = AnthropicGenerator(
+                configuration: .init(model: model, apiKey: Self.key), transport: transport
+            )
+            _ = try await run(generator.generate(request()))
+        }
+        #expect(bodies(transport).map(outputEffort) == ["low", nil, nil])
     }
 
     // MARK: ChatGPT plan

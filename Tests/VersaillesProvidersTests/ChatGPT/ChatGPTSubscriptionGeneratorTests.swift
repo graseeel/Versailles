@@ -122,10 +122,10 @@ struct ChatGPTSubscriptionGeneratorTests {
         (401, #"{"detail":"nope"}"#, ChatGPTSubscriptionError.signInRequired),
         (403, #"{"error":{"code":"subscription_sharing_user_not_eligible"}}"#, .planNotEligible),
         (403, #"{"detail":"region"}"#, .planNotEligible),
-        (403, #"{"error":{"code":"subscription_sharing_route_not_supported"}}"#, .requestRejected(status: 403, reason: "rota ou recurso não suportado pela integração")),
+        (403, #"{"error":{"code":"subscription_sharing_route_not_supported"}}"#, .requestRejected(status: 403, reason: localizedText("rota ou recurso não suportado pela integração", "route or feature not supported by the integration"))),
         (429, #"{"error":{"code":"subscription_sharing_usage_limit_exceeded"}}"#, .usageLimitReached),
         (503, #"{"error":{"code":"subscription_sharing_usage_unavailable"}}"#, .temporarilyUnavailable),
-        (400, #"{"error":{"code":"subscription_sharing_unsupported_capability"}}"#, .requestRejected(status: 400, reason: "entrada ou ajuste não suportado por este modelo")),
+        (400, #"{"error":{"code":"subscription_sharing_unsupported_capability"}}"#, .requestRejected(status: 400, reason: localizedText("entrada ou ajuste não suportado por este modelo", "input or setting not supported by this model"))),
     ])
     func httpFailuresBecomeClearErrors(status: Int, body: String, expected: ChatGPTSubscriptionError) async throws {
         let server = try LocalHTTPServer()
@@ -189,10 +189,10 @@ struct ChatGPTSubscriptionGeneratorTests {
 
     @Test func messagesAreReadyForThePerson() {
         // The session loop publishes foreign errors through `String(describing:)`.
-        #expect(String(describing: ChatGPTSubscriptionError.signInRequired) == "Entre de novo com o ChatGPT.")
-        #expect(ChatGPTSubscriptionError.signInRequired.messagePtBR == "Entre de novo com o ChatGPT.")
-        #expect(ChatGPTSubscriptionError.planNotEligible.messagePtBR.contains("plano"))
-        #expect(ChatGPTSubscriptionError.usageLimitReached.messagePtBR.contains("limite"))
+        #expect(String(describing: ChatGPTSubscriptionError.signInRequired) == localizedText("Entre de novo com o ChatGPT.", "Sign in with ChatGPT again."))
+        #expect(ChatGPTSubscriptionError.signInRequired.messagePtBR == localizedText("Entre de novo com o ChatGPT.", "Sign in with ChatGPT again."))
+        #expect(ChatGPTSubscriptionError.planNotEligible.messagePtBR.contains(localizedText("plano", "plan")))
+        #expect(ChatGPTSubscriptionError.usageLimitReached.messagePtBR.contains(localizedText("limite", "limit")))
     }
 
     @Test func eligibilityURLPointsToOpenAIPlanEligibilityPage() {
@@ -205,7 +205,9 @@ struct ChatGPTSubscriptionGeneratorTests {
             status: 400,
             bodyPreview: #"{"error":{"message":"Model does not support images"}}"#
         ))])
-        #expect(withMessage?.messagePtBR == "O ChatGPT recusou o pedido (400): Model does not support images")
+        #expect(withMessage?.messagePtBR == localizedText(
+            "O ChatGPT recusou o pedido (400): Model does not support images",
+            "ChatGPT rejected the request (400): Model does not support images"))
 
         // Long server reason is truncated to 140 characters.
         let longText = String(repeating: "a", count: 220)
@@ -234,7 +236,9 @@ struct ChatGPTSubscriptionGeneratorTests {
         // HTML bodies are ignored instead of dumped to the user.
         let html = await failure([.fail(VersaillesError.http(status: 400, bodyPreview: "<html><body>Bad Request</body></html>"))])
         #expect(html == ChatGPTSubscriptionError.requestRejected(status: 400, reason: nil))
-        #expect(html?.messagePtBR == "O ChatGPT recusou o pedido (400). Confira o modelo escolhido.")
+        #expect(html?.messagePtBR == localizedText(
+            "O ChatGPT recusou o pedido (400). Confira o modelo escolhido.",
+            "ChatGPT rejected the request (400). Check the selected model."))
     }
 
     @Test func chatGPTSourcesNeverLogOrLeakTokens() throws {

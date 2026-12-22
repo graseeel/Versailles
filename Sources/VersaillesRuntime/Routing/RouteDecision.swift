@@ -48,6 +48,10 @@ public struct RouterSessionContext: Hashable, Sendable {
     /// for decision-evidence redaction (R6); nil means the decision builder
     /// falls back to its own policy classification of the snapshot alone.
     public var observationMetadata: ObservationMetadata?
+    /// Asked before the screen image is sent to a model (`RoutingContext.pictureCheck`).
+    public var pictureCheck: ScreenPictureCheck?
+    /// `RoutingContext.audioPlaying`.
+    public var audioPlaying: Bool?
 
     public init(
         sessionOpen: Bool,
@@ -55,14 +59,35 @@ public struct RouterSessionContext: Hashable, Sendable {
         actionHistory: [JournalEntry] = [],
         snapshotGeneration: UInt64? = nil,
         screenImageFrameInPoints: Rect? = nil,
-        observationMetadata: ObservationMetadata? = nil
+        observationMetadata: ObservationMetadata? = nil,
+        pictureCheck: ScreenPictureCheck? = nil,
+        audioPlaying: Bool? = nil
     ) {
+        self.audioPlaying = audioPlaying
+        self.pictureCheck = pictureCheck
         self.sessionOpen = sessionOpen
         self.lastActionLine = lastActionLine
         self.actionHistory = actionHistory
         self.snapshotGeneration = snapshotGeneration
         self.screenImageFrameInPoints = screenImageFrameInPoints
         self.observationMetadata = observationMetadata
+    }
+
+    /// The one way a loop context becomes a router context, for the engine and for the app's own router: a field
+    /// added here and not filled here is missing in both, and a test says so.
+    public init(_ context: RoutingContext) {
+        self.init(
+            sessionOpen: context.sessionOpen,
+            lastActionLine: context.history.last?.redactedLine ?? context.recentScrollLine,
+            actionHistory: context.history,
+            snapshotGeneration: context.snapshotGeneration,
+            screenImageFrameInPoints: context.screenImageFrameInPoints,
+            // Forwarded as it is: the secure and hidden element ids of this observation, which keep their
+            // placeholder text out of the decision evidence (`DecisionBatchBuilder` also derives them itself).
+            observationMetadata: context.observationMetadata,
+            pictureCheck: context.pictureCheck,
+            audioPlaying: context.audioPlaying
+        )
     }
 }
 
@@ -230,6 +255,9 @@ public enum RouteDecision: Sendable {
     /// generator is available (ciclo.md §2 step 3 fallback, "fala que não
     /// conseguiu decidir"). The coordinator speaks `message` and stops.
     case unableToDecide(message: String, metrics: RoutingMetrics)
+    /// A step repeated until the person stops it, closed by the FastPath (`ScreenIntent.scrollContinuously`).
+    /// No model is asked; the coordinator runs it with `ContinuousActionRunner`.
+    case continuous(ContinuousActionRequest, metrics: RoutingMetrics)
 
     /// The route this decision took.
     public var turnRoute: RouterRouteKind {
@@ -238,6 +266,7 @@ public enum RouteDecision: Sendable {
         case .planned: return .planner
         case .ignored: return .ignore
         case .unableToDecide: return .ignore
+        case .continuous: return .local
         }
     }
 
@@ -248,7 +277,30 @@ public enum RouteDecision: Sendable {
         case let .planned(_, metrics): return metrics
         case let .ignored(metrics): return metrics
         case let .unableToDecide(_, metrics): return metrics
+        case let .continuous(_, metrics): return metrics
         }
+    }
+}
+
+/// How long after a scroll a short follow-up ("mais", "mais um pouco", "more") still means "scroll again".
+///
+/// A new turn starts with no history of its own, so the coordinator hands the router the last scroll of an
+/// earlier turn (`RoutingContext.recentScrollLine`) only inside this window. "desce" and "sobe" need no window:
+/// they say their direction.
+public enum ScrollFollowUp {
+    /// 10 s, as decided by the owner.
+    public static let window: Duration = .seconds(10)
+
+    /// `line` while `window` has not passed since `scrolledAt`; nil otherwise, or for a line that is no scroll.
+    public static func line(
+        _ line: String?,
+        scrolledAt: ContinuousClock.Instant?,
+        now: ContinuousClock.Instant
+    ) -> String? {
+        // A change of tab is followed up the same way ("próxima", "próxima").
+        guard let line, line.hasPrefix("scroll ") || TabCommands.isSwitchLine(line), let scrolledAt else { return nil }
+        let elapsed = scrolledAt.duration(to: now)
+        return elapsed >= .zero && elapsed <= window ? line : nil
     }
 }
 
@@ -365,7 +417,10 @@ public enum Speculation: Hashable, Sendable {
 /// text (typed text, decision utterance, planner prompt), so completing
 /// the last partial token is NOT safe. That strict check prevents a prompt
 /// or decision batch built on a fragment from silently dropping the end of
-/// the user's sentence.
+/// the user's sentence. The payload also holds what the screen was when it
+/// was built, so it is reused only on that same capture
+/// (`screenGeneration`). A planner draft already running has its own, wider
+/// rule: `SpeculativePlannerStream.matches`.
 public struct PreparedRoute: Hashable, Sendable {
     /// Payload pre-built from the partial transcript.
     public enum Payload: Hashable, Sendable {
@@ -375,8 +430,6 @@ public struct PreparedRoute: Hashable, Sendable {
         case decision(DecisionRequest)
         /// A planner prompt is pre-built; start generation with it on the final.
         case planner(GenerationRequest)
-        /// A planner answer already streaming from a stable partial; validated again on the final.
-        case speculativePlanner(SpeculativePlannerStream)
     }
 
     /// The FastPath route this payload belongs to.
@@ -389,18 +442,22 @@ public struct PreparedRoute: Hashable, Sendable {
     public var includesScreenImage: Bool
     /// The prepared payload itself.
     public var payload: Payload
+    /// Generation of the screen a `.decision` or `.planner` payload was written from; nil when unknown.
+    public var screenGeneration: UInt64?
 
     public init(
         route: RouterRouteKind,
         partialTranscript: String,
         stop: Bool = false,
         includesScreenImage: Bool = false,
-        payload: Payload
+        payload: Payload,
+        screenGeneration: UInt64? = nil
     ) {
         self.route = route
         self.partialTranscript = partialTranscript
         self.stop = stop
         self.includesScreenImage = includesScreenImage
         self.payload = payload
+        self.screenGeneration = screenGeneration
     }
 }

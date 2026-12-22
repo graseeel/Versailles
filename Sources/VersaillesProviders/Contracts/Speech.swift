@@ -18,6 +18,13 @@ public protocol SpeechToTextSession: Sendable {
     func finishInput() async throws
     /// Cancels recognition and releases session resources.
     func cancel() async
+    /// Whether this session says where the person paused (`Transcript.endsSegment`). One that does not can only be judged
+    /// by how long its words stay the same.
+    var marksPauses: Bool { get }
+}
+
+extension SpeechToTextSession {
+    public var marksPauses: Bool { false }
 }
 
 /// A provider of speech-to-text sessions.

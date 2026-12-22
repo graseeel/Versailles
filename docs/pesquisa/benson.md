@@ -1,6 +1,6 @@
-# Benson — estudo de arquitetura (Perrault, 19/12/2026)
+# Benson — estudo de arquitetura (19/12/2026)
 
-Referência clonada em `~/scratch/benson` (github.com/kenveroworks/benson, MIT, Copyright © 2026 Kenvero).
+Referência: github.com/kenveroworks/benson (MIT, Copyright © 2026 Kenvero).
 Convenções: **[FATO]** = verificado no código com `arquivo:linha`; **[INFERÊNCIA]** = leitura minha, sem fonte direta.
 
 ## 1. O que é
@@ -71,7 +71,7 @@ Convenções: **[FATO]** = verificado no código com `arquivo:linha`; **[INFERÊ
 
 Dois clients paralelos, mesma API interna (`JevVoiceTriage`, `JevChoiceResult`, `JevInjectionCheck`):
 `Brain/JevClient.swift` (332 linhas) e `Brain/GeminiDecisionClient.swift` (354 linhas). Ambos **totalmente
-opcionais**: sem chave no Keychain, retorno `nil` e o orquestrador segue o caminho normal.
+opcionais**: sem chave no Keychain, retorno `nil` e o `JarvisOrchestrator` segue o caminho normal.
 
 ### Jev (TypeSafe System One) — `JevClient.swift`
 
@@ -154,12 +154,12 @@ opcionais**: sem chave no Keychain, retorno `nil` e o orquestrador segue o camin
 - **[FATO]** BFS com filas de prioridade por rank de papel (6 buckets FIFO, `:897-945`): coleta nós da
   janela focada + raízes de overlay/menubar (`collectOverlayRoots` `:824`), com teto de elementos.
 - **[FATO]** Hit-test no ponto (`hitTestElementDetailed` `:1337`), leitura de seleção/clipboard sob política
-  (`shouldReadSelectionContext`/`shouldReadClipboardContext` no orquestrador `:6246-6265`), walker de menu
+  (`shouldReadSelectionContext`/`shouldReadClipboardContext` em `JarvisOrchestrator` `:6246-6265`), walker de menu
   nativo com invocador direto (`ax_menu`, `:1500-1622`), `press`/`setValue`/`backgroundPress` (`:1675-1856`).
 - **[FATO]** Campos seguros e apps bloqueados nunca entram no snapshot: `captureSecureFieldRects` `:1251`,
   `blockedAppReason` `:2062`, `computeBlockedApplications` na visão (`ScreenVisionEngine:2662` — "NEVER
   captured in live SCStream frames or screenshots" dos apps excluídos do Privacy Shield).
-- **[FATO]** Fallback de mira em cascata no orquestrador: texto exato AX → OCR snap → Jev `box` → choice semântico
+- **[FATO]** Fallback de mira em cascata em `JarvisOrchestrator`: texto exato AX → OCR snap → Jev `box` → choice semântico
   de decisão (`:5575-5596` box Jev com rects seguros mascarados; `:7607-7622` choice AX).
 
 ## 5. Segurança e privacidade
@@ -212,7 +212,7 @@ Modo selecionável `STTProviderMode` (`CloudSTTClient.swift:9-16`): `appleLocal`
 | Cloud refine | `Audio/CloudSTTClient.swift` (376 l) | OpenAI `gpt-4o-mini-transcribe` ou Groq `whisper-large-v3-turbo` (~150–300 ms) como refinamento opcional (`:13-16`) |
 | Orquestração de áudio | `Audio/WakeAndSTTManager.swift` (5.156 l) | Ring buffer PCM 16 kHz potência-de-2 (262.144 amostras ≈ 16,4 s, 512 KB) `:18-40`; wake word, sessão aberta, barge-in, dictation ao vivo |
 | TTS offline | `Audio/DarianTTSPlayer.swift` (635 l) | Binários standalone Darian Voice (pico/nano/clear, 24 kHz mono) **não empacotados no git** — colocados manualmente em `Resources/Darian/` (`:1-33`, README "optional offline voice replies") |
-| Loopback sistema | `Audio/SystemAudioLoopback.swift` (518 l) | Captura de áudio do sistema p/ referência de cancelamento de eco e "escuta" sob demanda (orquestrador `:6211`) |
+| Loopback sistema | `Audio/SystemAudioLoopback.swift` (518 l) | Captura de áudio do sistema p/ referência de cancelamento de eco e "escuta" sob demanda (`JarvisOrchestrator` `:6211`) |
 
 - **[FATO]** Filosofia consistente: tudo opt-in com download explícito, zero bytes de RAM/CPU quando desligado,
   falha aberta para o mecanismo simples anterior (padrão repetido em Silero, Smart Turn, LocalVQE, Parakeet).
@@ -237,7 +237,7 @@ Modo selecionável `STTProviderMode` (`CloudSTTClient.swift:9-16`): `appleLocal`
 3. **[INFERÊNCIA]** Percepção especulativa durante a fala (prewarm + draft-cancel) e steering sem reiniciar.
 4. **[INFERÊNCIA]** Ring buffer SCStream com `.idle` zero-work + boost 12 FPS agindo; settle-wait antes de agir.
 5. **[INFERÊNCIA]** SafetyGate de OS (não de prompt) com hard-blocks, web-taint persistente e confirmação com
-   timeout — ideia central a reimplementar no Versailles (Vauban).
+   timeout — ideia central a reimplementar no Versailles.
 6. **[INFERÊNCIA]** Voz toda opt-in, sem downloads silenciosos, falha aberta em camadas (Silero→RMS,
    SmartTurn→silêncio, Parakeet→Earlybird), 0% CPU quando desligado.
 7. **[INFERÊNCIA]** Diário de ações reversíveis (`ActionJournal`) como base do undo no VersaillesCore.

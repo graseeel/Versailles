@@ -681,7 +681,7 @@ struct SafetyStepGateTests {
         #expect(await tracker.state() == .clean)
     }
 
-    // MARK: - Regression tests for La Bruyère's review probes (P1-P9)
+    // MARK: - Regression tests for the review probes (P1-P9)
 
     @Test("AB-02 P1/P2: snapshot.app fallback blocks SecurityAgent and macOS 27 dialogs")
     func snapshotAppFallbackBlocksSecurityDialogs() async {
@@ -739,14 +739,20 @@ struct SafetyStepGateTests {
         }
     }
 
-    @Test("R1: unresolved focus on press/type confirms at high risk with unknown field summary")
+    @Test("R1: unresolved focus on Return/type confirms at high risk with unknown field summary; a plain key runs")
     func unresolvedFocusConfirmsHighNeverMedium() async throws {
         let app = mailApp()
         let snap = snapshot(app: app, windowTitle: "Unknown", elements: [], focused: nil)
         let gate = SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore())
 
+        // A plain key does not ask (voice test of 21/12/2026, 15h25); Return may send, so it does.
+        let plainKey = await gate.evaluate(
+            step: ActionStep(id: UUID(), action: .press(try KeyCombo(key: "a")), origin: .planner),
+            input: SafetyStepGateInput(snapshot: snap, focusedApp: app, now: Date())
+        )
+        #expect(plainKey == .allow, "\(plainKey)")
         for step in [
-            ActionStep(id: UUID(), action: .press(try KeyCombo(key: "a")), origin: .planner),
+            ActionStep(id: UUID(), action: .press(try KeyCombo(key: "return")), origin: .planner),
             typeStep("texto", into: nil, origin: .planner),
             typeStep("texto", into: .focused, origin: .planner),
         ] {
@@ -759,7 +765,7 @@ struct SafetyStepGateTests {
                 return
             }
             #expect(request.risk == .high)
-            #expect(request.summary.contains("campo de destino desconhecido"))
+            #expect(request.summary.contains(appText("campo de destino desconhecido", "unknown target field")))
             #expect(evaluation?.reasons.contains(.unknownTarget) == true)
         }
     }

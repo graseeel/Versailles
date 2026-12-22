@@ -631,16 +631,16 @@ import VersaillesTestSupport
     #expect(evaluation.summary.contains("<redacted:api-key>"))
 }
 
-@Test func disabledElementIsTreatedAsUncertainTarget() {
+@Test func aDisabledElementIsNoReasonToAskAboutAClick() {
     let element = probeElement(id: "e1", label: "Next", isEnabled: false)
     let evaluation = probeEvaluation(
         .click(target: .element(element.id), button: .left, count: 1),
         origin: .planner,
         context: probeContext(element: element)
     )
-    #expect(evaluation.risk == .medium)
-    #expect(evaluation.reasons.contains(.unknownTarget))
-    #expect(evaluation.verdict == .confirm)
+    #expect(evaluation.risk == .low)
+    #expect(evaluation.reasons.isEmpty)
+    #expect(evaluation.verdict == .allow)
 }
 
 @Test func nanInjectionZoneAndForceQuitShortcutFailClosed() throws {
@@ -797,7 +797,7 @@ private func probeEvaluation(
         #expect(eval.verdict == .confirm)
         #expect(eval.risk == .high)
         #expect(eval.reasons.contains(.unknownTarget))
-        #expect(eval.summary.contains("campo de destino desconhecido"))
+        #expect(eval.summary.contains(localizedText("campo de destino desconhecido", "unknown target field")))
     }
 }
 

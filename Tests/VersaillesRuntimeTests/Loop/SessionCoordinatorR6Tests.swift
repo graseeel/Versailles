@@ -170,8 +170,8 @@ struct SessionCoordinatorR6Tests {
         // Order proof: the teardown latch is entered and still held when the notice
         // already arrived -- concurrent cleanup, never sequential (mutation kills).
         #expect(await observer.teardownLatch.waitUntilEntered())
-        let spoke = await waitUntil(timeout: .seconds(5)) {
-            await voice.spokenTexts.contains("Atingi o limite de tempo deste turno.")
+        let spoke = await waitUntil(timeout: .seconds(5).ceilingOnCI) {
+            await voice.spokenTexts.contains(appText("Atingi o limite de tempo deste turno.", "I reached the time limit for this request."))
         }
         #expect(spoke, "terminal notice was delayed by the slow observer teardown (sequential cleanup?)")
         #expect(await harness.coordinator.state == .idle)
@@ -282,12 +282,12 @@ struct SessionCoordinatorR6Tests {
         let flag = TurnFinishedFlag()
         let turnObserver = Task { await turn.value; flag.markFinished() }
         _ = turnObserver
-        let finished = await waitUntil(timeout: .seconds(5)) { flag.isFinished }
+        let finished = await waitUntil(timeout: .seconds(5).ceilingOnCI) { flag.isFinished }
         #expect(finished, "runTurn hung waiting for the observer teardown (synchronous teardown? mutation M8)")
         await turn.value
         #expect(await executor.executedSteps.count == 1, "turn body never executed its step (vacuous again?)")
         #expect(await harness.coordinator.state == .idle)
-        let teardownEntered = await waitUntil(timeout: .seconds(2)) {
+        let teardownEntered = await waitUntil(timeout: .seconds(2).ceilingOnCI) {
             await observer.teardownLatch.hasEntered
         }
         #expect(teardownEntered, "terminal teardown was never launched (mutation M4 shape)")
@@ -318,7 +318,7 @@ struct SessionCoordinatorR6Tests {
 
         await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("arrasta"))
 
-        let evaluated = await waitUntil(timeout: .seconds(2)) { await gate.evaluatedContexts.count == 1 }
+        let evaluated = await waitUntil(timeout: .seconds(2).ceilingOnCI) { await gate.evaluatedContexts.count == 1 }
         #expect(evaluated)
         let context = await gate.evaluatedContexts.first
         #expect(context?.pointHitIsOwnVersaillesUI == true)
@@ -346,7 +346,7 @@ struct SessionCoordinatorR6Tests {
 
         await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("arrasta"))
 
-        let evaluated = await waitUntil(timeout: .seconds(2)) { await gate.evaluatedContexts.count == 1 }
+        let evaluated = await waitUntil(timeout: .seconds(2).ceilingOnCI) { await gate.evaluatedContexts.count == 1 }
         #expect(evaluated)
         let context = await gate.evaluatedContexts.first
         #expect(context?.pointHitIsSecure == true)

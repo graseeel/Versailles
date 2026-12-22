@@ -1,0 +1,349 @@
+import Foundation
+
+/// The question a confirmation asks, in plain words: what will be done, to which item, with which value.
+///
+/// The retest of 21/12/2026 (M10) read "executar a ação de acessibilidade Name:lixo Target:0x0 Selector:",
+/// "definir o valor de um campo em Ardia (Maria: página de teste de…" and "pressionar delete em Notas": the raw
+/// action, a window title cut in the middle, and never the item or the value. Now: "Apagar a nota “Teste
+/// Versailles”?", "Escrever “Maria” no campo “Nome” em Ardia?". Only a long value is cut, and a value bound for a
+/// password field is never shown. The whole question goes through `PrivacyRedactor`.
+public enum ConfirmationQuestion {
+    /// Longest value shown before it is cut.
+    static let valueLimit = 40
+    /// Longest item name shown before it is cut.
+    static let nameLimit = 60
+
+    public static func text(
+        for action: Action, context: SafetyContext, preferredLanguages languages: [String] = Locale.preferredLanguages
+    ) -> String {
+        let question = localizedText("pt", "en", languages) == "pt"
+            ? portuguese(action, context: context) : english(action, context: context)
+        return PrivacyRedactor().redactText(question).text
+    }
+
+    private static func portuguese(_ action: Action, context: SafetyContext) -> String {
+        let target = context.target
+        var item = Item(target: target)
+        if item.named == nil, target.element == nil, SafetyTextAnalysis.isFocusedKeyboardAction(action) {
+            // The field that would take the keys is not known: say so, it is why this is asked.
+            item.named = "um campo de destino desconhecido"
+        }
+        let place = placeName(target)
+        let inPlace = place.map { " em \($0)" } ?? ""
+        let showsValue = !SafetyTextAnalysis.isSecureTextField(target) && !target.isFocusedElementSecure
+
+        switch action {
+        case let .press(combo) where combo.key == "delete" || combo.key == "forward-delete":
+            if let named = item.named { return "Apagar \(named)\(item.impliesApplication ? "" : inPlace)?" }
+            return "Apertar \(keyName(combo))\(inPlace)?"
+        case let .press(combo):
+            let on = item.named.map { " \(preposition(for: item))\($0)" } ?? ""
+            return "Apertar \(keyName(combo))\(on)\(item.impliesApplication ? "" : inPlace)?"
+        case let .click(_, button, count):
+            let verb: String
+            switch (button, count) {
+            case (.left, 2): verb = "Clicar duas vezes"
+            case (.right, _): verb = "Clicar com o botão direito"
+            case (.middle, _): verb = "Clicar com o botão do meio"
+            case (_, let n) where n > 2: verb = "Clicar \(n) vezes"
+            default: verb = "Clicar"
+            }
+            let on = item.named.map { " \(preposition(for: item))\($0)" } ?? ""
+            return "\(verb)\(on)\(item.impliesApplication ? "" : inPlace)\(answered(action, target))?"
+        case let .typeText(text, _):
+            let what = showsValue ? quoted(cut(text, limit: valueLimit)) ?? "um texto" : "um texto"
+            let returns = SafetyTextAnalysis.returnKeyCount(in: text)
+            let then = returns == 0 ? "" : returns == 1 ? " e apertar Return" : " e apertar Return \(returns) vezes"
+            let into = item.named.map { " \(preposition(for: item))\($0)" } ?? ""
+            return "Escrever \(what)\(into)\(inPlace)\(then)?"
+        case let .setValue(_, value):
+            let what = showsValue ? quoted(cut(value, limit: valueLimit)) ?? "um valor vazio" : "um valor"
+            let into = item.named.map { " \(preposition(for: item))\($0)" } ?? " num campo"
+            return "Escrever \(what)\(into)\(inPlace)?"
+        case let .performElementAction(_, name):
+            let actionName = elementActionName(name)
+            if deletes(actionName) {
+                if let named = item.named { return "Apagar \(named)\(item.impliesApplication ? "" : inPlace)?" }
+                return "Apagar um item\(inPlace)?"
+            }
+            let on = item.named.map { " \(preposition(for: item))\($0)" } ?? ""
+            switch actionName {
+            case "AXPress", "AXConfirm", "AXPick", nil:
+                return "Clicar\(on)\(item.impliesApplication ? "" : inPlace)?"
+            case "AXShowMenu":
+                return "Abrir o menu\(item.named.map { " de \($0)" } ?? "")\(inPlace)?"
+            case "AXIncrement":
+                return "Aumentar\(item.named.map { " \($0)" } ?? " o valor")\(inPlace)?"
+            case "AXDecrement":
+                return "Diminuir\(item.named.map { " \($0)" } ?? " o valor")\(inPlace)?"
+            case "AXCancel":
+                return "Cancelar\(item.named.map { " \($0)" } ?? "")\(inPlace)?"
+            case let custom?:
+                return "Usar “\(custom)”\(on)\(item.impliesApplication ? "" : inPlace)?"
+            }
+        case let .openURL(url):
+            if let host = url.host, !host.isEmpty { return "Abrir o site \(host)?" }
+            return "Abrir um endereço?"
+        case .drag:
+            return "Arrastar\(item.named.map { " \($0)" } ?? "")\(inPlace)?"
+        case .scroll:
+            return "Rolar\(inPlace)?"
+        case .moveMouse:
+            return "Mover o cursor\(inPlace)?"
+        case let .activate(app):
+            return "Trazer o app \(cut(app.name, limit: nameLimit) ?? "pedido") para a frente?"
+        case let .openApplication(name):
+            return "Abrir o app \(cut(name, limit: nameLimit) ?? "pedido")?"
+        case .wait:
+            return "Aguardar?"
+        }
+    }
+
+    /// What the click answers, when the button does not say it: ", em resposta a “Excluir permanentemente 340 itens?”".
+    private static func answered(_ action: Action, _ target: TargetContext) -> String {
+        guard DialogPurpose.of(action, target: target) != nil, let text = cut(target.dialogText, limit: dialogLimit) else { return "" }
+        return ", em resposta a “\(text)”"
+    }
+
+    /// The same questions in English. The item goes after the verb with no article to agree with.
+    private static func english(_ action: Action, context: SafetyContext) -> String {
+        let target = context.target
+        let item = EnglishItem(action: action, target: target)
+        let named = item.named
+        let anyPlace = placeName(target).map { " in \($0)" } ?? ""
+        let place = item.impliesApplication ? "" : anyPlace
+        let showsValue = !SafetyTextAnalysis.isSecureTextField(target) && !target.isFocusedElementSecure
+
+        switch action {
+        case let .press(combo) where combo.key == "delete" || combo.key == "forward-delete":
+            if let named { return "Delete \(named)\(place)?" }
+            return "Press \(keyName(combo, english: true))\(anyPlace)?"
+        case let .press(combo):
+            return "Press \(keyName(combo, english: true))\(named.map { " in \($0)" } ?? "")\(place)?"
+        case let .click(_, button, count):
+            let verb = switch (button, count) {
+            case (.left, 2): "Double-click"
+            case (.right, _): "Right-click"
+            case (.middle, _): "Middle-click"
+            default: "Click"
+            }
+            let times = count > 2 && button == .left ? " \(count) times" : ""
+            let answer = DialogPurpose.of(action, target: target) == nil ? nil : cut(target.dialogText, limit: dialogLimit)
+            return "\(verb)\(named.map { " \($0)" } ?? "")\(place)\(times)\(answer.map { ", answering “\($0)”" } ?? "")?"
+        case let .typeText(text, _):
+            let what = showsValue ? quoted(cut(text, limit: valueLimit)) ?? "some text" : "some text"
+            let returns = SafetyTextAnalysis.returnKeyCount(in: text)
+            let then = returns == 0 ? "" : returns == 1 ? " and press Return" : " and press Return \(returns) times"
+            return "Type \(what)\(named.map { " in \($0)" } ?? "")\(anyPlace)\(then)?"
+        case let .setValue(_, value):
+            // Not "an empty value": the spoken answer reads "empty" as a deletion.
+            let what = showsValue ? quoted(cut(value, limit: valueLimit)) ?? "a blank value" : "a value"
+            return "Type \(what) in \(named ?? "a field")\(anyPlace)?"
+        case let .performElementAction(_, name):
+            let actionName = elementActionName(name)
+            if deletes(actionName) {
+                return "Delete \(named ?? "an item")\(place)?"
+            }
+            switch actionName {
+            case "AXPress", "AXConfirm", "AXPick", nil:
+                return "Click\(named.map { " \($0)" } ?? "")\(place)?"
+            case "AXShowMenu":
+                return "Open the menu\(named.map { " of \($0)" } ?? "")\(anyPlace)?"
+            case "AXIncrement":
+                return "Increase \(named ?? "the value")\(anyPlace)?"
+            case "AXDecrement":
+                return "Decrease \(named ?? "the value")\(anyPlace)?"
+            case "AXCancel":
+                return "Cancel\(named.map { " \($0)" } ?? "")\(anyPlace)?"
+            case let custom?:
+                return "Use “\(custom)”\(named.map { " on \($0)" } ?? "")\(place)?"
+            }
+        case let .openURL(url):
+            if let host = url.host, !host.isEmpty { return "Open the website \(host)?" }
+            return "Open an address?"
+        case .drag:
+            return "Drag\(named.map { " \($0)" } ?? "")\(anyPlace)?"
+        case .scroll:
+            return "Scroll\(anyPlace)?"
+        case .moveMouse:
+            return "Move the pointer\(anyPlace)?"
+        case let .activate(app):
+            return "Bring \(cut(app.name, limit: nameLimit).map { "the app \($0)" } ?? "the requested app") to the front?"
+        case let .openApplication(name):
+            return "Open \(cut(name, limit: nameLimit).map { "the app \($0)" } ?? "the requested app")?"
+        case .wait:
+            return "Wait?"
+        }
+    }
+
+    /// The target element in English: "the note “Shopping”", "the “Send” button".
+    private struct EnglishItem {
+        var named: String?
+        var impliesApplication = false
+
+        init(action: Action, target: TargetContext) {
+            guard let element = target.element else {
+                if SafetyTextAnalysis.isFocusedKeyboardAction(action) { named = "an unknown target field" }
+                return
+            }
+            guard let name = ConfirmationQuestion.cut(ConfirmationQuestion.name(of: element), limit: ConfirmationQuestion.nameLimit)
+            else { return }
+            let quotedName = "“\(name)”"
+            switch element.role {
+            case .row, .cell:
+                let noun = target.app?.bundleID.flatMap { ConfirmationQuestion.englishItemNouns[$0.lowercased()] }
+                named = "the \(noun ?? "item") \(quotedName)"
+                impliesApplication = noun != nil
+            case .textField, .textArea, .comboBox: named = "the \(quotedName) field"
+            case .button: named = "the \(quotedName) button"
+            case .link: named = "the \(quotedName) link"
+            case .checkbox: named = "the \(quotedName) checkbox"
+            case .menuItem: named = "the \(quotedName) menu item"
+            case .tab: named = "the \(quotedName) tab"
+            default: named = quotedName
+            }
+        }
+    }
+
+    private static let englishItemNouns: [String: String] = [
+        "com.apple.notes": "note",
+        "com.apple.reminders": "reminder",
+        "com.apple.mail": "message",
+    ]
+
+    private static let dialogLimit = 90
+
+    /// The target element as a phrase: "a nota “Teste Versailles”", "o campo “Nome”", "o botão “Enviar”".
+    struct Item {
+        var named: String?
+        /// The noun already says the app ("a nota" is Notes), so "em Notas" is left out.
+        var impliesApplication = false
+
+        init(target: TargetContext) {
+            guard let element = target.element,
+                  let name = ConfirmationQuestion.cut(ConfirmationQuestion.name(of: element), limit: ConfirmationQuestion.nameLimit)
+            else { return }
+            let quotedName = "“\(name)”"
+            switch element.role {
+            case .row, .cell:
+                if let noun = ConfirmationQuestion.itemNoun(for: target.app) {
+                    named = "\(noun) \(quotedName)"
+                    impliesApplication = true
+                } else {
+                    named = "o item \(quotedName)"
+                }
+            case .textField, .textArea, .comboBox:
+                named = "o campo \(quotedName)"
+            case .button: named = "o botão \(quotedName)"
+            case .link: named = "o link \(quotedName)"
+            case .checkbox: named = "a caixa \(quotedName)"
+            case .menuItem: named = "o item de menu \(quotedName)"
+            case .tab: named = "a aba \(quotedName)"
+            default: named = quotedName
+            }
+        }
+    }
+
+    /// "no campo", "na nota", "em “Enviar”": the contraction that goes before the item phrase.
+    private static func preposition(for item: Item) -> String {
+        guard let named = item.named else { return "" }
+        if named.hasPrefix("o ") || named.hasPrefix("a ") { return "n" }
+        if named.hasPrefix("um ") { return "n" }
+        return "em "
+    }
+
+    /// What names an element on screen, in the order a person reads it.
+    public static func name(of element: ScreenElement) -> String? {
+        for candidate in [element.label, element.title, element.placeholder] {
+            if let candidate, !candidate.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return candidate }
+        }
+        switch element.role {
+        case .staticText, .row, .cell:
+            return element.value
+        default:
+            return nil
+        }
+    }
+
+    /// Apps whose list items have a name of their own, keyed by lowercased bundle identifier.
+    private static let itemNouns: [String: String] = [
+        "com.apple.notes": "a nota",
+        "com.apple.reminders": "o lembrete",
+        "com.apple.mail": "a mensagem",
+    ]
+
+    static func itemNoun(for app: AppRef?) -> String? {
+        app?.bundleID.flatMap { itemNouns[$0.lowercased()] }
+    }
+
+    /// Where it happens: the app, and the site for a web page. Never the window title, which can be anything.
+    private static func placeName(_ target: TargetContext) -> String? {
+        let app = target.app.flatMap { cut($0.name, limit: nameLimit) }
+        let host = target.url?.host.flatMap { $0.isEmpty ? nil : $0 }
+        switch (app, host) {
+        case let (app?, host?): return "\(app) (\(host))"
+        case let (app?, nil): return app
+        case let (nil, host?): return host
+        default: return nil
+        }
+    }
+
+    /// "Name:lixo Target:0x0 Selector:(null)" (an app's own action, as macOS describes it) reads "lixo".
+    static func elementActionName(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.hasPrefix("Name:") {
+            var name = trimmed.dropFirst("Name:".count)
+            if let end = name.range(of: " Target:") { name = name[..<end.lowerBound] }
+            return cut(String(name), limit: nameLimit)
+        }
+        return cut(trimmed, limit: nameLimit)
+    }
+
+    private static let deletingActionWords = [
+        "apagar", "apaga", "excluir", "exclui", "remover", "remove", "lixo", "lixeira", "delete", "trash", "eliminar",
+    ]
+
+    static func deletes(_ actionName: String?) -> Bool {
+        guard let name = actionName.map(TextNormalizer.normalize) else { return false }
+        return deletingActionWords.contains { name.contains($0) }
+    }
+
+    private static func keyName(_ combo: KeyCombo, english: Bool = false) -> String {
+        var parts: [String] = []
+        if combo.modifiers.contains(.control) { parts.append("⌃") }
+        if combo.modifiers.contains(.option) { parts.append("⌥") }
+        if combo.modifiers.contains(.shift) { parts.append("⇧") }
+        if combo.modifiers.contains(.command) { parts.append("⌘") }
+        let names: [String: String] = [
+            "return": "Return", "enter": "Enter", "delete": "Delete", "forward-delete": english ? "Forward Delete" : "Delete para a frente",
+            "escape": "Esc", "tab": "Tab", "space": english ? "Space" : "Espaço", "up": "↑", "down": "↓", "left": "←", "right": "→",
+            "home": "Home", "end": "End", "page-up": "Page Up", "page-down": "Page Down",
+        ]
+        let key = names[combo.key] ?? combo.key.uppercased()
+        return parts.isEmpty ? key : parts.joined() + key
+    }
+
+    private static func quoted(_ text: String?) -> String? {
+        text.map { "“\($0)”" }
+    }
+
+    /// One line, no invisible characters, and at most `limit` characters, the cut marked with "…".
+    static func cut(_ text: String?, limit: Int) -> String? {
+        guard let text else { return nil }
+        let line = text
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        let scalars = line.unicodeScalars.filter { scalar in
+            switch scalar.value {
+            case 0x00AD, 0x200B...0x200F, 0x202A...0x202E, 0x2060...0x206F, 0xFEFF: false
+            default: !CharacterSet.controlCharacters.contains(scalar)
+            }
+        }
+        let clean = String(String.UnicodeScalarView(scalars))
+        guard !clean.isEmpty else { return nil }
+        guard clean.count > limit else { return clean }
+        return String(clean.prefix(limit - 1)).trimmingCharacters(in: .whitespaces) + "…"
+    }
+}

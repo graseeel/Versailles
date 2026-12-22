@@ -31,6 +31,15 @@ final class OverlayPanel: NSPanel {
         orderFrontRegardless()
     }
 
+    /// A plain view, for what SwiftUI does not give: the wheel, and a pointer in a panel that is never key.
+    func display(_ view: NSView, in rect: CGRect) {
+        setFrame(rect, display: false)
+        contentView = view
+        orderFrontRegardless()
+    }
+
+    func shows<Content: View>(_ type: Content.Type) -> Bool { contentView is OverlayHost<Content> }
+
     func dismiss() {
         orderOut(nil)
         contentView = nil

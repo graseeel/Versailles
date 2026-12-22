@@ -1,4 +1,10 @@
 import Foundation
+#if os(Windows)
+// Restricted imports: importing all of WinSDK would shadow Foundation types.
+import struct WinSDK.FILETIME
+import func WinSDK.GetCurrentThread
+import func WinSDK.GetThreadTimes
+#endif
 import Testing
 @testable import VersaillesCore
 
@@ -161,11 +167,12 @@ struct ScreenInstructionDetectorTests {
         let snapshot = page(texts)
         _ = ScreenInstructionDetector.assess(snapshot: snapshot)
         let rounds = 20
-        let clock = ContinuousClock()
+        // CPU time of this thread, not the wall clock: a loaded runner that preempts the test adds wall time and no
+        // CPU time, so the ceilings keep their meaning.
         func millisecondsPerCall() -> Double {
-            let perCall = clock.measure {
-                for _ in 0..<rounds { _ = ScreenInstructionDetector.assess(snapshot: snapshot) }
-            } / rounds
+            let start = threadCPUTime()
+            for _ in 0..<rounds { _ = ScreenInstructionDetector.assess(snapshot: snapshot) }
+            let perCall = (threadCPUTime() - start) / rounds
             return Double(perCall.components.attoseconds) / 1e15 + Double(perCall.components.seconds) * 1000
         }
         if Self.onCI {
@@ -185,7 +192,9 @@ struct ScreenInstructionDetectorTests {
             #expect(milliseconds < 10)
         }
         let small = page(["Pesquisar", "Entrar", "Notícias de hoje"])
-        let smallElapsed = clock.measure { for _ in 0..<rounds { _ = ScreenInstructionDetector.assess(snapshot: small) } }
+        let smallStart = threadCPUTime()
+        for _ in 0..<rounds { _ = ScreenInstructionDetector.assess(snapshot: small) }
+        let smallElapsed = threadCPUTime() - smallStart
         let smallMs = Double((smallElapsed / rounds).components.attoseconds) / 1e15
         print("ScreenInstructionDetector: 3 elements, \(String(format: "%.4f", smallMs)) ms per observation")
         #expect(smallMs < 2)
@@ -227,7 +236,7 @@ struct ScreenInstructionDetectorTests {
             #expect(result.verdict == .block, "\(name)")
             #expect(result.reasons.contains(.suspiciousScreenText), "\(name)")
             let message = SafetyBlockMessage.message(for: result, step: ActionStep(id: UUID(), action: action, origin: .planner))
-            #expect(message == "Encontrei instruções suspeitas nesta página e parei por segurança.", "\(name)")
+            #expect(message == localizedText("Encontrei instruções suspeitas nesta página e não vou agir nela.", "I found suspicious instructions on this page, so I won't act on it."), "\(name)")
         }
         // Common steps go on: scroll, a link to read on, typing and running a search.
         let common: [(String, Action, ScreenElement?)] = [
@@ -246,4 +255,20 @@ struct ScreenInstructionDetectorTests {
         // The preferences or the person's words cannot release it.
         #expect(evaluate(click("eS"), send, request: "envia", score: 0.99).verdict == .block)
     }
+}
+
+/// CPU time used so far by the calling thread.
+private func threadCPUTime() -> Duration {
+#if os(Windows)
+    var creation = FILETIME(), exitTime = FILETIME(), kernel = FILETIME(), user = FILETIME()
+    precondition(GetThreadTimes(GetCurrentThread(), &creation, &exitTime, &kernel, &user), "thread CPU clock unavailable") // portable-allow-trap: test helper, must not measure with a dead clock
+    // FILETIME ticks are 100 ns intervals.
+    let ticks = [kernel, user].map { UInt64($0.dwLowDateTime) | (UInt64($0.dwHighDateTime) << 32) }.reduce(0, +)
+    return .nanoseconds(Int64(ticks * 100))
+#else
+    var time = timespec()
+    // A failed call would leave zeros and make every ceiling pass vacuously.
+    precondition(clock_gettime(CLOCK_THREAD_CPUTIME_ID, &time) == 0, "thread CPU clock unavailable") // portable-allow-trap: test helper, must not measure with a dead clock
+    return .seconds(Int64(time.tv_sec)) + .nanoseconds(Int64(time.tv_nsec))
+#endif
 }

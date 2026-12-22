@@ -49,7 +49,8 @@ struct AnthropicGeneratorTests {
         // The system prompt goes as one text block marked for the prompt cache.
         let system = try #require(json["system"] as? [[String: Any]])
         #expect(system.first?["text"] as? String == "Use canonical lines.")
-        #expect(json["temperature"] as? Double == 0.3)
+        // Haiku 5.5 refuses `temperature` with HTTP 400, so it is left out.
+        #expect(json["temperature"] == nil)
         #expect(json["stop_sequences"] as? [String] == ["DONE"])
 
         let messages = try #require(json["messages"] as? [[String: Any]])
@@ -59,6 +60,38 @@ struct AnthropicGeneratorTests {
         #expect(source["type"] as? String == "base64")
         #expect(source["media_type"] as? String == "image/png")
         #expect(source["data"] as? String == imageBytes.base64EncodedString())
+    }
+
+    @Test func thinkingIsTurnedOffOnlyWhenAskedAndOnlyWhereTheModelTakesIt() throws {
+        func thinking(_ model: String, _ choice: ThinkingChoice?) throws -> [String: String]? {
+            let request = RichGenerationRequest(base: GenerationRequest(
+                messages: [ChatMessage(role: .user, content: [.text("go")])], thinking: choice))
+            let body = try #require(try AnthropicGenerator.makeHTTPRequest(for: request, configuration: .init(model: model)).body)
+            let json = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+            return json["thinking"] as? [String: String]
+        }
+        #expect(try thinking("claude-haiku-5-5", .off) == ["type": "disabled"])
+        #expect(try thinking("claude-haiku-5-5", nil) == nil)
+        for model in ["claude-opus-5-6", "claude-sonnet-5-5", "claude-fable-5-2", "claude-haiku-4-5", "my-proxy-model"] {
+            #expect(try thinking(model, .off) == nil, "\(model) answers 400 to it, or does not think by itself")
+            #expect(!AnthropicGenerator(configuration: .init(model: model)).canTurnThinkingOff)
+        }
+        #expect(AnthropicGenerator(configuration: .init(model: "claude-haiku-5-5")).canTurnThinkingOff)
+    }
+
+    @Test func samplingParametersGoOnlyToModelsThatAcceptThem() throws {
+        for model in ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2", "claude-opus-4-6", "claude-sonnet-4-7"] {
+            #expect(!AnthropicGenerator.acceptsSamplingParameters(model: model), "\(model)")
+        }
+        for model in ["claude-sonnet-4-5-20250929", "claude-opus-4-1-20250805", "claude-sonnet-4-20250514", "claude-3-5-haiku-latest", "my-proxy-model"] {
+            #expect(AnthropicGenerator.acceptsSamplingParameters(model: model), "\(model)")
+        }
+        let request = RichGenerationRequest(base: GenerationRequest(
+            messages: [ChatMessage(role: .user, content: [.text("go")])], temperature: 0))
+        let old = try AnthropicGenerator.makeHTTPRequest(for: request, configuration: .init(model: "claude-sonnet-4-5-20250929"))
+        let body = try #require(old.body)
+        let json = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        #expect(json["temperature"] as? Double == 0)
     }
 
     @Test func streamsSplitMessagesSSEWithUsageAndSkipsThinking() async throws {
@@ -211,7 +244,7 @@ struct AnthropicGeneratorTests {
         #expect(preview.contains("overloaded_error"))
     }
 
-    @Test func cancelsImmediately() async {
+    @Test(.timeLimit(.minutes(1))) func cancelsImmediately() async {
         let transport = ScriptedSSEHTTPTransport(steps: [
             .text("event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"a\"}}\n\n"),
             .waitUntilCancelled,
@@ -221,10 +254,16 @@ struct AnthropicGeneratorTests {
             transport: transport
         )
 
+        // Cancel only once the stream is open. A fixed sleep raced the generator: under load the cancel came
+        // before the transport stream was opened, nothing was ever cancelled and waitForCancellation() never returned.
+        let (firstEvent, firstEventSeen) = AsyncStream.makeStream(of: Void.self)
         let consumer = Task {
+            defer { firstEventSeen.finish() }
             var caught: VersaillesError?
             do {
-                for try await _ in generator.generate(GenerationRequest(messages: [ChatMessage(role: .user, content: [.text("hi")])])) {}
+                for try await _ in generator.generate(GenerationRequest(messages: [ChatMessage(role: .user, content: [.text("hi")])])) {
+                    firstEventSeen.yield()
+                }
             } catch let error as VersaillesError {
                 caught = error
             } catch {
@@ -233,7 +272,11 @@ struct AnthropicGeneratorTests {
             return caught
         }
 
-        try? await Task.sleep(for: .milliseconds(30))
+        var firstEvents = firstEvent.makeAsyncIterator()
+        guard await firstEvents.next() != nil else {
+            Issue.record("The generator ended before its first event")
+            return
+        }
         consumer.cancel()
         await transport.waitForCancellation()
         let caught = await consumer.value

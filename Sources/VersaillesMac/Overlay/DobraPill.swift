@@ -8,6 +8,10 @@ final class PillSignals {
     var pointing = false
     var settled = false
     var confirmationControlsInstalled = false
+    /// How to answer the question on the screen, after a spoken yes that did not count.
+    var confirmationHint: String?
+    /// What is being said over the question, with the shortcut held. In the place of the hint.
+    var answerWords: String?
     var topExtension: CGFloat = 0
 }
 
@@ -116,12 +120,31 @@ struct DobraSurface<S: Shape>: View {
             } else {
                 shape.fill(.regularMaterial)
             }
+            // The system's glass follows what is behind it: dark under a dark page with dark words over it, and the
+            // reverse. This much of the words' opposite keeps them readable over anything, and the glass visible.
+            shape.fill(DobraPalette.glassVeil(for: colorScheme))
             shape.fill(
                 LinearGradient(
                     colors: [.white.opacity(0.13), .clear, .black.opacity(0.045)],
                     startPoint: .topLeading, endPoint: .bottomTrailing
                 )
             )
+        }
+    }
+}
+
+/// While a pill is narrower than its words, they fade out before its edge instead of being cut by it.
+struct PillReach: View {
+    let width: CGFloat
+    let full: CGFloat
+
+    var body: some View {
+        let missing = min(1, max(0, (full - width) / 24))
+        HStack(spacing: 0) {
+            Color.black.frame(width: max(0, width - 44))
+            LinearGradient(colors: [.black, .black.opacity(1 - missing)], startPoint: .leading, endPoint: .trailing)
+                .frame(width: 34)
+            Color.black.opacity(1 - missing)
         }
     }
 }
@@ -162,44 +185,33 @@ struct DobraPill: View {
         }
     }
 
-    // SubmittedPill already morphs the editor into a capsule. A simultaneous HUD
-    // entrance would draw the 56 pt notch drop over its label in another window.
-    private let editorVisible = NSApp?.windows.contains {
-        $0.isVisible && $0.contentView is NSHostingView<InvocationPanel>
-    } ?? false
-
     var needsTimeline: Bool {
         !signals.settled
     }
 
-    func presentationFrame(at now: TimeInterval) -> DobraMotion.Frame {
-        guard !motion.reduced, motion.opening || motion.closing,
-              editorVisible || state == .thinking || state == .interrupted else {
-            return motion.frame(at: now)
-        }
-        let fade = DobraMotion.ease((now - motion.start) / 0.16)
-        return DobraMotion.Frame(width: motion.closing ? motion.fromWidth : motion.toWidth,
-                                 dropTime: nil, opacity: motion.closing ? 1 - fade : fade,
-                                 contentOpacity: 1)
-    }
-
     private func pill(at now: TimeInterval) -> some View {
-        let frame = presentationFrame(at: now)
+        let frame = motion.frame(at: now)
         let palette = palette
+        // The capsule's own radius, kept while a taller pill (an answer) shrinks into it.
+        let shape = RoundedRectangle(cornerRadius: 28, style: .circular)
         return ZStack(alignment: .top) {
             if let t = frame.dropTime {
                 GlassDrop(time: t, theme: theme).padding(.top, signals.topExtension)
                     .opacity((1 - frame.opacity) * DobraMotion.ease(t / 0.09))
             }
             ZStack {
-                DobraSurface(shape: Capsule(), theme: theme)
+                DobraSurface(shape: shape, theme: theme)
                 face(time: now - motion.start, palette: palette)
-                    .frame(width: motion.closing ? motion.fromWidth : motion.toWidth)
+                    .frame(width: motion.contentWidth)
+                    .mask(alignment: .leading) { PillReach(width: frame.width, full: motion.contentWidth) }
                     .opacity(frame.contentOpacity)
+                    // Held by the left edge: while the pill is narrower, the mark is whole and the words fade out at
+                    // the right, instead of both ends being cut.
+                    .frame(width: frame.width, alignment: .leading)
             }
-            .frame(width: frame.width, height: 56)
-            .clipShape(Capsule())
-            .overlay(Capsule().strokeBorder(palette.borderGradient, lineWidth: palette.borderWidth))
+            .frame(width: frame.width, height: motion.height(at: now))
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(palette.borderGradient, lineWidth: palette.borderWidth))
             .shadow(color: palette.primaryShadowColor, radius: 16, y: 12)
             .shadow(color: palette.secondaryShadowColor, radius: 4, y: 4)
             .opacity(frame.opacity)
@@ -232,7 +244,7 @@ struct DobraPill: View {
                 } else {
                     Spacer(minLength: 0)
                 }
-            } else if state == .error, let detail {
+            } else if state == .error || NotchOverlay.isQuestion(state, detail), let detail {
                 Text(verbatim: detail)
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(palette.primaryText)
@@ -252,7 +264,8 @@ struct DobraPill: View {
             }
         }
         .padding(.leading, state == .awaitingConfirmation ? 18 : 14)
-        .padding(.trailing, controls.width + 10)
+        // An error's text may reach the end of its line: it keeps a distance from the button.
+        .padding(.trailing, controls.width + (state == .error && controls.width > 0 ? 18 : 10))
     }
 
     @ViewBuilder private func mark(time: Double, palette: DobraPalette) -> some View {
@@ -274,13 +287,7 @@ struct DobraPill: View {
                 .opacity(motion.reduced ? 0.25 + 0.75 * signals.level : 1)
             }
         case .thinking:
-            let ring = Circle()
-                .stroke(AngularGradient(colors: [.action, Color(dobra: 0x228bff), .clear,
-                        Color(dobra: 0xb7b6ff), Color(dobra: 0x6760ff), .clear, .action], center: .center),
-                        lineWidth: 5)
-                .frame(width: 23, height: 23)
-                .rotationEffect(.degrees(30))
-                .frame(width: 32, height: 32)
+            let ring = DobraThinkingRing()
             if motion.reduced {
                 ring
             } else {
@@ -308,6 +315,19 @@ struct DobraPill: View {
     }
 }
 
+/// The mark of "Pensando", still.
+struct DobraThinkingRing: View {
+    var body: some View {
+        Circle()
+            .stroke(AngularGradient(colors: [.action, Color(dobra: 0x228bff), .clear,
+                    Color(dobra: 0xb7b6ff), Color(dobra: 0x6760ff), .clear, .action], center: .center),
+                    lineWidth: 5)
+            .frame(width: 23, height: 23)
+            .rotationEffect(.degrees(30))
+            .frame(width: 32, height: 32)
+    }
+}
+
 /// Animate a single cached mark without re-rendering the glass or text.
 private struct MovingMark<Content: View>: NSViewRepresentable {
     let content: Content
@@ -330,6 +350,8 @@ private struct MovingMark<Content: View>: NSViewRepresentable {
             return spinning ? -phase : 1.5 * sin(phase)
         }
         animation.repeatCount = .infinity
+        // Turned by the clock, not by when it began: the answer's ring goes on from the very same angle.
+        if spinning { animation.timeOffset = CACurrentMediaTime().truncatingRemainder(dividingBy: animation.duration) }
         animation.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 60, preferred: 60)
         mark.add(animation, forKey: "motion")
         return view
@@ -344,6 +366,7 @@ private struct MovingMark<Content: View>: NSViewRepresentable {
 
 struct DobraButtons: View {
     let controls: PillControls
+    let signals: PillSignals?
     let respond: (Bool) -> Void
     @State private var visible: Bool
     @AppStorage(PillThemeSettings.themeKey) private var storedTheme = PillThemeSettings.defaultTheme.rawValue
@@ -354,8 +377,9 @@ struct DobraButtons: View {
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.pillIncreasedContrastOverride) private var contrastOverride
 
-    init(controls: PillControls, initiallyVisible: Bool = false, respond: @escaping (Bool) -> Void) {
+    init(controls: PillControls, signals: PillSignals? = nil, initiallyVisible: Bool = false, respond: @escaping (Bool) -> Void) {
         self.controls = controls
+        self.signals = signals
         self.respond = respond
         _visible = State(initialValue: initiallyVisible)
     }
@@ -377,38 +401,50 @@ struct DobraButtons: View {
                 Button { respond(false) } label: {
                     RoundedRectangle(cornerRadius: 3).frame(width: 12, height: 12).frame(width: 36)
                 }
-                .accessibilityLabel("Parar")
+                .accessibilityLabel(PillButtons.stop)
                 .opacity(visible ? 1 : 0)
             case .dismiss:
                 Button { respond(false) } label: {
                     Image(systemName: "xmark").frame(width: 36)
                 }
-                .accessibilityLabel("Fechar")
+                .accessibilityLabel(PillButtons.close)
                 .opacity(visible ? 1 : 0)
             case .retry:
                 Group {
-                    Button("Tentar de novo") { respond(true) }
+                    Button(PillButtons.retry) { respond(true) }
                         .buttonStyle(PillButton(width: 124, palette: palette))
                     Button { respond(false) } label: {
                         Image(systemName: "xmark").frame(width: 36)
                     }
                     .buttonStyle(PillButton(width: 36, palette: palette))
-                    .accessibilityLabel("Fechar")
+                    .accessibilityLabel(PillButtons.close)
                 }
                 .opacity(visible ? 1 : 0)
             case .confirmation(let summary):
-                ScrollView {
-                    Text(verbatim: summary)
-                        .font(.system(size: 15, weight: .semibold))
-                        .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
-                        .fixedSize(horizontal: false, vertical: true)
+                let heard = signals?.answerWords
+                let hint = heard ?? signals?.confirmationHint
+                VStack(alignment: .leading, spacing: 1) {
+                    ScrollView {
+                        Text(verbatim: summary)
+                            .font(.system(size: 15, weight: .semibold))
+                            .frame(maxWidth: .infinity, minHeight: hint == nil ? 36 : 20, alignment: .leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
+                    if let hint {
+                        Text(verbatim: hint)
+                            .font(.system(size: 12))
+                            .foregroundStyle(palette.detailText)
+                            .lineLimit(1)
+                            .truncationMode(heard == nil ? .tail : .head)
+                            .minimumScaleFactor(0.8)
+                    }
                 }
-                .scrollBounceBehavior(.basedOnSize)
                 Group {
-                    Text("Cancelar")
+                    Text(PillButtons.cancel)
                         .modifier(PillLabel(width: 90, palette: palette))
                         .overlay { ConfirmationClick { respond(false) } }
-                    Text("Confirmar")
+                    Text(PillButtons.confirm)
                         .modifier(PillLabel(width: 100, primary: true, palette: palette))
                         .overlay { ConfirmationClick { respond(true) } }
                 }
@@ -453,4 +489,13 @@ private struct PillLabel: ViewModifier {
             .contentShape(Capsule())
             .onHover { hover = $0 }
     }
+}
+
+/// Read once: the pill redraws many times a second.
+private enum PillButtons {
+    static let stop = appText("Parar", "Stop")
+    static let close = appText("Fechar", "Close")
+    static let retry = appText("Tentar de novo", "Try Again")
+    static let cancel = appText("Cancelar", "Cancel")
+    static let confirm = appText("Confirmar", "Confirm")
 }

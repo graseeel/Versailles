@@ -155,6 +155,14 @@ public final class WindowsUIHost: @unchecked Sendable {
         }
     }
 
+    public func overlayConfirmHint(_ text: String) {
+        withHandle { versailles_win_ui_overlay_confirm_hint($0, text) }
+    }
+
+    public func overlayAnswer(_ text: String, isComplete: Bool) {
+        withHandle { versailles_win_ui_overlay_answer($0, text, isComplete ? 1 : 0) }
+    }
+
     public func overlayHide() {
         withHandle { versailles_win_ui_overlay_hide($0) }
     }
@@ -185,8 +193,8 @@ public final class WindowsUIHost: @unchecked Sendable {
 
     /// `initialStateJSON`: flat JSON object with the keys the settings window
     /// understands (`providerType`, `baseURL`, `model`, `hasApiKey`,
-    /// `sttEnabled`, `sttModel`, `silentMode`, `hardwareSummary`,
-    /// `permissionsSummary`).
+    /// `sttEnabled`, `sttModel`, `silentMode`, `useBrowserHistory`,
+    /// `lowersSound`, `hardwareSummary`, `permissionsSummary`).
     public func showSettings(initialStateJSON: String, onboarding: Bool) {
         withHandle { versailles_win_ui_show_settings($0, initialStateJSON, onboarding ? 1 : 0) }
     }
@@ -278,6 +286,15 @@ public final class WindowsOverlay: Overlay, @unchecked Sendable {
         } onCancel: {
             resolveConfirmation(id: requestID, approved: false)
         }
+    }
+
+    public func showConfirmationHint(_ text: String) async {
+        guard lock.withLock({ !confirmations.isEmpty }) else { return }
+        host?.overlayConfirmHint(text)
+    }
+
+    public func showAnswer(_ text: String, isComplete: Bool) async {
+        host?.overlayAnswer(text, isComplete: isComplete)
     }
 
     public func hide() async {

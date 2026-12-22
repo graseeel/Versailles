@@ -4,20 +4,22 @@ import Foundation
 public enum CommandMatch: Sendable, Equatable {
     /// Exactly one command closes locally.
     case local([Action])
-    /// Local volume intent with no serializable canonical action yet
-    /// (`KeyName` has no volume keys — documented contract drift).
-    case localVolume(FastPathReason)
     /// Grammar matched but the target is ambiguous/unresolved.
     case decision(FastPathReason)
+    /// Grammar matched and the answer is a sentence, not an action: nothing is clicked and no model is asked
+    /// (an application that is not installed, two applications for one name, an address that is not web).
+    case clarify(FastPathClarification)
     /// Grammar did not close; the caller decides planner vs ignore.
     case noMatch(FastPathReason)
+    /// A screen command that closes locally and is resolved on the screen by the caller (`ScreenIntent`).
+    case intent(ScreenIntent)
 }
 
 /// The instant-command grammar (fastpath.md §3): one verb + at most one named target.
 public struct CommandGrammar: Sendable {
     /// Current config snapshot (aliases are looked up per call so tests can vary them).
     public var config: FastPathConfig
-    private let appResolver: (any FastPathApplicationResolving)?
+    let appResolver: (any FastPathApplicationResolving)?
 
     public init(
         config: FastPathConfig = .default,
@@ -64,19 +66,34 @@ public struct CommandGrammar: Sendable {
             return .decision(.unresolvedTarget)
         }
 
+        // --- screen commands said whole: full screen, play/pause, seek, leaving the media, continuous scroll
+        if let intent = MediaCommands.intent(words: words) { return .intent(intent) }
+
         // --- composite guard: two action verbs joined by "e"/"and" -> planner/decision
         if isComposite(words) { return .noMatch(.compositeCommand) }
 
-        // Volume phrases map to the corpus's legacy tokens; KeyName has no
-        // volume keys yet (contract drift, tracked in notas-1b). Emit the
-        // canonical Action when a volume key exists; otherwise the harness
-        // compares against the legacy token — route stays local either way
-        // by returning a press the codec can serialize if available.
-        if let volume = volumeAction(joined: joined, words: words) { return volume }
+        // "vai para o fim da página", "volta para o topo": before the scroll phrases, which would read "desce a
+        // pagina ate o fim" as one short scroll.
+        if let action = pageEndAction(words: words, front: snapshot?.app) { return .local([action]) }
+
+        // "volta para o X", "switch to X": before the scroll phrases, which would take "muda pro X e rola pra
+        // baixo" for one scroll.
+        if let result = switchCommand(words: words) { return result }
 
         // --- scroll (a scroll with a trailing task tail -> decision, corpus #95/#171)
         if hasScrollTail(words) { return .decision(.openEndedTask) }
-        if let action = scrollAction(words: words) { return .local([action]) }
+        switch scrollMatch(words: words) {
+        case let .scroll(action)?: return .local([action])
+        case .otherClause?: return .noMatch(.compositeCommand)
+        case nil: break
+        }
+        // "desce", "sobe um pouco": a short scroll said alone.
+        if let action = shortScrollAction(joined: joined) { return .local([action]) }
+        // "mais", "more" right after a scroll: the same scroll again.
+        if Self.moreScrollPhrases.contains(joined), let last = lastActionLine, last.hasPrefix("scroll "),
+           let action = Action(line: last) {
+            return .local([action])
+        }
         if joined == "rola" || joined == "scroll" || joined == "scrowl" {
             return .noMatch(.incompleteUtterance)
         }
@@ -95,7 +112,7 @@ public struct CommandGrammar: Sendable {
             || joined == "again" || joined == "repeat that" || joined == "repete isso"
             || joined == "repete isso por favor" || joined == "outra vez por favor" {
             if let last = lastActionLine {
-                if let action = Action(line: last) { return .local([action]) }
+                if let action = Action(line: last) { return .local([Self.repeated(action, front: snapshot?.app)]) }
                 // Legacy corpus spelling (e.g. "press pagedown"): normalize to the
                 // current KeyName raw value before parsing.
                 let normalized = normalizeLegacyPressLine(last)
@@ -106,13 +123,15 @@ public struct CommandGrammar: Sendable {
         }
 
         // --- open / go to
-        if let result = openAction(words: words, joined: joined) { return result }
+        if let result = openAction(words: words, joined: joined, originalRemainder: originalRemainder) { return result }
 
         // --- close everything / close all windows (`planner`: multi-step, §5)
         if joined == "fecha tudo" || joined == "close everything" || joined == "close all" {
             return .noMatch(.openEndedTask)
         }
-        // --- close app (named app close is not a canonical line) -> decision
+        // --- close or quit a named app, a window or a tab
+        if let result = closeCommand(words: words, original: originalRemainder, snapshot: snapshot) { return result }
+        // --- close something else (a thing on the screen) -> decision
         if words.first == "fecha", words.count >= 2, !isTabClose(words) {
             return .decision(.unresolvedTarget)
         }
@@ -161,7 +180,7 @@ public struct CommandGrammar: Sendable {
     /// turn-fragment ("e"/"and") followed by a scroll verb, plus a trailing
     /// sequencer token (depois/after/then/em seguida) beyond the scroll phrase.
     private func hasScrollTail(_ words: [String]) -> Bool {
-        guard scrollAction(words: words) != nil else { return false }
+        guard case .scroll? = scrollMatch(words: words) else { return false }
         let joined = words.joined(separator: " ")
         let tails = [" depois", "depois", " after that", " after", " em seguida", " then"]
         let hasTail = tails.contains { joined.hasSuffix($0) }
@@ -169,21 +188,8 @@ public struct CommandGrammar: Sendable {
         return hasTail && (hasTurnLead || joined.hasSuffix(" depois") || joined.contains(" after that"))
     }
 
-    /// Volume commands. `KeyName` has no volume keys (contract drift), so no
-    /// canonical `press` line can be emitted yet. Route stays `.local` with a
-    /// volume reason and no action; the corpus harness maps the legacy
-    /// `volup`/`voldn`/`volumute` line from the reason (documented drift,
-    /// pedidos de contrato em notas-1b). Never emits a key the codec rejects.
-    private func volumeAction(joined: String, words: [String]) -> CommandMatch? {
-        _ = words
-        let up = ["aumenta o volume", "turn the volume up"]
-        let down = ["abaixa o volume", "turn the volume down"]
-        let mute = ["tira o som", "mute the sound"]
-        if up.contains(joined) { return .localVolume(.volumeUp) }
-        if down.contains(joined) { return .localVolume(.volumeDown) }
-        if mute.contains(joined) { return .localVolume(.volumeMute) }
-        return nil
-    }
+    // Volume is not handled here: `MediaCommands` reads it as a `ScreenIntent`, `FastPathEngine` adds a volume
+    // reason, and the caller presses the volume keys of `KeyName`.
 
     /// Normalizes a legacy corpus action line ("press pagedown") to the
     /// current KeyName spellings so `Action(line:)` can parse it.
@@ -221,15 +227,63 @@ public struct CommandGrammar: Sendable {
 
     // MARK: - scroll
 
+    /// A scroll phrase said alone (with at most politeness or a sequencer around it), or said next to another
+    /// clause ("rola pra baixo, rola pra cima", "scroll down, click the first video"), which is not one scroll.
+    private enum ScrollMatch {
+        case scroll(Action)
+        case otherClause
+    }
+
+    /// Words that repeat the scroll just made.
+    static let moreScrollPhrases: Set<String> = [
+        "mais", "mais um pouco", "um pouco mais", "mais um pouquinho", "more", "a bit more", "a little more",
+        "some more", "little more",
+    ]
+
+    private func shortScrollAction(joined: String) -> Action? {
+        let down: Set<String> = ["desce", "desce mais", "desce um pouco", "desce mais um pouco", "desce um pouquinho"]
+        let up: Set<String> = ["sobe", "sobe mais", "sobe um pouco", "sobe mais um pouco", "sobe um pouquinho"]
+        if down.contains(joined) { return .scroll(target: .focused, dx: 0, dy: -400) }
+        if up.contains(joined) { return .scroll(target: .focused, dx: 0, dy: 400) }
+        return nil
+    }
+
+    private func scrollMatch(words: [String]) -> ScrollMatch? {
+        guard let action = scrollAction(words: words) else { return nil }
+        let joined = words.joined(separator: " ")
+        // The words around the scroll phrase: another action verb (or a screen command) there is another
+        // clause, never something to drop.
+        let phrases = scrollPhrases.down + scrollPhrases.up
+        for phrase in phrases {
+            let extra: String
+            if joined == phrase {
+                return .scroll(action)
+            } else if joined.hasPrefix(phrase + " ") {
+                extra = String(joined.dropFirst(phrase.count + 1))
+            } else if joined.hasSuffix(" " + phrase) {
+                extra = String(joined.dropLast(phrase.count + 1))
+            } else {
+                continue
+            }
+            let extraWords = MediaCommands.expandingFullScreen(TextNormalizer.words(extra))
+            if extraWords.contains(where: { MediaCommands.clauseVerbs.contains(fuzzyVerb($0)) }) {
+                return .otherClause
+            }
+        }
+        return .scroll(action)
+    }
+
+    private var scrollPhrases: (down: [String], up: [String]) {
+        (
+            ["rola para baixo", "rola pra baixo", "rola pra baixu", "rola para baixu",
+             "desce a pagina", "scroll down", "scrowl down", "rola para baixo agora"],
+            ["rola para cima", "rola pra cima", "sobe a pagina",
+             "scroll up", "scrowl up", "rola para cima agora", "rola pra cima agora"]
+        )
+    }
+
     private func scrollAction(words: [String]) -> Action? {
-        let downPhrases = [
-            "rola para baixo", "rola pra baixo", "rola pra baixu", "rola para baixu",
-            "desce a pagina", "scroll down", "scrowl down", "rola para baixo agora"
-        ]
-        let upPhrases = [
-            "rola para cima", "rola pra cima", "sobe a pagina",
-            "scroll up", "scrowl up", "rola para cima agora", "rola pra cima agora"
-        ]
+        let (downPhrases, upPhrases) = scrollPhrases
         let joined = words.joined(separator: " ")
         if downPhrases.contains(where: { fuzzyContains(joined, $0) }) {
             return .scroll(target: .focused, dx: 0, dy: -400)
@@ -237,7 +291,56 @@ public struct CommandGrammar: Sendable {
         if upPhrases.contains(where: { fuzzyContains(joined, $0) }) {
             return .scroll(target: .focused, dx: 0, dy: 400)
         }
-        return nil
+        return Self.spokenScroll(words)
+    }
+
+    /// Verbs of a spoken scroll, by the way they go ("rola"/"role" need a direction).
+    static let scrollEitherWayVerbs: Set<String> = ["rola", "role", "rolar", "scroll", "scrowl"]
+    static let scrollDownVerbs: Set<String> = ["desce", "desca", "descer"]
+    static let scrollUpVerbs: Set<String> = ["sobe", "suba", "subir"]
+    /// What is scrolled, after an article ("a página", "o feed", "the page"): kinds of place, never a site.
+    static let scrollPlaces: Set<String> = [
+        "pagina", "tela", "site", "feed", "lista", "janela", "timeline", "documento", "conversa", "texto",
+        "page", "screen", "list", "window", "document", "conversation",
+    ]
+    static let scrollPlaceArticles: Set<String> = ["a", "o", "essa", "esse", "esta", "este", "the", "this"]
+
+    /// A scroll said whole in any of the usual shapes: "Role a página para baixo", "desça a tela", "suba",
+    /// "scroll the page up". A scroll verb, at most an article and a kind of place, then the way (needed after
+    /// "rola"/"role"; "desce" and "sobe" carry it). Courtesy around it is allowed; any other word makes it
+    /// something else, so "rola a página até o comentário" is never scrolled blindly. Voice test, 21/12/2026:
+    /// "Role a página para baixo" matched no fixed phrase.
+    static func spokenScroll(_ input: [String]) -> Action? {
+        var words = ArraySlice(input)
+        let courtesy: Set<String> = ["por", "favor", "please", "agora", "now", "rapido", "ai", "so", "ok", "entao"]
+        while let first = words.first, courtesy.contains(first) { words = words.dropFirst() }
+        while let last = words.last, courtesy.contains(last) { words = words.dropLast() }
+        guard let verb = words.first else { return nil }
+        words = words.dropFirst()
+        if words.count >= 2, let article = words.first, scrollPlaceArticles.contains(article),
+           scrollPlaces.contains(words[words.startIndex + 1]) {
+            words = words.dropFirst(2)
+        }
+        let down: Bool?
+        switch Array(words) {
+        case [], ["mais"], ["um", "pouco"], ["mais", "um", "pouco"]: down = nil
+        case ["pra", "baixo"], ["para", "baixo"], ["pro", "baixo"], ["abaixo"], ["down"]: down = true
+        case ["pra", "cima"], ["para", "cima"], ["pro", "alto"], ["acima"], ["up"]: down = false
+        default: return nil
+        }
+        let goesDown: Bool
+        if scrollDownVerbs.contains(verb) {
+            guard down != false else { return nil }
+            goesDown = true
+        } else if scrollUpVerbs.contains(verb) {
+            guard down != true else { return nil }
+            goesDown = false
+        } else if scrollEitherWayVerbs.contains(verb), let down {
+            goesDown = down
+        } else {
+            return nil
+        }
+        return .scroll(target: .focused, dx: 0, dy: goesDown ? -400 : 400)
     }
 
     private func fuzzyContains(_ text: String, _ phrase: String) -> Bool {
@@ -348,7 +451,22 @@ public struct CommandGrammar: Sendable {
 
     // MARK: - open / go to
 
-    private func openAction(words: [String], joined: String) -> CommandMatch? {
+    /// Endings that only say the app is on this computer: "no meu Mac", "no Mac", "neste Mac", "no computador",
+    /// "on my Mac". Kept when nothing else is left ("abre o Mac" stays as it is).
+    private static let thisComputerTails: [[String]] = [
+        ["aqui", "no", "meu", "mac"], ["no", "meu", "mac"], ["aqui", "no", "mac"], ["no", "mac"], ["neste", "mac"],
+        ["nesse", "mac"], ["do", "meu", "mac"], ["no", "meu", "computador"], ["no", "computador"],
+        ["on", "my", "mac"], ["on", "the", "mac"], ["on", "this", "mac"], ["on", "my", "computer"],
+    ]
+
+    static func strippingThisComputer(_ rest: [String]) -> [String] {
+        for tail in thisComputerTails where rest.count > tail.count && Array(rest.suffix(tail.count)) == tail {
+            return Array(rest.dropLast(tail.count))
+        }
+        return rest
+    }
+
+    private func openAction(words: [String], joined: String, originalRemainder: String?) -> CommandMatch? {
         let openVerbs: Set<String> = ["abre", "abra", "abrir", "open"]
         let goVerbs: Set<String> = ["vai", "go"]
 
@@ -366,18 +484,35 @@ public struct CommandGrammar: Sendable {
         if isOpen {
             rest = TextNormalizer.words(TextNormalizer.stripLeadingArticle(rest.joined(separator: " ")))
         }
+        // `rest` is a tail of `words` here; the politeness tail then cuts it from the end. Where the object
+        // sits in `words` tells which of the original's own words it is.
+        let objectStart = words.count - rest.count
         // Trailing politeness: "abre o terminal, por favor" -> strip "por favor"/"please".
         rest = stripPolitenessTail(rest)
+        // "abre as notas no meu Mac": the computer it runs on adds nothing to the app's name.
+        if isOpen { rest = Self.strippingThisComputer(rest) }
 
         guard !rest.isEmpty else { return .noMatch(.incompleteUtterance) }
         let object = rest.joined(separator: " ")
+        // The object as it was written or said, with its own spelling, punctuation and dots; nil when the
+        // original cannot be cut cleanly.
+        let originalObject = OriginalAlignment(words: words, original: originalRemainder)
+            .originalText(wordRange: objectStart..<(objectStart + rest.count))
+            .map(Self.trimmedObject)
 
-        // "abre uma aba nova" / "abre o site do banco" / quantified tabs.
+        // An address: "abre o site example.com", "abre example.com". Only the web opens; a scheme that is
+        // not http or https is refused with a sentence.
+        if isOpen, let address = addressMatch(rest: rest, original: originalObject) { return address }
+
+        // "abre o site da X", "a página do X", "the X website": a site by its name, never an app of that name.
+        if let site = siteNamed(rest: rest, object: object) { return site }
+
+        // "abre a pasta Downloads": a folder of the system, in the file manager; any other folder is the planner's.
+        if let folder = folderNamed(rest: rest) { return folder }
+
+        // "abre uma aba nova" / quantified tabs.
         if object == "aba nova" || object == "nova aba" || object == "uma aba nova" || object == "new tab" {
             if let action = combo("t", [.command]) { return .local([action]) }
-        }
-        if object.hasPrefix("site ") || object == "bank website" || object == "site do banco" {
-            return .decision(.unresolvedTarget)
         }
         // Quantity > 1 ("abre 3 abas", "abre tres abas"): decision (fastpath.md §5).
         if rest.count >= 2, rest[0].count > 0, rest[0].allSatisfy({ $0.isNumber }),
@@ -408,6 +543,11 @@ public struct CommandGrammar: Sendable {
             return .local([action])
         }
 
+        // "abre o navegador": the system's default browser, never one picked by name (L8).
+        if Self.browserObjects.contains(object), let browser = appResolver?.defaultBrowser() {
+            return .local([.openApplication(name: browser.displayName)])
+        }
+
         // An injected installed-app catalog resolves locally. The display name
         // stays in the action so RiskClassifier sees installers/password managers.
         if let appResolver {
@@ -417,6 +557,13 @@ public struct CommandGrammar: Sendable {
             // A legacy alias is only a fallback for spellings absent from the
             // catalog's own alias table; an explicit catalog rejection is final.
             if !appResolver.hasApplicationAlias(object) {
+                // Two or more apps answer to the name equally well ("System" for System Settings and System
+                // Information): ask which, never pick one for the person. A name that is clearly closer to one
+                // app has already opened it above.
+                if !Self.positionWords.contains(object) {
+                    let tied = appResolver.tiedApplications(for: object)
+                    if tied.count > 1 { return .clarify(.chooseApplication(heard: object, tied)) }
+                }
                 let canonical = config.appAliases[object] ?? fuzzyAlias(object)
                 if let canonical, let app = appResolver.resolveApplication(named: canonical) {
                     return .local([.openApplication(name: app.displayName)])
@@ -430,6 +577,17 @@ public struct CommandGrammar: Sendable {
                     return .local([.openApplication(name: app.displayName)])
                 }
             }
+            // No installed app, but a site of the table by its name ("abre o YouTube"): its home page, locally.
+            if let site = SearchSites.site(named: rest) { return .local([.openURL(site.home)]) }
+            // No installed app, but a short name the browser's history knows as a site ("Abre o X para mim",
+            // voice test 21/12/2026): that site's home page, locally. Never a kind of thing ("abre a nota X") or a
+            // position ("abre o primeiro"); an installed app of that name has already opened above.
+            if isOpen, let site = historySite(named: rest) { return .local([.openURL(site)]) }
+            // The name matches no installed app, not even by ear (issue #90): say so, with the name as it was
+            // given, and neither click the screen nor ask a model about it.
+            if isOpen, let name = missingApplicationName(rest: rest, original: originalObject) {
+                return .clarify(.applicationNotFound(name: name))
+            }
             return .decision(.unresolvedTarget)
         }
 
@@ -441,6 +599,10 @@ public struct CommandGrammar: Sendable {
             return .local([.openApplication(name: canonical)])
         }
 
+        // A site of the table by its name ("abre o YouTube"): its home page, locally. Opening a site never
+        // depends on reading the window in front.
+        if let site = SearchSites.site(named: rest) { return .local([.openURL(site.home)]) }
+
         // Single-token unknown app name: decision (do not guess installed apps, §3.1).
         if rest.count == 1 {
             return .decision(.unresolvedTarget)
@@ -448,6 +610,79 @@ public struct CommandGrammar: Sendable {
         // Multi-word unknown object ("o aplicativo que eu uso para editar video",
         // "o bloco de notas"): decision.
         return .decision(.unresolvedTarget)
+    }
+
+    /// The site asked for as a site ("o site da X", "a página de X", "X website", "X's site"): the table's or the
+    /// history's home page, and with neither the request is the planner's, which sees the screen. It is never
+    /// taken for an installed app, nor for an item on the screen. Nil when no site was asked for.
+    private func siteNamed(rest: [String], object: String) -> CommandMatch? {
+        guard rest.count >= 2, let first = rest.first, let last = rest.last else { return nil }
+        var name: [String]
+        if ["site", "website", "pagina"].contains(first), Self.ofWords.contains(rest[1]) {
+            name = Array(rest.dropFirst(2))
+        } else if first == "site" || first == "website" {
+            name = Array(rest.dropFirst())
+        } else if last == "website" || last == "site" {
+            // An app really called "… Site" opens as any other.
+            if appResolver?.resolveExactApplication(named: object) != nil { return nil }
+            name = Array(rest.dropLast())
+            // "X's site": the apostrophe became a space.
+            if name.count > 1, name.last == "s" { name.removeLast() }
+        } else {
+            return nil
+        }
+        if let site = SearchSites.site(named: name) { return .local([.openURL(site.home)]) }
+        if let site = historySite(named: name) { return .local([.openURL(site)]) }
+        return .noMatch(.openEndedTask)
+    }
+
+    /// The name after an opening verb: no article, no "por favor", no "no meu Mac".
+    private func openedName(_ words: [String]) -> [String] {
+        let rest = TextNormalizer.words(TextNormalizer.stripLeadingArticle(words.joined(separator: " ")))
+        return Self.strippingThisComputer(stripPolitenessTail(rest))
+    }
+
+    /// What opens when `words` are, whole, the name of an installed app, of a site of the table or of a site of the
+    /// browser's history; nil for anything else. Never by ear, by part of a name or by asking.
+    func wholeNameOpening(_ words: [String]) -> Action? {
+        let name = openedName(words)
+        guard !name.isEmpty else { return nil }
+        if let app = appResolver?.resolveExactApplication(named: name.joined(separator: " ")) {
+            return .openApplication(name: app.displayName)
+        }
+        return (SearchSites.site(named: name)?.home ?? historySite(named: name)).map(Action.openURL)
+    }
+
+    /// The home page of the site a tab's asked name is, by the table or the browser's history; nil when it is none.
+    func tabSite(_ words: [String]) -> URL? {
+        SearchSites.site(named: words)?.home ?? historySite(named: words)
+    }
+
+    /// Whether `words` could be a site's name in the browser's history, once it is read: "o X", "o site do X".
+    func couldNameASite(_ words: [String]) -> Bool {
+        var name = openedName(words)
+        if let first = name.first, ["site", "website", "pagina"].contains(first) {
+            name.removeFirst()
+            if let next = name.first, Self.ofWords.contains(next) { name.removeFirst() }
+        }
+        return Self.isSiteName(name)
+    }
+
+    /// A short name that is no kind of thing ("a nota X") and no position ("o primeiro").
+    private static func isSiteName(_ words: [String]) -> Bool {
+        (1...2).contains(words.count) && !positionWords.contains(words.joined(separator: " "))
+            && !words.contains(where: nonApplicationHeads.contains)
+    }
+
+    private static let ofWords: Set<String> = ["da", "do", "de", "das", "dos", "of"]
+
+    /// The home page of a short name the browser's history knows as a site. Never a kind of thing ("a nota X") or a
+    /// position ("o primeiro").
+    private func historySite(named words: [String]) -> URL? {
+        let name = words.joined(separator: " ")
+        guard Self.isSiteName(words), let site = appResolver?.knownSite(named: name),
+              ["http", "https"].contains(site.scheme?.lowercased()) else { return nil }
+        return site
     }
 
     /// Words that name a position or a reference in the thing being talked about ("abre o primeiro e-mail",
@@ -486,6 +721,144 @@ public struct CommandGrammar: Sendable {
             }
         }
         return rest
+    }
+
+
+    // MARK: - an application that is not installed
+
+    /// Nouns that name a kind of thing to open, or a kind of app, and never one app: with one of them first,
+    /// the request is not "open the app called X" and goes on as before ("abre a nota Compras", "abre o site do
+    /// banco", "abre o arquivo relatório", "abre o navegador").
+    static let nonApplicationHeads: Set<String> = [
+        // Things inside apps or on disk.
+        "nota", "notas", "arquivo", "arquivos", "pasta", "pastas", "documento", "documentos", "doc", "docs",
+        "aba", "abas", "janela", "janelas", "guia", "guias", "link", "links", "pagina", "paginas", "url", "endereco",
+        "mensagem", "mensagens", "email", "emails", "e", "conversa", "conversas", "chat", "contato", "contatos",
+        "evento", "eventos", "lembrete", "lembretes", "foto", "fotos", "imagem", "imagens", "video", "videos",
+        "musica", "musicas", "playlist", "menu", "painel", "resultado", "resultados", "atalho", "projeto",
+        "planilha", "apresentacao", "slide", "relatorio", "download", "downloads", "lixeira", "area",
+        "site", "sites", "website", "web",
+        "note", "notes", "file", "files", "folder", "folders", "document", "documents", "tab", "tabs", "window",
+        "windows", "page", "pages", "message", "messages", "conversation", "contact", "contacts", "event",
+        "events", "reminder", "reminders", "photo", "photos", "image", "images", "song", "songs", "result",
+        "results", "shortcut", "project", "spreadsheet", "presentation", "report", "trash",
+        // A kind of app, not its name.
+        "navegador", "browser", "internet", "editor", "leitor", "reader", "player", "tocador", "gerenciador",
+        "manager", "cliente", "client", "visualizador", "viewer", "calendario", "calendar", "aplicativos",
+        "apps", "applications", "programas",
+        // Words that point at something said or shown, or ask a question: never a name.
+        "isso", "isto", "aquilo", "esse", "essa", "este", "esta", "aquele", "aquela", "meu", "minha", "seu",
+        "sua", "que", "qual", "quais", "quem", "onde", "como", "this", "that", "my", "your", "what", "which",
+    ]
+
+    /// What "the browser" is called after "abre", normalized and without the article.
+    static let browserObjects: Set<String> = [
+        "navegador", "navegador padrao", "navegador de internet", "navegador da internet", "navegador web",
+        "meu navegador", "browser", "web browser", "default browser", "internet browser", "my browser",
+        "the browser",
+    ]
+
+    /// Words that say "app" before the name: "abre o app Photoshop Mágico".
+    private static let applicationNouns: Set<String> = [
+        "app", "aplicativo", "aplicacao", "programa", "application", "program",
+    ]
+
+    /// Words that mean the object is a whole sentence, not a name.
+    private static let sentenceWords: Set<String> = [
+        "que", "eu", "voce", "uso", "usar", "quero", "preciso", "para", "pra", "com", "e", "depois", "then", "and",
+        "quando", "onde", "como", "porque",
+    ]
+
+    /// The name of the app asked for when the request reads as "open the app called X" and X is none, as the
+    /// person gave it (spelling, accents and capitals kept); nil for every other kind of request.
+    private func missingApplicationName(rest: [String], original: String?) -> String? {
+        var words = rest
+        var name = original
+        if let first = words.first, Self.applicationNouns.contains(first), words.count > 1 {
+            words.removeFirst()
+            name = name.flatMap { Self.droppingFirstToken($0) }
+        }
+        guard let head = words.first, (1...4).contains(words.count) else { return nil }
+        if Self.nonApplicationHeads.contains(head) || Self.positionWords.contains(head) { return nil }
+        if words.contains(where: Self.sentenceWords.contains) { return nil }
+        // A site the table knows by name ("abre o YouTube") is not an app request either.
+        if SearchSites.isKnownSite(words: words) { return nil }
+        // Digits alone, or a name that has a dot, a slash or a tilde, is a number, a file or an address.
+        if words.allSatisfy({ $0.allSatisfy(\.isNumber) }) { return nil }
+        let shown = name ?? words.joined(separator: " ")
+        if shown.contains("/") || shown.contains("~") || shown.contains("@") || shown.contains("\\") { return nil }
+        if Self.hasInnerDot(shown) { return nil }
+        let cleaned = shown.trimmingCharacters(in: Self.objectEdges)
+        guard !cleaned.isEmpty, cleaned.count <= 60 else { return nil }
+        return cleaned
+    }
+
+    private static let objectEdges = CharacterSet(charactersIn: " ,;.!?\"'“”‘’()").union(.whitespacesAndNewlines)
+
+    /// The object with the punctuation of the sentence taken off both ends.
+    static func trimmedObject(_ text: String) -> String {
+        text.trimmingCharacters(in: objectEdges)
+    }
+
+    private static func droppingFirstToken(_ text: String) -> String? {
+        let tokens = text.split(whereSeparator: \.isWhitespace)
+        guard tokens.count > 1 else { return nil }
+        return tokens.dropFirst().joined(separator: " ")
+    }
+
+    /// A dot with a letter or a digit on each side ("example.com", "relatorio.pdf", "1.5").
+    private static func hasInnerDot(_ text: String) -> Bool {
+        let chars = Array(text)
+        guard chars.count >= 3 else { return false }
+        for index in 1..<(chars.count - 1) where chars[index] == "." {
+            if (chars[index - 1].isLetter || chars[index - 1].isNumber)
+                && (chars[index + 1].isLetter || chars[index + 1].isNumber) { return true }
+        }
+        return false
+    }
+
+    // MARK: - a web address
+
+    /// Words that say "site" before an address: "abre o site example.com".
+    private static let siteWords: Set<String> = ["site", "website", "pagina", "page"]
+
+    /// "abre o site example.com", "abre example.com", "abre https://example.com/a": the page opens in the
+    /// default browser, through the same `open-url` as a search, and the step passes the safety gate as any
+    /// other. Needs the word "site" or something shaped like a domain (a dot and a valid top-level domain).
+    /// Only http and https: "javascript:", "file:", "data:" and any other scheme are refused with a sentence.
+    private func addressMatch(rest: [String], original: String?) -> CommandMatch? {
+        var words = rest
+        var text = original
+        var saidSite = false
+        if let first = words.first, Self.siteWords.contains(first), words.count > 1 {
+            saidSite = true
+            words.removeFirst()
+            text = text.flatMap { Self.droppingFirstToken($0) }
+        }
+        // The address is one word in the original; "site do banco" is not one.
+        if let text, !text.contains(where: \.isWhitespace) {
+            if let scheme = Self.unsupportedScheme(of: text) { return .clarify(.unsupportedAddress(scheme: scheme)) }
+            if let url = WebAddress.url(from: text, saidSite: saidSite) { return .local([.openURL(url)]) }
+            return nil
+        }
+        // No original to read (a test, a recognizer): "example com" after the normalizer took the dot.
+        if text == nil, words.count == 2, let url = WebAddress.url(host: words[0] + "." + words[1], saidSite: saidSite) {
+            return .local([.openURL(url)])
+        }
+        return nil
+    }
+
+    /// The scheme of "scheme:rest" when it is not http or https: letters, digits, "+" or "-" before the colon,
+    /// and something after it that is not just a port number ("localhost:3000").
+    static func unsupportedScheme(of text: String) -> String? {
+        guard let colon = text.firstIndex(of: ":") else { return nil }
+        let scheme = String(text[..<colon])
+        let after = text[text.index(after: colon)...]
+        guard let first = scheme.first, first.isLetter, first.isASCII,
+              scheme.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "+" || $0 == "-") }),
+              !after.isEmpty, !after.allSatisfy(\.isNumber) else { return nil }
+        let lowered = scheme.lowercased()
+        return lowered == "http" || lowered == "https" ? nil : lowered
     }
 
     private func openURLAction(host: String) -> Action? {
@@ -639,6 +1012,9 @@ public struct CommandGrammar: Sendable {
 
     // MARK: - type
 
+    /// The most words typed as they are; more may be something to write.
+    static let longestDictation = 12
+
     private func typeAction(normalized: String, words: [String], originalRemainder: String?) -> CommandMatch? {
         let typeVerbs: Set<String> = ["digita", "digite", "escreve", "escreva", "type", "write"]
         guard let first = words.first, typeVerbs.contains(first) else { return nil }
@@ -646,6 +1022,10 @@ public struct CommandGrammar: Sendable {
         // Named-field targeting ("digita X no campo de busca", "escreve '...' no campo de notas"):
         // the FastPath does not aim -> decision.
         if normalized.contains(" no campo") || normalized.contains(" em campo") || normalized.contains("into the field") {
+            return .decision(.unresolvedTarget)
+        }
+        // "na busca", "in the Name field": the place is never typed as if it were part of the text.
+        if let originalRemainder, FieldTypingRequest.read(originalRemainder)?.isCertain == true {
             return .decision(.unresolvedTarget)
         }
         // Long composed text ("escreve um e-mail para o chefe...") -> planner (§5).
@@ -673,7 +1053,13 @@ public struct CommandGrammar: Sendable {
                 if compositionMarkers.contains(where: { lower.contains($0) }) {
                     return .noMatch(.openEndedTask)
                 }
-                if lower.split(separator: " ").count <= 12 {
+                // N1: text asked for somewhere new ("num documento novo …") is never typed where the
+                // focus is, and text to be composed ("um poema", "uma carta", "um texto sobre …") is not
+                // dictation: both go on, never as a literal `type` into the field in front.
+                if NewItemRequest.requestedKind(in: tail) != nil || WrittenComposition.isComposition(tail) {
+                    return .noMatch(.openEndedTask)
+                }
+                if lower.split(separator: " ").count <= Self.longestDictation {
                     return .local([.typeText(text: tail, into: nil)])
                 }
                 return .noMatch(.openEndedTask)

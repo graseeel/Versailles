@@ -34,7 +34,7 @@ public struct ProviderConnectionReport: Hashable, Codable, Sendable {
     public var isSuccess: Bool
     public var failure: ProviderConnectionFailure?
     public var httpStatus: Int?
-    /// Ready-to-show message in Brazilian Portuguese, always secret-free.
+    /// Ready-to-show message in the person's language, always secret-free.
     public var messagePtBR: String
     /// Consulted endpoint path (never carries the key), when a request was made.
     public var checkedEndpoint: String?
@@ -118,22 +118,28 @@ public struct ProviderConnectionTester: Sendable {
     private let transport: any HTTPTransport
     private let chatGPTGate: ChatGPTSessionGate
     private let timeout: Duration
+    private let claudeCodeConsent: ClaudeCodeRiskConsent
+    private let claudeCodeDiscovery: ClaudeCodeDiscovery
 
     public init(
         secretStore: any SecretStore,
         transport: any HTTPTransport,
         timeout: Duration = ProviderConnectionTester.defaultTimeout,
-        chatGPTGate: ChatGPTSessionGate = .shared
+        chatGPTGate: ChatGPTSessionGate = .shared,
+        claudeCodeConsent: ClaudeCodeRiskConsent = ClaudeCodeRiskConsent(),
+        claudeCodeDiscovery: ClaudeCodeDiscovery = ClaudeCodeDiscovery()
     ) {
+        self.claudeCodeConsent = claudeCodeConsent
+        self.claudeCodeDiscovery = claudeCodeDiscovery
         self.chatGPTGate = chatGPTGate
         self.secretStore = secretStore
         self.transport = transport
         self.timeout = timeout
     }
 
-    /// Title of the explicit paid Jev action, in Brazilian Portuguese.
+    /// Title of the explicit paid Jev action, in the system language.
     public static func realCallActionTitlePtBR() -> String {
-        "Testar com chamada real (pode custar centavos)"
+        appText("Testar com chamada real (pode custar centavos)", "Test with a Real Call (May Cost a Few Cents)")
     }
 
     // MARK: - Default (free) test
@@ -149,14 +155,17 @@ public struct ProviderConnectionTester: Sendable {
         if entry.type == .apple {
             return Self.report(
                 providerID: entry.id, isSuccess: true,
-                message: "Este provedor roda no próprio Mac: não precisa de conexão nem de chave."
+                message: appText("Este provedor roda no próprio Mac: não precisa de conexão nem de chave.", "This provider runs on your Mac, so it needs no connection and no key.")
             )
+        }
+        if entry.type == .claudeCodeSubscription {
+            return await ClaudeCodeSubscriptionSupport.test(entry, consent: claudeCodeConsent, discovery: claudeCodeDiscovery)
         }
         if entry.type == .jev {
             return Self.report(
                 providerID: entry.id,
                 failure: .noFreeEndpoint,
-                message: "Este provedor não tem teste gratuito: testar a chave exige uma chamada de decisão (paga). Nada foi enviado. Se quiser, use “\(Self.realCallActionTitlePtBR())”.",
+                message: appText("Este provedor não tem teste gratuito: testar a chave exige uma chamada de decisão (paga). Nada foi enviado. Se quiser, use “\(Self.realCallActionTitlePtBR())”.", "This provider has no free test: testing the key takes a paid decision call. Nothing was sent. If you want, use “\(Self.realCallActionTitlePtBR())”."),
                 mayCostMoney: true
             )
         }
@@ -164,7 +173,7 @@ public struct ProviderConnectionTester: Sendable {
         guard let endpoint = modelsEndpoint(for: entry) else {
             return Self.report(
                 providerID: entry.id, failure: .invalidConfiguration,
-                message: "Endereço do provedor inválido. Confira o endereço digitado."
+                message: appText("Endereço do provedor inválido. Confira o endereço digitado.", "Invalid provider address. Check the address you entered.")
             )
         }
 
@@ -177,7 +186,7 @@ public struct ProviderConnectionTester: Sendable {
             case .success:
                 return Self.report(
                     providerID: entry.id, isSuccess: true,
-                    message: "Conexão funcionando. O servidor respondeu.",
+                    message: appText("Conexão funcionando. O servidor respondeu.", "Connection working. The server responded."),
                     checkedEndpoint: endpoint.path
                 )
             case let .failure(report):
@@ -189,13 +198,13 @@ public struct ProviderConnectionTester: Sendable {
     // MARK: - Explicit paid Jev call
 
     /// Performs exactly one minimal paid Jev decision call. Only for `entry.type == .jev`;
-    /// any other type is refused without network I/O. This is the single entry point the
-    /// orchestrator approved for a paid check, and it must stay user-triggered only.
+    /// any other type is refused without network I/O. This is the single entry point for a
+    /// paid check, and it must stay user-triggered only.
     public func testJevWithRealCall(_ entry: ConfiguredProvider) async -> ProviderConnectionReport {
         guard entry.type == .jev else {
             return Self.report(
                 providerID: entry.id, failure: .invalidConfiguration,
-                message: "A chamada real de teste só existe para o Jev. Os demais provedores usam o teste normal, sem custo."
+                message: appText("A chamada real de teste só existe para o Jev. Os demais provedores usam o teste normal, sem custo.", "The real test call is only for Jev. Other providers use the regular test, at no cost.")
             )
         }
 
@@ -207,7 +216,7 @@ public struct ProviderConnectionTester: Sendable {
               let endpoint = Self.appendingPath(["systemone"], to: baseURL) else {
             return Self.report(
                 providerID: entry.id, failure: .invalidConfiguration,
-                message: "Endereço do provedor inválido. Confira o endereço digitado.",
+                message: appText("Endereço do provedor inválido. Confira o endereço digitado.", "Invalid provider address. Check the address you entered."),
                 mayCostMoney: true, performedPaidCall: false
             )
         }
@@ -263,7 +272,7 @@ public struct ProviderConnectionTester: Sendable {
             case .success:
                 return Self.report(
                     providerID: entry.id, isSuccess: true,
-                    message: "Conexão funcionando (foi feita uma chamada real mínima ao Jev).",
+                    message: appText("Conexão funcionando (foi feita uma chamada real mínima ao Jev).", "Connection working (one minimal real call was made to Jev)."),
                     httpStatus: recorder.lastResponse?.statusCode,
                     checkedEndpoint: endpoint.path,
                     mayCostMoney: true, performedPaidCall: true
@@ -299,24 +308,28 @@ public struct ProviderConnectionTester: Sendable {
         if entry.type == .apple {
             return .loaded([ProviderModelInfo(id: entry.model, displayName: entry.displayName ?? "Apple Speech")])
         }
+        if entry.type == .claudeCodeSubscription {
+            // Claude Code has no model list command: the default (fast) model and the two larger ones by alias.
+            return .loaded(ClaudeCodeGenerator.Configuration.suggestedModels.map { ProviderModelInfo(id: $0) })
+        }
         if entry.type == .jev {
             return .unavailable(Self.report(
                 providerID: entry.id, failure: .noFreeEndpoint,
-                message: "Este provedor não tem lista gratuita de modelos. Digite o nome do modelo.",
+                message: appText("Este provedor não tem lista gratuita de modelos. Digite o nome do modelo.", "This provider has no free model list. Enter the model name."),
                 mayCostMoney: true
             ))
         }
         if entry.type == .geminiDecision {
             return .unavailable(Self.report(
                 providerID: entry.id, failure: .endpointNotFound,
-                message: "Este provedor não oferece lista automática de modelos. Digite o nome do modelo."
+                message: appText("Este provedor não oferece lista automática de modelos. Digite o nome do modelo.", "This provider doesn't offer an automatic model list. Enter the model name.")
             ))
         }
 
         guard let endpoint = modelsEndpoint(for: entry) else {
             return .unavailable(Self.report(
                 providerID: entry.id, failure: .invalidConfiguration,
-                message: "Endereço do provedor inválido. Confira o endereço digitado."
+                message: appText("Endereço do provedor inválido. Confira o endereço digitado.", "Invalid provider address. Check the address you entered.")
             ))
         }
 
@@ -400,7 +413,7 @@ public struct ProviderConnectionTester: Sendable {
         if result.isEmpty {
             return .unavailable(Self.report(
                 providerID: entry.id, failure: .decoding,
-                message: "O provedor respondeu, mas não listou nenhum modelo para esta chave. Digite o nome do modelo.",
+                message: appText("O provedor respondeu, mas não listou nenhum modelo para esta chave. Digite o nome do modelo.", "The provider responded but listed no models for this key. Enter the model name."),
                 httpStatus: status,
                 checkedEndpoint: endpoint.path
             ))
@@ -453,12 +466,12 @@ public struct ProviderConnectionTester: Sendable {
 
     private static func unexpectedBodyMessage(for body: Data) -> String {
         guard let object = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] else {
-            return "O endereço respondeu, mas não parece ser uma API de modelos (veio uma página ou texto). Confira o endereço do provedor ou digite o nome do modelo."
+            return appText("O endereço respondeu, mas não parece ser uma API de modelos (veio uma página ou texto). Confira o endereço do provedor ou digite o nome do modelo.", "The address responded, but it doesn't look like a model API (it returned a page or text). Check the provider address or enter the model name.")
         }
         if object["error"] != nil {
-            return "O provedor respondeu com um erro no lugar da lista de modelos. Digite o nome do modelo."
+            return appText("O provedor respondeu com um erro no lugar da lista de modelos. Digite o nome do modelo.", "The provider responded with an error instead of the model list. Enter the model name.")
         }
-        return "O servidor respondeu, mas a lista de modelos veio em formato inesperado. Digite o nome do modelo."
+        return appText("O servidor respondeu, mas a lista de modelos veio em formato inesperado. Digite o nome do modelo.", "The server responded, but the model list came in an unexpected format. Enter the model name.")
     }
 
     // MARK: - Endpoint construction
@@ -479,7 +492,7 @@ public struct ProviderConnectionTester: Sendable {
             return Self.appendingPath(["v1beta", "models"], to: baseURL, deduplicatingPrefix: ["v1beta"])
         case .jev:
             return Self.appendingPath(["systemone"], to: baseURL)
-        case .apple:
+        case .apple, .claudeCodeSubscription:
             return nil
         }
     }
@@ -547,7 +560,7 @@ public struct ProviderConnectionTester: Sendable {
             if requiresSecretWithoutRef(entry) {
                 return .failure(Self.report(
                     providerID: entry.id, failure: .missingSecret,
-                    message: "Falta adicionar a chave deste provedor."
+                    message: appText("Falta adicionar a chave deste provedor.", "This provider's key hasn't been added yet.")
                 ))
             }
             return .success(nil)
@@ -559,19 +572,19 @@ public struct ProviderConnectionTester: Sendable {
             }
             return .failure(Self.report(
                 providerID: entry.id, failure: .missingSecret,
-                message: "Falta adicionar a chave deste provedor."
+                message: appText("Falta adicionar a chave deste provedor.", "This provider's key hasn't been added yet.")
             ))
         } catch {
             if error is CancellationError || Task.isCancelled {
                 return .failure(Self.report(
                     providerID: entry.id, failure: .cancelled,
-                    message: "O teste foi cancelado."
+                    message: appText("O teste foi cancelado.", "The test was canceled.")
                 ))
             }
             return .failure(Self.report(
                 providerID: entry.id, failure: .secretStoreError,
                 message: SecretAccessProblem(error: error)?.messagePtBR
-                    ?? "Não foi possível ler a chave salva. Tente salvar a chave de novo."
+                    ?? appText("Não foi possível ler a chave salva. Tente salvar a chave de novo.", "The saved key couldn't be read. Try saving the key again.")
             ))
         }
     }
@@ -601,7 +614,7 @@ public struct ProviderConnectionTester: Sendable {
         } catch {
             guard !Task.isCancelled, let error = error as? ChatGPTSubscriptionError else {
                 return .failure(Self.report(
-                    providerID: entry.id, failure: .cancelled, message: "O teste foi cancelado."
+                    providerID: entry.id, failure: .cancelled, message: appText("O teste foi cancelado.", "The test was canceled.")
                 ))
             }
             return .failure(Self.report(
@@ -625,7 +638,7 @@ public struct ProviderConnectionTester: Sendable {
         guard isInvalid else { return nil }
         return Self.report(
             providerID: entry.id, failure: .invalidConfiguration,
-            message: "Endereço do provedor inválido. Confira o endereço digitado. Nenhuma chamada foi enviada.",
+            message: appText("Endereço do provedor inválido. Confira o endereço digitado. Nenhuma chamada foi enviada.", "Invalid provider address. Check the address you entered. No call was sent."),
             mayCostMoney: mayCostMoney
         )
     }
@@ -636,7 +649,7 @@ public struct ProviderConnectionTester: Sendable {
             return true
         case .openAICompatible, .openAISpeech:
             return !entry.isLoopbackBaseURL
-        case .apple:
+        case .apple, .claudeCodeSubscription:
             return false
         }
     }
@@ -675,36 +688,39 @@ public struct ProviderConnectionTester: Sendable {
     private func mapStatus(
         _ response: HTTPResponse, checkedEndpoint: String, providerID: ProviderID, secret: Secret? = nil
     ) -> PerformOutcome {
-        let status = response.statusCode
+        var status = response.statusCode
         if (200..<300).contains(status) {
             return .success(response: response)
+        }
+        if checkedEndpoint.hasPrefix("/v1beta/") {
+            status = GoogleKeyRefusal.status(status, body: String(decoding: response.body, as: UTF8.self))
         }
         let failure: ProviderConnectionFailure
         let message: String
         switch status {
         case 401, 403:
             failure = .rejectedKey
-            message = "A chave foi recusada (\(status)). Confira se ela está certa e ativa."
+            message = appText("A chave foi recusada (\(status)). Confira se ela está certa e ativa.", "The key was rejected (\(status)). Check that it's correct and active.")
         case 402:
             failure = .insufficientBalance
-            message = "Sem saldo para esta chave (402). Adicione crédito no provedor e tente de novo."
+            message = appText("Sem saldo para esta chave (402). Adicione crédito no provedor e tente de novo.", "No balance for this key (402). Add credit with the provider and try again.")
         case 404, 405:
             failure = .endpointNotFound
-            message = "O servidor não encontrou este endereço (\(status)). Confira o endereço do provedor."
+            message = appText("O servidor não encontrou este endereço (\(status)). Confira o endereço do provedor.", "The server couldn't find this address (\(status)). Check the provider address.")
         case 429:
             failure = .rateLimited
-            message = "O provedor pediu para esperar (429). Tente de novo em instantes."
+            message = appText("O provedor pediu para esperar (429). Tente de novo em instantes.", "The provider asked to wait (429). Try again in a moment.")
         case 408, 500...599:
             failure = .serverError
-            message = "O servidor do provedor falhou (\(status)). Tente de novo em instantes."
+            message = appText("O servidor do provedor falhou (\(status)). Tente de novo em instantes.", "The provider's server failed (\(status)). Try again in a moment.")
         case 400...499:
             // Not transient: the provider refused this exact request, so retrying cannot help.
             failure = .requestRejected
             let reason = Self.serverReason(from: response.body, secret: secret)
-            message = "O provedor recusou o pedido de teste (\(status))" + (reason.map { ": \($0)" } ?? ".")
+            message = appText("O provedor recusou o pedido de teste (\(status))", "The provider rejected the test request (\(status))") + (reason.map { ": \($0)" } ?? ".")
         default:
             failure = .serverError
-            message = "O servidor respondeu de um jeito inesperado (\(status)). Tente de novo em instantes."
+            message = appText("O servidor respondeu de um jeito inesperado (\(status)). Tente de novo em instantes.", "The server responded in an unexpected way (\(status)). Try again in a moment.")
         }
         return .failure(Self.report(
             providerID: providerID, failure: failure,
@@ -716,7 +732,7 @@ public struct ProviderConnectionTester: Sendable {
         if Task.isCancelled || error is CancellationError {
             return Self.report(
                 providerID: providerID, failure: .cancelled,
-                message: "O teste foi cancelado.", checkedEndpoint: checkedEndpoint
+                message: appText("O teste foi cancelado.", "The test was canceled."), checkedEndpoint: checkedEndpoint
             )
         }
         if let versaillesError = error as? VersaillesError {
@@ -731,18 +747,18 @@ public struct ProviderConnectionTester: Sendable {
                 if case let .failure(report) = mapped { return report }
                 return Self.report(
                     providerID: providerID, failure: .serverError,
-                    message: "O servidor do provedor falhou (\(status)). Tente de novo em instantes.",
+                    message: appText("O servidor do provedor falhou (\(status)). Tente de novo em instantes.", "The provider's server failed (\(status)). Try again in a moment."),
                     httpStatus: status, checkedEndpoint: checkedEndpoint
                 )
             case .cancelled:
                 return Self.report(
                     providerID: providerID, failure: .cancelled,
-                    message: "O teste foi cancelado.", checkedEndpoint: checkedEndpoint
+                    message: appText("O teste foi cancelado.", "The test was canceled."), checkedEndpoint: checkedEndpoint
                 )
             case .decoding:
                 return Self.report(
                     providerID: providerID, failure: .decoding,
-                    message: "O provedor respondeu, mas num formato que o Versailles não entende. Confira o modelo e o endereço.",
+                    message: appText("O provedor respondeu, mas num formato que o Versailles não entende. Confira o modelo e o endereço.", "The provider responded, but in a format Versailles doesn't understand. Check the model and the address."),
                     checkedEndpoint: checkedEndpoint
                 )
             default:
@@ -756,16 +772,16 @@ public struct ProviderConnectionTester: Sendable {
             case .cancelled:
                 return Self.report(
                     providerID: providerID, failure: .cancelled,
-                    message: "O teste foi cancelado.", checkedEndpoint: checkedEndpoint
+                    message: appText("O teste foi cancelado.", "The test was canceled."), checkedEndpoint: checkedEndpoint
                 )
             default:
                 break
             }
         }
-        // Fixed pt-BR text only: transport error details can embed URLs, so never echo them.
+        // Fixed text only: transport error details can embed URLs, so never echo them.
         return Self.report(
             providerID: providerID, failure: .unreachable,
-            message: "Não conseguiu falar com o servidor. Confira o endereço do provedor e sua internet.",
+            message: appText("Não conseguiu falar com o servidor. Confira o endereço do provedor e sua internet.", "Couldn't reach the server. Check the provider address and your internet connection."),
             checkedEndpoint: checkedEndpoint
         )
     }
@@ -773,7 +789,7 @@ public struct ProviderConnectionTester: Sendable {
     private func timeoutReport(providerID: ProviderID, checkedEndpoint: String) -> ProviderConnectionReport {
         Self.report(
             providerID: providerID, failure: .timeout,
-            message: "O servidor demorou demais para responder. Tente de novo em instantes.",
+            message: appText("O servidor demorou demais para responder. Tente de novo em instantes.", "The server took too long to respond. Try again in a moment."),
             checkedEndpoint: checkedEndpoint
         )
     }

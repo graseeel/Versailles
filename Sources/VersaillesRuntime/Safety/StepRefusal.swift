@@ -8,7 +8,7 @@ import VersaillesPlatform
 struct StepRefusal: Equatable, Sendable {
     /// For the journal and the planner.
     let reason: String
-    /// For the person, in pt-BR.
+    /// For the person, in their language.
     let userMessage: String
 
     /// - Parameters:
@@ -27,12 +27,12 @@ struct StepRefusal: Equatable, Sendable {
             case .typeText:
                 return StepRefusal(
                     reason: noApplicationReason,
-                    userMessage: "Não sei de qual app é esse campo, então não digitei nada."
+                    userMessage: appText("Não sei de qual app é esse campo, então não digitei nada.", "I don't know which app this field belongs to, so I didn't type anything.")
                 )
             case let .press(combo) where combo.isPaste:
                 return StepRefusal(
                     reason: noApplicationReason,
-                    userMessage: "Não sei de qual app é esse campo, então não colei nada."
+                    userMessage: appText("Não sei de qual app é esse campo, então não colei nada.", "I don't know which app this field belongs to, so I didn't paste anything.")
                 )
             default:
                 break
@@ -43,28 +43,34 @@ struct StepRefusal: Equatable, Sendable {
             guard application == nil else { return nil }
             return StepRefusal(
                 reason: "No application known to be in front",
-                userMessage: "Não sei qual app está na frente, então não usei o atalho."
+                userMessage: appText("Não sei qual app está na frente, então não usei o atalho.", "I don't know which app is in front, so I didn't use the shortcut.")
             )
         case let .press(combo):
             guard target == nil else { return nil }
             return unknownFocus(combo.isPaste
-                ? "Não sei em qual campo colar. Clique no campo e peça de novo."
-                : "Não sei qual campo receberia essa tecla. Clique no campo e peça de novo.")
+                ? appText("Não sei em qual campo colar. Clique no campo e peça de novo.", "I don't know which field to paste into. Click the field and ask again.")
+                : appText("Não sei qual campo receberia essa tecla. Clique no campo e peça de novo.", "I don't know which field would get that key. Click the field and ask again."))
         case .typeText(_, .some(.point)):
             guard target == nil else { return nil }
             return StepRefusal(
                 reason: "No element found at the point to type into",
-                userMessage: "Não encontrei um campo nesse ponto, então não digitei nada."
+                userMessage: appText("Não encontrei um campo nesse ponto, então não digitei nada.", "I couldn't find a field at that point, so I didn't type anything.")
             )
         case .typeText(_, .none), .typeText(_, .some(.focused)):
             guard target == nil else { return nil }
-            return unknownFocus("Não sei em qual campo digitar. Clique no campo e peça de novo.")
-        case .click(.focused, _, _), .scroll(.focused, _, _):
+            return unknownFocus(appText("Não sei em qual campo digitar. Clique no campo e peça de novo.", "I don't know which field to type in. Click the field and ask again."))
+        case .scroll(.focused, _, _):
+            // The area chosen for it (`ScrollAreaChooser`); nil only with no window to scroll.
+            guard target == nil else { return nil }
+            return StepRefusal(reason: "Nothing to scroll in front", userMessage: appText("Não achei o que rolar aqui.", "I couldn't find anything to scroll here."))
+        case .click(.focused, _, _):
             guard let target else {
-                return unknownFocus("Não sei qual controle está em foco, então não fiz nada.")
+                return unknownFocus(appText("Não sei qual controle está em foco, então não fiz nada.", "I don't know which control is focused, so I didn't do anything."))
             }
-            return disabled(target)
-        case .click(.element, _, _), .scroll(.element, _, _), .typeText(_, .some(.element)), .setValue:
+            return target.refusesClicks ? disabled(target) : nil
+        case .click(.element, _, _), .scroll(.element, _, _):
+            return target.flatMap { $0.refusesClicks ? disabled($0) : nil }
+        case .typeText(_, .some(.element)), .setValue:
             return target.flatMap(disabled)
         default:
             return nil
@@ -80,12 +86,12 @@ struct StepRefusal: Equatable, Sendable {
         case .click(.point, _, _):
             return StepRefusal(
                 reason: reason,
-                userMessage: "Há algo nesse ponto que não consigo ler, então não cliquei."
+                userMessage: appText("Há algo nesse ponto que não consigo ler, então não cliquei.", "There's something at that point I can't read, so I didn't click.")
             )
         case .drag:
             return StepRefusal(
                 reason: reason,
-                userMessage: "Há algo nesse ponto que não consigo ler, então não arrastei."
+                userMessage: appText("Há algo nesse ponto que não consigo ler, então não arrastei.", "There's something at that point I can't read, so I didn't drag.")
             )
         default:
             return nil
@@ -102,7 +108,7 @@ struct StepRefusal: Equatable, Sendable {
         guard !target.isEnabled else { return nil }
         return StepRefusal(
             reason: "Element is disabled: \(target.id.rawValue)",
-            userMessage: "Esse controle está desativado agora, então não fiz nada."
+            userMessage: appText("Esse controle está desativado agora, então não fiz nada.", "That control is turned off right now, so I didn't do anything.")
         )
     }
 }
@@ -111,8 +117,12 @@ extension KeyCombo {
     var isPaste: Bool { key == "v" && modifiers.contains(.command) }
 
     /// A shortcut such as Cmd+W is handled by the application in front, wherever its focus is. Shift and
-    /// Option alone compose characters, and a paste writes text, so those are aimed at the focused field.
+    /// Option alone compose characters, and a paste writes text, so those are aimed at the focused field. A
+    /// deleting key (Cmd+Delete moves the selected file to the Trash) acts on what has the focus, so it goes only to
+    /// the element approved to take it, checked live (`DeletingKeyGuard`). A media key acts on whatever plays and
+    /// never on a field, so it needs no focused element either.
     var targetsFrontApplication: Bool {
-        !isPaste && !modifiers.isDisjoint(with: [.command, .control])
+        !isPaste && !DeletingKeyGuard.deletes(self)
+            && (!modifiers.isDisjoint(with: [.command, .control]) || KeyName(rawValue: key)?.isSystemKey == true)
     }
 }

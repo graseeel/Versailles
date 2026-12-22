@@ -1,0 +1,656 @@
+import AVFoundation
+import Foundation
+import os
+import Testing
+import VersaillesCore
+import VersaillesRuntime
+@testable import VersaillesMac
+
+@Suite("Audio: the music out of the microphone", .timeLimit(.minutes(2)))
+struct MusicFilterTests {
+    private let mac = FakeMusicMac()
+    private let heard = HeardAudio()
+    /// The microphone's buffers: 85 ms.
+    private let frames = 1_360
+    private var length: Double { Double(frames) / 16_000 }
+
+    private func start(
+        _ microphone: MusicFilter.Microphone = .request, cleansAtRest: Bool = false, knowsTheRoom: Bool = true
+    ) -> (MusicFilter, MicrophoneLane) {
+        let filter = MusicFilter(environment: mac.environment(cleansAtRest: cleansAtRest))
+        if knowsTheRoom { filter.queue.sync { FakeMusicMac.learnTheRoom(filter.room) } }
+        return (filter, filter.lane(for: microphone, emit: heard.emit))
+    }
+
+    /// The microphone hears the music of the last 85 ms, and the reference of those comes `late` after it.
+    private func hear(_ lane: MicrophoneLane, _ filter: MusicFilter, reference: Bool = true, gain: Float = 0.5) {
+        let begin = mac.time.value
+        mac.advance(length, filter)
+        lane.take(FakeMusicMac.heard(from: begin, frames: frames, gain: gain), level: 0.15, at: begin)
+        filter.settle()
+        if reference { mac.play(from: begin, seconds: length, filter) }
+    }
+
+    /// The first buffer opens the microphone and goes out as it came; then the capture starts.
+    private func turnOn(_ filter: MusicFilter, _ lane: MicrophoneLane) async {
+        hear(lane, filter, reference: false)
+        await mac.startCapture(filter, at: mac.time.value - 0.02)
+        #expect(filter.isFiltering)
+        heard.chunks.value = []
+    }
+
+    // MARK: Alignment
+
+    @Test func theReferenceIsOfTheSameMomentToTheSample() async {
+        let (filter, lane) = start()
+        await turnOn(filter, lane)
+        for _ in 0..<20 { hear(lane, filter) }
+        #expect(heard.chunks.value.count == 20)
+        #expect(heard.loudest < 0.001, "one sample off leaves more than was there")
+        lane.close()
+        #expect(heard.samples == 20 * frames, "no audio is lost, not even the last piece of a block")
+    }
+
+    @Test func aTimestampThatShakesDoesNotBreakTheAudio() async {
+        let (filter, lane) = start()
+        await turnOn(filter, lane)
+        hear(lane, filter)
+        for shake in [0.0004, -0.0003, 0.0005, -0.0005, 0.0002, -0.0004] {
+            let begin = mac.time.value
+            mac.advance(length, filter)
+            lane.take(FakeMusicMac.heard(from: begin, frames: frames), level: 0.15, at: begin + shake)
+            filter.settle()
+            mac.play(from: begin, seconds: length, filter)
+        }
+        #expect(heard.chunks.value.count == 7)
+        #expect(heard.loudest < 0.001)
+    }
+
+    /// The resampler holds back some samples of the first buffer. Taken by the buffer's own time, what comes out of the
+    /// second one is five samples late, and a canceller that knows the room has to learn it again at every listening.
+    @Test func theTimeOfTheResampledAudioIsTheTimeItWasHeard() throws {
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
+        let encoder = WakeFrameEncoder()
+        var end: Double?
+        for index in 0..<20 {
+            let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4_096))
+            buffer.frameLength = 4_096
+            let heard = 100 + Double(index * 4_096) / 48_000
+            let frame = try #require(encoder.frame(from: buffer))
+            let begin = try #require(encoder.timeOfLastFrame(heardAt: heard, from: buffer))
+            if let end { #expect(abs(begin - end) < 1e-6, "each piece starts where the one before ended") }
+            end = begin + Double(frame.chunk.data.count / 2) / 16_000
+        }
+    }
+
+    @Test func aHoleInTheMicrophoneIsFoundByTheClock() async {
+        let (filter, lane) = start()
+        await turnOn(filter, lane)
+        for _ in 0..<3 { hear(lane, filter) }
+        let begin = mac.time.value
+        mac.advance(0.3, filter)
+        mac.play(from: begin, seconds: 0.3, filter)
+        heard.chunks.value = []
+        for _ in 0..<3 { hear(lane, filter) }
+        // The rest of a block from before the hole is the only thing out of place.
+        #expect(RMSLevel.level(of: heard.chunks.value[2].chunk) < 0.001)
+    }
+
+    // MARK: A reference that does not come
+
+    @Test func theMicrophoneWaitsForALateReference() async {
+        let (filter, lane) = start()
+        await turnOn(filter, lane)
+        hear(lane, filter)
+        let begin = mac.time.value
+        hear(lane, filter, reference: false)
+        #expect(heard.chunks.value.count == 1, "it waits")
+        mac.advance(0.08, filter)
+        mac.play(from: begin, seconds: length, filter)
+        #expect(heard.chunks.value.count == 2)
+        #expect(heard.loudest < 0.001)
+    }
+
+    @Test func afterTheWaitTheAudioGoesOnWithoutIt() async {
+        let (filter, lane) = start()
+        await turnOn(filter, lane)
+        hear(lane, filter)
+        hear(lane, filter, reference: false)
+        mac.advance(0.119, filter)
+        #expect(heard.chunks.value.count == 1)
+        mac.advance(0.002, filter)
+        #expect(heard.chunks.value.count == 2)
+        hear(lane, filter, reference: false)
+        #expect(heard.chunks.value.count == 3, "a reference that stopped is not waited for again")
+        #expect(heard.loudest > 0.05, "as it was heard")
+        lane.close()
+        #expect(heard.samples == 3 * frames)
+    }
+
+    @Test func aCaptureTheSystemStopsLeavesTheMicrophoneGoing() async {
+        let (filter, lane) = start()
+        await turnOn(filter, lane)
+        hear(lane, filter)
+        hear(lane, filter, reference: false)
+        mac.captureStops(filter)
+        #expect(!filter.isFiltering)
+        #expect(heard.samples == 2 * frames, "what waited went out at once")
+        hear(lane, filter, reference: false)
+        #expect(heard.samples == 3 * frames)
+        #expect(mac.log.value.contains { $0.contains("off reason=stopped by the system -3805") })
+        mac.advance(5.1, filter)
+        await mac.startCapture(filter, at: mac.time.value)
+        #expect(filter.isFiltering, "and it tries again")
+    }
+
+    @Test func aCaptureThatNeverOpensIsTriedThreeTimes() async {
+        mac.opensFail.value = true
+        let (filter, lane) = start()
+        hear(lane, filter, reference: false)
+        for attempt in 1...6 {
+            filter.look()
+            filter.settle()
+            await waitWhile { mac.log.value.count < min(attempt, 3) }
+            filter.settle()
+            mac.advance(5.1, filter)
+        }
+        #expect(mac.opened.value == 3)
+        #expect(heard.samples == frames)
+    }
+
+    @Test func aCaptureThatTakesTooLongIsGivenUpAndClosedWhenItComes() async {
+        mac.opensSlowly.value = true
+        let (filter, lane) = start()
+        hear(lane, filter, reference: false)
+        await waitWhile { mac.opened.value == 0 }
+        hear(lane, filter, reference: false)
+        #expect(heard.samples == 2 * frames, "nothing waits while it starts")
+        mac.advance(3.1, filter)
+        filter.look()
+        filter.settle()
+        #expect(mac.log.value.contains { $0.contains("off reason=took too long") })
+        mac.opensSlowly.value = false
+        await waitWhile { mac.closed.value == 0 }
+        #expect(!filter.isFiltering)
+    }
+
+    // MARK: When
+
+    @Test func withoutThePermissionNothingIsAskedOrOpened() async {
+        mac.allowed.value = false
+        let (filter, lane) = start()
+        for _ in 0..<3 {
+            hear(lane, filter, reference: false)
+            filter.look()
+            filter.settle()
+        }
+        #expect(mac.opened.value == 0 && mac.prepared.value == 0)
+        #expect(mac.log.value == ["music filter unavailable reason=screen recording not allowed"])
+        #expect(heard.samples == 3 * frames)
+    }
+
+    @Test func withTheRestLeftOutWaitingForTheNameCostsNothing() async {
+        let (filter, lane) = start(.wake)
+        for _ in 0..<5 { hear(lane, filter, reference: false) }
+        #expect(!mac.isWatched && mac.soundReadings.value == 0 && mac.opened.value == 0 && mac.prepared.value == 0)
+        #expect(heard.chunks.value.count == 5)
+    }
+
+    @Test func theAppCleansTheNameToo() {
+        #expect(MusicFilter.cleansAtRestByDefault)
+    }
+
+    @Test func atRestItCleansTheNameOnlyWhileAnotherAppSounds() async {
+        mac.playing.value = false
+        mac.output.update { $0?.isRunning = false }
+        let (filter, lane) = start(.wake, cleansAtRest: true)
+        for _ in 0..<3 { hear(lane, filter, reference: false) }
+        #expect(mac.isWatched && !filter.looksAgain, "in silence it waits for the system to say, with no timer")
+        #expect(mac.soundReadings.value == 0 && mac.opened.value == 0)
+
+        mac.playing.value = true
+        mac.change(FakeMusicMac.loudspeaker, filter)
+        await mac.startCapture(filter, at: mac.time.value - 0.02)
+        #expect(filter.isFiltering && filter.looksAgain)
+        heard.chunks.value = []
+        mac.canceller.personSpeaking.value = false
+        for _ in 0..<4 { hear(lane, filter) }
+        var gate = WakeVoiceGate()
+        let now = ContinuousClock.now
+        for (index, frame) in heard.chunks.value.enumerated() {
+            #expect(gate.process(level: frame.level, at: now + .milliseconds(85 * index)) == nil,
+                    "music does not start the recognizer")
+        }
+
+        mac.playing.value = false
+        mac.output.update { $0?.isRunning = false }
+        filter.look()
+        filter.settle()
+        mac.advance(3.1, filter)
+        filter.look()
+        filter.settle()
+        #expect(!filter.isFiltering && mac.closed.value == 1 && !filter.looksAgain)
+        #expect(mac.isWatched, "and the next song turns it on again")
+    }
+
+    @Test(arguments: [
+        SystemOutput(device: 1, input: 9, isHeadphones: true, gain: 0.5),
+        SystemOutput(device: 1, input: 9, isHeadphones: false, gain: 0),
+    ])
+    func atRestHeadphonesAndMuteKeepNoTimer(_ output: SystemOutput) async {
+        mac.output.value = output
+        let (filter, lane) = start(.wake, cleansAtRest: true)
+        hear(lane, filter, reference: false)
+        #expect(!filter.looksAgain && mac.opened.value == 0)
+    }
+
+    @Test func atRestWithoutThePermissionItSaysSoOnceAndStopsLooking() async {
+        mac.allowed.value = false
+        let (filter, lane) = start(.wake, cleansAtRest: true)
+        hear(lane, filter, reference: false)
+        #expect(!filter.looksAgain && mac.log.value.count == 1 && mac.opened.value == 0)
+    }
+
+    @Test func theOpenWindowTurnsItOnAndItsEndTurnsItOff() async {
+        let (filter, lane) = start(.wake)
+        hear(lane, filter, reference: false)
+        filter.setWindowOpen(true)
+        filter.settle()
+        await mac.startCapture(filter, at: mac.time.value - 0.02)
+        heard.chunks.value = []
+        hear(lane, filter)
+        #expect(heard.loudest < 0.001)
+        filter.setWindowOpen(false)
+        filter.settle()
+        mac.advance(2.1, filter)
+        filter.look()
+        filter.settle()
+        #expect(!filter.isFiltering && !mac.isWatched && mac.closed.value == 1)
+    }
+
+    @Test func theWindowHandsTheCaptureOverToTheRequest() async {
+        let (filter, wake) = start(.wake)
+        hear(wake, filter, reference: false)
+        filter.setWindowOpen(true)
+        filter.settle()
+        await mac.startCapture(filter, at: mac.time.value - 0.02)
+        filter.setWindowOpen(false)
+        wake.close()
+        mac.advance(0.5, filter)
+        filter.look()
+        filter.settle()
+        let request = filter.lane(for: .request, emit: heard.emit)
+        mac.play(from: mac.time.value - 0.5, seconds: 0.5, filter)
+        hear(request, filter)
+        heard.chunks.value = []
+        hear(request, filter)
+        #expect(heard.loudest < 0.001)
+        #expect(mac.opened.value == 1 && mac.closed.value == 0)
+    }
+
+    @Test func theMicrophoneThatStaysTakesOverFromTheOneThatCloses() async {
+        let (filter, wake) = start(.wake, cleansAtRest: true)
+        await turnOn(filter, wake)
+        let request = filter.lane(for: .request, emit: { _, _ in })
+        hear(request, filter)
+        request.close()
+        for _ in 0..<2 { hear(wake, filter) }
+        #expect(heard.chunks.value.count == 2 && RMSLevel.level(of: heard.chunks.value[1].chunk) < 0.001)
+    }
+
+    /// With the real timer: nobody has to look for it to start and to end.
+    @Test func theTimerFindsTheMusicByItself() async {
+        mac.playing.value = false
+        var environment = mac.environment()
+        environment.interval = 0.002
+        let filter = MusicFilter(environment: environment)
+        let lane = filter.lane(for: .request, emit: heard.emit)
+        hear(lane, filter, reference: false)
+        #expect(mac.opened.value == 0)
+        mac.playing.value = true
+        await waitWhile { mac.opened.value == 0 }
+        await mac.startCapture(filter, at: mac.time.value - 0.02)
+        #expect(filter.isFiltering)
+        mac.playing.value = false
+        mac.advance(3.1, filter)
+        await waitWhile { filter.isFiltering }
+        lane.close()
+        mac.advance(3, filter)
+        await waitWhile { filter.queue.sync { filter.looksAgain } }
+        #expect(!mac.isWatched)
+    }
+
+    @Test func itStartsWithTheMusicAndEndsThreeSecondsAfterIt() async {
+        mac.playing.value = false
+        let (filter, lane) = start()
+        hear(lane, filter, reference: false)
+        #expect(mac.opened.value == 0, "silence captures nothing")
+        mac.playing.value = true
+        await mac.startCapture(filter, at: mac.time.value)
+        #expect(filter.isFiltering)
+        mac.playing.value = false
+        for _ in 0..<2 {
+            mac.advance(1.4, filter)
+            filter.look()
+            filter.settle()
+        }
+        #expect(filter.isFiltering, "a pause between two songs")
+        mac.advance(0.3, filter)
+        filter.look()
+        filter.settle()
+        #expect(!filter.isFiltering && mac.closed.value == 1)
+        #expect(mac.log.value.last?.contains("off reason=silence") == true)
+    }
+
+    @Test func headphonesNeedNoFilter() async {
+        mac.output.update { $0?.isHeadphones = true }
+        let (filter, lane) = start()
+        hear(lane, filter, reference: false)
+        #expect(mac.opened.value == 0)
+        mac.change(FakeMusicMac.loudspeaker, filter)
+        await mac.startCapture(filter, at: mac.time.value)
+        #expect(filter.isFiltering)
+        mac.change(.init(device: 2, input: 9, isHeadphones: true, gain: 0.5), filter)
+        #expect(!filter.isFiltering && mac.closed.value == 1)
+    }
+
+    // MARK: Volume and device
+
+    @Test func theCancellerLearnsOfTheVolumeAtItsMoment() async {
+        let (filter, lane) = start()
+        await turnOn(filter, lane)
+        hear(lane, filter)
+        // The volume falls to a fifth exactly between two buffers; the one before is still waiting.
+        let begin = mac.time.value
+        mac.advance(length, filter)
+        lane.take(FakeMusicMac.heard(from: begin, frames: frames), level: 0.15, at: begin)
+        mac.change(.init(device: 1, input: 9, isHeadphones: false, gain: 0.1), filter)
+        #expect(mac.canceller.factors.value.isEmpty)
+        mac.play(from: begin, seconds: length, filter)
+        for _ in 0..<3 { hear(lane, filter, gain: 0.1) }
+        #expect(mac.canceller.factors.value.count == 1)
+        #expect(abs(mac.canceller.factors.value[0] - 0.2) < 0.001)
+        #expect(RMSLevel.level(of: heard.chunks.value[1].chunk) < 0.001, "the buffer before the change")
+        #expect(RMSLevel.level(of: heard.chunks.value[4].chunk) < 0.001)
+    }
+
+    /// What `ListeningVolume` does: down to a fifth of the slider in five steps of 16 ms, each heard by the canceller as
+    /// the decibels it moved.
+    @Test func theCancellerFollowsEveryStepOfTheVolumeThatGoesDown() async {
+        func gain(_ slider: Float) -> Float { pow(10, 63.5 * (slider.squareRoot() - 1) / 20) }
+        let loudspeaker = { SystemOutput(device: 1, input: 9, isHeadphones: false, gain: gain($0)) }
+        mac.output.value = loudspeaker(0.5625)
+        let (filter, lane) = start()
+        await turnOn(filter, lane)
+        hear(lane, filter)
+        for step in 1...5 {
+            let begin = mac.time.value
+            mac.advance(0.008, filter)
+            mac.change(loudspeaker(0.5625 - 0.09 * Float(step)), filter)
+            mac.advance(0.008, filter)
+            lane.take(FakeMusicMac.heard(from: begin, frames: 256), level: 0.15, at: begin)
+            filter.settle()
+            mac.play(from: begin, seconds: 0.016, filter)
+        }
+        // The canceller of the tests starts out with half of the music: 26 dB below it is what is left.
+        for _ in 0..<4 { hear(lane, filter, gain: 0.5 * 0.0484) }
+        let factors = mac.canceller.factors.value
+        #expect(factors.count == 5 && factors.allSatisfy { $0 < 1 })
+        #expect(abs(factors.reduce(1, *) - 0.0484) < 0.001)
+        #expect(RMSLevel.level(of: heard.chunks.value.last!.chunk) < 0.001)
+    }
+
+    /// A loudspeaker that does not say its volume in decibels: the canceller learns again by itself.
+    @Test func withNoDecibelsThereIsNoFactor() async {
+        mac.output.value = .init(device: 1, input: 9, isHeadphones: false, gain: nil)
+        let (filter, lane) = start()
+        await turnOn(filter, lane)
+        hear(lane, filter)
+        mac.change(.init(device: 1, input: 9, isHeadphones: false, gain: nil), filter)
+        for _ in 0..<2 { hear(lane, filter) }
+        #expect(filter.isFiltering && mac.canceller.factors.value.isEmpty && mac.canceller.resets.value == 0)
+        #expect(heard.loudest < 0.001)
+    }
+
+    @Test func mutedThereIsNothingToTakeOut() async {
+        let (filter, lane) = start()
+        await turnOn(filter, lane)
+        hear(lane, filter)
+        mac.change(.init(device: 1, input: 9, isHeadphones: false, gain: 0), filter)
+        for _ in 0..<2 { hear(lane, filter, gain: 0) }
+        #expect(RMSLevel.level(of: heard.chunks.value[2].chunk) == 0, "no music put in by the canceller")
+        mac.change(FakeMusicMac.loudspeaker, filter)
+        for _ in 0..<2 { hear(lane, filter) }
+        #expect(mac.canceller.factors.value.isEmpty, "the same volume as before")
+        #expect(RMSLevel.level(of: heard.chunks.value[4].chunk) < 0.001)
+    }
+
+    @Test func whatWasLearnedStaysForTheNextListeningAndGoesWithTheDevice() async {
+        let (filter, first) = start()
+        await turnOn(filter, first)
+        hear(first, filter)
+        first.close()
+        mac.advance(3, filter)
+        filter.look()
+        filter.settle()
+        #expect(!filter.isFiltering && !mac.isWatched)
+
+        mac.output.update { $0?.gain = 0.25 }
+        let second = filter.lane(for: .request, emit: heard.emit)
+        await turnOn(filter, second)
+        hear(second, filter, gain: 0.25)
+        #expect(mac.cancellersMade.value == 1 && mac.canceller.resets.value == 0)
+        #expect(mac.canceller.factors.value == [0.5], "the volume changed while nobody listened")
+        #expect(heard.loudest < 0.001)
+
+        mac.change(.init(device: 3, input: 9, isHeadphones: false, gain: 0.25), filter)
+        hear(second, filter)
+        #expect(mac.canceller.resets.value == 1)
+        #expect(filter.isFiltering && mac.opened.value == 2, "the capture is of the Mac's sound, not of a device")
+    }
+
+    // MARK: The start, in a room not known yet
+
+    /// Everything after the first buffer, joined.
+    private var audio: [Int16] {
+        heard.chunks.value.flatMap { piece in piece.chunk.data.withUnsafeBytes { Array($0.bindMemory(to: Int16.self)) } }
+    }
+
+    @Test func theRequestsMicrophoneHoldsItsStartAndGivesItAllAtOnce() async {
+        let (filter, lane) = start(knowsTheRoom: false)
+        await turnOn(filter, lane)
+        for _ in 0..<9 { hear(lane, filter) }
+        #expect(heard.chunks.value.isEmpty, "0.77 s")
+        hear(lane, filter)
+        #expect(heard.samples == 49 * 256 && heard.chunks.value.count == 9, "in pieces like the microphone's")
+        let times = heard.chunks.value.map(\.chunk.hostTimeNanos)
+        #expect(times == times.sorted() && Set(times).count == times.count)
+        for _ in 0..<3 { hear(lane, filter) }
+        lane.close()
+        #expect(heard.samples == 13 * frames)
+        #expect(heard.loudest < 0.02, "at most the rest of a block has music")
+        #expect(mac.canceller.blocks.value == 50 + 34 + 13 * frames / 256)
+    }
+
+    @Test func releasedEarlyTheRequestsMicrophoneGivesAllItHasBeforeItCloses() async {
+        let (filter, lane) = start(knowsTheRoom: false)
+        await turnOn(filter, lane)
+        for _ in 0..<4 { hear(lane, filter) }
+        #expect(heard.chunks.value.isEmpty)
+        lane.close()
+        #expect(heard.samples == 4 * frames)
+    }
+
+    @Test func theMicrophoneOfTheNameHoldsNothing() async {
+        let (filter, lane) = start(.wake, cleansAtRest: true, knowsTheRoom: false)
+        await turnOn(filter, lane)
+        hear(lane, filter)
+        #expect(heard.samples == 256, "one block, with four after it")
+    }
+
+    @Test func aCaptureThatStopsWhileTheStartIsHeldGivesItBackInOrder() async {
+        let (filter, lane) = start(knowsTheRoom: false)
+        mac.canceller.leavesTheMusic.value = true
+        await turnOn(filter, lane)
+        let begin = mac.time.value
+        for _ in 0..<5 { hear(lane, filter) }
+        mac.captureStops(filter)
+        hear(lane, filter, reference: false)
+        let expected = FakeMusicMac.heard(from: begin, frames: 6 * frames).data
+            .withUnsafeBytes { Array($0.bindMemory(to: Int16.self)) }
+        #expect(audio.count == expected.count)
+        #expect(zip(audio, expected).allSatisfy { abs(Int($0) - Int($1)) <= 1 })
+    }
+
+    @Test func anotherDeviceIsAnotherRoomAndNothingIsLostOnTheWay() async {
+        let (filter, lane) = start()
+        mac.canceller.leavesTheMusic.value = true
+        await turnOn(filter, lane)
+        let begin = mac.time.value
+        for _ in 0..<3 { hear(lane, filter) }
+        mac.change(.init(device: 3, input: 9, isHeadphones: false, gain: 0.5), filter)
+        hear(lane, filter)
+        #expect(mac.canceller.resets.value == 1 && filter.queue.sync { !filter.room.isKnown })
+        let before = heard.samples
+        for _ in 0..<5 { hear(lane, filter) }
+        #expect(heard.samples == before, "it holds the start again")
+        lane.close()
+        let expected = FakeMusicMac.heard(from: begin, frames: 9 * frames).data
+            .withUnsafeBytes { Array($0.bindMemory(to: Int16.self)) }
+        #expect(audio.count == expected.count && zip(audio, expected).allSatisfy { abs(Int($0) - Int($1)) <= 1 })
+    }
+
+    // MARK: Music alone is silence
+
+    @Test func withNobodySpeakingTheLevelIsSilence() async {
+        let (filter, lane) = start()
+        await turnOn(filter, lane)
+        mac.canceller.leavesTheMusic.value = true
+        mac.canceller.personSpeaking.value = false
+        for _ in 0..<12 { hear(lane, filter) }
+        let quiet = heard.chunks.value.dropFirst()
+        var gate = WakeVoiceGate()
+        #expect(quiet.allSatisfy { $0.level < gate.holdLevel })
+        // The end of a request is judged on the samples themselves.
+        #expect(quiet.allSatisfy { ChunkRMSLevel.level(of: $0.chunk) < VoiceEndpointingConfiguration.default.noiseFloorThreshold })
+        let now = ContinuousClock.now
+        for (index, frame) in quiet.enumerated() {
+            #expect(gate.process(level: frame.level, at: now + .milliseconds(85 * index)) == nil)
+        }
+        mac.canceller.personSpeaking.value = true
+        for _ in 0..<2 { hear(lane, filter) }
+        #expect((heard.chunks.value.last?.level ?? 0) > 0.05, "and the person is heard as they are")
+    }
+
+    // MARK: The ring
+
+    @Test func theRingKeepsTheClockAndFillsShortHoles() {
+        let ring = ReferenceRing()
+        let ones = [Float](repeating: 1, count: 320)
+        func write(_ time: Double) { ring.write(left: ones, right: ones, frames: 320, at: time) }
+        #expect(ring.position(at: 5) == nil)
+        write(10)
+        write(10.02)
+        write(10.08)
+        var left = [Float](repeating: 9, count: 640), right = left
+        #expect(ring.written == 1_600)
+        #expect(ring.read(ring.position(at: 10.03)!, frames: 640, left: &left, right: &right))
+        #expect(left[159] == 1 && left[160] == 0 && left[639] == 0)
+        #expect(ring.coverage(of: ring.position(at: 10.09)!, frames: 320) == .late)
+        #expect(ring.coverage(of: ring.position(at: 9.9)!, frames: 320) == .gone)
+        let before = ring.position(at: 10.05)!
+        write(30)
+        #expect(ring.coverage(of: before, frames: 320) == .gone, "a jump of the clock starts again")
+        #expect(ring.coverage(of: ring.position(at: 30)!, frames: 320) == .ready)
+    }
+
+    @Test func whatCountsAsHeadphones() {
+        func isHeadphones(_ terminal: UInt32?, _ source: UInt32? = nil, _ transport: UInt32? = nil) -> Bool {
+            SystemOutput.isHeadphones(terminal: terminal, source: source, transport: transport)
+        }
+        #expect(isHeadphones(kAudioStreamTerminalTypeHeadphones))
+        #expect(isHeadphones(0x0402), "a USB headset")
+        #expect(isHeadphones(nil, 0x6864_706E, kAudioDeviceTransportTypeBuiltIn))
+        #expect(isHeadphones(kAudioStreamTerminalTypeUnknown, nil, kAudioDeviceTransportTypeBluetooth))
+        #expect(!isHeadphones(kAudioStreamTerminalTypeSpeaker, nil, kAudioDeviceTransportTypeBluetooth))
+        #expect(!isHeadphones(kAudioStreamTerminalTypeSpeaker, 0x6973_706B, kAudioDeviceTransportTypeBuiltIn))
+        #expect(!isHeadphones(nil, nil, kAudioDeviceTransportTypeHDMI))
+    }
+
+    // MARK: Both microphones of the app
+
+    private func tapBuffer(from start: Double) -> (AVAudioPCMBuffer, AVAudioTime) {
+        let chunk = FakeMusicMac.heard(from: start, frames: frames)
+        let buffer = AVAudioPCMBuffer(pcmFormat: PCMDataEncoder.avFormat(for: chunk.format)!,
+                                      frameCapacity: AVAudioFrameCount(frames))!
+        buffer.frameLength = AVAudioFrameCount(frames)
+        _ = chunk.data.withUnsafeBytes { memcpy(buffer.int16ChannelData![0], $0.baseAddress!, $0.count) }
+        return (buffer, AVAudioTime(hostTime: AVAudioTime.hostTime(forSeconds: start)))
+    }
+
+    @Test func theRequestsMicrophoneGoesThroughItAndStopsWithoutLosingTheEnd() async throws {
+        let tap = OSAllocatedUnfairLock<AVAudioNodeTapBlock?>(uncheckedState: nil)
+        let format = PCMDataEncoder.avFormat(for: WakeEngineAudioSource.format)!
+        let filter = MusicFilter(environment: mac.environment())
+        filter.queue.sync { FakeMusicMac.learnTheRoom(filter.room) }
+        let input = EngineAudioInput(
+            permissionProbe: .init(authorizationStatus: { .authorized }, requestAccess: { $0(true) }), sharesReplies: false,
+            driver: .init(enableVoiceProcessing: { _ in }, inputFormat: { _ in format },
+                          installTap: { _, _, block in tap.withLockUnchecked { $0 = block } }, removeTap: { _ in },
+                          start: { _, _ in }),
+            musicFilter: filter)
+        let levels = input.level
+        let stream = try await input.start(.init(format: WakeEngineAudioSource.format, voiceProcessing: false))
+        func hear(reference: Bool) {
+            let begin = mac.time.value
+            mac.advance(length, filter)
+            let (buffer, time) = tapBuffer(from: begin)
+            tap.withLockUnchecked { $0 }?(buffer, time)
+            filter.settle()
+            if reference { mac.play(from: begin, seconds: length, filter) }
+        }
+        hear(reference: false)
+        await mac.startCapture(filter, at: mac.time.value - 0.02)
+        for _ in 0..<3 { hear(reference: true) }
+        hear(reference: false)
+        await input.stop()
+        var chunks: [AudioChunk] = []
+        for try await chunk in stream { chunks.append(chunk) }
+        #expect(chunks.reduce(0) { $0 + $1.data.count / 2 } == 5 * frames)
+        #expect(chunks[1...3].allSatisfy { RMSLevel.level(of: $0) < 0.001 })
+        var heardLevels: [Float] = []
+        for await level in levels {
+            heardLevels.append(level)
+            if heardLevels.count == 4 { break }
+        }
+        #expect(heardLevels[0] > 0.05 && heardLevels[1...3].allSatisfy { $0 < 0.001 }, "the level is of the clean sound")
+    }
+
+    @Test func theMicrophoneOfTheNameGoesThroughItInTheOpenWindow() async throws {
+        let tap = Locked<(@Sendable (AVAudioPCMBuffer, AVAudioTime?) -> Void)?>(nil)
+        let filter = MusicFilter(environment: mac.environment())
+        let source = WakeEngineAudioSource(
+            driver: .init(mayOpenMicrophone: { true }, open: { onBuffer, _ in
+                tap.value = onBuffer
+                return .init(close: {})
+            }), musicFilter: filter)
+        let stream = try await source.startWakeListening()
+        filter.setWindowOpen(true)
+        func hear(reference: Bool) {
+            let begin = mac.time.value
+            mac.advance(length, filter)
+            let (buffer, time) = tapBuffer(from: begin)
+            tap.value?(buffer, time)
+            filter.settle()
+            if reference { mac.play(from: begin, seconds: length, filter) }
+        }
+        hear(reference: false)
+        await mac.startCapture(filter, at: mac.time.value - 0.02)
+        for _ in 0..<3 { hear(reference: true) }
+        await source.stopWakeListening()
+        var levels: [Float] = []
+        for await frame in stream { levels.append(frame.level) }
+        #expect(levels.count == 4)
+        #expect(levels[0] > 0.05 && levels[1...].allSatisfy { $0 < 0.001 })
+    }
+}

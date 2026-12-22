@@ -92,15 +92,23 @@ struct GeneratorFallbackTests {
 
     @Test func expiredSessionsAndDownServicesMoveOnToo() {
         for error: VersaillesError in [
-            .http(status: 403, bodyPreview: ""), .http(status: 404, bodyPreview: ""), .http(status: 429, bodyPreview: ""),
+            .http(status: 400, bodyPreview: "temperature is deprecated"), .http(status: 403, bodyPreview: ""), .http(status: 404, bodyPreview: ""), .http(status: 429, bodyPreview: ""),
             .http(status: 503, bodyPreview: ""), .network("offline"), .providerUnavailable("signed out"),
         ] {
             #expect(GeneratorFallback.movesOn(after: error), "\(error)")
         }
     }
 
-    @Test func aTimeoutOrABadRequestDoesNotMakeTheTurnWaitTwice() async throws {
-        for error: VersaillesError in [.timeout, .cancelled, .invalidInput("bad"), .http(status: 400, bodyPreview: "")] {
+    @Test func aRefusedRequestFallsToTheNextModelInTheSameTurn() async throws {
+        let first = FakeGeneratorProvider(failure: .http(status: 400, bodyPreview: "temperature is deprecated"))
+        let second = FakeGeneratorProvider(fallbackEvents: Self.done)
+        let generator = try #require(GeneratorFallback.make([first, second]))
+        _ = try await text(of: generator.generate(request(withImage: false)))
+        #expect(second.recordedRequests().count == 1)
+    }
+
+    @Test func aTimeoutDoesNotMakeTheTurnWaitTwice() async throws {
+        for error: VersaillesError in [.timeout, .cancelled, .invalidInput("bad")] {
             let first = FakeGeneratorProvider(failure: error)
             let second = FakeGeneratorProvider(fallbackEvents: Self.done)
             let generator = try #require(GeneratorFallback.make([first, second]))

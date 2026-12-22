@@ -57,7 +57,7 @@ public enum KnownApplications {
     }
 
     /// Lowercased executable stem of a path-like identifier ("powershell.exe" -> "powershell").
-    private static func executableStem(ofPathLike identifier: String) -> String {
+    static func executableStem(ofPathLike identifier: String) -> String {
         let last = identifier.split(separator: "/").last.flatMap { $0.split(separator: "\\").last } ?? ""
         let stem = last.hasSuffix(".exe") ? last.dropLast(4) : Substring(last)
         return String(stem)
@@ -81,6 +81,11 @@ public enum KnownApplications {
         return passwordManagerBundleIdentifiers.contains(id) || passwordManagerBundleNeedles.contains { id.contains($0) }
     }
 
+    /// The same, also by the displayed name, for an app whose identifier says nothing.
+    public static func isPasswordManager(_ bundleIdentifier: String?, name: String?) -> Bool {
+        isPasswordManager(bundleIdentifier) || (name.map { passwordManagerNames.contains($0.lowercased()) } ?? false)
+    }
+
     // MARK: Browsers
 
     /// Browser families by bundle-identifier prefix. A prefix also covers its channels (`.beta`, `.dev`,
@@ -91,12 +96,25 @@ public enum KnownApplications {
         "com.vivaldi.vivaldi", "com.kagi.kagimacos", "app.zen-browser.", "com.duckduckgo.macos.browser",
     ]
 
+    /// The same families on Windows, where the identifier is the path of the executable.
+    public static let browserExecutableNames: Set<String> = [
+        "chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "arc", "chromium", "zen", "librewolf", "waterfox",
+        "duckduckgo", "thorium", "floorp", "iexplore",
+    ]
+
+    /// The system's file manager: the Finder, or the Explorer of Windows. It never quits.
+    public static func isFileManager(_ bundleIdentifier: String?) -> Bool {
+        guard let id = bundleIdentifier?.lowercased() else { return false }
+        return id == "com.apple.finder" || (id.hasSuffix(".exe") && executableStem(ofPathLike: id) == "explorer")
+    }
+
     /// A browser by bundle identifier: a known family, or the generic rule that a component of the identifier
     /// is or ends with "browser" (`com.ardia.browser`, `app.zen-browser.zen`, a new one tomorrow). An app
     /// wrongly taken as a browser only makes the gate stricter (its fields count as connected).
     public static func isBrowser(_ bundleIdentifier: String?) -> Bool {
         guard let id = bundleIdentifier?.lowercased(), !id.isEmpty else { return false }
         if browserBundlePrefixes.contains(where: { id.hasPrefix($0) }) { return true }
+        if id.hasSuffix(".exe"), browserExecutableNames.contains(executableStem(ofPathLike: id)) { return true }
         return id.split(separator: ".").contains { $0.hasSuffix("browser") }
     }
 }

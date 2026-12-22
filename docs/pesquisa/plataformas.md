@@ -1,4 +1,4 @@
-# Plataformas — equivalentes Windows/Linux ao `VersaillesPlatform` (Perrault, 19/12/2026)
+# Plataformas — equivalentes Windows/Linux ao `VersaillesPlatform` (19/12/2026)
 
 Contratos do Plano (`docs/PLANO.md:26`): `ScreenSource`, `AccessibilityReader`, `InputDriver`,
 `AudioInput`/`AudioOutput`, `SecretStore`, `Overlay`, `HardwareProfile`.

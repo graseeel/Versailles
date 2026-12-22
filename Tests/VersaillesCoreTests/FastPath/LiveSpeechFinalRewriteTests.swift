@@ -96,7 +96,7 @@ struct LiveSpeechFinalRewriteTests {
         #expect(acted == "Abre as notas")
         #expect(text == final)
         let detail = result.first?.detail ?? ""
-        #expect(detail.hasPrefix("Abri Notas e criei uma nova nota"))
+        #expect(detail.hasPrefix(localizedText("Abri Notas e criei uma nova nota", "Opened Notas and created a new note")))
         #expect(detail.contains("Safari") == false)
     }
 
@@ -107,6 +107,6 @@ struct LiveSpeechFinalRewriteTests {
             Issue.record("a different action was taken as the same: \(result.map(\.detail))")
             return
         }
-        #expect(result.first?.detail.hasPrefix("Abri Notas e criei uma nova nota") == true)
+        #expect(result.first?.detail.hasPrefix(localizedText("Abri Notas e criei uma nova nota", "Opened Notas and created a new note")) == true)
     }
 }

@@ -1,6 +1,7 @@
 import Foundation
 import WinSDK
 import VersaillesCore
+import CWinNative
 
 /// One top-level window as Win32 reports it.
 struct WindowInfo {
@@ -11,11 +12,7 @@ struct WindowInfo {
     var isVisible: Bool
     var isForeground: Bool
 
-    var appRef: AppRef {
-        // AppRef.name is the executable stem everywhere (gate classifiers
-        // key off it); the window title belongs in windowTitle only.
-        AppRef(bundleID: nil, name: processExecutableName(pid: pid) ?? (title.isEmpty ? "pid-\(pid)" : title), pid: pid)
-    }
+    var appRef: AppRef { processAppRef(pid: pid, fallbackName: title) }
 }
 
 /// One connected display as Win32 reports it.
@@ -65,14 +62,13 @@ private func windowEnumProc(_ window: HWND!, _ parameter: LPARAM) -> WindowsBool
 }
 
 private func makeWindowInfo(_ window: HWND, foreground: HWND?) -> WindowInfo {
-    var pid: DWORD = 0
-    _ = GetWindowThreadProcessId(window, &pid)
+    let pid = applicationPID(of: window)
     var rect = RECT()
     _ = GetWindowRect(window, &rect)
     let isForeground = foreground != nil && Int(bitPattern: UnsafeRawPointer(window)) == Int(bitPattern: UnsafeRawPointer(foreground!))
     return WindowInfo(
         handle: window,
-        pid: Int32(pid),
+        pid: pid,
         title: windowTitle(window),
         frame: Rect(x: Double(rect.left), y: Double(rect.top), width: Double(rect.right - rect.left), height: Double(rect.bottom - rect.top)),
         isVisible: IsWindowVisible(window),
@@ -189,8 +185,62 @@ public func parentPID(of pid: Int32) -> Int32? {
     }
 }
 
+/// The process whose content a top-level window shows. Store apps draw inside a frame that belongs to
+/// ApplicationFrameHost, the same process for all of them: the app is the owner of the window inside.
+private func applicationPID(of window: HWND) -> Int32 {
+    var pid: DWORD = 0
+    _ = GetWindowThreadProcessId(window, &pid)
+    var inner: DWORD = 0
+    if windowClass(window) == "ApplicationFrameWindow",
+       let core = FindWindowExW(window, nil, wideString("Windows.UI.Core.CoreWindow"), nil) {
+        _ = GetWindowThreadProcessId(core, &inner)
+    }
+    return Int32(bitPattern: inner > 0 ? inner : pid)
+}
+
+func windowClass(_ window: HWND) -> String {
+    var buffer = [WCHAR](repeating: 0, count: 256)
+    return String(decoding: buffer[..<Int(max(0, GetClassNameW(window, &buffer, Int32(buffer.count))))], as: UTF16.self)
+}
+
+/// How a process is named to the rest of the app. The name is the executable stem everywhere (gate classifiers key off
+/// it) and the identifier is `applicationIdentity` of its path, the same one the installed-app catalog uses.
+func processAppRef(pid: Int32, fallbackName: String = "") -> AppRef {
+    let path = processExecutablePath(pid: pid)
+    return AppRef(bundleID: path.map(applicationIdentity(ofPath:)),
+                  name: path.map(executableStem(ofPath:)) ?? (fallbackName.isEmpty ? "pid-\(pid)" : fallbackName), pid: pid)
+}
+
+private let userProfile = (ProcessInfo.processInfo.environment["USERPROFILE"] ?? "").lowercased()
+
+/// The path of an executable (or shortcut) as an application identifier. Identifiers go into the planner's prompt, so
+/// the person's own folder, which has their name, is written as `%userprofile%`; lowercase, because Windows compares
+/// paths that way and the registry and the system spell them differently.
+func applicationIdentity(ofPath path: String) -> String {
+    let lowered = path.lowercased()
+    guard !userProfile.isEmpty, lowered.hasPrefix(userProfile + "\\") else { return lowered }
+    return "%userprofile%" + lowered.dropFirst(userProfile.count)
+}
+
+/// The path an application identifier stands for.
+func applicationPath(ofIdentity identity: String) -> String {
+    let prefix = "%userprofile%"
+    guard identity.lowercased().hasPrefix(prefix + "\\") else { return identity }
+    return userProfile + identity.dropFirst(prefix.count)
+}
+
+/// File name without the folder and without `.exe` or `.lnk`.
+func executableStem(ofPath path: String) -> String {
+    let last = path.split(whereSeparator: { $0 == "\\" || $0 == "/" }).last.map(String.init) ?? path
+    return [".exe", ".lnk"].contains { last.lowercased().hasSuffix($0) } ? String(last.dropLast(4)) : last
+}
+
 /// Executable base name (no `.exe`) for a pid, or nil when it cannot be read.
 func processExecutableName(pid: Int32) -> String? {
+    processExecutablePath(pid: pid).map(executableStem(ofPath:))
+}
+
+func processExecutablePath(pid: Int32) -> String? {
     guard pid > 0, let handle = OpenProcess(DWORD(PROCESS_QUERY_LIMITED_INFORMATION), false, DWORD(bitPattern: pid)) else {
         return nil
     }
@@ -198,7 +248,12 @@ func processExecutableName(pid: Int32) -> String? {
     var buffer = [WCHAR](repeating: 0, count: 1024)
     var size = DWORD(buffer.count)
     guard QueryFullProcessImageNameW(handle, 0, &buffer, &size) else { return nil }
-    let path = String(decoding: buffer[..<Int(size)], as: UTF16.self)
-    let lastComponent = path.split(separator: "\\").last.map(String.init) ?? path
-    return lastComponent.hasSuffix(".exe") ? String(lastComponent.dropLast(4)) : lastComponent
+    return String(decoding: buffer[..<Int(size)], as: UTF16.self)
+}
+
+/// Takes a malloc'd UTF-8 string from `CWinNative`.
+func nativeString(_ text: UnsafeMutablePointer<CChar>?) -> String? {
+    guard let text else { return nil }
+    defer { versailles_win_free(text) }
+    return String(cString: text)
 }

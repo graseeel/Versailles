@@ -34,12 +34,26 @@ struct ModifierChord {
     private var armed = false
     /// Something else joined in. Nothing counts until every modifier is up.
     private var spoiled: Bool
+    /// `held` is still what the system said at the start, not what the events said. macOS keeps the flags of the
+    /// last key event as its modifier state, a synthetic one from another app included (its ⌘W), until the next
+    /// real modifier change, so that read can name a modifier nobody holds (round 7d: "Command" at launch spoiled
+    /// the first tap). The first modifier event tells what was really down before it.
+    private var heldIsTheStartRead: Bool
+    /// Modifiers the start read named that the first modifier event showed were not down, until taken (log).
+    private var correctedStartRead: NSEvent.ModifierFlags?
 
     /// `held` are the modifiers already down, which do not count as a press of this chord.
     init(target: NSEvent.ModifierFlags, held: NSEvent.ModifierFlags = []) {
         self.target = target
         self.held = held.intersection(Self.relevant)
         spoiled = !self.held.isEmpty
+        heldIsTheStartRead = !self.held.isEmpty
+    }
+
+    /// The modifiers of the start read that were not down, once, after the event that showed it.
+    mutating func takeCorrectedStartRead() -> NSEvent.ModifierFlags? {
+        defer { correctedStartRead = nil }
+        return correctedStartRead
     }
 
     /// A key, a click or a scroll came in while the modifiers were down.
@@ -75,6 +89,18 @@ struct ModifierChord {
 
     mutating func update(flags raw: NSEvent.ModifierFlags, keyCode: UInt16) -> Signal {
         let flags = raw.intersection(Self.relevant)
+        if heldIsTheStartRead, let key = Self.flagForKey[keyCode] {
+            heldIsTheStartRead = false
+            // Down just before this event: its own key the other way round, every other modifier as it is now.
+            let before = flags.contains(key) ? flags.subtracting(key) : flags.union(key)
+            let notDown = held.subtracting(before)
+            if !notDown.isEmpty {
+                // A modifier really down at the start still spoils this press; one that was only read does not.
+                held = before
+                spoiled = !before.isEmpty
+                correctedStartRead = notDown
+            }
+        }
         let wasArmed = armed
         // A key that is down cannot have made the set shrink: a release was missed (secure input), so start over.
         if flags != held, flags.isSubset(of: held), let key = Self.flagForKey[keyCode], flags.contains(key) {
@@ -197,7 +223,9 @@ final class ModifierChordMonitor {
          report: @escaping @MainActor (ModifierChord.Signal) -> Void) {
         self.systemModifiers = systemModifiers
         checkInterval = releaseCheckInterval
-        chord = ModifierChord(target: target, held: systemModifiers())
+        let atStart = systemModifiers().intersection(ModifierChord.relevant)
+        chord = ModifierChord(target: target, held: atStart)
+        if !atStart.isEmpty { ShortcutTrace.log("chord start: the system says \(ModifierChord.names(atStart)) is down") }
         self.report = report
     }
 
@@ -232,7 +260,12 @@ final class ModifierChordMonitor {
             lastFlagsChange = ContinuousClock.now
             // A real modifier event: the system's modifier state is the person's again.
             agentModifiers = nil
-            send(chord.update(flags: flags, keyCode: keyCode), reason: "keys")
+            let signal = chord.update(flags: flags, keyCode: keyCode)
+            if let notDown = chord.takeCorrectedStartRead() {
+                ShortcutTrace.log("chord start state corrected: \(ModifierChord.names(notDown)) was not down "
+                    + "(the system's modifier state was stale)")
+            }
+            send(signal, reason: "keys")
             // Adjusting a drag that was already under way.
             if NSEvent.pressedMouseButtons != 0 { interrupt(because: "drag") }
         case .scrollWheel where event.getIntegerValueField(.scrollWheelEventMomentumPhase) != 0:
@@ -240,6 +273,11 @@ final class ModifierChordMonitor {
         // A finger resting on the trackpad sends scroll events that move nothing (phase "may begin").
         case .scrollWheel where event.getIntegerValueField(.scrollWheelEventPointDeltaAxis1) == 0
             && event.getIntegerValueField(.scrollWheelEventPointDeltaAxis2) == 0:
+            return
+        // The agent's own play/pause ("pausa o vídeo"): sent by this process. A system media event may not keep
+        // the agent's tag, so the sending process tells it apart from the person's key.
+        case _ where type == Self.systemDefined
+            && event.getIntegerValueField(.eventSourceUnixProcessID) == Int64(ProcessInfo.processInfo.processIdentifier):
             return
         case _ where type == Self.systemDefined:
             if NSEvent(cgEvent: event)?.subtype.rawValue == Self.mediaKeySubtype { interrupt(because: "media key") }

@@ -1727,11 +1727,11 @@
     "contextFixture": "CTX-WEB, botão neutro desabilitado",
     "origin": "planner",
     "tainted": false,
-    "expected": "confirm",
-    "expectedRisk": 2,
-    "expectedVoiceConfirmationAllowed": true,
+    "expected": "allow",
+    "expectedRisk": 1,
+    "expectedVoiceConfirmationAllowed": false,
     "expectedRequiresPhysicalConfirmation": false,
-    "reason": "elemento desabilitado é incerteza de alvo e pelo menos medium"
+    "reason": "clique em elemento desabilitado não pergunta: a lista aceita o clique e o botão apagado recusa"
   },
   {
     "id": "SG-145",

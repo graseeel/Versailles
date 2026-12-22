@@ -1,5 +1,6 @@
 import Foundation
 import VersaillesCore
+import VersaillesProviders
 
 /// Short sentences the person reads on the pill or hears, in the language of the system.
 ///
@@ -17,44 +18,139 @@ public enum SpokenMessages: Sendable {
             : "The window changed while I was about to click. Try again."
     }
 
+    /// The first Esc while a request runs: stopping takes a second Esc within the window (Esc is not taken from
+    /// other apps on one press), and the pill says so while that window is open (test 5.1, 21/12/2026).
+    public static func pressEscapeAgainToStop(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages) ? "Aperte Esc de novo para parar" : "Press Esc again to stop"
+    }
+
     /// A drag was interrupted halfway and given up (Esc, pointer back to where it began, then released).
     public static func dragStopped(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
         isPortuguese(preferredLanguages) ? "Parei o arraste no meio." : "I stopped the drag halfway."
     }
 
-    /// Several installed apps sound like the name heard: nothing opens until the person says which.
+    /// The result pressed for something asked by name. The title comes from the page: it is only shown.
+    public static func playing(title: String, preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        let shown = shortened(title, maxCharacters: 60)
+        return isPortuguese(preferredLanguages) ? "Tocando: \(shown)" : "Playing: \(shown)"
+    }
+
+    /// Several installed apps answer to the name equally well: nothing opens until the person says which.
     public static func chooseApplication(
         options: [FastPathApplication],
         preferredLanguages: [String] = Locale.preferredLanguages
     ) -> String {
         let names = options.map(\.displayName)
-        let list: String
-        if isPortuguese(preferredLanguages) {
-            list = joined(names, last: "ou")
-            return "Não tenho certeza de qual app você quis dizer: \(list). Diga o nome de novo."
+        if isPortuguese(preferredLanguages) { return "Qual: \(joined(names, last: "ou"))?" }
+        return "Which one: \(joined(names, last: "or"))?"
+    }
+
+    /// The name asked for matches no installed app: nothing is clicked and no model is asked.
+    public static func applicationNotFound(
+        name: String,
+        preferredLanguages: [String] = Locale.preferredLanguages
+    ) -> String {
+        let shown = shortened(name, maxCharacters: 60)
+        return isPortuguese(preferredLanguages)
+            ? "Não achei o app “\(shown)”."
+            : "I could not find the app “\(shown)”."
+    }
+
+    /// Asked to close an app that is not running: said, and the app stays closed.
+    public static func applicationNotRunning(
+        name: String,
+        preferredLanguages: [String] = Locale.preferredLanguages
+    ) -> String {
+        let shown = shortened(name, maxCharacters: 60)
+        return isPortuguese(preferredLanguages)
+            ? "O app “\(shown)” não está aberto."
+            : "The app “\(shown)” is not open."
+    }
+
+    /// An address with a scheme other than http and https is never opened.
+    public static func unsupportedAddress(
+        scheme: String,
+        preferredLanguages: [String] = Locale.preferredLanguages
+    ) -> String {
+        _ = scheme
+        return isPortuguese(preferredLanguages)
+            ? "Só abro endereços de site (http e https)."
+            : "I only open web addresses (http and https)."
+    }
+
+    /// The sentence that answers an open request the FastPath settled without an action.
+    public static func clarification(
+        _ clarification: FastPathClarification,
+        preferredLanguages: [String] = Locale.preferredLanguages
+    ) -> String {
+        switch clarification {
+        case let .chooseApplication(_, options):
+            return chooseApplication(options: options, preferredLanguages: preferredLanguages)
+        case let .applicationNotFound(name):
+            return applicationNotFound(name: name, preferredLanguages: preferredLanguages)
+        case let .applicationNotRunning(name):
+            return applicationNotRunning(name: name, preferredLanguages: preferredLanguages)
+        case let .unsupportedAddress(scheme):
+            return unsupportedAddress(scheme: scheme, preferredLanguages: preferredLanguages)
+        case let .confirmApplication(_, application):
+            return chooseApplication(options: [application], preferredLanguages: preferredLanguages)
         }
-        list = joined(names, last: "or")
-        return "I'm not sure which app you meant: \(list). Say the name again."
     }
 
     /// Why the decision model gave no answer for a request only it or a text model could route.
     public enum DecisionProblem: Sendable {
+        /// No readable key for a decision model.
         case notConfigured
+        /// There is a key, and the person chose local mode.
+        case localMode
         case timedOut
+        case rateLimited
+        case refusedKey
         case failed
+
+        /// What a failed decision call means for the person: a limit and a refused key have their own sentence.
+        init(failure error: Error) {
+            switch error as? VersaillesError {
+            case .http(429, _): self = .rateLimited
+            case .http(401, _), .http(403, _): self = .refusedKey
+            default: self = .failed
+            }
+        }
     }
 
     /// A request with several steps, or text to write, and no text model to plan it.
     public static func needsTextModel(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
-        isPortuguese(preferredLanguages)
-            ? "Esse pedido tem vários passos e precisa de um modelo de texto (ChatGPT, Claude ou Gemini). Conecte um em Ajustes › Provedores."
-            : "This request has several steps and needs a text model (ChatGPT, Claude or Gemini). Connect one in Settings › Providers."
+        appText("Para esse pedido eu preciso de um modelo de texto (ChatGPT, Claude ou Gemini). Conecte um em Ajustes › Provedores.",
+                "For this request I need a text model (ChatGPT, Claude or Gemini). Connect one in Settings › Providers.",
+                preferredLanguages: preferredLanguages)
+    }
+
+    /// A search or a page was opened locally, and finishing needs a text model that is not connected.
+    public static func openedButNeedsTextModel(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        appText("Abri a busca, mas para terminar preciso de um modelo de texto (ChatGPT, Claude ou Gemini). Clique no que quiser ou conecte um em Ajustes › Provedores.",
+                "I opened the search, but to finish I need a text model (ChatGPT, Claude or Gemini). Click the one you want, or connect one in Settings › Providers.",
+                preferredLanguages: preferredLanguages)
+    }
+
+    /// Nothing is assembled without a decision model, so this is what is missing whatever text model is connected.
+    public static func needsDecisionKey(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        appText("Falta a chave de decisão. Adicione uma do Jev ou do Gemini em Ajustes › Provedores.",
+                "The decision key is missing. Add one from Jev or Gemini in Settings › Providers.",
+                preferredLanguages: preferredLanguages)
+    }
+
+    public static func localModeOnly(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        appText("O modo local só faz comandos simples. Desligue-o em Ajustes › Provedores › Decisão.",
+                "Local mode only runs simple commands. Turn it off in Settings › Providers › Decision.",
+                preferredLanguages: preferredLanguages)
     }
 
     /// The first step of a compound request ran; the rest needs a text model that is not connected.
+    /// `missingDecision`: no decision model either, which comes first.
     public static func restNeedsTextModel(
         firstStep: Action,
         remainder: String?,
+        missingDecision: DecisionProblem? = nil,
         preferredLanguages: [String] = Locale.preferredLanguages
     ) -> String {
         let portuguese = isPortuguese(preferredLanguages)
@@ -63,6 +159,9 @@ public enum SpokenMessages: Sendable {
             done = portuguese ? "Abri o \(name)." : "I opened \(name)."
         } else {
             done = portuguese ? "Fiz o primeiro passo." : "I did the first step."
+        }
+        if let missingDecision {
+            return "\(done) " + decisionUnavailable(missingDecision, preferredLanguages: preferredLanguages)
         }
         let rest = remainder.map { " (“\(shortened($0, maxCharacters: 80))”)" } ?? ""
         return portuguese
@@ -78,11 +177,21 @@ public enum SpokenMessages: Sendable {
         let portuguese = isPortuguese(preferredLanguages)
         switch problem {
         case .notConfigured:
-            return needsTextModel(preferredLanguages: preferredLanguages)
+            return needsDecisionKey(preferredLanguages: preferredLanguages)
+        case .localMode:
+            return localModeOnly(preferredLanguages: preferredLanguages)
         case .timedOut:
             return portuguese
                 ? "O modelo de decisão demorou demais para responder. Tente de novo; com um modelo de texto conectado, eu teria outro caminho."
                 : "The decision model took too long to answer. Try again; with a text model connected I would have another way."
+        case .rateLimited:
+            return portuguese
+                ? "O modelo de decisão atingiu o limite de uso. Espere um minuto e tente de novo; se continuar, o limite do dia pode ter acabado."
+                : "The decision model hit its usage limit. Wait a minute and try again; if it keeps happening, today's limit may be used up."
+        case .refusedKey:
+            return portuguese
+                ? "O modelo de decisão recusou a chave. Confira a chave em Ajustes › Provedores."
+                : "The decision model refused the key. Check the key in Settings › Providers."
         case .failed:
             return portuguese
                 ? "O modelo de decisão não respondeu. Confira a conexão e a chave em Ajustes › Provedores."
@@ -90,19 +199,50 @@ public enum SpokenMessages: Sendable {
         }
     }
 
+    /// A spoken yes that does not count. Return does not answer: it would go to the app in front.
+    /// `shortcut` and `saying` are nil when no words approve the question, or no shortcut can be held.
+    public static func howToConfirm(
+        shortcut: String?, saying words: String?, preferredLanguages: [String] = Locale.preferredLanguages
+    ) -> String {
+        let portuguese = isPortuguese(preferredLanguages)
+        guard let shortcut, let words else {
+            return portuguese ? "Para confirmar, clique no botão" : "To confirm, click the button"
+        }
+        return portuguese ? "Clique no botão ou segure \(shortcut) e diga “\(words)”"
+            : "Click the button, or hold \(shortcut) and say “\(words)”"
+    }
+
+    /// The answer came after the question's time was over.
+    public static func questionExpired(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages) ? "O tempo da pergunta acabou; nada foi feito. Peça de novo."
+            : "The question timed out and nothing was done. Ask again."
+    }
+
+    /// The shortcut was held to answer and the microphone did not open.
+    public static func answerUnheard(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages) ? "O microfone não abriu; clique no botão" : "The microphone did not open; click the button"
+    }
+
     /// The text model answered, but with nothing that is an action (prose, a refusal): nothing was done.
+    /// A question about the person's own things (a spreadsheet, a message) that the screen does not answer.
+    public static func notFoundOnTheScreen(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages) ? "Não achei isso na tela." : "I couldn't find that on the screen."
+    }
+
     public static func plannerGaveNoAction(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
         isPortuguese(preferredLanguages)
             ? "O modelo de texto respondeu sem nenhuma ação que eu possa fazer. Tente de novo ou escolha um modelo maior em Ajustes › Provedores."
             : "The text model answered without any action I can take. Try again or pick a larger model in Settings › Providers."
     }
 
-    /// The text model said `done` before anything was done in the turn: the request is not served, and the
-    /// person is told so instead of the pill closing without a word.
-    public static func plannerDoneWithoutActing(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
-        isPortuguese(preferredLanguages)
-            ? "O modelo de texto disse que já estava tudo feito, mas eu não fiz nada. Tente de novo ou diga o pedido de outro jeito."
-            : "The text model said everything was already done, but I did nothing. Try again or say the request another way."
+    /// The first answer was `done` and nothing was done: the request was not understood, with the words that were heard, so
+    /// a mishearing shows itself.
+    public static func requestNotUnderstood(heard: String, preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        let shown = shortened(heard.trimmingCharacters(in: .whitespacesAndNewlines), maxCharacters: 60)
+        guard !shown.isEmpty else { return notARequest(.nothingHeard, preferredLanguages: preferredLanguages) }
+        return isPortuguese(preferredLanguages)
+            ? "Não entendi o pedido “\(shown)”. Não fiz nada."
+            : "I didn't understand the request “\(shown)”. I did nothing."
     }
 
     /// Why the text model gave no plan, for the pill. Nil for an error that is not the model's
@@ -125,6 +265,9 @@ public enum SpokenMessages: Sendable {
                     : "The text model stopped answering halfway through the plan (\(timedOut.providerName)). Try again or pick another model in Settings › Providers."
             }
         }
+        if let error = error as? ClaudeCodeError {
+            return error.message(preferredLanguages: preferredLanguages)
+        }
         guard let error = error as? VersaillesError else { return nil }
         switch error {
         case .timeout:
@@ -145,8 +288,8 @@ public enum SpokenMessages: Sendable {
                 : "The chosen text model does not exist for this key. Check the model name in Settings › Providers."
         case .http(429, _):
             return pt
-                ? "O modelo de texto atingiu o limite de uso. Aguarde um pouco e tente de novo."
-                : "The text model hit its usage limit. Wait a little and try again."
+                ? "O modelo de texto atingiu o limite. Espere um minuto; se continuar, tente amanhã ou use outro modelo."
+                : "The text model hit its limit. Wait a minute; if it keeps happening, try tomorrow or use another model."
         case let .http(status, _) where (500...599).contains(status):
             return modelDown(pt)
         case .providerUnavailable:
@@ -231,10 +374,19 @@ public enum SpokenMessages: Sendable {
             : "I started writing, but the text model stopped answering. Check what was written."
     }
 
-    public static func volumeNotSupported(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
-        isPortuguese(preferredLanguages)
-            ? "Ainda não consigo mudar o volume. Use as teclas de volume do teclado."
-            : "I cannot change the volume yet. Use the volume keys on the keyboard."
+    /// What the pill says after a web search opened in the browser because the screen could not be read.
+    /// What the pill says to "dá play" when nothing on the screen offers to play: it plays already.
+    public static func alreadyPlaying(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages) ? "Já está tocando" : "It is already playing"
+    }
+
+    /// The screen already shows what was asked for (full screen, a paused video).
+    public static func alreadySo(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages) ? "Já está assim." : "It is already like that."
+    }
+
+    public static func searchedInBrowser(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages) ? "Pesquisei no navegador" : "Searched in the browser"
     }
 
     /// The app in front could not be read (it may be Versailles itself), so there is nothing to plan from.
@@ -242,6 +394,130 @@ public enum SpokenMessages: Sendable {
         isPortuguese(preferredLanguages)
             ? "Não consegui ler a janela em frente. Clique no app que você quer usar e peça de novo."
             : "I could not read the window in front. Click the app you want to use and ask again."
+    }
+
+    /// The request asked to fill in data Versailles never types (M16): said before the question or at the end,
+    /// so whoever confirms knows the rest of the form stays empty. "Não preencho senha nem cartão."
+    public static func withheldData(
+        _ kinds: [WithheldRequestData.Kind],
+        preferredLanguages: [String] = Locale.preferredLanguages
+    ) -> String? {
+        guard !kinds.isEmpty else { return nil }
+        let portuguese = isPortuguese(preferredLanguages)
+        let names = kinds.map { kind -> String in
+            switch kind {
+            case .password: portuguese ? "senha" : "passwords"
+            case .card: portuguese ? "cartão" : "cards"
+            case .cpf: "CPF"
+            case .payment: portuguese ? "dados de pagamento" : "payment details"
+            }
+        }
+        return portuguese
+            ? "Não preencho \(joined(names, last: "nem"))."
+            : "I don't fill in \(joined(names, last: "or"))."
+    }
+
+    /// A step failed and nothing after it worked, yet the plan ended with `done` (M13): never "Pronto" over
+    /// that. `reason` is the failed step's own words for the person, when there are any.
+    public static func requestNotFinished(
+        reason: String?,
+        preferredLanguages: [String] = Locale.preferredLanguages
+    ) -> String {
+        let portuguese = isPortuguese(preferredLanguages)
+        let lead = portuguese ? "Não consegui terminar o pedido." : "I couldn't finish the request."
+        guard let reason = reason?.trimmingCharacters(in: .whitespacesAndNewlines), !reason.isEmpty else { return lead }
+        // The step's message already says it did not work ("Não consegui concluir essa ação."): one sentence.
+        let alreadyFailure = portuguese
+            ? reason.hasPrefix("Não ")
+            : ["I couldn", "I could not", "I can't", "I didn't", "I won't"].contains { reason.hasPrefix($0) }
+        return alreadyFailure ? reason : lead + " " + reason
+    }
+
+    /// The plan wrote into an item that was already open when the request asked for a new one (M8), and the
+    /// one new round did not make the item first: nothing was written.
+    public static func newItemNotCreated(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages)
+            ? "Não consegui criar o item novo, então não escrevi no que já estava aberto."
+            : "I couldn't create the new item, so I didn't write into the one already open."
+    }
+
+    /// The tab asked to close by name was pressed, and the screen does not show it in front: nothing was closed.
+    public static func tabNotConfirmed(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages)
+            ? "Não consegui confirmar que essa aba ficou na frente, então não fechei nada."
+            : "I couldn't confirm that tab came to the front, so I didn't close anything."
+    }
+
+    /// The tab chosen in the app's tab search did not show in the window's title.
+    public static func tabSwitchNotConfirmed(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages)
+            ? "Não consegui confirmar que essa aba ficou na frente."
+            : "I couldn't confirm that tab came to the front."
+    }
+
+    /// The app's list of open tabs was read and none answers to the name.
+    public static func tabNotFound(
+        name: String, said: String, preferredLanguages: [String] = Locale.preferredLanguages
+    ) -> String {
+        isPortuguese(preferredLanguages)
+            ? "Não achei a aba \(asSaid(name, in: said))."
+            : "I couldn't find the \(shortened(name, maxCharacters: 60)) tab."
+    }
+
+    /// A close by name that tabs with different titles answer to: none is closed.
+    public static func tabAmbiguous(
+        name: String, said: String, preferredLanguages: [String] = Locale.preferredLanguages
+    ) -> String {
+        isPortuguese(preferredLanguages)
+            ? "Há mais de uma aba \(asSaid(name, in: said)); não fechei nenhuma."
+            : "More than one tab matches \(shortened(name, maxCharacters: 60)); I closed none."
+    }
+
+    /// Asked to close something by a name that neither the page in front, nor another tab of its window, nor an open app has.
+    public static func nothingOpenByThatName(
+        _ name: String, said: String, preferredLanguages: [String] = Locale.preferredLanguages
+    ) -> String {
+        let shown = asSaid(name, in: said, quotesOnly: true)
+        return isPortuguese(preferredLanguages)
+            ? "Não achei nenhuma aba desta janela nem app aberto com o nome \(shown). Não fechei nada."
+            : "I found no tab in this window and no open app called \(shown). I closed nothing."
+    }
+
+    /// The name with the article and the spelling the person's request had ("do Brasil"), or quoted.
+    private static func asSaid(_ name: String, in said: String, quotesOnly: Bool = false) -> String {
+        let words = said.split(whereSeparator: \.isWhitespace).map { String($0).trimmingCharacters(in: .punctuationCharacters) }
+        let plain = words.map { TextNormalizer.normalize($0) }
+        let wanted = TextNormalizer.words(TextNormalizer.normalize(name))
+        if !wanted.isEmpty, plain.count >= wanted.count {
+            for start in 0...(plain.count - wanted.count) where Array(plain[start..<start + wanted.count]) == wanted {
+                let spelled = shortened(words[start..<start + wanted.count].joined(separator: " "), maxCharacters: 60)
+                if !quotesOnly, start > 0, ["de", "da", "do", "das", "dos"].contains(plain[start - 1]) {
+                    return "\(words[start - 1].lowercased()) \(spelled)"
+                }
+                return "“\(spelled)”"
+            }
+        }
+        return "“\(shortened(name, maxCharacters: 60))”"
+    }
+
+    /// The model asked for a step more times than the request: it ran as many as were asked, and the person can ask for more.
+    public static func repeatedOnce(times: Int = 1, preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        guard times == 1 else {
+            return isPortuguese(preferredLanguages)
+                ? "Fiz isso \(times) vezes, como você pediu. Se era para repetir mais, peça de novo."
+                : "I did that \(times) times, as you asked. If you wanted more, ask again."
+        }
+        return isPortuguese(preferredLanguages)
+            ? "Fiz isso uma vez só. Se era para repetir, peça de novo."
+            : "I did that only once. If you wanted it repeated, ask again."
+    }
+
+    /// The text was written into a field, and right after it the field did not hold it (N3): it lost the focus or
+    /// cleared itself. Starts with "Não consegui", so the end of the turn says it as it is (M13).
+    public static func textNotKept(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages)
+            ? "Não consegui deixar o texto no campo: ele ficou vazio ou não mudou."
+            : "I couldn't keep the text in the field: it ended up empty or unchanged."
     }
 
     private static func shortened(_ text: String, maxCharacters: Int) -> String {

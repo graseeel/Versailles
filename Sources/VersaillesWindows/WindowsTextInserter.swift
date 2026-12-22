@@ -13,7 +13,7 @@ public enum WindowsTextInsertionPolicy: Sendable {
     }
 
     public static func refusal(appName: String?, bundleID: String?, subrole: String?) -> Refusal? {
-        if subrole == "secureTextField" { return .secureField }
+        if subrole == "AXSecureTextField" { return .secureField }
         if KnownApplications.isTerminal(bundleID)
             || (appName.map { KnownApplications.terminalNames.contains($0.lowercased()) } == true) {
             return .unsuitable("terminal emulators do not pass UIA value writes to the shell")

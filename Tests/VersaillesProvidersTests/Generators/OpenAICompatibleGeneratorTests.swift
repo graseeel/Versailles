@@ -274,7 +274,7 @@ struct OpenAICompatibleGeneratorTests {
         #expect(!preview.contains(secret))
     }
 
-    @Test func cancelsUnderlyingStreamImmediatelyWhenConsumerTaskIsCancelled() async {
+    @Test(.timeLimit(.minutes(1))) func cancelsUnderlyingStreamImmediatelyWhenConsumerTaskIsCancelled() async {
         let transport = ScriptedSSEHTTPTransport(steps: [
             .text("data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}]}\n\n"),
             .waitUntilCancelled,
@@ -284,12 +284,17 @@ struct OpenAICompatibleGeneratorTests {
             transport: transport
         )
 
+        // Cancel only once the stream is open. A fixed sleep raced the generator: under load the cancel came
+        // before the transport stream was opened, nothing was ever cancelled and waitForCancellation() never returned.
+        let (firstEvent, firstEventSeen) = AsyncStream.makeStream(of: Void.self)
         let consumer = Task {
+            defer { firstEventSeen.finish() }
             var chunks: [String] = []
             var caught: VersaillesError?
             do {
                 for try await event in generator.generate(GenerationRequest(messages: [ChatMessage(role: .user, content: [.text("hi")])])) {
                     if case let .textDelta(chunk) = event { chunks.append(chunk) }
+                    firstEventSeen.yield()
                 }
             } catch let error as VersaillesError {
                 caught = error
@@ -299,7 +304,11 @@ struct OpenAICompatibleGeneratorTests {
             return (chunks, caught)
         }
 
-        try? await Task.sleep(for: .milliseconds(30))
+        var firstEvents = firstEvent.makeAsyncIterator()
+        guard await firstEvents.next() != nil else {
+            Issue.record("The generator ended before its first event")
+            return
+        }
         consumer.cancel()
         await transport.waitForCancellation()
         let (_, caught) = await consumer.value

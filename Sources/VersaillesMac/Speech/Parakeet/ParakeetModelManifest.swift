@@ -51,7 +51,15 @@ public enum ParakeetModelAttribution {
 }
 
 enum ParakeetIntegrity {
-    static func verify(file: ParakeetModelFile, at url: URL, fileManager: FileManager = .default) throws {
+    /// Size of the one reusable buffer a verification reads through; no read is ever larger.
+    static let blockSize = 1024 * 1024
+
+    /// `onBlock` (tests) hears the byte count of every block read, so "reads in fixed-size blocks" can be
+    /// checked directly instead of by measuring the whole process's memory.
+    static func verify(
+        file: ParakeetModelFile, at url: URL, fileManager: FileManager = .default,
+        onBlock: ((Int) -> Void)? = nil
+    ) throws {
         guard let attributes = try? fileManager.attributesOfItem(atPath: url.path),
             let size = attributes[.size] as? NSNumber, size.int64Value == file.size
         else {
@@ -64,7 +72,7 @@ enum ParakeetIntegrity {
         defer { close(descriptor) }
         // One reusable 1 MiB buffer filled with read(2): no per-block Data allocation, so a full
         // pass over the 600 MB weights leaves the process footprint flat.
-        let blockSize = 1024 * 1024
+        let blockSize = Self.blockSize
         let buffer = UnsafeMutableRawPointer.allocate(byteCount: blockSize, alignment: 16)
         defer { buffer.deallocate() }
         var hasher = SHA256()
@@ -76,6 +84,7 @@ enum ParakeetIntegrity {
                 throw VersaillesError.providerUnavailable("Parakeet model file could not be read")
             }
             if count == 0 { break }
+            onBlock?(count)
             hasher.update(bufferPointer: UnsafeRawBufferPointer(start: buffer, count: count))
         }
         let digest = hasher.finalize().map { String(format: "%02x", $0) }.joined()

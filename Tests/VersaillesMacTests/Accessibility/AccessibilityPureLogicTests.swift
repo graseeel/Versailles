@@ -531,7 +531,7 @@ private func fixtureURL(_ name: String) -> URL {
     }
 }
 
-/// Orchestrator, 20/12/2026: a timeout is never repeated, so actions wait longer than reads.
+/// 20/12/2026: a timeout is never repeated, so actions wait longer than reads.
 @Test func actionsWaitLongerForTheAppThanReads() {
     let reader = AXAccessibilityReader(logSink: FakeLogSink())
     #expect(abs(reader.testingMessagingTimeout - 0.08) < 0.0001)
@@ -596,4 +596,24 @@ private func approvedField(frame: Rect = Rect(x: 100, y: 220, width: 120, height
     var field = approvedField()
     field.app = nil
     #expect(AXTextInsertionPolicy.focusMismatch(approved: field, live: field, livePID: 42) == "application")
+}
+
+/// Browsers and file windows give a tab as a radio button of the tab subrole: it is a tab, not an option to pick.
+@Test func aRadioButtonOfTheTabSubroleIsATab() {
+    #expect(AccessibilityRoleMapper.role(rawRole: "AXRadioButton", subrole: "AXTabButton") == .tab)
+    #expect(AccessibilityRoleMapper.role(rawRole: "AXRadioButton", subrole: nil) == .radio)
+    #expect(AccessibilityRoleMapper.role(rawRole: "AXRadioButton") == .radio)
+}
+
+/// A page big enough to spend the whole reading budget on its tree still comes back with the window's name.
+@Test func aTreeThatSpendsTheBudgetLeavesTheWindowItsName() {
+    let clock = ManualNanosecondClock(initialNanoseconds: 1_000)
+    let budget = AccessibilityTimeBudget(limitNanoseconds: 100_000_000, nowNanoseconds: { clock.now })
+    let read = AXAccessibilityReader.nameThenTree(
+        budget: budget,
+        name: { budget.isExhausted() ? nil : "Results - Site" },
+        tree: { clock.advance(by: 200_000_000) })
+    #expect(read.named.title == "Results - Site")
+    #expect(!read.named.cut)
+    #expect(budget.isExhausted())
 }

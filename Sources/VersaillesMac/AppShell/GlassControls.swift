@@ -1,4 +1,5 @@
 import SwiftUI
+import VersaillesRuntime
 
 /// Keep the system controls' focus and activation behavior under a shared material.
 struct SetupButtonStyle: ButtonStyle {
@@ -130,7 +131,7 @@ struct MareProgress: View {
                 .stroke(Color.setupAccent.gradient, style: StrokeStyle(lineWidth: 3, lineCap: .round))
                 .rotationEffect(.degrees(reduced ? 0 : time.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1) * 360))
         }
-        .frame(width: 18, height: 18).accessibilityLabel("Em andamento")
+        .frame(width: 18, height: 18).accessibilityLabel(appText("Em andamento", "In progress"))
     }
 }
 

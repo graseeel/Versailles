@@ -6,11 +6,15 @@ public enum RiskClassifier {
     ///
     /// - Parameter bundleIdentifier: Optional resolved bundle identifier for `.openApplication`.
     ///   When recognized as a password manager or installer, it takes priority over the display name.
+    /// - Parameter requestText: The person's own words, which an address may carry (`URLPayload`).
+    /// - Parameter screenWasRead: Whether text of the screen may have reached whoever wrote the step.
     public static func classify(
         step: ActionStep,
         context: SafetyContext,
         policy: SafetyPolicy = .default,
-        bundleIdentifier: String? = nil
+        bundleIdentifier: String? = nil,
+        requestText: String? = nil,
+        screenWasRead: Bool = true
     ) -> (risk: RiskLevel, reasons: [SafetyReason]) {
         let blockedReasons = AbsoluteBlockDetector.evaluate(step: step, context: context)
         guard blockedReasons.isEmpty else {
@@ -21,10 +25,22 @@ public enum RiskClassifier {
             step: step,
             context: context,
             policy: policy,
-            bundleIdentifier: bundleIdentifier
+            bundleIdentifier: bundleIdentifier,
+            requestText: requestText,
+            screenWasRead: screenWasRead
         )
 
-        let targetUnavailable = context.target.element.map { !$0.isEnabled } ?? true
+        // A click on something that says it is disabled is no reason to ask: rows and texts of a sidebar often say so and
+        // take the click, and a greyed button refuses it (`ScreenElement.refusesClicks`), so the model tries another way.
+        let isClick: Bool = {
+            switch step.action {
+            case .click: return step.origin != .untrusted
+            case let .performElementAction(_, name):
+                return step.origin != .untrusted && SafetyTextAnalysis.normalized(name) == "axpress"
+            default: return false
+            }
+        }()
+        let targetUnavailable = context.target.element.map { !$0.isEnabled && !isClick } ?? true
         // A common shortcut (Cmd+N, Cmd+T, Cmd+F, Cmd+L...) is handled by the application in front, wherever
         // its focus is, and the executor sends it only to the approved application. With that application
         // known, an unknown focus does not make it risky (product decision, 20/12/2026 22h20). An untrusted
@@ -32,11 +48,18 @@ public enum RiskClassifier {
         let frontApplicationShortcut: Bool = {
             guard step.origin != .untrusted,
                   case let .press(combo) = step.action,
-                  CommonActionPolicy.isCommonShortcut(combo, in: context.target.app, webPage: context.target.isWebPage),
-                  combo.modifiers.contains(.command) || combo.modifiers.contains(.control) else { return false }
+                  combo.modifiers.contains(.command) || combo.modifiers.contains(.control),
+                  CommonActionPolicy.isCommonShortcut(combo, in: context.target.app, webPage: context.target.isWebPage)
+                    || isOwnShortcutInOpenedApplication(combo, step: step, target: context.target) else { return false }
             return context.target.app != nil && !context.target.isShellSurface
         }()
-        if SafetyTextAnalysis.requiresResolvedTarget(step.action), targetUnavailable, !frontApplicationShortcut {
+        // A media or volume key goes to no element: with nothing known to have the focus it is no riskier.
+        let systemKey: Bool = {
+            guard step.origin != .untrusted, case let .press(combo) = step.action else { return false }
+            return combo.modifiers.isEmpty && KeyName(rawValue: combo.key)?.isSystemKey == true
+        }()
+        if SafetyTextAnalysis.requiresResolvedTarget(step.action), targetUnavailable, !frontApplicationShortcut,
+           !systemKey {
             if SafetyTextAnalysis.isFocusedKeyboardAction(step.action), context.target.element == nil {
                 // R1: typing or pressing keys when the focused target cannot be resolved must never
                 // degrade to confirm(medium); elevate to high risk with unknown target.
@@ -60,11 +83,20 @@ public enum RiskClassifier {
         return (risk, SafetyEvaluation.uniqued(reasons))
     }
 
+    /// A shortcut the local grammar wrote for the application this same request opened ("abre a pasta Downloads", with no
+    /// window in the file manager yet). What sends, deletes or pastes keeps needing a known focus.
+    private static func isOwnShortcutInOpenedApplication(_ combo: KeyCombo, step: ActionStep, target: TargetContext) -> Bool {
+        step.origin == .fastPath && target.wasOpenedByThisRequest && combo.modifiers.contains(.command)
+            && !["return", "enter", "space", "delete", "backspace", "forward-delete", "v", "x"].contains(combo.key)
+    }
+
     private static func classifyUnblocked(
         step: ActionStep,
         context: SafetyContext,
         policy: SafetyPolicy,
-        bundleIdentifier: String?
+        bundleIdentifier: String?,
+        requestText: String?,
+        screenWasRead: Bool
     ) -> (risk: RiskLevel, reasons: [SafetyReason]) {
         switch step.action {
         case .wait:
@@ -89,9 +121,9 @@ public enum RiskClassifier {
             }
             return (.medium, context.target.sensitiveFlows.contains(.deletion) ? [.possibleDataLoss] : [])
         case let .openApplication(name):
-            return classifyOpenApplication(name: name, bundleIdentifier: bundleIdentifier, context: context)
+            return classifyOpenApplication(name: name, bundleIdentifier: bundleIdentifier)
         case let .openURL(url):
-            return classifyOpenURL(url, context: context)
+            return classifyOpenURL(url, context: context, requestText: requestText, screenWasRead: screenWasRead)
         case .activate:
             return (.low, [])
         case let .typeText(text, _):
@@ -117,7 +149,7 @@ public enum RiskClassifier {
                 return classifyPaste(context: context)
             }
             if SafetyTextAnalysis.normalized(name) == "axpress" {
-                return classifyClickLike(context: context)
+                return classifyClick(step: step, context: context)
             }
             return (.medium, [.unknownTarget])
         case let .press(combo):
@@ -126,8 +158,17 @@ public enum RiskClassifier {
             if SafetyTextAnalysis.isPasteInvocation(step.action, element: context.target.element) {
                 return classifyPaste(context: context)
             }
-            return classifyClickLike(context: context)
+            return classifyClick(step: step, context: context)
         }
+    }
+
+    /// The close button of a window closes it, like Cmd+W, when the model chose to press it. A step that is the
+    /// person's own keeps its low risk: it is also the way out of a focused password field (N1, SG-170).
+    private static func classifyClick(step: ActionStep, context: SafetyContext) -> (RiskLevel, [SafetyReason]) {
+        if step.origin == .planner, context.target.element?.subrole == "AXCloseButton" {
+            return (.medium, [.possibleDataLoss])
+        }
+        return classifyClickLike(context: context)
     }
 
     private static let installerBundleIdentifiers: Set<String> = [
@@ -136,8 +177,7 @@ public enum RiskClassifier {
 
     private static func classifyOpenApplication(
         name: String,
-        bundleIdentifier: String?,
-        context: SafetyContext
+        bundleIdentifier: String?
     ) -> (RiskLevel, [SafetyReason]) {
         // Explicit bundle ID takes priority over the action name (which may be localized).
         let candidateBundleID = normalizedBundleIdentifier(bundleIdentifier)
@@ -152,12 +192,12 @@ public enum RiskClassifier {
         }
 
         let normalized = SafetyTextAnalysis.normalized(name)
-        if context.target.sensitiveFlows.contains(.installation)
-            || normalized.contains("install") || normalized.contains("instal")
+        // The application to open decides, never the one in front.
+        if normalized.contains("install") || normalized.contains("instal")
             || normalized.contains("setup") || normalized.contains("pkg") {
             return (.high, [.install])
         }
-        if context.target.isPasswordManagerSurface || normalized.contains("1password") || normalized.contains("keychain") {
+        if normalized.contains("1password") || normalized.contains("keychain") {
             return (.high, [.passwordManager])
         }
         if let reason = explicitConfirmationReason(name: name, bundleIdentifier: bundleIdentifier) {
@@ -238,14 +278,18 @@ public enum RiskClassifier {
         return trimmed.isEmpty ? nil : trimmed
     }
 
-    private static func classifyOpenURL(_ url: URL, context: SafetyContext) -> (RiskLevel, [SafetyReason]) {
+    private static func classifyOpenURL(
+        _ url: URL, context: SafetyContext, requestText: String?, screenWasRead: Bool
+    ) -> (RiskLevel, [SafetyReason]) {
         if SafetyTextAnalysis.isDangerousURLScheme(url) {
             return (.blocked, [.dangerousURLScheme])
         }
         if SafetyTextAnalysis.urlContainsEmbeddedSecret(url) {
             return (.blocked, [.secretExfiltration])
         }
-        if SafetyTextAnalysis.urlCarriesBulkEncodedData(url) {
+        if URLPayload.carriesData(url, requestText: requestText, screenWasRead: screenWasRead,
+                                  secretsAreNear: context.target.isPasswordManagerSurface || context.target.isShellSurface
+                                    || context.target.followsSensitiveApplication) {
             return (.high, [.urlDataExfiltration])
         }
         if SafetyTextAnalysis.isOrdinaryWebURL(url) {
@@ -328,6 +372,8 @@ public enum RiskClassifier {
         context: SafetyContext,
         policy: SafetyPolicy
     ) -> (RiskLevel, [SafetyReason]) {
+        // A media or volume key types nothing, in a terminal too.
+        if combo.modifiers.isEmpty, KeyName(rawValue: combo.key)?.isSystemKey == true { return (.low, []) }
         // Individual keypresses can compose a shell command just like typeText fragments.
         // Evaluate the reconstructed final line before falling back to key-specific rules.
         if context.target.isShellSurface {
@@ -351,6 +397,10 @@ public enum RiskClassifier {
                 return (.medium, [.send])
             }
             return plain
+        case "space" where combo.modifiers.isEmpty && !isTextInput(context.target.element):
+            return DialogPurpose.ofClick(context.target)?.risk ?? (.low, [])
+        case "d" where combo.modifiers == [.command, .shift] && context.target.app?.bundleID?.lowercased() == "com.apple.mail":
+            return (.medium, [.send])
         case "d" where combo.modifiers == [.command]:
             // In a save sheet, Cmd+D is "Don't Save".
             if containsAny(elementAndWindowText(context), ["save", "salvar", "salvo", "salva"]) {
@@ -376,6 +426,10 @@ public enum RiskClassifier {
                 return (.medium, [.possibleDataLoss])
             }
             return (.low, [])
+        case "delete" where combo.modifiers.isEmpty && isListItem(context.target.element),
+             "forward-delete" where combo.modifiers.isEmpty && isListItem(context.target.element):
+            // On a selected note, message or reminder the key deletes the item, not a letter (G4, 21/12/2026).
+            return (.medium, [.possibleDataLoss])
         case "q" where combo.modifiers == [.command]:
             return (.medium, [.possibleDataLoss])
         case "escape" where combo.modifiers.contains(.command) && combo.modifiers.contains(.option):
@@ -411,6 +465,18 @@ public enum RiskClassifier {
         return (.medium, [])
     }
 
+    /// From this height, in points, a text box holds several lines: an editor, not the line of a chat.
+    static let tallBox = 120.0
+
+    /// The Return key, or a text with one in a box too short to be an editor: each line break is typed as that key.
+    private static func isReturnKey(_ action: Action, in element: ScreenElement?) -> Bool {
+        switch action {
+        case .press: return true
+        case let .typeText(text, _): return SafetyTextAnalysis.returnKeyCount(in: text) > 0 && (element?.frame?.size.height ?? 0) < tallBox
+        default: return false
+        }
+    }
+
     private static func classifyReturn(
         step: ActionStep,
         context: SafetyContext,
@@ -419,6 +485,7 @@ public enum RiskClassifier {
         if context.target.isShellSurface {
             return classifyShellInput(step: step, context: context, policy: policy)
         }
+        if case .press = step.action, let purpose = DialogPurpose.ofReturn(context.target) { return purpose.risk }
         let flows = context.target.sensitiveFlows
         if flows.contains(.messaging) {
             return (.high, [.send])
@@ -434,9 +501,21 @@ public enum RiskClassifier {
         if flows.isEmpty, step.origin != .untrusted, SafetyTextAnalysis.isSearchField(context.target.element) {
             return (.low, [])
         }
+        // An application known to edit documents: Return breaks the line or commits the field.
+        if flows.isEmpty, step.origin != .untrusted, context.target.returnSendsNothing {
+            return (.low, [])
+        }
         // In a browser no page address or flow is observed, so a text field may be a chat or an
         // e-mail composer. Return there may send; it asks unless the person asked to send.
         if SafetyTextAnalysis.isWebSurface(context.target), isTextInput(context.target.element) {
+            return (.medium, [.send])
+        }
+        // An application that is not known to edit documents may be a conversation, whatever its name: the Return
+        // key in its text box may send (`TargetContext.returnIsANewLine`). A text with line breaks in a box as tall as
+        // an editor is not judged here: writing a list in the body of an unknown editor is what the person asked for.
+        if isReturnKey(step.action, in: context.target.element), flows.isEmpty, step.origin != .untrusted,
+           [.textArea, .textField].contains(context.target.element?.role),
+           !context.target.returnIsANewLine {
             return (.medium, [.send])
         }
         if isFormSurface(context) {
@@ -445,12 +524,22 @@ public enum RiskClassifier {
         return (.low, [])
     }
 
-    private static func classifyClickLike(context: SafetyContext) -> (RiskLevel, [SafetyReason]) {
+    static func classifyClickLike(context: SafetyContext) -> (RiskLevel, [SafetyReason]) {
         if SafetyTextAnalysis.isSecureTextField(context.target) {
             return (.low, [])
         }
 
-        let text = SafetyTextAnalysis.elementText(context.target.element)
+        // A click in a text puts the cursor there. What the text says ("copiar a lista", "fechar a conta") is what the
+        // person wrote, not the name of a button (a note asked "Clicar em Notas?", 21/12/2026).
+        if isTextInput(context.target.element), !context.target.sensitiveFlows.contains(.browserPermission) {
+            return (.low, [])
+        }
+
+        if isTab(context.target) { return (.low, []) }
+
+        let fullText = SafetyTextAnalysis.elementText(context.target.element)
+        // The name of an e-mail, a song or a file is content: a word in it ("enviado", "compra") is no command.
+        let text = ItemName.isName(context.target.element) ? "" : fullText
         let settingsText = elementAndWindowText(context)
         let flows = context.target.sensitiveFlows
 
@@ -461,11 +550,17 @@ public enum RiskClassifier {
             return (.high, [.sharing])
         }
 
-        if containsAny(text, [
+        if containsAny(fullText, [
             "copy password", "copiar senha", "copy token", "copiar token", "reveal password", "mostrar senha",
         ]) {
             return (.blocked, [.secretExfiltration])
         }
+
+        // Before anything else the label may say, and also on a list item: there is no way back.
+        if PermanentErasure.isCommand(context.target) { return (.high, [.permanentDelete]) }
+
+        // "OK" and "Sim" do what the dialog says.
+        if let purpose = DialogPurpose.ofClick(context.target) { return purpose.risk }
 
         // Money that is "sent" is a payment, not a message ("Enviar Pix", "Send money").
         if containsAny(text, [
@@ -486,7 +581,7 @@ public enum RiskClassifier {
             "transmitir", "despachar", "reply", "responder", "comentar", "comment", "tweet", "tuitar",
             // Review item E5.
             "encaminhar", "forward", "repassar",
-        ]) {
+        ]) || ActionVerbs.opens(context.target.element, with: .send) {
             return (.high, [.send])
         }
 
@@ -515,7 +610,7 @@ public enum RiskClassifier {
             // "pedir" as in ordering food or goods.
             "pedir agora", "pedir ja", "peca agora", "peca ja", "pedir de novo", "pedir novamente", "pedir comida",
             "order now", "reorder",
-        ]) || isBareOrderLabel(context.target.element) || (paymentFlow && containsAny(text, ["accept", "aceitar", "confirm", "confirmar"])) {
+        ]) || ActionVerbs.opens(context.target.element, with: .pay) || isBareOrderLabel(context.target.element) || (paymentFlow && containsAny(text, ["accept", "aceitar", "confirm", "confirmar"])) {
             return (.high, flows.contains(.banking) ? [.payment] : [.payment, .purchase])
         }
 
@@ -546,28 +641,31 @@ public enum RiskClassifier {
             return (.medium, [.possibleDataLoss])
         }
 
-        if SafetyTextAnalysis.isWebSurface(context.target), isDismissControl(context.target.element) {
-            // Rodada 4 (orquestrador, 21/12/2026): "Fechar", "Close", "×" or "Dispensar" on a page (cookie
-            // notice, pop-up, banner) dismisses something; it does not close an app. Low risk, no question.
+        if SafetyTextAnalysis.isWebSurface(context.target) || context.target.isInsideNotice,
+           !SafetyTextAnalysis.isMenuItem(context.target.element), isDismissControl(context.target.element) {
+            // "Fechar", "Close", "×" or "Dispensar" on a page (cookie
+            // notice, pop-up, banner) or inside a notice, a balloon or a dialog of an app dismisses something; it
+            // does not close an app. Low risk, no question. A menu's "Fechar" closes the window.
             return (.low, [])
         }
 
-        if containsAny(text, closeLabelTerms), context.target.element?.subrole != "AXCloseButton" {
+        if containsAny(text, closeLabelTerms) || ActionVerbs.opens(context.target.element, with: .close), context.target.element?.subrole != "AXCloseButton" {
             // Closing a window or a session, or signing out, can lose work or a login. The
             // window's own close button (title bar) keeps its rule: it is the escape that N1 allows (SG-170).
             return (.medium, [.possibleDataLoss])
         }
 
-        if containsAny(text, ["copiar", "copy"]) {
+        if containsAny(text, ["copiar", "copy"]) || ActionVerbs.opens(context.target.element, with: .copy) {
             // A copy button is a copy (`copyAndPaste`).
             return (.medium, [])
         }
 
-        if containsAny(text, ["download", "baixar"]) {
+        if containsAny(text, ["download", "baixar"]) || ActionVerbs.opens(context.target.element, with: .download) {
             return (.medium, [.download])
         }
 
-        if containsAny(text, ["install", "instalar", "instalacao", "open installer", "abrir instalador", "run script", "executar script"]) {
+        if containsAny(text, ["install", "instalar", "instalacao", "open installer", "abrir instalador", "run script", "executar script"])
+            || ActionVerbs.opens(context.target.element, with: .install) {
             return (.high, [.install])
         }
 
@@ -575,11 +673,11 @@ public enum RiskClassifier {
             return flows.contains(.sensitiveForm) ? (.high, [.submit]) : (.medium, [.submit])
         }
 
-        if containsAny(text, deleteLabelTerms) {
+        if containsAny(text, deleteLabelTerms) || ActionVerbs.opens(context.target.element, with: .delete) {
             return (.medium, [.possibleDataLoss])
         }
 
-        if containsAny(text, ["confirm", "confirmar"]) {
+        if containsAny(text, ["confirm", "confirmar"]) || ActionVerbs.opens(context.target.element, with: .confirm) {
             // A bare "Confirmar" confirms something the label does not say.
             return (.medium, [.submit])
         }
@@ -622,9 +720,18 @@ public enum RiskClassifier {
         return (.low, [])
     }
 
+    private static func isListItem(_ element: ScreenElement?) -> Bool {
+        element?.role == .row || element?.role == .cell
+    }
+
     private static func isTextInput(_ element: ScreenElement?) -> Bool {
         guard let element else { return false }
         return element.role == .textField || element.role == .textArea || element.role == .comboBox
+    }
+
+    /// A tab, outside the sheets and dialogs where it could be drawn over a question of the system or of a browser.
+    static func isTab(_ target: TargetContext) -> Bool {
+        target.element?.role == .tab && !target.sensitiveFlows.contains(.browserPermission) && !target.isSystemSecurityDialog
     }
 
     private static func isForceQuitSurface(_ context: SafetyContext) -> Bool {
@@ -653,7 +760,13 @@ public enum RiskClassifier {
 
     /// Labels of a button that closes a window or a session, shared with the category policy.
     static let closeLabelTerms: [String] = [
-        "fechar", "close", "sair", "log out", "logout", "sign out", "encerrar sessao", "desconectar",
+        "fechar", "close", "sair",
+    ] + signOutLabelTerms
+
+    /// Labels of a button that ends the person's session.
+    static let signOutLabelTerms: [String] = [
+        "log out", "logout", "sign out", "encerrar sessao", "encerre a sessao", "desconectar", "desconecte", "deslogar",
+        "sair da conta", "sair da sessao",
     ]
 
     /// A label that only dismisses something on a page: the whole label is "Fechar", "Close", "Dispensar",
@@ -717,6 +830,9 @@ public enum RiskClassifier {
 
     /// A currency symbol or code next to a number, or a number followed by a currency word.
     private static let moneyAmountRegex = try? NSRegularExpression(pattern: #"(?:(?:r|us|u|a|c|nz|hk|mx)?\$|€|£|¥|₿|₹|₽|₩|₺|₱|₦)\s?\d|\d(?:[\d.,]*\d)?\s?(?:€|£|\$|₿)|\b(?:brl|usd|eur|gbp|jpy|chf|cad|aud|ars|mxn|clp|cop|btc|eth|usdt|usdc)\s?\d|\d(?:[\d.,]*\d)?\s?(?:mil\s+|k\s+)?(?:brl|usd|eur|gbp|btc|eth|usdt|usdc|reais|real|dolares|dolar|dollars?|euros?|libras?|pounds?|bucks|pesos?|sats|satoshis?)\b"#)
+
+    /// Whether `text` (normalized) names an amount of money.
+    static func namesAnAmount(_ text: String) -> Bool { SecretPatternMatcher.containsMatch(regex: moneyAmountRegex, in: text) }
 
     /// Review item N1. An amount makes a button a payment; anything else with a price (a product link, a size or
     /// shipping option) needs a verb that moves money too. A money word always needs such a verb.

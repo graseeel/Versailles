@@ -159,6 +159,7 @@ struct VoiceEndpointingConfigurationOverrideTests {
         #expect(VoiceEndpointingConfiguration.default.minimumSpeechDuration == .milliseconds(150))
         #expect(VoiceEndpointingConfiguration.default.bargeInMinimumSpeechDuration == .milliseconds(150))
         #expect(VoiceEndpointingConfiguration.default.bargeInEchoMargin == 2)
+        #expect(VoiceEndpointingConfiguration.default.adaptiveNoiseFloorEnabled)
     }
 
     @Test func savedValuesInRangeApply() {
@@ -166,10 +167,12 @@ struct VoiceEndpointingConfigurationOverrideTests {
         store.set(125, forKey: VoiceEndpointingConfiguration.minimumSpeechMillisecondsKey)
         store.set("200", forKey: VoiceEndpointingConfiguration.bargeInMinimumSpeechMillisecondsKey)
         store.set(3.0, forKey: VoiceEndpointingConfiguration.bargeInEchoMarginKey)
+        store.set(false, forKey: VoiceEndpointingConfiguration.adaptiveNoiseFloorKey)
         let configuration = VoiceEndpointingConfiguration.load(from: store)
         #expect(configuration.minimumSpeechDuration == .milliseconds(125))
         #expect(configuration.bargeInMinimumSpeechDuration == .milliseconds(200))
         #expect(configuration.bargeInEchoMargin == 3)
+        #expect(configuration.adaptiveNoiseFloorEnabled == false)
         #expect(configuration.silenceDuration == .milliseconds(700), "everything else stays the default")
     }
 
@@ -182,6 +185,8 @@ struct VoiceEndpointingConfigurationOverrideTests {
         store.set("fast", forKey: VoiceEndpointingConfiguration.minimumSpeechMillisecondsKey)
         store.set(["150"], forKey: VoiceEndpointingConfiguration.bargeInMinimumSpeechMillisecondsKey)
         store.set(Double.nan, forKey: VoiceEndpointingConfiguration.bargeInEchoMarginKey)
+        store.set("yes", forKey: VoiceEndpointingConfiguration.adaptiveNoiseFloorKey)
+        store.set(2, forKey: VoiceEndpointingConfiguration.adaptiveNoiseFloorKey)
         #expect(VoiceEndpointingConfiguration.load(from: store) == .default)
     }
 
@@ -189,5 +194,17 @@ struct VoiceEndpointingConfigurationOverrideTests {
         let store = defaults()
         store.set(0, forKey: VoiceEndpointingConfiguration.bargeInEchoMarginKey)
         #expect(VoiceEndpointingConfiguration.load(from: store).bargeInEchoMargin == 0)
+    }
+
+    @Test func adaptiveFloorCanBeTurnedOnAndOff() {
+        let store = defaults()
+        store.set(false, forKey: VoiceEndpointingConfiguration.adaptiveNoiseFloorKey)
+        #expect(VoiceEndpointingConfiguration.load(from: store).adaptiveNoiseFloorEnabled == false)
+        store.set(true, forKey: VoiceEndpointingConfiguration.adaptiveNoiseFloorKey)
+        #expect(VoiceEndpointingConfiguration.load(from: store).adaptiveNoiseFloorEnabled)
+        store.set(0, forKey: VoiceEndpointingConfiguration.adaptiveNoiseFloorKey)
+        #expect(VoiceEndpointingConfiguration.load(from: store).adaptiveNoiseFloorEnabled == false)
+        store.set(1, forKey: VoiceEndpointingConfiguration.adaptiveNoiseFloorKey)
+        #expect(VoiceEndpointingConfiguration.load(from: store).adaptiveNoiseFloorEnabled)
     }
 }

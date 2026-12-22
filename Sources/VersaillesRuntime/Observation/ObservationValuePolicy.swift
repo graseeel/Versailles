@@ -394,6 +394,22 @@ enum ObservationValuePolicy {
             backward -= 1
         }
 
+        // Forward-only neighborhood, per parent (nil for flat lists): secret text between the previous editable
+        // sibling and this one, or a previous editable sibling that is itself secret. A label comes before its
+        // field, so "Senha" written after "Nome" belongs to the next field, while "Confirm" right after a
+        // password field, or a field right after a "Password" text, keeps the context.
+        var precedingSecret = [Bool](repeating: false, count: count)
+        var seenSecretByParent: [ElementID?: Bool] = [:]
+        for index in 0..<count {
+            let parentID = elements[index].parent
+            if isEditable[index] {
+                precedingSecret[index] = seenSecretByParent[parentID] ?? false
+                seenSecretByParent[parentID] = hasLabelSecret[index]
+            } else if hasLabelSecret[index] {
+                seenSecretByParent[parentID] = true
+            }
+        }
+
         var hiddenIDs: Set<ElementID> = []
         var secureIDs: Set<ElementID> = []
         var nonEditableIDs: Set<ElementID> = []
@@ -419,12 +435,19 @@ enum ObservationValuePolicy {
                     siblingSecret = flatSecretNeighbor[index]
                 }
 
-                let secretEvidence = hasOwnSecret[index]
-                    || siblingSecret
-                    || hasSecretAncestor(at: index)
-                if secretEvidence {
+                let secretAncestor = hasSecretAncestor(at: index)
+                if hasOwnSecret[index] {
                     hiddenIDs.insert(element.id)
                     secureIDs.insert(element.id)
+                } else if siblingSecret || secretAncestor {
+                    // Privacy: a field next to (or inside) password text keeps its value hidden. Gate: an unlabeled
+                    // field takes any secret context; a field with its own label takes a secret ancestor or the
+                    // context right before it, never secret text further on. "Nome" in a form that also has
+                    // "Senha" made every click and set-value into it a password refusal (test 7.1, 21/12/2026).
+                    hiddenIDs.insert(element.id)
+                    if !hasLabelText[index] || secretAncestor || precedingSecret[index] {
+                        secureIDs.insert(element.id)
+                    }
                 } else if !hasLabelText[index] {
                     // Privacy only: an unlabeled editable keeps its value hidden, but a missing label is
                     // not password evidence, so the gate may type into it (note body, document body).
@@ -438,9 +461,16 @@ enum ObservationValuePolicy {
                 continue
             }
 
-            // Unknown or custom roles fail closed, for privacy and for the gate.
+            // Unknown or custom roles: the value is always hidden (privacy). For the gate they are secure
+            // only with evidence of text entry or of a secret: a role that reads as an input, value-editing
+            // actions, or a secret signal of their own or of their context. A plain `AXUnknown` (the display
+            // of Calculator, an unreadable role) is not a password field, and treating it as one made rule N1
+            // refuse every click while it held focus (21/12/2026).
             hiddenIDs.insert(element.id)
-            secureIDs.insert(element.id)
+            if isSecureUnknownRole(element, ownSecret: hasOwnSecret[index])
+                || hasSecretAncestor(at: index) {
+                secureIDs.insert(element.id)
+            }
         }
 
         return ObservationValueClassification(
@@ -464,7 +494,33 @@ enum ObservationValuePolicy {
         if isKnownNonEditable(element) {
             return false
         }
-        return true
+        return isSecureUnknownRole(element, ownSecret: hasOwnSecretSignal(element, includeValue: false)
+            || hasMaskOnlyHint(element))
+    }
+
+    /// Role-name tokens that make an unknown or custom role read as a text-entry control.
+    static let textEntryRoleTokens: Set<String> = [
+        "text", "field", "input", "edit", "editor", "entry", "textbox", "password", "secure",
+    ]
+
+    /// Secure decision for a role that is neither allowlisted editable nor known non-editable. Fails closed
+    /// whenever the element may take text (role name or editing actions) or carries a secret signal.
+    static func isSecureUnknownRole(_ element: ScreenElement, ownSecret: Bool) -> Bool {
+        if ownSecret || isMaskOnly(element.value) { return true }
+        if element.actions.contains(where: {
+            editableActions.contains($0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+        }) {
+            return true
+        }
+        let roleText = [element.rawRole, element.subrole ?? ""].joined(separator: " ")
+        let tokens = roleText
+            .replacingOccurrences(of: "([a-z])([A-Z])", with: "$1 $2", options: .regularExpression)
+            .lowercased()
+            .split { !$0.isLetter }
+            .map(String.init)
+        return tokens.contains { textEntryRoleTokens.contains($0) }
+            || roleText.lowercased().contains("textfield")
+            || roleText.lowercased().contains("textarea")
     }
 
     static func isSecureRoleOrSubrole(_ element: ScreenElement) -> Bool {

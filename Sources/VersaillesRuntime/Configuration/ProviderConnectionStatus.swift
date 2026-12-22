@@ -36,7 +36,7 @@ public struct ProviderConnectionRecord: Hashable, Codable, Sendable {
     }
 }
 
-/// What the UI should say about a provider's connection, replacing the old "Configurado"
+/// What the UI should say about a provider's connection, replacing the old "Configured"
 /// badge (which only meant "a key was saved"). Three honest states:
 /// - `keySaved`: nothing was tested yet (or the key/settings changed since the last test);
 /// - `verified`: the last real test succeeded;
@@ -59,12 +59,12 @@ public struct ProviderConnectionStatus: Hashable, Sendable {
         self.code = code
     }
 
-    /// Short badge text in Brazilian Portuguese.
+    /// Short badge text in the person's language.
     public var labelPtBR: String {
         switch state {
-        case .keySaved: return "Chave salva"
-        case .verified: return "Testado e funcionando"
-        case .failed: return "Falhou no último teste"
+        case .keySaved: return appText("Chave salva", "Key saved")
+        case .verified: return appText("Testado e funcionando", "Tested and working")
+        case .failed: return appText("Falhou no último teste", "Failed the last test")
         }
     }
 
@@ -72,26 +72,26 @@ public struct ProviderConnectionStatus: Hashable, Sendable {
     public var detailPtBR: String? {
         switch state {
         case .keySaved:
-            return "A chave está guardada, mas ainda não foi testada."
+            return appText("A chave está guardada, mas ainda não foi testada.", "The key is saved but hasn't been tested yet.")
         case .verified:
             switch code {
-            case "paid_call_ok": return "Funcionou numa chamada real."
-            case "local_only": return "Roda no próprio Mac."
-            default: return "A conexão respondeu."
+            case "paid_call_ok": return appText("Funcionou numa chamada real.", "It worked in a real call.")
+            case "local_only": return appText("Roda no próprio Mac.", "Runs on your Mac.")
+            default: return appText("A conexão respondeu.", "The connection responded.")
             }
         case .failed:
             switch code {
-            case "rejected_key": return "O provedor recusou a chave."
-            case "insufficient_balance": return "Sem saldo no provedor."
-            case "request_rejected": return "O provedor recusou o pedido de teste."
-            case "rate_limited": return "O provedor pediu para esperar. Tente de novo."
-            case "server_error": return "O servidor do provedor falhou. Tente de novo."
-            case "timeout": return "O provedor demorou demais para responder."
-            case "unreachable": return "Não foi possível falar com o servidor."
-            case "endpoint_not_found": return "O endereço do provedor não foi encontrado."
-            case "invalid_configuration": return "A configuração do provedor está inválida."
-            case "missing_secret": return "Falta a chave."
-            default: return "O teste não passou."
+            case "rejected_key": return appText("O provedor recusou a chave.", "The provider rejected the key.")
+            case "insufficient_balance": return appText("Sem saldo no provedor.", "No balance with the provider.")
+            case "request_rejected": return appText("O provedor recusou o pedido de teste.", "The provider rejected the test request.")
+            case "rate_limited": return appText("O provedor pediu para esperar. Tente de novo.", "The provider asked to wait. Try again.")
+            case "server_error": return appText("O servidor do provedor falhou. Tente de novo.", "The provider's server failed. Try again.")
+            case "timeout": return appText("O provedor demorou demais para responder.", "The provider took too long to respond.")
+            case "unreachable": return appText("Não foi possível falar com o servidor.", "Couldn't reach the server.")
+            case "endpoint_not_found": return appText("O endereço do provedor não foi encontrado.", "The provider's address wasn't found.")
+            case "invalid_configuration": return appText("A configuração do provedor está inválida.", "The provider's settings are invalid.")
+            case "missing_secret": return appText("Falta a chave.", "The key is missing.")
+            default: return appText("O teste não passou.", "The test didn't pass.")
             }
         }
     }
@@ -100,14 +100,14 @@ public struct ProviderConnectionStatus: Hashable, Sendable {
 public extension ProviderConnectionStatus {
     /// Badge text for `entry`. For the ChatGPT plan it names the account instead of a key;
     /// `account` comes from `ChatGPTSession.account()`. When signed out (including after a 401
-    /// or `invalid_grant`), it asks the person to sign in again instead of claiming "Conectado".
+    /// or `invalid_grant`), it asks the person to sign in again instead of claiming "Connected".
     /// Other providers keep `labelPtBR`.
     func labelPtBR(for entry: ConfiguredProvider, account: ChatGPTAccountState) -> String {
         guard entry.type == .chatGPTSubscription else { return labelPtBR }
-        if case .signedOut = account { return "Entre com o ChatGPT" }
+        if case .signedOut = account { return appText("Entre com o ChatGPT", "Sign In with ChatGPT") }
         guard state != .failed else { return labelPtBR }
         if case let .connected(email) = account {
-            return email.map { "Conectado como \($0)" } ?? "Conectado ao ChatGPT"
+            return email.map { appText("Conectado como \($0)", "Connected as \($0)") } ?? appText("Conectado ao ChatGPT", "Connected to ChatGPT")
         }
         return labelPtBR
     }
@@ -116,11 +116,11 @@ public extension ProviderConnectionStatus {
     func detailPtBR(for entry: ConfiguredProvider) -> String? {
         guard entry.type == .chatGPTSubscription else { return detailPtBR }
         switch (state, code) {
-        case (.keySaved, _): return "Login feito, mas a conexão ainda não foi testada."
+        case (.keySaved, _): return appText("Login feito, mas a conexão ainda não foi testada.", "You're signed in, but the connection hasn't been tested yet.")
         case (.failed, "rejected_key"): return ChatGPTSubscriptionError.signInRequired.messagePtBR
         case (.failed, "missing_secret"): return ChatGPTSubscriptionSupport.signInMessagePtBR
         case (.failed, "request_rejected"):
-            return "O ChatGPT recusou o pedido. Confira o modelo, o seu plano e a região."
+            return appText("O ChatGPT recusou o pedido. Confira o modelo, o seu plano e a região.", "ChatGPT rejected the request. Check the model, your plan, and your region.")
         case (.failed, "rate_limited"): return ChatGPTSubscriptionError.usageLimitReached.messagePtBR
         default: return detailPtBR
         }

@@ -22,8 +22,8 @@ private let createdByLiveSpeech = AppRef(bundleID: "com.apple.Notes", name: "Not
 /// `secure`: a real password field (`AXSecureTextField`) in the body's place.
 private func body(label: String?, value: String = "", focused: Bool = true, secure: Bool = false) -> ScreenElement {
     ScreenElement(
-        id: ElementID(rawValue: "e7"), role: secure ? .textField : .textArea,
-        rawRole: secure ? "AXSecureTextField" : "AXTextArea",
+        id: ElementID(rawValue: "e7"), role: .textArea,
+        rawRole: "AXTextArea", subrole: secure ? "AXSecureTextField" : nil,
         title: nil, label: label, value: value,
         frame: Rect(x: 300, y: 80, width: 600, height: 500), isEnabled: true, isFocused: focused,
         actions: [], app: notes
@@ -94,8 +94,16 @@ private struct EngineRouter: TurnRouter, DirectTextWriting {
         writer.directWritingInstruction(for: transcript, snapshot: snapshot)
     }
 
+    func directWritingPlan(for transcript: Transcript, snapshot: AccessibilitySnapshot?) -> DirectWritePlan? {
+        writer.directWritingPlan(for: transcript, snapshot: snapshot)
+    }
+
     func directTextStream(instruction: String, locale: String) -> AsyncThrowingStream<String, Error>? {
         writer.directTextStream(instruction: instruction, locale: locale)
+    }
+
+    func directTextStream(instruction: String, locale: String, hasTitle: Bool) -> AsyncThrowingStream<String, Error>? {
+        writer.directTextStream(instruction: instruction, locale: locale, hasTitle: hasTitle)
     }
 }
 
@@ -181,8 +189,19 @@ struct LiveSpeechDirectWritingTests {
         #expect(parts.contains(.text("preencha uma lista de compras com arroz, feijão e café")))
         #expect(!parts.contains { if case .image = $0 { true } else { false } })
         #expect(h.lines.all.contains("direct write start app=com.apple.Notes source=liveSpeech"), "\(h.lines.all)")
+        _ = await h.events.waitFor { $0.last == .stateChanged(.idle) }
         #expect(await h.events.stateChanges().last == .idle)
         #expect(await h.events.interrupts().isEmpty)
+    }
+
+    @Test func aTitleIntroducerInsideLiveSpeechWritingIsNotCutAsTitle() async throws {
+        let h = await harness(screen: newNote())
+        await h.coordinator.runTurn(transcript: spoken("e escreve uma lista de livros com o título e autor de cada um."),
+                                    createdItemApplication: createdByLiveSpeech)
+        let requests = h.generator.recordedRequests()
+        #expect(requests.count == 1)
+        #expect(h.lines.all.contains("direct write start app=com.apple.Notes source=liveSpeech"), "\(h.lines.all)")
+        #expect(!h.lines.all.contains { $0.contains("title=first") }, "\(h.lines.all)")
     }
 
     @Test func thePillSaysWritingWhileTheRestIsWritten() async throws {
@@ -247,6 +266,7 @@ struct LiveSpeechDirectWritingTests {
         await h.coordinator.runTurn(transcript: spoken(Self.rest), createdItemApplication: createdByLiveSpeech)
         #expect(typedText(await h.executor.executedSteps).isEmpty)
         #expect(h.lines.all.contains("step blocked action=type origin=directWrite reason=secureField"), "\(h.lines.all)")
+        _ = await h.events.waitFor { $0.contains(.interrupted(.safety)) }
         #expect(await h.events.interrupts() == [.safety])
     }
 }

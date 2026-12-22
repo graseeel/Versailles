@@ -322,7 +322,7 @@ public struct PrivacyRedactor: Sendable {
             windowTitle: windowTitle,
             elements: elements,
             capturedAt: snapshot.capturedAt,
-            truncated: snapshot.truncated,
+            truncated: snapshot.truncated || snapshot.offscreenLeftOut == true,
             focusedElement: snapshot.focusedElement
         )
         return RedactedAccessibilitySnapshot(snapshot: redactedSnapshot, report: report)

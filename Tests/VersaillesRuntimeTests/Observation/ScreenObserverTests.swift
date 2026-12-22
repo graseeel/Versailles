@@ -484,13 +484,19 @@ private func makeConfiguration(
     ownProcessID: Int32? = -1,
     ownBundleIdentifiers: Set<String> = []
 ) -> ScreenObserverConfiguration {
-    ScreenObserverConfiguration(
+    var configuration = ScreenObserverConfiguration(
         settleTimeout: settleTimeout,
         frameSettleQuietWindow: frameSettleQuietWindow,
         idleStopDelay: idleStopDelay,
         ownProcessID: ownProcessID,
-        ownBundleIdentifiers: ownBundleIdentifiers
+        ownBundleIdentifiers: ownBundleIdentifiers,
+        // These tests count the observation's own readings; the whole-page reading for suspicious instructions
+        // (one more per document) has its own tests (`PageInstructionScanTests`).
+        pageScanQuery: nil
     )
+    // These tests exercise the frame stream, which is off unless asked for.
+    configuration.streamsFrames = true
+    return configuration
 }
 
 private func waitUntil(
@@ -518,7 +524,7 @@ private func waitUntil(
 ///   The rounds run on a dedicated user-interactive thread, which macOS keeps on performance
 ///   cores, so every workload is timed on the same kind of core. Linux ignores the QoS.
 /// The workloads must be synchronous: an `await` would move the work off the measured thread.
-private func fastestThreadCPUTimes(
+func fastestThreadCPUTimes(
     rounds: Int = 7,
     _ workloads: [@Sendable () -> Void]
 ) async -> [Duration] {
@@ -556,7 +562,7 @@ private func fastestThreadCPUTimes(
     }
 }
 
-@Suite("ScreenObserver")
+@Suite("ScreenObserver", .timeLimit(.minutes(2)))
 struct ScreenObserverTests {
     @Test func prefetchDoesNotBlockAndCurrentReusesTheInflightThenCachedSnapshot() async throws {
         let app = makeApp("Editor", pid: 100)
@@ -800,6 +806,10 @@ struct ScreenObserverTests {
         }
         await waitUntil("prefetch frontmost timeout cleanup") {
             clock.sleeperCount() == 0
+        }
+        // The app in front is subscribed to without making the caller wait.
+        await waitUntil("accessibility monitor startup") {
+            reader.changeStreamCount() == 1
         }
         await observer.endActiveObservation()
         await waitUntil("ordered active then idle capture activity") {
@@ -1752,13 +1762,15 @@ struct ScreenObserverTests {
         await observer.stop()
     }
 
-    // MARK: - La Bruyère re-review 2 probes (OBS2c, OBS2d, OBS6b)
+    // MARK: - Second re-review probes (OBS2c, OBS2d, OBS6b)
 
     @Test func flatNeighborhoodAndDeepAncestorsFailClosed() async throws {
         let secret = "s3cr3t-value"
         let expected = "<hidden len=\(secret.count)>"
 
-        // N2: flat following staticText("Password") sibling hides the preceding field.
+        // N2: flat following staticText("Password") sibling hides the preceding field. Hidden, not secure: the
+        // field has its own label and the password text comes after it, so it labels the next field (a "Nome" before
+        // "Senha" must take a set-value; test 7.1, 21/12/2026).
         do {
             let app = makeApp("FlatNext", pid: 601)
             let field = makeElement("n2-field", role: .textField, rawRole: "AXTextField", label: "Value", value: secret)
@@ -1770,7 +1782,7 @@ struct ScreenObserverTests {
             )
             let obs = try await observer.currentDetailedObservation()
             #expect(obs.update.snapshot.elements.first { $0.id == field.id }?.value == expected)
-            #expect(obs.metadata.secureElementIDs.contains(field.id))
+            #expect(!obs.metadata.secureElementIDs.contains(field.id))
             #expect(obs.metadata.hiddenValueElementIDs.contains(field.id))
             await observer.stop()
         }
@@ -1811,8 +1823,14 @@ struct ScreenObserverTests {
             let obs = try await observer.currentDetailedObservation()
             for id in ["n4-before", "n3b-pw", "n3b-confirm"] {
                 #expect(obs.update.snapshot.elements.first { $0.id == ElementID(rawValue: id) }?.value == expected)
+            }
+            // Secure: the password field and the field right after it. "Before" (labeled, ahead of the password
+            // field) stays hidden but is not a password field (21/12/2026).
+            for id in ["n3b-pw", "n3b-confirm"] {
                 #expect(obs.metadata.secureElementIDs.contains(ElementID(rawValue: id)))
             }
+            #expect(!obs.metadata.secureElementIDs.contains(ElementID(rawValue: "n4-before")))
+            #expect(obs.metadata.hiddenValueElementIDs.contains(ElementID(rawValue: "n4-before")))
             await observer.stop()
         }
 

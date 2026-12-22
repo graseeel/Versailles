@@ -1,4 +1,5 @@
 import Foundation
+import VersaillesRuntime
 
 extension ParakeetService {
     static func using(_ manager: ParakeetModelManager) -> Self {
@@ -28,7 +29,8 @@ extension ParakeetService {
                         guard await states.next() == .ready else { return nil }
                         return provider
                     },
-                    voiceResidencyChanged: { await provider.voiceResidencyChanged() })
+                    voiceResidencyChanged: { await provider.voiceResidencyChanged() },
+                    listeningNotNeeded: { await provider.listeningNotNeeded() })
     }
 
     private static func status(_ state: ParakeetModelState) -> Status {
@@ -36,7 +38,7 @@ extension ParakeetService {
         case .notDownloaded: .missing
         case .downloading(let progress): .downloading(progress)
         case .ready: .ready
-        case .error: .failed("Falha ao baixar o modelo. Confira a conexão e o espaço livre e tente de novo.")
+        case .error: .failed(appText("Falha ao baixar o modelo. Confira a conexão e o espaço livre e tente de novo.", "The model download failed. Check your connection and free space, then try again."))
         }
     }
 }

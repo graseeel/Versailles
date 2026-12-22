@@ -132,7 +132,7 @@ struct WebPageEnrichmentTests {
             for: step, snapshot: snapshot(app: notes, title: "Nota", fields: [(.textArea, "Mensagem")]))
         #expect(counter.value == 0)
         #expect(result.url == nil)
-        #expect(result.sensitiveFlows.isEmpty)
+        #expect(result.sensitiveFlows == [.plainReturn])
     }
 
     @Test func browserStepReadsThePageExactlyOnce() async {

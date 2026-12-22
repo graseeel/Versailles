@@ -258,7 +258,7 @@ struct DecisionRedactionTests {
     // secure/hidden. With no label/title, the placeholder is the candidate
     // that the builder would serialize for a non-secure field, so dropping
     // the forwarded metadata leaks it into the decision batch (mutation:
-    // remove `observationMetadata:` from `sessionContext(from:)` in
+    // remove `observationMetadata:` from `RouterSessionContext(_:)` in
     // `TurnRouterEngine` and both tests fail on the placeholder marker).
     @Test("port forwards metadata secure marking: value/placeholder/help never reach the decision batch")
     func portForwardsSecureMetadata() async throws {

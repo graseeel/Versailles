@@ -4,7 +4,7 @@ import CoreMedia
 import Foundation
 import Speech
 
-// SpeechSpike (Lully, Fase 1a): measures Apple Speech (SpeechAnalyzer +
+// SpeechSpike (Fase 1a): measures Apple Speech (SpeechAnalyzer +
 // SpeechTranscriber) latency/accuracy against the 80 ms budget, plus the
 // legacy SFSpeechRecognizer baseline and AVSpeechSynthesizer TTS latency.
 // All output is JSONL on stdout; progress goes to stderr.
@@ -506,7 +506,7 @@ func runAuthMode() async {
 let args = CommandLine.arguments
 let mode = args.count > 1 ? args[1] : "probe"
 let refPath = envPath("REF", default: FileManager.default.homeDirectoryForCurrentUser
-    .appendingPathComponent("versailles-data/lully/reference.json").path)
+    .appendingPathComponent("versailles-data/speech-spike/reference.json").path)
 let outDir = envPath("OUT", default: "results")
 try? FileManager.default.createDirectory(atPath: outDir, withIntermediateDirectories: true)
 

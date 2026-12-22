@@ -1173,7 +1173,10 @@ struct VoicePipelineTests {
             silentChunk(at: 400_000_000),
             silentChunk(at: 1_200_000_000),
         ])
-        let config = VoiceEndpointingConfiguration(finalDrainTimeout: .seconds(2))
+        // The drain limit is not what this test checks (the final does arrive): an hour, so a stalled machine cannot
+        // end the wait before the 300 ms task has run. A pipeline that did not wake on the final would hit the
+        // test's time limit instead.
+        let config = VoiceEndpointingConfiguration(finalDrainTimeout: .seconds(3_600))
         let pipeline = VoicePipeline(
             dependencies: .init(audioInput: input, speechToText: DelayedFinalSTT()),
             configuration: config

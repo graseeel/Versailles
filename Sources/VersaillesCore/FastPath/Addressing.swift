@@ -12,6 +12,9 @@ public enum Addressing: Sendable {
         public var originalRemainder: String?
     }
 
+    /// Words that only call for attention before a request, normalized.
+    public static let turnMarkers: Set<String> = ["ei", "oi", "oh", "hey", "escuta", "listen"]
+
     /// Removes turn markers ("ei", "oi", "oh", "escuta") and a leading wake word
     /// variant. Wake word only counts in the first two words (fastpath.md §1.1).
     public static func stripWake(
@@ -24,7 +27,7 @@ public enum Addressing: Sendable {
         var hasWake = false
 
         // Drop leading turn markers (repeatedly, max 2 positions).
-        let markers: Set<String> = ["ei", "oi", "oh", "hey", "escuta", "listen"]
+        let markers = turnMarkers
         var checked = 0
         while let first = words.first, markers.contains(first), checked < 2 {
             words.removeFirst()
@@ -92,9 +95,17 @@ public enum Addressing: Sendable {
             // Imperatives of multi-step tasks (search, play, go to a site, show).
             "pesquisa", "pesquise", "busca", "busque", "procure", "toca", "toque", "coloca", "coloque",
             "poe", "ponha", "bota", "entra", "acessa", "acesse", "mostra", "mostre", "search", "play",
-            "find", "show", "visit"
+            "find", "show", "visit",
+            // Screen and media commands (full screen, play/pause, seek, leaving the media).
+            "enter", "exit", "skip", "jump", "pula", "pule", "sai", "saia", "pausa", "pause", "despausa", "unpause",
+            "continue", "continua",
+            // The other imperatives of scrolling ("Role a página para baixo", "desça", "suba"): a recognizer
+            // writes the formal form as often as "rola" (voice test, 21/12/2026: three scrolls set aside).
+            "role", "rolar", "desca", "descer", "suba", "subir"
         ]
         if verbs.contains(first) { return true }
+        // "take me to x.com": only that shape ("take a look at this" is conversation).
+        if first == "take", words.count >= 3, words[1] == "me", words[2] == "to" { return true }
         // Bare navigation nouns / repeat tokens count as commands in session.
         let bare: Set<String> = [
             "de", "outra", "repete", "again", "nova", "next", "previous", "proxima", "zoom", "repeat", "new"

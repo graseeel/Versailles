@@ -66,7 +66,7 @@ public enum ElementIdentity {
         return approved.pid == live.pid
     }
 
-    private static func isSameValue(_ approved: String?, _ live: String?, approvedIsRedacted: Bool) -> Bool {
+    public static func isSameValue(_ approved: String?, _ live: String?, approvedIsRedacted: Bool) -> Bool {
         if normalized(approved) == normalized(live) { return true }
         guard approvedIsRedacted, let approved, let live else { return false }
         // The two forms the observer writes: a hidden value that keeps only its length, and redacted text.

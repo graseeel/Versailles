@@ -159,7 +159,7 @@ struct SessionCoordinatorR4Tests {
         }
         let harness = makeR4Coordinator(
             router: router,
-            executor: FakeStepExecutor(stepDelay: .milliseconds(500))
+            executor: FakeStepExecutor(stepDelay: .seconds(60))
         )
         let collector = await EventCollector(bus: harness.eventBus)
 
@@ -170,6 +170,7 @@ struct SessionCoordinatorR4Tests {
         async let first: Void = harness.coordinator.interrupt(source: .ui)
         async let second: Void = harness.coordinator.interrupt(source: .ui)
         _ = await (first, second)
+        #expect(await waitUntil { await !collector.interrupts().isEmpty })
         try? await Task.sleep(for: .milliseconds(100))
 
         #expect(await collector.interrupts() == [.ui])
@@ -341,8 +342,8 @@ struct SessionCoordinatorR4Tests {
         #expect(await executor.executedSteps.isEmpty)
         // The terminal notice is spoken by the detached bounded cleanup, so it may land a
         // tick after `runTurn` returns; poll instead of racing it (L-R5-6).
-        let spokeLimit = await waitUntil(timeout: .seconds(5)) {
-            await harness.voice.spokenTexts.contains("Atingi o limite de tempo deste turno.")
+        let spokeLimit = await waitUntil(timeout: .seconds(5).ceilingOnCI) {
+            await harness.voice.spokenTexts.contains(appText("Atingi o limite de tempo deste turno.", "I reached the time limit for this request."))
         }
         #expect(spokeLimit)
         #expect(await harness.coordinator.state == .idle)

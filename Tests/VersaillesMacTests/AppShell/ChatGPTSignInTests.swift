@@ -101,9 +101,7 @@ struct ChatGPTSignInFlowTests {
         let attempt = Task { try await flow.signIn() }
         defer { attempt.cancel() }
         // Wait until the timeout task has registered its sleep with the clock.
-        for _ in 0..<200 where await clock.pendingCount == 0 {
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        await pollWhile { await clock.pendingCount == 0 }
         try #require(await clock.requestedDurations == [.seconds(300)])
 
         await clock.advance(by: .seconds(299))
@@ -174,7 +172,7 @@ struct ChatGPTSignInFlowTests {
         let browser = FakeBrowser()
         let flow = makeFlow(openAI) { url in browser.visit(url, steps: []) }
         let attempt = Task { try await flow.signIn() }
-        while browser.redirectURI == nil { try await Task.sleep(for: .milliseconds(5)) }
+        await pollWhile { browser.redirectURI == nil }
         let redirect = try #require(browser.redirectURI)
         #expect(isListening(redirect))
         attempt.cancel()
@@ -274,7 +272,7 @@ struct ChatGPTSignInFlowTests {
         model.cancel()
         await model.settle()
         #expect(model.phase == .signedOut(lastEmail: nil))
-        #expect(model.message == "Login cancelado.")
+        #expect(model.message == appText("Login cancelado.", "Sign-in canceled."))
     }
 
     private func makeFlow(

@@ -17,6 +17,37 @@ public struct TurnCompletion: Sendable {
         return await completion.succeeded()
     }
 
+    /// Whether the turn ended asking the person something (the planner's `ask`, a question that waits for its
+    /// answer). Call only after the turn returns, as `succeeded`; false when no end was buffered in time.
+    public func endedAsking() async -> Bool {
+        await finishDetail() == "ask"
+    }
+
+    /// Whether the router ruled the turn not addressed to the assistant and nothing ran (`turnFinished`
+    /// "ignored"). Call only after the turn returns, as `endedAsking`.
+    public func endedIgnored() async -> Bool {
+        await finishDetail() == "ignored"
+    }
+
+    /// The detail of the first `turnFinished` buffered for this turn; nil when none came in time.
+    private func finishDetail() async -> String? {
+        guard !Task.isCancelled else { return nil }
+        return await withTaskGroup(of: String?.self) { group in
+            group.addTask {
+                for await event in timing where event.stage == .turnFinished {
+                    return event.detail
+                }
+                return nil
+            }
+            group.addTask {
+                try? await Task.sleep(for: .milliseconds(250))
+                return nil
+            }
+            defer { group.cancelAll() }
+            return await group.next() ?? nil
+        }
+    }
+
     /// Call only after the turn returns or the listening session settles. At this point
     /// turnFinished is already buffered. A stop command can return without emitting one.
     public func succeeded() async -> Bool {
@@ -32,6 +63,8 @@ public struct TurnCompletion: Sendable {
                     case .turnFinished:
                         // An ask can reopen the microphone before the final answer.
                         if event.detail == "ask" { continue }
+                        // A question ends with its answer on the pill, and most of them act on nothing.
+                        if event.detail == "answered" { return true }
                         return event.detail == "done" && lastSuccess?.turnID == event.turnID
                     default: break
                     }

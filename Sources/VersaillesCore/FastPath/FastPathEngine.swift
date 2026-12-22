@@ -32,13 +32,173 @@ public struct FastPathEngine: Sendable {
         appResolver?.isApplicationNameContinued(name)
     }
 
-    /// Evaluates one transcript against the local grammar.
+    /// The request without the wake word and the lead-ins ("por favor", "pode"), normalized and as it was written.
+    func body(of transcript: Transcript) -> (words: [String], original: String?) {
+        let normalized = TextNormalizer.normalize(transcript.text)
+        let stripped = Addressing.stripWake(normalized: normalized, original: transcript.text, config: config)
+        let body = Self.stripRequestLeadIns(stripped.words.joined(separator: " "))
+        return (TextNormalizer.words(body),
+                originalRemainderAfterWake(original: transcript.text, stripped: stripped, bodyNormalized: body))
+    }
+
+    /// What a request with no site asks to search on the web, in the person's own words; nil for any other request, and
+    /// when its end names an installed app or a site the browser knows ("… no Slack"): that is where to search.
+    public func webSearchQuery(in transcript: Transcript) -> String? {
+        let (words, original) = body(of: transcript)
+        guard let query = SearchSites.webSearchQuery(words: words, original: original) else { return nil }
+        let asked = TextNormalizer.words(TextNormalizer.normalize(query))
+        for index in asked.indices.dropLast() where SearchSites.sitePrepositions.contains(asked[index]) && asked.count - index <= 4 {
+            if isApplicationOrSite(TextNormalizer.stripLeadingArticle(asked[(index + 1)...].joined(separator: " "))) { return nil }
+        }
+        return query
+    }
+
+    /// Whether `name` is the whole name of an installed app or of a site the browser knows.
+    func isApplicationOrSite(_ name: String) -> Bool {
+        appResolver?.resolveExactApplication(named: name) != nil || appResolver?.knownSite(named: name) != nil
+    }
+
+    /// "Abriu um X.", "Abreu o Google.", "Abriu x.com", when the person called the assistant for these words: the verb is
+    /// "abre" when all that follows is an address, or the whole name of an installed app, of a site of the table or of one
+    /// the browser's history knows. "Abriu a loja ontem" is none, and goes on as any other sentence; so is "abriu a loja":
+    /// "abriu" and "abri" also tell the past, so what follows must be written as a name or an address.
+    private func misheardOpening(
+        _ transcript: Transcript, sessionOpen: Bool, snapshot: AccessibilitySnapshot?, lastActionLine: String?
+    ) -> FastPathDecision? {
+        guard transcript.isDeliberate else { return nil }
+        let words = body(of: transcript).words
+        // "Abriu o X?" may ask whether it did; no other of these verbs asks anything.
+        guard let verb = words.first, SpokenImperatives.soundsLikeOpen(verb),
+              !(["abriu", "abri"].contains(verb) && transcript.text.contains("?")),
+              !["abriu", "abri"].contains(verb) || Self.namesSomething(transcript.text, after: verb) else { return nil }
+        if let action = grammar.wholeNameOpening(Array(words.dropFirst())) {
+            return FastPathDecision(addressed: true, stop: false, route: .local, actions: [action])
+        }
+        guard let heard = LiveSpeechTokens(transcript.text).tokens.first(where: { $0.word == verb }) else { return nil }
+        var asked = transcript
+        asked.text = transcript.text.replacingCharacters(in: heard.range, with: "abre")
+        let decision = evaluate(transcript: asked, sessionOpen: sessionOpen, snapshot: snapshot, lastActionLine: lastActionLine)
+        guard decision.route == .local, decision.clarification == nil, decision.remainder == nil,
+              decision.actions.count == 1, case .openURL = decision.actions[0] else { return nil }
+        return decision
+    }
+
+    /// Whether a word after `verb` has a capital or is an address: "um X", "o Safari", "example.com".
+    private static func namesSomething(_ text: String, after verb: String) -> Bool {
+        let words = text.split(whereSeparator: \.isWhitespace).drop { TextNormalizer.words(TextNormalizer.normalize(String($0))) != [verb] }
+        return words.dropFirst().contains { word in
+            word.first?.isUppercase == true || word.dropLast().contains(".")
+        }
+    }
+
+    /// `evaluate`, except right after the app opened, while the browser's history is being read for the first time: an
+    /// opening whose name is no installed app and no known site waits for it, a moment at most, and is read again.
+    /// Any other request is answered at once.
+    public func evaluateKnowingSites(
+        transcript: Transcript,
+        sessionOpen: Bool,
+        snapshot: AccessibilitySnapshot?,
+        lastActionLine: String?
+    ) async -> FastPathDecision {
+        let decision = evaluate(transcript: transcript, sessionOpen: sessionOpen, snapshot: snapshot, lastActionLine: lastActionLine)
+        guard let appResolver, decision.actions.isEmpty, !decision.stop, asksForUnknownName(transcript),
+              await appResolver.firstKnownSitesArrived() else { return decision }
+        return evaluate(transcript: transcript, sessionOpen: sessionOpen, snapshot: snapshot, lastActionLine: lastActionLine)
+    }
+
+    /// "Abre o X", with an X that could be a site's name and is nothing known yet.
+    private func asksForUnknownName(_ transcript: Transcript) -> Bool {
+        let words = body(of: transcript).words
+        guard let verb = words.first else { return false }
+        let isMisheard = SpokenImperatives.soundsLikeOpen(verb) && transcript.isDeliberate
+            && (!["abriu", "abri"].contains(verb) || Self.namesSomething(transcript.text, after: verb))
+        guard isMisheard || ["abre", "abra", "abrir", "open"].contains(verb) else { return false }
+        return grammar.wholeNameOpening(Array(words.dropFirst())) == nil
+            && grammar.couldNameASite(Array(words.dropFirst()))
+    }
+
+    /// Evaluates one transcript against the local grammar. An order that is denied ("não rola pra baixo") is never done here,
+    /// whatever part of the grammar read it.
+    ///
+    /// Words the person only starts talking with ("agora vai", "okay so") are taken away when what is left is a whole local
+    /// order, and only then (`LeadWords`). When nothing at all matches, a verb the recognizer heard wrong is put back
+    /// (`MisheardVerb`) and read again by all of this.
     public func evaluate(
         transcript: Transcript,
         sessionOpen: Bool,
         snapshot: AccessibilitySnapshot?,
         lastActionLine: String?
     ) -> FastPathDecision {
+        let decision = evaluateAsSaid(transcript: transcript, sessionOpen: sessionOpen, snapshot: snapshot, lastActionLine: lastActionLine)
+        guard !decision.stop, !Self.isWholeOrder(decision) else { return decision }
+        let rests = withoutLeadWords(transcript)
+        let isOpen = sessionOpen || Addressing.stripWake(
+            normalized: TextNormalizer.normalize(transcript.text), original: transcript.text, config: config).hasWakeWord
+        var readings = [(transcript, decision)]
+        for rest in rests {
+            let order = evaluateAsSaid(transcript: rest, sessionOpen: isOpen, snapshot: snapshot, lastActionLine: lastActionLine)
+            if !order.stop, Self.isWholeOrder(order) { return order }
+            readings.append((rest, order))
+        }
+        // "Olhe a página para baixo", "Agora olhe a página para baixo".
+        for (said, reading) in readings {
+            let repaired = MisheardVerb.repaired(reading, of: said, words: body(of: said).words) {
+                evaluateAsSaid(transcript: $0, sessionOpen: isOpen, snapshot: snapshot, lastActionLine: lastActionLine)
+            }
+            if !repaired.stop, Self.isWholeOrder(repaired) { return repaired }
+        }
+        return decision
+    }
+
+    /// What is left of the request without each of the lead words it opens with, the fewest taken away first.
+    private func withoutLeadWords(_ transcript: Transcript) -> [Transcript] {
+        let normalized = TextNormalizer.normalize(transcript.text)
+        let stripped = Addressing.stripWake(normalized: normalized, original: transcript.text, config: config)
+        let cuts = LeadWords.cuts(stripped.words)
+        guard !cuts.isEmpty else { return [] }
+        let tokens = LiveSpeechTokens(transcript.text).tokens
+        let before = TextNormalizer.words(normalized).count - stripped.words.count
+        return cuts.compactMap { cut in
+            guard before + cut < tokens.count,
+                  tokens[before..<(before + cut)].map(\.word) == Array(stripped.words[..<cut]) else { return nil }
+            var rest = transcript
+            rest.text = String(transcript.text[tokens[before + cut].range.lowerBound...])
+            return rest
+        }
+    }
+
+    private static func isWholeOrder(_ decision: FastPathDecision) -> Bool {
+        decision.route == .local && decision.clarification == nil && decision.remainder == nil
+            && (!decision.actions.isEmpty || decision.intent != nil)
+    }
+
+    private func evaluateAsSaid(
+        transcript: Transcript,
+        sessionOpen: Bool,
+        snapshot: AccessibilitySnapshot?,
+        lastActionLine: String?
+    ) -> FastPathDecision {
+        let decision = read(transcript, sessionOpen: sessionOpen, snapshot: snapshot, lastActionLine: lastActionLine)
+        guard !decision.stop, !decision.actions.isEmpty || decision.intent != nil else { return decision }
+        let stripped = Addressing.stripWake(normalized: TextNormalizer.normalize(transcript.text), original: transcript.text, config: config)
+        let said = originalRemainderAfterWake(original: transcript.text, stripped: stripped, bodyNormalized: stripped.words.joined(separator: " "))
+        guard let denied = said.flatMap(DeniedOrder.reading) else { return decision }
+        switch denied {
+        case .alone: return FastPathDecision(addressed: decision.addressed, stop: false, route: .ignore, reason: .trivialFragment)
+        // "não rola pra baixo, rola pra cima": the rest is for the model, which reads the two.
+        case .withMoreAfter: return FastPathDecision(addressed: decision.addressed, stop: false, route: .planner, reason: .compositeCommand)
+        }
+    }
+
+    private func read(
+        _ transcript: Transcript,
+        sessionOpen: Bool,
+        snapshot: AccessibilitySnapshot?,
+        lastActionLine: String?
+    ) -> FastPathDecision {
+        if let opening = misheardOpening(transcript, sessionOpen: sessionOpen, snapshot: snapshot, lastActionLine: lastActionLine) {
+            return opening
+        }
         let original = transcript.text
         let normalized = TextNormalizer.normalize(original)
         let words = TextNormalizer.words(normalized)
@@ -63,18 +223,39 @@ public struct FastPathEngine: Sendable {
         // 2) Addressing (§1): wake word, or open session + command-shaped.
         let afterWake = stripped.words
         let joinedAfter = afterWake.joined(separator: " ")
-        let commandShaped = Addressing.isCommandShaped(words: afterWake)
+        let matchedNewItem = NewItemRequest.match(ArraySlice(afterWake))
+        // Words the person called the assistant for (shortcut or keyboard) are for the assistant, whatever their
+        // first word: the side-conversation filter below is only for speech overheard by an open microphone.
+        // A partial is not a request yet: read as one, every growing fragment would start a planner draft.
+        let called = transcript.origin == .typed || (transcript.isDeliberate && transcript.isFinal)
+        // In an open voice session without a wake word, a bare non-tab new-item phrase without a verb
+        // (such as "nova mensagem" or "another window") may be side conversation and must not press Cmd+N.
+        let bareSpokenNewItem = !stripped.hasWakeWord && !called
+            && matchedNewItem.map { !$0.hasVerb && $0.kind != .tab } == true
+        let commandShaped = !bareSpokenNewItem && (
+            Addressing.isCommandShaped(words: afterWake)
+            || matchedNewItem?.hasVerb == true
             || isPlannerShaped(joinedAfter)
             || isAddressedQuestion(joinedAfter)
             || isQuestionShaped(joinedAfter)
             || joinedAfter.hasPrefix("e ") || joinedAfter.hasPrefix("and ")
-        // Text typed into the assistant's own panel is for the assistant, whatever its first word: the
-        // side-conversation filter exists for the microphone only.
-        let typed = transcript.providerID == Self.typedProviderID
-        let addressed = stripped.hasWakeWord || typed || (sessionOpen && commandShaped)
+            // "tela cheia", "keep scrolling down…": a screen command, alone or first of several.
+            || MediaCommands.startsWithIntent(words: TextNormalizer.words(Self.stripRequestLeadIns(joinedAfter)))
+            // "mais" right after a scroll scrolls again.
+            || (lastActionLine?.hasPrefix("scroll ") == true && CommandGrammar.moreScrollPhrases.contains(joinedAfter))
+            // "aba anterior", "a quarta aba", "passa pra próxima aba"; "anterior" or "mais uma" right after a change
+            // of tab. With no last action known (the open window's first look), "anterior" alone is let through.
+            || tabCommand(joinedAfter).map { command in
+                TabCommands.startsAsRequest(words: TextNormalizer.words(Self.stripRequestLeadIns(joinedAfter)), command: command)
+            } == true
+            || (TabCommands.isSwitchLine(lastActionLine)
+                && TabCommands.isFollowUp(words: TextNormalizer.words(Self.stripRequestLeadIns(joinedAfter))))
+            || (lastActionLine == nil && (joinedAfter == "anterior" || joinedAfter == "a anterior"))
+        )
+        let addressed = stripped.hasWakeWord || called || (sessionOpen && commandShaped)
         // A bare wake word followed by a long declarative is not a command to
         // the assistant (corpus #169 "Versailles is really crowded today").
-        if stripped.hasWakeWord, !typed, !commandShaped, afterWake.count >= 4,
+        if stripped.hasWakeWord, !called, !commandShaped, afterWake.count >= 4,
            !isPlannerShaped(joinedAfter) {
             return FastPathDecision(addressed: false, stop: false, route: .ignore, reason: .notAddressed)
         }
@@ -86,7 +267,7 @@ public struct FastPathEngine: Sendable {
         if isTrivialFragment(joinedAfter) && !stripped.hasWakeWord {
             return FastPathDecision(addressed: false, stop: false, route: .ignore, reason: .trivialFragment)
         }
-        if isConversational(joinedAfter), sessionOpen || stripped.hasWakeWord {
+        if isConversational(joinedAfter), sessionOpen || stripped.hasWakeWord || called {
             return FastPathDecision(addressed: true, stop: false, route: .ignore, reason: .trivialFragment)
         }
         if isBareWakeOnly(joinedAfter) {
@@ -108,13 +289,55 @@ public struct FastPathEngine: Sendable {
         }
 
         // 3) Grammar (§3). Composite -> planner (multiple dependent steps).
-        let bodyNormalized = stripRequestLeadIns(joinedAfter)
-        if ["cria nova nota", "crie nova nota", "cria uma nova nota", "crie uma nova nota",
-            "create new note", "create a new note", "cria nova janela", "crie nova janela",
-            "cria uma nova janela", "crie uma nova janela", "create new window", "create a new window"].contains(bodyNormalized),
-           let combo = try? KeyCombo(key: "n", modifiers: [.command]) {
+        let bodyNormalized = Self.stripRequestLeadIns(joinedAfter)
+        // "próxima aba" is keys alone; "aba 4" and "a aba do X" are resolved on the tab strip by the caller.
+        if let decision = tabDecision(bodyNormalized, wake: stripped.hasWakeWord, lastActionLine: lastActionLine) {
+            return decision
+        }
+        // "cria uma nota", "nota nova", "nova aba", "create a document": one new, empty item in the app in front.
+        // With a title the request also writes, which is not this instant step.
+        if let item = NewItemRequest.match(ArraySlice(TextNormalizer.words(bodyNormalized))), item.title == nil,
+           let combo = item.shortcut {
             let reason = stripped.hasWakeWord ? FastPathReason.wakeWord : FastPathReason.openSessionCommand
-            return FastPathDecision(addressed: true, stop: false, route: .local, actions: [.press(combo)], reason: reason)
+            return FastPathDecision(addressed: true, stop: false, route: .local, actions: [.press(combo)],
+                                    reason: reason, actionItemKinds: [item.kind])
+        }
+        // "cria uma nota chamada Tarefas para mim": the shortcut at once, then the title written straight into the
+        // new item, whole, as after an opening (`CompoundRequest.titledNewItem`).
+        if let titled = CompoundRequest.titledNewItem(
+            words: TextNormalizer.words(bodyNormalized),
+            original: originalRemainderAfterWake(original: original, stripped: stripped, bodyNormalized: bodyNormalized)
+        ) {
+            return FastPathDecision(addressed: true, stop: false, route: .planner, actions: [titled.action],
+                                    reason: .compositeCommand, remainder: titled.remainder,
+                                    directWriteTitle: titled.directWriteTitle, actionItemKinds: [titled.kind])
+        }
+        // "no TextEdit, cria um documento novo e escreve …" (M8): the app named as a place comes forward, the new
+        // item is made at once, and only the rest goes on, so the text never lands in the document already open.
+        if let split = CompoundRequest.newItemThenRest(
+            words: TextNormalizer.words(bodyNormalized),
+            original: originalRemainderAfterWake(original: original, stripped: stripped, bodyNormalized: bodyNormalized),
+            parse: { prefix, originalPrefix in
+                grammar.parse(normalized: prefix, originalRemainder: originalPrefix, snapshot: snapshot, lastActionLine: lastActionLine)
+            }
+        ) {
+            guard let remainder = split.remainder else {
+                return FastPathDecision(addressed: true, stop: false, route: .local, actions: split.actions,
+                                        reason: .compositeCommand, actionItemKinds: split.itemKinds)
+            }
+            return FastPathDecision(addressed: true, stop: false, route: .planner, actions: split.actions,
+                                    reason: .compositeCommand, remainder: remainder,
+                                    directWriteTitle: split.directWriteTitle, actionItemKinds: split.itemKinds)
+        }
+        // "escreve num documento novo um poema" (N1): the new item is made at once in the app in front, and only
+        // the writing goes on ("escreve um poema"), so nothing is typed into the item already open.
+        if let split = CompoundRequest.writeIntoNewItem(
+            words: TextNormalizer.words(bodyNormalized),
+            original: originalRemainderAfterWake(original: original, stripped: stripped, bodyNormalized: bodyNormalized)
+        ) {
+            return FastPathDecision(addressed: true, stop: false, route: .planner, actions: split.actions,
+                                    reason: .compositeCommand, remainder: split.remainder,
+                                    actionItemKinds: split.itemKinds)
         }
         // Explicit @-mentioned application on a simple open/go command resolves directly
         // by bundle ID without relying on fuzzy app-name recognition.
@@ -126,19 +349,42 @@ public struct FastPathEngine: Sendable {
             return FastPathDecision(addressed: true, stop: false, route: .local, actions: [mentionedOpen], reason: reason)
         }
         let bodyOriginal = originalRemainderAfterWake(original: original, stripped: stripped, bodyNormalized: bodyNormalized)
+        // "volta para o Notas e pausa a música": the app comes forward and a system key does the rest, no model.
+        if let both = CompoundRequest.openingAndSystemKey(
+            words: TextNormalizer.words(bodyNormalized),
+            original: bodyOriginal,
+            parse: { part, originalPart in
+                grammar.parse(normalized: part, originalRemainder: originalPart, snapshot: snapshot, lastActionLine: lastActionLine)
+            }
+        ) {
+            return FastPathDecision(addressed: true, stop: false, route: .local, actions: [both.opening],
+                                    reason: .compositeCommand, intent: both.intent)
+        }
         switch grammar.parse(
             normalized: bodyNormalized,
             originalRemainder: bodyOriginal,
             snapshot: snapshot,
             lastActionLine: lastActionLine
         ) {
-        case let .localVolume(reason):
-            // Volume intent is local, but `KeyName` has no volume keys yet:
-            // no canonical action can be emitted (documented drift, notas-1b).
-            return FastPathDecision(addressed: true, stop: false, route: .local, actions: [], reason: reason)
         case let .local(actions):
             let reason = stripped.hasWakeWord ? FastPathReason.wakeWord : FastPathReason.openSessionCommand
             return FastPathDecision(addressed: true, stop: false, route: .local, actions: actions, reason: reason)
+        case let .intent(intent):
+            // Resolved on the screen by the caller: no canonical line here. A volume command says so in its reason.
+            let reason: FastPathReason = switch intent {
+            case let .volume(steps): steps > 0 ? .volumeUp : .volumeDown
+            case .mute: .volumeMute
+            default: stripped.hasWakeWord ? .wakeWord : .openSessionCommand
+            }
+            return FastPathDecision(addressed: true, stop: false, route: .local, actions: [], reason: reason,
+                                    intent: intent)
+        case let .clarify(clarification):
+            // Answered with a sentence: route stays `.local` with no actions, so nothing downstream clicks or
+            // asks a model.
+            return FastPathDecision(
+                addressed: true, stop: false, route: .local, actions: [], reason: .unresolvedTarget,
+                clarification: clarification
+            )
         case let .decision(reason):
             return FastPathDecision(addressed: true, stop: false, route: .decision, actions: [], reason: reason)
         case let .noMatch(reason):
@@ -159,12 +405,15 @@ public struct FastPathEngine: Sendable {
                 guard let remainder = split.remainder else {
                     return FastPathDecision(
                         addressed: true, stop: false, route: .local,
-                        actions: split.actions, reason: .compositeCommand
+                        actions: split.actions, reason: .compositeCommand,
+                        actionItemKinds: split.itemKinds
                     )
                 }
                 return FastPathDecision(
                     addressed: true, stop: false, route: .planner,
-                    actions: split.actions, reason: .compositeCommand, remainder: remainder
+                    actions: split.actions, reason: .compositeCommand, remainder: remainder,
+                    directWriteTitle: split.directWriteTitle,
+                    actionItemKinds: split.itemKinds
                 )
             }
             // "entra no <site> e coloca X", "pesquisa X no <site>" with no browser named: the page opens locally
@@ -204,10 +453,39 @@ public struct FastPathEngine: Sendable {
         _ = addressed; _ = date
     }
 
+    // MARK: - tabs
+
+    private func tabCommand(_ joined: String) -> TabCommands.Command? {
+        TabCommands.parse(words: TextNormalizer.words(Self.stripRequestLeadIns(joined)), site: grammar.tabSite)
+    }
+
+    private func tabDecision(_ body: String, wake: Bool, lastActionLine: String?) -> FastPathDecision? {
+        let local = wake ? FastPathReason.wakeWord : FastPathReason.openSessionCommand
+        func decision(_ actions: [Action], intent: ScreenIntent? = nil) -> FastPathDecision {
+            FastPathDecision(addressed: true, stop: false, route: .local, actions: actions, reason: local, intent: intent)
+        }
+        if let offset = TabCommands.followUp(words: TextNormalizer.words(body), lastActionLine: lastActionLine) {
+            return decision(TabCommands.actions(offset: offset))
+        }
+        switch tabCommand(body) {
+        case let .step(offset): return decision(TabCommands.actions(offset: offset))
+        case let .select(target): return decision([], intent: .tab(target))
+        case let .close(name): return decision([], intent: .closeTab(name: name))
+        case nil: return nil
+        }
+    }
+
     // MARK: - heuristics
 
     private func isTrivialFragment(_ joined: String) -> Bool {
-        let trivial: Set<String> = ["um", "e", "eh", "hmm", "ah", "uh", "mm"]
+        let trivial: Set<String> = [
+            "um", "e", "eh", "hmm", "ah", "uh", "mm",
+            // Sounds and leftovers of speech, whole utterance only. They were set aside for not starting with a
+            // command verb; a request made with the shortcut skips that filter, so they are named here.
+            "hum", "hm", "hmmm", "uhum", "aham", "ahn", "ha", "oh", "uhm", "umm", "er", "huh", "mhm", "uh huh",
+            "ta", "ta bom", "ta certo", "ta ok", "ok", "okay", "certo", "all right", "alright", "got it",
+            "obrigado", "obrigada", "muito obrigado", "muito obrigada", "thanks", "thank you",
+        ]
         return trivial.contains(joined)
     }
 
@@ -257,14 +535,19 @@ public struct FastPathEngine: Sendable {
     /// Strips polite/request lead-ins so the grammar sees the command verb:
     /// "por favor abre o terminal", "pode abrir o Safari",
     /// "voce consegue abrir o terminal", "please scroll down", "can you open...".
-    private func stripRequestLeadIns(_ joined: String) -> String {
+    private static let politeModals: Set<String> = ["pode", "poderia", "podia", "consegue"]
+
+    static func stripRequestLeadIns(_ joined: String) -> String {
         var words = TextNormalizer.words(joined)
         func drop(prefix: [String]) {
             if Array(words.prefix(prefix.count)) == prefix { words.removeFirst(prefix.count) }
         }
         drop(prefix: ["por", "favor"])
+        // "Você pode fechar o X?" asks for it, as "pode fechar" does.
+        if words.count > 2, ["voce", "vc"].contains(words[0]), Self.politeModals.contains(words[1]) { words.removeFirst(2) }
+        if words.count > 2, ["could", "would", "will"].contains(words[0]), words[1] == "you" { words.removeFirst(2) }
+        if words.count > 1, ["poderia", "podia"].contains(words[0]) { words.removeFirst() }
         drop(prefix: ["pode"])
-        drop(prefix: ["voce", "consegue"])
         drop(prefix: ["consegue"])
         drop(prefix: ["can", "you"])
         drop(prefix: ["please"])

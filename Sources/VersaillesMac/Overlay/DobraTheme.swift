@@ -31,6 +31,12 @@ struct DobraPalette: Sendable {
         }
     }
 
+    /// Between the system's glass and the words, in the Liquid Glass theme only. Measured on screen (macOS 27.3): the
+    /// glass goes from 116 to 222 with dark words, and from 60 to 189 with light ones (sRGB, 0 to 255).
+    static func glassVeil(for scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color(dobra: 0x0b1326).opacity(0.57) : Color.white.opacity(0.36)
+    }
+
     var primaryText: Color {
         usesDarkInks ? Color(dobra: 0x101b30) : .white
     }
@@ -39,7 +45,7 @@ struct DobraPalette: Sendable {
         switch theme {
         case .dark: Color.action
         case .light: Color(dobra: 0x15468c)
-        case .liquidGlass: usesDarkInks ? Color(dobra: 0x0f3f85) : Color.action
+        case .liquidGlass: usesDarkInks ? Color(dobra: 0x0b3270) : Color(dobra: 0xc4f2ff)
         }
     }
 
@@ -47,12 +53,14 @@ struct DobraPalette: Sendable {
         switch theme {
         case .dark: .white.opacity(0.76)
         case .light: Color(dobra: 0x354866)
-        case .liquidGlass: usesDarkInks ? Color(dobra: 0x263752) : .white.opacity(0.78)
+        case .liquidGlass: usesDarkInks ? Color(dobra: 0x1f2f49) : .white.opacity(0.9)
         }
     }
 
     var errorIcon: Color {
-        usesDarkInks ? Color(dobra: 0xb51532) : Color(dobra: 0xff9caf)
+        guard usesDarkInks else { return Color(dobra: 0xff9caf) }
+        // Darker on the glass, which turns grey over a dark page.
+        return Color(dobra: theme == .liquidGlass ? 0x9e0f29 : 0xb51532)
     }
 
     var interruptedIcon: Color {

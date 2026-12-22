@@ -75,7 +75,7 @@ struct LiveSpeechApplicationTests {
         #expect(first.text == "Abre o arde A")
         #expect(requests.first?.clause == .open)
         #expect(requests.first?.application?.displayName == "Ardia")
-        #expect(requests.first?.detail == "Abrindo Ardia")
+        #expect(requests.first?.detail == localizedText("Abrindo Ardia", "Opening Ardia"))
     }
 
     @Test func aNameWrittenByEarSaidAloneOpensTheAppOnceItIsStable() {

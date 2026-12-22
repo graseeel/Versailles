@@ -1,5 +1,9 @@
 # Relatar falha: serviço intermediário
 
+> **Atualização:** o serviço existe em [`relay/`](../../relay/README.md). Ficou mais simples do que
+> a proposta abaixo: um servidor Node sem pacotes, limite por endereço de rede (sem identificador
+> por instalação) e uma chave do GitHub que só mexe em Issues. Onde houver diferença, vale o `relay/`.
+
 ## O que já está pronto no app
 
 A parte portátil fica em `Sources/VersaillesRuntime/FailureReporting/`:
@@ -12,7 +16,7 @@ A parte portátil fica em `Sources/VersaillesRuntime/FailureReporting/`:
 - `PreparedFailureReport.preview()` mostra exatamente os bytes JSON que serão enviados;
 - `FailureReportSending` e `HTTPFailureReportSender` enviam somente depois dessa confirmação, para um endereço configurável, com limite de 256 KB e **nenhum token no app**. A sessão HTTP é efêmera, sem cache ou cookies, e recusa autenticação e redirecionamentos.
 
-A tela de aceite, o botão e a janela de revisão ficam para outro agente. O app não envia telemetria automática e não abre o GitHub no computador da pessoa.
+O serviço intermediário descrito abaixo é uma proposta e ainda não existe. O app não envia telemetria automática e não abre o GitHub no computador da pessoa.
 
 ## Fluxo proposto
 
@@ -71,5 +75,3 @@ Uma função HTTP sob demanda, com segredos gerenciados e uma fila para repetir 
 5. Qual política de retenção do provedor é aceitável, inclusive logs de IP e rede.
 6. Quem será responsável pela GitHub App, pela rotação da chave e pela revisão das issues recebidas.
 7. Se relatos sem nenhum log local também poderão ser enviados; a implementação atual permite pacote com comentário e sem anexo.
-
-Nada de serviço foi subido e nenhuma chamada externa foi feita nesta entrega.

@@ -209,6 +209,19 @@ public actor JevOnlyPlanner {
                 state.cursor += 1
                 continue
             }
+            // An open request the grammar answers with a sentence (an app that is not installed, two apps for
+            // one name, an address that is not web): said as it is, never handed to the screen.
+            if let clarification = fast.clarification {
+                switch clarification {
+                case .chooseApplication, .applicationNotFound, .applicationNotRunning, .unsupportedAddress:
+                    return finish(
+                        [.control(.cannot(SpokenMessages.clarification(clarification, preferredLanguages: preferredLanguages)))],
+                        .local
+                    )
+                case .confirmApplication:
+                    break
+                }
+            }
             if fast.route == .local, fast.clarification == nil, !fast.actions.isEmpty {
                 if fast.actions.count == 1, case let .typeText(text, nil) = fast.actions[0],
                    mayCompose || !Self.focusedElementIsTextInput(snapshot) {
@@ -225,6 +238,23 @@ public actor JevOnlyPlanner {
                     state.advance = true
                     return finish(steps + (isLast ? [.control(.done)] : []), .local)
                 }
+            }
+            // A clear ordinal or a search in the page's own field closes on the screen, without the Jev.
+            if typedText == nil, let local = LocalScreenTargets.resolve(clause, on: snapshot) {
+                let steps = local.actions.map { action in
+                    PlannedStep.action(ActionStep(
+                        id: UUID(), action: action, origin: local.origin,
+                        provenance: TurnRouterEngine.provenance(for: action, snapshot: snapshot, snapshotGeneration: generation)
+                    ))
+                }
+                state.advance = true
+                return finish(steps + (isLast ? [.control(.done)] : []), .local)
+            }
+            // "o quinto resultado" of three: said, not guessed.
+            if typedText == nil, let available = LocalScreenTargets.ordinalItemsAvailable(for: clause, on: snapshot) {
+                return finish(
+                    [.control(.cannot(JevOnlyMessages.fewerItems(available, preferredLanguages)))], .noOption
+                )
             }
             if typedText == nil, let query = Self.searchQuery(in: clause) {
                 typedText = query
@@ -375,10 +405,15 @@ public actor JevOnlyPlanner {
         var tokens = clause.split(whereSeparator: \.isWhitespace).map(String.init)
         guard let first = tokens.first, searchVerbs.contains(TextNormalizer.normalize(first)) else { return nil }
         tokens.removeFirst()
+        var hadLead = false
         if let lead = tokens.first, ["por", "for", "sobre", "about"].contains(TextNormalizer.normalize(lead)) {
             tokens.removeFirst()
+            hadLead = true
         }
         let query = tokens.joined(separator: " ").trimmingCharacters(in: CharacterSet(charactersIn: " ,;.!?"))
+        // "procura o botão de salvar" asks to find something on the screen, not to search content.
+        let words = TextNormalizer.words(TextNormalizer.normalize(query))
+        guard SearchFieldTargeting.isContentQuery(words, hadLead: hadLead) else { return nil }
         return query.isEmpty ? nil : query
     }
 
@@ -470,6 +505,13 @@ enum JevOnlyMessages {
         return SpokenMessages.isPortuguese(languages)
             ? "Não consegui fazer o passo “\(shown)” depois de tentar de novo."
             : "I could not do the step “\(shown)” after trying again."
+    }
+
+    static func fewerItems(_ available: Int, _ languages: [String]) -> String {
+        if SpokenMessages.isPortuguese(languages) {
+            return available == 1 ? "Só vejo 1 resultado na lista." : "Só vejo \(available) resultados na lista."
+        }
+        return available == 1 ? "I only see 1 result in the list." : "I only see \(available) results in the list."
     }
 
     static func limit(_ languages: [String]) -> String {

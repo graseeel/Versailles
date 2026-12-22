@@ -55,10 +55,13 @@ public enum AgentTestCaptureResult: Hashable, Sendable {
 public struct AgentTestTurnOutcome: Hashable, Sendable {
     public var succeeded: Bool
     public var notice: String?
+    /// The answer the pill showed, when the command was a question.
+    public var answer: String?
 
-    public init(succeeded: Bool, notice: String? = nil) {
+    public init(succeeded: Bool, notice: String? = nil, answer: String? = nil) {
         self.succeeded = succeeded
         self.notice = notice
+        self.answer = answer
     }
 }
 
@@ -109,6 +112,10 @@ public protocol AgentTestHost: Sendable {
     func journalEntries() async -> [JournalEntry]
     func paidCallUsage() async -> AgentTestPaidCallUsage
     func providerConfigSource() async -> AgentTestProviderConfigSource?
+    /// What a recorded-audio run measured; `nil` for a typed command.
+    func audioReport() async -> AgentTestAudioReport?
+    /// Time the run needs on top of the timeout: the length of the recording.
+    func extraTimeout() async -> Duration
     func writeReport(_ report: AgentTestReport) async
     func terminate(exitCode: Int32) async
 }
@@ -120,6 +127,14 @@ public extension AgentTestHost {
 
     func providerConfigSource() async -> AgentTestProviderConfigSource? {
         nil
+    }
+
+    func audioReport() async -> AgentTestAudioReport? {
+        nil
+    }
+
+    func extraTimeout() async -> Duration {
+        .zero
     }
 }
 
@@ -175,8 +190,9 @@ public actor AgentTestDriver {
             await host.runTurn(command: command, registry: registry, onEvent: onEvent, onTiming: onTiming)
         }
 
-        guard let outcome = await first(of: turn, within: options.timeout) else {
-            await host.log("Versailles agent test: timeout after \(options.timeout), interrupting")
+        let limit = options.timeout + (await host.extraTimeout())
+        guard let outcome = await first(of: turn, within: limit) else {
+            await host.log("Versailles agent test: timeout after \(limit), interrupting")
             await captureAfterOnce()
             let stopTask = Task { await host.stop() }
             _ = await first(of: stopTask, within: config.postTimeoutStopGrace)
@@ -187,7 +203,7 @@ public actor AgentTestDriver {
         if !outcome.succeeded, let notice = outcome.notice {
             await recorder.recordError(notice)
         }
-        return await finish(succeeded: outcome.succeeded, timedOut: false, before: before)
+        return await finish(succeeded: outcome.succeeded, timedOut: false, before: before, answer: outcome.answer)
     }
 
     private func recordTiming(_ timing: LoopTimingEvent) async {
@@ -237,18 +253,20 @@ public actor AgentTestDriver {
         return entries
     }
 
-    private func finish(succeeded: Bool, timedOut: Bool, before: String?) async -> AgentTestRunResult {
+    private func finish(succeeded: Bool, timedOut: Bool, before: String?, answer: String? = nil) async -> AgentTestRunResult {
         await captureAfterOnce()
         let after = await afterCapture?.value
         let journal = await journalEntriesBounded()
         let paidUsage = await host.paidCallUsage()
         let configSource = await host.providerConfigSource()
-        let report = await recorder.finish(succeeded: succeeded, timedOut: timedOut, journal: journal,
+        var report = await recorder.finish(succeeded: succeeded, timedOut: timedOut, journal: journal,
                                            captures: .init(before: before, after: after),
                                            finishedAt: clock.now,
                                            paidCalls: paidUsage.calls,
                                            paidCallLimitExceeded: paidUsage.limitExceeded,
                                            providerConfigSource: configSource)
+        report.audio = await host.audioReport()
+        report.answer = answer
         await host.log("Versailles agent test: \(report.outcome.rawValue)")
         await host.writeReport(report)
         let exitCode = AgentTestExitCode.code(for: report.outcome)

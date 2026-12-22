@@ -1,0 +1,423 @@
+import AVFoundation
+import Foundation
+import VersaillesCore
+import VersaillesRuntime
+
+/// Takes the music out of what the microphones of the app hear (``MicrophoneLane``): decides when that is worth it,
+/// keeps the capture of the Mac's sound (``SystemAudioReference``) and the echo canceller.
+///
+/// - **Only when it matters.** With a microphone open, another app sounding, and the sound coming out of a loudspeaker.
+///   That includes the microphone that waits for the name (``cleansAtRestByDefault``): said over music in a real room,
+///   the name was heard 0 times in 6 in the raw sound. While the capture runs the system shows its recording sign.
+/// - **Nothing in silence.** The system says when the output starts playing; until then there is no timer.
+/// - **Never in the way.** Without the permission, on a failure or while the capture starts, the microphone goes on as
+///   it was. Nothing here asks for a permission.
+/// - **It remembers.** What the canceller learned of the room stays from one listening to the next, while the
+///   loudspeaker and the microphone are the same.
+///
+/// The log (category `music`) has numbers only.
+final class MusicFilter: @unchecked Sendable {
+    enum Microphone: Sendable {
+        /// Open for a request: always worth cleaning.
+        case request
+        /// Open for the name: during the open window, and at rest only with ``Environment/cleansAtRest``.
+        case wake
+    }
+
+    /// What the filter reads from the Mac, replaceable in tests.
+    struct Environment: Sendable {
+        /// The host clock, in seconds.
+        var now: @Sendable () -> Double
+        /// Whether another app is sending sound out; nil when the system cannot say.
+        var soundPlaying: @Sendable () -> Bool?
+        var output: @Sendable () -> SystemOutput?
+        /// Calls back, on the queue given, when the output or its volume changes; returns how to stop.
+        var watchOutput: @Sendable (DispatchQueue, @escaping @Sendable () -> Void) -> @Sendable () -> Void
+        var reference: SystemAudioReference.Driver
+        var makeCanceller: @Sendable () -> any EchoCancelling
+        /// Runs something on the queue after so many seconds.
+        var after: @Sendable (DispatchQueue, Double, @escaping @Sendable () -> Void) -> Void
+        /// Between two looks at whether something sounds, while the output plays; nil in tests, which call
+        /// ``MusicFilter/look()``.
+        var interval: Double?
+        /// Cleans the microphone that waits for the name too, not only the one of a request or of the open window.
+        var cleansAtRest: Bool
+        var log: @Sendable (String, LogLevel) -> Void
+
+        static let live = Environment(
+            now: { AVAudioTime.seconds(forHostTime: mach_absolute_time()) },
+            soundPlaying: { CoreAudioPlaybackProbe.anotherProcessIsAudible() },
+            output: { SystemOutput.current() },
+            watchOutput: { queue, changed in
+                let watch = SystemOutputWatch(queue: queue, changed: changed)
+                return { watch.cancel() }
+            },
+            reference: .live, makeCanceller: { EchoCanceller() },
+            after: { queue, seconds, work in queue.asyncAfter(deadline: .now() + seconds, execute: work) },
+            interval: 0.2,
+            cleansAtRest: UserDefaults.standard.object(forKey: cleansAtRestKey) as? Bool ?? cleansAtRestByDefault,
+            log: { ShortcutTrace.log($0, level: $1, category: "music") })
+    }
+
+    /// Whether the music is also taken out while the app only waits for its name, with another app sounding.
+    /// This is the one place to change it; `defaults write dev.versailles.app Versailles.music.cleansAtRest -bool false`
+    /// turns it off on one Mac, from the next launch on.
+    static let cleansAtRestByDefault = true
+    static let cleansAtRestKey = "Versailles.music.cleansAtRest"
+
+    /// Silence for this long turns the capture off.
+    static let silenceLimit = 3.0
+    /// Kept on this long with no microphone asking for it: the open window hands over to the request's microphone, and
+    /// starting again would lose the first words.
+    static let handoverLimit = 2.0
+    static let startLimit = 3.0
+    static let retryDelay = 5.0
+    static let failuresAllowed = 3
+    /// A capture with nothing new for this long is not waited for.
+    static let stalledAfter = 0.25
+
+    static let shared = MusicFilter(environment: .live)
+
+    private enum Phase { case off, starting(since: Double), on(since: Double) }
+    /// The way from the loudspeaker to the microphone, which is what the canceller learns.
+    private struct EchoPath: Equatable {
+        var output: UInt32
+        var input: UInt32?
+        var voiceProcessing: Bool
+    }
+
+    let environment: Environment
+    /// Everything below runs on it, the canceller too; the readings of the system, which may block, on `control`.
+    let queue = DispatchQueue(label: "dev.versailles.audio.music", qos: .userInteractive)
+    private let control = DispatchQueue(label: "dev.versailles.audio.music.control", qos: .userInitiated)
+
+    // Read from the audio threads.
+    private let flagLock = NSLock()
+    private var filteringFlag = false
+
+    // On `queue` only.
+    let reference: SystemAudioReference
+    /// Made at the first use, and kept for what the canceller learned.
+    private(set) lazy var room = EchoRoom(environment.makeCanceller())
+    private var phase = Phase.off
+    private var lanes: [ObjectIdentifier: MicrophoneLane] = [:]
+    /// The microphone that opened last: the canceller follows one at a time.
+    private weak var owner: MicrophoneLane?
+    private var windowIsOpen = false
+    private var output: SystemOutput?
+    private var stopWatching: (@Sendable () -> Void)?
+    private var timer: (any DispatchSourceTimer)?
+    private var timerInterval: Double?
+    /// Whether the timer runs (or would, in a test).
+    private(set) var looksAgain = false
+    private var unwantedSince: Double?
+    private var lastSound: Double?
+    private var lastAudio = -Double.infinity
+    private var retryAfter = -Double.infinity
+    private var failures = 0
+    private var saidWhyNot: String?
+    private var path: EchoPath?
+    /// The volume at the last block asked about, and the changes after it, each at its moment.
+    private var gain: Float?
+    private var gainChanges: [(time: Double, gain: Float)] = []
+    var tally = MusicFilterTally()
+
+    init(environment: Environment) {
+        self.environment = environment
+        reference = SystemAudioReference(driver: environment.reference)
+    }
+
+    // MARK: - For the microphones
+
+    /// A microphone is opening. It counts as open from its first audio on, so a start that fails costs nothing.
+    func lane(
+        for microphone: Microphone, voiceProcessing: Bool = false,
+        emit: @escaping @Sendable (AudioChunk, Float) -> Void
+    ) -> MicrophoneLane {
+        MicrophoneLane(filter: self, microphone: microphone, voiceProcessing: voiceProcessing, emit: emit)
+    }
+
+    /// The open window after a request started or ended.
+    func setWindowOpen(_ isOpen: Bool) {
+        queue.async { [self] in
+            windowIsOpen = isOpen
+            reconsider()
+        }
+    }
+
+    /// Whether audio goes through the filter now. Any thread.
+    var isFiltering: Bool { flagLock.withLock { filteringFlag } }
+
+    // MARK: - On the queue
+
+    func opened(_ lane: MicrophoneLane) {
+        lanes[ObjectIdentifier(lane)] = lane
+        owner = lane
+        reconsider()
+    }
+
+    func closed(_ lane: MicrophoneLane) {
+        guard lanes.removeValue(forKey: ObjectIdentifier(lane)) != nil else { return }
+        if owner === lane { owner = lanes.values.first }
+        reconsider()
+    }
+
+    /// Whether this microphone is the one to clean.
+    func cleans(_ lane: MicrophoneLane) -> Bool {
+        guard case .on = phase, owner === lane else { return false }
+        return isWorthCleaning(lane)
+    }
+
+    /// The rule of when: the one place that knows it.
+    private func isWorthCleaning(_ lane: MicrophoneLane) -> Bool {
+        lane.microphone == .request || windowIsOpen || environment.cleansAtRest
+    }
+
+    /// Whether the reference is still arriving, and so worth waiting for.
+    var referenceArrives: Bool { environment.now() - lastAudio < Self.stalledAfter }
+
+    private var isWanted: Bool {
+        lanes.values.contains { isWorthCleaning($0) }
+    }
+
+    private var isOff: Bool {
+        if case .off = phase { return true }
+        return false
+    }
+
+    /// A microphone or the window changed: looks at the sound only while somebody may need it.
+    private func reconsider() {
+        if isWanted {
+            unwantedSince = nil
+            guard stopWatching == nil else { return }
+            failures = 0
+            retryAfter = -.infinity
+            saidWhyNot = nil
+            reference.prepare()
+            stopWatching = environment.watchOutput(control) { [weak self] in self?.readEverything() }
+            look()
+        } else if stopWatching != nil {
+            let now = environment.now()
+            if unwantedSince == nil { unwantedSince = now }
+            if isOff || now - (unwantedSince ?? now) >= Self.handoverLimit {
+                turnOff("microphone closed")
+                rest()
+            }
+        }
+    }
+
+    private func rest() {
+        stopWatching?()
+        stopWatching = nil
+        unwantedSince = nil
+        lastSound = nil
+        updateTimer()
+    }
+
+    /// The timer runs only while the next look could change something: with the capture on, or with the output playing
+    /// something that could be worth capturing. Everything else is announced by the system.
+    private func updateTimer() {
+        let couldStart = output.map { $0.isRunning && !$0.isHeadphones && $0.gain != 0 } == true
+            && saidWhyNot == nil && failures < Self.failuresAllowed
+        looksAgain = stopWatching != nil && (!isOff || couldStart)
+        var wanted: Double?
+        if looksAgain, let interval = environment.interval {
+            // On, only the end of the sound is left to find.
+            if case .on = phase { wanted = interval * 5 } else { wanted = interval }
+        }
+        guard wanted != timerInterval else { return }
+        timerInterval = wanted
+        timer?.cancel()
+        timer = nil
+        guard let interval = wanted else { return }
+        let timer = DispatchSource.makeTimerSource(queue: control)
+        timer.schedule(deadline: .now() + interval, repeating: interval, leeway: .milliseconds(20))
+        timer.setEventHandler { [weak self] in self?.lookNow() }
+        timer.resume()
+        self.timer = timer
+    }
+
+    /// Reads the output and the sound now, without holding the caller.
+    func look() {
+        control.async { self.readEverything() }
+    }
+
+    /// Control queue only.
+    private func readEverything() {
+        let output = environment.output()
+        let now = environment.now()
+        queue.async { [self] in outputRead(output, at: now) }
+        // One read of the device spares the list of processes.
+        if output?.isRunning == false {
+            queue.async { [self] in soundRead(false) }
+        } else {
+            lookNow()
+        }
+    }
+
+    /// Control queue only.
+    private func lookNow() {
+        let playing = environment.soundPlaying()
+        queue.async { [self] in soundRead(playing == true) }
+    }
+
+    private func outputRead(_ new: SystemOutput?, at now: Double) {
+        guard stopWatching != nil else { return }
+        let old = output
+        output = new
+        if let old, let new, old.device == new.device, old.gain != new.gain, let gain = new.gain {
+            gainChanges.append((now, gain))
+            tally.volumeChanges += 1
+        }
+        if let old, let new, old.device != new.device || old.input != new.input, !isOff {
+            // The capture goes on: it is of the Mac's sound, wherever it comes out.
+            environment.log("music filter: another device, learning again", .info)
+        }
+        if new?.isHeadphones == true { turnOff("headphones") }
+    }
+
+    private func soundRead(_ playing: Bool) {
+        guard stopWatching != nil else { return }
+        defer { updateTimer() }
+        let now = environment.now()
+        guard isWanted else { return reconsider() }
+        // Muted sounds like nothing.
+        let sounds = playing && output != nil && output?.gain != 0
+        if sounds {
+            lastSound = now
+        } else if isOff {
+            // At rest the same listening may last all day: each stretch of sound has its own tries.
+            failures = 0
+            saidWhyNot = nil
+        }
+        switch phase {
+        case .off:
+            guard sounds, output?.isHeadphones == false, now >= retryAfter, failures < Self.failuresAllowed else { return }
+            guard reference.mayCapture else { return sayWhyNot("screen recording not allowed") }
+            turnOn(now)
+        case .starting(let since):
+            if now - since >= Self.startLimit { failed("took too long") }
+        case .on:
+            if now - (lastSound ?? now) >= Self.silenceLimit { turnOff("silence") }
+        }
+    }
+
+    private func sayWhyNot(_ reason: String) {
+        guard saidWhyNot != reason else { return }
+        saidWhyNot = reason
+        environment.log("music filter unavailable reason=\(reason)", .info)
+    }
+
+    private func turnOn(_ now: Double) {
+        phase = .starting(since: now)
+        reference.start { [weak self] event in
+            guard let self else { return }
+            queue.async { self.referenceSaid(event) }
+        }
+    }
+
+    private func referenceSaid(_ event: SystemAudioReference.Event) {
+        switch event {
+        case .failed(let reason):
+            guard !isOff else { return }
+            failed(reason)
+        case .audio:
+            let now = environment.now()
+            lastAudio = now
+            if case .starting(let since) = phase {
+                phase = .on(since: now)
+                failures = 0
+                tally = MusicFilterTally()
+                environment.log("music filter on after \(Int((now - since) * 1000)) ms", .info)
+                flagLock.withLock { filteringFlag = true }
+            }
+            owner?.pump()
+        }
+    }
+
+    private func failed(_ reason: String) {
+        failures += 1
+        retryAfter = environment.now() + Self.retryDelay
+        turnOff(reason, level: .warning)
+    }
+
+    private func turnOff(_ reason: String, level: LogLevel = .info) {
+        guard !isOff else { return }
+        let wasOn: Double?
+        if case .on(let since) = phase { wasOn = since } else { wasOn = nil }
+        flagLock.withLock { filteringFlag = false }
+        phase = .off
+        reference.stop()
+        lastAudio = -.infinity
+        // What was waiting for the reference goes on without it.
+        for lane in lanes.values { lane.pump() }
+        let numbers = wasOn.map { " for=\(String(format: "%.1f", environment.now() - $0)) s \(tally.summary)" } ?? ""
+        environment.log("music filter off reason=\(reason)\(numbers)", level)
+    }
+
+    // MARK: - The canceller
+
+    /// Whether the sound takes another way now than the one the canceller learned: the caller finishes what it has and
+    /// calls ``enterRoom(voiceProcessing:)``. Nil with no output.
+    func isAnotherRoom(voiceProcessing: Bool) -> Bool? {
+        currentPath(voiceProcessing: voiceProcessing).map { $0 != path }
+    }
+
+    func enterRoom(voiceProcessing: Bool) {
+        if path != nil { room.forget() }
+        path = currentPath(voiceProcessing: voiceProcessing)
+        gainChanges = []
+        gain = output?.gain
+    }
+
+    private func currentPath(voiceProcessing: Bool) -> EchoPath? {
+        output.map { EchoPath(output: $0.device, input: $0.input, voiceProcessing: voiceProcessing) }
+    }
+
+    /// The volume a block heard at `time` was under, asked in the order of the blocks.
+    func volume(at time: Double) -> Float? {
+        // Also what changed while nobody listened.
+        if gainChanges.isEmpty { gain = output?.gain }
+        while let next = gainChanges.first, next.time <= time { gain = gainChanges.removeFirst().gain }
+        return gain
+    }
+
+    // MARK: - Tests
+
+    /// Waits for what was asked so far.
+    func settle() {
+        for _ in 0..<2 {
+            control.sync {}
+            queue.sync {}
+        }
+    }
+}
+
+/// The numbers of one stretch with the filter on, for the log.
+struct MusicFilterTally {
+    var cleaned = 0
+    /// Blocks whose reference did not come in time.
+    var passed = 0
+    var volumeChanges = 0
+    var longestWait = 0.0
+    /// Blocks heard twice, to clean from the start in a room not known yet.
+    var rehearsed = 0
+    /// Energy before and after, of the blocks without the person.
+    var energyIn = 0.0
+    var energyOut = 0.0
+    var processing = 0.0
+    var saidFirst = false
+
+    /// Of music alone, in decibels; nil before there was any.
+    var removed: Double? {
+        energyIn > 0 ? 10 * log10(energyIn / max(energyOut, 1e-12)) : nil
+    }
+
+    var summary: String {
+        let audio = Double(cleaned) * Double(EchoCanceller.blockSize) / EchoCanceller.sampleRate
+        return "removed=\(removed.map { String(format: "%.1f dB", $0) } ?? "unknown") cleaned=\(cleaned) passed=\(passed) "
+            + "rehearsed=\(rehearsed) "
+            + "wait=\(Int(longestWait * 1000)) ms volume=\(volumeChanges) "
+            + "cpu=\(audio > 0 ? String(format: "%.2f%%", processing / audio * 100) : "0%")"
+    }
+}

@@ -11,6 +11,11 @@ public struct ApplicationBundleCandidate: Sendable {
     public var isNestedInApplication: Bool
     public var isBackgroundOnly: Bool
     public var isUIElement: Bool
+    /// Whether the bundle declares an icon: a helper that only hosts services has none, and is not an app the
+    /// person opens (`InstalledAppEligibility`).
+    public var declaresIcon: Bool
+    /// Whether the missing icon counts against the bundle: only for system folders (`InstalledAppEligibility.iconRequiredRoots`).
+    public var iconRequired: Bool
     public var sourceRank: Int
 
     public init(
@@ -21,6 +26,8 @@ public struct ApplicationBundleCandidate: Sendable {
         isNestedInApplication: Bool,
         isBackgroundOnly: Bool,
         isUIElement: Bool,
+        declaresIcon: Bool = true,
+        iconRequired: Bool = false,
         sourceRank: Int
     ) {
         self.url = url
@@ -30,6 +37,8 @@ public struct ApplicationBundleCandidate: Sendable {
         self.isNestedInApplication = isNestedInApplication
         self.isBackgroundOnly = isBackgroundOnly
         self.isUIElement = isUIElement
+        self.declaresIcon = declaresIcon
+        self.iconRequired = iconRequired
         self.sourceRank = sourceRank
     }
 }
@@ -44,6 +53,7 @@ public enum InstalledApplicationFilter: Sendable {
                 && !candidate.url.pathComponents.contains(where: { $0 == ".Trash" || $0 == ".Trashes" })
                 && !candidate.isBackgroundOnly
                 && !candidate.isUIElement
+                && (candidate.declaresIcon || !candidate.iconRequired)
                 && !candidate.bundleID.isEmpty
                 && !candidate.displayName.isEmpty
         }
@@ -76,7 +86,12 @@ private extension ApplicationBundleCandidate {
 
 /// Scans application folders off the calling thread and merges Spotlight results.
 public struct InstalledApplicationScanner: Sendable {
-    public init() {}
+    /// Folders where a bundle without an icon is dropped as a system helper; injectable so tests need not touch /System.
+    private let iconRequiredRoots: [String]
+
+    public init(iconRequiredRoots: [String] = InstalledAppEligibility.iconRequiredRoots) {
+        self.iconRequiredRoots = iconRequiredRoots
+    }
 
     public static var defaultRoots: [URL] {
         [
@@ -94,18 +109,19 @@ public struct InstalledApplicationScanner: Sendable {
 
     func scanCandidates(roots: [URL], spotlightApps: [URL]) async throws -> [ApplicationBundleCandidate] {
         let cancelled = MacLockedState(false)
+        let iconRoots = iconRequiredRoots
         return try await withTaskCancellationHandler {
             try await Task.detached(priority: .utility) { () throws -> [ApplicationBundleCandidate] in
                 let fileManager = FileManager()
                 var candidates: [ApplicationBundleCandidate] = []
                 for (rank, root) in roots.enumerated() {
                     try Self.checkCancellation(cancelled)
-                    candidates.append(contentsOf: try Self.candidates(in: root, sourceRank: rank, fileManager: fileManager, cancelled: cancelled))
+                    candidates.append(contentsOf: try Self.candidates(in: root, sourceRank: rank, fileManager: fileManager, iconRoots: iconRoots, cancelled: cancelled))
                 }
                 let folderRank = roots.count
                 for url in spotlightApps {
                     try Self.checkCancellation(cancelled)
-                    if let candidate = Self.candidate(at: url, sourceRank: folderRank, fileManager: fileManager) {
+                    if let candidate = Self.candidate(at: url, sourceRank: folderRank, fileManager: fileManager, iconRoots: iconRoots) {
                         candidates.append(candidate)
                     }
                 }
@@ -126,6 +142,7 @@ public struct InstalledApplicationScanner: Sendable {
         in root: URL,
         sourceRank: Int,
         fileManager: FileManager,
+        iconRoots: [String],
         cancelled: MacLockedState<Bool>
     ) throws -> [ApplicationBundleCandidate] {
         guard let children = try? fileManager.contentsOfDirectory(
@@ -137,16 +154,16 @@ public struct InstalledApplicationScanner: Sendable {
         }
         return try children.compactMap { url in
             try checkCancellation(cancelled)
-            return candidate(at: url, sourceRank: sourceRank, fileManager: fileManager)
+            return candidate(at: url, sourceRank: sourceRank, fileManager: fileManager, iconRoots: iconRoots)
         }
     }
 
     /// Reads a single application bundle off the calling thread's actor policy.
     func candidate(at url: URL, sourceRank: Int) -> ApplicationBundleCandidate? {
-        Self.candidate(at: url, sourceRank: sourceRank, fileManager: FileManager())
+        Self.candidate(at: url, sourceRank: sourceRank, fileManager: FileManager(), iconRoots: iconRequiredRoots)
     }
 
-    private static func candidate(at url: URL, sourceRank: Int, fileManager: FileManager) -> ApplicationBundleCandidate? {
+    private static func candidate(at url: URL, sourceRank: Int, fileManager: FileManager, iconRoots: [String]) -> ApplicationBundleCandidate? {
         let standardized = url.standardizedFileURL
         guard standardized.pathExtension.caseInsensitiveCompare("app") == .orderedSame else { return nil }
         let contents = standardized.appendingPathComponent("Contents", isDirectory: true)
@@ -155,7 +172,7 @@ public struct InstalledApplicationScanner: Sendable {
               let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else {
             return nil
         }
-        if let packageType = plist["CFBundlePackageType"] as? String, packageType != "APPL" { return nil }
+        guard InstalledAppEligibility.isApplicationPackageType(plist["CFBundlePackageType"]) else { return nil }
         guard let bundleID = plist["CFBundleIdentifier"] as? String, !bundleID.isEmpty else { return nil }
 
         let names = ApplicationDisplayName.resolve(bundleURL: standardized, infoPlist: plist)
@@ -166,8 +183,10 @@ public struct InstalledApplicationScanner: Sendable {
             alternateNames: names.alternates,
             bundleID: bundleID,
             isNestedInApplication: isNestedInApplication(standardized),
-            isBackgroundOnly: plist["LSBackgroundOnly"] as? Bool ?? false,
-            isUIElement: plist["LSUIElement"] as? Bool ?? false,
+            isBackgroundOnly: InstalledAppEligibility.isOn(plist["LSBackgroundOnly"]),
+            isUIElement: InstalledAppEligibility.isOn(plist["LSUIElement"]),
+            declaresIcon: InstalledAppEligibility.declaresIcon(plist),
+            iconRequired: InstalledAppEligibility.requiresIcon(atPath: standardized.path, roots: iconRoots),
             sourceRank: sourceRank
         )
     }

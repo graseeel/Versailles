@@ -19,6 +19,23 @@ struct JevOnlyPlannerTests {
         )
     }
 
+    // MARK: an app that is not installed is said so, never clicked for (issue #90)
+
+    @Test func aClauseNamingAnAppThatDoesNotExistSaysSoAndMakesNoCall() async throws {
+        let jev = JevOnlyFixtures.jev(picks: "Lofi Girl")
+        let planner = JevOnlyFixtures.planner(jev, apps: [
+            InstalledApp(displayName: "Notas", bundleID: "com.apple.Notes", path: "/System/Applications/Notes.app"),
+        ])
+        let planned = await round(planner, JevOnlyFixtures.transcript("abre o Photoshop Mágico"), JevOnlyFixtures.resultsPage())
+        #expect(JevOnlyFixtures.steps(planned).isEmpty)
+        guard case let .cannot(reason)? = JevOnlyFixtures.controls(planned).first else {
+            Issue.record("the missing app must end the turn with a reason")
+            return
+        }
+        #expect(reason == "Não achei o app “Photoshop Mágico”.")
+        #expect(await jev.recordedRequests().isEmpty)
+    }
+
     // MARK: a clause the local grammar closes costs no Jev call
 
     @Test func aSearchThatNamesTheSiteIsLocalAndMakesNoCall() async throws {
@@ -52,7 +69,8 @@ struct JevOnlyPlannerTests {
         let jev = JevOnlyFixtures.jev(picks: "lofi hip hop radio")
         let planner = JevOnlyFixtures.planner(jev)
         let transcript = JevOnlyFixtures.transcript("clica no primeiro vídeo")
-        let planned = await round(planner, transcript, JevOnlyFixtures.resultsPage())
+        // An ad over the list: the screen alone does not settle "o primeiro", so the Jev chooses.
+        let planned = await round(planner, transcript, JevOnlyFixtures.resultsPage(adAbove: true))
         let steps = JevOnlyFixtures.steps(planned)
         #expect(steps.count == 1)
         guard case let .click(target, .left, 1) = steps[0].action, case let .element(id) = target else {
@@ -83,7 +101,7 @@ struct JevOnlyPlannerTests {
             "element": .choice(key: "id_999", scores: ["id_999": 0.99]), "exists": .noul(0.99),
         ])
         let planner = JevOnlyFixtures.planner(jev)
-        let planned = await round(planner, JevOnlyFixtures.transcript("clica no primeiro vídeo"), JevOnlyFixtures.resultsPage())
+        let planned = await round(planner, JevOnlyFixtures.transcript("clica no primeiro vídeo"), JevOnlyFixtures.resultsPage(adAbove: true))
         #expect(JevOnlyFixtures.steps(planned).isEmpty)
         guard case let .cannot(reason)? = JevOnlyFixtures.controls(planned).first else {
             Issue.record("an invented key must end the turn with a reason")
@@ -152,7 +170,7 @@ struct JevOnlyPlannerTests {
     @Test func aStepNoElementAnswersCanBeAShortcutFromTheFixedMenu() async throws {
         let jev = JevOnlyFixtures.jev(picks: nil, exists: 0.03, shortcut: "close the current tab")
         let planner = JevOnlyFixtures.planner(jev)
-        let planned = await round(planner, JevOnlyFixtures.transcript("fecha essa aba"), JevOnlyFixtures.resultsPage())
+        let planned = await round(planner, JevOnlyFixtures.transcript("some com essa aba"), JevOnlyFixtures.resultsPage())
         let steps = JevOnlyFixtures.steps(planned)
         #expect(steps.count == 1)
         guard case let .press(combo) = steps[0].action else {
@@ -191,7 +209,7 @@ struct JevOnlyPlannerTests {
     @Test func aShortcutBelowItsHigherConfidenceBarIsNotUsed() async throws {
         let jev = JevOnlyFixtures.jev(picks: nil, exists: 0.03, shortcut: "close the current tab", shortcutConfidence: 0.88)
         let planner = JevOnlyFixtures.planner(jev)
-        let planned = await round(planner, JevOnlyFixtures.transcript("fecha essa aba"), JevOnlyFixtures.resultsPage())
+        let planned = await round(planner, JevOnlyFixtures.transcript("some com essa aba"), JevOnlyFixtures.resultsPage())
         #expect(JevOnlyFixtures.steps(planned).isEmpty)
         guard case .cannot? = JevOnlyFixtures.controls(planned).first else {
             Issue.record("expected a reason")
@@ -263,7 +281,7 @@ struct JevOnlyPlannerTests {
         let first = await round(planner, transcript, JevOnlyFixtures.resultsPage())
         #expect(JevOnlyFixtures.steps(first).count == 1)
         #expect(JevOnlyFixtures.controls(first).isEmpty)
-        let second = await round(planner, transcript, JevOnlyFixtures.resultsPage(), starts: false)
+        let second = await round(planner, transcript, JevOnlyFixtures.resultsPage(adAbove: true), starts: false)
         #expect(JevOnlyFixtures.steps(second).count == 1)
         #expect(JevOnlyFixtures.controls(second) == [.done])
         #expect(await jev.recordedRequests().count == 1)
@@ -309,7 +327,7 @@ struct JevOnlyPlannerTests {
     @Test func anUnavailableJevEndsTheTurnWithTheDecisionReason() async throws {
         let broken = FakeDecisionProvider(rules: [], failure: .timeout)
         let planner = JevOnlyFixtures.planner(broken)
-        let planned = await round(planner, JevOnlyFixtures.transcript("clica no primeiro vídeo"), JevOnlyFixtures.resultsPage())
+        let planned = await round(planner, JevOnlyFixtures.transcript("clica no primeiro vídeo"), JevOnlyFixtures.resultsPage(adAbove: true))
         #expect(JevOnlyFixtures.steps(planned).isEmpty)
         guard case let .cannot(reason)? = JevOnlyFixtures.controls(planned).first else {
             Issue.record("expected the timeout reason")
@@ -424,7 +442,7 @@ struct JevOnlyPlannerTests {
         let second = JevOnlyFixtures.transcript("pesquisa no YouTube lo-fi e clica em Menu")
         let page = JevOnlyFixtures.resultsPage()
         let pending = Task { await self.round(planner, slow, page) }
-        try await Task.sleep(for: .milliseconds(50))
+        #expect(await SignalWait.poll(every: .milliseconds(1)) { await jev.recordedRequests().count == 1 }, "the first is waiting on the Jev")
         let firstOfSecond = await round(planner, second, page)
         #expect(JevOnlyFixtures.steps(firstOfSecond).count == 1, "the search is local")
         _ = await pending.value

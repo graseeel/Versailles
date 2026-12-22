@@ -14,21 +14,30 @@ struct FailureCopy {
 
 struct FailureSettingsView: View {
     let model: FailureReportingModel
-    var words = FailureCopy()
+    let words: FailureCopy
+    @AppStorage var useBrowserHistory: Bool
     @State private var erased = false
+
+    init(model: FailureReportingModel, words: FailureCopy = FailureCopy(), store: UserDefaults? = nil) {
+        self.model = model
+        self.words = words
+        _useBrowserHistory = AppStorage(
+            wrappedValue: PrivacySettings.defaultUseBrowserHistory,
+            PrivacySettings.useBrowserHistoryKey,
+            store: store
+        )
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(words.text("Privacidade e falhas", "Privacy and failures")).font(.headline)
-            HStack(spacing: 12) {
-                Toggle(words.text("Guardar registro de erros neste Mac", "Keep an error log on this Mac"),
-                       isOn: Binding(get: { model.enabled }, set: { value in
-                           erased = false
-                           Task { await model.update(enabled: value) }
-                       }))
-                    .toggleStyle(SetupSwitch())
-                    .font(.system(size: 13.5, weight: .semibold))
-                Spacer()
+            privacyRow(
+                words.text("Guardar registro de erros neste Mac", "Keep an error log on this Mac"),
+                isOn: Binding(get: { model.enabled }, set: { value in
+                    erased = false
+                    Task { await model.update(enabled: value) }
+                })
+            ) {
                 Button(words.text("Apagar registro", "Delete log")) {
                     Task {
                         await model.update()
@@ -36,8 +45,6 @@ struct FailureSettingsView: View {
                     }
                 }.buttonStyle(SetupButtonStyle()).disabled(!model.enabled)
             }
-            .padding(.horizontal, 12).padding(.vertical, 9)
-            .background(.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12))
             .disabled(model.busy)
             Text(words.text(
                 "Guarda data, versão e detalhes técnicos dos erros. Nada sai do Mac sozinho. Desligar apaga o registro.",
@@ -48,7 +55,29 @@ struct FailureSettingsView: View {
             } else if erased {
                 Text(words.text("Registro apagado.", "Log deleted.")).font(.caption)
             }
+
+            privacyRow(words.text("Usar o histórico do navegador", "Use browser history"), isOn: $useBrowserHistory)
+                .padding(.top, 8)
+            Text(words.text(
+                "Para abrir sites pelo nome (como \"abre o X\"), o Versailles lê no seu Mac os endereços que você mais visita. Nada sai do seu computador.",
+                "To open sites by name (like \"open X\"), Versailles reads the addresses you visit most, on your Mac. Nothing leaves your computer."
+            )).font(.caption).foregroundStyle(.secondary)
         }
+    }
+
+    private func privacyRow(
+        _ title: String, isOn: Binding<Bool>,
+        @ViewBuilder accessory: () -> some View = { EmptyView() }
+    ) -> some View {
+        HStack(spacing: 12) {
+            Toggle(title, isOn: isOn)
+                .toggleStyle(SetupSwitch())
+                .font(.system(size: 13.5, weight: .semibold))
+            Spacer()
+            accessory()
+        }
+        .padding(.horizontal, 12).padding(.vertical, 9)
+        .background(.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12))
     }
 }
 
@@ -58,6 +87,14 @@ public final class FailureReportWindow: NSObject, NSWindowDelegate {
     private let endpoint: URL?
 
     public init(endpoint: URL? = nil) { self.endpoint = endpoint }
+
+    /// The address `scripts/package-app.sh` wrote into Info.plist, or nil when the app was packaged without a usable one.
+    public static func configuredEndpoint(in info: [String: Any]? = Bundle.main.infoDictionary) -> URL? {
+        guard let text = info?["VersaillesReportURL"] as? String,
+              let url = URL(string: text, encodingInvalidCharacters: false)
+        else { return nil }
+        return FailureDraft.sender(endpoint: url)?.endpoint
+    }
 
     public func windowWillClose(_ notification: Notification) {
         window = nil

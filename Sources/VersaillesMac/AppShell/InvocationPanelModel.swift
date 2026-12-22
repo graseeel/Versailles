@@ -11,7 +11,42 @@ import VersaillesRuntime
     public private(set) var phase: Phase = .hidden
     public private(set) var mode: InvocationMode = .unified
     public private(set) var announcement: String? = nil
+    /// A question of the assistant written over the typing field while it waits for the answer.
+    public private(set) var question: String? = nil
     public private(set) var audioLevel: Double = 0
+    /// How the pill listens when it only listens: no typing field, the words being heard in its place.
+    public enum Listening: Equatable { case held, open }
+    public internal(set) var listening: Listening?
+    /// The words being said, as the recognizer has them now.
+    public private(set) var heard = ""
+    /// `heard` came after `announcement`: the pill shows the words, and not the older notice.
+    private var heardIsNewest = false
+    @ObservationIgnored private var noticedAt: ContinuousClock.Instant?
+    /// What was just done stays readable at least this long under someone who goes on talking.
+    static let noticeHold: Duration = .milliseconds(900)
+
+    var showsLiveWords: Bool { listening != nil && (phase == .ready || phase == .listening) }
+    /// What the line says when it does not show the words: "Pode falar" before the first, else the latest notice.
+    var liveNote: String? {
+        if heardIsNewest { return nil }
+        guard let announcement, !Self.openingAnnouncements.contains(announcement) else { return MentionPanelStrings.speakNow() }
+        return announcement
+    }
+
+    private static let openingAnnouncements: Set<String> = [
+        InvocationConfiguration.Announcements.unifiedReady, InvocationConfiguration.Announcements.voiceOnlyReady,
+        InvocationConfiguration.Announcements.textOnlyReady, HeldAnswer.speakNow,
+    ]
+
+    /// A partial or the final of the words being said.
+    func hear(_ text: String, now: ContinuousClock.Instant = .now) {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        heard = text
+        if let noticedAt, noticedAt.duration(to: now) < Self.noticeHold { return }
+        heardIsNewest = true
+    }
+
     public var draft: String = "" {
         didSet {
             guard !suppressDraftSideEffects else { return }
@@ -171,7 +206,15 @@ import VersaillesRuntime
     }
 
     /// Clears draft text, mentions, picker state, and any cached filter index.
+    /// The words shown are over: the next ones start from an empty line.
+    func forgetHeard() {
+        heard = ""
+        heardIsNewest = false
+    }
+
     public func resetComposer() {
+        forgetHeard()
+        noticedAt = nil
         composer = AppMentionComposer()
         mentionedApplications = []
         suppressDraftSideEffects = true
@@ -207,6 +250,11 @@ import VersaillesRuntime
         update(phase: .failed, mode: mode, announcement: message, audioLevel: 0)
     }
 
+    /// Writes the assistant's question over the typing field, or takes it away (nil).
+    public func showQuestion(_ question: String?) {
+        self.question = question
+    }
+
     public func clearFailure() {
         guard phase == .failed else { return }
         update(phase: .hidden, mode: mode, announcement: nil, audioLevel: 0)
@@ -220,6 +268,10 @@ import VersaillesRuntime
     ) {
         self.phase = phase
         self.mode = mode
+        if announcement != self.announcement {
+            heardIsNewest = false
+            noticedAt = announcement.map(Self.openingAnnouncements.contains) == false ? .now : nil
+        }
         self.announcement = announcement
         self.audioLevel = audioLevel
     }

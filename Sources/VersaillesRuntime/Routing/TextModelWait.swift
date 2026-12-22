@@ -9,18 +9,37 @@ import VersaillesProviders
 /// "thinking" with no end. Measured on 20/12/2026 through QuebraGalho: `mistral-5-flash` sent only heartbeats
 /// for 29 s and then an upstream error; `muse-ember-1.1` wrote its first line in 1.9 s (reasoning "low")
 /// to 6.8 s (default reasoning). `firstText` leaves twice the slowest good answer measured.
+///
+/// The first try of a call that earns a new one (`TextModelRetry`) waits less, `firstTextBeforeNewTry`: a call that
+/// wrote nothing by then is the service's slow call, not a long answer, and the new try (on the next text model, or
+/// a new connection) answers sooner than the late one would (voice test, 21/12/2026: two calls to the same model
+/// waited the whole 15 s with nothing written, while its 8 answers that came wrote their first text in 1.3–5.7 s).
+/// The new try keeps `firstText`. Nothing is spent twice: the late call is cancelled before the new try starts.
 public struct TextModelWaitLimits: Hashable, Sendable {
     /// From the request to the first piece of text.
     public var firstText: Duration
     /// Between two pieces of text once the answer started.
     public var betweenText: Duration
+    /// `firstText` for a first try, after which one new try follows; never longer than `firstText`.
+    public var firstTextBeforeNewTry: Duration
 
-    public init(firstText: Duration = .seconds(15), betweenText: Duration = .seconds(10)) {
+    public init(firstText: Duration = .seconds(15), betweenText: Duration = .seconds(10),
+                firstTextBeforeNewTry: Duration = .seconds(8)) {
         self.firstText = firstText
         self.betweenText = betweenText
+        self.firstTextBeforeNewTry = firstTextBeforeNewTry
     }
 
     public static let `default` = TextModelWaitLimits()
+
+    /// The limits for one call: a first try waits `firstTextBeforeNewTry` at most for its first text, the new try
+    /// the whole `firstText`.
+    public func forAttempt(newTry: Bool) -> TextModelWaitLimits {
+        guard !newTry else { return self }
+        var limits = self
+        limits.firstText = min(firstText, firstTextBeforeNewTry)
+        return limits
+    }
 }
 
 /// The text model did not write in time; the turn ends with this reason on the pill.
@@ -71,9 +90,12 @@ public struct TextModelCallReport: Hashable, Sendable {
     public var reasoningEffort: String?
     /// Prompt tokens the provider served from its cache; nil when the answer did not say (`cached=?`).
     public var cachedInputTokens: Int? = nil
+    /// Tokens the answer cost to write, thinking included, so a call where the model thought first shows as a
+    /// count far above what `chars` needs; nil when the answer did not say (`out=?`).
+    public var outputTokens: Int? = nil
 
     /// One log line: `planner call provider=… model=… round=… first-text-ms=… total-ms=… chars=… outcome=… effort=…
-    /// cached=…`.
+    /// cached=… out=…`.
     public var logLine: String {
         let first = timeToFirstText.map { String(Self.milliseconds($0)) } ?? "none"
         let outcomeTag: String = switch outcome {
@@ -86,6 +108,7 @@ public struct TextModelCallReport: Hashable, Sendable {
             + "first-text-ms=\(first) total-ms=\(Self.milliseconds(total)) chars=\(textCharacters) outcome=\(outcomeTag) "
             + "effort=\(reasoningEffort ?? (outcome == .finished ? "none" : "?"))"
             + " cached=\(cachedInputTokens.map(String.init) ?? "?")"
+            + " out=\(outputTokens.map(String.init) ?? "?")"
     }
 
     static func milliseconds(_ duration: Duration) -> Int64 {
@@ -120,10 +143,13 @@ struct TextModelWaitClock: Sendable {
     var now: @Sendable () -> ContinuousClock.Instant
     /// Returns at `deadline`, or throws `CancellationError` when the task is cancelled first.
     var sleep: @Sendable (ContinuousClock.Instant) async throws -> Void
+    /// The same for something the eye follows, which the system may not put off. Nil: `sleep`.
+    var sleepOnTime: (@Sendable (ContinuousClock.Instant) async throws -> Void)? = nil
 
     static let continuous = TextModelWaitClock(
         now: { ContinuousClock.now },
-        sleep: { try await Task.sleep(until: $0, clock: .continuous) }
+        sleep: { try await Task.sleep(until: $0, clock: .continuous) },
+        sleepOnTime: { try await Task.sleep(until: $0, tolerance: .milliseconds(2), clock: .continuous) }
     )
 }
 
@@ -197,7 +223,7 @@ enum TextModelWait {
                         providerID: providerID, model: summary.model, round: round,
                         timeToFirstText: summary.firstText, total: summary.elapsed,
                         textCharacters: summary.characters, outcome: outcome, reasoningEffort: summary.effort,
-                        cachedInputTokens: summary.cached
+                        cachedInputTokens: summary.cached, outputTokens: summary.output
                     ))
                 }
             }
@@ -215,6 +241,7 @@ enum TextModelWait {
         private var model: String?
         private var reasoningEffort: String?
         private var cachedInputTokens: Int?
+        private var outputTokens: Int?
         private var finished = false
         private var completed = false
         private var expired = false
@@ -235,6 +262,7 @@ enum TextModelWait {
                 model = usage.model
                 reasoningEffort = usage.reasoningEffort
                 cachedInputTokens = usage.cachedInputTokens
+                outputTokens = usage.outputTokens
                 completed = true
             case .textDelta:
                 break
@@ -259,8 +287,8 @@ enum TextModelWait {
             return lastText == nil ? .firstText : .stalled
         }
 
-        func summary(at now: ContinuousClock.Instant) -> (model: String?, firstText: Duration?, elapsed: Duration, characters: Int, completed: Bool, effort: String?, cached: Int?) {
-            (model, firstText, startedAt.duration(to: now), characters, completed, reasoningEffort, cachedInputTokens)
+        func summary(at now: ContinuousClock.Instant) -> (model: String?, firstText: Duration?, elapsed: Duration, characters: Int, completed: Bool, effort: String?, cached: Int?, output: Int?) {
+            (model, firstText, startedAt.duration(to: now), characters, completed, reasoningEffort, cachedInputTokens, outputTokens)
         }
     }
 }

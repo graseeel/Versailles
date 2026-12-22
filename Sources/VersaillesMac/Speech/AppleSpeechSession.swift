@@ -72,7 +72,9 @@ public final class AppleSpeechSession: SpeechToTextSession, @unchecked Sendable 
     public var transcripts: AsyncThrowingStream<Transcript, Error> { stream }
 
     /// Creates the session and prepares the analyzer (kept "hot" per the spike).
-    public init(locale: String, format: AudioFormat, providerRawID: String = "apple-speech", finalizeTimeout: Duration = .seconds(10)) async throws {
+    /// `contextualStrings`: words to lean toward in the first utterance (the wake phrases).
+    public init(locale: String, format: AudioFormat, providerRawID: String = "apple-speech", finalizeTimeout: Duration = .seconds(10),
+                contextualStrings: [String] = []) async throws {
         self.format = format
         self.localeBCP47 = AppleSpeechLocales.normalized(locale)
         self.providerRawID = providerRawID
@@ -100,6 +102,12 @@ public final class AppleSpeechSession: SpeechToTextSession, @unchecked Sendable 
             try await analyzer.prepareToAnalyze(in: target)
         } catch {
             throw VersaillesError.providerUnavailable("SpeechAnalyzer prepare failed: \(error.localizedDescription)")
+        }
+        if !contextualStrings.isEmpty {
+            // Only a hint: a recognizer that refuses it still works.
+            let context = AnalysisContext()
+            context.contextualStrings[.general] = contextualStrings
+            try? await analyzer.setContext(context)
         }
 
         withState { state in

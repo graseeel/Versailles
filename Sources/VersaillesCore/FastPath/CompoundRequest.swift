@@ -12,23 +12,33 @@ enum CompoundRequest {
     /// Words that join the steps of a compound request.
     static let connectors: Set<String> = ["e", "and", "depois", "entao", "then", "ai"]
 
-    /// The local first steps and the rest of a compound request that starts with an app opening.
+    /// The local first steps and the rest of a compound request that starts with an app opening, or with a site's
+    /// address (only the opening is local then).
     ///
     /// The split is tried only at a step boundary: before a joining word ("e", "depois", "and", "then") or
     /// after a token that ends with a comma or a semicolon. The first prefix that the grammar closes as one
     /// application opening wins; a prefix that only sounds like an app (a question to the person) never does.
     ///
-    /// After the opening, each following clause that is one of the instant "new item" shortcuts (a new note,
-    /// window or tab: `newItemShortcut(for:)`) joins the local steps, in order, so "abre o Notas, cria uma
-    /// nova nota e escreve …" runs the opening and Cmd+N without a model. The first clause that is anything
-    /// else starts the remainder; nothing after it is ever made local. The remainder is nil when every clause
-    /// closed locally.
+    /// After the opening, each following clause that only asks for a new item (`NewItemRequest`: a note, a
+    /// document, a window, a tab…) joins the local steps, in order, so "abre o Notas, cria uma nota e escreve …"
+    /// runs the opening and Cmd+N without a model. The first clause that is anything else starts the remainder;
+    /// nothing after it is ever made local. The remainder is nil when every clause closed locally.
+    ///
+    /// A new item with a title ("cria uma nota com o título Compras") is local only when nothing but writing
+    /// follows it: the title is returned separately in `directWriteTitle` and also handed on in the remainder
+    /// ("escreve uma lista com o título Compras", or only "com o título Compras") for context. Before anything
+    /// else, the clause stays in the remainder whole, and nothing of it is lost.
+    ///
+    /// A tab (`.tab`, Cmd+T) never takes a title or direct writing: it stays local only when nothing follows it.
     static func leadingLocalSteps(
         words: [String],
         original: String?,
         parse: (_ normalizedPrefix: String, _ originalPrefix: String?) -> CommandMatch
-    ) -> (actions: [Action], remainder: String?)? {
-        guard let verb = words.first, ["abre", "abra", "abrir", "open"].contains(verb), words.count >= 4 else {
+    ) -> (actions: [Action], itemKinds: [NewItemKind?], remainder: String?, directWriteTitle: String?)? {
+        // "volta pro X e …" splits like "abre X e …": the parse of the first part must still be one opening.
+        let openingVerbs = ["abre", "abra", "abrir", "open", "volta", "volte", "vai", "va", "muda", "troca",
+                            "switch", "go"]
+        guard let verb = words.first, openingVerbs.contains(verb), words.count >= 4 else {
             return nil
         }
         let alignment = OriginalAlignment(words: words, original: original)
@@ -39,31 +49,200 @@ enum CompoundRequest {
             guard isBoundary(at: end, words: words, alignment: alignment) else { continue }
             let prefix = words[..<end].joined(separator: " ")
             guard case let .local(actions) = parse(prefix, alignment.originalText(wordRange: 0..<end)),
-                  actions.count == 1, case .openApplication = actions[0] else { continue }
+                  actions.count == 1 else { continue }
+            if case .openURL = actions[0] {
+                // A site and then something on it: the address opens, the rest is the model's. A search of the site
+                // table keeps its own reading; and no new item is made with the browser's shortcuts.
+                let restStart = skippingConnectors(from: end, in: words)
+                guard restStart < words.count, SearchSites.request(words: words, original: original) == nil,
+                      let rest = alignment.originalText(wordRange: restStart..<words.count) else { return nil }
+                return (actions, [nil], rest, nil)
+            }
+            guard case .openApplication = actions[0] else { continue }
             var localActions = actions
+            var itemKinds: [NewItemKind?] = [nil]
             var restStart = skippingConnectors(from: end, in: words)
             guard restStart < words.count else { return nil }
             // Instant shortcuts right after the opening, in the order they were asked.
             while restStart < words.count {
                 let clauseEnd = nextBoundary(after: restStart, words: words, alignment: alignment)
-                let clause = words[restStart..<clauseEnd].joined(separator: " ")
-                guard let combo = newItemShortcut(for: clause) else { break }
+                guard let item = NewItemRequest.match(words[restStart..<clauseEnd]), let combo = item.shortcut else { break }
+                let next = skippingConnectors(from: clauseEnd, in: words)
+                // Tabs (Cmd+T) never receive a title or direct writing.
+                if item.kind == .tab, next < words.count {
+                    if item.title != nil { break }
+                    let rest = alignment.originalText(wordRange: next..<words.count)
+                        ?? words[next...].joined(separator: " ")
+                    if DirectWriteRequest.instruction(fromRemainder: rest) != nil { break }
+                }
+                if let title = item.title {
+                    guard let built = titledRemainder(title: title, english: item.titleInEnglish, restStart: next,
+                                                      words: words, alignment: alignment) else { break }
+                    return (localActions + [.press(combo)], itemKinds + [item.kind], built.remainder, built.title)
+                }
                 localActions.append(.press(combo))
-                restStart = skippingConnectors(from: clauseEnd, in: words)
+                itemKinds.append(item.kind)
+                restStart = next
             }
-            guard restStart < words.count else { return (localActions, nil) }
+            guard restStart < words.count else { return (localActions, itemKinds, nil, nil) }
             // "entra no <site> e coloca X", "pesquisa X no <site>": the site and its search page open locally, in
             // the app just opened; choosing what to play is left to the model.
             if let site = SearchSites.request(words: words, from: restStart, alignment: alignment) {
-                return (localActions + [site.action], site.remainder)
+                return (localActions + [site.action], itemKinds + [nil], site.remainder, nil)
             }
             let remainder = alignment.originalText(wordRange: restStart..<words.count)
                 ?? words[restStart...].joined(separator: " ")
             let trimmed = remainder.trimmingCharacters(in: CharacterSet(charactersIn: " ,;").union(.whitespacesAndNewlines))
-            guard !trimmed.isEmpty else { return (localActions, nil) }
-            return (localActions, trimmed)
+            guard !trimmed.isEmpty else { return (localActions, itemKinds, nil, nil) }
+            return (localActions, itemKinds, trimmed, nil)
         }
         return nil
+    }
+
+    /// Two commands that close locally together: opening or going back to an app, and a command the system's keys
+    /// do whatever is on screen ("volta para o Notas e pausa a música", in either order). Nothing else may be said.
+    static func openingAndSystemKey(
+        words: [String],
+        original: String?,
+        parse: (_ normalized: String, _ original: String?) -> CommandMatch
+    ) -> (opening: Action, intent: ScreenIntent)? {
+        guard words.count >= 3 else { return nil }
+        let alignment = OriginalAlignment(words: words, original: original)
+        func opening(_ range: Range<Int>) -> Action? {
+            let openingVerbs = ["abre", "abra", "abrir", "open", "volta", "volte", "vai", "va", "muda", "troca",
+                                "switch", "go"]
+            guard !range.isEmpty, openingVerbs.contains(words[range.lowerBound]),
+                  case let .local(actions) = parse(words[range].joined(separator: " "),
+                                                   alignment.originalText(wordRange: range)),
+                  actions.count == 1 else { return nil }
+            switch actions[0] {
+            case .openApplication, .activate: return actions[0]
+            default: return nil
+            }
+        }
+        func command(_ range: Range<Int>) -> ScreenIntent? {
+            guard let intent = MediaCommands.intent(words: Array(words[range])), intent.needsNoScreen else { return nil }
+            return intent
+        }
+        for index in words.indices where words[index] == "e" || words[index] == "and" {
+            var after = index + 1
+            while after < words.count, ["depois", "then", "tambem", "also"].contains(words[after]) { after += 1 }
+            guard index > 0, after < words.count else { continue }
+            if let open = opening(0..<index), let intent = command(after..<words.count) { return (open, intent) }
+            if let intent = command(0..<index), let open = opening(after..<words.count) { return (open, intent) }
+        }
+        return nil
+    }
+
+    /// A request that starts with a new item with a title, for the app in front: "cria uma nota chamada Tarefas
+    /// para mim". Read as the same clause after an opening ("abre o Notas e cria uma nota chamada …"): the
+    /// shortcut runs locally and at once, and the title is written straight into the new item
+    /// (`directWriteTitle`), whole to the end of its clause, polite-looking words included. Only writing may
+    /// follow the clause ("… e escreve uma lista"); before anything else, and for a tab, which never takes a
+    /// title, it is nil and the request goes to the planner as before.
+    ///
+    /// Field test, 21/12/2026: with Notes in front, "cria uma nota chamada Tarefas para mim" went to the model
+    /// (five calls), which typed the title without "para mim".
+    static func titledNewItem(
+        words: [String], original: String?
+    ) -> (action: Action, kind: NewItemKind, remainder: String, directWriteTitle: String)? {
+        guard !words.isEmpty else { return nil }
+        let alignment = OriginalAlignment(words: words, original: original)
+        let clauseEnd = nextBoundary(after: 0, words: words, alignment: alignment)
+        guard let item = NewItemRequest.match(words[0..<clauseEnd]), let title = item.title, item.kind != .tab,
+              let combo = item.shortcut else { return nil }
+        guard let built = titledRemainder(
+            title: title, english: item.titleInEnglish, restStart: skippingConnectors(from: clauseEnd, in: words),
+            words: words, alignment: alignment
+        ) else { return nil }
+        return (.press(combo), item.kind, built.remainder, built.title)
+    }
+
+    /// Words that place a request in an app: "no TextEdit, …", "… no TextEdit", "in TextEdit, …".
+    static let locatives: Set<String> = ["no", "na", "em", "in", "on"]
+
+    /// A request that asks for a new item and then something in it, with the app said as a place instead of
+    /// opened: "no TextEdit, cria um documento novo e escreve …", "cria um documento novo no TextEdit e escreve
+    /// …", or, for the app in front, "cria um documento novo e escreve …" (M8, retest 05:26: the first
+    /// went whole to the model, which typed the text at the end of the document already open).
+    ///
+    /// The app named as a place opens locally (it comes to the front), then the new item's shortcut runs, as
+    /// after "abre o <app>, cria …" (`leadingLocalSteps`); the rest goes on in the person's words, and when it
+    /// only writes, the text is written straight into the new item. With no app named, the new item is made
+    /// in the app in front only when the rest only writes, as for a new item with a title. A tab never takes
+    /// writing. Nil when the request is not this.
+    static func newItemThenRest(
+        words: [String],
+        original: String?,
+        parse: (_ normalizedPrefix: String, _ originalPrefix: String?) -> CommandMatch
+    ) -> (actions: [Action], itemKinds: [NewItemKind?], remainder: String?, directWriteTitle: String?)? {
+        guard words.count >= 3 else { return nil }
+        let alignment = OriginalAlignment(words: words, original: original)
+        func opening(_ range: Range<Int>) -> Action? {
+            guard !range.isEmpty, range.count <= 4 else { return nil }
+            let name = words[range].joined(separator: " ")
+            let originalName = alignment.originalText(wordRange: range)
+            guard case let .local(actions) = parse("abre " + name, originalName.map { "abre " + $0 }),
+                  actions.count == 1, case .openApplication = actions[0] else { return nil }
+            return actions[0]
+        }
+
+        var open: Action?
+        var start = 0
+        // "no TextEdit, cria …": the place, up to the first boundary.
+        if locatives.contains(words[0]) {
+            // Spoken without a comma ("no TextEdit cria …"), the place ends where a creating or opening verb starts.
+            for end in 2...min(words.count - 1, 5) where isBoundary(at: end, words: words, alignment: alignment)
+                || NewItemRequest.creatingVerbs.contains(words[end]) || NewItemRequest.openingVerbs.contains(words[end]) {
+                var nameStart = 1
+                if ["o", "a", "the"].contains(words[nameStart]), end > 2 { nameStart += 1 }
+                if let action = opening(nameStart..<end) {
+                    open = action
+                    start = skippingConnectors(from: end, in: words)
+                    break
+                }
+            }
+            guard open != nil else { return nil }
+        }
+        guard start < words.count else { return nil }
+
+        let clauseEnd = nextBoundary(after: start, words: words, alignment: alignment)
+        var item = NewItemRequest.match(words[start..<clauseEnd])
+        // "cria um documento novo no TextEdit": the place closes the clause.
+        if item == nil, open == nil {
+            for index in (start + 2)..<max(start + 2, clauseEnd) where locatives.contains(words[index]) {
+                var nameStart = index + 1
+                if nameStart < clauseEnd, ["o", "a", "the"].contains(words[nameStart]) { nameStart += 1 }
+                guard let candidate = NewItemRequest.match(words[start..<index]), candidate.title == nil,
+                      let action = opening(nameStart..<clauseEnd) else { continue }
+                item = candidate
+                open = action
+                break
+            }
+        }
+        guard let item, item.kind != .tab, let combo = item.shortcut else { return nil }
+
+        var actions: [Action] = open.map { [$0] } ?? []
+        var kinds: [NewItemKind?] = open == nil ? [] : [nil]
+        actions.append(.press(combo))
+        kinds.append(item.kind)
+        let restStart = skippingConnectors(from: clauseEnd, in: words)
+
+        if let title = item.title {
+            guard let built = titledRemainder(title: title, english: item.titleInEnglish, restStart: restStart,
+                                              words: words, alignment: alignment) else { return nil }
+            return (actions, kinds, built.remainder, built.title)
+        }
+        guard restStart < words.count else {
+            // Nothing after the new item: only worth a path of its own when an app was named.
+            return open == nil ? nil : (actions, kinds, nil, nil)
+        }
+        let rest = alignment.originalText(wordRange: restStart..<words.count)
+            ?? words[restStart...].joined(separator: " ")
+        let trimmed = rest.trimmingCharacters(in: CharacterSet(charactersIn: " ,;").union(.whitespacesAndNewlines))
+        guard !trimmed.isEmpty else { return open == nil ? nil : (actions, kinds, nil, nil) }
+        if open == nil, DirectWriteRequest.instruction(fromRemainder: trimmed) == nil { return nil }
+        return (actions, kinds, trimmed, nil)
     }
 
     /// The local first step and the rest of a compound request that starts with an app opening, when the
@@ -79,8 +258,33 @@ enum CompoundRequest {
     }
 
     /// Whether a step may end before word `index`: a joining word there, or a comma or semicolon just before.
+    /// A joining word that is only part of a token ("e" in "e-mail" or "foo-e") joins nothing.
     private static func isBoundary(at index: Int, words: [String], alignment: OriginalAlignment) -> Bool {
-        connectors.contains(words[index]) || alignment.tokenEndsClause(atWord: index - 1)
+        let insideToken = alignment.sharesToken(atWord: index, withWord: index - 1)
+            || alignment.sharesToken(atWord: index, withWord: index + 1)
+        return (connectors.contains(words[index]) && !insideToken)
+            || alignment.tokenEndsClause(atWord: index - 1)
+    }
+
+    /// The remainder and cleaned title after a new item with a title: the writing that follows, then the title
+    /// in the person's own words behind a fixed introducer. Nil when the title cannot be cut from the original,
+    /// is empty after trimming quotes/punctuation, or when anything but writing follows.
+    private static func titledRemainder(
+        title: Range<Int>, english: Bool, restStart: Int, words: [String], alignment: OriginalAlignment
+    ) -> (remainder: String, title: String)? {
+        guard let titleText = alignment.originalText(wordRange: title),
+              let cleanedTitle = DirectWriteRequest.cleanTitle(titleText) else { return nil }
+        let titlePhrase = (english ? DirectWriteRequest.englishTitleIntroducer : DirectWriteRequest.titleIntroducer)
+            + " " + titleText
+        guard restStart < words.count else {
+            guard let remainder = DirectWriteRequest.instruction(fromRemainder: titlePhrase) else { return nil }
+            return (remainder, cleanedTitle)
+        }
+        guard let rest = alignment.originalText(wordRange: restStart..<words.count),
+              DirectWriteRequest.instruction(fromRemainder: rest) != nil else { return nil }
+        let trimmed = rest.trimmingCharacters(in: CharacterSet(charactersIn: " ,;.").union(.whitespacesAndNewlines))
+        guard let remainder = DirectWriteRequest.instruction(fromRemainder: trimmed + " " + titlePhrase) else { return nil }
+        return (remainder, cleanedTitle)
     }
 
     /// The end (exclusive) of the clause that starts at `start`: the next boundary, or the end of the request.
@@ -97,28 +301,6 @@ enum CompoundRequest {
         var index = start
         while index < words.count, connectors.contains(words[index]) { index += 1 }
         return index
-    }
-
-    // MARK: - New item shortcuts
-
-    /// Normalized phrases for a new note or window (Cmd+N) and a new tab (Cmd+T).
-    ///
-    /// Only these run as a local step of a compound request: each creates an empty item in the application
-    /// in front and changes nothing that exists. The live-speech list is the same.
-    static let newItemPhrases: [String: String] = [
-        "cria nova nota": "n", "crie nova nota": "n", "cria uma nova nota": "n", "crie uma nova nota": "n",
-        "criar uma nova nota": "n", "faz uma nova nota": "n", "faca uma nova nota": "n", "nova nota": "n",
-        "uma nova nota": "n", "create new note": "n", "create a new note": "n", "new note": "n",
-        "cria nova janela": "n", "crie nova janela": "n", "cria uma nova janela": "n", "crie uma nova janela": "n",
-        "create new window": "n", "create a new window": "n",
-        "abre uma nova aba": "t", "abra uma nova aba": "t", "abre uma aba nova": "t", "abra uma aba nova": "t",
-        "nova aba": "t", "open a new tab": "t", "new tab": "t",
-    ]
-
-    /// The shortcut for one normalized clause that only creates a new note, window or tab; nil otherwise.
-    static func newItemShortcut(for normalizedClause: String) -> KeyCombo? {
-        guard let key = newItemPhrases[normalizedClause] else { return nil }
-        return try? KeyCombo(key: key, modifiers: [.command])
     }
 }
 
@@ -161,6 +343,19 @@ struct OriginalAlignment {
         return token.hasSuffix(",") || token.hasSuffix(";")
     }
 
+    /// The words that follow a comma, a semicolon or the end of a sentence.
+    func clauseStarts() -> Set<Int> {
+        Set(tokenOfWord.indices.dropFirst().filter { index in
+            tokenOfWord[index] != tokenOfWord[index - 1] && tokens[tokenOfWord[index - 1]].last.map(",;.!?".contains) == true
+        })
+    }
+
+    /// Whether words `index` and `other` come from the same original token ("e-mail" gives "e" and "mail").
+    func sharesToken(atWord index: Int, withWord other: Int) -> Bool {
+        guard tokenOfWord.indices.contains(index), tokenOfWord.indices.contains(other) else { return false }
+        return tokenOfWord[index] == tokenOfWord[other]
+    }
+
     /// The original tokens that hold the given words, or nil without an alignment or when a token is shared.
     func originalText(wordRange: Range<Int>) -> String? {
         guard !wordRange.isEmpty, wordRange.lowerBound >= 0, wordRange.upperBound <= tokenOfWord.count else {
@@ -196,15 +391,77 @@ public enum DirectWriteRequest {
         "print", "delete", "open", "click", "press", "submit",
     ]
 
+    /// Words that give the title of what is written: the title runs from after them to the end of the request.
+    /// Only unmistakable ones: "chamada" or "called" in "escreve um email para a pessoa chamada Ana" name no title.
+    static let titleIntroducers: [[String]] = [
+        ["com", "o", "titulo"], ["com", "titulo"], ["intitulada"], ["intitulado"],
+        ["with", "the", "title"], ["with", "title"], ["titled"],
+    ]
+
+    /// How a title said with the new item ("cria uma nota chamada Compras") is handed on in the remainder.
+    static let titleIntroducer = "com o título"
+    static let englishTitleIntroducer = "with the title"
+
     /// What to write, in the person's own words, when `remainder` only asks for new text; nil otherwise.
     ///
-    /// The whole remainder is returned (verb included), so the text model reads the request as said.
+    /// The whole remainder is returned (verb included), so the text model reads the request as said. A title at
+    /// its end ("escreve uma lista com o título Compras") is part of the writing; a remainder that is only a title
+    /// ("com o título Compras") asks for the title alone. The words of another step anywhere, the title's
+    /// included, leave the rest to the planner: the title runs to the end, so in "… com o título Proposta e envia
+    /// para a Ana" the sending would be typed as part of the title and never done.
     public static func instruction(fromRemainder remainder: String?) -> String? {
         guard let remainder else { return nil }
         let words = TextNormalizer.words(TextNormalizer.normalize(remainder))
-        guard let verb = words.first, writeVerbs.contains(verb), words.count >= 2 else { return nil }
-        guard !words.dropFirst().contains(where: followUpWords.contains) else { return nil }
         let trimmed = remainder.trimmingCharacters(in: CharacterSet(charactersIn: " ,;.").union(.whitespacesAndNewlines))
-        return trimmed.isEmpty ? nil : trimmed
+        guard !trimmed.isEmpty, !words.dropFirst().contains(where: followUpWords.contains) else { return nil }
+        let title = firstTitleIntroducer(in: words)
+        if let title, title.start == 0 {
+            return title.count < words.count ? trimmed : nil
+        }
+        let text = words[..<(title?.start ?? words.count)]
+        guard let verb = text.first, writeVerbs.contains(verb), text.count >= 2 || title != nil else { return nil }
+        return trimmed
+    }
+
+    /// Cleans a title captured from a new-item clause: trims surrounding quotes and punctuation and capitalizes
+    /// the first letter. Returns nil when nothing remains.
+    public static func cleanTitle(_ raw: String) -> String? {
+        let edges = CharacterSet(charactersIn: " .,;:\"'“”‘’«»").union(.whitespacesAndNewlines)
+        let said = raw.trimmingCharacters(in: edges)
+        guard let first = said.first else { return nil }
+        return first.uppercased() + said.dropFirst()
+    }
+
+    /// Whether `instruction` is only a title introducer with no writing body (for example `"com o título Ideias"`).
+    public static func isTitleOnly(_ instruction: String) -> Bool {
+        let words = TextNormalizer.words(TextNormalizer.normalize(instruction))
+        guard let introducer = firstTitleIntroducer(in: words) else { return false }
+        return introducer.start == 0 && introducer.count < words.count
+    }
+
+    /// Deprecated heuristic kept only for explicit callers; titles in direct writing now come exclusively from
+    /// `FastPathDecision.directWriteTitle` (attached to the new item, never cut from the middle of a writing
+    /// instruction).
+    public static func titled(_ instruction: String) -> (title: String?, request: String?) {
+        let words = TextNormalizer.words(TextNormalizer.normalize(instruction))
+        guard let introducer = firstTitleIntroducer(in: words) else { return (nil, instruction) }
+        let alignment = OriginalAlignment(words: words, original: instruction)
+        let titleWords = (introducer.start + introducer.count)..<words.count
+        guard !titleWords.isEmpty,
+              let raw = alignment.originalText(wordRange: titleWords),
+              let title = cleanTitle(raw) else { return (nil, instruction) }
+        guard introducer.start >= 2 else { return (title, nil) }
+        guard let request = alignment.originalText(wordRange: 0..<introducer.start) else { return (nil, instruction) }
+        return (title, request.trimmingCharacters(in: CharacterSet(charactersIn: " ,;").union(.whitespacesAndNewlines)))
+    }
+
+    /// Where the first title introducer starts, and how many words it has.
+    private static func firstTitleIntroducer(in words: [String]) -> (start: Int, count: Int)? {
+        for start in words.indices {
+            if let phrase = titleIntroducers.first(where: { NewItemRequest.words(words, at: start, are: $0) }) {
+                return (start, phrase.count)
+            }
+        }
+        return nil
     }
 }

@@ -15,8 +15,7 @@ private let outputDirectory = home.appendingPathComponent("versailles-data/\(env
 /// Input WAVs are searched here, in order (read-only).
 private let audioDirectories: [URL] = [
     environment["VERSAILLES_PARAKEET_AUDIO"].map { URL(fileURLWithPath: $0) },
-    home.appendingPathComponent("versailles-data/lully/parakeet"),
-    home.appendingPathComponent("versailles-data/dangeau/parakeet"),
+    home.appendingPathComponent("versailles-data/parakeet"),
 ].compactMap { $0 }
 private let modelOverride: URL? = environment["VERSAILLES_PARAKEET_MODEL_DIR"].map { URL(fileURLWithPath: $0) }
 
@@ -44,12 +43,12 @@ struct ParakeetHardwareTests {
             ("clica-enviar", "Clica em enviar"),
             ("para", "Para"),
             ("versailles", "Versailles, abre o Safari e procura a documentação do projeto"),
-            ("frase", "Bom dia, Gabriel. Esta é uma transcrição local em português do Brasil"),
-            ("eddy-frase", "Bom dia, Gabriel. Esta é uma transcrição local em português do Brasil"),
+            ("frase", "Bom dia, Marina. Esta é uma transcrição local em português do Brasil"),
+            ("eddy-frase", "Bom dia, Marina. Esta é uma transcrição local em português do Brasil"),
             ("apps-numeros", "Versailles, abre o Safari e pesquisa a versão vinte e sete do macOS"),
             ("xcode-numeros", "Versailles, abre o Xcode, cria três arquivos e salva o projeto às quatorze horas e trinta minutos"),
             ("calculadora", "Versailles, abre a Calculadora e digita cento e vinte e cinco mais trinta e sete"),
-            ("longo", "Versailles, abre o Safari. Clica em enviar. Bom dia, Gabriel. Esta é uma transcrição local em português do Brasil. Procura a documentação do projeto. Confere o resultado e depois fecha a janela. Para"),
+            ("longo", "Versailles, abre o Safari. Clica em enviar. Bom dia, Marina. Esta é uma transcrição local em português do Brasil. Procura a documentação do projeto. Confere o resultado e depois fecha a janela. Para"),
         ]
         let provider = makeProvider()
         #expect(await ParakeetModelManager(modelDirectory: modelOverride).state == .ready)
@@ -157,7 +156,7 @@ struct ParakeetHardwareTests {
             _ = started
         }
         let line = "\(label)\tmode=\(mode)\tlatencies=\(latencies.joined(separator: " | "))\n"
-        let url = outputDirectory.appendingPathComponent("latency-bourdon.tsv")
+        let url = outputDirectory.appendingPathComponent("latency.tsv")
         let existing = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
         try (existing + line).write(to: url, atomically: true, encoding: .utf8)
         print(line)
@@ -182,7 +181,7 @@ struct ParakeetHardwareTests {
             await session.cancel()
         }
         let line = "apple\tmode=\(mode)\tmakeSession=\(times.joined(separator: " | "))\n"
-        let url = outputDirectory.appendingPathComponent("latency-bourdon.tsv")
+        let url = outputDirectory.appendingPathComponent("latency.tsv")
         let existing = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
         try (existing + line).write(to: url, atomically: true, encoding: .utf8)
         print(line)
@@ -210,6 +209,45 @@ struct ParakeetHardwareTests {
         let url = outputDirectory.appendingPathComponent("cancel.tsv")
         try ((try? String(contentsOf: url, encoding: .utf8)) ?? "").appending(output).write(to: url, atomically: true, encoding: .utf8)
         print(output)
+    }
+
+    /// The text read at the pause (now the final, when only silence follows) against a transcription of the whole
+    /// recording, silence included (the final before): how many are identical, punctuation included, and what differs.
+    /// Reads every WAV in `VERSAILLES_PARAKEET_AUDIO`, in real time. No threshold: it is a measurement.
+    @Test(.enabled(if: environment["VERSAILLES_PARAKEET_AUDIO"] != nil), .timeLimit(.minutes(15)))
+    func pauseTextAgainstTheWholeTranscription() async throws {
+        let directory = try #require(audioDirectories.first)
+        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "wav" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+        let provider = makeProvider()
+        try await provider.warmUp()
+        var lines = ["name\tidentical\tpartials\tpause\twhole"]
+        var identical = 0
+        for file in files {
+            let samples = try wavSamples(file)
+            func run(paced: Bool) async throws -> [Transcript] {
+                let session = try await provider.makeSession(locale: "pt-BR", format: format16)
+                for start in stride(from: 0, to: samples.count, by: paced ? 1_600 : samples.count) {
+                    let end = min(samples.count, start + (paced ? 1_600 : samples.count))
+                    try await session.append(AudioChunk(format: format16, data: pcm16(Array(samples[start..<end])), hostTimeNanos: 0))
+                    if paced { try await Task.sleep(for: .milliseconds(100)) }
+                }
+                try await session.finishInput()
+                await session.cancel()
+                var all: [Transcript] = []
+                for try await transcript in session.transcripts { all.append(transcript) }
+                return all
+            }
+            let live = try await run(paced: true)
+            let whole = try await run(paced: false).last?.text ?? ""
+            let pause = live.last { $0.endsSegment }?.text ?? ""
+            if pause == whole { identical += 1 }
+            lines.append("\(file.lastPathComponent)\t\(pause == whole)\t\(live.count { !$0.isFinal })\t\(pause)\t\(whole)")
+        }
+        lines.append("identical\t\(identical) of \(files.count)")
+        try FileManager.default.createDirectory(at: outputDirectory, withIntermediateDirectories: true)
+        try lines.joined(separator: "\n").write(to: outputDirectory.appendingPathComponent("pause-text.tsv"), atomically: true, encoding: .utf8)
+        print(lines.joined(separator: "\n"))
     }
 }
 

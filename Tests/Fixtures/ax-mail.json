@@ -665,7 +665,7 @@
       "actions": [],
       "depth": 6,
       "parent": "e28",
-      "value": "Gabriel — Orçamento do Versailles"
+      "value": "Marina — Orçamento do Versailles"
     },
     {
       "id": "e30",
@@ -708,7 +708,7 @@
       "actions": [],
       "depth": 6,
       "parent": "e30",
-      "value": "Pode validar o imac2 ainda hoje?"
+      "value": "Pode validar o servidor ainda hoje?"
     },
     {
       "id": "e32",
@@ -883,7 +883,7 @@
       "actions": [],
       "depth": 6,
       "parent": "e38",
-      "value": "Colbert — Resultados do benchmark"
+      "value": "Rafael — Resultados do benchmark"
     },
     {
       "id": "e40",
@@ -1015,7 +1015,7 @@
       ],
       "depth": 3,
       "parent": "e43",
-      "value": "Le Vau, valide os contratos no imac2 e reporte ao orquestrador."
+      "value": "Rafael, valide os contratos no servidor e avise a equipe."
     }
   ],
   "capturedAt": "2026-12-19T01:00:00Z",

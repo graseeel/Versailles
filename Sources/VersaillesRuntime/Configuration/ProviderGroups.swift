@@ -11,24 +11,24 @@ public enum ProviderFunctionGroup: String, CaseIterable, Hashable, Codable, Send
     /// Spoken input/output (speech-to-text and text-to-speech).
     case voice
 
-    /// Section title in Brazilian Portuguese.
+    /// Section title, in the system language.
     public var titlePtBR: String {
         switch self {
-        case .decision: return "Decisão"
-        case .text: return "Texto"
-        case .voice: return "Voz"
+        case .decision: return appText("Decisão", "Decision")
+        case .text: return appText("Texto", "Text")
+        case .voice: return appText("Voz", "Voice")
         }
     }
 
-    /// Short plain-language explanation in Brazilian Portuguese.
+    /// Short plain-language explanation in the person's language.
     public var explanationPtBR: String {
         switch self {
         case .decision:
-            return "É o que torna o app funcional: entende o pedido, olha a tela e decide o próximo passo."
+            return appText("É o que torna o app funcional: entende o pedido, olha a tela e decide o próximo passo.", "It's what makes the app work: it understands the request, looks at the screen, and decides the next step.")
         case .text:
-            return "Gera texto em pedidos de vários passos, como escrever e responder."
+            return appText("Gera texto em pedidos de vários passos, como escrever e responder.", "Generates text for requests with several steps, such as writing and replying.")
         case .voice:
-            return "Transforma fala em texto e texto em fala."
+            return appText("Transforma fala em texto e texto em fala.", "Turns speech into text and text into speech.")
         }
     }
 
@@ -292,6 +292,19 @@ public extension ProvidersConfiguration {
         model: String = ConfiguredProvider.defaultChatGPTModel
     ) throws -> ConfiguredProvider {
         try add(.chatGPTSubscription(
+            model: model,
+            priority: Self.nextReservePriority(in: .text, configuration: self)
+        ))
+    }
+
+    /// Adds the person's own Claude plan, through their Claude Code (Texto group), as the last reserve. There is
+    /// one Claude Code per Mac, so a second entry is refused. It only runs after the risk notice is accepted
+    /// (`ClaudeCodeRiskConsent`).
+    @discardableResult
+    mutating func addClaudeCodeSubscription(
+        model: String = ConfiguredProvider.defaultClaudeCodeModel
+    ) throws -> ConfiguredProvider {
+        try add(.claudeCodeSubscription(
             model: model,
             priority: Self.nextReservePriority(in: .text, configuration: self)
         ))

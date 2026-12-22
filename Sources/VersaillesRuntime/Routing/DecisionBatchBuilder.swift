@@ -10,7 +10,11 @@ import VersaillesProviders
 /// The router asks, in order:
 /// 1. `addressed` (noul) — is this for me? (only when addressed is uncertain)
 /// 2. `route` (choice) — local_command / agent_task / not_for_me
+///    A request made with the shortcut or the keyboard (`RequestOrigin.isDeliberate`) is for the assistant by
+///    construction: (1) is not asked and `not_for_me` is not offered, so the model cannot drop it as conversation.
 /// 3. `target_box` (box) — only for screenshot-guided utterances
+/// 4. `target_visible` (noul) — asked with the box, in the same call: is that target on the screen at all? A box
+///    question always gets a box, so without this any request became a click (`TargetClickCheck`)
 ///
 /// Evidence: the utterance text (`utterance`), the serialized snapshot
 /// (`snapshot`, when present), the screenshot (`screen_img`, when present)
@@ -26,9 +30,12 @@ import VersaillesProviders
 public struct DecisionBatchBuilder: Sendable {
     /// Redactor applied to every text evidence channel.
     public var privacyRedactor: PrivacyRedactor
+    /// What a located box must pass before it becomes a click.
+    public var clickCheck: TargetClickCheck
 
-    public init(privacyRedactor: PrivacyRedactor = PrivacyRedactor()) {
+    public init(privacyRedactor: PrivacyRedactor = PrivacyRedactor(), clickCheck: TargetClickCheck = TargetClickCheck()) {
         self.privacyRedactor = privacyRedactor
+        self.clickCheck = clickCheck
     }
 
     /// Evidence keys used in the batch request.
@@ -46,6 +53,7 @@ public struct DecisionBatchBuilder: Sendable {
         public static let addressed = "addressed"
         public static let route = "route"
         public static let targetBox = "target_box"
+        public static let targetVisible = "target_visible"
         public static let clickTarget = "click_target"
     }
 
@@ -80,7 +88,7 @@ public struct DecisionBatchBuilder: Sendable {
             }.joined(separator: ", ")
             evidence.append(NamedEvidence(key: EvidenceKey.mentionedApps, value: .text(tagged)))
         }
-        if let snapshotText = snapshot.map({
+        if let snapshotText = Self.evidenceSnapshot(for: transcript, snapshot: snapshot).map({
             Self.serializeSnapshot($0, metadata: observationMetadata, privacyRedactor: privacyRedactor)
         }), !snapshotText.isEmpty {
             evidence.append(NamedEvidence(key: EvidenceKey.snapshot, value: .text(snapshotText)))
@@ -98,31 +106,76 @@ public struct DecisionBatchBuilder: Sendable {
         }
 
         var questions: [String: DecisionQuestion] = [:]
-        if needsAddressedCheck {
+        let deliberate = transcript.isDeliberate
+        if needsAddressedCheck, !deliberate {
             questions[QuestionKey.addressed] = DecisionQuestion(
                 instructions: "The speaker's utterance in `utterance` is directly addressed to a desktop assistant named Versailles (a wake word, a command, or a question for it) rather than side conversation, a citation, or speech to someone else.",
                 criteria: "Respond with a calibrated probability that the utterance is addressed to the assistant.",
                 kind: .noul
             )
         }
+        var routeInstructions = "Classify the utterance in `utterance`: local_command = one instant command with a single clear target; agent_task = open-ended, multi-step, or needs composing text"
+        var routeOptions = [
+            ChoiceOption(key: RouteOption.localCommand, label: "One instant command with a single clear target"),
+            ChoiceOption(key: RouteOption.agentTask, label: "Open-ended or multi-step task, or text to compose"),
+        ]
+        if !deliberate {
+            routeInstructions += "; not_for_me = conversational, cited, or addressed to someone else"
+            routeOptions.append(ChoiceOption(key: RouteOption.notForMe, label: "Not addressed to the assistant"))
+        }
         questions[QuestionKey.route] = DecisionQuestion(
-            instructions: "Classify the utterance in `utterance`: local_command = one instant command with a single clear target; agent_task = open-ended, multi-step, or needs composing text; not_for_me = conversational, cited, or addressed to someone else.",
-            kind: .choice(
-                options: [
-                    ChoiceOption(key: RouteOption.localCommand, label: "One instant command with a single clear target"),
-                    ChoiceOption(key: RouteOption.agentTask, label: "Open-ended or multi-step task, or text to compose"),
-                    ChoiceOption(key: RouteOption.notForMe, label: "Not addressed to the assistant"),
-                ],
-                allowNone: false
-            )
+            instructions: routeInstructions + ".",
+            kind: .choice(options: routeOptions, allowNone: false)
         )
         if needsTargetBox, screenImage != nil {
             questions[QuestionKey.targetBox] = DecisionQuestion(
                 instructions: "Locate the UI element the utterance refers to in the screenshot evidence.",
                 kind: .box(imageEvidenceKey: EvidenceKey.screenImage)
             )
+            questions[QuestionKey.targetVisible] = DecisionQuestion(
+                instructions: Self.targetVisibleQuestion,
+                criteria: "Respond with a calibrated probability.",
+                kind: .noul
+            )
         }
         return DecisionRequest(evidence: evidence, questions: questions)
+    }
+
+    static let targetVisibleQuestion = "The exact UI element that `utterance` asks to act on is visible in the screenshot right now, and a single click on it does what `utterance` asks. False when it names an app, site, folder, tab or control that is not shown, or when only something related or similarly named is shown."
+
+    /// Steps for a request the screen settles alone, with no decision call: a clear ordinal ("clica no primeiro
+    /// resultado": the Nth title of the page's main list) or a search with no site named ("pesquisa X": the
+    /// page's single, empty search field, then Return). Nil leaves the request to the decision and the planner.
+    ///
+    /// The router asks this before the grouped decision. The safety gate judges every step: an ordinal click
+    /// carries the planner's origin (its target was picked by place on the page, not named by the person), a
+    /// search the FastPath's (the person's own words).
+    public func localSteps(
+        transcript: Transcript,
+        snapshot: AccessibilitySnapshot?,
+        snapshotGeneration: UInt64?
+    ) -> [ActionStep]? {
+        guard let local = LocalScreenTargets.resolve(transcript.text, on: snapshot), !local.actions.isEmpty else {
+            return nil
+        }
+        return local.actions.map { action in
+            ActionStep(
+                id: UUID(), action: action, origin: local.origin,
+                provenance: TurnRouterEngine.provenance(for: action, snapshot: snapshot, snapshotGeneration: snapshotGeneration)
+            )
+        }
+    }
+
+    /// The snapshot the decision sees: for an ordinal the screen could not settle, only its candidates (a shorter
+    /// list, in reading order); otherwise the whole snapshot.
+    static func evidenceSnapshot(for transcript: Transcript, snapshot: AccessibilitySnapshot?) -> AccessibilitySnapshot? {
+        guard var snapshot else { return nil }
+        guard let candidates = LocalScreenTargets.ordinalCandidates(for: transcript.text, on: snapshot) else {
+            return snapshot
+        }
+        let byID = Dictionary(snapshot.elements.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        snapshot.elements = candidates.compactMap { byID[$0] }
+        return snapshot
     }
 
     /// Maps a decision response to steps; `.planner` when the model wants the
@@ -134,12 +187,17 @@ public struct DecisionBatchBuilder: Sendable {
     /// convention as `ScreenFrame.frameInPoints`). Without it, a located box
     /// cannot be turned into a global click point, so a `local_command` goes
     /// to the planner and never clicks blind.
+    ///
+    /// `requestText` is what the person asked, for the words under the point (`TargetClickCheck`). With `onlyKnown`, only
+    /// an element accessibility knows by the asked name is clicked.
     public func steps(
         from response: DecisionResponse,
+        requestText: String,
         snapshot: AccessibilitySnapshot?,
         screenImageFrameInPoints: Rect? = nil,
         snapshotGeneration: UInt64? = nil,
-        addressedProbabilityThreshold: Double = 0.5
+        addressedProbabilityThreshold: Double = 0.5,
+        onlyKnown: Bool = false
     ) -> DecisionOutcome {
         if let answer = response.answers[QuestionKey.addressed],
            case let .noul(probability) = answer,
@@ -158,9 +216,11 @@ public struct DecisionBatchBuilder: Sendable {
         case RouteOption.localCommand:
             guard let steps = decisionSteps(
                 from: response,
+                requestText: requestText,
                 snapshot: snapshot,
                 screenImageFrameInPoints: screenImageFrameInPoints,
-                snapshotGeneration: snapshotGeneration
+                snapshotGeneration: snapshotGeneration,
+                onlyKnown: onlyKnown
             ), !steps.isEmpty else {
                 // A local command without a located target is not success with
                 // zero steps: it goes to the planner instead of clicking blind.
@@ -174,19 +234,27 @@ public struct DecisionBatchBuilder: Sendable {
 
     /// Builds steps from a `local_command` verdict: a click on the located
     /// box center, converted to a global point, when the model located the
-    /// target. Nil means no reliable target and therefore no executable
-    /// local command.
+    /// target and `clickCheck` lets it through. Nil means no reliable target
+    /// and therefore no executable local command.
     private func decisionSteps(
         from response: DecisionResponse,
+        requestText: String,
         snapshot: AccessibilitySnapshot?,
         screenImageFrameInPoints: Rect?,
-        snapshotGeneration: UInt64?
+        snapshotGeneration: UInt64?,
+        onlyKnown: Bool
     ) -> [ActionStep]? {
         guard let answer = response.answers[QuestionKey.targetBox],
-              case let .box(rect, _) = answer,
-              let point = Self.globalPoint(fromNormalizedBox: rect, frameInPoints: screenImageFrameInPoints) else {
+              case let .box(rect, boxConfidence) = answer,
+              let located = Self.globalPoint(fromNormalizedBox: rect, frameInPoints: screenImageFrameInPoints) else {
             return nil
         }
+        var visible: Double?
+        if case let .noul(probability)? = response.answers[QuestionKey.targetVisible] { visible = probability }
+        guard let point = clickCheck.clickPoint(
+            for: requestText, at: located, visible: visible, boxConfidence: boxConfidence, on: snapshot,
+            onlyKnown: onlyKnown
+        ) else { return nil }
         let action: Action = .click(target: .point(point), button: .left, count: 1)
         let provenance = StepProvenance(
             referencedElementIDs: [],

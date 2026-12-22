@@ -101,7 +101,7 @@ struct PlannerPromptBuilderTests {
         #expect(user.contains("Clique em enviar"))
         #expect(user.contains("@e1 button \"Enviar\""))
         #expect(user.contains("value=\"\""))
-        #expect(user.contains("state=enabled,focused"))
+        #expect(user.contains("state=focused"))
         #expect(user.contains("- click @e1"))
         #expect(user.contains("SCREEN IMAGE: attached"))
         #expect(imageParts(request.messages[1]) == [image])
@@ -277,7 +277,7 @@ struct PlannerPromptBuilderTests {
         )
         let user = textParts(request.messages[1])
 
-        guard let firstIndex = user.range(of: "@e20 staticText")?.lowerBound,
+        guard let firstIndex = user.range(of: "@e20 text")?.lowerBound,
               let secondIndex = user.range(of: "@e9 button")?.lowerBound else {
             Issue.record("Expected both elements in the serialized snapshot")
             return
@@ -363,8 +363,9 @@ struct PlannerPromptBuilderTests {
             title: "Oferta decorativa sem relação com o pedido",
             actions: ["AXPress"]
         )
+        // Room for one line only: the labeled button's alone would not fit beside the unlabeled one.
         let request = PlannerPromptBuilder(configuration: PlannerPromptConfiguration(
-            snapshotTokenBudget: 28
+            snapshotTokenBudget: 22
         )).makeRequest(
             transcript: PlannerTestFixtures.transcript("aperte o botão sem rótulo"),
             snapshot: PlannerTestFixtures.snapshot(elements: [decorative, target])
@@ -519,7 +520,7 @@ struct PlannerPromptBuilderTests {
         }
     }
 
-    // Probe L2 (La Bruyère, R1): delimiter variants in element text must not survive
+    // Probe L2 (review, R1): delimiter variants in element text must not survive
     // verbatim inside the data block, however spelled.
     @Test func delimiterVariantsInElementLabelsCannotCloseTheScreenBlock() {
         let variants = [
@@ -551,7 +552,7 @@ struct PlannerPromptBuilderTests {
         #expect(occurrences(of: "</screen>", in: user) == 1)
     }
 
-    // Probe L2b (La Bruyère, R1): the same variants in the transcript must not survive
+    // Probe L2b (review, R1): the same variants in the transcript must not survive
     // verbatim inside the user block.
     @Test func delimiterVariantsInTranscriptCannotCloseTheUserBlock() {
         let variants = [
@@ -576,7 +577,7 @@ struct PlannerPromptBuilderTests {
         #expect(occurrences(of: "</user>", in: user) == 1)
     }
 
-    // Probe L3b (La Bruyère, R2): secrets outside the `value` channel — a secure
+    // Probe L3b (review, R2): secrets outside the `value` channel — a secure
     // field's placeholder or label, an AX action name, a rawRole — must be redacted
     // or omitted before serialization.
     @Test func secretsOutsideTheValueChannelAreRedactedOrOmitted() {
@@ -635,7 +636,7 @@ struct PlannerPromptBuilderTests {
         #expect(user.contains("@s1"))
     }
 
-    // Probe L3c (La Bruyère, R2): the app name goes through the PrivacyRedactor.
+    // Probe L3c (review, R2): the app name goes through the PrivacyRedactor.
     @Test func appNamePassesThroughThePrivacyRedactor() {
         let apiKey = "sk-ant-api03-abcdefgh123456"
         var snapshot = PlannerTestFixtures.snapshot()
@@ -650,7 +651,7 @@ struct PlannerPromptBuilderTests {
         #expect(user.contains("⟦redacted:api-key⟧"))
     }
 
-    // Regression L1 (La Bruyère review): "\r\n" is one `Character` of 2 UTF-8
+    // Regression L1 (review): "\r\n" is one `Character` of 2 UTF-8
     // bytes; the escaped byte count used to sum 1 per ASCII character, which
     // undercounted CRLF in raw transcript/history text and tripped the
     // accounting `assert` in debug builds. Tight prompt budgets keep the
@@ -674,7 +675,7 @@ struct PlannerPromptBuilderTests {
         }
     }
 
-    // Regression L2 (La Bruyère review): the escape caches were keyed by
+    // Regression L2 (review): the escape caches were keyed by
     // `Character`, whose equality is canonical, so precomposed `é` and
     // `e` + U+0301 (and a Hangul syllable vs its jamo sequence) merged into
     // whichever form was seen first, changing prompt bytes -- and, for
@@ -712,7 +713,7 @@ struct PlannerPromptBuilderTests {
         #expect(utf8Contains(e4, hangulJamo) && !utf8Contains(e4, hangulSyllable), "@e4 must keep the jamo sequence bytes")
     }
 
-    // Regression L3 (La Bruyère review): normalizing field by field differs
+    // Regression L3 (review): normalizing field by field differs
     // from normalizing the joined fields when a field opens with a combining
     // mark, variation selector, ZWNJ or emoji modifier -- the joined folding
     // drops that scalar with the separator space. ["secure", "\u{300}text"]
@@ -765,12 +766,12 @@ struct PlannerPromptBuilderTests {
     // with equal margin on both sides and needs no absolute time limit.
     // The larger window (500 -> 2,000 instead of 125 -> 500) keeps fixed
     // per-build overhead from diluting a cheap quadratic mutant's ratio
-    // toward the linear signature -- La Bruyère's L4 note: at 125 -> 500 a
+    // toward the linear signature -- the L4 review note: at 125 -> 500 a
     // cheap mutant measured only ~10x against the 8x bound.
     // (Mutation-checked: making serialization re-escape every preceding
     // element for each element -- O(n^2) work with unchanged output -- puts
-    // the measured ratio above 8x and fails this test; see levau.md.)
-    @Test func promptAssemblyForLargeSnapshotStaysFast() {
+    // the measured ratio above 8x and fails this test.)
+    @Test func promptAssemblyForLargeSnapshotStaysFast() async {
         let roles: [ElementRole] = [.button, .textField, .staticText, .checkbox, .link, .group, .menuItem, .tab, .image, .other]
         func makeSnapshot(elementCount: Int) -> AccessibilitySnapshot {
             let elements = (0..<elementCount).map { index -> ScreenElement in
@@ -811,39 +812,27 @@ struct PlannerPromptBuilderTests {
             _ = builder.makeRequest(transcript: transcript, snapshot: warmupSnapshot, actionHistory: history)
         }
 
-        // Median of 5 samples per size, measured interleaved sample-by-sample
-        // so both sizes see similar load; the median discards one-off spikes.
+        // CPU time of one thread, sizes interleaved, fastest round of each (`fastestThreadCPUTimes`): a loaded
+        // machine adds wall time, which says nothing about how the cost grows.
         let smallSnapshot = makeSnapshot(elementCount: 500)
         let largeSnapshot = makeSnapshot(elementCount: 2_000)
-        var smallSamples: [Duration] = []
-        var largeSamples: [Duration] = []
-        var largeRequest: GenerationRequest?
-        for _ in 0..<5 {
-            var start = ContinuousClock.now
-            _ = builder.makeRequest(transcript: transcript, snapshot: smallSnapshot, actionHistory: history)
-            smallSamples.append(start.duration(to: ContinuousClock.now))
+        let request = transcript
+        let actions = history
+        let fastest = await fastestThreadCPUTimes([smallSnapshot, largeSnapshot].map { snapshot in
+            { _ = builder.makeRequest(transcript: request, snapshot: snapshot, actionHistory: actions) }
+        })
+        let smallFastest = fastest[0]
+        let largeFastest = fastest[1]
 
-            start = ContinuousClock.now
-            largeRequest = builder.makeRequest(transcript: transcript, snapshot: largeSnapshot, actionHistory: history)
-            largeSamples.append(start.duration(to: ContinuousClock.now))
-        }
-        smallSamples.sort()
-        largeSamples.sort()
-        let smallMedian = smallSamples[smallSamples.count / 2]
-        let largeMedian = largeSamples[largeSamples.count / 2]
-
-        guard let largeRequest else {
-            Issue.record("Expected prompt requests at both snapshot sizes")
-            return
-        }
+        let largeRequest = builder.makeRequest(transcript: transcript, snapshot: largeSnapshot, actionHistory: history)
         let user = textParts(largeRequest.messages[1])
         #expect(user.contains("@e43"))
-        let smallNanoseconds = nanoseconds(smallMedian)
-        let largeNanoseconds = nanoseconds(largeMedian)
+        let smallNanoseconds = nanoseconds(smallFastest)
+        let largeNanoseconds = nanoseconds(largeFastest)
         #expect(smallNanoseconds > 0)
         #expect(
             largeNanoseconds < smallNanoseconds * 8,
-            "assembling a prompt for 4x the elements took \(largeNanoseconds / smallNanoseconds)x as long (median \(smallMedian) for 500 elements, \(largeMedian) for 2,000); linear predicts ~4x, quadratic predicts ~16x"
+            "assembling a prompt for 4x the elements took \(largeNanoseconds / smallNanoseconds)x as long (fastest \(smallFastest) for 500 elements, \(largeFastest) for 2,000); linear predicts ~4x, quadratic predicts ~16x"
         )
     }
 }

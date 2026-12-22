@@ -81,7 +81,7 @@ struct EscapeAgainHintTests {
         let now = Date()
         await coordinator.handleUserInputEvent(.escapePressed(now))
         await coordinator.handleUserInputEvent(.escapePressed(now.addingTimeInterval(0.25)))
-        #expect(await waitUntil(timeout: .seconds(5)) { await coordinator.state == .interrupted })
+        #expect(await waitUntil { await coordinator.state == .interrupted })
 
         await router.latch.open()
         _ = await turn.value

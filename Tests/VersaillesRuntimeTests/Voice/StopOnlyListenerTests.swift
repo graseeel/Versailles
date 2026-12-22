@@ -70,13 +70,9 @@ extension FakeAudioInput {
     }
 }
 
-/// Waits by yielding, never on a clock, until `condition` holds.
+/// Until `condition` holds, by the clock: on a busy machine a count of turns can pass before the listener runs once.
 private func eventually(_ condition: @Sendable () async -> Bool) async -> Bool {
-    for _ in 0..<10_000 {
-        if await condition() { return true }
-        await Task.yield()
-    }
-    return await condition()
+    await SignalWait.poll(every: .milliseconds(1), condition)
 }
 
 @Suite("StopOnlyListener: the microphone that hears only stop phrases")

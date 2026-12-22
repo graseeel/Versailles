@@ -177,6 +177,9 @@ extension SearchSites {
         if enterVerbs.contains(verb) {
             var index = 1
             while index < min(rest.count, 3), enterArticles.contains(rest[index]) { index += 1 }
+            // "entra no site da <site>", "go to the page of <site>".
+            if index + 2 < rest.count, ["site", "website", "pagina"].contains(rest[index]),
+               ["da", "do", "de", "of"].contains(rest[index + 1]) { index += 2 }
             guard let found = site(at: index, in: rest) else { return nil }
             index += found.count
             while index < rest.count, connectors.contains(rest[index]) { index += 1 }

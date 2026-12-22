@@ -1214,19 +1214,37 @@ public struct ActionExecutor: Sendable {
     private func confirmFocus(_ target: ScreenElement?) async throws -> ScreenElement {
         guard let target else { throw TargetResolutionError.noFocusedElement }
         let live = try await pinAnswered(target)
-        guard live.isFocused else { throw TargetResolutionError.focusMoved(target.id) }
+        guard await holdsFocus(live) else { throw TargetResolutionError.focusMoved(target.id) }
         return live
     }
 
     /// `confirmFocus` for right after a focus request or an activation, which applications carry out late.
     private func awaitFocus(_ target: ScreenElement) async throws -> ScreenElement {
         var live = try await pinAnswered(target)
-        for _ in 0..<Self.focusPolls where !live.isFocused {
+        var focused = await holdsFocus(live)
+        for _ in 0..<Self.focusPolls where !focused {
             try await clock.sleep(for: Self.frontPoll)
             live = try await pinAnswered(live)
+            focused = await holdsFocus(live)
         }
-        guard live.isFocused else { throw TargetResolutionError.focusMoved(target.id) }
+        guard focused else { throw TargetResolutionError.focusMoved(target.id) }
         return live
+    }
+
+    /// Whether the keyboard focus is on `live`, by its own word or by its application's.
+    ///
+    /// The screen reading takes the focus from the element the application names, and some elements it names
+    /// (a display, a whole area) never say so themselves; an application may also hand out another object for the
+    /// same element on each request. So before giving the focus up, the application is asked again, and its answer
+    /// counts only when it is the approved element by everything that identifies one, in the application in front.
+    /// A password field never counts this way.
+    private func holdsFocus(_ live: ScreenElement) async -> Bool {
+        if live.isFocused { return true }
+        guard let app = live.app, live.frame != nil, await isFrontmost(app),
+              let named = try? await accessibility.focusedElementNow(in: app), named.frame != nil,
+              !ObservationValuePolicy.isSecureSingleElement(named),
+              !ObservationValuePolicy.isSecureSingleElement(live) else { return false }
+        return ElementIdentity.mismatch(approved: live, live: named) == nil
     }
 
     /// `pin` for the focus checks before keys, when the application may simply be busy.
@@ -1515,7 +1533,7 @@ public struct ActionExecutor: Sendable {
             throw TargetResolutionError.noFocusedElement
         }
         let element = try await pinEnabledElement(approvedTarget.id, approvedTarget: approvedTarget)
-        guard element.isFocused else {
+        guard await holdsFocus(element) else {
             throw TargetResolutionError.focusMoved(approvedTarget.id)
         }
         return element

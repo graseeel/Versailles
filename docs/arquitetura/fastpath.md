@@ -121,7 +121,7 @@ open https://exemplo.com/news → open-url https://exemplo.com/news
 ```
 
 - Domínio falado sem esquema ganha `https://`. URL com esquema já presente é preservada.
-- "abre o site do banco" (sem domínio recuperável localmente) → `decision` (o provedor/planejador resolve o domínio; o FastPath não inventa URL).
+- "o site da/do/de X", "a página da/do X", "the X website", "X's site": site pelo nome (lista de sites e histórico), nunca o app de mesmo nome. Sem endereço conhecido ("abre o site do banco") → `planner`, com a tela, nunca a escolha de um item; o FastPath não inventa URL.
 
 ### 3.3 Navegação de página (scroll, abas, voltar, zoom)
 
@@ -243,7 +243,8 @@ O FastPath decide localmente só o que é **certo**. Todo o resto escala exatame
 | `clica em "…"` sem correspondência exata/normalizada | `decision` | Mira semântica é trabalho do provedor (choice/box), não da string. |
 | Rótulo parcial/fuzzy ("clica no enviar" para "Send") | `decision` | Idem. |
 | Comando composto ("abre o Safari e digita…", "abre 3 abas e fecha a primeira") | `decision` se falta só o alvo/início; `planner` se são passos dependentes | O FastPath emite **uma** linha; composto tem várias. |
-| App/site não resolvível localmente ("abre o site do banco", app não instalado) | `decision` | O provedor/planejador resolve o nome; o FastPath não inventa. |
+| App não resolvível localmente (app não instalado) | `decision` | O provedor/planejador resolve o nome; o FastPath não inventa. |
+| Site pedido como site, sem endereço conhecido ("abre o site do banco") | `planner` | O planejador resolve o endereço a partir da tela; o FastPath não inventa. |
 | Objetivo aberto ("organiza minha caixa de entrada", "resume esta matéria") | `planner` | É geração/plano, não comando. |
 | Pergunta/conversa dirigida ao agente ("que horas são?", "conta uma piada") | `planner` | Resposta em linguagem natural é do gerador (que pode responder sem agir). |
 | Fala claramente para terceiros, TV, citação | `ignore` | §1.3. Nenhuma rede. |

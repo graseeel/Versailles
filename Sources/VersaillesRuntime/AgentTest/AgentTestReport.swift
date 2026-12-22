@@ -93,6 +93,8 @@ public struct AgentTestReport: Hashable, Codable, Sendable {
     public var captures: Captures
     public var paidCalls: Int
     public var providerConfigSource: AgentTestProviderConfigSource?
+    /// Present only when a recording took the microphone's place.
+    public var audio: AgentTestAudioReport?
 
     public init(schemaVersion: Int, command: String, provider: AgentTestProviderMode,
                 outcome: AgentTestOutcome, error: String?, startedAt: Date, durationMs: Int,
@@ -135,6 +137,7 @@ public struct AgentTestReport: Hashable, Codable, Sendable {
         paidCalls = try container.decodeIfPresent(Int.self, forKey: .paidCalls) ?? 0
         providerConfigSource = try container.decodeIfPresent(AgentTestProviderConfigSource.self,
                                                              forKey: .providerConfigSource)
+        audio = try container.decodeIfPresent(AgentTestAudioReport.self, forKey: .audio)
     }
 
     /// Pretty, key-sorted JSON with ISO-8601 dates.

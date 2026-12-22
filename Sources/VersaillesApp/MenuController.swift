@@ -25,6 +25,8 @@ final class MenuController: NSObject, NSApplicationDelegate {
     /// The app that was in front when the test mode started (see `AgentTestFrontApplication`).
     private let agentTestFront: AgentTestFrontApplication?
     private var agentTestRunner: AgentTestRunner?
+    /// Agent test mode with `--agent-test-audio`: the recording in the microphone's place.
+    private var recording: AgentTestAudioInput?
     private var testing: Bool { agentTest != .disabled }
     private var automatic: Bool { testing || once || CommandLine.arguments.contains("--demo-fastpath") }
 
@@ -35,6 +37,18 @@ final class MenuController: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Before anything touches `app`: with a recording, no app instance may hold the real microphone.
+        if case let .enabled(options) = agentTest, let audio = options.audio {
+            do {
+                recording = AgentTestAudioInput(recording: try AgentTestWAV.load(audio.file))
+            } catch {
+                AgentTestRunner.reportError("\(error)", options: options)
+                return
+            }
+            appOverride = AppComposition(
+                stateChanged: { [weak self] state in self?.updateIcon(state) },
+                activated: {}, recording: recording)
+        }
         Task { await app.startInstalledApplications() }
         Task(priority: .utility) { await app.warmSpeechCacheIfNeeded() }
         let menu = NSMenu()
@@ -84,14 +98,15 @@ final class MenuController: NSObject, NSApplicationDelegate {
                         activated: { [weak self] in self?.toggleListening() },
                         secrets: secrets,
                         transport: limited,
-                        usesTestKeys: true)
+                        usesTestKeys: true,
+                        recording: recording)
                 } catch {
                     AgentTestRunner.reportError("keys file: \(error)", options: options)
                     return
                 }
             }
             let runner = AgentTestRunner(options: options, app: app, paidCallTransport: paidTransport,
-                                         front: agentTestFront)
+                                         front: agentTestFront, recording: recording)
             agentTestRunner = runner
             Task { await runner.run() }
         } else if case let .invalid(message) = agentTest {

@@ -35,8 +35,9 @@ final class AgentTestRunner {
     }
 
     init(options: AgentTestOptions, app: AppComposition, paidCallTransport: PaidCallLimitedTransport? = nil,
-         front: AgentTestFrontApplication? = nil) {
-        let host = AppAgentTestHost(options: options, app: app, paidCallTransport: paidCallTransport, front: front)
+         front: AgentTestFrontApplication? = nil, recording: AgentTestAudioInput? = nil) {
+        let host = AppAgentTestHost(options: options, app: app, paidCallTransport: paidCallTransport, front: front,
+                                    recording: recording)
         driver = AgentTestDriver(options: options, host: host)
     }
 
@@ -98,7 +99,11 @@ final class AgentTestRunner {
 }
 
 @MainActor
-private final class AppAgentTestHost: AgentTestHost {
+private final class AppAgentTestHost: AgentTestHost, AgentTestVoiceSurface {
+    private let recording: AgentTestAudioInput?
+    private var timeline = AgentTestVoiceTimeline()
+    private var pillFailure: String?
+    private var stopped = false
     private let options: AgentTestOptions
     private let app: AppComposition
     private let paidCallTransport: PaidCallLimitedTransport?
@@ -106,7 +111,8 @@ private final class AppAgentTestHost: AgentTestHost {
     private let screen = ScreenCaptureKitSource()
 
     init(options: AgentTestOptions, app: AppComposition, paidCallTransport: PaidCallLimitedTransport?,
-         front: AgentTestFrontApplication?) {
+         front: AgentTestFrontApplication?, recording: AgentTestAudioInput?) {
+        self.recording = recording
         self.options = options
         self.app = app
         self.paidCallTransport = paidCallTransport
@@ -152,13 +158,74 @@ private final class AppAgentTestHost: AgentTestHost {
                 let outcome = await front.restore()
                 print("Versailles agent test: front app \(outcome.rawValue)")
             })
+        if let audio = options.audio, let recording {
+            return await runRecording(audio, recording, hooks: hooks)
+        }
         let succeeded = await app.runInvocationForAgentTest(command, hooks: hooks)
         return AgentTestTurnOutcome(succeeded: succeeded, notice: app.model.notice)
     }
 
     func stop() async {
+        stopped = true
         app.stop()
+        if recording != nil { await app.interruptRecordingTest() }
     }
+
+    // MARK: - Recorded audio
+
+    private func runRecording(_ audio: AgentTestAudioOptions, _ input: AgentTestAudioInput,
+                              hooks typed: AppComposition.AgentTestHooks) async -> AgentTestTurnOutcome {
+        // A scripted run skips the settings load, and the chosen voice comes from them.
+        if typed.registry != nil { await app.model.load() }
+        var hooks = typed
+        hooks.event = { [weak self] event in
+            self?.timeline.record(event, atMs: input.positionMs)
+            await typed.event(event)
+        }
+        hooks.timing = { [weak self] timing in
+            self?.timeline.record(timing, atMs: input.positionMs)
+            await typed.timing(timing)
+        }
+        hooks.voice = { [weak self] voice in
+            RecordedVoice(base: voice) { transcript in
+                self?.timeline.heard(transcript.text, isFinal: transcript.isFinal, atMs: input.positionMs)
+                print("audio heard t=\(input.positionMs) \(transcript.isFinal ? "final" : "partial"): \(transcript.text)")
+            }
+        }
+        hooks.failure = { [weak self] in self?.pillFailure = $0 }
+        if let problem = await app.prepareRecordingTest(hooks) {
+            return AgentTestTurnOutcome(succeeded: false, notice: problem)
+        }
+        var opened = false
+        do {
+            opened = try await AgentTestVoiceScript(options: audio, input: input).run(on: self)
+        } catch {
+            pillFailure = "the recorded run was interrupted"
+        }
+        await app.endRecordingTest()
+        for line in await audioReport()?.summary ?? [] { print(line) }
+        let notice = pillFailure
+            ?? (!opened ? "the microphone never opened" : timeline.routed ? nil : "no request was routed")
+        return AgentTestTurnOutcome(succeeded: notice == nil, notice: notice)
+    }
+
+    func audioReport() async -> AgentTestAudioReport? {
+        guard let audio = options.audio, let recording else { return nil }
+        return timeline.report(options: audio, recording: recording.recording, microphone: recording.openedSpans)
+    }
+
+    func extraTimeout() async -> Duration {
+        guard let audio = options.audio, let recording else { return .zero }
+        // The recording itself, plus the app list and the recognizer load before it starts.
+        return .milliseconds(recording.recording.durationMs) + audio.releaseAfter + .seconds(20)
+    }
+
+    func pressShortcut() { if !stopped { app.pressShortcutForTest() } }
+    func releaseShortcut() { app.releaseShortcutForTest() }
+    func openByTap() { if !stopped { app.toggleInvocation() } }
+    var isIdle: Bool { app.recordingTestIsIdle }
+    func isQuiet() async -> Bool { await app.recordingTestIsQuiet() }
+    func close() { app.closeRecordingTestPill() }
 
     func journalEntries() async -> [JournalEntry] {
         await app.journalEntries()
@@ -179,4 +246,33 @@ private final class AppAgentTestHost: AgentTestHost {
     func terminate(exitCode: Int32) async {
         NSApp.terminate(nil)
     }
+}
+
+/// The pill's voice, unchanged, with every partial and final noted on the way.
+private struct RecordedVoice: InvocationVoiceControlling {
+    let base: any InvocationVoiceControlling
+    let heard: @MainActor @Sendable (Transcript) -> Void
+
+    var events: AsyncStream<VoiceEvent> {
+        let (events, copied) = AsyncStream<VoiceEvent>.makeStream()
+        let forwarding = Task { [source = base.events, heard] in
+            for await event in source {
+                if case let .transcript(transcript) = event { await heard(transcript) }
+                copied.yield(event)
+            }
+            copied.finish()
+        }
+        copied.onTermination = { _ in forwarding.cancel() }
+        return events
+    }
+
+    var errors: AsyncStream<VersaillesError> { base.errors }
+    var level: AsyncStream<Float> { base.level }
+    var isListeningNow: Bool { get async { await base.isListeningNow } }
+    func startListening(locale: String, format: AudioFormat) async throws {
+        try await base.startListening(locale: locale, format: format)
+    }
+    func stopListening() async { await base.stopListening() }
+    func setManualEndpointing(_ manual: Bool) async { await base.setManualEndpointing(manual) }
+    func finishUtterance() async { await base.finishUtterance() }
 }

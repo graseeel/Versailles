@@ -18,14 +18,14 @@ B=$HOME/.versailles-build/planner-quality/out/Products/Release/planner-quality
 $B --dry-run                                     # confere telas e gabarito, sem chamar o modelo
 $B --show cut-checkout [--image /tmp/x.jpg]      # o pedido de um caso, como o modelo recebe
 $B --time                                        # quanto custa montar o pedido
-scripts/with-keys.sh $B --half A --show-failures --out ~/versailles-data/r.jsonl
+scripts/with-keys.sh $B --half A --show-failures --out /tmp/r.jsonl
 scripts/with-keys.sh $B --budgets 1,1.5,2.5      # limites de elementos (múltiplos do padrão), intercalados
-$B --emit ~/versailles-data/base.json            # rode no build antigo…
-scripts/with-keys.sh $B --baseline-requests ~/versailles-data/base.json   # …e compare no novo, intercalado
-scripts/with-keys.sh $B --baseline-requests ~/versailles-data/base.json --baseline-once   # a base só uma vez por pedido
+$B --emit /tmp/base.json            # rode no build antigo…
+scripts/with-keys.sh $B --baseline-requests /tmp/base.json   # …e compare no novo, intercalado
+scripts/with-keys.sh $B --baseline-requests /tmp/base.json --baseline-once   # a base só uma vez por pedido
 scripts/with-keys.sh $B --half A --variants before,app   # formas do pedido, intercaladas
 scripts/with-keys.sh $B --compare-system texto-antigo.txt   # só o texto do sistema
-$B --regrade ~/versailles-data/r.jsonl           # corrige de novo, sem chamar o modelo
+$B --regrade /tmp/r.jsonl           # corrige de novo, sem chamar o modelo
 ```
 
 Outras opções: `--only id1,id2`, `--reps N` (3), `--max-calls N` (700), `--model`, `--dump-system`.

@@ -1,0 +1,23 @@
+# Invocação pelo atalho único
+
+O atalho (ou "Digitar comando…") abre um painel onde a pessoa fala ou digita. A lógica é a `InvocationSession` (`Sources/VersaillesRuntime/Invocation/`), uma `struct` pura e síncrona: recebe eventos e devolve efeitos. Sem actor nem `sleep`, não há reentrância em corridas do mesmo instante.
+
+## Estados
+
+`idle → ready → voice | text → submitting → closed(motivo)`
+
+- Abre em `ready` com o microfone ligado; com voz pulada no onboarding ou modo só texto, abre direto em `text` sem nunca pedir o microfone.
+- `voice`: começou a fala; o fim de turno envia.
+- **Digitar sempre vence:** tecla ou mudança no texto descarta o áudio, fecha o microfone e passa a `text`. Um `textChanged("")` inicial é ignorado, para a montagem do campo não desligar o microfone.
+- Enter só envia texto não vazio, já sem espaços nas pontas.
+- Esc ou o atalho fecham de qualquer estado e cancelam o envio em andamento.
+- Sem entrada por 10 s, fecha (em `ready` e `text`). O prazo é conferido contra o relógio injetado, então um timer atrasado não fecha a sessão.
+
+## Ligação no app
+
+- `InvocationPanelController` traduz os eventos de voz, executa os efeitos e agenda o timeout só com o painel aberto.
+- É o único consumidor da voz nesse modo (`start(monitorVoice: false)`), para a transcrição final ser entregue uma única vez.
+- Voz e texto seguem pelo mesmo `SessionCoordinator` e pelas mesmas travas de segurança.
+- A janela aceita virar `key`; clique fora fecha e o foco volta ao app anterior.
+
+Falta validação manual com microfone e VoiceOver reais, e da volta do foco entre vários apps e monitores.

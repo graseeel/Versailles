@@ -16,7 +16,7 @@ Para gravar também o resumo em CSV, fora do repositório:
 ```sh
 swift run --package-path bench/NoiseBench \
   --scratch-path ~/.versailles-build/noise-bench \
-  noise-bench --csv ~/versailles-data/noise/noise.csv
+  noise-bench --csv /tmp/noise.csv
 ```
 
 `--help` mostra o uso resumido. O pacote aponta para `../..` em `Package.swift`, como `bench/LoopLatency`; ao copiar só `NoiseBench` para outro lugar, é preciso manter essa relação com a raiz do Versailles.

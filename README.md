@@ -12,7 +12,10 @@ keys or subscriptions. It is written in Swift 6.
 ## What it does today
 
 - **Voice or text.** Hold ⌥Space to talk, or tap it to type. Optionally, call it
-  by name ("Versailles, open YouTube").
+  by name ("Versailles, open YouTube"). It can hear you over music your Mac is
+  playing through speakers. It also turns that sound down while you hold the
+  shortcut, or speak after calling its name (not with headphones). You can
+  switch this off in Settings › Voice.
 - **Acts on the screen.** Opens and closes apps, clicks, types, scrolls and
   works through requests with several steps.
 - **Browser.** Opens sites by name, switches tabs, and searches YouTube, Google,
@@ -82,7 +85,7 @@ in System Settings.
 | Permission | Why | Required |
 |---|---|---|
 | Accessibility | Read what is on screen and act on it | Yes |
-| Screen & System Audio Recording | See images on the screen | No. Without it, the app only knows the text and buttons that apps report |
+| Screen & System Audio Recording | See images on the screen, and take the sound your Mac plays out of the microphone | No. Without it, the app only knows the text and buttons that apps report, and music on the speakers can cover your voice |
 | Input Monitoring | Notice when you take over | Yes |
 | Microphone, Speech Recognition | Voice | Only for voice |
 
@@ -97,12 +100,18 @@ in System Settings.
 - **Listening for the name is off by default.** When on, the microphone stays
   open (macOS shows the orange dot) and audio is checked on the Mac until you
   call.
+- **The Mac's sound cleans the microphone.** With the microphone open (also
+  while it waits for its name) and another app playing through a speaker, the
+  app captures the Mac's sound too. It stays in memory: it is not saved to a file
+  or sent anywhere. macOS shows its recording sign meanwhile.
 - **Browser history** is read locally to open sites by name. You can turn this
   off in Settings.
 
 ## Not there yet
 
 - Windows and Linux. Parts of the code are portable, but there is no app.
+- A TV, another device or people talking nearby can still confuse it. It only
+  removes sound that comes from this Mac.
 - The MCP server (`versailles-mcp`) is only a placeholder.
 
 ## Documentation

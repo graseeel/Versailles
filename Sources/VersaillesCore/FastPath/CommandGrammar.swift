@@ -676,6 +676,11 @@ public struct CommandGrammar: Sendable {
         return (SearchSites.site(named: name)?.home ?? historySite(named: name)).map(Action.openURL)
     }
 
+    /// The home page of the site a tab's asked name is, by the table or the browser's history; nil when it is none.
+    func tabSite(_ words: [String]) -> URL? {
+        SearchSites.site(named: words)?.home ?? historySite(named: words)
+    }
+
     /// Whether `words` could be a site's name in the browser's history, once it is read: "o X", "o site do X".
     func couldNameASite(_ words: [String]) -> Bool {
         var name = openedName(words)

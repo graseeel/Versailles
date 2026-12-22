@@ -597,3 +597,10 @@ private func approvedField(frame: Rect = Rect(x: 100, y: 220, width: 120, height
     field.app = nil
     #expect(AXTextInsertionPolicy.focusMismatch(approved: field, live: field, livePID: 42) == "application")
 }
+
+/// Browsers and file windows give a tab as a radio button of the tab subrole: it is a tab, not an option to pick.
+@Test func aRadioButtonOfTheTabSubroleIsATab() {
+    #expect(AccessibilityRoleMapper.role(rawRole: "AXRadioButton", subrole: "AXTabButton") == .tab)
+    #expect(AccessibilityRoleMapper.role(rawRole: "AXRadioButton", subrole: nil) == .radio)
+    #expect(AccessibilityRoleMapper.role(rawRole: "AXRadioButton") == .radio)
+}

@@ -5,7 +5,10 @@ import VersaillesPlatform
 
 /// Pure mapping between raw platform accessibility roles and the normalized Versailles roles.
 enum AccessibilityRoleMapper {
-    static func role(rawRole: String?) -> ElementRole {
+    /// `subrole` tells a tab from any other radio button: browsers and file windows give their tabs as
+    /// `AXRadioButton` of subrole `AXTabButton`.
+    static func role(rawRole: String?, subrole: String? = nil) -> ElementRole {
+        if subrole == "AXTabButton" { return .tab }
         switch rawRole {
         case "AXButton": return .button
         case "AXLink": return .link
@@ -206,7 +209,7 @@ enum AccessibilityTreePruner {
         let elements = selected.map { draft -> ScreenElement in
             ScreenElement(
                 id: draft.id,
-                role: AccessibilityRoleMapper.role(rawRole: draft.rawRole),
+                role: AccessibilityRoleMapper.role(rawRole: draft.rawRole, subrole: draft.subrole),
                 rawRole: draft.rawRole,
                 subrole: draft.subrole,
                 title: draft.title,
@@ -252,7 +255,7 @@ enum AccessibilityTreePruner {
            !AccessibilityRoleMapper.isInteractive(rawRole: draft.rawRole, actions: draft.actions) {
             return false
         }
-        let normalizedRole = AccessibilityRoleMapper.role(rawRole: draft.rawRole)
+        let normalizedRole = AccessibilityRoleMapper.role(rawRole: draft.rawRole, subrole: draft.subrole)
         if let roles = query.roles, !roles.contains(normalizedRole) {
             return false
         }

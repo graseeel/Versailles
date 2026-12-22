@@ -154,6 +154,14 @@ public struct FastPathEngine: Sendable {
             || MediaCommands.startsWithIntent(words: TextNormalizer.words(Self.stripRequestLeadIns(joinedAfter)))
             // "mais" right after a scroll scrolls again.
             || (lastActionLine?.hasPrefix("scroll ") == true && CommandGrammar.moreScrollPhrases.contains(joinedAfter))
+            // "aba anterior", "a quarta aba", "passa pra próxima aba"; "anterior" or "mais uma" right after a change
+            // of tab. With no last action known (the open window's first look), "anterior" alone is let through.
+            || tabCommand(joinedAfter).map { command in
+                TabCommands.startsAsRequest(words: TextNormalizer.words(Self.stripRequestLeadIns(joinedAfter)), command: command)
+            } == true
+            || (TabCommands.isSwitchLine(lastActionLine)
+                && TabCommands.isFollowUp(words: TextNormalizer.words(Self.stripRequestLeadIns(joinedAfter))))
+            || (lastActionLine == nil && (joinedAfter == "anterior" || joinedAfter == "a anterior"))
         )
         let addressed = stripped.hasWakeWord || called || (sessionOpen && commandShaped)
         // A bare wake word followed by a long declarative is not a command to
@@ -193,6 +201,10 @@ public struct FastPathEngine: Sendable {
 
         // 3) Grammar (§3). Composite -> planner (multiple dependent steps).
         let bodyNormalized = Self.stripRequestLeadIns(joinedAfter)
+        // "próxima aba" is keys alone; "aba 4" and "a aba do X" are resolved on the tab strip by the caller.
+        if let decision = tabDecision(bodyNormalized, wake: stripped.hasWakeWord, lastActionLine: lastActionLine) {
+            return decision
+        }
         // "cria uma nota", "nota nova", "nova aba", "create a document": one new, empty item in the app in front.
         // With a title the request also writes, which is not this instant step.
         if let item = NewItemRequest.match(ArraySlice(TextNormalizer.words(bodyNormalized))), item.title == nil,
@@ -339,6 +351,28 @@ public struct FastPathEngine: Sendable {
     /// the engine itself is stateless, this keeps the API stable for Phase 2.
     public func noteTurnEnded(addressed: Bool, at date: Date) {
         _ = addressed; _ = date
+    }
+
+    // MARK: - tabs
+
+    private func tabCommand(_ joined: String) -> TabCommands.Command? {
+        TabCommands.parse(words: TextNormalizer.words(Self.stripRequestLeadIns(joined)), site: grammar.tabSite)
+    }
+
+    private func tabDecision(_ body: String, wake: Bool, lastActionLine: String?) -> FastPathDecision? {
+        let local = wake ? FastPathReason.wakeWord : FastPathReason.openSessionCommand
+        func decision(_ actions: [Action], intent: ScreenIntent? = nil) -> FastPathDecision {
+            FastPathDecision(addressed: true, stop: false, route: .local, actions: actions, reason: local, intent: intent)
+        }
+        if let offset = TabCommands.followUp(words: TextNormalizer.words(body), lastActionLine: lastActionLine) {
+            return decision(TabCommands.actions(offset: offset))
+        }
+        switch tabCommand(body) {
+        case let .step(offset): return decision(TabCommands.actions(offset: offset))
+        case let .select(target): return decision([], intent: .tab(target))
+        case let .close(name): return decision([], intent: .closeTab(name: name))
+        case nil: return nil
+        }
     }
 
     // MARK: - heuristics

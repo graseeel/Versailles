@@ -297,7 +297,8 @@ public enum ScrollFollowUp {
         scrolledAt: ContinuousClock.Instant?,
         now: ContinuousClock.Instant
     ) -> String? {
-        guard let line, line.hasPrefix("scroll "), let scrolledAt else { return nil }
+        // A change of tab is followed up the same way ("próxima", "próxima").
+        guard let line, line.hasPrefix("scroll ") || TabCommands.isSwitchLine(line), let scrolledAt else { return nil }
         let elapsed = scrolledAt.duration(to: now)
         return elapsed >= .zero && elapsed <= window ? line : nil
     }

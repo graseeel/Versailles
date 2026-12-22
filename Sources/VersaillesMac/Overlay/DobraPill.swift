@@ -232,7 +232,7 @@ struct DobraPill: View {
                 } else {
                     Spacer(minLength: 0)
                 }
-            } else if state == .error, let detail {
+            } else if state == .error || NotchOverlay.isQuestion(state, detail), let detail {
                 Text(verbatim: detail)
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(palette.primaryText)

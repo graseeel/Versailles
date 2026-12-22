@@ -32,6 +32,9 @@ struct RefusalReadableHoldTests {
     }
 
     @Test func statesWithoutWordsOrThatAreNotEndingsAreNotHeld() {
+        // A question asked back stays as long as an error, with the neutral icon.
+        #expect(NotchOverlay.readableHold(for: .interrupted, detail: "Qual nota você quer apagar?") == NotchOverlay.errorReadableDuration)
+        #expect(!NotchOverlay.isQuestion(.error, "Qual nota?") && !NotchOverlay.isQuestion(.interrupted, "Não posso."))
         #expect(NotchOverlay.readableHold(for: .interrupted, detail: nil) == nil)
         #expect(NotchOverlay.readableHold(for: .interrupted, detail: "  ") == nil)
         #expect(NotchOverlay.readableHold(for: .thinking, detail: "Aperte Esc de novo para parar") == nil)

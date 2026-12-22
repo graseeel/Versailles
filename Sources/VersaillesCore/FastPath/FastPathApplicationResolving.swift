@@ -40,6 +40,10 @@ public protocol FastPathApplicationResolving: Sendable {
     /// Whether the app is running now; nil when the platform does not say. Closing an app that is not running
     /// must not open it.
     func isApplicationRunning(bundleID: String) -> Bool?
+    /// The installed application whose whole name (or spoken alias) is `name`, whatever the case and the accents:
+    /// never a prefix, a part or a near miss. For finding names inside a sentence, where a tolerant match would turn
+    /// common words into apps.
+    func application(wholeNamed name: String) -> FastPathApplication?
 }
 
 public extension FastPathApplicationResolving {
@@ -50,6 +54,7 @@ public extension FastPathApplicationResolving {
     func defaultBrowser() -> FastPathApplication? { nil }
     func knownSite(named name: String) -> URL? { nil }
     func isApplicationRunning(bundleID: String) -> Bool? { nil }
+    func application(wholeNamed name: String) -> FastPathApplication? { resolveExactApplication(named: name) }
 }
 
 /// `base`, plus the system's default web browser and the sites its history knows, which only the platform can read.
@@ -96,4 +101,5 @@ public struct DefaultBrowserApplicationResolver: FastPathApplicationResolving {
     public func similarApplications(to name: String) -> [FastPathApplication] { base.similarApplications(to: name) }
     public func isApplicationNameContinued(_ name: String) -> Bool? { base.isApplicationNameContinued(name) }
     public func tiedApplications(for name: String) -> [FastPathApplication] { base.tiedApplications(for: name) }
+    public func application(wholeNamed name: String) -> FastPathApplication? { base.application(wholeNamed: name) }
 }

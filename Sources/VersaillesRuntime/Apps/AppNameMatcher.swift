@@ -162,6 +162,16 @@ public struct AppNameMatcher: Sendable {
         return nil
     }
 
+    /// The app whose whole name or alias is `input`, whatever the case and the accents; nil for a prefix, a part or a
+    /// near miss, which `match` accepts.
+    public func matchWhole(_ input: String) -> InstalledApp? {
+        let query = Self.normalize(input)
+        guard !query.isEmpty,
+              aliases[query] != nil || indexedApps.contains(where: { $0.normalizedNames.contains(query) }) else { return nil }
+        // The alias and whole-name tiers of `lookup` come before the tolerant ones and settle it.
+        return match(input)
+    }
+
     /// The installed apps that answer equally well to `input` when `match` found none for that reason alone: the
     /// name is the start (or one whole word, or the same letters) of several apps' names and nothing sets one
     /// above the others ("System" for "System Settings" and "System Information"). Empty when `match` found an

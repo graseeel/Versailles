@@ -1,3 +1,4 @@
+import AppKit
 import AVFoundation
 import Foundation
 import os
@@ -12,10 +13,16 @@ public struct RoutingServices: Sendable {
     public let fastPath: FastPathEngine
     public let prompt = PlannerPromptBuilder()
     public let parser = StreamingPlanParser()
+    private let citedApplications: CitedApplicationFinder?
 
     public init(registry: ProviderRegistry,
                 applications: (any FastPathApplicationResolving)? = nil) {
         self.registry = registry
+        citedApplications = applications.map {
+            CitedApplicationFinder(applications: $0, openBundleIDs: {
+                Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
+            })
+        }
         var config = FastPathConfig.default
         config.appAliases["calculadora"] = "com.apple.calculator"
         config.appAliases["calculator"] = "com.apple.calculator"
@@ -65,6 +72,8 @@ public struct RoutingServices: Sendable {
         engine.onSpeculation = { event in ShortcutTrace.log(event.logLine, category: "router") }
         // Screen commands ("tela cheia"): the menu step presses the front app's menu item by title. One line each.
         engine.menuCommand = AXMenuCommand()
+        // The planner is told which of the apps named in the request exist here and whether they are open.
+        engine.citedApplications = citedApplications
         engine.onScreenIntent = { report in ShortcutTrace.log(report.logLine, category: "router") }
         // Off unless `Versailles.debug.logTranscripts` is set on this Mac: the text the grammar and the planner read.
         engine.onStageText = { stage, text in ShortcutTrace.transcripts.record(stage, text) }

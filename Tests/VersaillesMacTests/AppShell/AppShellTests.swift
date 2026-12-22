@@ -1062,6 +1062,7 @@ struct AppShellTests {
         let box = Rect(x: 0.125, y: 0.5, width: 0.25, height: 0.5)
         let decision = FakeDecisionProvider(answers: [
             "addressed": .noul(1), "route": .choice(key: "local_command", scores: [:]),
+            "target_visible": .noul(0.97),
             "target_box": .box(box, confidence: 1)
         ], capabilities: [.decisionChoice, .decisionNoul, .imageInput, .decisionBox])
         await services.registry.register(decision, priority: 1)
@@ -1106,6 +1107,7 @@ struct AppShellTests {
         let services = RoutingServices(registry: ProviderRegistry())
         let decision = FakeDecisionProvider(answers: [
             "addressed": .noul(1), "route": .choice(key: "local_command", scores: [:]),
+            "target_visible": .noul(0.97),
             "target_box": .box(box, confidence: 1),
         ], capabilities: [.decisionChoice, .decisionNoul, .imageInput, .decisionBox])
         await services.registry.register(decision, priority: 1)

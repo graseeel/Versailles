@@ -2130,11 +2130,12 @@ public actor SessionCoordinator {
                     }
                 } else {
                     launchDetachedTeardownIfActive(generation: generation)
-                    // No microphone to reopen (text mode, voice off): the question is written on the pill like an
-                    // error, which the pill holds readable before it goes back to idle.
+                    // No microphone to reopen (text mode, voice off): the question is written on the pill, which
+                    // holds it readable before it goes back to idle. A question is no failure: no error icon and
+                    // nothing to try again.
                     // (It was already spoken when it was asked.)
                     if let askedQuestion {
-                        await presentNotice(askedQuestion, generation: generation, state: .error, speak: false)
+                        await presentNotice(askedQuestion, generation: generation, state: .interrupted, speak: false)
                     }
                     guard canContinueGeneration(generation) else { return }
                     await transition(to: .idle, detail: nil, expectedGeneration: generation)

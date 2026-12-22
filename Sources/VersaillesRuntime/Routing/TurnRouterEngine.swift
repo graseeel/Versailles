@@ -77,6 +77,8 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
     public var menuCommand: (any MenuCommandPressing)?
     /// How long the menu step may take before the fallback key runs.
     public var menuCommandTimeout: Duration = .milliseconds(150)
+    /// Finds the apps of this Mac that a request names, for the planner's prompt. Nil: the prompt says nothing of them.
+    public var citedApplications: CitedApplicationFinder?
     /// Told how each screen command closed (`ScreenIntentReport.logLine`): kinds, counts and times, never words.
     public var onScreenIntent: (@Sendable (ScreenIntentReport) -> Void)?
     /// Told the text each stage reads (the grammar, the planner), for the opt-in local transcript log
@@ -457,7 +459,8 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
                 snapshot: snapshot,
                 screenImage: plannerScreenImage(screenImage, for: partial, on: snapshot),
                 actionHistory: context.actionHistory,
-                canTurnThinkingOff: generator?.canTurnThinkingOff ?? false
+                canTurnThinkingOff: generator?.canTurnThinkingOff ?? false,
+                citedApplications: cited(in: partial, on: snapshot)
             )
             return .probableRoute(
                 PreparedRoute(
@@ -571,6 +574,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
 
         let outcome = decisionBatchBuilder.steps(
             from: response,
+            requestText: transcript.text,
             snapshot: snapshot,
             screenImageFrameInPoints: screenImageFrameInPoints,
             snapshotGeneration: context.snapshotGeneration,
@@ -716,7 +720,8 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
                 snapshot: snapshot,
                 screenImage: image,
                 actionHistory: context.actionHistory,
-                canTurnThinkingOff: generator?.canTurnThinkingOff ?? false
+                canTurnThinkingOff: generator?.canTurnThinkingOff ?? false,
+                citedApplications: cited(in: transcript, on: snapshot)
             )
             metrics.plannerPromptDuration = promptStarted.duration(to: clock.now)
         }
@@ -727,6 +732,10 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
             snapshotGeneration: context.snapshotGeneration,
             metrics: &metrics, started: started, clock: clock
         )
+    }
+
+    private func cited(in transcript: Transcript, on snapshot: AccessibilitySnapshot) -> [CitedApplication] {
+        citedApplications?.cited(in: transcript.text, front: snapshot.app) ?? []
     }
 
     /// The request text as the planner's prompt carries it (after its privacy redaction), for `onStageText`.
@@ -1175,7 +1184,7 @@ extension TurnRouterEngine: TurnRouter {
         // history says is done (a second new note), measured on 21/12/2026.
         let request = plannerPromptBuilder.makeRequest(
             transcript: transcript, snapshot: snapshot, screenImage: image, actionHistory: context.history,
-            note: context.plannerNote
+            note: context.plannerNote, citedApplications: cited(in: transcript, on: snapshot)
         )
         let parser = planParser.answering(request, imageFrameInPoints: context.screenImageFrameInPoints)
         return parser.parse(
@@ -1227,7 +1236,8 @@ extension TurnRouterEngine: TurnRouter {
                 request = plannerPromptBuilder.makeRequest(
                     transcript: transcript, snapshot: snapshot,
                     screenImage: plannerScreenImage(context.screenImage, for: transcript, on: snapshot),
-                    actionHistory: context.history, canTurnThinkingOff: generator.canTurnThinkingOff
+                    actionHistory: context.history, canTurnThinkingOff: generator.canTurnThinkingOff,
+                    citedApplications: cited(in: transcript, on: snapshot)
                 )
             }
             // A draft adopted by the turn is its first try: late, it earns the turn's one new try.

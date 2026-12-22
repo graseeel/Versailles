@@ -307,6 +307,7 @@ struct TurnRouterDecisionTests {
         let provider = FaithfulDecisionProvider(answers: [
             "addressed": .noul(0.99),
             "route": .choice(key: "local_command", scores: ["local_command": 0.9]),
+            "target_visible": .noul(0.97),
             "target_box": .box(Rect(x: 0.1, y: 0.2, width: 0.2, height: 0.1), confidence: 0.9),
         ])
         let router = TurnRouterEngine(decisionProvider: provider)
@@ -347,6 +348,7 @@ struct TurnRouterDecisionTests {
         let provider = FaithfulDecisionProvider(answers: [
             "addressed": .noul(0.99),
             "route": .choice(key: "local_command", scores: ["local_command": 0.9]),
+            "target_visible": .noul(0.97),
             "target_box": .box(Rect(x: 0.4, y: 0.4, width: 0.2, height: 0.2), confidence: 0.9),
         ])
         let router = TurnRouterEngine(decisionProvider: provider)
@@ -375,6 +377,7 @@ struct TurnRouterDecisionTests {
         let provider = FaithfulDecisionProvider(answers: [
             "addressed": .noul(0.99),
             "route": .choice(key: "local_command", scores: ["local_command": 0.9]),
+            "target_visible": .noul(0.97),
             "target_box": .box(Rect(x: 0.2, y: 0.45, width: 0.1, height: 0.1), confidence: 0.9),
         ])
         let router = TurnRouterEngine(decisionProvider: provider)
@@ -400,6 +403,7 @@ struct TurnRouterDecisionTests {
         let provider = FaithfulDecisionProvider(answers: [
             "addressed": .noul(0.99),
             "route": .choice(key: "local_command", scores: ["local_command": 0.9]),
+            "target_visible": .noul(0.97),
             "target_box": .box(Rect(x: 0.1, y: 0.2, width: 0.2, height: 0.1), confidence: 0.9),
         ])
         let generator = FakeGeneratorProvider(events: [
@@ -426,6 +430,7 @@ struct TurnRouterDecisionTests {
         let provider = FaithfulDecisionProvider(answers: [
             "addressed": .noul(0.99),
             "route": .choice(key: "local_command", scores: ["local_command": 0.9]),
+            "target_visible": .noul(0.97),
             "target_box": .box(Rect(x: .nan, y: 0.2, width: 0.2, height: 0.1), confidence: 0.9),
         ])
         let generator = FakeGeneratorProvider(events: [
@@ -711,6 +716,7 @@ struct TurnRouterDecisionTests {
         let provider = FaithfulDecisionProvider(answers: [
             "addressed": .noul(0.65), // below 0.7 threshold, above hardcoded 0.5 (RT5)
             "route": .choice(key: "local_command", scores: ["local_command": 0.9]),
+            "target_visible": .noul(0.97),
             "target_box": .box(Rect(x: 0.1, y: 0.2, width: 0.2, height: 0.1), confidence: 0.9),
         ])
         let router = TurnRouterEngine(
@@ -789,6 +795,7 @@ struct TurnRouterDecisionTests {
             answers: [
                 "addressed": .noul(0.99),
                 "route": .choice(key: "local_command", scores: ["local_command": 0.9]),
+                "target_visible": .noul(0.97),
                 "target_box": .box(Rect(x: 0.4, y: 0.4, width: 0.2, height: 0.2), confidence: 0.9),
             ],
             usage: DecisionUsage(model: "gated", latency: .zero)
@@ -1060,6 +1067,7 @@ struct TurnRouterDecisionTests {
         let provider = FaithfulDecisionProvider(answers: [
             "addressed": .noul(0.99),
             "route": .choice(key: "local_command", scores: ["local_command": 0.9]),
+            "target_visible": .noul(0.97),
             "target_box": .box(Rect(x: 0.2, y: 0.3, width: 0.2, height: 0.1), confidence: 0.85),
         ])
         let generator = FakeGeneratorProvider(events: [
@@ -1092,6 +1100,7 @@ struct TurnRouterDecisionTests {
         let provider = FaithfulDecisionProvider(answers: [
             "addressed": .noul(0.99),
             "route": .choice(key: "local_command", scores: ["local_command": 0.9]),
+            "target_visible": .noul(0.97),
             "target_box": .box(Rect(x: 0.4, y: 0.4, width: 0.2, height: 0.2), confidence: 0.9),
         ])
         let portRouter: any TurnRouter = TurnRouterEngine(decisionProvider: provider)
@@ -1130,6 +1139,7 @@ struct TurnRouterDecisionTests {
             answers: [
                 "addressed": .noul(0.99),
                 "route": .choice(key: "local_command", scores: ["local_command": 0.9]),
+                "target_visible": .noul(0.97),
                 "target_box": .box(Rect(x: 0.4, y: 0.4, width: 0.2, height: 0.2), confidence: 0.9),
             ],
             usage: DecisionUsage(model: "jev-1.16.0", latency: .zero)

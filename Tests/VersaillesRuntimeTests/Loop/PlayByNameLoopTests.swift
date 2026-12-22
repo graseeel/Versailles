@@ -94,8 +94,8 @@ private actor Router: TurnRouter, ScreenlessRouting {
     private let engine = TurnRouterEngine()
     private(set) var notes: [String?] = []
 
-    nonisolated func needsNoScreen(_ transcript: Transcript, context: RoutingContext) -> Bool {
-        engine.needsNoScreen(transcript, context: context)
+    nonisolated func screenNeed(_ transcript: Transcript, context: RoutingContext) -> ScreenNeed {
+        engine.screenNeed(transcript, context: context)
     }
     func warmUp() async {}
     func speculate(transcript: Transcript, context: RoutingContext) async -> PreparedRoute? { nil }

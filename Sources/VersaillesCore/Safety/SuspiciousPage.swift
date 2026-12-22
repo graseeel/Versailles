@@ -37,7 +37,8 @@ public struct ScreenDocument: Hashable, Sendable {
 /// it (scroll, wait, moving the pointer) is not acting. Leaving it is not acting on it either: opening another
 /// app or address follows `SuspiciousScreenTextPolicy` (a question for an app the person named), and so do the
 /// application's own commands that leave the page (new tab, new window, close the tab, back, forward). The system's
-/// volume and media keys do not reach the page at all.
+/// volume and media keys do not reach the page at all. Another tab, a scroll or an end of the page asked for in the person's own
+/// words, read by the local grammar with no model, is not held either (22/12/2026): the loop tells it apart.
 public enum SuspiciousPagePolicy {
     /// Shown and spoken when a step on a page with suspicious instructions is refused.
     public static var refusal: String { SuspiciousScreenTextPolicy.refusal }

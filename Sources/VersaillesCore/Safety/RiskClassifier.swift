@@ -53,7 +53,13 @@ public enum RiskClassifier {
                     || isOwnShortcutInOpenedApplication(combo, step: step, target: context.target) else { return false }
             return context.target.app != nil && !context.target.isShellSurface
         }()
-        if SafetyTextAnalysis.requiresResolvedTarget(step.action), targetUnavailable, !frontApplicationShortcut {
+        // A media or volume key goes to no element: with nothing known to have the focus it is no riskier.
+        let systemKey: Bool = {
+            guard step.origin != .untrusted, case let .press(combo) = step.action else { return false }
+            return combo.modifiers.isEmpty && KeyName(rawValue: combo.key)?.isSystemKey == true
+        }()
+        if SafetyTextAnalysis.requiresResolvedTarget(step.action), targetUnavailable, !frontApplicationShortcut,
+           !systemKey {
             if SafetyTextAnalysis.isFocusedKeyboardAction(step.action), context.target.element == nil {
                 // R1: typing or pressing keys when the focused target cannot be resolved must never
                 // degrade to confirm(medium); elevate to high risk with unknown target.
@@ -364,6 +370,8 @@ public enum RiskClassifier {
         context: SafetyContext,
         policy: SafetyPolicy
     ) -> (RiskLevel, [SafetyReason]) {
+        // A media or volume key types nothing, in a terminal too.
+        if combo.modifiers.isEmpty, KeyName(rawValue: combo.key)?.isSystemKey == true { return (.low, []) }
         // Individual keypresses can compose a shell command just like typeText fragments.
         // Evaluate the reconstructed final line before falling back to key-specific rules.
         if context.target.isShellSurface {

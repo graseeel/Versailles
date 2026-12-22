@@ -36,7 +36,8 @@ enum MediaCommands {
     static func intent(words input: [String]) -> ScreenIntent? {
         let words = trimmingSoftTail(expandingFullScreen(input))
         guard !words.isEmpty else { return nil }
-        return continuousScroll(words) ?? fullScreen(words) ?? leaveMedia(words) ?? media(words) ?? seek(words)
+        return continuousScroll(words) ?? fullScreen(words) ?? leaveMedia(words) ?? media(words)
+            ?? volume(words) ?? track(words) ?? skip(words) ?? seek(words)
     }
 
     static let pauseVerbs: Set<String> = ["pausa", "pausar", "pause", "para", "pare", "parar", "stop"]
@@ -165,6 +166,7 @@ enum MediaCommands {
             ["play", "it"], ["play", "again"],
         ]
         if barePlay.contains(words) { return .media(.play) }
+        if let pressed = playerButton(words) { return pressed }
         guard let verb = words.first, words.count >= 2, let last = words.last,
               mediaNouns.contains(last) || soundNouns.contains(last) else {
             return nil
@@ -173,6 +175,151 @@ enum MediaCommands {
         if pauseVerbs.contains(verb) { return .media(.pause) }
         if playVerbs.contains(verb) { return .media(.play) }
         return nil
+    }
+
+    /// "dá play na música", "aperta o pause no vídeo": the player's button said by its name.
+    private static func playerButton(_ words: [String]) -> ScreenIntent? {
+        guard let verb = words.first, ["da", "de", "aperta", "aperte", "press", "hit", "give"].contains(verb) else { return nil }
+        var rest = Array(words.dropFirst())
+        while let first = rest.first, ["o", "um", "no", "it", "a"].contains(first) { rest.removeFirst() }
+        guard let button = rest.first, ["play", "pause", "pausa"].contains(button) else { return nil }
+        rest.removeFirst()
+        if !rest.isEmpty {
+            guard ["na", "no", "em", "on", "in"].contains(rest[0]), let noun = rest.last,
+                  mediaNouns.contains(noun) || soundNouns.contains(noun),
+                  only(Array(rest.dropFirst().dropLast()), determiners) else { return nil }
+        }
+        return .media(button == "play" ? .play : .pause)
+    }
+
+    // MARK: Volume
+
+    private static let volumeUpVerbs: Set<String> = [
+        "aumenta", "aumentar", "aumente", "sobe", "subir", "suba", "raise", "increase",
+    ]
+    private static let volumeDownVerbs: Set<String> = [
+        "abaixa", "abaixar", "abaixe", "baixa", "baixar", "baixe", "diminui", "diminuir", "diminua", "reduz",
+        "reduzir", "reduza", "lower", "decrease",
+    ]
+    private static let volumeNouns: Set<String> = ["volume", "som", "audio", "sound"]
+    private static let volumeAmounts: Set<String> = [
+        "um", "pouco", "pouquinho", "mais", "muito", "bastante", "bem", "a", "bit", "little", "lot",
+    ]
+    private static let belonging: Set<String> = ["do", "da", "no", "na", "de", "of", "on"]
+
+    /// "aumenta o volume", "abaixa um pouco o som do vídeo", "volume up", "muta": the system's own keys. "muta a
+    /// conversa" and "muta o microfone" are about something else, and are no match.
+    private static func volume(_ words: [String]) -> ScreenIntent? {
+        if words == ["muta"] || words == ["mute"] || words == ["mutar"] { return .mute }
+        let muteObjects = volumeNouns.union(mediaNouns).union(determiners).union(belonging).union(["isso", "it"])
+        if let verb = words.first, ["muta", "mute", "mutar"].contains(verb), words.count >= 2,
+           only(Array(words.dropFirst()), muteObjects) {
+            return .mute
+        }
+        if let verb = words.first, ["tira", "tire", "desliga", "desligue"].contains(verb), words.contains("som"),
+           only(Array(words.dropFirst()), muteObjects) {
+            return .mute
+        }
+        if let verb = words.first, ["coloca", "coloque", "bota", "bote", "poe", "ponha", "deixa", "deixe"].contains(verb),
+           words.last == "mudo", words.dropLast().last == "no",
+           only(Array(words.dropFirst().dropLast(2)), muteObjects) {
+            return .mute
+        }
+        var rest = words
+        let up: Bool
+        if let verb = rest.first, volumeUpVerbs.contains(verb) || volumeDownVerbs.contains(verb) {
+            up = volumeUpVerbs.contains(verb)
+            rest.removeFirst()
+        } else {
+            // "volume up", "turn the volume down", "turn down the volume".
+            let directions = rest.filter { $0 == "up" || $0 == "down" }
+            guard directions.count == 1, rest.first == "volume" || rest.first == "turn" else { return nil }
+            up = directions[0] == "up"
+            rest.removeAll { $0 == "up" || $0 == "down" || $0 == "turn" }
+        }
+        guard let noun = rest.firstIndex(where: { volumeNouns.contains($0) }),
+              only(Array(rest[..<noun]), determiners.union(volumeAmounts)) else { return nil }
+        // "baixa o áudio" may be a download; "baixa o som" is not.
+        if ["baixa", "baixar", "baixe"].contains(words[0]), rest[noun] == "audio" { return nil }
+        let after = Array(rest[(noun + 1)...])
+        guard only(after, determiners.union(volumeAmounts).union(belonging).union(mediaNouns).union(["mac", "computador"]))
+        else { return nil }
+        let size = ["pouco", "pouquinho", "bit", "little"].contains(where: rest.contains) ? 1
+            : ["muito", "bastante", "bem", "lot"].contains(where: rest.contains) ? 4 : 2
+        return .volume(steps: up ? size : -size)
+    }
+
+    // MARK: Next and previous
+
+    private static let trackNouns: Set<String> = [
+        "video", "musica", "faixa", "cancao", "episodio", "filme", "podcast", "song", "track", "episode", "movie", "clip",
+    ]
+    private static let nextWords: Set<String> = ["proximo", "proxima", "next"]
+    private static let previousWords: Set<String> = ["anterior", "previous"]
+
+    /// "próximo vídeo", "próxima música", "anterior", "pula essa música". With a verb of going somewhere the media has
+    /// to be named: "vai para o próximo" is a step of whatever is on screen.
+    private static func track(_ words: [String]) -> ScreenIntent? {
+        let goes: Set<String> = ["vai", "va", "go", "volta", "volte", "voltar", "passa", "passar", "pula", "pular", "pule",
+                                 "skip", "coloca", "coloque", "bota", "bote", "poe", "ponha"]
+        let plays: Set<String> = ["toca", "toque", "play"]
+        var rest = words
+        var verb: String?
+        if let first = rest.first, goes.contains(first) || plays.contains(first) { verb = rest.removeFirst() }
+        while let first = rest.first, determiners.contains(first) || ["pra", "para", "pro", "to", "no", "na"].contains(first) {
+            rest.removeFirst()
+        }
+        func command(_ word: String) -> ScreenIntent? {
+            if nextWords.contains(word) { return .media(.next) }
+            return previousWords.contains(word) ? .media(.previous) : nil
+        }
+        switch rest.count {
+        case 1:
+            if let verb, ["pula", "pular", "pule", "skip", "passa", "passar"].contains(verb), trackNouns.contains(rest[0]) {
+                return .media(.next)
+            }
+            return verb.map { plays.contains($0) } ?? true ? command(rest[0]) : nil
+        case 2:
+            if trackNouns.contains(rest[1]) { return command(rest[0]) }
+            return trackNouns.contains(rest[0]) ? command(rest[1]) : nil
+        default:
+            return nil
+        }
+    }
+
+    // MARK: Skip a time
+
+    private static let spokenNumbers: [String: Int] = [
+        "um": 1, "uma": 1, "one": 1, "dois": 2, "duas": 2, "two": 2, "cinco": 5, "five": 5, "dez": 10, "ten": 10,
+        "quinze": 15, "fifteen": 15, "vinte": 20, "twenty": 20, "trinta": 30, "thirty": 30,
+    ]
+    private static let forwardVerbs: Set<String> = [
+        "pula", "pular", "pule", "passa", "passar", "avanca", "avancar", "avance", "adianta", "adiantar", "adiante",
+        "skip", "jump", "forward", "fast",
+    ]
+    private static let backwardVerbs: Set<String> = [
+        "volta", "voltar", "volte", "rebobina", "rebobinar", "rebobine", "retrocede", "retroceder", "rewind", "back",
+    ]
+    private static let skipFiller: Set<String> = [
+        "pra", "para", "pro", "frente", "tras", "atras", "adiante", "ahead", "back", "forward", "backward", "mais", "do",
+        "da", "no", "na", "de", "the", "this", "of", "o", "a", "esse", "essa", "este", "esta",
+    ]
+
+    /// "pula 10 segundos", "volta 30 segundos", "go back one minute".
+    private static func skip(_ words: [String]) -> ScreenIntent? {
+        guard let verb = words.first,
+              forwardVerbs.contains(verb) || backwardVerbs.contains(verb) || ["vai", "va", "go"].contains(verb),
+              let unit = words.firstIndex(where: { timeUnits.contains($0) }), unit >= 2,
+              let count = Int(words[unit - 1]) ?? spokenNumbers[words[unit - 1]], (1...600).contains(count) else { return nil }
+        let rest = Array(words[1..<(unit - 1)] + words[(unit + 1)...])
+        guard only(rest, skipFiller.union(mediaNouns)) else { return nil }
+        let saysBack = rest.contains { ["tras", "atras", "back", "backward"].contains($0) }
+        let saysForward = rest.contains { ["frente", "adiante", "ahead", "forward"].contains($0) }
+        // "vai 10 segundos" goes no way by itself.
+        if ["vai", "va", "go"].contains(verb), !saysBack, !saysForward { return nil }
+        let back = saysBack || (backwardVerbs.contains(verb) && !saysForward)
+        let seconds = count * (words[unit].hasPrefix("minut") ? 60 : 1)
+        return .skip(seconds: back ? -seconds : seconds)
     }
 
     // MARK: Seek
@@ -299,6 +446,23 @@ extension FastPathEngine {
 }
 
 public extension FastPathEngine {
+    /// Whether some part of the request plays or pauses, also as one of two commands ("volta para o Notas e pausa a
+    /// música"). Needs no list of apps: it is only for knowing whether to ask the system what is playing.
+    func saysPlayOrPause(_ transcript: Transcript) -> Bool {
+        var words = TextNormalizer.words(TextNormalizer.normalize(transcript.text))
+        if let first = words.first, config.wakeWordVariants.contains(first) { words.removeFirst() }
+        let body = TextNormalizer.words(Self.stripRequestLeadIns(words.joined(separator: " ")))
+        return body.split(whereSeparator: { ["e", "and", "depois", "then"].contains($0) }).contains { part in
+            if case .media = MediaCommands.intent(words: Array(part)) { return true }
+            return false
+        }
+    }
+
+    /// Whether "next" or "previous" came with what it is about ("próxima música"), not said alone.
+    func namesTheMedia(_ transcript: Transcript) -> Bool {
+        TextNormalizer.words(TextNormalizer.normalize(transcript.text)).contains { MediaCommands.mediaNouns.contains($0) }
+    }
+
     /// Whether the request names the music or the sound ("pausa a música"), not the video on screen.
     func namesWhatIsHeard(_ transcript: Transcript) -> Bool {
         TextNormalizer.words(TextNormalizer.normalize(transcript.text))

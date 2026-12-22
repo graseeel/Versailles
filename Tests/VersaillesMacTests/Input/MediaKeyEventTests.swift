@@ -59,6 +59,14 @@ struct MediaKeyEventTests {
     @Test func theMediaKeyHasNoVirtualKeyCode() {
         #expect(CGInputMapping.keyCode(forKey: "media-play-pause") == nil)
         #expect(CGInputMapping.mediaKeyType(for: .mediaPlayPause) == 16)
+        // `NX_KEYTYPE_NEXT`, `_PREVIOUS`, `_SOUND_UP`, `_SOUND_DOWN`, `_MUTE` (IOKit `ev_keymap.h`).
+        let others: [(KeyName, Int32)] = [(.mediaNext, 17), (.mediaPrevious, 18), (.volumeUp, 0), (.volumeDown, 1),
+                                          (.volumeMute, 7)]
+        for (name, type) in others {
+            #expect(CGInputMapping.mediaKeyType(for: name) == type)
+            #expect(CGInputMapping.keyCode(forKey: name.rawValue) == nil)
+        }
+        #expect(KeyName.allCases.filter { CGInputMapping.mediaKeyType(for: $0) != nil } == KeyName.allCases.filter(\.isSystemKey))
         #expect(CGInputMapping.mediaKeyType(for: .space) == nil)
     }
 }

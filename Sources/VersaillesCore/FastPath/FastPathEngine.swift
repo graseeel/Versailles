@@ -260,22 +260,33 @@ public struct FastPathEngine: Sendable {
             return FastPathDecision(addressed: true, stop: false, route: .local, actions: [mentionedOpen], reason: reason)
         }
         let bodyOriginal = originalRemainderAfterWake(original: original, stripped: stripped, bodyNormalized: bodyNormalized)
+        // "volta para o Notas e pausa a música": the app comes forward and a system key does the rest, no model.
+        if let both = CompoundRequest.openingAndSystemKey(
+            words: TextNormalizer.words(bodyNormalized),
+            original: bodyOriginal,
+            parse: { part, originalPart in
+                grammar.parse(normalized: part, originalRemainder: originalPart, snapshot: snapshot, lastActionLine: lastActionLine)
+            }
+        ) {
+            return FastPathDecision(addressed: true, stop: false, route: .local, actions: [both.opening],
+                                    reason: .compositeCommand, intent: both.intent)
+        }
         switch grammar.parse(
             normalized: bodyNormalized,
             originalRemainder: bodyOriginal,
             snapshot: snapshot,
             lastActionLine: lastActionLine
         ) {
-        case let .localVolume(reason):
-            // Volume intent is local, but `KeyName` has no volume keys yet:
-            // no canonical action can be emitted (a documented contract gap).
-            return FastPathDecision(addressed: true, stop: false, route: .local, actions: [], reason: reason)
         case let .local(actions):
             let reason = stripped.hasWakeWord ? FastPathReason.wakeWord : FastPathReason.openSessionCommand
             return FastPathDecision(addressed: true, stop: false, route: .local, actions: actions, reason: reason)
         case let .intent(intent):
-            // Resolved on the screen by the caller: no canonical line here.
-            let reason = stripped.hasWakeWord ? FastPathReason.wakeWord : FastPathReason.openSessionCommand
+            // Resolved on the screen by the caller: no canonical line here. A volume command says so in its reason.
+            let reason: FastPathReason = switch intent {
+            case let .volume(steps): steps > 0 ? .volumeUp : .volumeDown
+            case .mute: .volumeMute
+            default: stripped.hasWakeWord ? .wakeWord : .openSessionCommand
+            }
             return FastPathDecision(addressed: true, stop: false, route: .local, actions: [], reason: reason,
                                     intent: intent)
         case let .clarify(clarification):

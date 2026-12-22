@@ -262,8 +262,6 @@ struct InvokedRouter: TurnRouter, InvocationFastPathProviding, DirectTextWriting
             + "origin=\(transcript.origin.rawValue)", category: "router")
         if fast.stop { return nil }
         switch fast.reason {
-        case .volumeUp, .volumeDown, .volumeMute:
-            return SpokenMessages.volumeNotSupported()
         case .incompleteUtterance:
             return SpokenMessages.notARequest(.incomplete)
         case .trivialFragment:

@@ -51,9 +51,10 @@ public struct ScreenIntentResolver: Sendable {
 
     /// `namesWhatIsHeard`: the request said "música" or "som", so what sounds is meant, not what is on screen.
     /// `audioPlaying`: whether another process is sending sound out right now; nil when that cannot be known.
+    /// `namesTheMedia`: "next" or "previous" came with "vídeo", "música"…, not alone.
     public func resolve(
         _ intent: ScreenIntent, on snapshot: AccessibilitySnapshot?, audioPlaying: Bool? = nil,
-        namesWhatIsHeard: Bool = false
+        namesWhatIsHeard: Bool = false, namesTheMedia: Bool = false
     ) -> ScreenIntentResolution {
         let elements = snapshot?.elements ?? []
         switch intent {
@@ -62,9 +63,17 @@ public struct ScreenIntentResolver: Sendable {
         case let .media(command):
             // A Pause button on screen may belong to a muted video of a feed: the key reaches what is sounding.
             if command == .pause, namesWhatIsHeard, audioPlaying == true { return .actions([Self.mediaKey]) }
+            if command == .next || command == .previous {
+                return track(forward: command == .next, elements: elements, audioPlaying: audioPlaying,
+                             namesWhatIsHeard: namesWhatIsHeard, namesTheMedia: namesTheMedia)
+            }
             return media(command, elements: elements, audioPlaying: audioPlaying)
         case let .seek(fraction):
             return seek(fraction: fraction, elements: elements)
+        case let .skip(seconds):
+            return skip(seconds: seconds, elements: elements)
+        case .volume, .mute:
+            return .actions(Self.systemKeys(for: intent, audioPlaying: audioPlaying))
         case .leaveMedia:
             var actions = [Self.escape]
             let back = Self.buttons(in: elements, named: ScreenControlVocabulary.back)
@@ -76,6 +85,19 @@ public struct ScreenIntentResolver: Sendable {
             return selectTab(target, on: snapshot)
         case let .closeTab(name):
             return closeTab(named: name, on: snapshot)
+        }
+    }
+
+    /// The system keys that do `intent` whatever is on screen (`ScreenIntent.needsNoScreen`); empty when what was
+    /// asked is already so. The play/pause key toggles: a pause presses it only unless nothing is known to play.
+    public static func systemKeys(for intent: ScreenIntent, audioPlaying: Bool?) -> [Action] {
+        switch intent {
+        case let .volume(steps): Array(repeating: steps > 0 ? volumeUpKey : volumeDownKey, count: abs(steps))
+        case .mute: [muteKey]
+        case .media(.next): [nextKey]
+        case .media(.previous): [previousKey]
+        case .media(.pause): audioPlaying == false ? [] : [mediaKey]
+        case .media, .fullScreen, .seek, .skip, .scrollContinuously, .leaveMedia, .tab, .closeTab: []
         }
     }
 
@@ -148,38 +170,158 @@ public struct ScreenIntentResolver: Sendable {
             if tabBehind { return .alreadyDone }
             if muted, let audioPlaying { return audioPlaying ? .alreadyDone : .actions([Self.mediaKey]) }
             if let resolved = pressOne(play) { return resolved }
-            if !pause.isEmpty { return .alreadyDone }
+            // Something is heard and no player says it is stopped: the key would pause it.
+            if !pause.isEmpty || audioPlaying == true { return .alreadyDone }
         case .playPause:
             if let resolved = pressOne(pause) ?? pressOne(play) { return resolved }
+        case .next, .previous:
+            break
         }
         return .actions([Self.mediaKey])
     }
 
-    private func seek(fraction: Double, elements: [ScreenElement]) -> ScreenIntentResolution {
-        guard fraction.isFinite else { return .needsDecision(candidates: []) }
+    /// The player's own next or previous button, or the system's key: one press, either way. "Next" alone on a screen
+    /// whose "next" is no player's (a form, a list of pages), or with nothing that plays, is not closed here.
+    private func track(
+        forward: Bool, elements: [ScreenElement], audioPlaying: Bool?, namesWhatIsHeard: Bool, namesTheMedia: Bool
+    ) -> ScreenIntentResolution {
+        let key = forward ? Self.nextKey : Self.previousKey
+        // What is heard is not the page in front.
+        if Self.anotherTabIsSounding(elements) || (namesWhatIsHeard && audioPlaying == true) { return .actions([key]) }
+        let named = forward ? ScreenControlVocabulary.nextMedia : ScreenControlVocabulary.previousMedia
+        let bare = forward ? ScreenControlVocabulary.next : ScreenControlVocabulary.previous
+        let controls = elements.filter { element in
+            (element.role == .button || element.role == .link) && element.isEnabled
+                && !Self.windowButtonSubroles.contains(element.subrole ?? "")
+        }
+        func called(_ names: Set<String>) -> [ScreenElement] {
+            controls.filter { element in Self.names(of: element).contains { names.contains($0) } }
+        }
+        let player = Self.buttons(in: elements, named: ScreenControlVocabulary.pause.union(ScreenControlVocabulary.play))
+        let beside = called(named.union(bare)).filter { control in
+            guard let frame = control.frame else { return false }
+            return player.contains { button in
+                guard let other = button.frame else { return false }
+                return abs(other.center.y - frame.center.y) <= max(other.size.height, frame.size.height)
+                    && abs(other.center.x - frame.center.x) <= Self.playerReach
+            }
+        }
+        if beside.count == 1 { return .actions([Self.press(beside[0])]) }
+        let specific = called(named)
+        if specific.count == 1 { return .actions([Self.press(specific[0])]) }
+        if specific.count > 1 { return .needsDecision(candidates: specific.map(\.id)) }
+        if !namesTheMedia, !called(bare).isEmpty || (player.isEmpty && audioPlaying != true) {
+            return .notScreenResolvable
+        }
+        return .actions([key])
+    }
+
+    /// A time forward or back: the player's own skip button, pressed as many times as fit, or the click on the progress
+    /// bar that the time on screen puts there. With neither, whoever reads the screen decides.
+    private func skip(seconds: Int, elements: [ScreenElement]) -> ScreenIntentResolution {
+        guard seconds != 0 else { return .alreadyDone }
+        let buttons = elements.compactMap { element -> (element: ScreenElement, step: Int)? in
+            guard element.role == .button, element.isEnabled,
+                  let step = Self.names(of: element).lazy.compactMap({ Self.skipStep($0, forward: seconds > 0) }).first,
+                  abs(seconds) % step == 0, abs(seconds) / step <= Self.maximumSkipPresses else { return nil }
+            return (element, step)
+        }
+        // The largest step that fits takes the fewest presses.
+        if let largest = buttons.map(\.step).max() {
+            let fit = buttons.filter { $0.step == largest }
+            guard fit.count == 1 else { return .needsDecision(candidates: fit.map(\.element.id)) }
+            return .actions(Array(repeating: Self.press(fit[0].element), count: abs(seconds) / largest))
+        }
+        guard case let .chosen(slider) = Self.progressSlider(in: elements),
+              let time = Self.timeShown(by: slider, in: elements) else { return .notScreenResolvable }
+        let target = min(max(time.current + seconds, 0), time.total)
+        guard let click = Self.seekClick(on: slider, fraction: Double(target) / Double(time.total)) else {
+            return .notScreenResolvable
+        }
+        return .actions([click])
+    }
+
+    /// The seconds a button named `name` skips in the asked direction ("avancar 10 segundos", "skip back 30
+    /// seconds"), or nil.
+    static func skipStep(_ name: String, forward: Bool) -> Int? {
+        let words = name.split(separator: " ").map(String.init)
+        let directions: Set<String> = forward
+            ? ["avancar", "adiantar", "pular", "forward", "ahead", "skip"]
+            : ["voltar", "retroceder", "back", "rewind", "replay"]
+        let opposite: Set<String> = forward
+            ? ["voltar", "retroceder", "back", "backward", "rewind", "replay"]
+            : ["avancar", "adiantar", "forward", "ahead"]
+        guard words.contains(where: directions.contains), !words.contains(where: opposite.contains),
+              let unit = words.firstIndex(where: { ["s", "segundos", "seconds", "second", "segundo"].contains($0) }),
+              unit > 0, let step = Int(words[unit - 1]), step > 0 else { return nil }
+        return step
+    }
+
+    /// Where the media is and how long it is, from the times written by the progress bar: "1:05 / 10:25", or two
+    /// times side by side (the second may be the time left, "-9:20").
+    static func timeShown(by slider: ScreenElement, in elements: [ScreenElement]) -> (current: Int, total: Int)? {
+        guard let bar = slider.frame else { return nil }
+        let near = elements.compactMap { element -> (x: Double, text: String)? in
+            guard element.role == .staticText, let frame = element.frame,
+                  abs(frame.center.y - bar.center.y) <= timeReach,
+                  frame.center.x >= bar.minX - timeReach, frame.center.x <= bar.maxX + timeReach,
+                  let text = element.value ?? element.label ?? element.title else { return nil }
+            return (frame.center.x, text.trimmingCharacters(in: .whitespacesAndNewlines))
+        }.sorted { $0.x < $1.x }
+        let times = near.flatMap { entry in
+            entry.text.split(separator: "/").compactMap { Self.seconds(String($0)) }
+        }
+        guard times.count == 2, times[0] >= 0 else { return nil }
+        let total = times[1] < 0 ? times[0] - times[1] : times[1]
+        return total > 0 && times[0] <= total ? (times[0], total) : nil
+    }
+
+    /// "1:05", "1:02:03", "-9:20" in seconds.
+    private static func seconds(_ text: String) -> Int? {
+        var text = text.trimmingCharacters(in: .whitespaces)
+        let negative = text.hasPrefix("-") || text.hasPrefix("−")
+        if negative { text.removeFirst() }
+        let parts = text.split(separator: ":", omittingEmptySubsequences: false)
+        guard (2...3).contains(parts.count),
+              parts.allSatisfy({ (1...2).contains($0.count) && $0.allSatisfy(\.isNumber) }) else { return nil }
+        let value = parts.reduce(0) { $0 * 60 + (Int($1) ?? 0) }
+        return negative ? -value : value
+    }
+
+    private enum SliderChoice {
+        case chosen(ScreenElement)
+        case among([ScreenElement])
+    }
+
+    private static func progressSlider(in elements: [ScreenElement]) -> SliderChoice {
         let horizontal = elements.filter { element in
             guard element.role == .slider, element.isEnabled, let frame = element.frame else { return false }
             return frame.size.width >= Self.minimumSeekWidth && frame.size.width >= 2 * frame.size.height
         }
         let notVolume = horizontal.filter { !ScreenControlVocabulary.mentions(ScreenControlVocabulary.volumeWords, in: Self.names(of: $0)) }
         let labelled = notVolume.filter { ScreenControlVocabulary.mentions(ScreenControlVocabulary.progressWords, in: Self.names(of: $0)) }
-        let chosen: ScreenElement
         if labelled.count == 1 {
-            chosen = labelled[0]
+            return .chosen(labelled[0])
         } else if labelled.count > 1 {
-            return .needsDecision(candidates: labelled.map(\.id))
+            return .among(labelled)
         } else {
             // No slider is named like a progress bar: only the clearly widest unnamed one counts.
             let unnamed = notVolume.filter { Self.names(of: $0).isEmpty }
-            guard let widest = unnamed.map({ $0.frame?.size.width ?? 0 }).max(), widest > 0 else {
-                return .needsDecision(candidates: [])
-            }
+            guard let widest = unnamed.map({ $0.frame?.size.width ?? 0 }).max(), widest > 0 else { return .among([]) }
             let alike = unnamed.filter { ($0.frame?.size.width ?? 0) >= widest * Self.similarWidthRatio }
-            guard alike.count == 1 else { return .needsDecision(candidates: alike.map(\.id)) }
-            chosen = alike[0]
+            return alike.count == 1 ? .chosen(alike[0]) : .among(alike)
         }
-        guard let click = Self.seekClick(on: chosen, fraction: fraction) else { return .needsDecision(candidates: []) }
-        return .actions([click])
+    }
+
+    private func seek(fraction: Double, elements: [ScreenElement]) -> ScreenIntentResolution {
+        guard fraction.isFinite else { return .needsDecision(candidates: []) }
+        switch Self.progressSlider(in: elements) {
+        case let .among(candidates):
+            return .needsDecision(candidates: candidates.map(\.id))
+        case let .chosen(slider):
+            guard let click = Self.seekClick(on: slider, fraction: fraction) else { return .needsDecision(candidates: []) }
+            return .actions([click])
+        }
     }
 
     // MARK: - Matching
@@ -188,6 +330,13 @@ public struct ScreenIntentResolver: Sendable {
     static let minimumSeekWidth: Double = 80
     /// A second slider at least this fraction as wide as the widest one makes the choice a guess.
     static let similarWidthRatio: Double = 0.7
+
+    /// How far from a Play or Pause button a "next" still belongs to the same player, in points.
+    static let playerReach: Double = 200
+    /// How far from the progress bar its times are written.
+    static let timeReach: Double = 60
+    /// More presses than this and the skip button is the wrong tool.
+    static let maximumSkipPresses = 6
 
     /// Window buttons of macOS itself (the green full-screen button acts on the window, not the video).
     private static let windowButtonSubroles: Set<String> = [
@@ -227,6 +376,11 @@ public struct ScreenIntentResolver: Sendable {
     static let escape: Action = Action(line: "press escape") ?? .wait(milliseconds: 0)
     static let fullScreenKey: Action = Action(line: "press ctrl+cmd+f") ?? .wait(milliseconds: 0)
     static let mediaKey: Action = Action(line: "press media-play-pause") ?? .wait(milliseconds: 0)
+    static let nextKey: Action = Action(line: "press media-next") ?? .wait(milliseconds: 0)
+    static let previousKey: Action = Action(line: "press media-previous") ?? .wait(milliseconds: 0)
+    static let volumeUpKey: Action = Action(line: "press volume-up") ?? .wait(milliseconds: 0)
+    static let volumeDownKey: Action = Action(line: "press volume-down") ?? .wait(milliseconds: 0)
+    static let muteKey: Action = Action(line: "press volume-mute") ?? .wait(milliseconds: 0)
 }
 
 /// Accessible names of player controls in Portuguese and English, compared after `normalize`.
@@ -244,6 +398,16 @@ enum ScreenControlVocabulary {
     static let pause: Set<String> = ["pausar", "pausa", "pause"]
     static let play: Set<String> = ["reproduzir", "tocar", "play"]
     static let back: Set<String> = ["voltar", "back", "go back"]
+    static let next: Set<String> = ["proximo", "proxima", "next", "seguinte"]
+    static let previous: Set<String> = ["anterior", "previous"]
+    static let nextMedia: Set<String> = [
+        "proximo video", "proxima musica", "proxima faixa", "proxima cancao", "proximo episodio", "next video",
+        "next song", "next track", "next episode",
+    ]
+    static let previousMedia: Set<String> = [
+        "video anterior", "musica anterior", "faixa anterior", "cancao anterior", "episodio anterior", "previous video",
+        "previous song", "previous track", "previous episode",
+    ]
     /// The button a muted player offers.
     static let unmute: Set<String> = [
         "ativar som", "ativar o som", "ativar audio", "ativar o audio", "reativar som", "reativar o som",

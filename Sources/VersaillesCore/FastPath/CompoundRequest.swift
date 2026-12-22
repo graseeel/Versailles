@@ -89,6 +89,41 @@ enum CompoundRequest {
         return nil
     }
 
+    /// Two commands that close locally together: opening or going back to an app, and a command the system's keys
+    /// do whatever is on screen ("volta para o Notas e pausa a música", in either order). Nothing else may be said.
+    static func openingAndSystemKey(
+        words: [String],
+        original: String?,
+        parse: (_ normalized: String, _ original: String?) -> CommandMatch
+    ) -> (opening: Action, intent: ScreenIntent)? {
+        guard words.count >= 3 else { return nil }
+        let alignment = OriginalAlignment(words: words, original: original)
+        func opening(_ range: Range<Int>) -> Action? {
+            let openingVerbs = ["abre", "abra", "abrir", "open", "volta", "volte", "vai", "va", "muda", "troca",
+                                "switch", "go"]
+            guard !range.isEmpty, openingVerbs.contains(words[range.lowerBound]),
+                  case let .local(actions) = parse(words[range].joined(separator: " "),
+                                                   alignment.originalText(wordRange: range)),
+                  actions.count == 1 else { return nil }
+            switch actions[0] {
+            case .openApplication, .activate: return actions[0]
+            default: return nil
+            }
+        }
+        func command(_ range: Range<Int>) -> ScreenIntent? {
+            guard let intent = MediaCommands.intent(words: Array(words[range])), intent.needsNoScreen else { return nil }
+            return intent
+        }
+        for index in words.indices where words[index] == "e" || words[index] == "and" {
+            var after = index + 1
+            while after < words.count, ["depois", "then", "tambem", "also"].contains(words[after]) { after += 1 }
+            guard index > 0, after < words.count else { continue }
+            if let open = opening(0..<index), let intent = command(after..<words.count) { return (open, intent) }
+            if let intent = command(0..<index), let open = opening(after..<words.count) { return (open, intent) }
+        }
+        return nil
+    }
+
     /// A request that starts with a new item with a title, for the app in front: "cria uma nota chamada Tarefas
     /// para mim". Read as the same clause after an opening ("abre o Notas e cria uma nota chamada …"): the
     /// shortcut runs locally and at once, and the title is written straight into the new item

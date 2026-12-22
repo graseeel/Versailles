@@ -222,16 +222,36 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
 
         case .local where fast.intent != nil && !fast.stop:
             // A screen command ("tela cheia", "pausa o vídeo"): closed on the screen, without a model.
-            if let intent = fast.intent,
-               let decision = try await screenIntentDecision(
-                   intent, transcript: transcript, snapshot: snapshot, screenImage: screenImage,
-                   screenImageFrameInPoints: screenImageFrameInPoints, context: context,
-                   metrics: metrics, started: started
-               ) {
+            guard let intent = fast.intent else {
+                metrics.totalDuration = started.duration(to: clock.now)
+                return .steps([], metrics: metrics, route: .local)
+            }
+            // With an app to open first, what is left is a system key: the screen in front is not the one it is for.
+            if !fast.actions.isEmpty {
+                let actions = fast.actions + ScreenIntentResolver.systemKeys(for: intent, audioPlaying: context.audioPlaying)
+                let steps = actions.map { action in
+                    ActionStep(id: UUID(), action: action, origin: .fastPath,
+                               provenance: Self.provenance(for: action, snapshot: snapshot,
+                                                           snapshotGeneration: context.snapshotGeneration))
+                }
+                metrics.totalDuration = started.duration(to: clock.now)
+                return .steps(steps, metrics: metrics, route: .local)
+            }
+            if let decision = try await screenIntentDecision(
+                intent, transcript: transcript, snapshot: snapshot, screenImage: screenImage,
+                screenImageFrameInPoints: screenImageFrameInPoints, context: context,
+                metrics: metrics, started: started
+            ) {
                 return decision
             }
-            metrics.totalDuration = started.duration(to: clock.now)
-            return .steps([], metrics: metrics, route: .local)
+            // The screen does not show enough to close it: the planner reads it.
+            metrics.usedPlannerFallback = true
+            return try await plannerDecision(
+                transcript: transcript, snapshot: snapshot, screenImage: screenImage,
+                screenImageFrameInPoints: screenImageFrameInPoints ?? context.screenImageFrameInPoints,
+                context: context, prefetched: nil, draft: nil,
+                metrics: &metrics, started: started, clock: clock
+            )
 
         case .local:
             let actions: [Action]
@@ -1436,6 +1456,9 @@ public struct ScreenIntentReport: Hashable, Sendable {
         case let .fullScreen(enter): enter ? "fullScreen" : "exitFullScreen"
         case let .media(command): "media.\(command.rawValue)"
         case .seek: "seek"
+        case .volume: "volume"
+        case .mute: "mute"
+        case .skip: "skip"
         case .scrollContinuously: "scrollContinuously"
         case .leaveMedia: "leaveMedia"
         case .tab: "tab"
@@ -1483,7 +1506,8 @@ extension TurnRouterEngine {
         }
 
         switch ScreenIntentResolver().resolve(intent, on: snapshot, audioPlaying: context.audioPlaying,
-                                              namesWhatIsHeard: FastPathEngine().namesWhatIsHeard(transcript)) {
+                                              namesWhatIsHeard: FastPathEngine().namesWhatIsHeard(transcript),
+                                              namesTheMedia: FastPathEngine().namesTheMedia(transcript)) {
         case .notScreenResolvable:
             return nil
         case let .actions(actions):

@@ -15,13 +15,21 @@ public enum CGInputMapping: Sendable {
     /// The `NX_KEYTYPE_*` value of a key sent as a system media event (`NX_SYSDEFINED`, subtype 8), or nil for an
     /// ordinary key. `NX_KEYTYPE_PLAY` is 16 (IOKit `ev_keymap.h`).
     public static func mediaKeyType(for name: KeyName) -> Int32? {
-        name == .mediaPlayPause ? 16 : nil
+        switch name {
+        case .mediaPlayPause: 16
+        case .mediaNext: 17
+        case .mediaPrevious: 18
+        case .volumeUp: 0
+        case .volumeDown: 1
+        case .volumeMute: 7
+        default: nil
+        }
     }
 
     /// Returns the ANSI macOS virtual key code (`kVK_*`) for a `KeyName`; `noVirtualKeyCode` for a media key.
     public static func keyCode(for name: KeyName) -> CGKeyCode {
         switch name {
-        case .mediaPlayPause: return noVirtualKeyCode
+        case .mediaPlayPause, .mediaNext, .mediaPrevious, .volumeUp, .volumeDown, .volumeMute: return noVirtualKeyCode
         case .return: return 0x24
         case .tab: return 0x30
         case .space: return 0x31

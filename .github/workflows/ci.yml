@@ -18,8 +18,10 @@ jobs:
   macos:
     name: macOS build and tests
     # The repository variable `MACOS_RUNNER` sends this job to another Mac (the label of a self-hosted runner) while the
-    # hosted queue is long. Without it, the job runs on the hosted runner.
-    runs-on: ${{ vars.MACOS_RUNNER || 'xcode-27' }}
+    # hosted queue is long. Without it, the job runs on the hosted runner. A pull request from a fork is always on the
+    # hosted one: the repository is public, and code from outside must not run on a private Mac. A pull request can
+    # edit this file, though, so read the workflow changes of an outside one before approving its run.
+    runs-on: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && vars.MACOS_RUNNER || 'xcode-27' }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4

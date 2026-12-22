@@ -34,3 +34,10 @@ public protocol AudioOutput: Sendable {
     /// Whether audio is currently playing.
     var isPlaying: Bool { get async }
 }
+
+/// Whether the machine is playing sound that is not the assistant's: the sign asked for before the system's
+/// play/pause key, which toggles.
+public protocol MediaPlaybackProbing: Sendable {
+    /// True when some other process is sending audio out right now; nil when the system cannot say.
+    func isAudioPlaying() async -> Bool?
+}

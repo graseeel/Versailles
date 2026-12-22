@@ -113,6 +113,8 @@ public struct RoutingContext: Sendable {
     /// The canonical line of the last scroll of an earlier turn, only while `ScrollFollowUp.window` has not
     /// passed since it ran: "mais", "more" then scroll again. Nil otherwise, and on every round after the first.
     public var recentScrollLine: String? = nil
+    /// Whether another process is sending sound out, read for a play or pause only; nil when not asked or unknown.
+    public var audioPlaying: Bool? = nil
     /// The speech a partial belongs to, however many requests are said in it: paid drafts are counted by it. Nil when
     /// nobody says; each final then ends one.
     public var speech: UUID? = nil

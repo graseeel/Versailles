@@ -119,3 +119,28 @@ struct LiveSpeechStopRequestTests {
         #expect(requests.last?.clause == .other)
     }
 }
+
+/// "pausa" alone held: the stop reaches the session at once, and the final too, since only the session knows
+/// whether it was for the assistant or for the player.
+@Suite("Live speech bare pause final")
+struct LiveSpeechBarePauseTests {
+    private func transcript(_ text: String, final: Bool) -> Transcript {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        return Transcript(id: UUID(), text: text, isFinal: final, locale: "pt-BR",
+                          startedAt: now, updatedAt: now, providerID: "apple")
+    }
+
+    @Test(arguments: ["pausa", "para", "pare"])
+    func theFinalGoesToTheSessionAfterTheStop(word: String) {
+        final class Clock: @unchecked Sendable { var instant = ContinuousClock.now }
+        let clock = Clock()
+        var live = LiveSpeechCoordinator(fastPath: FastPathEngine(), now: { clock.instant })
+        _ = live.ingest(transcript(word, final: false))
+        clock.instant += LiveSpeechSegmenter.pauseDelay
+        _ = live.poll()
+        let requests = live.ingest(transcript(word, final: true))
+        #expect(requests.map(\.kind).contains {
+            if case let .finalTurn(sent) = $0 { sent.text == word } else { false }
+        })
+    }
+}

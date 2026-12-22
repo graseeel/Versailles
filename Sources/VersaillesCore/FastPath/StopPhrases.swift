@@ -51,6 +51,20 @@ public enum StopPhrases: Sendable {
         }
     }
 
+    /// The words that, said alone with nothing of the assistant running, pause what is playing.
+    private static let playerPauseWords: Set<String> = ["pausa", "pausar", "pause", "para", "pare", "stop"]
+
+    /// Whether the normalized utterance is nothing but "pausa", "para" or "pare" (a wake word, "por favor" or
+    /// "agora" aside). It stays a stop: what it stops is the caller's to decide, and the assistant comes first.
+    public static func isBarePause(normalized: String, config: FastPathConfig) -> Bool {
+        let stripped = Addressing.stripWake(normalized: normalized, original: normalized, config: config)
+        let soft: Set<String> = ["por", "favor", "please", "agora", "now", "ai", "ja"]
+        let words = (stripped.hasWakeWord ? stripped.words : TextNormalizer.words(normalized))
+            .filter { !soft.contains($0) }
+            .map { recognizerSpellings[$0] ?? $0 }
+        return words.count == 1 && playerPauseWords.contains(words[0])
+    }
+
     /// Whether the normalized utterance is a stop/pause command.
     public static func isStop(normalized: String, config: FastPathConfig) -> Bool {
         var words = TextNormalizer.words(normalized)

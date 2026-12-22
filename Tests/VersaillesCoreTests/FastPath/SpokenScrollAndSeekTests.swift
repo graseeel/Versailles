@@ -79,8 +79,9 @@ struct SpokenScrollAndSeekTests {
         #expect(evaluate(text, typed: false).intent == nil, "\(text)")
     }
 
-    /// "Pule para o final da música" stays as it is (the person accepted the exact end): no new local seek.
-    @Test func theEndOfTheSongIsLeftAsItWas() {
-        #expect(evaluate("Pule para o final da música.", typed: false).intent == nil)
+    /// The end of the media is a local seek too: left to the model, with the controls hidden, it clicked the
+    /// playlist beside the player (field test of 21/12/2026).
+    @Test func theEndOfTheSongIsALocalSeek() {
+        #expect(evaluate("Pule para o final da música.", typed: false).intent == .seek(fraction: 1))
     }
 }

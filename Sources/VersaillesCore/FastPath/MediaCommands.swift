@@ -83,6 +83,33 @@ enum MediaCommands {
         return (0...(words.count - phrase.count)).contains { Array(words[$0..<($0 + phrase.count)]) == phrase }
     }
 
+    // MARK: Position said in time
+
+    private static let timeUnits: Set<String> = ["segundo", "segundos", "minuto", "minutos", "second", "seconds", "minute", "minutes"]
+    /// Verbs that only mean moving inside media, said alone ("adianta", "rebobina").
+    private static let windVerbs: Set<String> = ["adianta", "adiantar", "adiante", "rebobina", "rebobinar", "rebobine", "rewind"]
+    /// Verbs that also mean "next" on any page: they count only with the media named ("avança o vídeo").
+    private static let advanceVerbs: Set<String> = ["avanca", "avancar", "avance", "forward"]
+    private static let windFiller: Set<String> = [
+        "um", "pouco", "mais", "bit", "a", "little", "fast", "ahead", "back", "pra", "para", "frente", "tras",
+    ]
+
+    /// Whether the utterance asks for a position of the media that is no fraction of it: "adianta", "volta 10
+    /// segundos", "30 segundos". The grammar does not close these; the caller only makes sure the player's
+    /// controls are on screen before whoever decides them looks at it.
+    static func asksForRelativePosition(words input: [String]) -> Bool {
+        let words = trimmingSoftTail(input)
+        guard let verb = words.first else { return false }
+        let moves = seekVerbs.contains(verb) || windVerbs.contains(verb) || advanceVerbs.contains(verb)
+        if words.contains(where: { timeUnits.contains($0) }), words.contains(where: { Int($0) != nil }) {
+            // The number first: "30 segundos" alone.
+            return moves || Int(verb) != nil
+        }
+        guard windVerbs.contains(verb) || (advanceVerbs.contains(verb) && words.contains { mediaNouns.contains($0) })
+        else { return false }
+        return words.dropFirst().allSatisfy { windFiller.contains($0) || determiners.contains($0) || mediaNouns.contains($0) }
+    }
+
     // MARK: Full screen
 
     private static let exitVerbs: Set<String> = [
@@ -173,6 +200,7 @@ enum MediaCommands {
         var anchorWords: Set<String> = []
         let halfWords: Set<String> = ["metade", "meio", "halfway", "half", "middle"]
         let startWords: Set<String> = ["comeco", "inicio", "beginning", "start"]
+        let endWords: Set<String> = ["final", "fim", "end"]
         if let half = rest.first(where: { halfWords.contains($0) }) {
             fraction = 0.5
             anchorWords = [half]
@@ -181,6 +209,11 @@ enum MediaCommands {
             guard namesMedia else { return nil }
             fraction = 0
             anchorWords = [start]
+        } else if let end = rest.first(where: { endWords.contains($0) }) {
+            // As with the start: "vai para o final da página" is no seek.
+            guard namesMedia else { return nil }
+            fraction = 1
+            anchorWords = [end]
         } else if let quarters = quarterFraction(rest) {
             fraction = quarters.fraction
             anchorWords = quarters.words
@@ -246,5 +279,16 @@ enum MediaCommands {
         guard !anotherClause else { return nil }
         let up = words[..<untilIndex].contains { ["cima", "up", "sobe", "subindo", "subir"].contains($0) }
         return .scrollContinuously(up: up)
+    }
+}
+
+extension FastPathEngine {
+    /// Whether `transcript` asks for a position of the media that the grammar does not close ("adianta",
+    /// "volta 10 segundos").
+    public func asksForRelativeMediaPosition(_ transcript: Transcript) -> Bool {
+        var words = TextNormalizer.words(TextNormalizer.normalize(transcript.text))
+        if let first = words.first, config.wakeWordVariants.contains(first) { words.removeFirst() }
+        let body = Self.stripRequestLeadIns(words.joined(separator: " "))
+        return MediaCommands.asksForRelativePosition(words: TextNormalizer.words(body))
     }
 }

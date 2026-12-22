@@ -50,6 +50,8 @@ public struct RouterSessionContext: Hashable, Sendable {
     public var observationMetadata: ObservationMetadata?
     /// Asked before the screen image is sent to a model (`RoutingContext.pictureCheck`).
     public var pictureCheck: ScreenPictureCheck?
+    /// `RoutingContext.audioPlaying`.
+    public var audioPlaying: Bool?
 
     public init(
         sessionOpen: Bool,
@@ -58,8 +60,10 @@ public struct RouterSessionContext: Hashable, Sendable {
         snapshotGeneration: UInt64? = nil,
         screenImageFrameInPoints: Rect? = nil,
         observationMetadata: ObservationMetadata? = nil,
-        pictureCheck: ScreenPictureCheck? = nil
+        pictureCheck: ScreenPictureCheck? = nil,
+        audioPlaying: Bool? = nil
     ) {
+        self.audioPlaying = audioPlaying
         self.pictureCheck = pictureCheck
         self.sessionOpen = sessionOpen
         self.lastActionLine = lastActionLine

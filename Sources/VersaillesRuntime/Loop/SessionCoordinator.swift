@@ -132,6 +132,8 @@ public actor SessionCoordinator {
         /// The microphone that hears only stop phrases while a continuous action runs. Nil: such a loop still
         /// stops on Esc, the person's mouse or keyboard, the end of the page and its time limit.
         public var stopListener: (any StopOnlyListening)?
+        /// Whether something is playing, for the system's play/pause key. Nil: that is never known.
+        public var mediaPlayback: (any MediaPlaybackProbing)?
 
         public init(
             router: any TurnRouter,
@@ -147,9 +149,11 @@ public actor SessionCoordinator {
             diagnostics: (@Sendable (String) -> Void)? = nil,
             frontWaiter: (any FrontApplicationWaiting)? = nil,
             newItemMenuProbe: (any NewItemMenuProbing)? = nil,
-            stopListener: (any StopOnlyListening)? = nil
+            stopListener: (any StopOnlyListening)? = nil,
+            mediaPlayback: (any MediaPlaybackProbing)? = nil
         ) {
             self.router = router
+            self.mediaPlayback = mediaPlayback
             self.gate = gate
             self.executor = executor
             self.observer = observer
@@ -196,6 +200,9 @@ public actor SessionCoordinator {
         /// The screen of this opening is the current one. Until then the one kept is of an earlier opening, and
         /// nothing is planned on it. Opened over a running turn, that turn keeps the screen up to date.
         var hasScreen: Bool
+        /// A stop said in this speech stopped something of the assistant: the final, the same word, is not then
+        /// for a player.
+        var stoppedWork = false
     }
 
     private struct PendingPreparedRoute {
@@ -674,6 +681,10 @@ public actor SessionCoordinator {
         // Interrupt fences off detached terminal cleanups still in flight (L-R5-3).
         invalidateTerminalCleanups()
 
+        if activeTurnTask != nil || state == .thinking || state == .acting || state == .awaitingConfirmation {
+            panelSpeech?.stoppedWork = true
+        }
+
         let wasActive = activeTurnTask != nil
             || state == .listening
             || state == .thinking
@@ -845,6 +856,73 @@ public actor SessionCoordinator {
         }
     }
 
+    /// Something of the assistant is under way, or was just stopped: a stop is for it, never for a player.
+    private var isAtWork: Bool {
+        activeTurnTask != nil || continuousRun != nil || pendingConfirmation != nil
+            || state == .thinking || state == .acting || state == .awaitingConfirmation || state == .interrupted
+            || openQuestion.map { timeSource.now() < $0.expiresAt } == true
+            || panelSpeech?.stoppedWork == true
+    }
+
+    /// A request that starts no turn still ends: whoever waits for the session to come to rest is told (the test
+    /// mode sat for 45 s on a "pausa" that published no state at all, 21/12/2026).
+    private func endRequestWithNothingToDo() async {
+        guard state == .idle else {
+            await transition(to: .idle, detail: nil)
+            return
+        }
+        await dependencies.eventBus.publish(.stateChanged(.idle))
+    }
+
+    /// "pausa" alone with nothing of the assistant running: the player on screen, or the system's media key, when
+    /// there is a sign that something plays; otherwise nothing at all. No model is asked.
+    private func pausePlayer(
+        turnID: UUID, turnDeadline: ContinuousClock.Instant, executedSteps: inout Int, generation: UInt64
+    ) async {
+        await dependencies.router.cancelSpeculation()
+        await dependencies.voice.stopSpeaking()
+        if state == .listening { await dependencies.voice.stopListening() }
+        let observation = try? await currentObservationForLoop()
+        let playing = await dependencies.mediaPlayback?.isAudioPlaying()
+        guard canContinueGeneration(generation) else { return }
+        if let observation { currentObservation = observation }
+        var steps: [Action] = []
+        if ScreenIntentResolver.somethingIsPlaying(on: observation?.snapshot, audioPlaying: playing),
+           case let .actions(actions) = ScreenIntentResolver().resolve(
+               .media(.pause), on: observation?.snapshot, audioPlaying: playing) {
+            steps = actions
+        }
+        var detail = "stopped"
+        if !steps.isEmpty {
+            await transition(to: .thinking, detail: nil, expectedGeneration: generation)
+            detail = "done"
+        }
+        for action in steps {
+            let step = ActionStep(
+                id: UUID(), action: action, origin: .fastPath,
+                provenance: TurnRouterEngine.provenance(
+                    for: action, snapshot: observation?.snapshot, snapshotGeneration: observation?.generation))
+            let result = await runSingleStep(
+                step, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation)
+            guard case .continueTurn = result else {
+                detail = "stopped"
+                if case let .failure(_, userMessage, _, _) = result {
+                    detail = "failed"
+                    await presentFailure(userMessage, generation: generation)
+                }
+                break
+            }
+        }
+        guard canContinueGeneration(generation) else { return }
+        launchDetachedTeardownIfActive(generation: generation)
+        await emitTiming(stage: .turnFinished, turnID: turnID, detail: detail)
+        if state == .idle {
+            await endRequestWithNothingToDo()
+        } else {
+            await transition(to: .idle, detail: nil, expectedGeneration: generation)
+        }
+    }
+
     private func storeWarmUpObservation(_ observation: ObservationUpdate, for turnID: UUID) {
         guard activeTurnID == turnID, currentObservation == nil else { return }
         currentObservation = observation
@@ -869,13 +947,36 @@ public actor SessionCoordinator {
         // managed turn task, after `activeTurnTask` has already been registered.
         let normalized = TextNormalizer.normalize(transcript.text)
 
+        // 0. A stop with nothing of the assistant running has nothing to stop: "pausa", "para" or "pare" alone
+        // pause what is playing (a turn of its own, below), and any other ends right here.
+        var pausesPlayer = false
+        if StopPhrases.isStop(normalized: normalized, config: .default), !isAtWork {
+            let isBare = StopPhrases.isBarePause(normalized: normalized, config: .default)
+            if state == .idle || state == .error {
+                guard isBare else {
+                    openQuestion = nil
+                    await dependencies.eventBus.publish(.transcript(transcript))
+                    await endRequestWithNothingToDo()
+                    return
+                }
+                pausesPlayer = true
+            } else if isBare, state == .listening {
+                // Its own microphone heard the word: a player to pause, or else the listening is what stops.
+                let playing = await dependencies.mediaPlayback?.isAudioPlaying()
+                pausesPlayer = !isAtWork && ScreenIntentResolver.somethingIsPlaying(
+                    on: currentObservation?.snapshot, audioPlaying: playing)
+            }
+        }
+
         // 1. Unambiguous stop commands ("para", "pare", "interrompe", "stop", "halt", "abort")
         // always interrupt immediately, even while confirmation is pending.
-        if Self.isImmediateStopCommand(normalized: normalized) {
+        if !pausesPlayer, Self.isImmediateStopCommand(normalized: normalized) {
             openQuestion = nil
             await dependencies.eventBus.publish(.transcript(transcript))
             if isInterruptibleState || activeTurnTask != nil {
                 await interrupt(source: .voice)
+            } else if state == .idle {
+                await endRequestWithNothingToDo()
             }
             return
         }
@@ -925,11 +1026,13 @@ public actor SessionCoordinator {
         // Said to the model's question, "cancela" and "espera" drop the request: the turn says so and ends.
         let continuedQuestion = openQuestion.flatMap { timeSource.now() < $0.expiresAt ? $0 : nil }
         let refusesQuestion = continuedQuestion != nil && RequestRefusal.dropsRequest(transcript.text)
-        if !refusesQuestion, StopPhrases.isStop(normalized: normalized, config: .default) {
+        if !pausesPlayer, !refusesQuestion, StopPhrases.isStop(normalized: normalized, config: .default) {
             openQuestion = nil
             await dependencies.eventBus.publish(.transcript(transcript))
             if isInterruptibleState || activeTurnTask != nil {
                 await interrupt(source: .voice)
+            } else if state == .idle {
+                await endRequestWithNothingToDo()
             }
             return
         }
@@ -992,7 +1095,8 @@ public actor SessionCoordinator {
                 publishesBargeInInterruption: publishesBargeInInterruption,
                 preparedRoute: preparedRoute,
                 createdItemApplication: createdItemApplication,
-                continuedQuestion: continuedQuestion
+                continuedQuestion: continuedQuestion,
+                pausesPlayer: pausesPlayer
             )
         }
         activeTurnTask = turnTask
@@ -1172,7 +1276,8 @@ public actor SessionCoordinator {
         publishesBargeInInterruption: Bool,
         preparedRoute: PreparedRoute?,
         createdItemApplication: AppRef? = nil,
-        continuedQuestion: OpenQuestion? = nil
+        continuedQuestion: OpenQuestion? = nil,
+        pausesPlayer: Bool = false
     ) async {
         defer {
             if activeTurnGeneration == generation {
@@ -1221,7 +1326,8 @@ public actor SessionCoordinator {
                 generation: generation,
                 preparedRoute: preparedRoute,
                 createdItemApplication: createdItemApplication,
-                continuedQuestion: continuedQuestion
+                continuedQuestion: continuedQuestion,
+                pausesPlayer: pausesPlayer
             )
             raceContinuation.yield(false)
         }
@@ -1311,7 +1417,8 @@ public actor SessionCoordinator {
         generation: UInt64,
         preparedRoute: PreparedRoute?,
         createdItemApplication: AppRef? = nil,
-        continuedQuestion: OpenQuestion? = nil
+        continuedQuestion: OpenQuestion? = nil,
+        pausesPlayer: Bool = false
     ) async {
         let turnDeadline = timeSource.now().advanced(by: configuration.turnTimeLimit)
         var executedSteps = 0
@@ -1345,6 +1452,12 @@ public actor SessionCoordinator {
             guard canContinueGeneration(generation) else { return }
             await emitTiming(stage: .turnFinished, turnID: turnID, detail: "declined")
             await transition(to: .idle, detail: nil, expectedGeneration: generation)
+            return
+        }
+
+        if pausesPlayer {
+            await pausePlayer(turnID: turnID, turnDeadline: turnDeadline, executedSteps: &executedSteps,
+                              generation: generation)
             return
         }
 
@@ -1398,13 +1511,71 @@ public actor SessionCoordinator {
                 return
             }
 
+            // A request about a position or a control of a player whose controls are hidden: the pointer brings
+            // them back and the screen is read again, before anyone decides on it.
+            var routingObservation = initialObservation
+            var route = preparedRoute
+            if let need = PlayerControls.need(of: transcript),
+               PlayerControls.isMissing(need, in: initialObservation.snapshot),
+               need != .relativePosition || PlayerControls.player(in: initialObservation.snapshot) != nil {
+                var revealed = false
+                if let player = PlayerControls.player(in: initialObservation.snapshot) {
+                    for action in PlayerControls.reveal(over: player, in: initialObservation.snapshot) {
+                        let step = ActionStep(
+                            id: UUID(), action: action, origin: .fastPath,
+                            provenance: TurnRouterEngine.provenance(
+                                for: action, snapshot: initialObservation.snapshot,
+                                snapshotGeneration: initialObservation.generation))
+                        let result = await runSingleStep(
+                            step, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation)
+                        switch result {
+                        case .continueTurn:
+                            revealed = true
+                        case .stopTurnInterrupted:
+                            launchDetachedTeardownIfActive(generation: generation)
+                            return
+                        case .stopTurnCleanly, .stopTurnLimitReached:
+                            launchDetachedTeardownIfActive(generation: generation)
+                            await emitTiming(stage: .turnFinished, turnID: turnID,
+                                             detail: result.isStopTurnLimitReached ? "limit" : "stopped")
+                            await transition(to: .idle, detail: nil, expectedGeneration: generation)
+                            return
+                        case let .failure(_, userMessage, _, _):
+                            launchDetachedTeardownIfActive(generation: generation)
+                            await presentFailure(userMessage, generation: generation)
+                            guard canContinueGeneration(generation) else { return }
+                            await emitTiming(stage: .turnFinished, turnID: turnID, detail: "failed")
+                            await transition(to: .idle, detail: nil, expectedGeneration: generation)
+                            return
+                        }
+                    }
+                }
+                try Task.checkCancellation()
+                if revealed {
+                    // A fresh reading, never one prefetched before the pointer moved.
+                    routingObservation = try await reobserveForLoop(after: .wait(milliseconds: 0))
+                    currentObservation = routingObservation
+                    diagnose("player controls revealed found=\(!PlayerControls.isMissing(need, in: routingObservation.snapshot))")
+                    // Drafted from the screen without the controls.
+                    route = nil
+                    await dependencies.router.cancelSpeculation()
+                }
+                if need.isPosition, PlayerControls.isMissing(need, in: routingObservation.snapshot) {
+                    // No bar to click on: the planner looks and acts; a decision among what is there is a guess.
+                    await dependencies.router.cancelSpeculation()
+                    await handOffToPlanner(transcript: transcript, turnDeadline: turnDeadline,
+                                           executedSteps: &executedSteps, generation: generation)
+                    return
+                }
+            }
+
             // A single-use second decision: when the first action of a batch was refused because its target
             // changed, nothing has been done yet, so the request is routed again from the new screen.
             let redecisionReason = try await routeAndExecute(
                 transcript: transcript,
                 turnID: turnID,
-                observation: initialObservation,
-                preparedRoute: preparedRoute,
+                observation: routingObservation,
+                preparedRoute: route,
                 turnDeadline: turnDeadline,
                 executedSteps: &executedSteps,
                 generation: generation
@@ -1470,6 +1641,9 @@ public actor SessionCoordinator {
             observationMetadata: observation.metadata
         )
         routingContext.pictureCheck = pictureCheck(for: observation)
+        if PlayerControls.playsOrPauses(transcript) {
+            routingContext.audioPlaying = await dependencies.mediaPlayback?.isAudioPlaying()
+        }
         // "mais" right after a scroll of an earlier turn scrolls again, for `ScrollFollowUp.window` only.
         routingContext.recentScrollLine = ScrollFollowUp.line(lastScroll?.line, scrolledAt: lastScroll?.at,
                                                               now: timeSource.now())

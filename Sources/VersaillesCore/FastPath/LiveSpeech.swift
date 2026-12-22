@@ -878,6 +878,11 @@ public struct LiveSpeechCoordinator: Sendable {
     }
 
     private func finalRequests(for transcript: Transcript) -> [LiveSpeechRequest] {
+        // "pausa" alone, already said as a stop while held: with nothing of the assistant running it is for the
+        // player, which only the session can tell, so it gets the final too.
+        if StopPhrases.isBarePause(normalized: TextNormalizer.normalize(transcript.text), config: .default) {
+            return [LiveSpeechRequest(kind: .finalTurn(transcript), detail: "Concluindo o pedido")]
+        }
         // Nothing ran early: the unchanged final flow sees every word, including deferred risky clauses.
         if acted.isEmpty { return [LiveSpeechRequest(kind: .finalTurn(transcript), detail: "Concluindo o pedido")] }
         let tokens = LiveSpeechTokens(transcript.text)

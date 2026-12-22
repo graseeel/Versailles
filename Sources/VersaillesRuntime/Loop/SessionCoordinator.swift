@@ -44,6 +44,8 @@ public struct SessionCoordinatorConfiguration: Hashable, Sendable {
     /// the session goes back to `.idle`: as long as the pill keeps an error readable. A plain interruption
     /// still uses `interruptedDisplayDuration`.
     public var explanationDisplayDuration: Duration
+    /// The shortcut held to answer a question, as a person reads it ("Fn+Control"). Nil: only the button answers.
+    public var answerShortcut: String?
 
     public init(
         maxStepsPerTurn: Int = 12,
@@ -66,8 +68,10 @@ public struct SessionCoordinatorConfiguration: Hashable, Sendable {
         highlightStyle: HighlightStyle = .outline,
         terminalCleanupTimeout: Duration = .milliseconds(100),
         openedApplicationFrontTimeout: Duration = .seconds(3),
-        explanationDisplayDuration: Duration = .seconds(3)
+        explanationDisplayDuration: Duration = .seconds(3),
+        answerShortcut: String? = nil
     ) {
+        self.answerShortcut = answerShortcut
         self.maxStepsPerTurn = max(1, maxStepsPerTurn)
         self.turnTimeLimit = turnTimeLimit
         self.interruptedDisplayDuration = interruptedDisplayDuration
@@ -184,6 +188,10 @@ public actor SessionCoordinator {
         var voiceAllowed: Bool
         var expectedTerms: [String]
         var continuation: AsyncStream<ConfirmationOutcome>.Continuation?
+        /// Nil when nobody can tell whether this Mac plays sound.
+        var quiet: QuietWatch?
+        /// The pill already said how to answer.
+        var gaveHint = false
     }
 
     /// The person talking to a panel that has its own microphone (`beginPanelSpeech`).
@@ -317,6 +325,10 @@ public actor SessionCoordinator {
     private var recentScreens: [(generation: UInt64, snapshot: AccessibilitySnapshot)] = []
     private var recentScreensKept: Int { configuration.maxStepsPerTurn + 4 }
     private var pendingConfirmation: PendingConfirmation?
+    /// The last question that ended, and how: an answer that comes late is told from one that was already given.
+    private var endedQuestion: (id: UUID, outcome: ConfirmationOutcome)?
+    /// The listening for "pare" that an answer with the shortcut held closed, to open again after it.
+    private var stopListeningPaused: (transcript: Transcript, generation: UInt64)?
     private var isExecutingStep = false
     private var finishedTurnIDs: Set<UUID> = []
     private var expiredTurnGenerations: Set<UInt64> = []
@@ -368,7 +380,7 @@ public actor SessionCoordinator {
     /// Who may have said `currentRequestText`, for the gate. Settled when the turn starts.
     private var currentSpeaker = RequestSpeaker.person
     /// The stop-only microphone open for a request made without holding the shortcut, and the turn it serves.
-    private var requestStop: (generation: UInt64, task: Task<Void, Never>)?
+    private var requestStop: (generation: UInt64, transcript: Transcript, task: Task<Void, Never>)?
     /// What the assistant is saying aloud now, so a stop word of its own is not taken for the person's.
     private var speakingNow: String?
     /// Applications explicitly tagged with `@` in the current turn (only the tagged ones, never the catalog).
@@ -1106,7 +1118,7 @@ public actor SessionCoordinator {
         // 2. Check pending confirmation rule ("sim"/"não") BEFORE treating a final utterance as barge-in.
         if let pending = pendingConfirmation {
             var transcript = transcript
-            // Said with the name, in a microphone that heard the name too: the rest is the answer, whatever plays.
+            // Said with the name, in a microphone that heard the name too: the rest is the answer.
             if transcript.origin == .openMicrophone,
                let words = WakePhraseDetector(settings: .load()).wordsAfterTheName(in: transcript.text), ConfirmationMatcher.isAnswer(words) {
                 transcript.text = words
@@ -1118,10 +1130,13 @@ public actor SessionCoordinator {
                 voiceAllowed: pending.voiceAllowed,
                 expectedTerms: pending.expectedTerms
             )
-            // A "sim" (or anything else but a refusal) that a video may have said answers nothing: the question waits
-            // for the button, Return, the name or the shortcut.
-            if classification == .approve || classification == .bargeIn, await mayBeThisMacsOwnSound(transcript) {
+            // A request that a video may have made does not take the place of the question.
+            if classification == .bargeIn, await mayBeThisMacsOwnSound(transcript) {
                 diagnose("confirmation answer ignored reason=soundPlaying")
+                return
+            }
+            if classification == .approve, await !mayApprove(transcript, pending) {
+                await sayHowToAnswer(pending.id, reason: "notKnownToBeThePerson")
                 return
             }
             guard pendingConfirmation?.id == pending.id else { return }
@@ -1137,6 +1152,7 @@ public actor SessionCoordinator {
             case .nonAuthorizingAffirmative:
                 // Never barge in on an affirmative that policy refuses to accept via voice.
                 await dependencies.eventBus.publish(.transcript(transcript))
+                await sayHowToAnswer(pending.id, reason: "notByVoice")
                 return
             case .bargeIn:
                 // Compound or unrelated text counts as "não" for the pending action and then
@@ -1244,6 +1260,85 @@ public actor SessionCoordinator {
         if awaitCompletion {
             await turnTask.value
         }
+    }
+
+    /// Whether a yes in `transcript` answers `pending` (`SpokenApproval`). The transcript knows what was heard while its
+    /// words were said; when nobody watched, the question did.
+    private func mayApprove(_ transcript: Transcript, _ pending: PendingConfirmation) async -> Bool {
+        guard transcript.origin == .wakePhrase else {
+            return SpokenApproval.counts(transcript.origin, inSilence: transcript.conversation == .silence, requestedBy: currentSpeaker,
+                                         evaluation: pending.evaluation, words: transcript.text, terms: pending.expectedTerms)
+        }
+        let quiet: Bool = switch (transcript.conversation, transcript.soundWhileSaid) {
+        case (.silence, _), (nil, false): true
+        case (.playing, _), (nil, true): false
+        case (nil, nil): await pending.quiet?.wasQuiet() ?? false
+        }
+        return SpokenApproval.counts(.wakePhrase, inSilence: quiet, requestedBy: currentSpeaker, evaluation: pending.evaluation)
+    }
+
+    /// A yes that does not count leaves the question where it is; the pill says, once, what answers it.
+    private func sayHowToAnswer(_ id: UUID, reason: String) async {
+        diagnose("confirmation answer ignored reason=\(reason)")
+        guard pendingConfirmation?.id == id, pendingConfirmation?.gaveHint == false else { return }
+        pendingConfirmation?.gaveHint = true
+        await dependencies.overlay.showConfirmationHint(howToAnswer())
+    }
+
+    private func howToAnswer() -> String {
+        let words = pendingConfirmation.flatMap {
+            SpokenApproval.example(evaluation: $0.evaluation, voiceAllowed: $0.voiceAllowed, terms: $0.expectedTerms,
+                                   portuguese: SpokenMessages.isPortuguese(Locale.preferredLanguages))
+        }
+        return SpokenMessages.howToConfirm(shortcut: configuration.answerShortcut, saying: words)
+    }
+
+    // MARK: - Answer with the shortcut held
+
+    /// The shortcut went down over a question: every other microphone of the session closes, and the assistant stops
+    /// reading the question aloud. Nothing is cancelled. Returns the question being answered, nil when none waits.
+    public func beginHeldAnswer() async -> UUID? {
+        guard let id = pendingConfirmation?.id, endedQuestion?.id != id else { return nil }
+        pendingConfirmation?.gaveHint = false
+        if let requestStop { stopListeningPaused = (requestStop.transcript, requestStop.generation) }
+        await dependencies.voice.stopSpeaking()
+        await endListeningForStop()
+        await dependencies.voice.stopListening()
+        return id
+    }
+
+    /// The words said with the shortcut held, for the question that was on the screen when it went down and for no other.
+    /// Words that are no answer are left to whoever asked: the question stays until they run as a request.
+    public func answer(_ transcript: Transcript, to id: UUID) async -> HeldAnswerEnding {
+        let said = transcript.text.contains { $0.isLetter || $0.isNumber }
+        let stops = StopPhrases.isStop(normalized: TextNormalizer.normalize(transcript.text), config: .default)
+        if let pending = pendingConfirmation, pending.id == id, endedQuestion?.id != id {
+            guard said else {
+                await sayHowToAnswer(id, reason: "noWords")
+                return .taken
+            }
+            let reading = ConfirmationMatcher.classify(transcript.text, evaluation: pending.evaluation,
+                                                       voiceAllowed: pending.voiceAllowed, expectedTerms: pending.expectedTerms)
+            guard stops || reading != .bargeIn else { return .request }
+            await processIncomingTranscript(transcript, awaitCompletion: false)
+            return .taken
+        }
+        guard questionExpired(id) else { return .closed }
+        return !said || stops || ConfirmationMatcher.isAnswer(transcript.text) ? .expired : .request
+    }
+
+    /// Whether the question ended because nobody answered in time.
+    public func questionExpired(_ id: UUID) -> Bool {
+        guard let endedQuestion else { return false }
+        return endedQuestion.id == id && endedQuestion.outcome == .expired
+    }
+
+    /// The microphone of the answer is closed: a request that goes on listens for "pare" again.
+    public func endHeldAnswer() {
+        guard let paused = stopListeningPaused else { return }
+        stopListeningPaused = nil
+        guard activeTurnGeneration == paused.generation, activeTurnTask != nil, requestStop == nil else { return }
+        listenForStop(during: paused.transcript, generation: paused.generation)
     }
 
     /// Whether words said without the name, in an open microphone, may be what this Mac is playing. Only read when an
@@ -3857,18 +3952,25 @@ public actor SessionCoordinator {
                 return
             }
         }
-        requestStop = (generation, task)
+        requestStop = (generation, transcript, task)
     }
 
-    /// The name was said with the words, so they answer whatever plays. What voice may not approve still waits for the
-    /// button, and an answer to nothing is nothing.
-    private func answerPendingConfirmation(_ words: String, of generation: UInt64) {
+    /// The name was said with the words. What voice may not approve still waits for the button, and an answer to nothing
+    /// is nothing.
+    private func answerPendingConfirmation(_ words: String, of generation: UInt64) async {
         guard activeTurnGeneration == generation, let pending = pendingConfirmation else { return }
         switch ConfirmationMatcher.classify(words, evaluation: pending.evaluation, voiceAllowed: pending.voiceAllowed,
                                             expectedTerms: pending.expectedTerms) {
-        case .approve: resolvePendingConfirmation(.approved)
+        case .approve:
+            let quiet = await pending.quiet?.wasQuiet() ?? false
+            guard activeTurnGeneration == generation, pendingConfirmation?.id == pending.id else { return }
+            guard SpokenApproval.counts(.wakePhrase, inSilence: quiet, requestedBy: currentSpeaker, evaluation: pending.evaluation) else {
+                return await sayHowToAnswer(pending.id, reason: "notKnownToBeThePerson")
+            }
+            resolvePendingConfirmation(.approved)
         case .reject: resolvePendingConfirmation(.declined)
-        case .nonAuthorizingAffirmative, .bargeIn: diagnose("confirmation answer ignored reason=notByVoice")
+        case .nonAuthorizingAffirmative: await sayHowToAnswer(pending.id, reason: "notByVoice")
+        case .bargeIn: diagnose("confirmation answer ignored reason=noAnswer")
         }
     }
 
@@ -4363,7 +4465,7 @@ public actor SessionCoordinator {
             request: request,
             evaluation: evaluation,
             voiceAllowed: voiceAllowed,
-            expectedTerms: expectedTerms,
+            expectedTerms: SpokenApproval.terms(for: request, evaluation: evaluation, given: expectedTerms),
             continuation: voiceContinuation
         )
 
@@ -4424,6 +4526,7 @@ public actor SessionCoordinator {
             outcomeContinuation.yield(.cancelled)
         }
 
+        endedQuestion = (request.id, outcome)
         overlayTask.cancel()
         voiceResolutionTask.cancel()
         timeoutTask.cancel()
@@ -4461,8 +4564,10 @@ public actor SessionCoordinator {
             evaluation: evaluation,
             voiceAllowed: voiceAllowed,
             expectedTerms: expectedTerms,
-            continuation: continuation
+            continuation: continuation,
+            quiet: dependencies.mediaPlayback.map(QuietWatch.init)
         )
+        if let quiet = pendingConfirmation?.quiet { Task { await quiet.start() } }
     }
 
     private func resolvePendingConfirmation(_ outcome: ConfirmationOutcome) {

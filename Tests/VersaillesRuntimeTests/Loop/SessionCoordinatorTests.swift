@@ -317,7 +317,9 @@ struct SessionCoordinatorTests {
         let awaiting = await waitUntil { await harness.coordinator.hasPendingConfirmation }
         #expect(awaiting)
 
-        await harness.coordinator.handleTranscript(LoopTestFixtures.transcript("sim"))
+        var yes = LoopTestFixtures.transcript("sim")
+        yes.origin = .shortcut
+        await harness.coordinator.handleTranscript(yes)
         await turnTask.value
         _ = await waitUntil(timeout: .seconds(10).ceilingOnCI) {
             await collector.stateChanges() == [.thinking, .awaitingConfirmation, .acting, .idle]

@@ -125,6 +125,16 @@ enum ShortcutRules {
         return out
     }
 
+    /// A stored value as it is written in a sentence: "Fn+Control", "Option+Espaço". A longer one takes the symbols of the
+    /// keys ("⌃⌥Espaço"), so the sentence still fits its line.
+    static func written(_ value: String) -> String {
+        let names = value.split(separator: "+", omittingEmptySubsequences: true).map { spoken(String($0)) }
+        let whole = names.joined(separator: "+")
+        guard whole.count > 13 else { return whole }
+        let symbols = ["Control": "⌃", "Option": "⌥", "Shift": "⇧", "Command": "⌘"]
+        return names.map { symbols[$0] ?? $0 }.joined()
+    }
+
     /// What VoiceOver should say for a stored value such as `Option+Space`.
     static func spoken(_ value: String) -> String {
         value.split(separator: "+", omittingEmptySubsequences: true).map { part in

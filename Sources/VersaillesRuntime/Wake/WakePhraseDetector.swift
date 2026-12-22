@@ -247,16 +247,34 @@ public struct WakePhraseDetector: Sendable {
         let tokens = WakeText.tokens(in: text)
         for start in 0...lexicon.maximumLeadIns where start < tokens.count {
             if let words = words(afterPhraseAt: start, in: tokens, text: text) { return words }
-            guard lexicon.leadIns.contains(tokens[start].normalized) else { break }
+            guard calls(tokens[start], in: text) else { break }
         }
         return nil
     }
 
-    /// The same for the last wake phrase anywhere in `text`: a recognizer that goes on for a whole request keeps in one
-    /// text everything said since it began.
-    func wordsAfterTheLastName(in text: String) -> String? {
+    /// The same for the last wake phrase in `text`, when it opens what was said: a recognizer that goes on for a whole
+    /// request keeps in one text everything said since it began. The name opens it at the start, after the end of a
+    /// sentence, or after a silence (`pauses`: how many words had been said before each one). In the middle of a sentence
+    /// ("eu falei que o Versailles pode") somebody only talks about it.
+    func wordsAfterTheLastName(in text: String, pauses: Set<Int> = []) -> String? {
         let tokens = WakeText.tokens(in: text)
-        return tokens.indices.reversed().lazy.compactMap { words(afterPhraseAt: $0, in: tokens, text: text) }.first
+        for name in tokens.indices.reversed() {
+            guard let words = words(afterPhraseAt: name, in: tokens, text: text) else { continue }
+            var start = name
+            while true {
+                if start == 0 || pauses.contains(start) { return words }
+                let before = text[tokens[start - 1].range.upperBound..<tokens[start].range.lowerBound]
+                if before.contains(where: { ".!?…\n".contains($0) }) { return words }
+                guard name - start < lexicon.maximumLeadIns, calls(tokens[start - 1], in: text) else { return nil }
+                start -= 1
+            }
+        }
+        return nil
+    }
+
+    /// A filler that may come before the name in an answer. "Ô Versailles" calls it; "o Versailles" is the article.
+    private func calls(_ token: WakeToken, in text: String) -> Bool {
+        lexicon.leadIns.contains(token.normalized) && text[token.range].lowercased() != "o"
     }
 
     private func words(afterPhraseAt start: Int, in tokens: [WakeToken], text: String) -> String? {

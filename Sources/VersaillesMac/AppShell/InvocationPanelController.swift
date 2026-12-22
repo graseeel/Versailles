@@ -276,6 +276,8 @@ public final class InvocationPanelController {
     private var utteranceEnded = false
     /// An early request of a conversation is running under the pill: the session's own pill stays away.
     private var conversationPillShowsTurn = false
+    /// The shortcut is held over a question: the microphone is the answer's, and this panel leaves it alone.
+    private var answering = false
     /// The pill took the keyboard and has not given it back: no action may run under it.
     private var pillHasKeyboard = false
     /// The app in front when the screen was last read for the words being said.
@@ -1079,7 +1081,46 @@ public final class InvocationPanelController {
         model.update(phase: model.phase, mode: model.mode,
                      announcement: ignored ? Self.ignoredClauseDetail : "Pode falar", audioLevel: model.audioLevel)
         let listens = await voice.isListeningNow
-        if !listens, conversing, isOpen, failureTask == nil { startMicrophone() }
+        if !listens, conversing, isOpen, !answering, failureTask == nil { startMicrophone() }
+    }
+
+    // MARK: The answer to a question, with the shortcut held
+
+    /// The answer takes the microphone. Nothing of the request stops.
+    public func answerBegan() {
+        answering = true
+        audioWatchdog?.cancel()
+        audioWatchdog = nil
+    }
+
+    /// The answer's microphone is closed. A conversation listens again.
+    public func answerEnded() {
+        answering = false
+        guard isOpen, conversing, failureTask == nil else { return }
+        Task { [weak self, voice] in
+            let listens = await voice.isListeningNow
+            guard let self, !listens, isOpen, conversing, !answering, failureTask == nil else { return }
+            startMicrophone()
+        }
+    }
+
+    /// Words said over the question that do not answer it: a request in the place of the one that asked. False when this
+    /// panel is over and somebody else has to run them.
+    public func takeOver(with transcript: Transcript) -> Bool {
+        guard isOpen, failureTask == nil else { return false }
+        ShortcutTrace.log("answer: not an answer, running it as a request")
+        if conversing {
+            Task { [coordinator] in await coordinator.runTurn(transcript: transcript) }
+            return true
+        }
+        submissionTask?.cancel()
+        resetLiveSpeech()
+        submissionTask = Task { [weak self, coordinator] in
+            await coordinator.runTurn(transcript: transcript)
+            guard !Task.isCancelled else { return }
+            self?.close()
+        }
+        return true
     }
 
     /// The same timer as the idle timeout, with the open window's time.
@@ -1780,6 +1821,10 @@ public struct HeldSpeechOverlay: Overlay {
 
     public func requestConfirmation(_ request: ConfirmationRequest) async -> Bool {
         await base.requestConfirmation(request)
+    }
+
+    public func showConfirmationHint(_ text: String) async {
+        await base.showConfirmationHint(text)
     }
 
     /// Held, the listening pill stays the only one: it shows the answer whole, as any other words of the session.

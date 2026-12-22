@@ -28,6 +28,8 @@ public final class GlobalShortcut {
     public var isObservingModifiers: Bool { chord != nil }
     private(set) var identifier: UInt32 = 0
     public private(set) var value: String?
+    /// The shortcut as a sentence writes it: "Fn+Control".
+    public var writtenValue: String? { value.map(ShortcutRules.written) }
     /// True while the recorder holds the hot key released. `value` is kept so the UI does not flicker.
     public private(set) var isSuspended = false
     @MainActor @Observable final class Feedback {

@@ -76,7 +76,7 @@ struct WhoSpokeTurnTests {
     func aSendRunsOnlyWhenThePersonAsked(origin: RequestOrigin, playing: Bool?, sends: Bool) async {
         let bench = Bench(playing: playing)
         #expect(await bench.sends(origin) == sends)
-        #expect(bench.playback.reads == (origin == .wakePhrase ? 1 : 0), "read once, and only when it matters")
+        if sends { #expect(bench.playback.reads == 0, "read only when it matters") }
     }
 
     @Test("a voice message that is over when its words arrive was still heard")
@@ -96,55 +96,56 @@ struct WhoSpokeTurnTests {
         await bench.coordinator.handleTranscript(yes)
         try? await Task.sleep(for: Self.answerTime)
         #expect(await bench.executor.executedSteps.isEmpty)
-        #expect(bench.playback.reads == 0, "no need to look: it is known")
         await bench.coordinator.stop()
         await turn.value
     }
 
-    @Test("said with the name, the answer reaches the question, whatever plays", arguments: [
-        (RequestOrigin.wakePhrase, "sim", true), (.openMicrophone, "sim", true), (.wakePhrase, "não", false),
+    @Test("said with the name in silence, the answer reaches the question; over sound only a refusal does", arguments: [
+        (RequestOrigin.wakePhrase, "sim", false, 1), (.openMicrophone, "sim", false, 1), (.wakePhrase, "não", false, 0), (.wakePhrase, "não", true, 0),
     ])
-    func theNameAnswers(origin: RequestOrigin, words: String, confirms: Bool) async {
-        let bench = Bench(playing: true, voiceMayAnswer: true)
+    func theNameAnswers(origin: RequestOrigin, words: String, playing: Bool, steps: Int) async {
+        let bench = Bench(playing: playing, voiceMayAnswer: true)
         let turn = Task { await bench.coordinator.runTurn(transcript: bench.said("manda oi pra Ana", origin)) }
         #expect(await waitUntil { await !bench.overlay.confirmationRequests.isEmpty })
         #expect(await waitUntil { await bench.listener.isOpen }, "it listens while it asks")
         await bench.listener.hearAnswer(words)
         await turn.value
-        #expect(await bench.executor.executedSteps.count == (confirms ? 1 : 0))
+        #expect(await bench.executor.executedSteps.count == steps)
         await bench.coordinator.stop()
     }
 
-    @Test("in a conversation over sound, 'sim' answers with the name and not without it")
-    func theNameAnswersInAConversation() async {
-        for named in [true, false] {
-            let bench = Bench(playing: true, voiceMayAnswer: true)
-            let turn = Task { await bench.coordinator.runTurn(transcript: bench.said("manda oi pra Ana", .openMicrophone, conversation: .playing)) }
-            #expect(await waitUntil { await !bench.overlay.confirmationRequests.isEmpty })
-            await bench.coordinator.handleTranscript(bench.said("sim", named ? .wakePhrase : .openMicrophone, conversation: .playing))
-            if named {
-                #expect(await waitUntil { await bench.executor.executedSteps.count == 1 })
-            } else {
-                try? await Task.sleep(for: Self.answerTime)
-                #expect(await bench.executor.executedSteps.isEmpty)
-            }
-            await bench.coordinator.stop()
-            await turn.value
-        }
+    @Test("in a conversation, 'sim' answers only with the name and in silence", arguments: [
+        (true, ConversationSound.silence, true), (true, .playing, false), (false, .silence, false), (false, .playing, false),
+    ])
+    func whoAnswersInAConversation(named: Bool, sound: ConversationSound, confirms: Bool) async {
+        let bench = Bench(playing: sound == .playing, voiceMayAnswer: true)
+        let turn = Task { await bench.coordinator.runTurn(transcript: bench.said("manda oi pra Ana", .openMicrophone, conversation: .silence)) }
+        #expect(await waitUntil { await !bench.overlay.confirmationRequests.isEmpty })
+        await bench.coordinator.handleTranscript(bench.said("sim", named ? .wakePhrase : .openMicrophone, conversation: sound))
+        await expect(bench, confirms)
+        await bench.coordinator.stop()
+        await turn.value
     }
 
-    @Test("the session's own microphone hears the name with the answer", arguments: [("Versailles, sim", true), ("Versailles sim", true), ("sim", false)])
-    func theNameInTheAnswer(words: String, confirms: Bool) async {
-        let bench = Bench(playing: true, voiceMayAnswer: true)
-        let turn = Task { await bench.coordinator.runTurn(transcript: bench.said("manda oi pra Ana", .wakePhrase)) }
-        #expect(await waitUntil { await !bench.overlay.confirmationRequests.isEmpty })
-        await bench.coordinator.handleTranscript(bench.said(words, .openMicrophone))
+    private func expect(_ bench: Bench, _ confirms: Bool) async {
         if confirms {
             #expect(await waitUntil { await bench.executor.executedSteps.count == 1 })
         } else {
             try? await Task.sleep(for: Self.answerTime)
             #expect(await bench.executor.executedSteps.isEmpty)
+            #expect(await bench.coordinator.state == .awaitingConfirmation, "the question is still there")
         }
+    }
+
+    @Test("the session's own microphone hears the name with the answer", arguments: [
+        ("Versailles, sim", false, true), ("Versailles sim", false, true), ("sim", false, false), ("Versailles, sim", true, false),
+    ])
+    func theNameInTheAnswer(words: String, playing: Bool, confirms: Bool) async {
+        let bench = Bench(playing: playing, voiceMayAnswer: true)
+        let turn = Task { await bench.coordinator.runTurn(transcript: bench.said("manda oi pra Ana", .openMicrophone)) }
+        #expect(await waitUntil { await !bench.overlay.confirmationRequests.isEmpty })
+        await bench.coordinator.handleTranscript(bench.said(words, .openMicrophone))
+        await expect(bench, confirms)
         await bench.coordinator.stop()
         await turn.value
     }
@@ -162,26 +163,6 @@ struct WhoSpokeTurnTests {
         #expect(ConfirmationMatcher.classify(words, evaluation: send, voiceAllowed: false, expectedTerms: ["enviar"]) != .approve)
     }
 
-    @Test("in a conversation the person opened, the answer counts as the request did: by what it was said over")
-    func whoMayAnswerInAConversation() async {
-        for sound in [ConversationSound.silence, .playing] {
-            let bench = Bench(playing: sound == .silence, voiceMayAnswer: true)
-            let turn = Task { await bench.coordinator.runTurn(transcript: bench.said("manda oi pra Ana", .openMicrophone, conversation: sound)) }
-            #expect(await waitUntil { await !bench.overlay.confirmationRequests.isEmpty })
-            await bench.coordinator.handleTranscript(bench.said("sim", .openMicrophone, conversation: sound))
-            if sound == .silence {
-                #expect(await waitUntil { await bench.executor.executedSteps.count == 1 })
-            } else {
-                try? await Task.sleep(for: Self.answerTime)
-                #expect(await bench.executor.executedSteps.isEmpty)
-                #expect(await bench.coordinator.state == .awaitingConfirmation)
-            }
-            #expect(bench.playback.reads == 0, "the panel already read it")
-            await bench.coordinator.stop()
-            await turn.value
-        }
-    }
-
     @Test("a conversation hears its own 'pare': its microphone is never closed for another")
     func aConversationOpensNoSecondMicrophone() async {
         let bench = Bench(playing: false, slow: true)
@@ -196,9 +177,9 @@ struct WhoSpokeTurnTests {
     /// An accepted answer runs its step a moment after the words were handed over: long enough to see it run.
     private static let answerTime: Duration = .milliseconds(150)
 
-    @Test("a 'sim' without the name, with the Mac playing, answers nothing; the button does", arguments: [
-        (RequestOrigin.openMicrophone, true as Bool?, false), (.openMicrophone, nil, false), (.openMicrophone, false, true),
-        (.shortcut, true, true), (.wakePhrase, true, true),
+    @Test("a 'sim' without the name, or with it while the Mac plays, answers nothing; the button does", arguments: [
+        (RequestOrigin.openMicrophone, true as Bool?, false), (.openMicrophone, nil, false), (.openMicrophone, false, false),
+        (.shortcut, true, true), (.wakePhrase, true, false), (.wakePhrase, nil, false), (.wakePhrase, false, true),
     ])
     func whoMayAnswerTheQuestion(origin: RequestOrigin, playing: Bool?, confirms: Bool) async throws {
         let bench = Bench(playing: playing, voiceMayAnswer: true)

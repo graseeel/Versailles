@@ -211,6 +211,19 @@ public struct SafetyStepGate: StepGate {
         return await evaluate(step: step, input: input)
     }
 
+    /// Whether a page holds `element`; true too when nothing in the snapshot holds it, since then nobody knows.
+    private static func isInsidePage(_ element: ScreenElement?, in snapshot: AccessibilitySnapshot?) -> Bool {
+        guard let element, let elements = snapshot?.elements, let place = elements.firstIndex(where: { $0.id == element.id }) else { return true }
+        // Containment is the preorder and the depth, which hold when a holder in between was left out.
+        var depth = element.depth, isHeld = false
+        for holder in elements[..<place].reversed() where holder.depth < depth {
+            if holder.rawRole == "AXWebArea" { return true }
+            depth = holder.depth
+            isHeld = true
+        }
+        return !isHeld
+    }
+
     /// Evaluates one step against the decided raw-fact input shape.
     public func evaluate(step: ActionStep, input: SafetyStepGateInput) async -> StepGateDecision {
         // 1. Ingestion and injection evidence is recorded before the taint read, so this very
@@ -345,6 +358,7 @@ public struct SafetyStepGate: StepGate {
         )
         target.wasOpenedByThisRequest = input.frontApplicationWasOpenedByThisRequest
         target.followsSensitiveApplication = input.followsSensitiveApplication
+        target.isInsidePage = input.isWebPage && Self.isInsidePage(element, in: input.snapshot)
         target.dialogText = input.snapshot.flatMap { DialogText.around(element, in: $0) }
         let safetyContext = SafetyContext(
             target: target,

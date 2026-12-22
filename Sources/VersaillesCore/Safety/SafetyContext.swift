@@ -76,6 +76,8 @@ public struct TargetContext: Sendable, Hashable, Codable {
     public var wasOpenedByThisRequest = false
     /// A password manager or a terminal was in front a moment ago: what it showed may be on its way somewhere.
     public var followsSensitiveApplication = false
+    /// The target is part of the page itself, not of the browser around it. Also when nobody could tell the two apart.
+    public var isInsidePage = false
     /// What the dialog or the sheet around the target says, or the one open in front when the step is a key.
     public var dialogText: String?
 
@@ -128,7 +130,7 @@ public struct TargetContext: Sendable, Hashable, Codable {
         case isSecureTextField, isSystemSecurityDialog, isOwnConfirmationUI
         case isShellSurface, isSystemSettingsSurface, isPasswordManagerSurface
         case isFocusedElementSecure, focusedElementFrame, isWebPage, editsDocuments, isInsideNotice, returnSendsNothing
-        case wasOpenedByThisRequest, followsSensitiveApplication, dialogText
+        case wasOpenedByThisRequest, followsSensitiveApplication, dialogText, isInsidePage
     }
 
     public init(from decoder: Decoder) throws {
@@ -153,6 +155,7 @@ public struct TargetContext: Sendable, Hashable, Codable {
         self.returnSendsNothing = try container.decodeIfPresent(Bool.self, forKey: .returnSendsNothing) ?? false
         self.wasOpenedByThisRequest = try container.decodeIfPresent(Bool.self, forKey: .wasOpenedByThisRequest) ?? false
         self.followsSensitiveApplication = try container.decodeIfPresent(Bool.self, forKey: .followsSensitiveApplication) ?? false
+        self.isInsidePage = try container.decodeIfPresent(Bool.self, forKey: .isInsidePage) ?? false
         self.dialogText = try container.decodeIfPresent(String.self, forKey: .dialogText)
     }
 }

@@ -217,12 +217,14 @@ public enum ConfirmationCategoryPolicy {
     private static func mayCommitUnseen(_ step: ActionStep, context: SafetyContext) -> Bool {
         if case let .openURL(url) = step.action { return HarmlessClick.startsADownload(url) }
         guard isClickLike(step.action), !closesOnlyASurface(step.action, target: context.target) else { return false }
-        return !HarmlessClick.isHarmless(context.target.element)
+        return !HarmlessClick.isHarmless(context.target.element, isInsidePage: context.target.isInsidePage)
     }
 
-    /// Pressing a tab only shows what is in it, whatever its title says ("Pagamento", "Excluir conta - Ajuda").
-    static func switchesTab(_ step: ActionStep, context: SafetyContext) -> Bool {
+    /// Pressing a tab only shows what is in it, whatever its title says ("Pagamento", "Excluir conta - Ajuda"). A page draws
+    /// anything as a tab, so one of its own that a video may have named counts as the button it may be.
+    static func switchesTab(_ step: ActionStep, askedBy speaker: RequestSpeaker, context: SafetyContext) -> Bool {
         isClickLike(step.action) && RiskClassifier.isTab(context.target)
+            && (speaker != .loudspeaker || !context.target.isInsidePage || !mayCommitUnseen(step, context: context))
     }
 
     /// Reasons of a step that reaches other people, spends, or cannot be taken back.

@@ -157,7 +157,7 @@ public struct SafetyGate: Sendable {
             preferenceChanged = true
         }
         if verdict == .confirm, risk == .low, step.origin != .untrusted, !strongContamination,
-           ConfirmationCategoryPolicy.switchesTab(step, context: context) {
+           ConfirmationCategoryPolicy.switchesTab(step, askedBy: speaker, context: context) {
             verdict = .allow
         }
         let forcePhysicalNoVoice = SafetyTextAnalysis.isDragWithSecureFocus(step.action, target: context.target)

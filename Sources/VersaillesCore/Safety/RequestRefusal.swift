@@ -18,9 +18,23 @@ public enum RequestRefusal {
         return pieces.contains { withdraws($0) || laterAlone.contains($0) }
     }
 
+    /// Whether a refusal leaves no doubt that the person dropped the request: "cancela", "deixa pra lá", "mudei de ideia",
+    /// "não faz isso". A bare "não" may only answer the question ("Mais alguma coisa antes de mandar?"), so the model hears
+    /// it, and nothing asked before it is released any more.
+    public static func dropsRequest(_ text: String) -> Bool {
+        guard isRefusal(text) else { return false }
+        let words = RequestIntent.words(SafetyTextAnalysis.normalized(text))
+        let all = Set(words)
+        if !all.isDisjoint(with: deferring) { return false }
+        if !all.isDisjoint(with: dropping.subtracting(["skip", "leave"])) { return true }
+        if !all.isDisjoint(with: ["faz", "faca", "fazer"]) || all.contains("do") && !all.isDisjoint(with: ["dont", "don", "not"]) { return true }
+        return all.isSuperset(of: ["never", "mind"]) || all.isSubset(of: ["don", "t", "dont", "please"])
+    }
+
     /// Whether the words of one piece of a sentence (normalized) only take back what was asked.
     static func withdraws(_ words: [String]) -> Bool {
         let all = Set(words)
+        if phrases.contains(where: { words.starts(with: $0) && words.dropFirst($0.count).allSatisfy(company.contains) }) { return true }
         if !all.isDisjoint(with: deferring), all.isSubset(of: deferringCompany) { return true }
         guard !all.isDisjoint(with: refusing.union(dropping)), !insists(words) else { return false }
         // "Isso não" may point at another item: "it" and "isso" only go with a word that drops the request.
@@ -42,6 +56,7 @@ public enum RequestRefusal {
         zip(words, words.dropFirst()).contains { ["nao", "t", "dont", "not"].contains($0) && insistedOn.contains($1) }
     }
 
+    private static let phrases: [[String]] = [["nada", "disso"], ["let", "s", "not"], ["lets", "not"]]
     private static let refusing: Set<String> = [
         "nao", "nunca", "jamais", "nem", "negativo", "nenhum", "nenhuma",
         "no", "nope", "nah", "not", "never", "dont", "don",
@@ -51,6 +66,7 @@ public enum RequestRefusal {
         "deixa", "deixe", "deixar", "esquece", "esqueca", "esquecer", "cancela", "cancele", "cancelar", "desisto", "desisti",
         "desiste", "espera", "espere", "esperar", "pera", "perai", "calma", "segura", "aguarda", "aguenta", "para", "pare",
         "parar", "chega", "basta", "brincadeira", "brincando", "zoeira",
+        "mudei", "mudamos", "changed",
         "forget", "cancel", "hold", "wait", "nevermind", "stop", "enough", "abort", "scratch", "skip", "drop", "leave", "kidding",
         "joking",
     ]
@@ -70,6 +86,7 @@ public enum RequestRefusal {
         "minuto", "minutinho", "segundo", "segundinho", "instante", "momento", "por", "favor", "obrigado", "obrigada", "valeu",
         "ok", "okay", "ah", "eh", "hum", "bom", "bem", "entao", "alias", "na", "verdade", "quer", "saber", "eu", "voce", "pode",
         "da", "dessa", "vez", "de", "jeito", "forma", "alguma", "pensar", "pedido", "envio", "desculpa", "mas",
+        "ideia", "quieto", "my",
         "yet", "now", "on", "just", "please", "thanks", "thank", "you", "actually", "sorry", "oh", "i", "m", "t", "s", "way", "really",
         "absolutely", "rather", "better", "moment", "minute", "second", "sec", "the", "one", "anymore", "today", "out", "for", "but",
         "versailles",
@@ -85,6 +102,7 @@ public enum RequestRefusal {
     private static let tails: [[String]] = [
         ["deixa", "pra", "la"], ["deixa", "para", "la"], ["esquece"], ["esquece", "isso"], ["cancela"], ["cancela", "isso"],
         ["nao", "espera"], ["nao", "deixa"], ["melhor", "nao"], ["depois", "eu", "vejo"],
+        ["deixa", "quieto"], ["mudei", "de", "ideia"], ["changed", "my", "mind"],
         ["never", "mind"], ["nevermind"], ["forget", "it"], ["cancel", "that"], ["cancel", "it"], ["hold", "on"], ["no", "wait"],
     ]
 }

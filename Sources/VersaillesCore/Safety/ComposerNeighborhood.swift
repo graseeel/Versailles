@@ -86,6 +86,28 @@ public enum ComposerNeighborhood {
         }
     }
 
+    /// Whether the screen has a button to buy, to pay or to finish an order: Return in a form is that button.
+    public static func hasPayButton(in snapshot: AccessibilitySnapshot) -> Bool {
+        snapshot.elements.contains { element in
+            guard [.button, .link, .other].contains(element.role), element.isEnabled else { return false }
+            // The first word decides for almost every button; only then the whole label is read.
+            let opens = [element.title, element.label].contains { text in
+                guard let word = text?.split(whereSeparator: { !$0.isLetter }).first?.lowercased() else { return false }
+                return buying.contains(word) || finishing.contains(word)
+            }
+            guard opens else { return false }
+            let words = RequestIntent.words(SafetyTextAnalysis.visibleLabel(element))
+            guard let first = words.first, words.count <= payWords else { return false }
+            return buying.contains(first) || (finishing.contains(first) && !purchases.isDisjoint(with: words))
+        }
+    }
+
+    private static let payWords = 6
+    private static let buying: Set<String> = ActionVerbs.forms(["comprar", "pagar"]).union(["buy", "pay", "checkout"]).subtracting(["compra"])
+    private static let finishing: Set<String> = ActionVerbs.forms(["finalizar", "concluir", "confirmar", "fechar", "fazer"])
+        .union(["place", "complete", "confirm", "finish"])
+    private static let purchases: Set<String> = ["pedido", "compra", "pagamento", "order", "purchase", "payment", "checkout"]
+
     /// Whether the element is an item with a name (an e-mail in a list, a headline), and not a control.
     public static func isNamedItem(_ element: ScreenElement) -> Bool { ItemName.isName(element) }
 

@@ -158,9 +158,9 @@ struct SendButtonNeighborhoodTests {
         }
         #expect(try await pressReturn(nil, nil, x: 710, y: 510) == [.messaging])
         #expect(try await pressReturn(nil, "Publicar", x: 100, y: 570) == [.messaging])
-        #expect(try await pressReturn(nil, nil, x: 110, y: 460) == [.plainReturn])
-        #expect(try await pressReturn(nil, "Negrito", x: 710, y: 510) == [.plainReturn])
-        #expect(try await pressReturn(nil, "Enviar", x: 710, y: 20) == [.plainReturn])
+        #expect(try await pressReturn(nil, nil, x: 110, y: 460).isEmpty)
+        #expect(try await pressReturn(nil, "Negrito", x: 710, y: 510).isEmpty)
+        #expect(try await pressReturn(nil, "Enviar", x: 710, y: 20).isEmpty)
         #expect(try await pressReturn("O que você procura?", nil, x: 710, y: 510).isEmpty)
     }
 

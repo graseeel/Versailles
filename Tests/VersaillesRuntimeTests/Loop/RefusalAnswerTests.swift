@@ -88,8 +88,9 @@ struct RefusalAnswerTests {
     private static let send = PlannedStep.action(
         LoopTestFixtures.step(.click(target: .element(LoopTestFixtures.buttonE1.id), button: .left, count: 1), origin: .planner))
 
-    @Test("nothing but a refusal ends the request at once, says so, and does not ask the model", arguments: [
-        "não", "Ainda não.", "deixa pra lá", "cancela", "espera", "não, obrigado", "never mind", "depois eu vejo",
+    @Test("a refusal that leaves no doubt ends the request at once, says so, and does not ask the model", arguments: [
+        "deixa pra lá", "cancela", "espera", "esquece", "deixa quieto", "mudei de ideia", "não faz isso", "never mind", "forget it",
+        "I changed my mind", "don't",
     ])
     func pureRefusal(_ words: String) async {
         let result = await answer([words]) { [Self.send, .control(.done)] }
@@ -98,8 +99,9 @@ struct RefusalAnswerTests {
         #expect(result.said.contains("Ok, não fiz isso."), "\(result.said)")
     }
 
-    @Test("a refusal with something else goes to the model, without the old release", arguments: [
-        "não, a Ana Paula", "não, amanhã", "não sei",
+    @Test("a bare \"não\", or one with something else, goes to the model, without the old release", arguments: [
+        "não, a Ana Paula", "não, amanhã", "não sei", "não", "Ainda não.", "não, obrigado", "depois eu vejo", "no", "no thanks",
+        "não precisa", "nem pensar", "de jeito nenhum", "melhor não mandar", "nada disso", "hoje não", "no way", "let's not",
     ])
     func refusalWithContent(_ words: String) async {
         let result = await answer([words]) { [Self.send, .control(.done)] }

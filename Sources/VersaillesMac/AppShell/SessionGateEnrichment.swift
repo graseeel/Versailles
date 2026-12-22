@@ -41,7 +41,8 @@ public struct ApplicationDeclaration: Sendable, Hashable {
 /// - Conversations: an application of the list below, or one that declares itself a social network, marks as
 ///   `.messaging` a step that writes in its text box or clicks what may be its Send button. An application that
 ///   declares that it edits documents says so (`.documentEditing`).
-/// - Return: `.messaging` when the field has its own button to send, else `.plainReturn`, on any application or page.
+/// - Return: `.messaging` when the field has its own button to send, `.checkout` in a form that pays, `.plainReturn` in an
+///   application known to edit documents, and nothing when the reading does not tell.
 /// - Notices: a control inside a sheet, a popover or a dialog is marked `.notice`.
 /// - Web pages: in a browser, the page URL is read from the accessibility tree (`AXWebArea`/`AXURL`,
 ///   address bar as fallback) once per gated step, and the page is classified generically
@@ -128,14 +129,20 @@ public struct SessionGateEnrichment: StepGateContextEnrichmentProvider {
             result.sensitiveFlows.formUnion(WebPageClassifier.flows(
                 url: page?.url, title: snapshot.windowTitle ?? page?.title, snapshot: snapshot, step: step))
         }
-        // Return sends in a conversation, or when the field has its own button to send. Anywhere else it does not.
+        // Return sends in a conversation, or when the field has its own button to send; in a form of a screen that sells,
+        // it is the button that pays. With none of them in sight nothing is known, and the gate asks (`classifyReturn`).
         if !result.sensitiveFlows.contains(.messaging),
            let field = ConversationTarget(step.action, in: snapshot).fieldThatGetsReturn,
            !ComposerNeighborhood.isSearchField(field) {
             // The system's own applications and the ones that say they edit documents are known not to send.
             let isKnown = !isWebPage && (result.sensitiveFlows.contains(.documentEditing) || !Self.declarationMatters(snapshot.app))
-            let sends = !isKnown && ComposerNeighborhood.hasSendButton(for: field, in: snapshot)
-            result.sensitiveFlows.insert(sends ? .messaging : .plainReturn)
+            if isKnown {
+                result.sensitiveFlows.insert(.plainReturn)
+            } else if ComposerNeighborhood.hasSendButton(for: field, in: snapshot) {
+                result.sensitiveFlows.insert(.messaging)
+            } else if field.role != .textArea, ComposerNeighborhood.hasPayButton(in: snapshot) {
+                result.sensitiveFlows.insert(.checkout)
+            }
         }
         return result
     }

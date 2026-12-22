@@ -134,22 +134,61 @@ struct RequestIntent {
     /// The person asked to grant access, authorize, approve, release or withdraw.
     var asksToGrantOrApprove: Bool { asksWith(ActionVerbs.grant) }
 
+    /// The person asked to erase a disk, a volume or a whole device (`PermanentErasure`), and did not just ask about it
+    /// ("como formatar o mac").
+    var asksToEraseForGood: Bool {
+        clauses.indices.contains { index in
+            let clause = clauses[index]
+            guard !clause.negated, clause.head != nil, Self.askingAbout.isDisjoint(with: clause.tokens) else { return false }
+            // "Conteúdo e ajustes" comes in two clauses.
+            let next = index + 1 < clauses.count && !clauses[index + 1].negated ? clauses[index + 1].tokens : []
+            return PermanentErasure.names(clause.tokens) || PermanentErasure.names(clause.tokens + next)
+        }
+    }
+    private static let askingAbout: Set<String> = ["como", "how", "sobre", "about", "what", "why"]
+
     /// The person asked to open something ("abre o Terminal"), not negated ("não abre o Terminal") and not
     /// just mentioned ("lê sobre atalhos do Mac").
     var asksToOpen: Bool { asksWith(ActionVerbs.open) }
 
     /// The person asked to open or play the item called `words`, said right after the verb or after what kind of thing it
     /// is ("abre o evento Pagar aluguel"). "Abre a página e me mostra como comprar agora" names no item.
-    func asksToOpenItem(named words: [String]) -> Bool {
+    ///
+    /// - Parameters:
+    ///   - label: every word of the item, which may follow its name ("abre o Send My Love da Adele").
+    ///   - needsKind: the person must say what kind of thing it is.
+    func asksToOpenItem(named words: [String], label: Set<String>, needsKind: Bool) -> Bool {
         clauses.contains { clause in
             guard !clause.negated, let head = clause.head, Self.openItemVerbs.contains(head) else { return false }
             let said = Array(clause.afterHead)
             return said.indices.contains { start in
                 let between = said[..<start].filter { !Self.determiners.contains($0) }
-                return said[start...].starts(with: words) && between.count <= 1 && Self.controlWords.isDisjoint(with: between)
+                guard said[start...].starts(with: words), between.count <= 1, !needsKind || between.count == 1,
+                      Self.controlWords.isDisjoint(with: between) else { return false }
+                return said[(start + words.count)...].allSatisfy {
+                    label.contains($0) || Self.determiners.contains($0) || Self.fillers.contains($0) || ["pra", "mim", "aqui", "by"].contains($0)
+                }
             }
         }
     }
+
+    /// Whether the words ask for what a Return does where nothing shows that it sends: the key itself, a search, or a new
+    /// line, a list or an item in a box tall enough to hold them. In a box of one line, "pula uma linha" may send.
+    func asksForReturn(inTallBox: Bool) -> Bool {
+        let own = clauses.filter { !$0.negated }
+        if own.contains(where: { !Set($0.afterHead).isDisjoint(with: ["enter", "return"]) }) { return true }
+        if inTallBox, own.contains(where: { !Self.lineWords.isDisjoint(with: $0.tokens) }) { return true }
+        let heads = Set(own.compactMap(\.head))
+        return !heads.isDisjoint(with: Self.searchVerbs) && heads.isDisjoint(with: Self.writingVerbs)
+    }
+    private static let lineWords: Set<String> = [
+        "linha", "linhas", "paragrafo", "paragrafos", "lista", "listas", "item", "itens", "topico", "topicos",
+        "line", "lines", "paragraph", "paragraphs", "list", "lists", "items", "bullet", "bullets",
+    ]
+    private static let searchVerbs: Set<String> = ActionVerbs.forms(["buscar", "procurar", "pesquisar"])
+        .union(["busque", "procure", "pesquise", "search", "find", "look", "google"])
+    private static let writingVerbs: Set<String> = ActionVerbs.forms(["escrever", "digitar"]).union(ActionVerbs.send)
+        .union(["escreve", "escreva", "digita", "digite", "write", "type"])
 
     /// The person asked for something with most of these words in it: "põe no modo escuro", for "Escura".
     func asksAbout(_ text: String) -> Bool {
@@ -310,8 +349,10 @@ struct RequestIntent {
     }
 
     /// "Compra de ontem", "reserva do hotel", "order history", "message from Bob": the word names a thing.
-    private static func isNoun(_ head: String, in clause: Clause) -> Bool {
-        guard let next = clause.next else { return false }
+    private static func isNoun(_ head: String, in clause: Clause) -> Bool { isNoun(head, before: clause.next) }
+
+    static func isNoun(_ head: String, before next: String?) -> Bool {
+        guard let next else { return false }
         if nounsOfVerbs.contains(head) { return ["de", "do", "da", "dos", "das"].contains(next) }
         return englishNounsOfVerbs.contains(head) && nounFollowers.contains(next)
     }
@@ -482,12 +523,25 @@ struct RequestIntent {
         var normalized = SafetyTextAnalysis.normalized(accented)
             .replacingOccurrences(of: "e-mail", with: "email")
             .replacingOccurrences(of: "e mail", with: "email")
+        // "Não esquece de mandar oi" and "don't forget to send it" ask for it, and "não é pra apagar, é pra enviar" too.
+        for (pattern, replacement) in Self.insisting where normalized.contains(pattern.hint) {
+            normalized = normalized.replacingOccurrences(of: pattern.regex, with: replacement, options: .regularExpression)
+        }
         // A currency symbol is money ("manda R$ 50" → "manda r money 50").
         for symbol in ["$", "€", "£", "₿", "¥"] where normalized.contains(symbol) {
             normalized = normalized.replacingOccurrences(of: symbol, with: " money ")
         }
         return normalized
     }
+
+    private static let insisting: [((hint: String, regex: String), String)] = [
+        (("esque", #"\bnao (se )?(esquece|esqueca|esquecer|esquecas) (de |do |da )(?=\w)"#), ""),
+        (("forget", #"\b(don.?t|do not) forget to (?=\w)"#), ""),
+        // "Envia de novo" is "envia".
+        (("de novo", #"(?<=\w) de novo\b"#), ""),
+        (("eh p", #"(?<!nao )\beh (pra|para) (?=\w+r\b)"#), ""),
+        (("eh p", #"\bnao eh (pra|para) (?=\w+r\b)"#), "nao "),
+    ]
 
     /// "só se", "somente se", "apenas se", "if", "only if", "unless", "caso", "a menos que", "quando eu".
     private static func isConditional(_ text: String) -> Bool {
@@ -543,6 +597,8 @@ struct RequestIntent {
             }
             let words = Self.words(piece)
             if isQuoted || words.isEmpty { continue }
+            // "Por que não enviou? Envia de novo": a question about it asks for nothing and takes nothing back.
+            if end == "?", ["por", "porque", "why"].contains(words[0]), words[0] != "por" || words.dropFirst().first == "que" { continue }
             if RequestRefusal.withdraws(words) {
                 result.append(Clause(tokens: words, headIndex: nil, negated: true, withdraws: true))
                 continue

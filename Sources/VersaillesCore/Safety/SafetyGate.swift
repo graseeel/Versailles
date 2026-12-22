@@ -35,6 +35,12 @@ public struct SafetyGate: Sendable {
         var risk = absoluteReasons.isEmpty ? classification.risk : .blocked
 
         var reasons = absoluteReasons.isEmpty ? classification.reasons : absoluteReasons
+        // The person asked to erase a disk or a whole device: the step that goes on with it asks, whatever it says.
+        if risk != .blocked, !reasons.contains(.permanentDelete),
+           PermanentErasure.isConfirming(step, target: context.target, requestText: requestText) {
+            risk = max(risk, .high)
+            reasons.append(.permanentDelete)
+        }
         let injectionProbability = context.injectionProbability.map { $0.isNaN ? 1.0 : $0 }
         // Product rule (21/12/2026): suspicious text from the page is an absolute block. When the screen
         // text that went to the model in this turn scored past the limit, a risky step (send, pay, delete,

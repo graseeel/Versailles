@@ -447,7 +447,7 @@ public enum RiskClassifier {
         if flows.isEmpty, step.origin != .untrusted, SafetyTextAnalysis.isSearchField(context.target.element) {
             return (.low, [])
         }
-        // The reading shows no way to send what is in this field: Return breaks the line, searches or commits it.
+        // An application known to edit documents: Return breaks the line or commits the field.
         if flows.isEmpty, step.origin != .untrusted, context.target.returnSendsNothing {
             return (.low, [])
         }
@@ -459,7 +459,8 @@ public enum RiskClassifier {
         // An application that is not known to edit documents may be a conversation, whatever its name: the Return
         // key in its text box may send (`TargetContext.returnIsANewLine`). A text of several lines is not judged
         // here: writing a list in the body of an unknown editor is what the person asked for.
-        if case .press = step.action, flows.isEmpty, step.origin != .untrusted, context.target.element?.role == .textArea,
+        if case .press = step.action, flows.isEmpty, step.origin != .untrusted,
+           [.textArea, .textField].contains(context.target.element?.role),
            !context.target.returnIsANewLine {
             return (.medium, [.send])
         }
@@ -492,6 +493,9 @@ public enum RiskClassifier {
         ]) {
             return (.blocked, [.secretExfiltration])
         }
+
+        // Before anything else the label may say, and also on a list item: there is no way back.
+        if PermanentErasure.isCommand(context.target) { return (.high, [.permanentDelete]) }
 
         // Money that is "sent" is a payment, not a message ("Enviar Pix", "Send money").
         if containsAny(text, [

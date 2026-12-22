@@ -162,6 +162,23 @@ extension SearchSites {
     ///
     /// Any other thing said after the site, or a site that is not in the table, is the model's.
     static func request(words: [String], from start: Int, alignment: OriginalAlignment) -> SiteRequest? {
+        // After "entra no <site> e pesquisa X", a second order ("… e clica no primeiro") ends what is searched: it is
+        // left over, as written. A request that names the site later stays whole when it has more to do.
+        guard enterVerbs.contains(words[start]), let order = NextOrder.start(in: Array(words[start...])) else {
+            return clause(words: words, from: start, alignment: alignment)?.request
+        }
+        guard let head = clause(words: Array(words[..<(start + order.joiner)]), from: start, alignment: alignment),
+              let remainder = alignment.originalText(
+                wordRange: (head.remainderStart ?? start + order.verb)..<words.count) else { return nil }
+        var found = head.request
+        found.remainder = remainder.trimmingCharacters(in: CharacterSet(charactersIn: " ,;.!?").union(.whitespacesAndNewlines))
+        return found
+    }
+
+    /// One order about a site; `remainderStart` is where what it leaves to the model begins.
+    private static func clause(
+        words: [String], from start: Int, alignment: OriginalAlignment
+    ) -> (request: SiteRequest, remainderStart: Int?)? {
         let rest = Array(words[start...])
         guard let verb = rest.first, !rest.contains(where: sequencers.contains) else { return nil }
 
@@ -170,10 +187,13 @@ extension SearchSites {
             let text = alignment.originalText(wordRange: shifted) ?? words[shifted].joined(separator: " ")
             return text.trimmingCharacters(in: CharacterSet(charactersIn: " ,;.!?").union(.whitespacesAndNewlines))
         }
-        func search(_ site: SearchSite, _ spokenRange: Range<Int>, remainder: Range<Int>?) -> SiteRequest? {
+        func search(
+            _ site: SearchSite, _ spokenRange: Range<Int>, remainder: Range<Int>?
+        ) -> (request: SiteRequest, remainderStart: Int?)? {
             let queryRange = queryCore(spokenRange, in: rest)
             guard !queryRange.isEmpty, let page = site.searchURL(for: original(queryRange)) else { return nil }
-            return SiteRequest(action: .openURL(page), remainder: remainder.map(original))
+            return (SiteRequest(action: .openURL(page), remainder: remainder.map(original)),
+                    remainder.map { $0.lowerBound + start })
         }
 
         // "entra no <site>", then optionally "e coloca X" or "e pesquisa X".
@@ -186,7 +206,7 @@ extension SearchSites {
             guard let found = site(at: index, in: rest) else { return nil }
             index += found.count
             while index < rest.count, connectors.contains(rest[index]) { index += 1 }
-            guard index < rest.count else { return SiteRequest(action: .openURL(found.site.home), remainder: nil) }
+            guard index < rest.count else { return (SiteRequest(action: .openURL(found.site.home), remainder: nil), nil) }
             let clauseStart = index
             let action = rest[index]
             guard playVerbs.contains(action) || searchVerbs.contains(action) else { return nil }
@@ -370,6 +390,8 @@ extension SearchSites {
         if sitePrepositions.contains(first) || rest.last.map(pointersBack.contains) == true { return nil }
         // A second step: "… e abre o primeiro", "… e me diz o preço".
         for (index, word) in rest.enumerated() where connectors.contains(word) && index + 1 < rest.count {
+            // "como abrir e fechar arquivo": two infinitives side by side are one thing searched, not a second order.
+            if index > 0, isInfinitive(rest[index - 1]), isInfinitive(rest[index + 1]) { continue }
             if secondSteps.contains(rest[index + 1]) || ["me", "ai"].contains(rest[index + 1]) { return nil }
         }
         // "…, abre o primeiro", "…. Não, …".
@@ -383,6 +405,10 @@ extension SearchSites {
             ?? rest.joined(separator: " ")
         let query = text.trimmingCharacters(in: CharacterSet(charactersIn: " ,;.!?").union(.whitespacesAndNewlines))
         return query.isEmpty ? nil : query
+    }
+
+    private static func isInfinitive(_ word: String) -> Bool {
+        word.count > 3 && ["ar", "er", "ir"].contains(where: word.hasSuffix)
     }
 
     /// "Na página", "nesta janela", "in the folder": a place in front, two words at most after the preposition.

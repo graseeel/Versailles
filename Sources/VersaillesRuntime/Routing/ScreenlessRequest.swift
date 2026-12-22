@@ -76,7 +76,10 @@ enum ScreenlessRequest {
               decision.actions.count > 1 || decision.route == .planner || decision.intent != nil else { return false }
         switch first {
         case .openApplication: return true
-        case .openURL: return decision.route == .local || !PlaybackRequest.asks(transcript.text, opened: [first])
+        // A search and then an order on its results is confirmed by the page's title, not against the screen before.
+        case .openURL:
+            return decision.route == .local || NextOrder.split(transcript.text) != nil
+                || !PlaybackRequest.asks(transcript.text, opened: [first])
         default: return false
         }
     }
@@ -155,6 +158,7 @@ extension TurnRouterEngine: ScreenlessRouting {
         }
         guard decision.clarification == nil, !decision.stop else { return .wholeScreen }
         if ScreenlessRequest.startsByOpening(decision, transcript) { return .nothing }
+        if decision.route == .planner, decision.actions.isEmpty, siteSearch(before: transcript) != nil { return .nothing }
         guard decision.route == .local else { return .wholeScreen }
         let words = TextNormalizer.words(transcript.text)
         if let intent = decision.intent {

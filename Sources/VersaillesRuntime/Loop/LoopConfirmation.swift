@@ -68,7 +68,7 @@ public enum ConfirmationMatcher: Sendable {
     static func isAnswer(_ text: String) -> Bool {
         let words = normalize(text)
         if genericApprovalPhrases.contains(words) || genericRejectionPhrases.contains(words) { return true }
-        return ["enviar", "pagar", "apagar"].contains { term in
+        return ["enviar", "pagar", "apagar", "fechar"].contains { term in
             let said = ConfirmationResponseEvaluator.sayingTheTerms(words, [term])
             return genericApprovalPhrases.contains { said == "\($0) \(term)" }
         }

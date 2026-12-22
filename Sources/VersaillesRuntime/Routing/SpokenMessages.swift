@@ -144,6 +144,30 @@ public enum SpokenMessages: Sendable {
         }
     }
 
+    /// A spoken yes that does not count. Return does not answer: it would go to the app in front.
+    /// `shortcut` and `saying` are nil when no words approve the question, or no shortcut can be held.
+    public static func howToConfirm(
+        shortcut: String?, saying words: String?, preferredLanguages: [String] = Locale.preferredLanguages
+    ) -> String {
+        let portuguese = isPortuguese(preferredLanguages)
+        guard let shortcut, let words else {
+            return portuguese ? "Para confirmar, clique no botão" : "To confirm, click the button"
+        }
+        return portuguese ? "Clique no botão ou segure \(shortcut) e diga “\(words)”"
+            : "Click the button, or hold \(shortcut) and say “\(words)”"
+    }
+
+    /// The answer came after the question's time was over.
+    public static func questionExpired(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages) ? "O tempo da pergunta acabou; nada foi feito. Peça de novo."
+            : "The question timed out and nothing was done. Ask again."
+    }
+
+    /// The shortcut was held to answer and the microphone did not open.
+    public static func answerUnheard(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages) ? "O microfone não abriu; clique no botão" : "The microphone did not open; click the button"
+    }
+
     /// The text model answered, but with nothing that is an action (prose, a refusal): nothing was done.
     /// A question about the person's own things (a spreadsheet, a message) that the screen does not answer.
     public static func notFoundOnTheScreen(preferredLanguages: [String] = Locale.preferredLanguages) -> String {

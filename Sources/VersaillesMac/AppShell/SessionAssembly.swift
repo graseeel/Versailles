@@ -367,7 +367,8 @@ public struct SessionAssembly: Sendable {
     @MainActor
     public func makeSession(router: any TurnRouter, speech: any SpeechToTextProvider,
                             synthesis: (any TextToSpeechProvider)?, silent: Bool,
-                            events: EventBus, reopenListeningOnAsk: Bool = false) throws -> SessionCoordinator {
+                            events: EventBus, reopenListeningOnAsk: Bool = false,
+                            answerShortcut: String? = nil) throws -> SessionCoordinator {
         let filtered = try filteredActivity()
         let executor = ActionExecutor(input: input, applications: applications,
                                       accessibility: accessibility, eventBus: events,
@@ -389,8 +390,15 @@ public struct SessionAssembly: Sendable {
             diagnostics: { ShortcutTrace.log($0) }, frontWaiter: WorkspaceFrontApplicationWaiter(),
             newItemMenuProbe: AXNewItemMenuProbe(), stopListener: stopListener,
             mediaPlayback: CoreAudioPlaybackProbe()),
-            configuration: .init(silentMode: silent, reopenListeningOnAsk: reopenListeningOnAsk),
+            configuration: .init(silentMode: silent, reopenListeningOnAsk: reopenListeningOnAsk,
+                                 answerShortcut: answerShortcut),
             applicationResolver: installedApplications)
+    }
+
+    /// The microphone of an answer said with the shortcut held (`HeldAnswer`), beside a session whose own may be closed.
+    @MainActor
+    public func makeAnswerVoice(speech: any SpeechToTextProvider) async -> any InvocationVoiceControlling {
+        await InvocationVoiceAdapter(pipeline: VoicePipeline(dependencies: .init(audioInput: microphone, speechToText: speech)))
     }
 
     /// A dedicated, text-only turn. A skipped or interrupted action cannot complete onboarding.

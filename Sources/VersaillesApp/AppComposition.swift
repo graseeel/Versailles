@@ -83,6 +83,11 @@ final class AppComposition {
         return shortcut
     }()
     private var hold = ShortcutHold()
+    /// The shortcut held over a question, from the press until its microphone is closed.
+    private var answering: HeldAnswer?
+    private var answersBegun = 0
+    /// What an answer that came too late leaves to do once its session is over.
+    private var afterInvocation: (@MainActor () -> Void)?
     private(set) lazy var overlay = NotchOverlay(audioLevels: microphone.level,
         onStop: { [weak self] in self?.stopRequested() }, onRetry: { [weak self] in self?.retryRequested() })
     var stopRequested: () -> Void = {}
@@ -155,9 +160,16 @@ final class AppComposition {
             let voice = model.state.selectedSpeechEngine != nil && !model.state.skippedSteps.contains(.voice)
             let configured = voiceTest != nil || (model.ready && model.state.currentStep == .completed)
             let canHold = configured && voice && !running && !invoking
-            guard hold.press(at: now, canHold: canHold) == .open else { return }
-            ShortcutTrace.log("hold pressed: opening the pill listening")
-            toggleInvocation(holdToTalk: true)
+            let canAnswer = configured && voice && overlay.isAsking && session != nil
+            switch hold.press(at: now, canHold: canHold, canAnswer: canAnswer) {
+            case .open:
+                ShortcutTrace.log("hold pressed: opening the pill listening")
+                toggleInvocation(holdToTalk: true)
+            case .answer:
+                ShortcutTrace.log("hold pressed: answering the question")
+                beginAnswer()
+            default: break
+            }
         case .released:
             let heldFor = hold.heldFor(at: now)
             let action = hold.release(at: now)
@@ -166,16 +178,69 @@ final class AppComposition {
                 ShortcutTrace.log("hold released after \(milliseconds) ms (tap limit \(ShortcutHold.tapLimit))")
             }
             switch action {
-            case .passThrough: activated()
+            case .passThrough:
+                answering?.drop()
+                activated()
             case let .end(release): invocation?.endHold(release)
-            case .none, .open, .cancel: break
+            case .endAnswer: answering?.release()
+            case .none, .open, .cancel, .answer, .dropAnswer: break
             }
         case .cancelled:
-            if hold.cancel() == .cancel {
+            switch hold.cancel() {
+            case .cancel:
                 ShortcutTrace.log("hold cancelled: another key joined the shortcut")
                 invocation?.cancel()
+            case .dropAnswer:
+                ShortcutTrace.log("answer dropped: another key joined the shortcut")
+                answering?.drop()
+            default: break
             }
         }
+    }
+
+    /// The shortcut went down over a question: the microphone opens for its answer and nothing is cancelled.
+    private func beginAnswer() {
+        guard let session else { return }
+        invocation?.answerBegan()
+        answersBegun += 1
+        let number = answersBegun
+        let answer = HeldAnswer(session: session, voice: { [model, assembly] in
+            await assembly.makeAnswerVoice(speech: try await model.voiceProviders().0)
+        }, show: { [weak self] in self?.overlay.showAnswerWords($0) },
+                                ended: { [weak self] in self?.answerEnded($0, number: number) })
+        let previous = answering
+        answering = answer
+        answer.begin(after: previous)
+    }
+
+    private func answerEnded(_ ending: HeldAnswer.Ending, number: Int) {
+        // Another press took its place already: the microphone is that one's.
+        if number == answersBegun {
+            answering = nil
+            invocation?.answerEnded()
+        }
+        switch ending {
+        case .taken, .dropped: break
+        case let .request(transcript):
+            if invocation?.takeOver(with: transcript) == true { return }
+            onceIdle { [weak self] in self?.toggleInvocation(said: transcript.text) }
+        case .expired:
+            onceIdle { [weak self] in
+                Task { await self?.overlay.show(state: .interrupted, detail: SpokenMessages.questionExpired()) }
+            }
+        }
+    }
+
+    /// Now, or when the session that is ending has ended.
+    private func onceIdle(_ next: @escaping @MainActor () -> Void) {
+        guard session != nil, invocation?.isActive != true else { return next() }
+        afterInvocation = next
+    }
+
+    /// The shortcut as the pill writes it; nil when holding it would not listen.
+    private var answerShortcut: String? {
+        guard model.state.selectedSpeechEngine != nil, !model.state.skippedSteps.contains(.voice) else { return nil }
+        return shortcut.writtenValue
     }
 
     // MARK: - Wake by voice
@@ -226,7 +291,9 @@ final class AppComposition {
         return true
     }
 
-    func toggleInvocation(textOnly: Bool = false, holdToTalk: Bool = false, wake activation: WakeActivation? = nil) {
+    /// `said`: a request already heard with the shortcut held; no microphone opens for it.
+    func toggleInvocation(textOnly: Bool = false, holdToTalk: Bool = false, wake activation: WakeActivation? = nil,
+                          said: String? = nil) {
         if let invocation, invocation.isActive {
             ShortcutTrace.log("invocation: shortcut while open, closing")
             invocation.shortcutPressed()
@@ -244,7 +311,7 @@ final class AppComposition {
         }
         let voiceSkipped = textOnly || model.state.selectedSpeechEngine == nil || model.state.skippedSteps.contains(.voice)
         // Called by voice with the request already said: its words are here and no microphone opens.
-        let heard = activation?.request
+        let heard = activation?.request ?? said
         let opensMicrophone = !voiceSkipped && heard == nil
         wake?.requestStarted(opensMicrophone: opensMicrophone)
         calledByVoice = activation != nil
@@ -294,7 +361,7 @@ final class AppComposition {
                 let current = try assembly.makeSession(
                     router: router, speech: speech,
                     synthesis: synthesis ?? AppleTextToSpeechProvider(), silent: model.silent || voiceTest != nil,
-                    events: events)
+                    events: events, answerShortcut: answerShortcut)
                 currentToStop = current
                 if let voiceTest { await observe(current, events: events, for: voiceTest) }
                 guard let pipeline = await current.invocationVoicePipeline else {
@@ -302,9 +369,9 @@ final class AppComposition {
                     showFailure("Não foi possível preparar a escuta.", ticket: ticket)
                     return
                 }
-                let voice: any InvocationVoiceControlling = if let activation, let heard {
-                    HeardVoice(request: heard, origin: activation.origin, locale: WakeSettings.recognizerLocale(),
-                               soundWhileSaid: activation.soundWhileSaid, isJudgedRequest: activation.isJudgedRequest)
+                let voice: any InvocationVoiceControlling = if let heard {
+                    HeardVoice(request: heard, origin: activation?.origin ?? .shortcut, locale: WakeSettings.recognizerLocale(),
+                               soundWhileSaid: activation?.soundWhileSaid, isJudgedRequest: activation?.isJudgedRequest ?? false)
                 } else {
                     // The panel opened because the person called: what it hears is a request, not side conversation.
                     CalledVoice(await InvocationVoiceAdapter(pipeline: pipeline),
@@ -314,7 +381,7 @@ final class AppComposition {
                 }
                 let watched = voiceTest?.voice?(voice) ?? voice
                 // Called by voice, the person's hands are elsewhere: the pill does not take the keyboard.
-                let spoken = activation != nil && !voiceSkipped
+                let spoken = (activation != nil || said != nil) && !voiceSkipped
                 let controller = InvocationPanelController(
                     model: invocationModel,
                     voice: watched,
@@ -355,7 +422,7 @@ final class AppComposition {
                     voiceNotNeeded: { [weak self] reason in self?.voiceNotNeeded(reason) },
                     microphoneCircumstances: { MicrophoneCircumstances.current() })
                 // Live speech acts while the shortcut is held, and there is no key to release here.
-                if activation == nil, let invoked = router as? InvocationFastPathProviding {
+                if activation == nil, said == nil, let invoked = router as? InvocationFastPathProviding {
                     controller.configureLiveSpeech(fastPath: invoked.invocationFastPath, applicationNames: { [installedApplications] in
                         installedApplications.snapshot().map(\.displayName)
                     })
@@ -424,7 +491,7 @@ final class AppComposition {
                     switch hold.opened() {
                     case let .end(release): controller.endHold(release)
                     case .cancel: controller.cancel()
-                    case .none, .open, .passThrough: break
+                    case .none, .open, .passThrough, .answer, .endAnswer, .dropAnswer: break
                     }
                 }
             } catch {
@@ -676,11 +743,13 @@ final class AppComposition {
         guard session === current, stoppingSession !== current else { return }
         stoppingSession = current
         defer { if stoppingSession === current { stoppingSession = nil } }
+        await answering?.settle()
         await current.stop()
         guard session === current else { return }
         // The pill keeps the error on screen; its own close calls back here. The shortcut then only closes it:
         // nothing typed could reach a stopped session.
         if invocation?.isShowingFailure == true {
+            afterInvocation = nil
             invocation?.sessionStopped()
             return
         }
@@ -696,6 +765,9 @@ final class AppComposition {
         wake?.requestEnded(madeRequest: requestMade && !endedListening)
         calledByVoice = false
         ShortcutTrace.log("invocation finished; back to idle")
+        let next = afterInvocation
+        afterInvocation = nil
+        next?()
     }
 
     func stop() {

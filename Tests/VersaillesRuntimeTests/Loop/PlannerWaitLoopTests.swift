@@ -150,6 +150,8 @@ struct PlannerWaitLoopTests {
         #expect(try Self.waitsOnTheRealClock() == [
             // Bounds how long the whole page is read; a reading that is done does not wait for it.
             "SessionCoordinator.swift: try? await Task.sleep(for: limit)",
+            // Listens for sound while a question waits for its answer: beside the loop, never between two actions.
+            "SpokenApproval.swift: while !Task.isCancelled, await self?.read() != nil { try? await Task.sleep(for: Self.interval) }",
             // The real clock the model's watchdog runs on, which the test above replaces.
             "TextModelWait.swift: sleep: { try await Task.sleep(until: $0, clock: .continuous) }",
         ], "a new wait in the loop must go through a clock a test can hold")

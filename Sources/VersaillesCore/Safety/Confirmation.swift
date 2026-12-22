@@ -69,6 +69,7 @@ public enum ConfirmationResponseEvaluator {
             case "enviar": (term, ActionVerbs.send.union(ActionVerbs.forward))
             case "pagar": (term, ActionVerbs.pay)
             case "apagar": (term, ActionVerbs.delete.union(ActionVerbs.empty))
+            case "fechar": (term, ActionVerbs.close.union(ActionVerbs.quit))
             default: nil
             }
         }

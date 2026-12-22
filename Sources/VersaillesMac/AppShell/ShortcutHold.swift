@@ -6,6 +6,7 @@ import Foundation
 /// - Releasing after more than `tapLimit` ends the speech and sends it.
 /// - Releasing sooner was a tap: the audio is thrown away and the pill turns into the typing field.
 /// - Escape, or another key joining the shortcut, cancels.
+/// - Over a question on the screen, a hold answers it and cancels nothing; a tap keeps the plain shortcut action.
 ///
 /// Opening takes a moment (permissions, recognizer, session), and the keys can come up before the pill is open:
 /// the release is kept and applied when it opens. A press that began a hold also owns its release when the pill
@@ -23,6 +24,12 @@ public struct ShortcutHold: Sendable {
         case end(Release)
         /// Close the hold quietly, audio discarded.
         case cancel
+        /// Listen to the answer to the question on the screen.
+        case answer
+        /// The answer was said: hand it over.
+        case endAnswer
+        /// Another key joined while answering: forget what was said, the question stays.
+        case dropAnswer
         /// The press did not start a hold: the release is the plain shortcut action (toggle, close, stop).
         case passThrough
     }
@@ -37,6 +44,8 @@ public struct ShortcutHold: Sendable {
         /// The pill is being prepared. A release or cancel that came meanwhile waits for it.
         case opening(pressedAt: ContinuousClock.Instant, pending: Action)
         case open(pressedAt: ContinuousClock.Instant)
+        /// Answering a question. What happens to the pill meanwhile does not change what the release means.
+        case answering(pressedAt: ContinuousClock.Instant)
         /// The pill closed while the keys were still down: their release belongs to this hold.
         case closedWhileHeld
     }
@@ -51,15 +60,20 @@ public struct ShortcutHold: Sendable {
     /// A hold is being prepared or is open.
     public var isHolding: Bool {
         switch phase {
-        case .opening, .open: true
+        case .opening, .open, .answering: true
         case .idle, .closedWhileHeld: false
         }
     }
 
     /// `canHold` is false when the press must keep its old meaning (no voice, a run or a pill already going).
-    public mutating func press(at now: ContinuousClock.Instant, canHold: Bool) -> Action {
+    /// `canAnswer`: a question waits on the screen and can be answered by voice.
+    public mutating func press(at now: ContinuousClock.Instant, canHold: Bool, canAnswer: Bool = false) -> Action {
         // A repeated press (a hot key repeating) belongs to the hold already going.
         guard !isHolding else { return .none }
+        if canAnswer {
+            phase = .answering(pressedAt: now)
+            return .answer
+        }
         guard canHold else {
             phase = .idle
             return .none
@@ -71,7 +85,7 @@ public struct ShortcutHold: Sendable {
     /// How long the keys have been down, for the log. Nil when no hold is being prepared or open.
     public func heldFor(at now: ContinuousClock.Instant) -> Duration? {
         switch phase {
-        case let .opening(pressedAt, _), let .open(pressedAt): pressedAt.duration(to: now)
+        case let .opening(pressedAt, _), let .open(pressedAt), let .answering(pressedAt): pressedAt.duration(to: now)
         case .idle, .closedWhileHeld: nil
         }
     }
@@ -89,6 +103,9 @@ public struct ShortcutHold: Sendable {
         case let .open(pressedAt):
             phase = .idle
             return .end(kind(pressedAt, now))
+        case let .answering(pressedAt):
+            phase = .idle
+            return kind(pressedAt, now) == .tap ? .passThrough : .endAnswer
         }
     }
 
@@ -103,6 +120,9 @@ public struct ShortcutHold: Sendable {
         case .open:
             phase = .closedWhileHeld
             return .cancel
+        case .answering:
+            phase = .closedWhileHeld
+            return .dropAnswer
         }
     }
 
@@ -129,8 +149,8 @@ public struct ShortcutHold: Sendable {
         case let .opening(_, pending):
             // Already released: nothing more will come. Otherwise the keys are still down.
             if case .end = pending { phase = .idle } else { phase = .closedWhileHeld }
-        case .idle:
-            phase = .idle
+        case .idle, .answering:
+            break
         }
     }
 

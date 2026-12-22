@@ -168,8 +168,11 @@ enum RequestStopSpotter {
     private static let demonstratives: Set<String> = ["isso", "isto", "that", "this", "it"]
 
     /// The same, and an answer to the question on the screen said after one of `names`.
-    static func reading(of text: String, isFinal: Bool, names: WakePhraseDetector?) -> ContinuousCommandSpotter.Reading {
-        if let answer = names?.wordsAfterTheLastName(in: text), ConfirmationMatcher.isAnswer(answer) {
+    /// `pauses`: after how many words the person was silent.
+    static func reading(
+        of text: String, isFinal: Bool, names: WakePhraseDetector?, pauses: Set<Int> = []
+    ) -> ContinuousCommandSpotter.Reading {
+        if let answer = names?.wordsAfterTheLastName(in: text, pauses: pauses), ConfirmationMatcher.isAnswer(answer) {
             return isFinal ? .command(.answer(answer)) : .answering(answer)
         }
         return reading(of: text, isFinal: isFinal)
@@ -276,6 +279,8 @@ public actor StopOnlyListener: StopOnlyListening {
     static let silentMicrophoneLimit: Duration = .seconds(2)
     /// How long "role para" waits for "cima" or "baixo".
     static let unfinishedStopDelay: Duration = .milliseconds(700)
+    /// No new word for this long is a silence, not the recognizer catching up.
+    static let speechPause: Duration = .seconds(1)
 
     private let audioInput: any AudioInput
     private let recognizer: any OnDeviceSpeechRecognizing
@@ -297,6 +302,10 @@ public actor StopOnlyListener: StopOnlyListening {
     private var lastCommand: ContinuousVoiceCommand?
     /// The answer given last, while the recognizer still rewrites it.
     private var lastAnswer: String?
+    /// The words of the current text, when the last of them came, and after how many of them there was a silence.
+    private var words: [String] = []
+    private var lastWordAt: ContinuousClock.Instant?
+    private var pauses: Set<Int> = []
     /// Runs out when the word after "role para" does not come.
     private var unfinishedTask: Task<Void, Never>?
     /// What it becomes when that time runs out.
@@ -419,6 +428,8 @@ public actor StopOnlyListener: StopOnlyListening {
             return false
         }
         microphoneOpen = true
+        words = []
+        pauses = []
         connection &+= 1
         let current = connection
 
@@ -451,9 +462,12 @@ public actor StopOnlyListener: StopOnlyListening {
                 for try await transcript in transcripts {
                     try Task.checkCancellation()
                     // Read here and dropped here: only the command leaves.
-                    let reading = switch activity {
-                    case .scroll: ContinuousCommandSpotter.reading(of: transcript.text, isFinal: transcript.isFinal)
-                    case .request: RequestStopSpotter.reading(of: transcript.text, isFinal: transcript.isFinal, names: names)
+                    let reading: ContinuousCommandSpotter.Reading
+                    switch activity {
+                    case .scroll: reading = ContinuousCommandSpotter.reading(of: transcript.text, isFinal: transcript.isFinal)
+                    case .request:
+                        guard let pauses = await self?.pauses(in: transcript.text) else { return }
+                        reading = RequestStopSpotter.reading(of: transcript.text, isFinal: transcript.isFinal, names: names, pauses: pauses)
                     }
                     await self?.heard(reading, in: opening)
                 }
@@ -543,6 +557,18 @@ public actor StopOnlyListener: StopOnlyListening {
     }
 
     // MARK: - Commands
+
+    /// After how many words of `text`, the newest there is, the person was silent. Rewriting the last words, or adding a
+    /// mark to them, is no new word.
+    private func pauses(in text: String) -> Set<Int> {
+        let now = clock.now(), heard = WakeText.tokens(in: text).map(\.normalized)
+        guard heard != words else { return pauses }
+        if heard.count > words.count, !words.isEmpty, let lastWordAt, now - lastWordAt >= Self.speechPause { pauses.insert(words.count) }
+        if heard.count < words.count { pauses = pauses.filter { $0 < heard.count } }
+        words = heard
+        lastWordAt = now
+        return pauses
+    }
 
     private func heard(_ reading: ContinuousCommandSpotter.Reading, in opening: UInt64) {
         guard generation == opening else { return }

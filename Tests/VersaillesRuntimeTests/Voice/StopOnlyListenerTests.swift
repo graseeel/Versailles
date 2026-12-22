@@ -139,9 +139,38 @@ struct StopOnlyListenerTests {
         #expect(heard.values == [.answer("pode mandar")])
         session.say("Versailles, pode mandar")
         session.say("Versailles, pode mandar, e agora")
-        session.say("Versailles, pode mandar, e agora Versailles, não")
+        session.say("Versailles, pode mandar, e agora. Versailles, não")
         #expect(await eventually { time.advance(by: .milliseconds(100)); return heard.values.count > 1 })
         #expect(heard.values == [.answer("pode mandar"), .answer("não")])
+        await listener.close()
+        await reader.value
+    }
+
+    @Test("the name in the middle of a sentence answers nothing; after a silence it does", arguments: [
+        (Duration.milliseconds(300), false), (.milliseconds(1_200), true),
+    ])
+    func theNameAfterASilence(silence: Duration, answers: Bool) async throws {
+        let recognizer = ScriptedOnDeviceRecognizer()
+        let time = ManualTimeSource()
+        let listener = StopOnlyListener(audioInput: FakeAudioInput.openMicrophone(), recognizer: recognizer,
+                                        names: { WakePhraseDetector(phrases: ["Versailles"]) }, clock: time.source)
+        let commands = await listener.open(locale: "pt-BR", during: .request)
+        let session = try #require(await recognizer.sessions.first)
+        let heard = HeardCommands()
+        let reader = Task { for await command in commands { heard.add(command) } }
+        session.say("eu falei")
+        session.say("eu falei que o")
+        // The words reach the listener before the time goes on.
+        try await Task.sleep(for: .milliseconds(50))
+        time.advance(by: silence)
+        session.say("Eu falei que o Versa")
+        session.say("Eu falei que o Versailles")
+        session.say("Eu falei que o Versailles pode")
+        for _ in 0..<20 {
+            try await Task.sleep(for: .milliseconds(10))
+            time.advance(by: .milliseconds(100))
+        }
+        #expect(heard.values == (answers ? [.answer("pode")] : []))
         await listener.close()
         await reader.value
     }

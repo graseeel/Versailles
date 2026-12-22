@@ -195,7 +195,9 @@ struct RequestTextAcrossConfirmationTests {
         let harness = LoopTestHarness(router: router, gate: gate, overlay: LoopFakeOverlay(confirmationBehavior: .hang))
         let turn = Task { await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("responde a Ana e fecha a aba")) }
         _ = await waitUntil { await harness.coordinator.hasPendingConfirmation }
-        await harness.coordinator.handleTranscript(LoopTestFixtures.transcript(reply))
+        var answer = LoopTestFixtures.transcript(reply)
+        answer.origin = .shortcut
+        await harness.coordinator.handleTranscript(answer)
         await turn.value
         if reply == "sim" { _ = await waitUntil(timeout: .seconds(5).ceilingOnCI) { await gate.evaluatedContexts.count >= 2 } }
         let texts = await gate.evaluatedContexts.map(\.userRequestText)

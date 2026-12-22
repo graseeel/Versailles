@@ -76,6 +76,10 @@ public struct HumanOverlay: Overlay {
         await base.requestConfirmation(request)
     }
 
+    public func showConfirmationHint(_ text: String) async {
+        await base.showConfirmationHint(text)
+    }
+
     public func showAnswer(_ text: String, isComplete: Bool) async {
         await base.showAnswer(text, isComplete: isComplete)
     }

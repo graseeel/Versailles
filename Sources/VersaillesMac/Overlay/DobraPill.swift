@@ -8,6 +8,10 @@ final class PillSignals {
     var pointing = false
     var settled = false
     var confirmationControlsInstalled = false
+    /// How to answer the question on the screen, after a spoken yes that did not count.
+    var confirmationHint: String?
+    /// What is being said over the question, with the shortcut held. In the place of the hint.
+    var answerWords: String?
     var topExtension: CGFloat = 0
 }
 
@@ -355,6 +359,7 @@ private struct MovingMark<Content: View>: NSViewRepresentable {
 
 struct DobraButtons: View {
     let controls: PillControls
+    let signals: PillSignals?
     let respond: (Bool) -> Void
     @State private var visible: Bool
     @AppStorage(PillThemeSettings.themeKey) private var storedTheme = PillThemeSettings.defaultTheme.rawValue
@@ -365,8 +370,9 @@ struct DobraButtons: View {
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.pillIncreasedContrastOverride) private var contrastOverride
 
-    init(controls: PillControls, initiallyVisible: Bool = false, respond: @escaping (Bool) -> Void) {
+    init(controls: PillControls, signals: PillSignals? = nil, initiallyVisible: Bool = false, respond: @escaping (Bool) -> Void) {
         self.controls = controls
+        self.signals = signals
         self.respond = respond
         _visible = State(initialValue: initiallyVisible)
     }
@@ -408,13 +414,25 @@ struct DobraButtons: View {
                 }
                 .opacity(visible ? 1 : 0)
             case .confirmation(let summary):
-                ScrollView {
-                    Text(verbatim: summary)
-                        .font(.system(size: 15, weight: .semibold))
-                        .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
-                        .fixedSize(horizontal: false, vertical: true)
+                let heard = signals?.answerWords
+                let hint = heard ?? signals?.confirmationHint
+                VStack(alignment: .leading, spacing: 1) {
+                    ScrollView {
+                        Text(verbatim: summary)
+                            .font(.system(size: 15, weight: .semibold))
+                            .frame(maxWidth: .infinity, minHeight: hint == nil ? 36 : 20, alignment: .leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
+                    if let hint {
+                        Text(verbatim: hint)
+                            .font(.system(size: 12))
+                            .foregroundStyle(palette.detailText)
+                            .lineLimit(1)
+                            .truncationMode(heard == nil ? .tail : .head)
+                            .minimumScaleFactor(0.8)
+                    }
                 }
-                .scrollBounceBehavior(.basedOnSize)
                 Group {
                     Text("Cancelar")
                         .modifier(PillLabel(width: 90, palette: palette))

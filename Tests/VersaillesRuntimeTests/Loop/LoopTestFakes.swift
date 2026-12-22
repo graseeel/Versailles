@@ -493,6 +493,7 @@ actor LoopFakeOverlay: Overlay {
     private(set) var highlights: [(Rect, HighlightStyle)] = []
     private(set) var pointerIntents: [Point] = []
     private(set) var confirmationRequests: [ConfirmationRequest] = []
+    private(set) var hints: [String] = []
     private(set) var hideCount = 0
     private(set) var answers: [(text: String, isComplete: Bool)] = []
 
@@ -513,6 +514,8 @@ actor LoopFakeOverlay: Overlay {
     func showAnswer(_ text: String, isComplete: Bool) async {
         answers.append((text, isComplete))
     }
+
+    func showConfirmationHint(_ text: String) async { hints.append(text) }
 
     func highlight(_ rect: Rect, style: HighlightStyle) async {
         highlights.append((rect, style))

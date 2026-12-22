@@ -244,6 +244,8 @@ public final class NotchOverlay: Overlay {
             state = .awaitingConfirmation
             detail = nil
             controls = .confirmation(Redactor.redact(request.summary))
+            signals.confirmationHint = nil
+            signals.answerWords = nil
             render()
         }
         if let presentation, presentation == presentedToken {
@@ -252,6 +254,24 @@ public final class NotchOverlay: Overlay {
         }
         return result
     }
+
+    public func showConfirmationHint(_ text: String) async {
+        guard presentedToken != nil, case .confirmation = controls else { return }
+        signals.confirmationHint = text
+        signals.answerWords = nil
+    }
+
+    /// A question waits for its answer on the pill.
+    public var isAsking: Bool { presentedToken != nil }
+
+    /// What the held shortcut hears, under the question; nil gives the line back. The question itself does not move.
+    public func showAnswerWords(_ words: String?) {
+        guard presentedToken != nil, case .confirmation = controls, signals.answerWords != words else { return }
+        signals.answerWords = words
+    }
+
+    /// The line under the question now (tests).
+    var presentedHint: String? { presentedToken == nil ? nil : signals.answerWords ?? signals.confirmationHint }
 
     private func cancelErrorExpiry() {
         errorExpiry?.cancel()
@@ -587,7 +607,7 @@ public final class NotchOverlay: Overlay {
         let token = presentedToken
         let frame = layout.controlsFrame(pillWidth: width, controlsWidth: token == nil ? controls.width : width - 68,
                                          centerY: 64)
-        let view = DobraButtons(controls: controls) { [weak self] accepted in
+        let view = DobraButtons(controls: controls, signals: signals) { [weak self] accepted in
             guard let self else { return }
             if let token {
                 self.gate.answer(accepted, token: token)

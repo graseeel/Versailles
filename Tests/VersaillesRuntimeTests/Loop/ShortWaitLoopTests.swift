@@ -200,7 +200,7 @@ struct LastClickTests {
         await reading.open()
         let harness = Self.harness([LoopTestFixtures.step(Self.click)], observer)
         await run(harness)
-        #expect(await harness.overlay.states.contains { $0.0 == .error && $0.1?.contains("observar") == true })
+        #expect(await harness.overlay.states.contains { $0.0 == .error && $0.1?.contains(appText("observar a tela", "read the screen")) == true })
         await harness.coordinator.stop()
     }
 

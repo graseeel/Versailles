@@ -71,7 +71,12 @@ segurança. O `scripts/release.sh` não publica nada: a publicação é o últim
   o motivo. Nenhum `.dmg` fica em `dist/`.
 - **"library not inside the app":** o executável depende de uma biblioteca que só existe
   no Mac de quem compilou. O app quebraria ao abrir em outro Mac.
-- **`--check` acusa o perfil:** sem rede o teste também falha.
+- **`--check` acusa o perfil de notarização:** sem rede o teste também falha.
+- **`--check` acusa o perfil de provisionamento:** o de `VERSAILLES_PROVISION_PROFILE` lista
+  aparelhos (é de desenvolvimento) ou não pôde ser lido. Ele iria dentro do app: use um de
+  Developer ID ou tire a variável.
+- **"contains a path under your home folder":** sobrou no app um caminho da sua pasta pessoal,
+  que mostra o nome da conta. A compilação de versão já troca esses caminhos; veja o que mudou.
 
 ## O que fica público
 

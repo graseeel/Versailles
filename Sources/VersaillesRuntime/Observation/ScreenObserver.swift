@@ -1463,7 +1463,9 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
         )
         // The picture is taken while the tree is read: it used to start when the tree was done, and everyone waited for
         // one after the other. What is decided without a model goes without it.
-        let needsCapture = wantsPicture && frameMonitorTask == nil
+        // Where the person did not allow pictures the tree is all there is: none is tried, and none is missed later.
+        let takesPicture = wantsPicture && self.screenSource.isCaptureAllowed
+        let needsCapture = takesPicture && frameMonitorTask == nil
             && (latestFrame == nil || staleFrameSequence.map { $0 == latestFrameReceptionSequence } == true)
         let (screenSource, captureConfiguration) = (screenSource, configuration.captureConfiguration)
         let picture = needsCapture ? Task { try? await screenSource.capture(captureConfiguration) } : nil
@@ -1496,7 +1498,7 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
         if let staleFrameSequence, latestFrameReceptionSequence == staleFrameSequence {
             frame = nil
         }
-        if frame == nil, wantsPicture, frameMonitorTask == nil {
+        if frame == nil, takesPicture, frameMonitorTask == nil {
             // What was in front when it was taken must be the application of the tree, as for a frame that arrived by
             // itself. Not known: it is taken again, now that the tree says whose it is.
             if frontAtStart != .unknown, let taken = await picture?.value {
@@ -1579,7 +1581,7 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
         )
         latestObservation = observation
         latestIsControlsOnly = query?.controlsOnly == true
-        latestLacksPicture = !wantsPicture && configuration.includeImageInUpdates
+        latestLacksPicture = !wantsPicture && configuration.includeImageInUpdates && screenSource.isCaptureAllowed
         // The application this request opened or brought forward is listened to from its first reading on.
         observeChanges(of: observation.update.snapshot.app)
         latestHitTestIndex = hitTestIndex
@@ -1735,7 +1737,7 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
     }
 
     private func startFrameMonitorIfNeeded() {
-        guard frameMonitorTask == nil, !stopped else { return }
+        guard frameMonitorTask == nil, !stopped, screenSource.isCaptureAllowed else { return }
         nextMonitorID += 1
         let monitorID = nextMonitorID
         let stream = screenSource.frames(configuration.captureConfiguration)

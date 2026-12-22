@@ -52,6 +52,13 @@ struct ParakeetCard: View {
             .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
+    /// Portuguese and English are the ones the app speaks; the model also writes the others down.
+    static var languages: String {
+        let others = ParakeetSpeechToTextProvider.locales.count - 2
+        return appText("Transcrição no Mac · português, inglês e mais \(others) idiomas",
+                       "Transcription on your Mac · English, Portuguese, and \(others) more languages")
+    }
+
     private var firstLoad: some View {
         Text(appText("A primeira carga leva cerca de 20 s. Usa até ~1,3 GB de memória enquanto ativo; libera sozinho depois de cerca de 1 minuto sem falar.", "The first load takes about 20 seconds. Uses up to ~1.3 GB of memory while active, and frees it after about 1 minute without speech."))
             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -71,7 +78,7 @@ struct ParakeetCard: View {
         case .unavailable:
             Text(appText("Verificando o modelo…", "Checking the model…")).font(.callout)
         case .missing:
-            Text(appText("Transcrição no Mac · português", "Transcription on your Mac · Portuguese")).font(.callout).foregroundStyle(.secondary)
+            Text(Self.languages).font(.callout).foregroundStyle(.secondary)
         case .downloading(let fraction):
             if let fraction, fraction.isFinite {
                 let value = min(1, max(0, fraction))

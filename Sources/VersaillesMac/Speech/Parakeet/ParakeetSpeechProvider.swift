@@ -44,9 +44,10 @@ public final class ParakeetSpeechToTextProvider: SpeechToTextProvider, SpeechPre
         partials = livePartials ? .standard : nil
     }
 
-    public func supportedLocales() async -> [String] {
-        ["pt-BR", "en-US", "de-DE", "fr-FR", "es-ES", "it-IT", "ru-RU", "uk-UA", "hr-HR", "sl-SI", "lv-LV", "lt-LT", "et-EE", "fi-FI", "sv-SE", "da-DK", "nl-NL", "pl-PL", "cs-CZ", "sk-SK", "hu-HU", "ro-RO", "bg-BG", "el-GR", "mt-MT"]
-    }
+    /// The languages the model was trained on; it tells them apart by itself.
+    static let locales = ["pt-BR", "en-US", "de-DE", "fr-FR", "es-ES", "it-IT", "ru-RU", "uk-UA", "hr-HR", "sl-SI", "lv-LV", "lt-LT", "et-EE", "fi-FI", "sv-SE", "da-DK", "nl-NL", "pl-PL", "cs-CZ", "sk-SK", "hu-HU", "ro-RO", "bg-BG", "el-GR", "mt-MT"]
+
+    public func supportedLocales() async -> [String] { Self.locales }
 
     /// Loads the models and runs one second of silence so the first utterance is fast.
     ///

@@ -6,7 +6,6 @@ import Testing
 struct VisibleTextTests {
     /// Portuguese with no English beside it, on purpose. Each entry is a file and the start of its literal.
     private static let allowed: [(file: String, literal: String, reason: String)] = [
-        ("ShellView.swift", "Use uma chave do Jev", "the English body is in the last branch, from OnboardingStrings"),
         ("ShortcutEditor.swift", "espaço", "a key name that is read, not shown"),
         ("InvocationPanelController.swift", "para de ouvir", "what the person may say, not a sentence of the app"),
     ]
@@ -19,6 +18,15 @@ struct VisibleTextTests {
             for literal in SourceLiterals.scan(text) where literal.looksPortuguese && !literal.isLocalized {
                 let known = Self.allowed.contains { $0.file == file && literal.text.hasPrefix($0.literal) }
                 #expect(known, "\(file):\(literal.line) has no English: \"\(literal.text)\"")
+            }
+        }
+    }
+
+    /// What a step that failed tells the person is written away from the screens.
+    @Test func noFailureIsToldInOneLanguageOnly() throws {
+        for (file, text) in try Self.sources(of: "VersaillesRuntime") {
+            for (index, line) in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
+                #expect(!line.contains("userMessage: \""), "\(file):\(index + 1)")
             }
         }
     }

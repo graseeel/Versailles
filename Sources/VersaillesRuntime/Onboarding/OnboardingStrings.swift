@@ -55,9 +55,9 @@ public enum OnboardingStrings: Sendable {
     public static func stepBody(_ step: OnboardingStep, locale: OnboardingLocale) -> String {
         switch (step, locale) {
         case (.welcome, .ptBR):
-            return "O Versailles vê a sua tela e age por você. Você interrompe a qualquer hora com Esc×2, voz ou mouse, e ações arriscadas pedem confirmação."
+            return "O Versailles vê a sua tela e age por você. Você interrompe a qualquer hora com Esc×2, voz ou mouse. Antes de apagar algo para sempre, ele pergunta."
         case (.welcome, .en):
-            return "Versailles sees your screen and acts for you. Stop anytime with Esc×2, voice, or mouse, and risky actions always ask for confirmation."
+            return "Versailles sees your screen and acts for you. Stop anytime with Esc×2, voice, or mouse. It asks before deleting anything permanently."
         case (.permissions, .ptBR):
             return "Ative as permissões nos Ajustes do Sistema. O Versailles nunca aprova nada sozinho e revalida quando você volta ao app."
         case (.permissions, .en):
@@ -67,9 +67,9 @@ public enum OnboardingStrings: Sendable {
         case (.voice, .en):
             return "Choose how to turn your speech into text. Nothing is preselected: check the recommendation for your Mac, or skip and use text only."
         case (.providers, .ptBR):
-            return "Adicione uma chave para a decisão (Jev ou Gemini Decision) ou ative o modo local (FastPath). Texto e voz são opcionais: você pode usar um provedor compatível com OpenAI, como o QuebraGalho, com a sua chave."
+            return "Para entender pedidos, o Versailles precisa de uma chave de decisão, do Jev ou do Gemini. Sem ela, só comandos simples funcionam. Texto e voz são opcionais."
         case (.providers, .en):
-            return "Add a key for Jev 1.16 (default decision) or enable local-only mode (FastPath). Text generators are optional."
+            return "To understand requests, Versailles needs a decision key, from Jev or Gemini. Without one, only simple commands work. Text and voice are optional."
         case (.shortcutAndDemo, .ptBR):
             return "Defina o atalho global e faça um teste seguro, como \"abre a Calculadora\". Segure o atalho para falar; um toque rápido abre o campo para digitar."
         case (.shortcutAndDemo, .en):
@@ -110,13 +110,19 @@ public enum OnboardingStrings: Sendable {
         }
     }
 
+    /// The name macOS gives the permission, for any sentence that mentions it: written here only.
+    public static func permissionName(_ permission: Permission, preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        permissionTitle(permission, locale: .system(preferredLanguages: preferredLanguages))
+    }
+
+    /// The name in the list of Privacy & Security, as macOS writes it in each language.
     public static func permissionTitle(_ permission: Permission, locale: OnboardingLocale) -> String {
         switch (permission, locale) {
         case (.accessibility, .ptBR): return "Acessibilidade"
         case (.accessibility, .en): return "Accessibility"
-        case (.screenRecording, .ptBR): return "Gravação de Tela"
+        case (.screenRecording, .ptBR): return "Gravação do Áudio do Sistema e da Tela"
         case (.screenRecording, .en): return "Screen & System Audio Recording"
-        case (.inputMonitoring, .ptBR): return "Monitoramento de Entrada"
+        case (.inputMonitoring, .ptBR): return "Monitoração de Entrada"
         case (.inputMonitoring, .en): return "Input Monitoring"
         case (.microphone, .ptBR): return "Microfone"
         case (.microphone, .en): return "Microphone"
@@ -263,17 +269,17 @@ public enum OnboardingStrings: Sendable {
         case .appleSpeech:
             if supportsParakeet {
                 return locale == .ptBR
-                    ? "Seu Mac tem macOS \(osVersion.major).\(osVersion.minor) e \(roundedGB) GB de memória: o Apple Speech já vem no sistema, sem download e sem pesar na memória."
-                    : "Your Mac runs macOS \(osVersion.major).\(osVersion.minor) with \(roundedGB) GB of memory: Apple Speech is built in with no download and lighter memory use."
+                    ? "Seu Mac tem macOS \(osVersion.major).\(osVersion.minor) e \(roundedGB) GB de memória: o Apple Speech já vem no sistema e pesa pouco na memória."
+                    : "Your Mac runs macOS \(osVersion.major).\(osVersion.minor) with \(roundedGB) GB of memory: Apple Speech is built in and light on memory."
             }
             if !isAppleSiliconWithANE {
                 return locale == .ptBR
-                    ? "Seu macOS \(osVersion.major).\(osVersion.minor) já traz o Apple Speech sem chave e sem download. O Parakeet exige Apple Silicon com Neural Engine."
-                    : "macOS \(osVersion.major).\(osVersion.minor) includes Apple Speech with no key or download. Parakeet requires Apple Silicon with Neural Engine."
+                    ? "Seu macOS \(osVersion.major).\(osVersion.minor) já traz o Apple Speech, sem chave. O Parakeet exige Apple Silicon com Neural Engine."
+                    : "macOS \(osVersion.major).\(osVersion.minor) includes Apple Speech, with no key. Parakeet requires Apple Silicon with Neural Engine."
             }
             return locale == .ptBR
-                ? "Seu macOS \(osVersion.major).\(osVersion.minor) já traz o Apple Speech sem chave e sem download. O Parakeet exige pelo menos 8 GB de memória."
-                : "macOS \(osVersion.major).\(osVersion.minor) includes Apple Speech with no key or download. Parakeet requires at least 8 GB of memory."
+                ? "Seu macOS \(osVersion.major).\(osVersion.minor) já traz o Apple Speech, sem chave. O Parakeet exige pelo menos 8 GB de memória."
+                : "macOS \(osVersion.major).\(osVersion.minor) includes Apple Speech, with no key. Parakeet requires at least 8 GB of memory."
         case .cloudBYOK:
             if !isAppleSiliconWithANE {
                 return locale == .ptBR
@@ -339,9 +345,9 @@ public enum OnboardingStrings: Sendable {
     public static func speechOptionSummary(_ option: SpeechEngineOption, locale: OnboardingLocale) -> String {
         switch (option, locale) {
         case (.appleSpeech, .ptBR):
-            return "Funciona direto no macOS 26+, sem chave, sem servidor e sem download."
+            return "Já vem no macOS 26+, sem chave e sem servidor. O macOS pode baixar o idioma uma vez."
         case (.appleSpeech, .en):
-            return "Built into macOS 26+: no API key, no server, and no download."
+            return "Built into macOS 26+: no API key and no server. macOS may download the language once."
         case (.parakeetLocal, .ptBR):
             return "Transcrição local no Neural Engine, sem chave e sem nuvem. O modelo é baixado uma vez e fica neste Mac."
         case (.parakeetLocal, .en):

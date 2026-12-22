@@ -112,13 +112,13 @@ struct CoveredPlayerTests {
     // MARK: Another window over it
 
     /// The pointer over the player brings nothing back from under another window: straight to the model, with no wait
-    /// and no reading in between.
+    /// and no reading but the one it is asked about, taken after the window came.
     @Test func underAnotherWindowTheModelIsAskedAtOnce() async {
         let refused = Self.covered.replacingOccurrences(of: ":", with: " by another window:")
         let harness = await Self.harness(refusals: 1, reason: refused, model: [.control(.cannot("Não alcancei a barra."))])
         await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("pula 10 segundos"))
         #expect(await harness.executor.executedSteps.count == 1, "no pointer over the video, no second click")
-        #expect(await harness.observer.reobserveActions.isEmpty)
+        #expect(await harness.observer.reobserveActions == [.wait(milliseconds: 0)])
         #expect(await harness.router.continuationContexts.first?.plannerNote == PlayerControls.underWindowNote)
         #expect(await harness.router.continuationContexts.first?.screenImage != nil)
         await harness.coordinator.stop()

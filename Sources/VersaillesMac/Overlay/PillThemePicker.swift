@@ -104,6 +104,8 @@ private struct PillThemePreview: View {
                 Text(AgentState.listening.dobraTitle)
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(palette.primaryText)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
                 Spacer(minLength: 4)
                 Circle()
                     .fill(palette.secondaryButtonFill(hovered: false))

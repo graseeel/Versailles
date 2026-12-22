@@ -312,6 +312,7 @@ public actor SessionCoordinator {
             observationIsControls = false
             observationIsAfterTyping = nil
             observationLacksPicture = false
+            observationIsOutdated = false
             rememberPlannedScreen(currentObservation)
             readForSuspiciousPage(currentObservation)
         }
@@ -330,6 +331,8 @@ public actor SessionCoordinator {
     /// `currentObservation` was read after a step of a request no model takes part in: whoever asks one of it takes the
     /// picture first (`takePictureIfMissing`).
     private var observationLacksPicture = false
+    /// Something came over what a step was about to click: whatever was read before it is not used again.
+    private var observationIsOutdated = false
     /// `currentObservation` is what the system knows of a browser that did not answer the glance: no element of it can be
     /// found again.
     private var observationIsUnanswered = false
@@ -1660,7 +1663,8 @@ public actor SessionCoordinator {
 
     /// A model is about to be asked about the screen in hand: it is read again, with its picture.
     private func takePictureIfMissing(generation: UInt64) async {
-        guard observationLacksPicture, let whole = try? await currentObservationForLoop(),
+        guard observationLacksPicture,
+              let whole = try? await (observationIsOutdated ? dependencies.observer.readNow() : currentObservationForLoop()),
               !Task.isCancelled, activeTurnGeneration == generation else { return }
         currentObservation = whole
     }
@@ -4087,7 +4091,7 @@ public actor SessionCoordinator {
             diagnose("return held; reading the screen")
             guard let whole = try? await reobserveForLoop(after: typed, picture: false) else {
                 guard !Task.isCancelled, activeTurnGeneration == generation else { return .stopTurnInterrupted }
-                return .failure(reason: "screen not read", userMessage: "Não consegui observar a tela.")
+                return .failure(reason: "screen not read", userMessage: appText("Não consegui observar a tela.", "I couldn't read the screen."))
             }
             guard !Task.isCancelled, activeTurnGeneration == generation else { return .stopTurnInterrupted }
             currentObservation = whole
@@ -4326,6 +4330,7 @@ public actor SessionCoordinator {
            case let .failed(reason) = executionResult.outcome, ActionExecutor.isCovered(reason) {
             // The screen is as it was, and what comes next reads what it needs: a model, all of it with its picture.
             observationLacksPicture = true
+            observationIsOutdated = true
             return .failure(reason: reason, userMessage: SpokenMessages.targetChanged(), targetChanged: true)
         }
         do {

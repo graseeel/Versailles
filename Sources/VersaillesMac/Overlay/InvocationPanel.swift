@@ -931,7 +931,8 @@ private struct FailedPill: View {
 
     var body: some View {
         let state = AgentState.error
-        let motion = DobraMotion(start: start, fromWidth: editorWidth, toWidth: max(state.pillWidth, 350),
+        let width = DobraLayout.messageWidth(message, controls: .none, least: 350, most: editorWidth)
+        let motion = DobraMotion(start: start, fromWidth: editorWidth, toWidth: width,
                                  opening: false, closing: false, reduced: reduced)
         DobraPill(state: state, detail: message, controls: .none, motion: motion, signals: signals)
             .task {

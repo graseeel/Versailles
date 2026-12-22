@@ -491,6 +491,7 @@ struct ProviderList: View {
         .onDisappear { reorder.resetVisualState() }
         if let section = sections.first(where: { $0.group == selection.group }) {
             Text(section.localizedExplanation).font(.callout).foregroundStyle(.secondary)
+            DecisionKeyNote(model: model, selection: selection)
             if model.state.currentStep == .completed && selection.group == .decision {
                 Toggle(appText("Usar apenas o FastPath para decidir", "Use only FastPath to decide"), isOn: Binding(
                     get: { model.state.fastPathOnlyMode },
@@ -859,6 +860,8 @@ private struct ProviderEditor: View {
                         .onSubmit { submit(.save) }
                     Text(appText("A chave fica nas Chaves do macOS. Deixe em branco para manter a atual.", "The key is kept in the macOS keychain. Leave this blank to keep the current one."))
                         .font(.caption).foregroundStyle(.secondary)
+                    ProviderKeyLink(entry: entry)
+                    GeminiKeyNotes(model: model, entry: entry)
                 }
             }
             ProviderModelField(model: model, name: $fields.entry.model, canList: entry.type != .jev && entry.type != .apple,

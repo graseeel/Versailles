@@ -28,6 +28,8 @@ final class MenuController: NSObject, NSApplicationDelegate {
     /// Agent test mode with `--agent-test-audio`: the recording in the microphone's place.
     private var recording: AgentTestAudioInput?
     private var testing: Bool { agentTest != .disabled }
+    /// Opened from outside Applications: only the alert runs, and nothing of the app is made.
+    private var mustMove = false
     private var automatic: Bool { testing || once || CommandLine.arguments.contains("--demo-fastpath") }
 
     init(agentTest: AgentTestOptions.Parsed = .disabled, agentTestFront: AgentTestFrontApplication? = nil) {
@@ -37,6 +39,12 @@ final class MenuController: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if !testing, AppLocation.mustMove() {
+            mustMove = true
+            AppLocation.askToMove()
+            NSApp.terminate(nil)
+            return
+        }
         // Before anything touches `app`: with a recording, no app instance may hold the real microphone.
         if case let .enabled(options) = agentTest, let audio = options.audio {
             do {
@@ -50,8 +58,6 @@ final class MenuController: NSObject, NSApplicationDelegate {
                 activated: {}, recording: recording)
         }
         Task { await app.startInstalledApplications() }
-        // Read now, so the first "abre o X" finds the sites the person visits. In the background.
-        BrowserHistorySites.shared.refreshIfStale()
         Task(priority: .utility) { await app.warmSpeechCacheIfNeeded() }
         let menu = NSMenu()
         listen.target = self
@@ -63,7 +69,10 @@ final class MenuController: NSObject, NSApplicationDelegate {
         menu.addItem(withTitle: FailureReportStrings.reportAction() + "…",
                      action: #selector(reportFailure), keyEquivalent: "").target = self
         menu.addItem(activate)
-        menu.addItem(withTitle: appText("Teste local · abrir Calculadora", "Local Test · Open Calculator"), action: #selector(calculator), keyEquivalent: "").target = self
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Versailles \(AppVersion.current)", action: nil, keyEquivalent: "")
+        menu.addItem(withTitle: appText("Ver versões novas…", "See New Versions…"),
+                     action: #selector(openReleases), keyEquivalent: "").target = self
         menu.addItem(.separator())
         menu.addItem(withTitle: appText("Sair do Versailles", "Quit Versailles"), action: #selector(NSApplication.terminate(_:)),
                      keyEquivalent: "q")
@@ -155,13 +164,21 @@ final class MenuController: NSObject, NSApplicationDelegate {
     private var configured: Bool { app.model.ready && app.model.state.currentStep == .completed }
 
     func applicationDidBecomeActive(_ notification: Notification) {
-        guard !automatic, app.model.ready else { return }
+        guard !mustMove, !automatic, app.model.ready else { return }
         app.shortcut.revalidate()
         app.refreshWake()
         Task { await app.model.refreshPermissions() }
     }
 
+    /// The app lives in the menu bar: opening it again from Applications shows its window.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard !mustMove, !automatic, demo == nil else { return false }
+        show(ReopenedApp.window(ready: app.model.ready, loading: app.model.busy, step: app.model.state.currentStep))
+        return false
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
+        guard !mustMove else { return }
         app.shortcut.unregister()
         demo?.cancel()
         app.stopWake()
@@ -172,12 +189,21 @@ final class MenuController: NSObject, NSApplicationDelegate {
 
     @objc private func preferences() {
         guard demo == nil else { return }
-        if configured {
+        show(configured ? .settings : .setup)
+    }
+
+    private func show(_ window: ReopenedApp) {
+        switch window {
+        case .settings:
             app.setup.window.close()
             app.settings.show()
-        } else {
-            app.setup.show()
+        case .setup: app.setup.show()
+        case .nothing: break
         }
+    }
+
+    @objc private func openReleases() {
+        if let page = AppVersion.releases { NSWorkspace.shared.open(page) }
     }
 
     @objc private func toggleListening() {
@@ -196,20 +222,6 @@ final class MenuController: NSObject, NSApplicationDelegate {
         guard configured else { preferences(); return }
         app.model.notice = nil
         app.toggleInvocation(textOnly: true)
-    }
-
-    @objc private func calculator() {
-        guard demo == nil, !app.running else { return }
-        invoke(.calculator("abre a Calculadora"))
-    }
-
-    private func invoke(_ trigger: AppComposition.Trigger) {
-        guard !app.model.busy else { return }
-        Task {
-            guard !app.running && demo == nil else { return }
-            app.model.notice = nil
-            if !(await app.run(trigger)), app.model.notice != nil { preferences() }
-        }
     }
 
     private func updateIcon(_ state: AgentState) {

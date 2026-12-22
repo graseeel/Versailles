@@ -31,7 +31,7 @@ enum ShortcutRules {
             case .invalid: appText("Esse atalho não é válido. Tente outro.", "That shortcut isn't valid. Try another.")
             case .inUse: appText("Esse atalho já está em uso por outro app", "Another app is already using that shortcut")
             case .takenElsewhere: appText("O macOS ou outro app já usa essa combinação. Escolha outra.", "macOS or another app already uses that combination. Choose another.")
-            case .needsInputMonitoring: appText("Esse atalho precisa do Monitoramento de Entrada. Libere no passo Permissões.", "That shortcut needs Input Monitoring. Allow it in the Permissions step.")
+            case .needsInputMonitoring: appText("Esse atalho precisa da permissão \(OnboardingStrings.permissionName(.inputMonitoring)). Libere em Permissões.", "That shortcut needs \(OnboardingStrings.permissionName(.inputMonitoring)). Allow it in Permissions.")
             case .saveFailed: appText("Não foi possível salvar o atalho. Tente de novo.", "Couldn't save the shortcut. Try again.")
             case .previousLost: appText("Outro app tomou o atalho anterior. Grave um novo.", "Another app took the previous shortcut. Record a new one.")
             }

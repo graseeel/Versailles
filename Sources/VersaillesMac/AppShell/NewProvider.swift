@@ -64,6 +64,7 @@ struct NewProviderEditor: View {
                 SecureField(appText("Chave de API", "API key"), text: $key).privacySensitive().onSubmit(save)
                 Text(appText("Ao listar modelos, a chave é enviada ao endereço acima. Confira o endereço antes de continuar.", "Listing models sends the key to the address above. Check the address before you continue."))
                     .font(.caption).foregroundStyle(.secondary)
+                if let preset = kind.preset { ProviderKeyLink(entry: preset) }
             }
             ProviderModelField(model: model, name: $selected, canList: true,
                                listingEnabled: kind != .chatGPT || model.chatGPT.isConnected) {

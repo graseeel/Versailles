@@ -14,11 +14,12 @@ import VersaillesRuntime
 ///   Access; without it, it is skipped).
 /// - Off by choice: with `PrivacySettings.useBrowserHistory` false no history file is opened and the index in
 ///   memory is dropped. The choice is read at every call, so it applies without restarting the app.
+/// - Nothing is read before the setup is finished (`setupFinished`): the setup says so and has the switch.
 /// - The index is built in the background, the first time when the app opens, and refreshed at most every
 ///   `refreshInterval`; a lookup never waits for it. Until the first build ends nothing is known, and a request for a
 ///   name nothing else knows may wait for that build (`firstIndexArrived`).
 public final class BrowserHistorySites: Sendable {
-    public static let shared = BrowserHistorySites()
+    public static let shared = BrowserHistorySites(waitsForSetup: true)
 
     /// How old the index may get before the next invocation rebuilds it.
     static let refreshInterval: Duration = .seconds(600)
@@ -29,6 +30,7 @@ public final class BrowserHistorySites: Sendable {
         var index = BrowserHistoryIndex(entries: [])
         var builtAt: ContinuousClock.Instant?
         var building = false
+        var waitsForSetup = false
     }
 
     private let state = OSAllocatedUnfairLock(initialState: State())
@@ -37,14 +39,23 @@ public final class BrowserHistorySites: Sendable {
 
     init(
         sources: @escaping @Sendable () -> [URL] = { BrowserHistorySources.locate() },
-        isAllowed: @escaping @Sendable () -> Bool = { PrivacySettings.isUsingBrowserHistory() }
+        isAllowed: @escaping @Sendable () -> Bool = { PrivacySettings.isUsingBrowserHistory() },
+        waitsForSetup: Bool = false
     ) {
         self.sources = sources
         self.isAllowed = isAllowed
+        state.withLock { $0.waitsForSetup = waitsForSetup }
+    }
+
+    /// The person saw the switch and the setup is over: from now on the histories may be read, and the first index starts.
+    public func setupFinished() {
+        state.withLock { $0.waitsForSetup = false }
+        refreshIfStale()
     }
 
     /// Whether the person allows the histories to be used. When not, what was read is dropped on the spot.
     private func allowed() -> Bool {
+        guard !state.withLock({ $0.waitsForSetup }) else { return false }
         guard isAllowed() else {
             state.withLock { state in
                 state.index = BrowserHistoryIndex(entries: [])

@@ -14,6 +14,8 @@ public struct RoutingServices: Sendable {
     public let prompt = PlannerPromptBuilder()
     public let parser = StreamingPlanParser()
     private let citedApplications: CitedApplicationFinder?
+    /// What the person reads when a request needs a decision model and there is none.
+    public var missingDecision: SpokenMessages.DecisionProblem = .notConfigured
 
     public init(registry: ProviderRegistry,
                 applications: (any FastPathApplicationResolving)? = nil) {
@@ -28,7 +30,7 @@ public struct RoutingServices: Sendable {
         config.appAliases["calculator"] = "com.apple.calculator"
         // "abre o X": a short name that is no installed app opens the site the browsers' history knows by it. The
         // index refreshes in the background, at most every few minutes; a lookup never waits for it. The first one starts
-        // when the app opens (`MenuController`).
+        // when the app opens, once the setup is finished (`BrowserHistorySites.setupFinished`).
         let sites = BrowserHistorySites.shared
         if applications != nil { sites.refreshIfStale() }
         fastPath = FastPathEngine(
@@ -79,6 +81,7 @@ public struct RoutingServices: Sendable {
                                      onReport: { report in ShortcutTrace.log(report.logLine, category: "router") })
         // The planner is told which of the apps named in the request exist here and whether they are open.
         engine.citedApplications = citedApplications
+        engine.missingDecision = missingDecision
         engine.onScreenIntent = { report in ShortcutTrace.log(report.logLine, category: "router") }
         engine.onOrdinalGiveUp = { report in ShortcutTrace.log(report.logLine, category: "router") }
         // Off unless `Versailles.debug.logTranscripts` is set on this Mac: the text the grammar and the planner read.

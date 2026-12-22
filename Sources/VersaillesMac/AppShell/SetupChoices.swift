@@ -10,6 +10,7 @@ struct PermissionRows: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            ReopenAppRow(model: model)
             ForEach(model.rows, id: \.permission) { item in
                 let granted = item.status == .granted
                 HStack(spacing: 10) {
@@ -23,6 +24,7 @@ struct PermissionRows: View {
                         if !granted && item.title != item.panelName {
                             Text(item.panelName).font(.caption).foregroundStyle(Color.setupAccent)
                         }
+                        PermissionHelpText(item: item, asked: model.askedPermissions.contains(item.permission))
                     }.fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
                     if granted {
@@ -31,7 +33,7 @@ struct PermissionRows: View {
                     } else {
                         HStack {
                             Button(item.openSettingsLabel) {
-                                Task { await model.flow.openSystemSettings(for: item.permission) }
+                                Task { await model.openSettings(for: item.permission) }
                             }.buttonStyle(.plain).foregroundStyle(Color.setupAccent).accessibilityLabel(item.openSettingsLabel + " · " + item.title)
                             if item.status == .notDetermined || item.status == .unknown {
                                 Button(appText("Solicitar", "Request")) { model.perform { await model.request(item.permission) } }

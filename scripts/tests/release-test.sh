@@ -7,6 +7,7 @@
 #   - --dry-run sends nothing to Apple; --check changes nothing
 #   - Apple refusing the app or the disk image leaves no release file
 #   - missing notary profile, wrong identity, wrong version, outside library
+#   - a path under the home folder in the app, or a profile that lists devices, stops it
 #   - no certificate name, Team ID, e-mail or password reaches the log
 set -eu
 
@@ -70,6 +71,7 @@ mkdir -p "$STUBS"
 cat > "$STUBS/security" <<'EOF'
 #!/bin/sh
 printf 'security: %s\n' "$*" >> "$STUB_TRACE"
+if [ "$1" = cms ]; then exec cat "$4"; fi
 printf '  1) %s "%s"\n' "$FAKE_FINGERPRINT" "${STUB_KEYCHAIN_IDENTITY:-$FAKE_IDENTITY}"
 printf '  2) %s "Apple Development: %s (%s)"\n' "$FAKE_OTHER_FINGERPRINT" "$FAKE_NAME" "$FAKE_TEAM"
 echo "     2 valid identities found"
@@ -77,7 +79,7 @@ EOF
 
 cat > "$STUBS/swift" <<'EOF'
 #!/bin/sh
-scratch="" show=0
+arguments=$* scratch="" show=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --scratch-path) scratch=$2; shift ;;
@@ -88,9 +90,9 @@ done
 if [ "$show" -eq 1 ]; then
     echo "$scratch/bin"
 else
-    echo "swift: build" >> "$STUB_TRACE"
+    echo "swift: $arguments" >> "$STUB_TRACE"
     mkdir -p "$scratch/bin"
-    printf '#!/bin/sh\n' > "$scratch/bin/VersaillesApp"
+    printf '#!/bin/sh\n%s\n' "${STUB_BINARY_TEXT:-}" > "$scratch/bin/VersaillesApp"
     chmod +x "$scratch/bin/VersaillesApp"
 fi
 EOF
@@ -195,7 +197,8 @@ setup_case() {
     mkdir -p "$CASE_DIR/home"
     : > "$TRACE"
     export STUB_TRACE="$TRACE"
-    unset STUB_REFUSE STUB_PROFILE_STATUS STUB_EXTRA_LIBRARY STUB_MINOS STUB_KEYCHAIN_IDENTITY STUB_XCODEBUILD_STATUS
+    unset STUB_REFUSE STUB_PROFILE_STATUS STUB_EXTRA_LIBRARY STUB_MINOS STUB_KEYCHAIN_IDENTITY STUB_XCODEBUILD_STATUS \
+        STUB_BINARY_TEXT VERSAILLES_PROVISION_PROFILE
 }
 
 # run_release <script> <args...>; sets RC, output in $LOG.
@@ -356,6 +359,41 @@ setup_case new_minimum
 export STUB_MINOS=26.0
 run_release --version 0.1.0
 assert_eq "exit code" "1" "$RC"
+
+echo "Test 10b: the account name does not travel in the app"
+setup_case home_path
+export STUB_BINARY_TEXT="$CASE_DIR/home/code/File.swift"
+run_release --version 0.1.0
+assert_eq "exit code" "1" "$RC"
+assert_true "says why" has "contains a path under your home folder" "$LOG"
+assert_eq "no submission" "0" "$(submissions)"
+assert_true "no release file" no_release_file
+assert_true "the build leaves such paths out" has "-file-prefix-map -Xswiftc $CASE_DIR/home=" "$TRACE"
+
+echo "Test 10c: a provisioning profile that lists devices"
+DEVICE="00008103-000A1B2C3D4E5F60"
+profile() {
+    printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict>%s<key>TeamIdentifier</key><array><string>%s</string></array></dict></plist>\n' "$1" "$TEAM"
+}
+setup_case profile_devices
+export VERSAILLES_PROVISION_PROFILE="$CASE_DIR/development.provisionprofile"
+profile "<key>ProvisionedDevices</key><array><string>$DEVICE</string></array>" > "$VERSAILLES_PROVISION_PROFILE"
+run_release --version 0.1.0
+assert_eq "exit code" "1" "$RC"
+assert_true "says why" has "MISSING: provisioning profile for distribution" "$LOG"
+assert_true "no build" lacks "swift: build" "$TRACE"
+assert_true "the device is not printed" lacks "$DEVICE" "$LOG"
+setup_case profile_unreadable
+export VERSAILLES_PROVISION_PROFILE="$CASE_DIR/none.provisionprofile"
+run_release --version 0.1.0
+assert_eq "one that cannot be read: exit code" "1" "$RC"
+assert_true "no build" lacks "swift: build" "$TRACE"
+setup_case profile_distribution
+export VERSAILLES_PROVISION_PROFILE="$CASE_DIR/distribution.provisionprofile"
+profile "<key>ProvisionsAllDevices</key><true/>" > "$VERSAILLES_PROVISION_PROFILE"
+run_release --version 0.1.0
+assert_eq "one for every Mac: exit code" "0" "$RC"
+assert_true "it is in the app" cmp -s "$VERSAILLES_PROVISION_PROFILE" "$OUT/build/Versailles.app/Contents/embedded.provisionprofile"
 
 echo "Test 11: secrets that try to reach the log"
 setup_case unknown_argument

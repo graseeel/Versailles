@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import VersaillesCore
 import VersaillesRuntime
 
@@ -52,6 +52,19 @@ struct DobraLayout {
         }
         anchor = CGPoint(x: middle, y: screen.maxY - (topInset > 0 ? topInset : menuHeight))
         availableWidth = 2 * min(middle - screen.minX, screen.maxX - middle) - 16
+    }
+
+    /// A pill wide enough for the two lines of an error or a question, at the smallest size its face shrinks them to.
+    static func messageWidth(_ message: String, controls: PillControls, least: CGFloat, most: CGFloat = 640) -> CGFloat {
+        let font = NSFont.systemFont(ofSize: 15 * 0.85, weight: .semibold)
+        let line = ceil(font.ascender - font.descender + font.leading)
+        // The mark, the paddings and the buttons, with a little to spare.
+        let around = 88 + controls.width
+        return stride(from: least, to: most, by: 10).first { width in
+            let room = CGSize(width: width - around, height: .greatestFiniteMagnitude)
+            return (message as NSString).boundingRect(
+                with: room, options: .usesLineFragmentOrigin, attributes: [.font: font]).height <= 2 * line + 1
+        } ?? most
     }
 
     // AppKit's origin is the bottom left of the primary display, even on other screens.

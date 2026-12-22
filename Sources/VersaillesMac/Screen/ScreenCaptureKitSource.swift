@@ -40,8 +40,10 @@ public final class ScreenCaptureKitSource: ScreenSource, @unchecked Sendable {
         }
     }
 
+    public var isCaptureAllowed: Bool { CGPreflightScreenCaptureAccess() }
+
     public func prepareCapture(_ config: CaptureConfiguration) async {
-        guard CGPreflightScreenCaptureAccess() else { return }
+        guard isCaptureAllowed else { return }
         await oneShots.renewIfNeeded(for: Self.request(config))
     }
 

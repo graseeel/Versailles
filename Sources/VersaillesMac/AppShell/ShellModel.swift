@@ -35,6 +35,11 @@ public final class ShellModel {
     /// The language the recognizer is asked for (the same one `prewarmVoice` and the invocation use).
     private var voiceLanguage: String { speechLanguage.locale() }
     private(set) var speechLanguage: SpeechLanguage
+    /// Permissions the person asked for, or went to System Settings for, since the app opened.
+    private(set) var askedPermissions: Set<Permission> = []
+    /// Called once, when the setup is over: at launch if it already was.
+    @ObservationIgnored public var setupFinished: (@MainActor () -> Void)?
+    @ObservationIgnored private let reopen: @MainActor () -> Bool
     private(set) var rows: [PermissionItemState] = []
     private(set) var recommendation: SpeechRecommendation?
     private(set) var descriptor: OnboardingStepDescriptor?
@@ -75,9 +80,11 @@ public final class ShellModel {
                 store: ConfigurationStore = .init(), progress: OnboardingStateStore? = .init(),
                 defaults: UserDefaults = .standard, parakeetManager: ParakeetModelManager = .init(),
                 appleSpeechAssets: AppleSpeechAssets = .system,
+                reopen: (@MainActor () -> Bool)? = nil,
                 runDemo: @escaping @MainActor (String) async -> CalculatorDemoResult,
                 onMute: @escaping @MainActor (Bool) -> Void) {
         parakeet = ParakeetControl(service: .using(parakeetManager), defaults: defaults)
+        self.reopen = reopen ?? { AppReopening.reopen() }
         self.permissions = permissions
         self.secrets = secrets
         modelTransport = transport
@@ -127,7 +134,7 @@ public final class ShellModel {
                 do { try shortcut.register(state.globalShortcut) }
                 catch {
                     ShortcutTrace.log("load: shortcut not registered: \(ShortcutTrace.describe(error))", level: .error)
-                    notice = appText("Atalho indisponível. Escolha outra combinação.", "Shortcut unavailable. Choose another combination.")
+                    notice = ShortcutHelp.notRegistered(state.globalShortcut, error: error)
                 }
             } else {
                 ShortcutTrace.log("load: shortcut not registered: onboarding before the shortcut step", level: .warning)
@@ -144,6 +151,10 @@ public final class ShellModel {
     private func update() async {
         state = await flow.currentState()
         descriptor = await flow.currentDescriptor()
+        if state.currentStep == .completed, let finished = setupFinished {
+            setupFinished = nil
+            finished()
+        }
     }
 
     public func refreshPermissions() async {
@@ -158,13 +169,31 @@ public final class ShellModel {
     /// The first permission that is off, in the order the person is asked for them, or nil when all needed are on.
     public func missingPermission(voice: Bool) async -> Permission? {
         await refreshPermissions()
-        let needed: [Permission] = [.accessibility, .screenRecording, .inputMonitoring]
+        let needed: [Permission] = [.accessibility, .inputMonitoring]
             + (voice ? [.microphone] : [])
             + (voice && state.selectedSpeechEngine == .appleSpeech ? [.speechRecognition] : [])
         return needed.first { state.permissionStatuses[$0] != .granted }
     }
 
+    /// macOS may apply these two only to a new process, so they can read as off after being turned on.
+    var mayNeedReopening: Bool {
+        askedPermissions.contains { Self.requestMayShowNoPrompt($0) && state.permissionStatuses[$0] != .granted }
+    }
+
+    func reopenApp() async {
+        try? await flow.persist()
+        guard !reopen() else { return }
+        notice = appText("Não foi possível reabrir. Saia do Versailles pelo menu e abra de novo.",
+                         "Could not reopen. Quit Versailles from its menu and open it again.")
+    }
+
+    func openSettings(for permission: Permission) async {
+        askedPermissions.insert(permission)
+        await flow.openSystemSettings(for: permission)
+    }
+
     func request(_ permission: Permission) async {
+        askedPermissions.insert(permission)
         let result = await permissions.request(permission)
         await refreshPermissions()
         // When macOS already holds an answer for this app (for example after the signature changed), these two
@@ -183,8 +212,8 @@ public final class ShellModel {
 
     /// Short line shown when a request came back without granting, in the system language.
     static func silentRequestNotice(preferredLanguages: [String]) -> String {
-        appText("O macOS não mostrou o aviso. Remova o Versailles antigo da lista com − e adicione de novo com +.",
-                "macOS did not show the prompt. Remove the old Versailles from the list with − and add it again with +.",
+        appText("Ligue o Versailles na lista e reabra o app. Se ele já estiver ligado, remova-o com − e adicione de novo com +.",
+                "Turn on Versailles in the list, then reopen the app. If it is already on, remove it with − and add it again with +.",
                 preferredLanguages: preferredLanguages)
     }
 
@@ -223,7 +252,7 @@ public final class ShellModel {
         if state.currentStep == .providers { await inspectProviders() }
         if state.currentStep == .shortcutAndDemo {
             do { try shortcut.register(state.globalShortcut) }
-            catch { notice = appText("Atalho indisponível. Escolha outra combinação.", "Shortcut unavailable. Choose another combination.") }
+            catch { notice = ShortcutHelp.notRegistered(state.globalShortcut, error: error) }
         }
     }
 
@@ -474,7 +503,9 @@ public final class ShellModel {
 
     public func routingServices(applications: (any FastPathApplicationResolving)? = nil) async -> RoutingServices {
         guard state.currentStep == .completed, !state.fastPathOnlyMode, state.configuredDecisionKeyPresent else {
-            return RoutingServices(registry: ProviderRegistry(), applications: applications)
+            var local = RoutingServices(registry: ProviderRegistry(), applications: applications)
+            if state.fastPathOnlyMode, state.configuredDecisionKeyPresent { local.missingDecision = .localMode }
+            return local
         }
         let entries = configuration.providers.filter { $0.effectiveKind == .decision || $0.effectiveKind == .generator }
         return RoutingServices(registry: await factory.build(configuration: .init(providers: entries)).registry,

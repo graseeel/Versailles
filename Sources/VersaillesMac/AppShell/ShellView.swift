@@ -193,19 +193,20 @@ struct ShellView: View {
                 .tracking(large ? -2 : -1.5).accessibilityAddTraits(.isHeader).accessibilityFocused($headingFocused)
             if large {
                 storyBody(appText("Fale ou digite um pedido. O Versailles vê sua tela e age por você.", "Say or type a request. Versailles sees your screen and acts for you."))
-                Text(appText("Ações de risco sempre pedem confirmação. Você também pode interromper por voz ou mouse.", "Risky actions always ask for confirmation. You can also interrupt by voice or mouse.")).font(.callout).foregroundStyle(.secondary)
+                Text(appText("O que você pede com clareza, ele faz. Antes de apagar algo para sempre, ele pergunta. Senha, cartão e CPF ele nunca preenche.",
+                             "It does what you clearly ask. It asks before deleting anything permanently, and never fills in passwords, cards or tax IDs.")).font(.callout).foregroundStyle(.secondary)
             } else if demo {
                 storyBody(appText("Abra a Calculadora pelo Versailles. O teste é local e dispensa microfone e rede.", "Open Calculator with Versailles. The test runs on your Mac and needs no microphone or network."))
                 Button(appText("Testar", "Test") + " “\(OnboardingStrings.demoCommand(locale: model.state.locale))”") {
                     model.perform { try await model.testDemo() }
                 }
                 .disabled(!model.shortcutRegistered || model.shortcutDraft != model.state.globalShortcut)
-            } else if step == .providers && model.state.locale == .ptBR {
-                storyBody("Use uma chave do Jev ou do Gemini Decision para decidir, ou siga no modo local. Texto e voz são opcionais.")
+                BrowserHistorySetupRow()
             } else if shortcut {
                 storyBody(model.state.locale == .ptBR
                     ? "Segure o atalho e fale: soltar envia o pedido. Um toque rápido abre o campo para digitar, e Esc cancela. Para trocá-lo, clique no gravador e pressione a nova combinação."
                     : "Hold the shortcut and speak: releasing sends the request. A quick tap opens the field to type, and Esc cancels. To change it, click the recorder and press the new combination.")
+                SharedShortcutNote(current: model.state.globalShortcut)
             } else {
                 storyBody(descriptor.body)
             }

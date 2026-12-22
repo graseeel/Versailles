@@ -57,10 +57,13 @@ public protocol ScreenSource: Sendable {
     func setActivity(_ level: CaptureActivity) async
     /// A picture may be asked for soon: whatever makes it quicker is done now, behind.
     func prepareCapture(_ config: CaptureConfiguration) async
+    /// False while the person has not allowed pictures of the screen: none is asked for, and nothing waits for one.
+    var isCaptureAllowed: Bool { get }
 }
 
 extension ScreenSource {
     public func prepareCapture(_ config: CaptureConfiguration) async {}
+    public var isCaptureAllowed: Bool { true }
 }
 
 /// Constraints for an accessibility snapshot query.

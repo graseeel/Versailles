@@ -98,14 +98,32 @@ public enum SpokenMessages: Sendable {
         /// There is a key, and the person chose local mode.
         case localMode
         case timedOut
+        case rateLimited
+        case refusedKey
         case failed
+
+        /// What a failed decision call means for the person: a limit and a refused key have their own sentence.
+        init(failure error: Error) {
+            switch error as? VersaillesError {
+            case .http(429, _): self = .rateLimited
+            case .http(401, _), .http(403, _): self = .refusedKey
+            default: self = .failed
+            }
+        }
     }
 
     /// A request with several steps, or text to write, and no text model to plan it.
     public static func needsTextModel(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
         isPortuguese(preferredLanguages)
-            ? "Esse pedido tem vários passos e precisa de um modelo de texto (ChatGPT, Claude ou Gemini). Conecte um em Ajustes › Provedores."
-            : "This request has several steps and needs a text model (ChatGPT, Claude or Gemini). Connect one in Settings › Providers."
+            ? "Para esse pedido eu preciso de um modelo de texto (ChatGPT, Claude ou Gemini). Conecte um em Ajustes › Provedores."
+            : "For this request I need a text model (ChatGPT, Claude or Gemini). Connect one in Settings › Providers."
+    }
+
+    /// A search or a page was opened locally, and finishing needs a text model that is not connected.
+    public static func openedButNeedsTextModel(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages)
+            ? "Abri a busca, mas para terminar preciso de um modelo de texto (ChatGPT, Claude ou Gemini). Clique no que quiser ou conecte um em Ajustes › Provedores."
+            : "I opened the search, but to finish I need a text model (ChatGPT, Claude or Gemini). Click the one you want, or connect one in Settings › Providers."
     }
 
     /// Nothing is assembled without a decision model, so this is what is missing whatever text model is connected.
@@ -160,6 +178,14 @@ public enum SpokenMessages: Sendable {
             return portuguese
                 ? "O modelo de decisão demorou demais para responder. Tente de novo; com um modelo de texto conectado, eu teria outro caminho."
                 : "The decision model took too long to answer. Try again; with a text model connected I would have another way."
+        case .rateLimited:
+            return portuguese
+                ? "O modelo de decisão atingiu o limite de uso. Espere um minuto e tente de novo; se continuar, o limite do dia pode ter acabado."
+                : "The decision model hit its usage limit. Wait a minute and try again; if it keeps happening, today's limit may be used up."
+        case .refusedKey:
+            return portuguese
+                ? "O modelo de decisão recusou a chave. Confira a chave em Ajustes › Provedores."
+                : "The decision model refused the key. Check the key in Settings › Providers."
         case .failed:
             return portuguese
                 ? "O modelo de decisão não respondeu. Confira a conexão e a chave em Ajustes › Provedores."
@@ -254,8 +280,8 @@ public enum SpokenMessages: Sendable {
                 : "The chosen text model does not exist for this key. Check the model name in Settings › Providers."
         case .http(429, _):
             return pt
-                ? "O modelo de texto atingiu o limite de uso. Aguarde um pouco e tente de novo."
-                : "The text model hit its usage limit. Wait a little and try again."
+                ? "O modelo de texto atingiu o limite de uso. Espere um minuto e tente de novo; se continuar, o limite do dia pode ter acabado: tente amanhã ou conecte outro modelo em Ajustes › Provedores."
+                : "The text model hit its usage limit. Wait a minute and try again; if it keeps happening, today's limit may be used up: try tomorrow or connect another model in Settings › Providers."
         case let .http(status, _) where (500...599).contains(status):
             return modelDown(pt)
         case .providerUnavailable:

@@ -63,6 +63,9 @@ struct PlayByNameRequestTests {
         ("coloca Easy On Me no YouTube", "Easy On Me"),
         ("toca this is what you came for", "this is what you came for"),
         ("toca Eduardo e Mônica", "Eduardo e Mônica"),
+        ("coloca Clair de Lune pra tocar", "Clair de Lune"),
+        ("põe pra tocar Garota de Ipanema", "Garota de Ipanema"),
+        ("coloca a música Hello para tocar por favor", "Hello"),
     ])
     func named(_ said: String, _ query: String) {
         let request = PlayByName.read(typed(said), front: browser)

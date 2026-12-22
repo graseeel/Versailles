@@ -56,7 +56,13 @@ struct PlayByName: Equatable {
         guard let site,
               PlaybackRequest.asks(transcript.text, opened: placed ? [.openURL(site.home)] : []) else { return nil }
 
+        // "põe pra tocar X" and "coloca X pra tocar": how it was asked is no part of the name.
+        if index + 1 < end, ["pra", "para"].contains(folded[index]), folded[index + 1] == "tocar" { index += 2 }
         while end > index, endings.contains(folded[end - 1]) { end -= 1 }
+        if end - 2 >= index, ["pra", "para"].contains(folded[end - 2]), folded[end - 1] == "tocar" {
+            end -= 2
+            while end > index, endings.contains(folded[end - 1]) { end -= 1 }
+        }
         var indefinite = false
         while index < end, determiners.contains(folded[index]) || indefiniteArticles.contains(folded[index]) {
             indefinite = indefinite || indefiniteArticles.contains(folded[index])

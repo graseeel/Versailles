@@ -94,7 +94,8 @@ public struct GeminiDecisionProvider: DecisionProvider, Sendable {
             throw DecisionSupport.networkError(error.localizedDescription, apiKey: configuration.apiKey)
         }
         guard (200..<300).contains(response.statusCode) else {
-            throw DecisionSupport.httpError(status: response.statusCode, body: response.body, apiKey: configuration.apiKey)
+            let status = GoogleKeyRefusal.status(response.statusCode, body: String(decoding: response.body, as: UTF8.self))
+            throw DecisionSupport.httpError(status: status, body: response.body, apiKey: configuration.apiKey)
         }
         let root = try DecisionSupport.parseJSONObject(response.body, providerName: "Gemini")
         let answers = try DecisionSupport.decodeAnswers(root: root, questions: request.questions, providerName: "Gemini")

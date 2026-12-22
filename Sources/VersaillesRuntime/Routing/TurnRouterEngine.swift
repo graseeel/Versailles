@@ -770,7 +770,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
                 screenImageFrameInPoints: screenImageFrameInPoints, context: context,
                 draft: draft,
                 metrics: &metrics, started: started, clock: clock,
-                reason: .failed
+                reason: SpokenMessages.DecisionProblem(failure: error)
             )
         }
         let elapsed = decisionClock.now() - decisionStarted
@@ -1364,6 +1364,14 @@ extension TurnRouterEngine: TurnRouter, EarlyRoundPlanning {
                 transcript: transcript, sessionOpen: true, snapshot: context.snapshot,
                 lastActionLine: nil
             )
+            // Iteration 0 is the loop handing over what it could not finish without a model: say what is
+            // missing, never that "the text model" answered nothing.
+            if context.iteration == 0, fast.route != .planner || fast.actions.isEmpty {
+                let searched = context.plannerNote?.contains(PlayByName.resultsNote) == true
+                return Self.stream(of: [.control(.cannot(
+                    searched ? SpokenMessages.openedButNeedsTextModel() : SpokenMessages.needsTextModel()
+                ))])
+            }
             guard fast.route == .planner, let first = fast.actions.first else { return nil }
             return Self.stream(of: [.control(.cannot(
                 SpokenMessages.restNeedsTextModel(firstStep: first, remainder: fast.remainder,

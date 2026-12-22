@@ -229,8 +229,12 @@ public struct OrdinalTargeting: Sendable {
         if ads.contains(where: { isLast ? $0 == position - 1 : $0 < position }) {
             return ambiguous(clean(list), .advertisement)
         }
-        // A truncated tree may lack the markers, the first items or the ad above them.
-        if snapshot.truncated { return ambiguous(clean(list), .unclear) }
+        // A truncated tree may lack the markers, the first items or the ad above them. The cut takes the end of
+        // the tree: with a title of the list read after the asked one, all of that one and what precedes it is here.
+        if snapshot.truncated,
+           !(isTimed && !isLast && list.contains { $0.index > list[position - 1].index }) {
+            return ambiguous(clean(list), .unclear)
+        }
         // Without a title-and-source structure nothing tells a result from a page link ("Skip to content", a cookie
         // banner): the Jev reads them.
         guard isStructured, isTimed || Self.spacingIsEven(list) else { return ambiguous(clean(list), .unclear) }
@@ -476,13 +480,43 @@ public struct OrdinalTargeting: Sendable {
     /// outside the page's own parts. Those below the fold have no height and are left out.
     static func timedTitles(in snapshot: AccessibilitySnapshot) -> [Candidate] {
         let byID = Dictionary(snapshot.elements.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        return snapshot.elements.enumerated().compactMap { index, element in
+        let headed: [Candidate] = snapshot.elements.enumerated().compactMap { index, element in
             guard element.role == .link, element.isEnabled, let frame = element.frame,
                   frame.size.width > 0, frame.size.height > 0,
                   element.parent.flatMap({ byID[$0] })?.rawRole == "AXHeading",
-                  let text = LocalTargetWords.visibleText(element), endsWithLength(text),
+                  let text = LocalTargetWords.visibleText(element),
                   !isInPageLevelPart(element, byID: byID) else { return nil }
             return Candidate(element: element, frame: frame, text: text, index: index, title: element)
+        }
+        let timed = headed.filter { endsWithLength($0.text) }
+        guard let lowest = timed.map(\.frame.minY).max() else { return [] }
+        // A title built the same way, above or between them, is an item of that list too: a live stream has no
+        // length. A channel or a playlist is built that way as well, and says so.
+        let others = headed.filter { item in
+            !endsWithLength(item.text) && item.frame.minY < lowest
+                && timed.contains { abs($0.frame.minX - item.frame.minX) <= 24 }
+        }
+        guard !others.isEmpty else { return timed }
+        let all = readingOrder(timed + others)
+        let owned = owned(by: all, snapshot: snapshot)
+        let groups = Set(all.indices.filter { place in
+            !endsWithLength(all[place].text) && isGroup(all[place].text, beside: owned[place] ?? [])
+        }.map { all[$0].element.id })
+        return all.filter { !groups.contains($0.element.id) }.sorted { $0.index < $1.index }
+    }
+
+    /// Whether a title names a channel or a list and not one video: by its own words, or by a short line beside it
+    /// (a count of subscribers, the button to subscribe, "Playlist").
+    private static func isGroup(_ title: String, beside elements: [ScreenElement]) -> Bool {
+        let own = TextNormalizer.words(TextNormalizer.normalize(title))
+        if own.first == "mix" || own.first == "canal" || own.first == "channel" || own.contains("playlist") {
+            return true
+        }
+        let marks: Set<String> = ["inscritos", "subscribers", "inscrever", "subscribe", "playlist", "mix"]
+        return elements.contains { element in
+            guard let text = LocalTargetWords.visibleText(element) ?? element.value else { return false }
+            let words = TextNormalizer.words(TextNormalizer.normalize(text))
+            return words.count <= 6 && words.contains { marks.contains($0) }
         }
     }
 

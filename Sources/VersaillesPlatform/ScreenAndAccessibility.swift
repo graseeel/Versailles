@@ -192,6 +192,10 @@ public protocol AccessibilityReader: Sendable {
     /// The element of `app` that has the keyboard focus right now, read on its own: no tree, and no handle or id of
     /// the last snapshot changes. Its id names nothing. Nil when unknown, and from readers that cannot (the default).
     func focusedElementNow(in app: AppRef) async throws -> ScreenElement?
+    /// The element of `approved`'s app that has the keyboard focus now, only when it is in the same window as
+    /// `approved`, an element this reader pinned (a sheet or a dialog is another window). Nil otherwise, and from
+    /// readers that cannot tell (the default).
+    func focusedElementBeside(_ approved: ScreenElement) async throws -> ScreenElement?
     /// Whether `readWrittenField` can read at all; without it, nothing waits to read a field after writing.
     var readsWrittenFields: Bool { get }
 
@@ -221,6 +225,7 @@ extension AccessibilityReader {
 
     /// Default for readers that cannot read the focus alone.
     public func focusedElementNow(in app: AppRef) async throws -> ScreenElement? { nil }
+    public func focusedElementBeside(_ approved: ScreenElement) async throws -> ScreenElement? { nil }
 
     /// Default for readers that cannot read one element again.
     public var readsWrittenFields: Bool { false }

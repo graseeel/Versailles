@@ -9,6 +9,9 @@ enum SpokenArithmetic {
         let text: String
         /// Asked as a question, not only said: "quanto é …".
         let isQuestion: Bool
+        /// The sum as typed on a calculator, "90*52=". Nil for a percentage, and for a sum that mixes + and − with
+        /// × and ÷: a calculator may work it out in the order typed.
+        let keys: String?
     }
 
     static func answer(_ request: String, locale: String) -> Result? {
@@ -47,14 +50,28 @@ enum SpokenArithmetic {
         } else {
             sum = zip(operators, numbers.dropFirst()).reduce(shown(numbers[0])) { "\($0) \($1.0) \(shown($1.1))" }
         }
-        return Result(text: "\(sum) \(rounded == value ? "=" : "≈") \(shown(rounded))", isQuestion: isQuestion)
+        return Result(text: "\(sum) \(rounded == value ? "=" : "≈") \(shown(rounded))", isQuestion: isQuestion,
+                      keys: keys(numbers, operators, commaIsDecimal: commaIsDecimal))
+    }
+
+    private static func keys(_ numbers: [Decimal], _ operators: [Character], commaIsDecimal: Bool) -> String? {
+        let added = operators.contains { "+−".contains($0) }, multiplied = operators.contains { "×÷".contains($0) }
+        guard !operators.contains("%"), !(added && multiplied) else { return nil }
+        let keyboard: [Character: String] = ["+": "+", "−": "-", "×": "*", "÷": "/"]
+        func typed(_ number: Decimal) -> String {
+            let plain = NSDecimalNumber(decimal: number).description(withLocale: Locale(identifier: "en_US_POSIX"))
+            return commaIsDecimal ? plain.replacingOccurrences(of: ".", with: ",") : plain
+        }
+        return zip(operators, numbers.dropFirst()).reduce(typed(numbers[0])) {
+            $0 + (keyboard[$1.0] ?? "") + typed($1.1)
+        } + "="
     }
 
     // MARK: Words
 
     private static let openings = [
         "quanto que e", "quanto e que e", "quanto e", "quanto da", "quanto fica", "quanto sao", "quanto vale", "qual e o resultado de",
-        "qual o resultado de", "me diz quanto e", "calcule", "calcula", "what is", "what's", "whats", "how much is", "calculate", "compute",
+        "qual o resultado de", "me diz quanto e", "faz a conta de", "faca a conta de", "calcule", "calcula", "what is", "what's", "whats", "how much is", "calculate", "compute",
     ]
     private static let endings = ["e igual a", "igual a", "da quanto", "e quanto", "equals", "="]
     private static let signs: [(String, String)] = [

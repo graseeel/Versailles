@@ -198,6 +198,20 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
             }
         }
 
+        // A sum for the calculator asked for by name is typed there.
+        if fast.route != .ignore, !fast.stop,
+           let request = CalculatorRequest.read(transcript.text, locale: transcript.locale) {
+            let steps = request.actions.map { action in
+                ActionStep(
+                    id: UUID(), action: action, rationale: nil, origin: .fastPath,
+                    provenance: Self.provenance(for: action, snapshot: snapshot,
+                                                snapshotGeneration: context.snapshotGeneration)
+                )
+            }
+            metrics.totalDuration = started.duration(to: clock.now)
+            return .steps(steps, metrics: metrics, route: .local)
+        }
+
         // "continua rolando pra baixo até eu falar pare": the loop repeats the step; no model is asked.
         if let intent = fast.intent, let request = ContinuousActionRequest(intent: intent) {
             metrics.totalDuration = started.duration(to: clock.now)

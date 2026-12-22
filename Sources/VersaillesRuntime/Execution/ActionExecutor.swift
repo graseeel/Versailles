@@ -630,6 +630,28 @@ public struct ActionExecutor: Sendable {
     private static let unansweredFocusReads = 12
     private static let unansweredFocusPause = Duration.milliseconds(50)
 
+    /// How often, and for how long, the window and the focus of an application just launched are looked for.
+    static let windowPoll = Duration.milliseconds(50)
+    static let windowChecks = 60
+    private static let windowWait = Duration.seconds(3)
+
+    /// An application just launched has no window for some hundreds of milliseconds, and typing then finds nothing
+    /// with the keyboard. Waits until it is in front with a window and names a focused element, which need not be a
+    /// text field (a calculator's display); never longer than `windowWait`. Both are asked of the application.
+    private func awaitWindow(of app: AppRef) async throws {
+        let started = ContinuousClock.now
+        for _ in 0..<Self.windowChecks where ContinuousClock.now - started < Self.windowWait {
+            if let front = try? await accessibility.frontmostApplication(), front.pid == app.pid,
+               let tree = try? await accessibility.snapshot(AccessibilityQuery(
+                   app: front, maxElements: 2, maxDepth: 0, interactiveOnly: false, includeOffscreen: false)),
+               tree.elements.contains(where: { $0.rawRole == "AXWindow" }),
+               (try? await accessibility.focusedElementNow(in: front)) != nil {
+                return
+            }
+            try await clock.sleep(for: Self.windowPoll)
+        }
+    }
+
     /// The identity to open for `name`: the installed application the catalog knows by it, else the running
     /// application whose bundle identifier it is (a system app the catalog does not list is still there to be
     /// brought forward). Anything else is refused: a name is never handed to the system to guess.
@@ -732,9 +754,14 @@ public struct ActionExecutor: Sendable {
 
         case let .openApplication(name):
             let identifier = try await applicationIdentifier(for: name)
+            let running = try? await applications.runningApplications()
             let opened = try await applications.open(application: identifier)
             await tracker.setOpenedApplication(opened)
             await tracker.markEffectApplied()
+            let wasRunning = running?.contains {
+                $0.pid == opened.pid || ($0.bundleID != nil && $0.bundleID == opened.bundleID)
+            } ?? true
+            if !wasRunning { try await awaitWindow(of: opened) }
 
         case let .openURL(url):
             if let openURLWith {
@@ -1035,7 +1062,7 @@ public struct ActionExecutor: Sendable {
             } catch VersaillesError.timeout {
                 // The application may have pressed it and answered late. Count that as applied, so the failure
                 // is reported instead of decided again, and never click: a real click could press it twice
-                // (orchestrator, 20/12/2026). The next reading of the screen shows what happened.
+                // The next reading of the screen shows what happened.
                 logClick(.none(.timeout), element: approvedID)
                 await context.tracker.markEffectApplied()
                 let live = try await accessibility.pin(element)
@@ -1219,18 +1246,18 @@ public struct ActionExecutor: Sendable {
     private func confirmFocus(_ target: ScreenElement?) async throws -> ScreenElement {
         guard let target else { throw TargetResolutionError.noFocusedElement }
         let live = try await pinAnswered(target)
-        guard await holdsFocus(live) else { throw TargetResolutionError.focusMoved(target.id) }
+        guard await takesKeys(live) else { throw TargetResolutionError.focusMoved(target.id) }
         return live
     }
 
     /// `confirmFocus` for right after a focus request or an activation, which applications carry out late.
     private func awaitFocus(_ target: ScreenElement) async throws -> ScreenElement {
         var live = try await pinAnswered(target)
-        var focused = await holdsFocus(live)
+        var focused = await takesKeys(live)
         for _ in 0..<Self.focusPolls where !focused {
             try await clock.sleep(for: Self.frontPoll)
             live = try await pinAnswered(live)
-            focused = await holdsFocus(live)
+            focused = await takesKeys(live)
         }
         guard focused else { throw TargetResolutionError.focusMoved(target.id) }
         return live
@@ -1250,6 +1277,22 @@ public struct ActionExecutor: Sendable {
               !ObservationValuePolicy.isSecureSingleElement(named),
               !ObservationValuePolicy.isSecureSingleElement(live) else { return false }
         return ElementIdentity.mismatch(approved: live, live: named) == nil
+    }
+
+    /// Whether keys may go out for `live`: it holds the focus, or neither it nor what holds the focus now takes
+    /// text, and both are in the same window of the application in front. An app that opens moves its focus from one
+    /// part of its window to another (Calculator: a group, then a scroll area), and the keys go to the same place.
+    private func takesKeys(_ live: ScreenElement) async -> Bool {
+        if await holdsFocus(live) { return true }
+        guard !Self.takesText(live), let app = live.app, await isFrontmost(app),
+              let beside = try? await accessibility.focusedElementBeside(live) else { return false }
+        return !Self.takesText(beside)
+    }
+
+    private static func takesText(_ element: ScreenElement) -> Bool {
+        [.textField, .textArea, .comboBox].contains(element.role)
+            || ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"].contains(element.rawRole)
+            || ObservationValuePolicy.isSecureSingleElement(element)
     }
 
     /// `pin` for the focus checks before keys, when the application may simply be busy.

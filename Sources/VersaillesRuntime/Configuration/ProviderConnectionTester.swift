@@ -688,9 +688,12 @@ public struct ProviderConnectionTester: Sendable {
     private func mapStatus(
         _ response: HTTPResponse, checkedEndpoint: String, providerID: ProviderID, secret: Secret? = nil
     ) -> PerformOutcome {
-        let status = response.statusCode
+        var status = response.statusCode
         if (200..<300).contains(status) {
             return .success(response: response)
+        }
+        if checkedEndpoint.hasPrefix("/v1beta/") {
+            status = GoogleKeyRefusal.status(status, body: String(decoding: response.body, as: UTF8.self))
         }
         let failure: ProviderConnectionFailure
         let message: String

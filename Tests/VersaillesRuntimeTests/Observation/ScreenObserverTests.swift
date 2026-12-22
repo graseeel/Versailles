@@ -480,7 +480,7 @@ private func makeConfiguration(
     ownProcessID: Int32? = -1,
     ownBundleIdentifiers: Set<String> = []
 ) -> ScreenObserverConfiguration {
-    ScreenObserverConfiguration(
+    var configuration = ScreenObserverConfiguration(
         settleTimeout: settleTimeout,
         frameSettleQuietWindow: frameSettleQuietWindow,
         idleStopDelay: idleStopDelay,
@@ -490,6 +490,9 @@ private func makeConfiguration(
         // (one more per document) has its own tests (`PageInstructionScanTests`).
         pageScanQuery: nil
     )
+    // These tests exercise the frame stream, which is off unless asked for.
+    configuration.streamsFrames = true
+    return configuration
 }
 
 private func waitUntil(
@@ -789,6 +792,10 @@ struct ScreenObserverTests {
         }
         await waitUntil("prefetch frontmost timeout cleanup") {
             clock.sleeperCount() == 0
+        }
+        // The app in front is subscribed to without making the caller wait.
+        await waitUntil("accessibility monitor startup") {
+            reader.changeStreamCount() == 1
         }
         await observer.endActiveObservation()
         await waitUntil("ordered active then idle capture activity") {

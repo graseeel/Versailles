@@ -952,6 +952,10 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         state.read { $0.changeCenter }?.isObserving(app.pid) ?? false
     }
 
+    public func observationInstallMilliseconds(of app: AppRef) -> Int? {
+        state.read { $0.changeCenter }?.installMilliseconds(app.pid)
+    }
+
     /// Returns aggregate latency measurements for successful snapshots.
     public func snapshotPerformance() -> AccessibilitySnapshotPerformance {
         state.read { value in

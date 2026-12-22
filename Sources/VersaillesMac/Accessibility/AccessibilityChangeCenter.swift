@@ -233,6 +233,7 @@ final class AccessibilityChangeCenter: @unchecked Sendable {
     private struct State {
         var subscribers: [UUID: Subscriber] = [:]
         var observers: [pid_t: any AccessibilityApplicationObserving] = [:]
+        var installTimes: [pid_t: Int] = [:]
         var allApplicationsSubscriberCount = 0
         var refreshTask: Task<Void, Never>?
         var stopped = false
@@ -335,6 +336,10 @@ final class AccessibilityChangeCenter: @unchecked Sendable {
     /// Whether the observer of this process is installed.
     func isObserving(_ pid: pid_t) -> Bool {
         state.read { $0.observers[pid] != nil }
+    }
+
+    func installMilliseconds(_ pid: pid_t) -> Int? {
+        state.read { $0.installTimes[pid] }
     }
 
     func makeStream(for app: AppRef?) -> AsyncStream<AccessibilityChange> {
@@ -496,7 +501,10 @@ final class AccessibilityChangeCenter: @unchecked Sendable {
                 let alreadyInstalled = self.state.read { $0.observers[pid] != nil }
                 guard !alreadyInstalled else { continue }
                 let observer = self.makeObserver(app, self)
+                let started = DispatchTime.now().uptimeNanoseconds
                 observer.install()
+                let spent = Int((DispatchTime.now().uptimeNanoseconds - started) / 1_000_000)
+                self.state.withValue { $0.installTimes[pid] = spent }
                 if observer.isInstalled {
                     let keepInstalled = self.state.withValue { value -> Bool in
                         guard !value.stopped else { return false }

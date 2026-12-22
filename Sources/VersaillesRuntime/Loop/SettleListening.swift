@@ -46,6 +46,7 @@ enum SettleListening {
         return line + " heard=\(seen.heard) frames=\(seen.frames) moved=\(seen.movedFrames)"
             + " changed=\(yesNo(seen.changed))"
             + " registered=\(yesNo(seen.registeredBefore))/\(yesNo(seen.registeredAfter)) app=\(seen.app ?? "-")"
+            + " installMs=\(seen.installMs.map(String.init) ?? "-") since=\(seen.since.map(String.init) ?? "-")"
     }
 
     private static func yesNo(_ value: Bool?) -> String {

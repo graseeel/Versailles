@@ -322,7 +322,7 @@ public struct SessionAssembly: Sendable {
         self.mayOpenStopMicrophone = mayOpenStopMicrophone
         self.confirmationPreferences = confirmationPreferences
         let selected = observer ?? ScreenObserver(accessibilityReader: accessibility, screenSource: screen,
-            configuration: .init(ownProcessID: ShellIdentity.pid, ownBundleIdentifiers: ShellIdentity.bundles))
+            configuration: Self.observation)
         self.observer = selected
         self.screenObserver = selected as? ScreenObserver
         self.accessibility = accessibility
@@ -334,6 +334,14 @@ public struct SessionAssembly: Sendable {
         self.gateEnrichment = gateEnrichment
         self.installedApplications = installedApplications
         self.acceptsInput = acceptsInput
+    }
+
+    /// The app listens for notifications only (no frame stream), and the first notification does not end a wait.
+    static var observation: ScreenObserverConfiguration {
+        var configuration = ScreenObserverConfiguration(
+            ownProcessID: ShellIdentity.pid, ownBundleIdentifiers: ShellIdentity.bundles)
+        configuration.notificationsEndWait = false
+        return configuration
     }
 
     // Keep the tracker scoped to one invocation, even when the assembly is reused.

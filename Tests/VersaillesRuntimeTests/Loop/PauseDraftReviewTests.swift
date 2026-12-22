@@ -253,9 +253,13 @@ struct PauseDraftReviewTests {
         ], capturedAt: Date())
         let reader = FakeAccessibilityReader(snapshots: [page], frontmost: safari)
         let picture = ImagePayload(data: Data("1password-vault".utf8), mimeType: "image/png", pixelWidth: 10, pixelHeight: 10)
+        let (captured, capture) = AsyncStream.makeStream(of: Void.self)
         let source = SwitchingScreen(frame: ScreenFrame(
             id: 1, display: DisplayID(rawValue: 1), capturedAt: Date(), frameInPoints: Rect(x: 0, y: 0, width: 10, height: 10),
-            scale: 1, image: picture)) { reader.setSnapshots([page], frontmost: vault) }
+            scale: 1, image: picture)) {
+                reader.setSnapshots([page], frontmost: vault)
+                capture.yield()
+            }
         let observer = ScreenObserver(accessibilityReader: reader, screenSource: source, configuration: .init(ownProcessID: 1))
         let generator = PausePlanner([.never])
         let engine = TurnRouterEngine(generator: generator, plannerSpeculationEnabled: true)
@@ -264,8 +268,12 @@ struct PauseDraftReviewTests {
             voice: FakeVoiceIO(), overlay: LoopFakeOverlay(), journal: ActionJournal(), eventBus: EventBus()))
         await coordinator.beginPanelSpeech(handsOverPartials: true)
         await coordinator.speculate(partial: spoken())
-        _ = await waitUntil(timeout: .seconds(3)) { generator.starts == 1 }
-        #expect(try await reader.frontmostApplication() == vault, "the password manager is in front when the draft leaves")
+        // Waits for both facts, on no clock. Only the suite's time limit ends a wait for one that never comes.
+        for await _ in captured { break }
+        for await _ in generator.started { break }
+        let front = try await reader.frontmostApplication()
+        #expect(front == vault && generator.starts == 1,
+                "the draft never left with the password manager in front")
         #expect(!generator.images.contains(picture), "the picture of the password manager left the Mac during the speech")
         await coordinator.stop()
     }
@@ -362,6 +370,8 @@ final class PausePlanner: GeneratorProvider, @unchecked Sendable {
     let capabilities: Set<Capability> = [.textInput, .imageInput, .textGeneration, .streamingOutput]
     private let answers: [Answer]
     private let lock = NSLock()
+    /// One element per call, as it arrives.
+    let (started, startSignal) = AsyncStream.makeStream(of: Void.self)
     private var requests: [GenerationRequest] = []
     private var ended = 0
     init(_ answers: [Answer]) { self.answers = answers }
@@ -377,6 +387,7 @@ final class PausePlanner: GeneratorProvider, @unchecked Sendable {
 
     func generate(_ request: GenerationRequest) -> AsyncThrowingStream<GenerationEvent, Error> {
         let index = lock.withLock { requests.append(request); return requests.count - 1 }
+        startSignal.yield()
         let answer = answers[min(index, answers.count - 1)]
         return AsyncThrowingStream { continuation in
             continuation.onTermination = { [weak self] _ in

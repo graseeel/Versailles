@@ -38,6 +38,9 @@ public struct SettleDiagnostics: Hashable, Sendable {
     public var registeredBefore: Bool?
     public var registeredAfter: Bool?
     public var app: String?
+    /// How long registering that app's notifications took, and how long the observation had been on.
+    public var installMs: Int?
+    public var since: Int?
 }
 
 public struct ObservationMeasurement: Hashable, Sendable {

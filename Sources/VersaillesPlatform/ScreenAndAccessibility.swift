@@ -198,10 +198,14 @@ public protocol AccessibilityReader: Sendable {
     /// Whether the change notifications of `app` are registered now; nil when the reader cannot tell. For the log
     /// of why a wait ran out: it decides nothing.
     func observesChanges(of app: AppRef) -> Bool?
+
+    /// How many milliseconds registering the notifications of `app` took; nil when unknown. For the same log.
+    func observationInstallMilliseconds(of app: AppRef) -> Int?
 }
 
 extension AccessibilityReader {
     public func observesChanges(of app: AppRef) -> Bool? { nil }
+    public func observationInstallMilliseconds(of app: AppRef) -> Int? { nil }
 
     /// Default for readers that cannot recognize their own process: nil from `frontmostApplication()`
     /// is unknown.

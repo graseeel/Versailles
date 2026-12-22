@@ -64,6 +64,13 @@ final class FakeMusicMac: @unchecked Sendable {
             log: { line, _ in self.log.update { $0.append(line) } })
     }
 
+    /// The canceller already heard music here.
+    static func learnTheRoom(_ room: EchoRoom) {
+        let speech = CleanSpeech(room: room, rehearses: false)
+        let sound = (0..<EchoCanceller.blockSize).map { music($0) }
+        for _ in 0..<EchoRoom.knownAfter { _ = speech.take(.init(microphone: sound, reference: (sound, sound), volume: nil)) }
+    }
+
     /// The clock goes on, and what was due runs.
     func advance(_ seconds: Double, _ filter: MusicFilter) {
         let now = time.update { $0 += seconds; return $0 }
@@ -146,7 +153,7 @@ final class PerfectCanceller: EchoCancelling, @unchecked Sendable {
         blocks.update { $0 += 1 }
         let gain = leavesTheMusic.value ? 0 : gain.value
         for index in 0..<EchoCanceller.blockSize { output[index] = microphone[index] - gain * left[index] }
-        return .init(remaining: 0, echo: 0, personSpeaking: personSpeaking.value)
+        return .init(remaining: 0, echo: 0.1, personSpeaking: personSpeaking.value)
     }
     func outputGainChanged(by factor: Float) {
         factors.update { $0.append(factor) }

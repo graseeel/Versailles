@@ -15,9 +15,10 @@ struct MusicFilterTests {
     private var length: Double { Double(frames) / 16_000 }
 
     private func start(
-        _ microphone: MusicFilter.Microphone = .request, cleansAtRest: Bool = false
+        _ microphone: MusicFilter.Microphone = .request, cleansAtRest: Bool = false, knowsTheRoom: Bool = true
     ) -> (MusicFilter, MicrophoneLane) {
         let filter = MusicFilter(environment: mac.environment(cleansAtRest: cleansAtRest))
+        if knowsTheRoom { filter.queue.sync { FakeMusicMac.learnTheRoom(filter.room) } }
         return (filter, filter.lane(for: microphone, emit: heard.emit))
     }
 
@@ -119,9 +120,9 @@ struct MusicFilterTests {
         #expect(heard.chunks.value.count == 1)
         mac.advance(0.002, filter)
         #expect(heard.chunks.value.count == 2)
-        #expect(heard.loudest > 0.05, "as it was heard")
         hear(lane, filter, reference: false)
         #expect(heard.chunks.value.count == 3, "a reference that stopped is not waited for again")
+        #expect(heard.loudest > 0.05, "as it was heard")
         lane.close()
         #expect(heard.samples == 3 * frames)
     }
@@ -383,8 +384,13 @@ struct MusicFilterTests {
         await turnOn(filter, lane)
         hear(lane, filter)
         for step in 1...5 {
-            mac.advance(0.016, filter)
+            let begin = mac.time.value
+            mac.advance(0.008, filter)
             mac.change(loudspeaker(0.5625 - 0.09 * Float(step)), filter)
+            mac.advance(0.008, filter)
+            lane.take(FakeMusicMac.heard(from: begin, frames: 256), level: 0.15, at: begin)
+            filter.settle()
+            mac.play(from: begin, seconds: 0.016, filter)
         }
         // The canceller of the tests starts out with half of the music: 26 dB below it is what is left.
         for _ in 0..<4 { hear(lane, filter, gain: 0.5 * 0.0484) }
@@ -441,6 +447,77 @@ struct MusicFilterTests {
         hear(second, filter)
         #expect(mac.canceller.resets.value == 1)
         #expect(filter.isFiltering && mac.opened.value == 2, "the capture is of the Mac's sound, not of a device")
+    }
+
+    // MARK: The start, in a room not known yet
+
+    /// Everything after the first buffer, joined.
+    private var audio: [Int16] {
+        heard.chunks.value.flatMap { piece in piece.chunk.data.withUnsafeBytes { Array($0.bindMemory(to: Int16.self)) } }
+    }
+
+    @Test func theRequestsMicrophoneHoldsItsStartAndGivesItAllAtOnce() async {
+        let (filter, lane) = start(knowsTheRoom: false)
+        await turnOn(filter, lane)
+        for _ in 0..<9 { hear(lane, filter) }
+        #expect(heard.chunks.value.isEmpty, "0.77 s")
+        hear(lane, filter)
+        #expect(heard.samples == 49 * 256 && heard.chunks.value.count == 9, "in pieces like the microphone's")
+        let times = heard.chunks.value.map(\.chunk.hostTimeNanos)
+        #expect(times == times.sorted() && Set(times).count == times.count)
+        for _ in 0..<3 { hear(lane, filter) }
+        lane.close()
+        #expect(heard.samples == 13 * frames)
+        #expect(heard.loudest < 0.02, "at most the rest of a block has music")
+        #expect(mac.canceller.blocks.value == 50 + 34 + 13 * frames / 256)
+    }
+
+    @Test func releasedEarlyTheRequestsMicrophoneGivesAllItHasBeforeItCloses() async {
+        let (filter, lane) = start(knowsTheRoom: false)
+        await turnOn(filter, lane)
+        for _ in 0..<4 { hear(lane, filter) }
+        #expect(heard.chunks.value.isEmpty)
+        lane.close()
+        #expect(heard.samples == 4 * frames)
+    }
+
+    @Test func theMicrophoneOfTheNameHoldsNothing() async {
+        let (filter, lane) = start(.wake, cleansAtRest: true, knowsTheRoom: false)
+        await turnOn(filter, lane)
+        hear(lane, filter)
+        #expect(heard.samples == 256, "one block, with four after it")
+    }
+
+    @Test func aCaptureThatStopsWhileTheStartIsHeldGivesItBackInOrder() async {
+        let (filter, lane) = start(knowsTheRoom: false)
+        mac.canceller.leavesTheMusic.value = true
+        await turnOn(filter, lane)
+        let begin = mac.time.value
+        for _ in 0..<5 { hear(lane, filter) }
+        mac.captureStops(filter)
+        hear(lane, filter, reference: false)
+        let expected = FakeMusicMac.heard(from: begin, frames: 6 * frames).data
+            .withUnsafeBytes { Array($0.bindMemory(to: Int16.self)) }
+        #expect(audio.count == expected.count)
+        #expect(zip(audio, expected).allSatisfy { abs(Int($0) - Int($1)) <= 1 })
+    }
+
+    @Test func anotherDeviceIsAnotherRoomAndNothingIsLostOnTheWay() async {
+        let (filter, lane) = start()
+        mac.canceller.leavesTheMusic.value = true
+        await turnOn(filter, lane)
+        let begin = mac.time.value
+        for _ in 0..<3 { hear(lane, filter) }
+        mac.change(.init(device: 3, input: 9, isHeadphones: false, gain: 0.5), filter)
+        hear(lane, filter)
+        #expect(mac.canceller.resets.value == 1 && filter.queue.sync { !filter.room.isKnown })
+        let before = heard.samples
+        for _ in 0..<5 { hear(lane, filter) }
+        #expect(heard.samples == before, "it holds the start again")
+        lane.close()
+        let expected = FakeMusicMac.heard(from: begin, frames: 9 * frames).data
+            .withUnsafeBytes { Array($0.bindMemory(to: Int16.self)) }
+        #expect(audio.count == expected.count && zip(audio, expected).allSatisfy { abs(Int($0) - Int($1)) <= 1 })
     }
 
     // MARK: Music alone is silence
@@ -515,6 +592,7 @@ struct MusicFilterTests {
         let tap = OSAllocatedUnfairLock<AVAudioNodeTapBlock?>(uncheckedState: nil)
         let format = PCMDataEncoder.avFormat(for: WakeEngineAudioSource.format)!
         let filter = MusicFilter(environment: mac.environment())
+        filter.queue.sync { FakeMusicMac.learnTheRoom(filter.room) }
         let input = EngineAudioInput(
             permissionProbe: .init(authorizationStatus: { .authorized }, requestAccess: { $0(true) }), sharesReplies: false,
             driver: .init(enableVoiceProcessing: { _ in }, inputFormat: { _ in format },

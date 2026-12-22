@@ -87,7 +87,7 @@ struct InvocationFocusReleaseTests {
         model.draft = "abre o Finder"
         model.submit()
         // Wait until the release has really started, with a ceiling so a bug fails instead of hanging.
-        await pollWhile(every: .milliseconds(1)) { await log.entries.isEmpty }
+        await waitWhile(every: .milliseconds(1)) { await log.entries.isEmpty }
         #expect(await log.entries == ["release"])
         controller.cancel()
         await gate.open()

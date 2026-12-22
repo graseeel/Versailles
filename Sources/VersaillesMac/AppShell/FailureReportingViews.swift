@@ -88,6 +88,14 @@ public final class FailureReportWindow: NSObject, NSWindowDelegate {
 
     public init(endpoint: URL? = nil) { self.endpoint = endpoint }
 
+    /// The address `scripts/package-app.sh` wrote into Info.plist, or nil when the app was packaged without a usable one.
+    public static func configuredEndpoint(in info: [String: Any]? = Bundle.main.infoDictionary) -> URL? {
+        guard let text = info?["VersaillesReportURL"] as? String,
+              let url = URL(string: text, encodingInvalidCharacters: false)
+        else { return nil }
+        return FailureDraft.sender(endpoint: url)?.endpoint
+    }
+
     public func windowWillClose(_ notification: Notification) {
         window = nil
     }

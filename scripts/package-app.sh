@@ -13,6 +13,9 @@
 # VERSAILLES_VERSION, when set, marks a release (scripts/release.sh sets it): it
 # replaces the version in Info.plist and removes this Mac's paths from the binary.
 #
+# VERSAILLES_REPORT_URL, when set, is the HTTPS address that receives "Report a
+# problem". Without it the app only offers to copy or save the report.
+#
 # Usage:
 #   scripts/package-app.sh             build + sign, leave bundle in the scratch path
 #   scripts/package-app.sh --install   also install to ~/Applications/Versailles.app
@@ -200,6 +203,10 @@ PLIST
 
 if [ -n "${VERSAILLES_VERSION:-}" ]; then
     /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSAILLES_VERSION}" "$APP_DEST/Contents/Info.plist"
+fi
+
+if [ -n "${VERSAILLES_REPORT_URL:-}" ]; then
+    plutil -insert VersaillesReportURL -string "$VERSAILLES_REPORT_URL" "$APP_DEST/Contents/Info.plist"
 fi
 
 # macOS shows these two sentences in the permission requests, in the person's language.

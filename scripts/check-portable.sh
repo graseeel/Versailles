@@ -160,6 +160,34 @@ for target in $TARGETS; do
     fi
 done
 
+# The tests of the portable targets also run on Linux. Only their imports are checked, and one under
+# `#if canImport(...)` or `#if os(...)` is allowed.
+TEST_TARGETS="
+Tests/VersaillesCoreTests
+Tests/VersaillesProvidersTests
+Tests/VersaillesPlatformTests
+Tests/VersaillesRuntimeTests
+"
+TEST_PATTERN="^[ \t]*(@[_A-Za-z]+[ \t]+)*import[ \t]+((struct|class|enum|protocol|typealias|func|var)[ \t]+)?(${FORBIDDEN})([.; \t]|\$)"
+
+for target in $TEST_TARGETS; do
+    directory="$ROOT/$target"
+    [ -d "$directory" ] || continue
+
+    matches=$(find "$directory" -type f -name '*.swift' -exec awk -v pattern="$TEST_PATTERN" '
+        FNR == 1 { depth = 0; guarded = 0 }
+        /^[ \t]*#if/ { depth++; if (!guarded && /(canImport|os)[ \t]*[(]/) guarded = depth; next }
+        /^[ \t]*#elseif/ { if (!guarded && /(canImport|os)[ \t]*[(]/) guarded = depth; next }
+        /^[ \t]*#endif/ { if (guarded == depth) guarded = 0; depth--; next }
+        !guarded && $0 ~ pattern { print FILENAME ":" FNR ":" $0 }
+    ' {} +)
+    if [ -n "$matches" ]; then
+        printf '%s\n' "check-portable: forbidden import in $target:" >&2
+        printf '%s\n' "$matches" >&2
+        status=1
+    fi
+done
+
 if [ "$status" -ne 0 ]; then
     exit "$status"
 fi

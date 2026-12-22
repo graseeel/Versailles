@@ -1,5 +1,4 @@
 import Foundation
-import os
 import Testing
 import VersaillesCore
 import VersaillesPlatform
@@ -21,7 +20,7 @@ struct ControlsReadingTests {
     }
 
     private final class Screen: ScreenSource, @unchecked Sendable {
-        let captures = OSAllocatedUnfairLock(initialState: 0)
+        let captures = PortableLock(initialState: 0)
         let onCapture: @Sendable () async -> Void
         init(onCapture: @escaping @Sendable () async -> Void = {}) { self.onCapture = onCapture }
         func displays() async throws -> [DisplayInfo] { [] }

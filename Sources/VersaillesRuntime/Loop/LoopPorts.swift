@@ -49,6 +49,9 @@ public struct ObservationUpdate: Sendable {
 public protocol Observer: Sendable {
     /// Warms up accessibility reading and active screen capture when listening starts.
     func beginActiveObservation() async
+    /// The same, and whether to read the screen ahead: not when the request's own words say a light reading is enough,
+    /// which the whole one would only hold up.
+    func beginActiveObservation(readingAhead: Bool) async
     /// Relaxes observation back to idle mode when a turn ends.
     func endActiveObservation() async
     /// Captures the current accessibility snapshot and optional screen frame.
@@ -67,6 +70,9 @@ public protocol Observer: Sendable {
     /// The application in front, its window and the focus, read once and without the tree. Nil for whatever a decision
     /// may hang on (a system dialog, a password field in focus, no window): the screen is then read in full.
     func glance() async -> ObservationUpdate?
+    /// The window in front and only the controls of the page it shows, with no picture (`ScreenNeed.controls`). Nil when
+    /// the observer has none, or has the whole screen at hand: that one is then used.
+    func controls() async -> ObservationUpdate?
     /// Reads the screen again while the person is still saying a request, so that the request finds it read. False when it
     /// had just been read, or is being read. An observer that keeps no reading does nothing.
     func readWhileSpeaking() async -> Bool
@@ -85,6 +91,8 @@ public enum StepReadiness: Sendable {
 public extension Observer {
     func readiness(of app: AppRef, forTyping: Bool) async -> StepReadiness? { nil }
     func glance() async -> ObservationUpdate? { nil }
+    func controls() async -> ObservationUpdate? { nil }
+    func beginActiveObservation(readingAhead: Bool) async { await beginActiveObservation() }
     func readWhileSpeaking() async -> Bool { false }
     func readNow() async throws -> ObservationUpdate { try await reobserve(after: .wait(milliseconds: 0)) }
     func beginActiveObservation() async {}

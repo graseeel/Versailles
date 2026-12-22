@@ -192,7 +192,7 @@ struct VisiblePageReadingTests {
         let searches = browser.searches.count
         var whole = FakePageBrowser.observation
         whole.includeOffscreen = true
-        whole.isAside = true
+        whole.record = .nothing
         #expect(titles(try await reader.snapshot(whole)).contains("hidden"))
         #expect(browser.searches.count == searches)
         #expect(reader.testingLatestSnapshot == read)
@@ -203,7 +203,7 @@ struct VisiblePageReadingTests {
         longPage(browser, count: 5, visible: 0..<5)
         let reader = browser.reader()
         var aside = FakePageBrowser.observation
-        aside.isAside = true
+        aside.record = .nothing
         // Would never return if it waited for the lock held here.
         reader.testingWithSnapshotLock {
             let done = DispatchSemaphore(value: 0)
@@ -213,6 +213,75 @@ struct VisiblePageReadingTests {
             }
             #expect(done.wait(timeout: .now() + 10) == .success)
         }
+    }
+
+    // MARK: Only the controls
+
+    private static var controls: AccessibilityQuery {
+        var query = FakePageBrowser.observation
+        query.controlsOnly = true
+        return query
+    }
+
+    @Test func theControlsOfAPageComeWithTheWholeWindowAroundItAndInFewRequests() async throws {
+        let browser = FakePageBrowser(), whole = FakePageBrowser()
+        for each in [browser, whole] { longPage(each, count: 200, visible: 0..<60) }
+        let read = try await browser.reader().snapshot(Self.controls)
+        #expect(titles(read).contains("button 0") && titles(read).contains("button 59") && titles(read).contains("Reload"))
+        #expect(!titles(read).contains("text 0") && !titles(read).contains("button 60"))
+        #expect(!read.truncated && read.offscreenLeftOut == true)
+        #expect(browser.searches.map(\.kind) == [.controls, .links])
+        #expect(browser.log.contains { $0.contains("path=controls") })
+        _ = try await whole.reader().snapshot(FakePageBrowser.observation)
+        #expect(browser.requests * 2 < whole.requests)
+    }
+
+    @Test func withNoPageToSearchTheControlsAreTheWholeTree() async throws {
+        let browser = FakePageBrowser(), whole = FakePageBrowser()
+        for each in [browser, whole] {
+            richWindow(each)
+            each.search = .missing
+        }
+        let read = try await browser.reader().snapshot(Self.controls)
+        #expect(shape(read) == shape(try await whole.reader().snapshot(FakePageBrowser.observation)))
+        #expect(read.offscreenLeftOut == nil)
+    }
+
+    // MARK: The short check beside a reading
+
+    @Test func theShortCheckNeitherWaitsForAReadingNorTakesItsElements() async throws {
+        let browser = FakePageBrowser()
+        richWindow(browser)
+        let reader = browser.reader()
+        let read = try await reader.snapshot(FakePageBrowser.observation)
+        let check = AccessibilityQuery(shortCheckOf: FakePageBrowser.app)
+        let beside = try await reader.snapshot(check)
+        #expect(beside.elements.first?.rawRole == "AXWindow")
+        #expect(Set(beside.elements.map(\.id)).isDisjoint(with: read.elements.map(\.id)))
+        #expect(reader.testingLatestSnapshot == read)
+        // Both can still be found by a step.
+        let ids = try [#require(beside.elements.first).id, #require(read.elements.last).id]
+        #expect(ids.allSatisfy(reader.testingKnows))
+        reader.testingWithSnapshotLock {
+            let done = DispatchSemaphore(value: 0)
+            _ = Task.detached {
+                _ = try await reader.snapshot(check)
+                done.signal()
+            }
+            #expect(done.wait(timeout: .now() + 10) == .success)
+        }
+    }
+
+    @Test func aPageAlreadyThereIsTold() {
+        let browser = FakePageBrowser()
+        richWindow(browser)
+        #expect(WebEngineAccessibility.focusedWindowShowsPage(pid: FakePageBrowser.app.pid, requests: browser.answers()))
+        let empty = FakePageBrowser()
+        empty.open([empty.node("AXScrollArea", [empty.node("AXWebArea")]), empty.node("AXButton", "Reload")])
+        #expect(!WebEngineAccessibility.focusedWindowShowsPage(pid: FakePageBrowser.app.pid, requests: empty.answers()))
+        let native = FakePageBrowser()
+        native.open([native.node("AXButton", "OK")])
+        #expect(!WebEngineAccessibility.focusedWindowShowsPage(pid: FakePageBrowser.app.pid, requests: native.answers()))
     }
 
     @Test func theLogHasNumbersAndNothingFromTheScreen() async throws {

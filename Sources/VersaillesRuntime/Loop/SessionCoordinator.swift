@@ -306,6 +306,7 @@ public actor SessionCoordinator {
             observationIsPartial = false
             noteSensitiveApplication(currentObservation)
             observationIsGlance = false
+            observationIsControls = false
             rememberPlannedScreen(currentObservation)
             readForSuspiciousPage(currentObservation)
         }
@@ -315,6 +316,9 @@ public actor SessionCoordinator {
     /// `currentObservation` is the glance a request that needs no screen started from (`glanceForNewRequest`): a step
     /// the gate does not allow on it is judged again on the whole screen.
     private var observationIsGlance = false
+    /// `currentObservation` is the controls alone (`controlsForNewRequest`): a step the gate does not allow on it is
+    /// decided again on the whole screen.
+    private var observationIsControls = false
     /// The page in front found carrying instructions aimed at the agent (`SuspiciousPagePolicy`): read from
     /// every observation, kept while that document is in front, across turns.
     private var suspiciousPage = SuspiciousPageGuard()
@@ -1480,9 +1484,18 @@ public actor SessionCoordinator {
 
     private func currentObservationForLoop() async throws -> ObservationUpdate {
         if let detailed = dependencies.observer as? any DetailedObserver {
-            return portableUpdate(from: try await detailed.currentDetailedObservation())
+            let observation = try await detailed.currentDetailedObservation()
+            if !observation.measurement.reusedSnapshot { diagnose(Self.readingLine(observation.measurement)) }
+            return portableUpdate(from: observation)
         }
         return try await dependencies.observer.currentObservation()
+    }
+
+    /// Where the time of a whole reading went: the tree, and what was waited for after it (the picture and its checks).
+    private static func readingLine(_ measurement: ObservationMeasurement) -> String {
+        func milliseconds(_ duration: Duration?) -> String { duration.map { "\(Int($0 / .milliseconds(1)))" } ?? "-" }
+        return "screen read ms=\(milliseconds(measurement.snapshotDuration)) tree=\(milliseconds(measurement.treeDuration))"
+            + " after=\(milliseconds(measurement.pictureWait)) picture=\(measurement.imageIncluded ? "yes" : "no")"
     }
 
     /// The next step is already decided and needs no element: wait only for what it needs. Nil to re-observe in
@@ -1573,7 +1586,7 @@ public actor SessionCoordinator {
         }
         let need = router.screenNeed(transcript, context: context)
         if case let .navigation(navigation) = need { turnNavigation = navigation }
-        guard need != .wholeScreen else { return nil }
+        guard need != .wholeScreen, need != .controls else { return nil }
         let started = timeSource.now()
         guard let glance = await dependencies.observer.glance(),
               ScreenlessRequest.isEnough(glance.snapshot, for: need),
@@ -1588,6 +1601,24 @@ public actor SessionCoordinator {
         endVerification()
         diagnose("glance used=yes ms=\(Int(started.duration(to: timeSource.now()) / .milliseconds(1)))")
         return glance
+    }
+
+    /// The player's button or bar, or a tab by its title: the controls in front are read first, and used when the one
+    /// asked for is clearly among them (`ScreenlessRouting.settles`). Nil: the screen is read whole, as usual.
+    private func controlsForNewRequest(_ transcript: Transcript) async -> ObservationUpdate? {
+        guard let router = dependencies.router as? any ScreenlessRouting else { return nil }
+        var context = RoutingContext(history: await currentTurnHistory(), sessionOpen: true)
+        if PlayerControls.playsOrPauses(transcript) {
+            context.audioPlaying = await dependencies.mediaPlayback?.isAudioPlaying()
+        }
+        guard router.screenNeed(transcript, context: context) == .controls else { return nil }
+        let started = timeSource.now()
+        guard let controls = await dependencies.observer.controls() else { return nil }
+        let isEnough = router.settles(transcript, on: controls.snapshot, context: context)
+        diagnose("controls used=\(isEnough ? "yes" : "no") ms=\(Int(started.duration(to: timeSource.now()) / .milliseconds(1)))")
+        guard isEnough else { return nil }
+        endVerification()
+        return controls
     }
 
     private func endVerification() {
@@ -1731,7 +1762,15 @@ public actor SessionCoordinator {
 
         // Every request listens to the screen, however it came in (the panel never goes through `beginListening`).
         // Starting returns at once: nothing waits for the notifications to be registered.
-        await dependencies.observer.beginActiveObservation()
+        // The words may say that a light reading is enough: the whole one, started now, would only hold it up.
+        let needsWholeScreen: Bool
+        if createdItemApplication == nil, continuedQuestion == nil, let router = dependencies.router as? any ScreenlessRouting {
+            let context = RoutingContext(history: await currentTurnHistory(), sessionOpen: true)
+            needsWholeScreen = router.screenNeed(transcript, context: context) == .wholeScreen
+        } else {
+            needsWholeScreen = true
+        }
+        await dependencies.observer.beginActiveObservation(readingAhead: needsWholeScreen)
 
         // Non-cooperative watchdog: the turn body races its own deadline through unstructured
         // tasks feeding a stream, so the first finisher wins and the loser is abandoned
@@ -1921,6 +1960,14 @@ public actor SessionCoordinator {
                 observationIsPartial = true
                 observationIsGlance = true
                 await emitTiming(stage: .snapshotUpdated, detail: "glance")
+            } else if createdItemApplication == nil, turnConversation == nil,
+                      let controls = await controlsForNewRequest(transcript) {
+                try Task.checkCancellation()
+                initialObservation = controls
+                currentObservation = controls
+                observationIsPartial = true
+                observationIsControls = true
+                await emitTiming(stage: .snapshotUpdated, detail: "controls")
             } else {
                 initialObservation = try await screenForNewRequest()
                 try Task.checkCancellation()
@@ -3780,6 +3827,19 @@ public actor SessionCoordinator {
             return await runSingleStep(
                 step, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation,
                 screenTextInPrompt: screenTextInPrompt, reobserveAfter: reobserveAfter, afterwards: afterwards, next: next)
+        }
+
+        // The controls alone may only let a step go, too. Another reading numbers its elements anew, so the request is
+        // decided again on it.
+        if observationIsControls, !Self.isAllow(decision) {
+            diagnose("controls held; reading the screen")
+            guard let whole = try? await currentObservationForLoop() else {
+                guard !Task.isCancelled, activeTurnGeneration == generation else { return .stopTurnInterrupted }
+                return .failure(reason: "screen not read", userMessage: "Não consegui observar a tela.")
+            }
+            guard !Task.isCancelled, activeTurnGeneration == generation else { return .stopTurnInterrupted }
+            currentObservation = whole
+            return .failure(reason: "held on the controls alone", userMessage: SpokenMessages.targetChanged(), targetChanged: true)
         }
 
         // What the executor would refuse anyway is refused now, never after the person said yes.

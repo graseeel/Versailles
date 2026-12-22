@@ -20,6 +20,7 @@ struct WebEngineAccessibilityTests {
             /// Tree sizes returned one after the other; the last one repeats.
             var sizes: [Int] = [3]
             var sizeReads = 0
+            var showsPage = false
         }
 
         let state = OSAllocatedUnfairLock(initialState: State())
@@ -44,7 +45,8 @@ struct WebEngineAccessibilityTests {
                         return value.sizes[min(value.sizeReads, value.sizes.count - 1)]
                     }
                 },
-                sleep: { duration in self.state.withLock { $0.sleeps.append(duration) } }
+                sleep: { duration in self.state.withLock { $0.sleeps.append(duration) } },
+                showsPage: { _ in self.state.withLock { $0.showsPage } }
             )
         }
 
@@ -69,6 +71,23 @@ struct WebEngineAccessibilityTests {
         #expect(world.sleeps == Array(repeating: .milliseconds(50), count: 4))
         #expect(await engines.prepare(app(10)) == .unchanged)
         #expect(world.setAttributes == ["AXManualAccessibility"])
+        #expect(engines.activation(for: 10) == .enabled(attribute: "AXManualAccessibility"))
+    }
+
+    /// Its tree was switched on before Versailles started: it has nothing left to grow, and used to cost the whole limit.
+    @Test func aTreeAlreadyThereIsNotWaitedFor() async {
+        let world = World()
+        world.state.withLock {
+            $0.chromium = [10]
+            $0.startTimes = [10: 1_000]
+            $0.answers = [WebEngineAccessibility.manualAttribute: .success]
+            $0.sizes = [200]
+            $0.showsPage = true
+        }
+        let engines = WebEngineAccessibility(environment: world.environment)
+        #expect(await engines.prepare(app(10)) == .unchanged)
+        #expect(world.sleeps.isEmpty)
+        #expect(world.state.withLock { $0.sizeReads } == 0)
         #expect(engines.activation(for: 10) == .enabled(attribute: "AXManualAccessibility"))
     }
 

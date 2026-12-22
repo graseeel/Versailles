@@ -82,19 +82,23 @@ final class FakePageBrowser: @unchecked Sendable {
             webEngines: WebEngineAccessibility(environment: .init(
                 processStart: { _ in 1 }, bundleURL: { _ in nil }, engine: { _ in .other }, setTrue: { _, _ in .success },
                 treeSize: { _ in 0 }, sleep: { _ in })),
-            requests: AccessibilityRequests(
-                attribute: { element, name in self.answer { self.attribute(name, of: element) } },
-                attributes: { element, names in
-                    self.answer {
-                        let read = names.map { self.attribute($0, of: element) }
-                        guard let failure = read.first(where: { $0.error == .invalidUIElement || $0.error == .cannotComplete })
-                        else { return (read.map { $0.value ?? kCFNull }, .success) }
-                        return (nil, failure.error)
-                    }
-                },
-                actionNames: { element in self.answer { self.nodes[AccessibilityHandle(element)]?.actions } },
-                search: { page, search in self.answer { self.find(search, in: page) } }
-            )
+            requests: answers()
+        )
+    }
+
+    func answers() -> AccessibilityRequests {
+        AccessibilityRequests(
+            attribute: { element, name in self.answer { self.attribute(name, of: element) } },
+            attributes: { element, names in
+                self.answer {
+                    let read = names.map { self.attribute($0, of: element) }
+                    guard let failure = read.first(where: { $0.error == .invalidUIElement || $0.error == .cannotComplete })
+                    else { return (read.map { $0.value ?? kCFNull }, .success) }
+                    return (nil, failure.error)
+                }
+            },
+            actionNames: { element in self.answer { self.nodes[AccessibilityHandle(element)]?.actions } },
+            search: { page, search in self.answer { self.find(search, in: page) } }
         )
     }
 
@@ -147,7 +151,11 @@ final class FakePageBrowser: @unchecked Sendable {
         func visit(_ node: Node) {
             for child in node.children where !child.isGone {
                 if child.role == "AXWebArea", !entersFrames { continue }
-                let isWanted = asked.kind == .everything || Self.controls.contains(child.role)
+                let isWanted = switch asked.kind {
+                case .everything: true
+                case .controls: Self.controls.contains(child.role)
+                case .links: child.role == "AXLink"
+                }
                 if isWanted, !child.isLeftOut, child.isVisible || !asked.visibleOnly { found.append(child.handle) }
                 visit(child)
             }

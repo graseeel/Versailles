@@ -68,8 +68,20 @@ public struct AccessibilityQuery: Hashable, Codable, Sendable {
     public var interactiveOnly: Bool
     public var includeOffscreen: Bool
     public var roles: Set<ElementRole>?
-    /// A reading made beside the one that steps point at: it leaves that one's elements as they are.
-    public var isAside = false
+    /// What a page shows is narrowed to what is pressed or dragged: its buttons, sliders, fields and links. The window
+    /// around it is read whole, and so is an application with no page.
+    public var controlsOnly = false
+    /// What becomes of the elements read.
+    public var record = Record.steps
+
+    public enum Record: String, Hashable, Codable, Sendable {
+        /// The steps that follow point at them.
+        case steps
+        /// Kept beside the ones steps point at, numbered apart; the reading waits for no other.
+        case beside
+        /// Only looked at; the reading waits for no other.
+        case nothing
+    }
 
     public init(
         app: AppRef? = nil,
@@ -85,6 +97,12 @@ public struct AccessibilityQuery: Hashable, Codable, Sendable {
         self.interactiveOnly = interactiveOnly
         self.includeOffscreen = includeOffscreen
         self.roles = roles
+    }
+
+    /// The window of `app` and the focus, without the tree: it waits for no other reading.
+    public init(shortCheckOf app: AppRef) {
+        self.init(app: app, maxElements: 2, maxDepth: 0, interactiveOnly: false, includeOffscreen: false)
+        record = .beside
     }
 }
 

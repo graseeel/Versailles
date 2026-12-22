@@ -294,8 +294,8 @@ struct HeldStopAndEscapeTests {
         f.voice.emit(.endpointReached)
         await f.screen.wait { f.screen.announcements.count > opening || f.screen.dismissals > 0 }
         let said = f.screen.announcements.dropFirst(opening).joined(separator: " | ")
-        #expect(said.contains("Não entendi"), "said: \(said)")
-        #expect(!said.contains("concluído"))
+        #expect(said.contains(appText("Não entendi", "I didn't understand")), "said: \(said)")
+        #expect(!said.contains(appText("concluído", "finished")))
         #expect(f.model.phase == .failed, "the pill shows it instead of vanishing")
         #expect(f.screen.dismissals == 0)
         f.controller.escapePressed()

@@ -22,7 +22,7 @@ import VersaillesCore
 public struct ClaudeCodeGenerator: GeneratorProvider, Sendable {
     public struct Configuration: Sendable {
         public static let defaultID = ProviderID(rawValue: "claude-code")
-        public static let defaultDisplayName = "Claude (sua assinatura)"
+        public static let defaultDisplayName = localizedText("Claude (sua assinatura)", "Claude (your subscription)")
         public static let defaultModel = "claude-haiku-5-5"
         /// The models offered in the settings: the default and the two larger ones, by Claude Code alias.
         public static let suggestedModels = ["claude-haiku-5-5", "sonnet", "opus"]

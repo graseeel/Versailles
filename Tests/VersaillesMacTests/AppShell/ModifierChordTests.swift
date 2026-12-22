@@ -1,5 +1,6 @@
 import AppKit
 import Testing
+import VersaillesRuntime
 @testable import VersaillesMac
 
 @Suite("AppShell modifier chord")
@@ -120,7 +121,7 @@ struct AppShellFnKeyUsageTests {
     @Test func warnsUnlessTheKeyDoesNothing() {
         #expect(FnKeyUsage.nothing.notice == nil)
         for usage in [FnKeyUsage.inputSource, .emoji, .dictation, .unknown] {
-            #expect(usage.notice?.contains("“Não Fazer Nada”") == true)
+            #expect(usage.notice?.contains(appText("“Não Fazer Nada”", "“Do Nothing”")) == true)
         }
     }
 }

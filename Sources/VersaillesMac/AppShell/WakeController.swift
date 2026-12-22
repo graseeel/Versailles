@@ -13,6 +13,8 @@ public final class WakeStatusModel {
     @ObservationIgnored var settingsChanged: (WakeSettings) -> Void = { _ in }
     /// Ajustes opened: what kept the listening from running may be solved.
     @ObservationIgnored var refresh: () -> Void = {}
+    /// The person chose another speech language, already saved.
+    @ObservationIgnored var speechLanguageChanged: () -> Void = {}
 
     public init() {}
 }
@@ -98,6 +100,7 @@ public final class WakeController {
     private let presence: SessionPresence
     private var settings = WakeSettings(isEnabled: false)
     private var listener: WakeListener?
+    private var listenerLocale: String?
     /// Tells a report of the current listener from one of a listener already released.
     private var listenerID = 0
     private var requestRunning = false
@@ -117,6 +120,10 @@ public final class WakeController {
         self.presence = presence ?? SessionPresence()
         status.settingsChanged = { [weak self] in self?.apply($0) }
         status.refresh = { [weak self] in self?.refresh() }
+        status.speechLanguageChanged = { [weak self] in
+            guard let self, self.settings.isActive else { return }
+            self.reconcile()
+        }
     }
 
     /// Nothing alive: no listener (so no microphone), no observer, no timer, no task.
@@ -185,12 +192,14 @@ public final class WakeController {
             await release()
             return
         }
-        if let listener {
+        if let listener, listenerLocale == locale {
             await listener.update(settings: settings)
             return
         }
+        await release()
         let listener = makeListener(locale: locale)
         self.listener = listener
+        listenerLocale = locale
         if requestRunning { await listener.requestStarted() }
         await listener.start()
     }

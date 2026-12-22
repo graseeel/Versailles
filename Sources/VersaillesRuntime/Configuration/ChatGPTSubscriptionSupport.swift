@@ -63,7 +63,9 @@ public extension ConfiguredProvider {
 
 /// Rules of the `chatGPTSubscription` type shared by the validator and the connection tester.
 enum ChatGPTSubscriptionSupport {
-    static let signInMessagePtBR = "Entre com o ChatGPT para usar este provedor."
+    static var signInMessagePtBR: String {
+        appText("Entre com o ChatGPT para usar este provedor.", "Sign in with ChatGPT to use this provider.")
+    }
 
     /// The session may only go to OpenAI, and only this provider type may reference it: any other
     /// type would send the whole stored record as its API key.

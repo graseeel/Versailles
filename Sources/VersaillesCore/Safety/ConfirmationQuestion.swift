@@ -13,11 +13,15 @@ public enum ConfirmationQuestion {
     /// Longest item name shown before it is cut.
     static let nameLimit = 60
 
-    public static func text(for action: Action, context: SafetyContext) -> String {
-        PrivacyRedactor().redactText(unredacted(action, context: context)).text
+    public static func text(
+        for action: Action, context: SafetyContext, preferredLanguages languages: [String] = Locale.preferredLanguages
+    ) -> String {
+        let question = localizedText("pt", "en", languages) == "pt"
+            ? portuguese(action, context: context) : english(action, context: context)
+        return PrivacyRedactor().redactText(question).text
     }
 
-    private static func unredacted(_ action: Action, context: SafetyContext) -> String {
+    private static func portuguese(_ action: Action, context: SafetyContext) -> String {
         let target = context.target
         var item = Item(target: target)
         if item.named == nil, target.element == nil, SafetyTextAnalysis.isFocusedKeyboardAction(action) {
@@ -100,6 +104,113 @@ public enum ConfirmationQuestion {
         guard DialogPurpose.of(action, target: target) != nil, let text = cut(target.dialogText, limit: dialogLimit) else { return "" }
         return ", em resposta a “\(text)”"
     }
+
+    /// The same questions in English. The item goes after the verb with no article to agree with.
+    private static func english(_ action: Action, context: SafetyContext) -> String {
+        let target = context.target
+        let item = EnglishItem(action: action, target: target)
+        let named = item.named
+        let anyPlace = placeName(target).map { " in \($0)" } ?? ""
+        let place = item.impliesApplication ? "" : anyPlace
+        let showsValue = !SafetyTextAnalysis.isSecureTextField(target) && !target.isFocusedElementSecure
+
+        switch action {
+        case let .press(combo) where combo.key == "delete" || combo.key == "forward-delete":
+            if let named { return "Delete \(named)\(place)?" }
+            return "Press \(keyName(combo, english: true))\(anyPlace)?"
+        case let .press(combo):
+            return "Press \(keyName(combo, english: true))\(named.map { " in \($0)" } ?? "")\(place)?"
+        case let .click(_, button, count):
+            let verb = switch (button, count) {
+            case (.left, 2): "Double-click"
+            case (.right, _): "Right-click"
+            case (.middle, _): "Middle-click"
+            default: "Click"
+            }
+            let times = count > 2 && button == .left ? " \(count) times" : ""
+            let answer = DialogPurpose.of(action, target: target) == nil ? nil : cut(target.dialogText, limit: dialogLimit)
+            return "\(verb)\(named.map { " \($0)" } ?? "")\(place)\(times)\(answer.map { ", answering “\($0)”" } ?? "")?"
+        case let .typeText(text, _):
+            let what = showsValue ? quoted(cut(text, limit: valueLimit)) ?? "some text" : "some text"
+            let returns = SafetyTextAnalysis.returnKeyCount(in: text)
+            let then = returns == 0 ? "" : returns == 1 ? " and press Return" : " and press Return \(returns) times"
+            return "Type \(what)\(named.map { " in \($0)" } ?? "")\(anyPlace)\(then)?"
+        case let .setValue(_, value):
+            // Not "an empty value": the spoken answer reads "empty" as a deletion.
+            let what = showsValue ? quoted(cut(value, limit: valueLimit)) ?? "a blank value" : "a value"
+            return "Type \(what) in \(named ?? "a field")\(anyPlace)?"
+        case let .performElementAction(_, name):
+            let actionName = elementActionName(name)
+            if deletes(actionName) {
+                return "Delete \(named ?? "an item")\(place)?"
+            }
+            switch actionName {
+            case "AXPress", "AXConfirm", "AXPick", nil:
+                return "Click\(named.map { " \($0)" } ?? "")\(place)?"
+            case "AXShowMenu":
+                return "Open the menu\(named.map { " of \($0)" } ?? "")\(anyPlace)?"
+            case "AXIncrement":
+                return "Increase \(named ?? "the value")\(anyPlace)?"
+            case "AXDecrement":
+                return "Decrease \(named ?? "the value")\(anyPlace)?"
+            case "AXCancel":
+                return "Cancel\(named.map { " \($0)" } ?? "")\(anyPlace)?"
+            case let custom?:
+                return "Use “\(custom)”\(named.map { " on \($0)" } ?? "")\(place)?"
+            }
+        case let .openURL(url):
+            if let host = url.host, !host.isEmpty { return "Open the website \(host)?" }
+            return "Open an address?"
+        case .drag:
+            return "Drag\(named.map { " \($0)" } ?? "")\(anyPlace)?"
+        case .scroll:
+            return "Scroll\(anyPlace)?"
+        case .moveMouse:
+            return "Move the pointer\(anyPlace)?"
+        case let .activate(app):
+            return "Bring \(cut(app.name, limit: nameLimit).map { "the app \($0)" } ?? "the requested app") to the front?"
+        case let .openApplication(name):
+            return "Open \(cut(name, limit: nameLimit).map { "the app \($0)" } ?? "the requested app")?"
+        case .wait:
+            return "Wait?"
+        }
+    }
+
+    /// The target element in English: "the note “Shopping”", "the “Send” button".
+    private struct EnglishItem {
+        var named: String?
+        var impliesApplication = false
+
+        init(action: Action, target: TargetContext) {
+            guard let element = target.element else {
+                if SafetyTextAnalysis.isFocusedKeyboardAction(action) { named = "an unknown target field" }
+                return
+            }
+            guard let name = ConfirmationQuestion.cut(ConfirmationQuestion.name(of: element), limit: ConfirmationQuestion.nameLimit)
+            else { return }
+            let quotedName = "“\(name)”"
+            switch element.role {
+            case .row, .cell:
+                let noun = target.app?.bundleID.flatMap { ConfirmationQuestion.englishItemNouns[$0.lowercased()] }
+                named = "the \(noun ?? "item") \(quotedName)"
+                impliesApplication = noun != nil
+            case .textField, .textArea, .comboBox: named = "the \(quotedName) field"
+            case .button: named = "the \(quotedName) button"
+            case .link: named = "the \(quotedName) link"
+            case .checkbox: named = "the \(quotedName) checkbox"
+            case .menuItem: named = "the \(quotedName) menu item"
+            case .tab: named = "the \(quotedName) tab"
+            default: named = quotedName
+            }
+        }
+    }
+
+    private static let englishItemNouns: [String: String] = [
+        "com.apple.notes": "note",
+        "com.apple.reminders": "reminder",
+        "com.apple.mail": "message",
+    ]
+
     private static let dialogLimit = 90
 
     /// The target element as a phrase: "a nota “Teste Versailles”", "o campo “Nome”", "o botão “Enviar”".
@@ -198,15 +309,15 @@ public enum ConfirmationQuestion {
         return deletingActionWords.contains { name.contains($0) }
     }
 
-    private static func keyName(_ combo: KeyCombo) -> String {
+    private static func keyName(_ combo: KeyCombo, english: Bool = false) -> String {
         var parts: [String] = []
         if combo.modifiers.contains(.control) { parts.append("⌃") }
         if combo.modifiers.contains(.option) { parts.append("⌥") }
         if combo.modifiers.contains(.shift) { parts.append("⇧") }
         if combo.modifiers.contains(.command) { parts.append("⌘") }
         let names: [String: String] = [
-            "return": "Return", "enter": "Enter", "delete": "Delete", "forward-delete": "Delete para a frente",
-            "escape": "Esc", "tab": "Tab", "space": "Espaço", "up": "↑", "down": "↓", "left": "←", "right": "→",
+            "return": "Return", "enter": "Enter", "delete": "Delete", "forward-delete": english ? "Forward Delete" : "Delete para a frente",
+            "escape": "Esc", "tab": "Tab", "space": english ? "Space" : "Espaço", "up": "↑", "down": "↓", "left": "←", "right": "→",
             "home": "Home", "end": "End", "page-up": "Page Up", "page-down": "Page Down",
         ]
         let key = names[combo.key] ?? combo.key.uppercased()

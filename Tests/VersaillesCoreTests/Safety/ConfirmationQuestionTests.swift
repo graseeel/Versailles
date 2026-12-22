@@ -32,10 +32,14 @@ struct ConfirmationQuestionTests {
         ScreenElement(id: ElementID(rawValue: "e9"), role: role, rawRole: "AX", label: label, app: app)
     }
 
+    private static func portuguese(for action: Action, context: SafetyContext) -> String {
+        ConfirmationQuestion.text(for: action, context: context, preferredLanguages: ["pt-BR"])
+    }
+
     private var noteRow: ScreenElement { element(.row, label: "Teste Versailles", app: Self.notes) }
 
     @Test func deleteKeyOnANoteNamesTheNote() throws {
-        let question = ConfirmationQuestion.text(
+        let question = Self.portuguese(
             for: .press(try KeyCombo(key: "delete")),
             context: context(Self.notes, element: noteRow)
         )
@@ -44,7 +48,7 @@ struct ConfirmationQuestionTests {
 
     /// 6.1c: "executar a ação de acessibilidade Name:lixo Target:0x0 Selector:".
     @Test func appOwnTrashActionReadsAsDelete() {
-        let question = ConfirmationQuestion.text(
+        let question = Self.portuguese(
             for: .performElementAction(noteRow.id, name: "Name:lixo Target:0x0 Selector:(null)"),
             context: context(Self.notes, element: noteRow)
         )
@@ -52,7 +56,7 @@ struct ConfirmationQuestionTests {
     }
 
     @Test func anotherAppOwnActionIsNamedWithoutItsPlumbing() {
-        let question = ConfirmationQuestion.text(
+        let question = Self.portuguese(
             for: .performElementAction(noteRow.id, name: "Name:Fixar Target:0x0 Selector:(null)"),
             context: context(Self.notes, element: noteRow)
         )
@@ -62,7 +66,7 @@ struct ConfirmationQuestionTests {
     /// 7.2: "definir o valor de um campo em Ardia (Maria: página de teste de…".
     @Test func valueSaysWhatWhereAndInWhichApp() throws {
         let field = element(.textField, label: "Nome", app: Self.browser)
-        let question = ConfirmationQuestion.text(
+        let question = Self.portuguese(
             for: .setValue(field.id, value: "Maria"),
             context: context(
                 Self.browser,
@@ -77,7 +81,7 @@ struct ConfirmationQuestionTests {
     @Test func onlyALongValueIsCut() {
         let field = element(.textArea, label: "Mensagem", app: Self.browser)
         let long = String(repeating: "palavra ", count: 30)
-        let question = ConfirmationQuestion.text(for: .setValue(field.id, value: long), context: context(Self.browser, element: field))
+        let question = Self.portuguese(for: .setValue(field.id, value: long), context: context(Self.browser, element: field))
         #expect(question.hasPrefix("Escrever “palavra palavra"))
         #expect(question.contains("…” no campo “Mensagem” em Ardia?"))
         #expect(question.count < 100)
@@ -85,7 +89,7 @@ struct ConfirmationQuestionTests {
 
     @Test func passwordValueIsNeverShown() {
         let field = element(.textField, label: "Senha", app: Self.browser)
-        let question = ConfirmationQuestion.text(
+        let question = Self.portuguese(
             for: .typeText(text: "hunter2", into: .element(field.id)),
             context: context(Self.browser, element: field, secure: true)
         )
@@ -96,14 +100,14 @@ struct ConfirmationQuestionTests {
     @Test func aSecretInTheValueIsRedacted() {
         let field = element(.textField, label: "Token", app: Self.browser)
         let secret = "sk-ant-api03-" + String(repeating: "a", count: 24)
-        let question = ConfirmationQuestion.text(for: .setValue(field.id, value: secret), context: context(Self.browser, element: field))
+        let question = Self.portuguese(for: .setValue(field.id, value: secret), context: context(Self.browser, element: field))
         #expect(!question.contains(secret))
     }
 
     /// 4.1: "pressionar return em Calculadora (Calculadora) – Editar campo".
     @Test func keyOnAFieldNamesTheField() throws {
         let field = element(.textField, label: "Editar campo", app: Self.calculator)
-        let question = ConfirmationQuestion.text(
+        let question = Self.portuguese(
             for: .press(try KeyCombo(key: "return")),
             context: context(Self.calculator, element: field, windowTitle: "Calculadora")
         )
@@ -111,17 +115,33 @@ struct ConfirmationQuestionTests {
     }
 
     @Test func keyWithoutAKnownFieldSaysSo() throws {
-        let question = ConfirmationQuestion.text(for: .press(try KeyCombo(key: "a")), context: context(Self.calculator, element: nil))
+        let question = Self.portuguese(for: .press(try KeyCombo(key: "a")), context: context(Self.calculator, element: nil))
         #expect(question == "Apertar A num campo de destino desconhecido em Calculadora?")
     }
 
     @Test func clickNamesTheButton() {
         let button = element(.button, label: "Enviar", app: Self.browser)
-        let question = ConfirmationQuestion.text(
+        let question = Self.portuguese(
             for: .click(target: .element(button.id), button: .left, count: 1),
             context: context(Self.browser, element: button)
         )
         #expect(question == "Clicar no botão “Enviar” em Ardia?")
+    }
+
+    @Test func theSameQuestionsInEnglish() throws {
+        func english(_ action: Action, _ context: SafetyContext) -> String {
+            ConfirmationQuestion.text(for: action, context: context, preferredLanguages: ["en-US"])
+        }
+        #expect(english(.press(try KeyCombo(key: "delete")), context(Self.notes, element: noteRow)) == "Delete the note “Teste Versailles”?")
+        let button = element(.button, label: "Send", app: Self.browser)
+        #expect(english(.click(target: .element(button.id), button: .left, count: 1), context(Self.browser, element: button))
+            == "Click the “Send” button in Ardia?")
+        let field = element(.textField, label: "Name", app: Self.browser)
+        #expect(english(.setValue(field.id, value: "Ana"), context(Self.browser, element: field))
+            == "Type “Ana” in the “Name” field in Ardia?")
+        #expect(english(.press(try KeyCombo(key: "a")), context(Self.calculator, element: nil))
+            == "Press A in an unknown target field in Calculadora?")
+        #expect(english(.openApplication(name: "Ardia"), context(Self.browser, element: nil)) == "Open the app Ardia?")
     }
 
     /// A model's Delete on a note the person did not ask to delete: asked, in plain words, at medium risk.
@@ -135,7 +155,7 @@ struct ConfirmationQuestionTests {
         )
         #expect(evaluation.verdict == .confirm)
         #expect(evaluation.risk == .medium)
-        #expect(evaluation.summary == "Apagar a nota “Teste Versailles”?")
+        #expect(evaluation.summary == localizedText("Apagar a nota “Teste Versailles”?", "Delete the note “Teste Versailles”?"))
     }
 
     /// "apaga a nota Teste Versailles": a recoverable deletion the person asked for goes without a question

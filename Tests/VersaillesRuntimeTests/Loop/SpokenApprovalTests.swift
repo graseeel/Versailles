@@ -166,6 +166,8 @@ struct SpokenApprovalTests {
         ("Apagar a nota “Fechar contrato”?", "press return", ["apagar"]), ("Clicar no botão “Fechar” em Notas?", "press return", ["fechar"]),
         ("Apertar ⌘Q em Notas?", "press cmd+q", ["fechar"]), ("Apertar Delete em Notas?", "press delete", ["apagar"]),
         ("Clicar no botão “Excluir” em Mail?", "press return", ["apagar"]), ("Clicar no botão “OK”?", "press return", []),
+        ("Delete the note “Shopping”?", "press return", ["apagar"]), ("Click the “Close” button in Notes?", "press return", ["fechar"]),
+        ("Press ⌘Q in Notes?", "press cmd+q", ["fechar"]), ("Type a blank value in the “Name” field?", "press return", []),
     ])
     func theAct(summary: String, action: String, terms: [String]) {
         #expect(SpokenApproval.terms(for: Self.question(summary, action), evaluation: Self.evaluation([.possibleDataLoss]), given: []) == terms)

@@ -366,7 +366,7 @@ final class AppComposition {
                 if let voiceTest { await observe(current, events: events, for: voiceTest) }
                 guard let pipeline = await current.invocationVoicePipeline else {
                     ShortcutTrace.log("invocation stopped: session has no voice pipeline", level: .error)
-                    showFailure("Não foi possível preparar a escuta.", ticket: ticket)
+                    showFailure(appText("Não foi possível preparar a escuta.", "Couldn't get listening ready."), ticket: ticket)
                     return
                 }
                 let voice: any InvocationVoiceControlling = if let heard {
@@ -735,7 +735,7 @@ final class AppComposition {
             await current.stop()
             return succeeded
         } catch {
-            model.notice = "Não foi possível concluir o comando digitado."
+            model.notice = appText("Não foi possível concluir o comando digitado.", "Couldn't complete the typed command.")
             return false
         }
     }
@@ -875,13 +875,13 @@ final class AppComposition {
                 await current.beginListening()
                 switch await watch.value {
                 case .idle: success = await completion.succeeded()
-                case .error: model.notice = "Não foi possível concluir o comando de voz."
+                case .error: model.notice = appText("Não foi possível concluir o comando de voz.", "Couldn't complete the voice command.")
                 default: break
                 }
             case .text(let text):
                 let now = Date()
                 success = await TurnCompletion.run(Transcript(id: UUID(), text: text, isFinal: true,
-                    locale: "pt-BR", startedAt: now, updatedAt: now, providerID: "keyboard"), using: current)
+                    locale: SpeechLanguage.currentLocale(), startedAt: now, updatedAt: now, providerID: "keyboard"), using: current)
             case .calculator(let command):
                 calculatorResult = await assembly.runCalculatorResult(using: current, command: command)
                 success = calculatorResult == .succeeded

@@ -119,7 +119,7 @@ struct VisibleMessagesTests {
         await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("apaga"))
 
         #expect(await harness.executor.executedSteps.isEmpty)
-        #expect(await overlay.states.contains { $0.1 == "Ok, não fiz isso." })
+        #expect(await overlay.states.contains { $0.1 == appText("Ok, não fiz isso.", "OK, I didn't do that.") })
         await harness.coordinator.stop()
     }
 }

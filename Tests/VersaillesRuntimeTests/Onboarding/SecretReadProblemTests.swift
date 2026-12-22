@@ -103,6 +103,6 @@ struct SecretReadProblemTests {
             #expect(!problem.messagePtBR.contains("Falta"))
             #expect(!problem.shortLabelPtBR.contains("Falta"))
         }
-        #expect(SecretAccessProblem(code: -25293).messagePtBR.contains("outra versão do Versailles"))
+        #expect(SecretAccessProblem(code: -25293).messagePtBR.contains(appText("outra versão do Versailles", "another version of Versailles")))
     }
 }

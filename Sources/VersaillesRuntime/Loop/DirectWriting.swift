@@ -227,16 +227,18 @@ enum DirectWriteText {
 enum LoopDiagnostics {
     /// Maps the gate's user-facing block message (`SafetyBlockMessage`) to a stable code.
     static func blockCode(forMessage message: String) -> String {
-        if message == ControlCharacterPolicy.refusal { return "controlCharacter" }
-        if message.contains("do próprio Versailles") { return "selfApproval" }
-        if message.contains("pedido de permissão do sistema") { return "permissionDialog" }
-        if message == SafetyBlockMessage.paymentOrIdentityDataRefusal { return "paymentOrIdentityData" }
-        if message == SuspiciousScreenTextPolicy.refusal { return "suspiciousScreenText" }
-        if message.contains("campos de senha") { return "secureField" }
-        if message.contains("esse tipo de link") { return "dangerousURL" }
-        if message.contains("danificar o computador") { return "destructive" }
-        if message.contains("em que app essa ação ia acontecer") { return "unknownTarget" }
-        if message.contains("a segurança do Versailles bloqueou") { return "blocked" }
+        func says(_ portuguese: String, _ english: String) -> Bool { message.contains(portuguese) || message.contains(english) }
+        func either(_ refusal: ([String]) -> String) -> Bool { message == refusal(["pt-BR"]) || message == refusal(["en"]) }
+        if either(ControlCharacterPolicy.refusal(in:)) { return "controlCharacter" }
+        if says("do próprio Versailles", "Versailles's own window") { return "selfApproval" }
+        if says("pedido de permissão do sistema", "system permission request") { return "permissionDialog" }
+        if either(SafetyBlockMessage.paymentOrIdentityDataRefusal(in:)) { return "paymentOrIdentityData" }
+        if either(SuspiciousScreenTextPolicy.refusal(in:)) { return "suspiciousScreenText" }
+        if says("campos de senha", "password fields") { return "secureField" }
+        if says("esse tipo de link", "that kind of link") { return "dangerousURL" }
+        if says("danificar o computador", "damage the computer") { return "destructive" }
+        if says("em que app essa ação ia acontecer", "which app this would happen in") { return "unknownTarget" }
+        if says("a segurança do Versailles bloqueou", "Versailles blocked that action") { return "blocked" }
         return "other"
     }
 

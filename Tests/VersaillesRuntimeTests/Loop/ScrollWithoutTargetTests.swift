@@ -91,7 +91,7 @@ struct ScrollWithoutTargetTests {
         let harness = ScrollHarness(observer: FakeObserver(snapshot: S.snapshot([])))
         await harness.say("rola pra baixo")
         #expect(await harness.executor.calls.isEmpty)
-        #expect(await harness.overlay.states.contains { $0.1 == "Não achei o que rolar aqui." })
+        #expect(await harness.overlay.states.contains { $0.1 == appText("Não achei o que rolar aqui.", "I couldn't find anything to scroll here.") })
     }
 
     @Test("continuous: the area of the first step is kept when the focus moves, and replaced when it goes away")

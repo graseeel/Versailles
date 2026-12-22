@@ -110,7 +110,7 @@ struct NewDocumentRetestLoopTests {
         let run = await model.run("apaga a nota Teste Versailles A")
 
         #expect(run.executedVerbs == ["element-action", "wait"])
-        #expect(run.shownErrors == [SpokenMessages.requestNotFinished(reason: "Não consegui concluir essa ação.")])
+        #expect(run.shownErrors == [SpokenMessages.requestNotFinished(reason: appText("Não consegui concluir essa ação.", "I couldn't complete that action."))])
         #expect(run.shownErrors.first?.hasPrefix("Não consegui") == true || run.shownErrors.first?.hasPrefix("I couldn") == true)
         print("NEWDOC-TRACE \(#function) errors=\(run.shownErrors)")
     }

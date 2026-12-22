@@ -43,6 +43,8 @@ private struct Fixture {
             physicalMemoryBytes: 8 << 30, hasNeuralEngine: true, osName: "macOS",
             osVersion: OSVersion(major: 27, minor: 3, patch: 0)))
         let defaults = try #require(UserDefaults(suiteName: suite))
+        // The recognizer's language is chosen here, never read from the Mac that runs the tests.
+        defaults.set(SpeechLanguage.portuguese.rawValue, forKey: SpeechLanguage.defaultsKey)
         model = ShellModel(permissions: permissions, hardware: hardware, secrets: secrets,
             transport: transport, factories: PlatformProviderFactories(
                 makeJev: { entry, _, _ in FakeDecisionProvider(id: entry.id) },
@@ -1625,6 +1627,34 @@ struct AppShellTests {
         #expect(speech.id.rawValue == "apple-speech")
     }
 
+    /// Setup saved in the other language, by an older version: the screens follow the system all the same.
+    @Test func setupSavedInAnotherLanguageOpensInTheSystemOne() async throws {
+        let system = OnboardingLocale.system()
+        let fixture = try Fixture()
+        defer { fixture.clean() }
+        try fixture.progress.save(OnboardingState(locale: system == .en ? .ptBR : .en))
+        await fixture.model.load()
+        #expect(fixture.model.state.locale == system)
+        #expect(fixture.model.descriptor?.title == OnboardingStrings.stepTitle(.welcome, locale: system))
+    }
+
+    @Test func theSpeechLanguageIsSavedAndUsedAtOnce() async throws {
+        let apple = FakeAppleAssets(.needsDownload, downloadWorks: false)
+        let fixture = try Fixture(appleAssets: apple.assets)
+        defer { fixture.clean() }
+        await fixture.model.load()
+        try await fixture.model.next()
+        try await fixture.model.next()
+        try await fixture.model.choose(.appleSpeech)
+        await fixture.model.setSpeechLanguage(.english)
+        #expect(fixture.model.speechLanguage == .english)
+        #expect(SpeechLanguage.current(in: try #require(UserDefaults(suiteName: fixture.suite))) == .english)
+        #expect(fixture.model.notice == VoiceProblem.appleModelDownloadFailed("en-US").message())
+        await #expect(throws: VoiceProblem.appleModelNotDownloaded("en-US")) {
+            _ = try await fixture.model.voiceProviders()
+        }
+    }
+
     @Test func aMissingAppleModelIsNamedWhenTheDownloadFailed() async throws {
         let apple = FakeAppleAssets(.needsDownload, downloadWorks: false)
         let fixture = try Fixture(appleAssets: apple.assets)
@@ -1740,7 +1770,7 @@ struct AppShellTests {
         #expect(model.connectionStatuses == (await model.flow.connectionStatuses(in: model.configuration)))
         #expect(model.connectionStatuses[text.id]?.state == .verified)
         #expect(model.connectionStatuses[jev.id]?.state == .failed)
-        #expect(model.connectionError(for: jev.id) == "O provedor recusou o pedido de teste.")
+        #expect(model.connectionError(for: jev.id) == appText("O provedor recusou o pedido de teste.", "The provider rejected the test request."))
         #expect(fixture.transport.recordedRequests().count == 2)
 
         try await model.save(text.withModel("another-model"))
@@ -1776,7 +1806,7 @@ struct AppShellTests {
         await model.checkJevWithRealCall(entry)
         await model.checkProvider(entry)
         #expect(model.connectionStatuses[entry.id]?.state == .verified)
-        #expect(model.connectionStatuses[entry.id]?.detailPtBR == "Funcionou numa chamada real.")
+        #expect(model.connectionStatuses[entry.id]?.detailPtBR == appText("Funcionou numa chamada real.", "It worked in a real call."))
         #expect(model.connectionError(for: entry.id) == nil)
         #expect(fixture.transport.recordedRequests().count == 2)
     }
@@ -1789,20 +1819,20 @@ struct AppShellTests {
         let entry = ConfiguredProvider.chatGPTSubscription()
         try await model.save(entry)
         let badge = ProviderBadge(model: model, entry: entry)
-        #expect(badge.label == "Entre com o ChatGPT")
+        #expect(badge.label == appText("Entre com o ChatGPT", "Sign In with ChatGPT"))
         let account = model.chatGPT
         #expect(!account.takePlanNotice())
         try await fixture.connectChatGPT()
         await model.load()
         #expect(model.chatGPT === account)
-        #expect(badge.label == "Conectado como ana@example.com")
+        #expect(badge.label == appText("Conectado como ana@example.com", "Connected as ana@example.com"))
         #expect(account.takePlanNotice())
         #expect(!account.takePlanNotice())
         let endpoint = try #require(entry.baseURL?.appendingPathComponent("models"))
         fixture.transport.addResponse(.init(statusCode: 200, body: Data(#"{"models":[]}"#.utf8)), for: endpoint)
         await model.checkProvider(entry)
         #expect(model.connectionStatuses[entry.id]?.state == .verified)
-        #expect(badge.label == "Conectado como ana@example.com")
+        #expect(badge.label == appText("Conectado como ana@example.com", "Connected as ana@example.com"))
         fixture.transport.addResponse(.init(statusCode: 200, body: Data()), for: ChatGPTEndpoints().revoke)
         account.signOut()
         await account.settle()
@@ -1810,7 +1840,7 @@ struct AppShellTests {
             model.connectionStatuses[entry.id]?.state != .keySaved ||
                 !model.issues.contains(where: { $0.providerID == entry.id && $0.kind == .missingSecret })
         }
-        #expect(badge.label == "Entre com o ChatGPT")
+        #expect(badge.label == appText("Entre com o ChatGPT", "Sign In with ChatGPT"))
         #expect(model.connectionStatuses[entry.id]?.state == .keySaved)
         #expect(model.issues.contains { $0.providerID == entry.id && $0.kind == .missingSecret })
         try await fixture.connectChatGPT()
@@ -1818,8 +1848,8 @@ struct AppShellTests {
         #expect(!account.takePlanNotice())
         fixture.transport.addResponse(.init(statusCode: 401, body: Data()), for: endpoint)
         await model.checkProvider(entry)
-        #expect(badge.label == "Entre com o ChatGPT")
-        #expect(model.connectionError(for: entry.id) == "Entre de novo com o ChatGPT.")
+        #expect(badge.label == appText("Entre com o ChatGPT", "Sign In with ChatGPT"))
+        #expect(model.connectionError(for: entry.id) == appText("Entre de novo com o ChatGPT.", "Sign in with ChatGPT again."))
     }
 
     @Test func chatGPTBadgeAsksToSignInAfterExternal401OrInvalidGrant() async throws {
@@ -1837,7 +1867,7 @@ struct AppShellTests {
         await model.checkProvider(entry)
         let badge = ProviderBadge(model: model, entry: entry)
         #expect(model.connectionStatuses[entry.id]?.state == .verified)
-        #expect(badge.label == "Conectado como ana@example.com")
+        #expect(badge.label == appText("Conectado como ana@example.com", "Connected as ana@example.com"))
 
         // Simulate a 401 coming from a generator (not from checkProvider): tokens stay in Keychain
         // marked rejected, so the last persisted status is still `.verified`.
@@ -1847,16 +1877,16 @@ struct AppShellTests {
         await model.refreshConnectionStatuses()
         #expect(model.connectionStatuses[entry.id]?.state == .verified)
         #expect(!model.chatGPT.isConnected)
-        #expect(badge.label == "Entre com o ChatGPT")
+        #expect(badge.label == appText("Entre com o ChatGPT", "Sign In with ChatGPT"))
 
         // Simulate `invalid_grant` removing the session while status is still `.verified`.
         try await fixture.connectChatGPT()
         await model.refreshConnectionStatuses()
-        #expect(badge.label == "Conectado como ana@example.com")
+        #expect(badge.label == appText("Conectado como ana@example.com", "Connected as ana@example.com"))
         try await fixture.secrets.removeSecret(for: ChatGPTSecretStoreAdapter.ref(for: .session))
         await model.refreshConnectionStatuses()
         #expect(!model.chatGPT.isConnected)
-        #expect(badge.label == "Entre com o ChatGPT")
+        #expect(badge.label == appText("Entre com o ChatGPT", "Sign In with ChatGPT"))
     }
 
     @Test func chatGPTListsBeforeSavingAndPreservesTheAccountAndCatalogOrder() async throws {
@@ -2126,7 +2156,7 @@ struct AppShellPanelTests {
         let valid = try shortcutEvent(.keyDown, .option, 0x31)
         #expect(recorder.consume(valid))
         await recorder.settle()
-        #expect(recorder.editorWarning == "Esse atalho já está em uso por outro app")
+        #expect(recorder.editorWarning == appText("Esse atalho já está em uso por outro app", "Another app is already using that shortcut"))
     }
 
     @Test func shortcutKeycapsShowEachLivePressWithReducedMotion() throws {
@@ -2213,7 +2243,7 @@ struct AppShellPanelTests {
         defer { fixture.clean() }
         try await fixture.reachProviders()
         let model = fixture.model
-        let kind = try #require(model.newProviderChoices.first { $0.rawValue == "ChatGPT (seu plano)" })
+        let kind = try #require(model.newProviderChoices.first { $0.rawValue == appText("ChatGPT (seu plano)", "ChatGPT (your plan)") })
         let entry = try model.newProvider(kind, title: "", address: "", name: ConfiguredProvider.defaultChatGPTModel)
         #expect(entry.type == .chatGPTSubscription && entry.functionGroup == .text)
         let selection = ProviderSelection()

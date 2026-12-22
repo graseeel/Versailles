@@ -9,21 +9,21 @@ public enum PillTheme: String, CaseIterable, Codable, Hashable, Sendable {
     /// Soft translucent light surface.
     case light
 
-    /// Short Portuguese label shown in Ajustes.
+    /// Short label shown in Settings, in the system language.
     public var titlePtBR: String {
         switch self {
         case .liquidGlass: "Liquid Glass"
-        case .dark: "Escuro"
-        case .light: "Claro"
+        case .dark: appText("Escuro", "Dark")
+        case .light: appText("Claro", "Light")
         }
     }
 
-    /// Brief Portuguese description shown in Ajustes.
+    /// Brief description shown in Settings, in the person's language.
     public var summaryPtBR: String {
         switch self {
-        case .liquidGlass: "Transparente, igual ao vidro da tela inicial (padrão)."
-        case .dark: "Azul-escuro clássico."
-        case .light: "Claro suave, com transparência discreta."
+        case .liquidGlass: appText("Transparente, igual ao vidro da tela inicial (padrão).", "Transparent, like the glass on the welcome screen (default).")
+        case .dark: appText("Azul-escuro clássico.", "Classic dark blue.")
+        case .light: appText("Claro suave, com transparência discreta.", "Soft and light, with subtle transparency.")
         }
     }
 }

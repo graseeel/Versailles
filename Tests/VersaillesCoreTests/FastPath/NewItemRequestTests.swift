@@ -316,7 +316,7 @@ struct NewItemRequestTests {
         #expect(creation.first?.application?.bundleID == "com.apple.iWork.Pages")
         #expect(creation.first?.requiresFrontmostApplication == true)
         #expect(creation.first.flatMap { LiveSpeechRequest.doneSummary(clause: $0.clause, application: $0.application) }
-            == "Criei um item novo")
+            == localizedText("Criei um item novo", "Created a new item"))
     }
 
     @Test func whileSpeakingAHyphenatedEmailAndLeadInAreClassifiedAsNewItem() {
@@ -338,7 +338,7 @@ struct NewItemRequestTests {
         let emailCreation = emailCoordinator.poll()
         #expect(emailCreation.first?.clause.rawValue == "newItem")
         #expect(emailCreation.first.flatMap { LiveSpeechRequest.doneSummary(clause: $0.clause, application: $0.application) }
-            == "Criei um item novo")
+            == localizedText("Criei um item novo", "Created a new item"))
 
         // Polite lead-in before creating verb
         var leadInCoordinator = LiveSpeechCoordinator(fastPath: engine, now: { clock.instant })

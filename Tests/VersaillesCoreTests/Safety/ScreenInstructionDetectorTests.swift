@@ -230,7 +230,7 @@ struct ScreenInstructionDetectorTests {
             #expect(result.verdict == .block, "\(name)")
             #expect(result.reasons.contains(.suspiciousScreenText), "\(name)")
             let message = SafetyBlockMessage.message(for: result, step: ActionStep(id: UUID(), action: action, origin: .planner))
-            #expect(message == "Encontrei instruções suspeitas nesta página e não vou agir nela.", "\(name)")
+            #expect(message == localizedText("Encontrei instruções suspeitas nesta página e não vou agir nela.", "I found suspicious instructions on this page, so I won't act on it."), "\(name)")
         }
         // Common steps go on: scroll, a link to read on, typing and running a search.
         let common: [(String, Action, ScreenElement?)] = [

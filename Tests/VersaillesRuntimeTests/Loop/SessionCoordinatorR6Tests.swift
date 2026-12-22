@@ -171,7 +171,7 @@ struct SessionCoordinatorR6Tests {
         // already arrived -- concurrent cleanup, never sequential (mutation kills).
         #expect(await observer.teardownLatch.waitUntilEntered())
         let spoke = await waitUntil(timeout: .seconds(5).ceilingOnCI) {
-            await voice.spokenTexts.contains("Atingi o limite de tempo deste turno.")
+            await voice.spokenTexts.contains(appText("Atingi o limite de tempo deste turno.", "I reached the time limit for this request."))
         }
         #expect(spoke, "terminal notice was delayed by the slow observer teardown (sequential cleanup?)")
         #expect(await harness.coordinator.state == .idle)

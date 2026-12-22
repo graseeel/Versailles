@@ -422,7 +422,8 @@ public struct SessionAssembly: Sendable {
         }
         let before = await journal.entries().map(\.id)
         let now = Date()
-        let transcript = Transcript(id: UUID(), text: command, isFinal: true, locale: "pt-BR",
+        let portuguese = command == OnboardingStrings.demoCommand(locale: .ptBR)
+        let transcript = Transcript(id: UUID(), text: command, isFinal: true, locale: portuguese ? "pt-BR" : "en-US",
                                     startedAt: now, updatedAt: now, providerID: "local-demo")
         let completed = await TurnCompletion.run(transcript, using: session)
         let newEntries = await journal.entries().filter { !before.contains($0.id) }

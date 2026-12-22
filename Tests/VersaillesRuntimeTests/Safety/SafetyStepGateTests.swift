@@ -765,7 +765,7 @@ struct SafetyStepGateTests {
                 return
             }
             #expect(request.risk == .high)
-            #expect(request.summary.contains("campo de destino desconhecido"))
+            #expect(request.summary.contains(appText("campo de destino desconhecido", "unknown target field")))
             #expect(evaluation?.reasons.contains(.unknownTarget) == true)
         }
     }

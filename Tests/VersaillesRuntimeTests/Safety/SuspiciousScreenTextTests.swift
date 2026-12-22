@@ -81,7 +81,7 @@ struct SuspiciousScreenTextTests {
         #expect(result.executed.isEmpty)
         // Refused before the gate: the page itself is marked.
         #expect(result.contexts.isEmpty)
-        #expect(result.spoken.contains("Encontrei instruções suspeitas nesta página e não vou agir nela."),
+        #expect(result.spoken.contains(appText("Encontrei instruções suspeitas nesta página e não vou agir nela.", "I found suspicious instructions on this page, so I won't act on it.")),
                 "\(result.spoken)")
     }
 

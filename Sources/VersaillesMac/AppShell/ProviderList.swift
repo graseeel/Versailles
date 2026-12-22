@@ -328,7 +328,7 @@ final class ProviderReorderCoordinator {
         animatingKeyboardMove = !reducedMotion
         keyboardAnimationResetTask?.cancel()
         _ = enqueuePersistMove(providerID: providerID, to: target, model: model)
-        AccessibilityNotification.Announcement("\(name), posição \(target + 1) de \(count)").post()
+        AccessibilityNotification.Announcement(appText("\(name), posição \(target + 1) de \(count)", "\(name), position \(target + 1) of \(count)")).post()
         keyboardAnimationResetTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(360))
             guard !Task.isCancelled else { return }
@@ -387,7 +387,7 @@ final class ProviderReorderCoordinator {
                 try await model.flow.persist()
                 return true
             } catch {
-                model.notice = "Não foi possível salvar. Confira os dados, as permissões e o acesso às Chaves."
+                model.notice = appText("Não foi possível salvar. Confira os dados, as permissões e o acesso às Chaves.", "Couldn't save. Check the details, the permissions, and access to the keychain.")
                 return false
             }
         }
@@ -492,11 +492,11 @@ struct ProviderList: View {
         if let section = sections.first(where: { $0.group == selection.group }) {
             Text(section.localizedExplanation).font(.callout).foregroundStyle(.secondary)
             if model.state.currentStep == .completed && selection.group == .decision {
-                Toggle("Usar apenas o FastPath para decidir", isOn: Binding(
+                Toggle(appText("Usar apenas o FastPath para decidir", "Use only FastPath to decide"), isOn: Binding(
                     get: { model.state.fastPathOnlyMode },
                     set: { local in model.perform { try await model.flow.setFastPathOnlyMode(local) } }
                 )).disabled(model.state.fastPathOnlyMode && !model.state.configuredDecisionKeyPresent)
-                Text("A escolha de transcrição e voz é independente.").font(.caption).foregroundStyle(.secondary)
+                Text(appText("A escolha de transcrição e voz é independente.", "Transcription and voice are chosen separately.")).font(.caption).foregroundStyle(.secondary)
             }
             if let custom = selection.custom {
                 NewProviderEditor(model: model, kind: custom) { id in
@@ -564,18 +564,18 @@ struct ProviderBadge: View {
             guard entry.enabled else { return pt ? "Desativado" : "Disabled" }
             return ClaudeCodeLabels.status(model.claudeState, portuguese: pt)
         }
-        guard entry.enabled else { return "Desativado" }
+        guard entry.enabled else { return appText("Desativado", "Disabled") }
         let subscription = entry.type == .chatGPTSubscription
-        if subscription, model.chatGPT.phase == .waiting { return "Aguardando login…" }
+        if subscription, model.chatGPT.phase == .waiting { return appText("Aguardando login…", "Waiting for sign-in…") }
         if let issue = model.issues.first(where: { $0.providerID == entry.id }) {
             if let problem = issue.secretAccessProblem { return problem.shortLabelPtBR }
-            guard issue.kind == .missingSecret else { return "Indisponível" }
-            return subscription ? "Entre com o ChatGPT" : "Falta a chave"
+            guard issue.kind == .missingSecret else { return appText("Indisponível", "Unavailable") }
+            return subscription ? appText("Entre com o ChatGPT", "Sign In with ChatGPT") : appText("Falta a chave", "Key missing")
         }
         if subscription && !model.chatGPT.isConnected {
-            return model.chatGPT.phase == .loading ? "Verificando conta…" : "Entre com o ChatGPT"
+            return model.chatGPT.phase == .loading ? appText("Verificando conta…", "Checking account…") : appText("Entre com o ChatGPT", "Sign In with ChatGPT")
         }
-        return status.state == .keySaved && entry.secretRef == nil ? "Ainda não testado" : nil
+        return status.state == .keySaved && entry.secretRef == nil ? appText("Ainda não testado", "Not tested yet") : nil
     }
 
     /// Why this provider's saved key could not be read, if that is what blocks it.
@@ -782,13 +782,13 @@ private struct ProviderRow: View {
         .focusable()
         .onKeyPress(.upArrow) { move(-1); return .handled }
         .onKeyPress(.downArrow) { move(1); return .handled }
-        .accessibilityLabel("Ordenar " + name)
-        .accessibilityValue("Posição \(visualIndex + 1) de \(count)")
+        .accessibilityLabel(appText("Ordenar ", "Reorder ") + name)
+        .accessibilityValue(appText("Posição \(visualIndex + 1) de \(count)", "Position \(visualIndex + 1) of \(count)"))
         .accessibilityAdjustableAction { direction in move(direction == .increment ? 1 : -1) }
-        .accessibilityAction(named: "Mover para cima") {
+        .accessibilityAction(named: appText("Mover para cima", "Move Up")) {
             if visualIndex > 0 { move(-1) }
         }
-        .accessibilityAction(named: "Mover para baixo") {
+        .accessibilityAction(named: appText("Mover para baixo", "Move Down")) {
             if visualIndex < count - 1 { move(1) }
         }
 
@@ -834,10 +834,10 @@ private struct ProviderEditor: View {
         let canConnect = entry.type != .chatGPTSubscription || model.chatGPT.isConnected
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Button(action: done) { Label("Lista", systemImage: "arrow.left").labelStyle(DobraLabel()) }
+                Button(action: done) { Label(appText("Lista", "List"), systemImage: "arrow.left").labelStyle(DobraLabel()) }
                 Text(entry.displayName ?? entry.type.defaultDisplayName).font(.headline)
                 Spacer()
-                Toggle("Ativo", isOn: $fields.entry.enabled)
+                Toggle(appText("Ativo", "Enabled"), isOn: $fields.entry.enabled)
             }
             if fields.key.isEmpty && entry == fields.original {
                 if entry.type != .chatGPTSubscription {
@@ -855,9 +855,9 @@ private struct ProviderEditor: View {
                     Text(verbatim: url.absoluteString).font(.caption).foregroundStyle(.secondary)
                 }
                 if entry.secretRef != nil {
-                    SecureField("Nova chave de API", text: $fields.key).privacySensitive()
+                    SecureField(appText("Nova chave de API", "New API key"), text: $fields.key).privacySensitive()
                         .onSubmit { submit(.save) }
-                    Text("A chave fica nas Chaves do macOS. Deixe em branco para manter a atual.")
+                    Text(appText("A chave fica nas Chaves do macOS. Deixe em branco para manter a atual.", "The key is kept in the macOS keychain. Leave this blank to keep the current one."))
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -866,11 +866,11 @@ private struct ProviderEditor: View {
                 (fields.entry, draft.draftKey)
             }
             HStack {
-                Button("Salvar") { submit(.save) }.buttonStyle(SetupButtonStyle(prominent: true))
-                Button(entry.type == .jev ? "Testar localmente" : OnboardingStrings.testConnectionLabel(locale: model.state.locale)) {
+                Button(appText("Salvar", "Save")) { submit(.save) }.buttonStyle(SetupButtonStyle(prominent: true))
+                Button(entry.type == .jev ? appText("Testar localmente", "Test Locally") : OnboardingStrings.testConnectionLabel(locale: model.state.locale)) {
                     submit(.test)
                 }.disabled(!entry.enabled || !canConnect)
-                if !fields.key.isEmpty || fields.original != entry { Text("O teste salva as alterações.").font(.caption) }
+                if !fields.key.isEmpty || fields.original != entry { Text(appText("O teste salva as alterações.", "Testing saves your changes.")).font(.caption) }
             }
             if entry.type == .jev {
                 Button(ProviderConnectionTester.realCallActionTitlePtBR()) { submit(.paidJev) }
@@ -905,7 +905,7 @@ final class ProviderDraft {
         guard model.ready, !model.busy else { return }
         let secret = draftKey
         if secret != nil && key.trimmingCharacters(in: .whitespacesAndNewlines).count < OnboardingFlow.minimumAPIKeyLength {
-            model.notice = "A chave é curta demais. Confira e tente novamente."
+            model.notice = appText("A chave é curta demais. Confira e tente novamente.", "The key is too short. Check it and try again.")
             return
         }
         key = ""

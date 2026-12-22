@@ -32,7 +32,11 @@ public struct MicrophoneCircumstances: Equatable, Sendable {
     public var otherAppMayHoldInput: Bool { !lidDisconnectsInput && otherAppUsesInput == true }
 
     /// The sentence the pill showed before this cause was known, kept for every other failure.
-    public static let genericFailure = "Não foi possível abrir o microfone."
+    public static var genericFailure: String { genericFailure(in: Locale.preferredLanguages) }
+
+    static func genericFailure(in languages: [String]) -> String {
+        appText("Não foi possível abrir o microfone.", "Couldn't open the microphone.", preferredLanguages: languages)
+    }
 
     /// The closed lid is what keeps the microphone off.
     public var lidDisconnectsInput: Bool { lidClosed == true && defaultInputIsBuiltIn == true }
@@ -51,7 +55,7 @@ public struct MicrophoneCircumstances: Equatable, Sendable {
                 ? "Outro app pode estar usando o microfone."
                 : "Another app may be using the microphone."
         }
-        guard lidDisconnectsInput else { return Self.genericFailure }
+        guard lidDisconnectsInput else { return Self.genericFailure(in: preferredLanguages) }
         return SpokenMessages.isPortuguese(preferredLanguages)
             ? "Microfone desligado com a tampa fechada. Toque no atalho para digitar."
             : "Microphone is off while the lid is closed. Tap the shortcut to type."

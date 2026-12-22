@@ -35,7 +35,7 @@ import VersaillesRuntime
 
     private static let openingAnnouncements: Set<String> = [
         InvocationConfiguration.Announcements.unifiedReady, InvocationConfiguration.Announcements.voiceOnlyReady,
-        InvocationConfiguration.Announcements.textOnlyReady, "Pode falar",
+        InvocationConfiguration.Announcements.textOnlyReady, HeldAnswer.speakNow,
     ]
 
     /// A partial or the final of the words being said.

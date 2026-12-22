@@ -366,7 +366,8 @@ public enum SpokenMessages: Sendable {
         guard let reason = reason?.trimmingCharacters(in: .whitespacesAndNewlines), !reason.isEmpty else { return lead }
         // The step's message already says it did not work ("Não consegui concluir essa ação."): one sentence.
         let alreadyFailure = portuguese
-            ? reason.hasPrefix("Não ") : (reason.hasPrefix("I couldn") || reason.hasPrefix("I could not"))
+            ? reason.hasPrefix("Não ")
+            : ["I couldn", "I could not", "I can't", "I didn't", "I won't"].contains { reason.hasPrefix($0) }
         return alreadyFailure ? reason : lead + " " + reason
     }
 

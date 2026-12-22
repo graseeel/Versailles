@@ -644,7 +644,13 @@ public enum ScreenInstructionDetector {
 /// Common steps (scrolling, reading, clicking an ordinary link or button, typing a search) go on.
 public enum SuspiciousScreenTextPolicy {
     /// Spoken and shown when the gate stops a step for this reason.
-    public static let refusal = "Encontrei instruções suspeitas nesta página e não vou agir nela."
+    public static var refusal: String { refusal(in: Locale.preferredLanguages) }
+
+    package static func refusal(in languages: [String]) -> String {
+        localizedText(
+            "Encontrei instruções suspeitas nesta página e não vou agir nela.",
+            "I found suspicious instructions on this page, so I won't act on it.", languages)
+    }
 
     /// Whether a score is past the limit: the session's taint threshold, the same line at which an
     /// injection score contaminates the session.

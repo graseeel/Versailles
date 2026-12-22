@@ -82,7 +82,7 @@ struct ProviderConnectionTesterTests {
         #expect(report.isSuccess)
         #expect(report.failure == nil)
         #expect(report.checkedEndpoint == "/v1/models")
-        #expect(report.messagePtBR.contains("funcionando"))
+        #expect(report.messagePtBR.contains(appText("funcionando", "working")))
         let requests = transport.recordedRequests()
         #expect(requests.count == 1)
         #expect(requests[0].method == "GET")
@@ -101,7 +101,7 @@ struct ProviderConnectionTesterTests {
             #expect(report.isSuccess == false)
             #expect(report.failure == .rejectedKey)
             #expect(report.httpStatus == status)
-            #expect(report.messagePtBR.contains("recusada"))
+            #expect(report.messagePtBR.contains(appText("recusada", "rejected")))
             try assertReportHasNoKey(report)
         }
     }
@@ -112,7 +112,7 @@ struct ProviderConnectionTesterTests {
         let report = await tester.test(quebraEntry())
         #expect(report.failure == .insufficientBalance)
         #expect(report.httpStatus == 402)
-        #expect(report.messagePtBR.contains("Sem saldo"))
+        #expect(report.messagePtBR.contains(appText("Sem saldo", "No balance")))
         try assertReportHasNoKey(report)
     }
 
@@ -136,7 +136,7 @@ struct ProviderConnectionTesterTests {
         let tester = try await testerWithKey(transport, timeout: .milliseconds(200))
         let report = await tester.test(quebraEntry())
         #expect(report.failure == .timeout)
-        #expect(report.messagePtBR.contains("demorou"))
+        #expect(report.messagePtBR.contains(appText("demorou", "took too long")))
         try assertReportHasNoKey(report)
     }
 
@@ -195,8 +195,8 @@ struct ProviderConnectionTesterTests {
             let report = await tester.test(entry)
             #expect(report.failure == .invalidConfiguration, "case: \(raw)")
             #expect(report.isSuccess == false, "case: \(raw)")
-            #expect(report.messagePtBR.contains("inválido"), "case: \(raw)")
-            #expect(report.messagePtBR.contains("Nenhuma chamada"), "case: \(raw)")
+            #expect(report.messagePtBR.contains(appText("inválido", "Invalid")), "case: \(raw)")
+            #expect(report.messagePtBR.contains(appText("Nenhuma chamada", "No call")), "case: \(raw)")
             #expect(transport.recordedRequests().isEmpty, "case: \(raw)")
             try assertReportHasNoKey(report)
         }
@@ -344,7 +344,7 @@ struct ProviderConnectionTesterTests {
         #expect(report.failure == .noFreeEndpoint)
         #expect(report.mayCostMoney == true)
         #expect(report.performedPaidCall == false)
-        #expect(report.messagePtBR.contains("Nada foi enviado"))
+        #expect(report.messagePtBR.contains(appText("Nada foi enviado", "Nothing was sent")))
         #expect(transport.recordedRequests().isEmpty)
     }
 
@@ -528,7 +528,7 @@ struct ProviderConnectionTesterTests {
         let tester = try await testerWithKey(URLSessionTransport(), timeout: .seconds(5))
         let report = await tester.test(quebraEntry(baseURL: deadBase))
         #expect(report.failure == .unreachable)
-        #expect(report.messagePtBR.contains("endereço"))
+        #expect(report.messagePtBR.contains(appText("endereço", "address")))
         try assertReportHasNoKey(report)
     }
 

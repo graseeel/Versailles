@@ -122,7 +122,7 @@ struct ChainedStepsTests {
         await run(harness)
         await reading.open()
         #expect(await waitUntil {
-            await harness.overlay.states.contains { $0.0 == .error && $0.1?.contains("observar") == true }
+            await harness.overlay.states.contains { $0.0 == .error && $0.1?.contains(appText("observar", "read the screen")) == true }
         })
         await harness.coordinator.stop()
     }

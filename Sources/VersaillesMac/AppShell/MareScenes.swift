@@ -1,4 +1,5 @@
 import SwiftUI
+import VersaillesRuntime
 
 /// The entire scene is local artwork. No event reaches Calendar.
 struct CalendarDemo: View {
@@ -15,7 +16,7 @@ struct CalendarDemo: View {
             clock.rotationEffect(.degrees(9)).offset(x: 98, y: 58)
             HStack(spacing: 8) {
                 DobraRibbon()
-                Text("Mude para sexta, às 10h").font(.system(size: 15, weight: .medium))
+                Text(SceneText.request).font(.system(size: 15, weight: .medium))
             }
             .foregroundStyle(.white)
             .padding(.leading, 12).padding(.trailing, 19).padding(.vertical, 9)
@@ -29,7 +30,7 @@ struct CalendarDemo: View {
         .frame(width: 391, height: 348)
         .rotation3DEffect(.degrees(reduced ? 0 : (scene.pointer.x / 864 - 0.5) * 13), axis: (0, 1, 0))
         .rotation3DEffect(.degrees(reduced ? 0 : (0.5 - scene.pointer.y / 554) * 11), axis: (1, 0, 0))
-        .accessibilityElement().accessibilityLabel("O cursor muda a data de quinta para sexta, às dez horas.")
+        .accessibilityElement().accessibilityLabel(SceneText.dateMoved)
         .task(id: playing) {
             guard playing && !finished && !reduced else { return }
             do {
@@ -50,8 +51,8 @@ struct CalendarDemo: View {
                     .overlay(RoundedRectangle(cornerRadius: 31).strokeBorder(.gray.opacity(0.35)))
                     .offset(x: CGFloat(4 - i), y: CGFloat(4 - i) * 3.5)
             }
-            sheet("SEX", 19)
-            sheet("QUI", 18)
+            sheet(SceneText.friday, 19)
+            sheet(SceneText.thursday, 18)
                 .rotation3DEffect(.degrees(flipped || reduced ? -112 : 0), axis: (1, 0, 0), anchor: .top)
                 .opacity(flipped || reduced ? 0 : 1)
             HStack(spacing: 94) {
@@ -143,7 +144,7 @@ struct CalculatorDemo: View {
                         y: target < 0 ? 239 : 112 + CGFloat(target / 4) * 52)
         }
         .rotationEffect(.degrees(-5)).frame(maxWidth: .infinity, minHeight: 354)
-        .accessibilityElement().accessibilityLabel(success ? "Calculadora aberta. Seis vezes sete é quarenta e dois." : "Calculadora")
+        .accessibilityElement().accessibilityLabel(success ? SceneText.calculatorOpen : SceneText.calculator)
         .task(id: success && playing) {
             guard success, playing, !reduced, count < 4 else { return }
             do {
@@ -175,4 +176,14 @@ struct CompletionDemo: View {
                 withAnimation(reduced ? nil : .spring(response: 0.59, dampingFraction: 0.72)) { shown = true }
             }.accessibilityHidden(true)
     }
+}
+
+/// Read once: the scenes redraw while they move.
+private enum SceneText {
+    static let request = appText("Mude para sexta, às 10h", "Move it to Friday at 10")
+    static let dateMoved = appText("O cursor muda a data de quinta para sexta, às dez horas.", "The pointer moves the date from Thursday to Friday at ten o'clock.")
+    static let friday = appText("SEX", "FRI")
+    static let thursday = appText("QUI", "THU")
+    static let calculatorOpen = appText("Calculadora aberta. Seis vezes sete é quarenta e dois.", "Calculator open. Six times seven is forty-two.")
+    static let calculator = appText("Calculadora", "Calculator")
 }

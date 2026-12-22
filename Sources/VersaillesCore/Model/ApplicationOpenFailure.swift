@@ -4,7 +4,7 @@ import Foundation
 ///
 /// The executor and the macOS adapter report failures as technical English strings. Those never
 /// reach the pill: `userMessage(appName:reason:)` turns the ones about opening an app into a short,
-/// clear sentence in Portuguese, so a failed "abre o <app>" says what happened.
+/// clear sentence in the person's language, so a failed "abre o <app>" says what happened.
 public enum ApplicationOpenFailure: Sendable {
     public static let notFoundPrefix = "Application not found: "
     public static let unresolvedPrefix = "Application identity is unresolved or ambiguous: "
@@ -17,14 +17,22 @@ public enum ApplicationOpenFailure: Sendable {
     }
 
     /// The pill sentence for a failed `.openApplication` step, or nil when `reason` is about something else.
-    public static func userMessage(appName: String, reason: String) -> String? {
+    public static func userMessage(
+        appName: String, reason: String, preferredLanguages languages: [String] = Locale.preferredLanguages
+    ) -> String? {
         let name = appName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let label = name.isEmpty ? "esse app" : "o app \(name)"
         if reason.hasPrefix(notFoundPrefix) || reason.hasPrefix(unresolvedPrefix) {
-            return name.isEmpty ? "Não achei esse app." : "Não achei o app \(name)."
+            return name.isEmpty
+                ? localizedText("Não achei esse app.", "I couldn't find that app.", languages)
+                : localizedText("Não achei o app \(name).", "I couldn't find the app \(name).", languages)
         }
         if reason.hasPrefix(launchFailedPrefix) {
-            return "Achei \(label), mas o macOS não deixou abrir."
+            return name.isEmpty
+                ? localizedText(
+                    "Achei esse app, mas o macOS não deixou abrir.", "I found that app, but macOS didn't let it open.", languages)
+                : localizedText(
+                    "Achei o app \(name), mas o macOS não deixou abrir.",
+                    "I found the app \(name), but macOS didn't let it open.", languages)
         }
         return nil
     }

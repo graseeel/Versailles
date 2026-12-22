@@ -101,8 +101,10 @@ public enum WakeSettingsText {
 
     /// One sentence under the switch when the listening is on and cannot run.
     public static func unavailable(
-        _ reason: WakeUnavailability, preferredLanguages: [String] = Locale.preferredLanguages
+        _ reason: WakeUnavailability, preferredLanguages: [String] = Locale.preferredLanguages,
+        locale: String = WakeSettings.recognizerLocale()
     ) -> String {
+        let hearsPortuguese = locale.hasPrefix("pt")
         switch reason {
         case .microphonePermission:
             return pick(
@@ -111,16 +113,16 @@ public enum WakeSettingsText {
                 preferredLanguages
             )
         case .speechModelNotInstalled:
-            // Choosing the Apple voice above installs the Portuguese model; the English one has no such button.
+            // Choosing the Apple voice above installs the model of the speech language.
             return pick(
-                "Ainda não posso ouvir: falta o modelo de voz da Apple em português, que é instalado ao escolher a voz da Apple acima.",
-                "I can’t listen yet: Apple’s English speech model is not installed on this Mac.",
+                "Ainda não posso ouvir: falta o modelo de voz da Apple em \(hearsPortuguese ? "português" : "inglês"), que é instalado ao escolher a voz da Apple acima.",
+                "I can’t listen yet: Apple’s \(hearsPortuguese ? "Portuguese" : "English") speech model is missing; choosing the Apple voice above installs it.",
                 preferredLanguages
             )
         case .languageNotSupported:
             return pick(
-                "Não posso ouvir: a voz da Apple não oferece português neste Mac.",
-                "I can’t listen: Apple’s speech recognition does not offer English on this Mac.",
+                "Não posso ouvir: a voz da Apple não oferece \(hearsPortuguese ? "português" : "inglês") neste Mac.",
+                "I can’t listen: Apple’s speech recognition does not offer \(hearsPortuguese ? "Portuguese" : "English") on this Mac.",
                 preferredLanguages
             )
         case .requiresNewerSystem:

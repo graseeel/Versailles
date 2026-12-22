@@ -1,13 +1,14 @@
 import Testing
+import VersaillesRuntime
 @testable import VersaillesMac
 
 @Suite("DemoFailurePresentation")
 struct DemoFailurePresentationTests {
-    @Test func everyFailureHasDistinctActionablePortugueseMessage() {
-        #expect(DemoFailurePresentation.missingShortcut.contains("Salve o atalho"))
-        #expect(DemoFailurePresentation.missingPermissions.contains("Ajustes do Sistema"))
-        #expect(DemoFailurePresentation.message(for: .actionDidNotRun)?.hasPrefix("A ação não rodou.") == true)
-        #expect(DemoFailurePresentation.message(for: .actionFailed)?.hasPrefix("A ação rodou, mas a Calculadora não abriu.") == true)
+    @Test func everyFailureHasDistinctActionableMessage() {
+        #expect(DemoFailurePresentation.missingShortcut.contains(appText("Salve o atalho", "Save the shortcut")))
+        #expect(DemoFailurePresentation.missingPermissions.contains(appText("Ajustes do Sistema", "System Settings")))
+        #expect(DemoFailurePresentation.message(for: .actionDidNotRun)?.hasPrefix(appText("A ação não rodou.", "The action didn't run.")) == true)
+        #expect(DemoFailurePresentation.message(for: .actionFailed)?.hasPrefix(appText("A ação rodou, mas a Calculadora não abriu.", "The action ran, but Calculator didn't open.")) == true)
         #expect(DemoFailurePresentation.message(for: .succeeded) == nil)
     }
 

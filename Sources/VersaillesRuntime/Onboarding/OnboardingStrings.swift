@@ -6,6 +6,11 @@ import VersaillesPlatform
 public enum OnboardingLocale: String, CaseIterable, Hashable, Codable, Sendable {
     case ptBR = "pt-BR"
     case en = "en"
+
+    /// The language of this Mac, by the rule of `appText`.
+    public static func system(preferredLanguages: [String] = Locale.preferredLanguages) -> OnboardingLocale {
+        appText("pt-BR", "en", preferredLanguages: preferredLanguages) == "en" ? .en : .ptBR
+    }
 }
 
 /// Short, jargon-free localized strings for the onboarding flow (consumed by the UI layer).
@@ -79,11 +84,11 @@ public enum OnboardingStrings: Sendable {
     public static func primaryActionLabel(_ step: OnboardingStep, locale: OnboardingLocale) -> String {
         switch (step, locale) {
         case (.welcome, .ptBR): return "Começar"
-        case (.welcome, .en): return "Get started"
+        case (.welcome, .en): return "Get Started"
         case (.permissions, .ptBR): return "Continuar"
         case (.permissions, .en): return "Continue"
         case (.voice, .ptBR): return "Salvar voz"
-        case (.voice, .en): return "Save voice"
+        case (.voice, .en): return "Save Voice"
         case (.providers, .ptBR): return "Continuar"
         case (.providers, .en): return "Continue"
         case (.shortcutAndDemo, .ptBR): return "Concluir"
@@ -96,11 +101,11 @@ public enum OnboardingStrings: Sendable {
     public static func skipActionLabel(_ step: OnboardingStep, locale: OnboardingLocale) -> String? {
         switch (step, locale) {
         case (.voice, .ptBR): return "Pular por enquanto"
-        case (.voice, .en): return "Skip for now"
+        case (.voice, .en): return "Skip for Now"
         case (.providers, .ptBR): return "Usar só modo local"
-        case (.providers, .en): return "Use local-only mode"
+        case (.providers, .en): return "Use Local-Only Mode"
         case (.shortcutAndDemo, .ptBR): return "Pular teste"
-        case (.shortcutAndDemo, .en): return "Skip test"
+        case (.shortcutAndDemo, .en): return "Skip Test"
         default: return nil
         }
     }
@@ -110,7 +115,7 @@ public enum OnboardingStrings: Sendable {
         case (.accessibility, .ptBR): return "Acessibilidade"
         case (.accessibility, .en): return "Accessibility"
         case (.screenRecording, .ptBR): return "Gravação de Tela"
-        case (.screenRecording, .en): return "Screen Recording"
+        case (.screenRecording, .en): return "Screen & System Audio Recording"
         case (.inputMonitoring, .ptBR): return "Monitoramento de Entrada"
         case (.inputMonitoring, .en): return "Input Monitoring"
         case (.microphone, .ptBR): return "Microfone"
@@ -169,14 +174,14 @@ public enum OnboardingStrings: Sendable {
     public static func testConnectionWithRealCallLabel(locale: OnboardingLocale) -> String {
         switch locale {
         case .ptBR: return "Testar com chamada real (pode custar centavos)"
-        case .en: return "Test with a real call (may cost a few cents)"
+        case .en: return "Test with a Real Call (May Cost a Few Cents)"
         }
     }
 
     public static func testConnectionLabel(locale: OnboardingLocale) -> String {
         switch locale {
         case .ptBR: return "Testar conexão"
-        case .en: return "Test connection"
+        case .en: return "Test Connection"
         }
     }
 

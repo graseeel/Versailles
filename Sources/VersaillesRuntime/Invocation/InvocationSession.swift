@@ -108,9 +108,9 @@ public struct InvocationConfiguration: Hashable, Sendable {
 
     /// Screen-reader announcement strings for opening states.
     public enum Announcements {
-        public static let unifiedReady = "Pronto. Fale ou digite."
-        public static let voiceOnlyReady = "Pronto. Fale."
-        public static let textOnlyReady = "Pronto. Digite."
+        public static let unifiedReady = appText("Pronto. Fale ou digite.", "Ready. Speak or type.")
+        public static let voiceOnlyReady = appText("Pronto. Fale.", "Ready. Speak.")
+        public static let textOnlyReady = appText("Pronto. Digite.", "Ready. Type.")
     }
 
     public var mode: InvocationMode

@@ -328,12 +328,10 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
             }
 
             let capturedAt = Date()
-            let traversal = traverse(
-                root: root,
-                query: query,
-                focused: focused,
-                attributes: attributes
-            )
+            let (named, traversal) = Self.nameThenTree(
+                budget: budget,
+                name: { rootWindow.flatMap { attributes.string($0, "AXTitle") } },
+                tree: { traverse(root: root, query: query, focused: focused, attributes: attributes) })
             let pruneResult = AccessibilityTreePruner.prune(
                 drafts: traversal.drafts,
                 query: query,
@@ -346,19 +344,13 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
             let floatingElements = AccessibilityTreePruner.prune(
                 drafts: floating.map(\.draft), query: query, app: app, focusedID: nil
             ).elements
-            var windowTitle: String?
-            if budget.isExhausted() {
+            if named.cut || budget.isExhausted() {
                 truncated = true
-            } else {
-                windowTitle = rootWindow.flatMap { attributes.string($0, "AXTitle") }
-                if budget.isExhausted() {
-                    truncated = true
-                }
             }
 
             let snapshot = AccessibilitySnapshot(
                 app: app,
-                windowTitle: windowTitle,
+                windowTitle: named.title,
                 elements: pruneResult.elements + floatingElements,
                 capturedAt: capturedAt,
                 truncated: truncated,
@@ -1103,6 +1095,18 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         guard OwnProcessAccessibility.permitsRequest(to: handle, operation: operation) else {
             throw VersaillesError.unsupported("Accessibility \(operation) on Versailles' own UI is not allowed")
         }
+    }
+
+    /// The window's name and then its tree, in that order: a big page uses up the whole time budget, and a name
+    /// asked after it came back empty. `cut` when the budget ran out before or during the name.
+    static func nameThenTree<Tree>(
+        budget: AccessibilityTimeBudget, name: () -> String?, tree: () -> Tree
+    ) -> (named: (title: String?, cut: Bool), tree: Tree) {
+        var named: (title: String?, cut: Bool) = (nil, true)
+        if !budget.isExhausted() {
+            named = (name(), budget.isExhausted())
+        }
+        return (named, tree())
     }
 
     private func selectRootWindow(

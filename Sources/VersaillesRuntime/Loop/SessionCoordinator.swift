@@ -2178,7 +2178,8 @@ public actor SessionCoordinator {
             else { break }
         }
         guard canContinueGeneration(generation) else { return }
-        diagnose("play by name chosen=\(chosen == nil ? "no" : "yes") readings=\(readings)")
+        let why = chosen == nil ? " reason=\(watch.miss.rawValue)" : ""
+        diagnose("play by name chosen=\(chosen == nil ? "no" : "yes") readings=\(readings)\(why)")
         guard let chosen else {
             await handOffToPlanner(transcript: transcript, turnDeadline: turnDeadline, executedSteps: &executedSteps,
                                    generation: generation, note: PlayByName.resultsNote)
@@ -2206,13 +2207,10 @@ public actor SessionCoordinator {
                 generation: generation, wait: PlayByName.startWait)
             if !playing, canContinueGeneration(generation), await readScreenAnew(generation: generation),
                let snapshot = currentObservation?.snapshot {
-                // A video that did not start by itself: its own play button, once. Only on a page that is no
-                // longer the results.
-                let buttons = ScreenIntentResolver.buttons(in: snapshot.elements, named: ScreenControlVocabulary.play)
-                    .filter { $0.frame.map { $0.size.width > 0 && $0.size.height > 0 } == true }
-                if buttons.count == 1, snapshot.windowTitle != results?.windowTitle {
+                // A video that did not start by itself: its own play button, once, and only on its own page.
+                if let app = results?.app, let button = play.playButton(on: snapshot, pressed: chosen, in: app) {
                     let again = await runSingleStep(
-                        step(on: .performElementAction(buttons[0].id, name: "AXPress"), origin: .planner),
+                        step(on: .performElementAction(button.id, name: "AXPress"), origin: .planner),
                         turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation,
                         reobserveAfter: false)
                     guard await goesOn(after: again, generation: generation) else { return }

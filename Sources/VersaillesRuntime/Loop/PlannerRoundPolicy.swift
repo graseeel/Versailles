@@ -387,7 +387,7 @@ enum PlannerRoundPolicy {
             }
         case .control(.done):
             return "done"
-        case .control, .lineError:
+        case .control, .lineError, .answering:
             return nil
         }
     }
@@ -410,14 +410,14 @@ enum PlannerRoundPolicy {
                         switch step {
                         case .control(.done):
                             break reading
-                        case .control(.ask), .control(.cannot):
+                        case .control(.ask), .control(.cannot), .control(.answer):
                             continuation.yield(step)
                             continuation.finish()
                             return
                         case let .action(action):
                             if writesLongText(action.action) { answerWroteLongText = true }
                             continuation.yield(step)
-                        case .lineError:
+                        case .lineError, .answering:
                             continuation.yield(step)
                         }
                     }

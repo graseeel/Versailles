@@ -92,6 +92,7 @@ final class AppComposition {
         screen: ScreenCaptureKitSource(), accessibility: AXAccessibilityReader(),
         input: CGEventInputDriver(), applications: WorkspaceApplicationController(),
         microphone: microphone, speakers: EngineAudioOutput(), overlay: HumanOverlay(base: HeldSpeechOverlay(base: overlay,
+            answerTakesThePlace: { [weak self] in self?.invocation?.answerTakesThePlace() ?? false },
             absorb: { [weak self] state, detail in self?.invocation?.absorbSessionState(state, detail: detail) ?? false })),
         installedApplications: installedApplications,
         acceptsInput: { [weak overlay] event, point in
@@ -201,9 +202,13 @@ final class AppComposition {
         controller.windowChanged = { [weak self] until in
             guard let self else { return }
             guard let until else { openMicrophone.hide(); return }
-            openMicrophone.show(until: until, total: WakeSettings.load().followUpSeconds, belowPill: overlay.isPresenting)
+            openMicrophone.show(until: until, total: WakeSettings.load().followUpSeconds, belowPill: overlay.isPresenting,
+                                pillHeight: overlay.presentedHeight)
         }
-        overlay.dismissed = { [weak self] in self?.openMicrophone.pillDismissed() }
+        overlay.dismissed = { [weak self] in
+            self?.openMicrophone.pillDismissed()
+            self?.invocation?.answerLeft()
+        }
         wake = controller
         controller.apply(.load())
     }
@@ -311,6 +316,7 @@ final class AppComposition {
                     voice: watched,
                     coordinator: InvocationCoordinatorAdapter(session: current),
                     present: { [weak self] in
+                        self?.overlay.answerStepsAside()
                         self?.invocationWindow.show(
                             focus: !spoken,
                             onKey: { self?.invocation?.keyPressed() },
@@ -333,6 +339,7 @@ final class AppComposition {
                         await self?.voiceTest?.restoreFront?()
                     },
                     presentForVoice: { [weak self] in
+                        self?.overlay.answerStepsAside()
                         self?.invocationWindow.show(
                             focus: false,
                             onKey: { self?.invocation?.keyPressed() },
@@ -340,6 +347,7 @@ final class AppComposition {
                     },
                     focusForTyping: { [weak self] in self?.invocationWindow.focusForTyping() },
                     sessionPillYields: { [weak self] in self?.overlay.yieldToTypingField() },
+                    hideForAnswer: { [weak self] in self?.invocationWindow.hide() },
                     voiceNotNeeded: { [weak self] reason in self?.voiceNotNeeded(reason) },
                     microphoneCircumstances: { MicrophoneCircumstances.current() })
                 // Live speech acts while the shortcut is held, and there is no key to release here.

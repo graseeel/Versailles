@@ -47,6 +47,16 @@ public final class NotchOverlay: Overlay {
     private var controls = PillControls.none
     private var presentedToken: UUID?
     private var observers: [Task<Void, Never>] = []
+    /// The answer on screen, from its first words until it leaves.
+    private(set) var answer: AnswerPresentation?
+    private var answerExpiry: Task<Void, Never>?
+    private var answerReading = AnswerReadingTime()
+    private var answerKeys: [Any] = []
+    private let copy: @MainActor (String) -> Void
+    /// An answer is on screen: the open conversation keeps its own pill away meanwhile.
+    public var isShowingAnswer: Bool { answer != nil }
+    /// The pill's height now, for what sits under it.
+    public var presentedHeight: CGFloat { answer?.targetSize.height ?? AnswerLayout.singleLineHeight }
 
     public convenience init(audioLevels: AsyncStream<Float>? = nil,
                             onStop: (@MainActor () -> Void)? = nil, onRetry: (@MainActor () -> Void)? = nil) {
@@ -58,7 +68,12 @@ public final class NotchOverlay: Overlay {
          onStop: (@MainActor () -> Void)? = nil, onRetry: (@MainActor () -> Void)? = nil,
          actionHoldDuration: Duration = NotchOverlay.actionMinimumReadableDuration,
          targetWindow: @escaping @MainActor (CGRect, CGFloat) -> CGRect? = TargetClip.frontWindow,
+         copy: @escaping @MainActor (String) -> Void = {
+             NSPasteboard.general.clearContents()
+             NSPasteboard.general.setString($0, forType: .string)
+         },
          reduceMotion: @escaping @MainActor () -> Bool) {
+        self.copy = copy
         self.targetWindow = targetWindow
         self.reduceMotion = reduceMotion
         self.actionHoldDuration = actionHoldDuration
@@ -76,6 +91,7 @@ public final class NotchOverlay: Overlay {
 
     deinit {
         errorExpiry?.cancel()
+        answerExpiry?.cancel()
         actionHoldTask?.cancel()
         audio?.cancel()
         transition?.cancel()
@@ -96,7 +112,9 @@ public final class NotchOverlay: Overlay {
                 } else {
                     self.clearMarks()
                 }
-                if let motion = self.motion, !motion.closing {
+                if self.answer != nil {
+                    self.placeAnswer()
+                } else if let motion = self.motion, !motion.closing {
                     self.render()
                 }
             }
@@ -115,6 +133,11 @@ public final class NotchOverlay: Overlay {
         // SessionCoordinator.stop sends idle followed by hide immediately after a failure.
         if state == .idle, errorExpiry != nil {
             finishingSession = true
+            return
+        }
+        // A written answer outlives its session: only its own reading time, the person or a new request ends it.
+        if state == .idle, answer != nil {
+            if answer?.isComplete == false { dismiss() }
             return
         }
         // Keep an action's text readable for at least `actionHoldDuration` before transitioning
@@ -283,6 +306,10 @@ public final class NotchOverlay: Overlay {
         // second stop of the same session finds it already idle and sends only a hide, which dropped the refusal
         // (field test 7.1, 21/12/2026). A hide with no idle before it still closes at once (the menu's `--demo`).
         if finishingSession { return }
+        if let answer {
+            if !answer.isComplete { dismiss() }
+            return
+        }
         if isHoldingAction, let deadline = actionHoldDeadline {
             clearMarks()
             pendingAfterAction = .hide
@@ -298,7 +325,7 @@ public final class NotchOverlay: Overlay {
     /// once instead of holding them, so the two are never drawn one over the other. A confirmation is never taken.
     public func yieldToTypingField() {
         guard presentedToken == nil else { return }
-        dismiss()
+        if answer != nil { answerStepsAside() } else { dismiss() }
     }
 
     private func dismiss() {
@@ -306,7 +333,193 @@ public final class NotchOverlay: Overlay {
         cancelErrorExpiry()
         clearMarks()
         guard let motion, !motion.closing else { return }
-        render(closing: true)
+        if answer != nil {
+            retractAnswer()
+        } else {
+            render(closing: true)
+        }
+    }
+
+    // MARK: Answer
+
+    public func showAnswer(_ text: String, isComplete: Bool) async {
+        guard presentedToken == nil else { return }
+        // Already without secrets (`AnswerText`): the log's redaction would eat ordinary words ("Basic English").
+        guard !text.isEmpty else { return }
+        // Only fades with reduced motion: it appears once, whole, at its final size.
+        let reduced = reduceMotion()
+        if reduced, !isComplete { return }
+        let now = CACurrentMediaTime()
+        if answer == nil {
+            cancelActionHold()
+            cancelErrorExpiry()
+            clearMarks()
+            transition?.cancel()
+            buttons.dismiss()
+            let shown = motion.flatMap { $0.closing ? nil : $0 }
+            let frame = shown?.frame(at: now)
+            answer = AnswerPresentation(
+                from: state, size: CGSize(width: frame?.width ?? AnswerLayout.singleLineHeight, height: AnswerLayout.singleLineHeight),
+                fadesIn: shown.map { $0.opening && now - $0.start < 0.16 } ?? true, reduced: reduced,
+                topExtension: Self.topExtension, at: now
+            )
+            detail = nil
+            controls = .none
+        }
+        guard let answer else { return }
+        answer.write(text, isComplete: isComplete, at: now)
+        // The next state starts from the size this one has.
+        motion = DobraMotion(start: now - 10, fromWidth: answer.targetSize.width, toWidth: answer.targetSize.width,
+                             opening: false, closing: false, reduced: reduced)
+        placeAnswer()
+        stopTimelineWhenStill(answer)
+        guard isComplete else { return }
+        installAnswerPointer(answer)
+        watchEscape()
+        // Spoken by VoiceOver once and whole, never word by word.
+        AccessibilityNotification.Announcement(text).post()
+        answerReading = AnswerReadingTime(characters: text.count)
+        countReading()
+    }
+
+    /// The drawing's panel, made once at the largest size an answer takes: it never changes while the pill grows in it.
+    private func placeAnswer() {
+        guard let answer else { return }
+        guard let layout = DobraLayout.current, layout.availableWidth >= 320 else {
+            dropAnswer()
+            pill.dismiss()
+            motion = nil
+            return
+        }
+        let height = AnswerLayout.singleLineHeight + CGFloat(AnswerLayout.maximumLines - 1) * AnswerLayout.lineHeight
+        let width = AnswerLayout.leading + AnswerLayout.maximumTextWidth + AnswerLayout.trailing
+        let bounds = layout.panelFrame(width: width + 96, height: 36 + height + 56 + answer.topExtension)
+        let raised = CGRect(x: bounds.minX, y: bounds.minY + answer.topExtension, width: bounds.width, height: bounds.height)
+        lastAnchor = layout.anchor
+        if pill.isVisible, pill.shows(AnswerPill.self) {
+            if pill.frame != raised { pill.setFrame(raised, display: true) }
+        } else {
+            pill.display(AnswerPill(answer: answer), in: raised)
+        }
+        if answer.isComplete { installAnswerPointer(answer) }
+    }
+
+    private func stopTimelineWhenStill(_ answer: AnswerPresentation) {
+        transition?.cancel()
+        transition = Task { [weak answer] in
+            while let answer, answer.movingUntil > CACurrentMediaTime() {
+                do { try await Task.sleep(for: .seconds(answer.movingUntil - CACurrentMediaTime())) } catch { return }
+            }
+            answer?.settled = true
+        }
+    }
+
+    private func installAnswerPointer(_ answer: AnswerPresentation) {
+        guard let layout = DobraLayout.current else { return }
+        let size = answer.targetSize
+        let frame = CGRect(x: layout.anchor.x - size.width / 2, y: layout.anchor.y - 36 - size.height,
+                           width: size.width, height: size.height)
+        let area = AnswerPointerView(frame: CGRect(origin: .zero, size: frame.size))
+        area.setAccessibilityLabel(answer.text)
+        area.setAccessibilityHelp(AnswerStrings.copyHint())
+        area.hovered = { [weak self] in self?.pointer(over: $0) }
+        area.clicked = { [weak self] in self?.copyAnswer() }
+        area.scrolled = { [weak self] in self?.scrollAnswer(by: $0) }
+        buttons.display(area, in: frame)
+    }
+
+    func pointer(over: Bool) {
+        guard let answer else { return }
+        answer.setMark(over ? .copy : .ribbon, at: CACurrentMediaTime())
+        stopTimelineWhenStill(answer)
+        if over { answerReading.pause() } else { answerReading.resume() }
+        countReading()
+    }
+
+    func scrollAnswer(by delta: CGFloat) {
+        guard let answer, answer.scrollLimit > 0 else { return }
+        answer.scroll -= delta
+        // Read by the wheel: the time starts over, whether or not the pointer is known to be here.
+        answerReading.restart()
+        countReading()
+    }
+
+    func copyAnswer() {
+        guard let answer, answer.isComplete else { return }
+        copy(answer.text)
+        answer.setMark(.copied, at: CACurrentMediaTime())
+        stopTimelineWhenStill(answer)
+        AccessibilityNotification.Announcement(AnswerStrings.copied()).post()
+    }
+
+    /// Leaves when the reading time is over; asked again whenever the pointer stops or restarts it.
+    private func countReading() {
+        answerExpiry?.cancel()
+        guard answer != nil, let left = answerReading.remaining() else { return }
+        answerExpiry = Task { [weak self] in
+            do { try await Task.sleep(for: left) } catch { return }
+            self?.dismiss()
+        }
+    }
+
+    private func watchEscape() {
+        guard answerKeys.isEmpty else { return }
+        let elsewhere = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            // The agent's own Escape ("fechar") is not the person's.
+            guard event.keyCode == 53,
+                  event.cgEvent?.getIntegerValueField(.eventSourceUserData) != CGInputMapping.defaultAgentEventTag
+            else { return }
+            Task { @MainActor in self?.escapeAnswer() }
+        }
+        let here = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard event.keyCode == 53, self?.answer != nil else { return event }
+            self?.escapeAnswer()
+            return nil
+        }
+        answerKeys = [elsewhere, here].compactMap { $0 }
+    }
+
+    func escapeAnswer() {
+        if answer != nil { dismiss() }
+    }
+
+    /// A new request took the place: the answer fades where it is, at once.
+    public func answerStepsAside() {
+        guard let answer else { return }
+        answer.stepAside(at: CACurrentMediaTime())
+        leave(answer, after: AnswerPresentation.stepAside)
+    }
+
+    private func retractAnswer() {
+        guard let answer else { return }
+        leave(answer, after: answer.leave(at: CACurrentMediaTime()).duration)
+    }
+
+    private func leave(_ answer: AnswerPresentation, after duration: TimeInterval) {
+        dropAnswer()
+        buttons.dismiss()
+        motion = DobraMotion(start: CACurrentMediaTime(), fromWidth: answer.targetSize.width, toWidth: 56, opening: false,
+                             closing: true, reduced: answer.reduced, fromHeight: answer.targetSize.height)
+        transition?.cancel()
+        transition = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(duration)) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            pill.dismiss()
+            motion = nil
+        }
+    }
+
+    /// Forgets the answer: no reading time, no key and no pointer of it is left.
+    private func dropAnswer() {
+        answer = nil
+        answerExpiry?.cancel()
+        answerExpiry = nil
+        for monitor in answerKeys { NSEvent.removeMonitor(monitor) }
+        answerKeys = []
+    }
+
+    private static var topExtension: CGFloat {
+        NSScreen.main?.safeAreaInsets.top == 0 ? NSStatusBar.system.thickness : 0
     }
 
     private func render(closing: Bool = false) {
@@ -320,6 +533,13 @@ public final class NotchOverlay: Overlay {
             return
         }
         let now = CACurrentMediaTime()
+        // From an answer: the capsule of the next state closes from the size the answer has now.
+        let leavingSize = answer.map { $0.frame(at: now) }
+        dropAnswer()
+        if let leavingSize {
+            motion = DobraMotion(start: now - 10, fromWidth: leavingSize.width, toWidth: leavingSize.width, opening: false,
+                                 closing: false, reduced: reduceMotion())
+        }
         lastAnchor = layout.anchor
         var desired = detail == nil ? state.pillWidth : max(state.pillWidth, 350)
         if state == .error || Self.isQuestion(state, detail) { desired = 396 + controls.width }
@@ -329,14 +549,15 @@ public final class NotchOverlay: Overlay {
             desired = min(640, max(desired, ceil(labelWidth) + 288))
         }
         let width = min(layout.availableWidth, desired)
-        let next = DobraMotion.transition(from: motion, at: now, width: width, closing: closing,
+        var next = DobraMotion.transition(from: motion, at: now, width: width, closing: closing,
                                           reduced: reduceMotion())
+        if let leavingSize { next.fromHeight = leavingSize.height }
         motion = next
         signals.settled = false
         let view = DobraPill(state: state, detail: detail, controls: controls, motion: next, signals: signals)
-        let extra = NSScreen.main?.safeAreaInsets.top == 0 ? NSStatusBar.system.thickness : 0
+        let extra = Self.topExtension
         signals.topExtension = extra
-        var bounds = layout.panelFrame(width: max(width, next.fromWidth) + 96, height: 148)
+        var bounds = layout.panelFrame(width: max(width, next.fromWidth) + 96, height: 92 + next.fromHeight)
         bounds.size.height += extra
         pill.display(view, in: bounds)
         // Protect against an accidental click even on a short morph or a reduced-motion fade.

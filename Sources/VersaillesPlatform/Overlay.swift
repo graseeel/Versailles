@@ -18,6 +18,16 @@ public protocol Overlay: Sendable {
     func showPointerIntent(at point: Point) async
     /// Requests user confirmation and returns false when it expires or is denied.
     func requestConfirmation(_ request: ConfirmationRequest) async -> Bool
+    /// Writes the answer to a question while it is being written: `text` is all of it so far. With `isComplete` nothing
+    /// else comes, and it stays for as long as it takes to read. Plain text: nothing in it is a link or a command.
+    func showAnswer(_ text: String, isComplete: Bool) async
     /// Hides all overlay UI.
     func hide() async
+}
+
+extension Overlay {
+    /// An overlay with no place for an answer shows it whole, as words that explain themselves.
+    public func showAnswer(_ text: String, isComplete: Bool) async {
+        if isComplete { await show(state: .interrupted, detail: text) }
+    }
 }

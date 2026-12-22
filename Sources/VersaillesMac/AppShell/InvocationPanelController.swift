@@ -203,6 +203,10 @@ public final class InvocationPanelController {
     private let focusForTyping: () -> Void
     /// The session's own pill steps aside when the typing field takes its words over (a question asked back).
     private let sessionPillYields: () -> Void
+    /// Takes the listening pill off the screen, without closing it, while an answer has its place.
+    private let hideForAnswer: () -> Void
+    /// The answer to a question of this conversation is on screen, where the listening pill was.
+    private var answerHasThePlace = false
     /// This opening will not use the voice after all (a tap that types, or a microphone that is not there): the
     /// recognizer the press started loading gives back what it loaded. Called at most once per opening.
     private let voiceNotNeeded: (String) -> Void
@@ -354,6 +358,7 @@ public final class InvocationPanelController {
         presentForVoice: (() -> Void)? = nil,
         focusForTyping: @escaping () -> Void = {},
         sessionPillYields: @escaping () -> Void = {},
+        hideForAnswer: @escaping () -> Void = {},
         voiceNotNeeded: @escaping (String) -> Void = { _ in },
         frontmostApplication: @escaping @MainActor () -> String? = {
             NSWorkspace.shared.frontmostApplication?.bundleIdentifier
@@ -379,6 +384,7 @@ public final class InvocationPanelController {
         self.presentForVoice = presentForVoice
         self.focusForTyping = focusForTyping
         self.sessionPillYields = sessionPillYields
+        self.hideForAnswer = hideForAnswer
         self.voiceNotNeeded = voiceNotNeeded
         self.frontmostApplication = frontmostApplication
         self.frontmostLimit = frontmostLimit
@@ -443,6 +449,7 @@ public final class InvocationPanelController {
         voiceReleased = false
         model.resetComposer()
         let mode = holding ? InvocationMode.voiceOnly : mode
+        model.listening = holding ? .held : conversing || (mode == .voiceOnly && !voiceSkippedInOnboarding) ? .open : nil
         model.update(phase: .ready, mode: mode, announcement: nil, audioLevel: 0)
         var invocation = InvocationSession(configuration: .init(
             mode: mode, voiceSkippedInOnboarding: voiceSkippedInOnboarding,
@@ -498,6 +505,7 @@ public final class InvocationPanelController {
         holding = false
         switch release {
         case .tap:
+            model.listening = nil
             logListeningEnd("tap")
             ShortcutTrace.log("hold ended as a tap: typing, audio discarded")
             // The speech is thrown away for typing: a clause of it still running stops too, as on Escape.
@@ -856,6 +864,9 @@ public final class InvocationPanelController {
     }
 
     private func handleLiveTranscript(_ transcript: Transcript) {
+        model.hear(transcript.text)
+        // The next request is being said: its words take the place of the last answer.
+        if answerHasThePlace { sessionPillYields(); answerLeft() }
         if conversing {
             beginUtteranceIfNeeded()
             if !transcript.isFinal, pillHasKeyboard || frontmostApplication() != screenReadApp { readScreenForSpeech() }
@@ -1017,8 +1028,12 @@ public final class InvocationPanelController {
         giveUpSpeech()
         beginSpeech(handsOverPartials: true)
         armConversationWindow()
-        sessionPillYields()
-        presentForVoice?()
+        model.forgetHeard()
+        // An answer keeps the place until it was read; the pill comes back after it (`answerLeft`).
+        if !answerHasThePlace {
+            sessionPillYields()
+            presentForVoice?()
+        }
         model.update(phase: model.phase, mode: model.mode,
                      announcement: ignored ? Self.ignoredClauseDetail : "Pode falar", audioLevel: model.audioLevel)
         let listens = await voice.isListeningNow
@@ -1465,6 +1480,7 @@ public final class InvocationPanelController {
         ShortcutTrace.log("turn ended asking: the question waits in the typing field")
         pendingQuestion = question
         sessionPillYields()
+        model.listening = nil
         model.resetComposer()
         model.showQuestion(question)
         var typing = InvocationSession(configuration: .init(mode: .textOnly, idleTimeout: idleTimeout))
@@ -1572,6 +1588,7 @@ public final class InvocationPanelController {
         pendingQuestion = nil
         submissionMessage = nil
         resetLiveSpeech()
+        answerHasThePlace = false
         model.resetComposer()
         model.showQuestion(nil)
         model.update(phase: .hidden, mode: model.mode, announcement: nil, audioLevel: 0)
@@ -1601,6 +1618,24 @@ public final class InvocationPanelController {
         case .idle, .listening, .thinking, .acting:
             return true
         }
+    }
+
+    /// An answer begins. In an open conversation the listening pill gives it the place and goes on listening unseen;
+    /// true then, and whenever this panel is not in the way.
+    public func answerTakesThePlace() -> Bool {
+        guard isOpen, !holding, conversing, failureTask == nil else { return false }
+        if !answerHasThePlace {
+            answerHasThePlace = true
+            hideForAnswer()
+        }
+        return true
+    }
+
+    /// The answer left the screen: read, sent away, or followed by new words.
+    public func answerLeft() {
+        guard answerHasThePlace else { return }
+        answerHasThePlace = false
+        if isOpen, conversing, failureTask == nil { presentForVoice?() }
     }
 
     /// What an early clause did, for the listening pill: short, and never "Pronto", since the person still talks.
@@ -1677,9 +1712,12 @@ public final class InvocationPanelController {
 public struct HeldSpeechOverlay: Overlay {
     private let base: any Overlay
     private let absorb: @MainActor @Sendable (AgentState, String?) -> Bool
+    private let answerTakesThePlace: @MainActor @Sendable () -> Bool
 
-    public init(base: any Overlay, absorb: @escaping @MainActor @Sendable (AgentState, String?) -> Bool) {
+    public init(base: any Overlay, answerTakesThePlace: @escaping @MainActor @Sendable () -> Bool = { false },
+                absorb: @escaping @MainActor @Sendable (AgentState, String?) -> Bool) {
         self.base = base
+        self.answerTakesThePlace = answerTakesThePlace
         self.absorb = absorb
     }
 
@@ -1698,6 +1736,15 @@ public struct HeldSpeechOverlay: Overlay {
 
     public func requestConfirmation(_ request: ConfirmationRequest) async -> Bool {
         await base.requestConfirmation(request)
+    }
+
+    /// Held, the listening pill stays the only one: it shows the answer whole, as any other words of the session.
+    public func showAnswer(_ text: String, isComplete: Bool) async {
+        if await !answerTakesThePlace(), await absorb(.thinking, nil) {
+            if isComplete { _ = await absorb(.interrupted, text) }
+            return
+        }
+        await base.showAnswer(text, isComplete: isComplete)
     }
 
     public func hide() async {

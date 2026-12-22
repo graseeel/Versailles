@@ -186,20 +186,22 @@ struct DobraPill: View {
     private func pill(at now: TimeInterval) -> some View {
         let frame = presentationFrame(at: now)
         let palette = palette
+        // The capsule's own radius, kept while a taller pill (an answer) shrinks into it.
+        let shape = RoundedRectangle(cornerRadius: 28, style: .circular)
         return ZStack(alignment: .top) {
             if let t = frame.dropTime {
                 GlassDrop(time: t, theme: theme).padding(.top, signals.topExtension)
                     .opacity((1 - frame.opacity) * DobraMotion.ease(t / 0.09))
             }
             ZStack {
-                DobraSurface(shape: Capsule(), theme: theme)
+                DobraSurface(shape: shape, theme: theme)
                 face(time: now - motion.start, palette: palette)
                     .frame(width: motion.closing ? motion.fromWidth : motion.toWidth)
                     .opacity(frame.contentOpacity)
             }
-            .frame(width: frame.width, height: 56)
-            .clipShape(Capsule())
-            .overlay(Capsule().strokeBorder(palette.borderGradient, lineWidth: palette.borderWidth))
+            .frame(width: frame.width, height: motion.height(at: now))
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(palette.borderGradient, lineWidth: palette.borderWidth))
             .shadow(color: palette.primaryShadowColor, radius: 16, y: 12)
             .shadow(color: palette.secondaryShadowColor, radius: 4, y: 4)
             .opacity(frame.opacity)
@@ -274,13 +276,7 @@ struct DobraPill: View {
                 .opacity(motion.reduced ? 0.25 + 0.75 * signals.level : 1)
             }
         case .thinking:
-            let ring = Circle()
-                .stroke(AngularGradient(colors: [.action, Color(dobra: 0x228bff), .clear,
-                        Color(dobra: 0xb7b6ff), Color(dobra: 0x6760ff), .clear, .action], center: .center),
-                        lineWidth: 5)
-                .frame(width: 23, height: 23)
-                .rotationEffect(.degrees(30))
-                .frame(width: 32, height: 32)
+            let ring = DobraThinkingRing()
             if motion.reduced {
                 ring
             } else {
@@ -308,6 +304,19 @@ struct DobraPill: View {
     }
 }
 
+/// The mark of "Pensando", still.
+struct DobraThinkingRing: View {
+    var body: some View {
+        Circle()
+            .stroke(AngularGradient(colors: [.action, Color(dobra: 0x228bff), .clear,
+                    Color(dobra: 0xb7b6ff), Color(dobra: 0x6760ff), .clear, .action], center: .center),
+                    lineWidth: 5)
+            .frame(width: 23, height: 23)
+            .rotationEffect(.degrees(30))
+            .frame(width: 32, height: 32)
+    }
+}
+
 /// Animate a single cached mark without re-rendering the glass or text.
 private struct MovingMark<Content: View>: NSViewRepresentable {
     let content: Content
@@ -330,6 +339,8 @@ private struct MovingMark<Content: View>: NSViewRepresentable {
             return spinning ? -phase : 1.5 * sin(phase)
         }
         animation.repeatCount = .infinity
+        // Turned by the clock, not by when it began: the answer's ring goes on from the very same angle.
+        if spinning { animation.timeOffset = CACurrentMediaTime().truncatingRemainder(dividingBy: animation.duration) }
         animation.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 60, preferred: 60)
         mark.add(animation, forKey: "motion")
         return view

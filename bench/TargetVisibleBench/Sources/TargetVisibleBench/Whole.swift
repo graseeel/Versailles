@@ -80,6 +80,8 @@ private func whole(_ pair: Pair, _ engine: TurnRouterEngine, _ tally: Tally) asy
                 case let .action(step): actions.append(step.action)
                 case let .control(.ask(question)): verdict = "asked"; lines.append("ask \(question)")
                 case let .control(.cannot(reason)): verdict = "cannot"; lines.append("cannot \(reason)")
+                case let .control(.answer(answer)): verdict = "answered"; lines.append("answer \(answer.text)")
+                case .answering: break
                 case .control(.done): lines.append("done")
                 case .lineError: lines.append("(bad line)")
                 }

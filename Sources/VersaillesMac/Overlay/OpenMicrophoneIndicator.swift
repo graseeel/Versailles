@@ -135,7 +135,7 @@ public final class OpenMicrophoneIndicator {
     /// Where the session's pill sits under the notch, and how much lower this one goes while that pill still shows
     /// its last words.
     private static let top: CGFloat = 36
-    private static let underPill: CGFloat = 104
+    private static let gapUnderPill: CGFloat = 12
 
     private let drawing = OverlayPanel()
     private let clicks = OverlayPanel(interactive: true)
@@ -147,11 +147,11 @@ public final class OpenMicrophoneIndicator {
     public var isVisible: Bool { shown != nil }
 
     /// `total`: the whole window in seconds, for the ring.
-    public func show(until: ContinuousClock.Instant, total: Int, belowPill: Bool) {
+    public func show(until: ContinuousClock.Instant, total: Int, belowPill: Bool, pillHeight: CGFloat = 56) {
         shown = (until, total)
         guard let layout = DobraLayout.current else { return }
         let pointer = Pointer()
-        let frame = Self.frame(in: layout, belowPill: belowPill)
+        let frame = Self.frame(in: layout, belowPill: belowPill, pillHeight: pillHeight)
         drawing.display(Countdown(until: until, total: total, pointer: pointer),
                         in: frame.insetBy(dx: -Self.shadowMargin, dy: -Self.shadowMargin))
         clicks.display(ClickArea(pointer: pointer) { [weak self] in
@@ -172,10 +172,10 @@ public final class OpenMicrophoneIndicator {
         clicks.dismiss()
     }
 
-    static func frame(in layout: DobraLayout, belowPill: Bool) -> CGRect {
+    static func frame(in layout: DobraLayout, belowPill: Bool, pillHeight: CGFloat = 56) -> CGRect {
         let size = OpenMicrophonePill.size
         return CGRect(x: layout.anchor.x - size.width / 2,
-                      y: layout.anchor.y - (belowPill ? underPill : top) - size.height,
+                      y: layout.anchor.y - (belowPill ? top + pillHeight + gapUnderPill : top) - size.height,
                       width: size.width, height: size.height)
     }
 

@@ -188,6 +188,40 @@ struct TabStripResolutionTests {
         #expect(resolve(.tab(.named("github", site: site)), snapshot(cut, truncated: true)) == .needsPlanner)
     }
 
+    /// "No such tab" is said only of a strip that was read. A site is not opened because the tabs were not seen.
+    @Test func aStripThatWasNotReadOpensNothing() {
+        let site = URL(string: "https://github.com")!
+        let github = ScreenIntent.tab(.named("github", site: site))
+        let opens = ScreenIntentResolution.actions([.openURL(site)])
+        let editor = AppRef(bundleID: "com.example.editor", name: "Editor", pid: 44)
+        let pageOnly = browserElements().filter { !["g", "t1", "t2", "t3", "t4"].contains($0.id.rawValue) }
+
+        // An app whose tabs are inside its page: some of them may be among what was left out.
+        var part = snapshot(pageOnly, app: editor)
+        part.offscreenLeftOut = true
+        #expect(resolve(github, part) == .needsPlanner)
+        #expect(resolve(github, snapshot(pageOnly, app: editor, truncated: true)) == .needsPlanner)
+        // The window's own strip says nothing of the tabs inside the page.
+        var both = snapshot(browserElements(), app: editor)
+        both.offscreenLeftOut = true
+        #expect(resolve(github, both) == .needsPlanner)
+        #expect(resolve(github, snapshot(browserElements(), app: editor, truncated: true)) == .needsPlanner)
+        // Read whole: there is no such tab.
+        #expect(resolve(github, snapshot(pageOnly, app: editor)) == opens)
+
+        // A browser always has a strip: one that shows none was not read.
+        #expect(resolve(github, snapshot(pageOnly)) == .needsPlanner)
+        #expect(resolve(github, snapshot([element("w", .window, "AXWindow", depth: 0)])) == .needsPlanner)
+        // With its strip read, what is missing from the page changes nothing.
+        var strip = snapshot(browserElements(), truncated: true)
+        #expect(resolve(github, strip) == opens)
+        strip.truncated = false
+        strip.offscreenLeftOut = true
+        #expect(resolve(github, strip) == opens)
+        // A tab that was seen is pressed, whatever was left out.
+        #expect(resolve(named("planilha 2"), part) == pressed("p2"))
+    }
+
     /// The reading of the strip costs nothing beyond the snapshot the turn already has.
     @Test func resolvingOnAFullSnapshotIsFarUnderItsBudget() {
         let filler = (0..<490).map { element("f\($0)", .button, "AXButton", depth: 3, y: 200, label: "Item \($0)") }

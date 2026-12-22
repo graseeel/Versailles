@@ -51,10 +51,12 @@ enum RepeatedStepGuard {
     static let sameKeyRounds = 3
 
     /// Whether the model only presses, answer after answer, the key it already pressed. Not when the words say how many
-    /// times; "desce 5 páginas" gets its five. `worked`: the steps of this turn, oldest first, up to answer `round`.
+    /// times; "desce 5 páginas" gets its five. Nor while the screen changes and the words ask to look for something ("desce
+    /// até achar o preço"): there the limit is the turn's own (`maxStepsPerTurn`), which says that it stopped. `worked`: the steps of this turn, oldest first, up to answer `round`.
     static func onlyRepeatsAKey(_ worked: [Worked], round: Int, request: String) -> Bool {
         guard let last = worked.last, last.round == round, case let .press(combo) = last.action, combo.modifiers.isEmpty,
-              timesAsked(request) ?? 1 == 1 else { return false }
+              timesAsked(request) ?? 1 == 1,
+              !last.changedScreen || !words(request).contains(where: searchingWords.contains) else { return false }
         let needed = max(sameKeyRounds, linesOrPages(in: clauses(of: request)) ?? 0)
         let presses = worked.suffix(needed)
         return presses.count == needed && worked.dropLast(needed).last?.round != round - needed + 1
@@ -256,6 +258,10 @@ enum RepeatedStepGuard {
 
     private static let makingWords: Set<String> = ["novo", "nova", "criar", "cria", "adicionar", "adiciona", "new", "create", "add"]
 
+    private static let searchingWords: Set<String> = [
+        "ate", "procura", "procure", "procurar", "procurando", "acha", "ache", "achar", "encontra", "encontre", "encontrar", "localiza", "localize",
+        "until", "till", "find", "look", "locate",
+    ]
     private static let severalWords: Set<String> = [
         "varios", "varias", "todos", "todas", "cada", "novamente", "outro", "outra", "outros", "outras", "vez", "uns", "umas",
         "several", "all", "each", "every", "again", "another", "these", "those",

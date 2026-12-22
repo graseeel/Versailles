@@ -71,6 +71,9 @@ public struct AccessibilityQuery: Hashable, Codable, Sendable {
     /// What a page shows is narrowed to what is pressed or dragged: its buttons, sliders, fields and links. The window
     /// around it is read whole, and so is an application with no page.
     public var controlsOnly = false
+    /// Of what a web page shows, up to this many elements are read while the reading is still quick; `maxElements`
+    /// limits everything else. Nil: `maxElements` for that too.
+    public var maxShownInPage: Int?
     /// What becomes of the elements read.
     public var record = Record.steps
 
@@ -89,10 +92,12 @@ public struct AccessibilityQuery: Hashable, Codable, Sendable {
         maxDepth: Int,
         interactiveOnly: Bool,
         includeOffscreen: Bool,
-        roles: Set<ElementRole>? = nil
+        roles: Set<ElementRole>? = nil,
+        maxShownInPage: Int? = nil
     ) {
         self.app = app
         self.maxElements = maxElements
+        self.maxShownInPage = maxShownInPage
         self.maxDepth = maxDepth
         self.interactiveOnly = interactiveOnly
         self.includeOffscreen = includeOffscreen

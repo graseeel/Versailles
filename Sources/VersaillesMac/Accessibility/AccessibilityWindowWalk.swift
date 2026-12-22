@@ -9,6 +9,9 @@ import VersaillesPlatform
 /// (`WebPageSearch`), what it shows is asked for in one request, so a long page no longer uses up the time before the
 /// part the person is looking at. The rest of the page comes after everything else, while there is time
 /// (`offscreenDeadline`). The result is the same tree, less what was left out.
+///
+/// A reading that wants everything, seen or not, looks for hidden texts (`PageInstructionScanning`): it asks for the whole
+/// page, its texts first, and does not put the hierarchy back together. The order is still the page's.
 struct AccessibilityWindowWalk {
     struct Entry {
         var handle: AXUIElement
@@ -27,7 +30,8 @@ struct AccessibilityWindowWalk {
     let query: AccessibilityQuery
     let attributes: AXAttributeReader
     let maximumNodes: Int
-    /// From the start of the reading: what is outside the visible part of a page is read only until then.
+    /// From the start of the reading: what is outside the visible part of a page, or in it past `maxElements`, is read
+    /// only until then.
     static let offscreenDeadline: UInt64 = 100_000_000
 
     private(set) var entries: [Entry] = []
@@ -42,12 +46,20 @@ struct AccessibilityWindowWalk {
     private var matching = 0
     private var metPage = false
     private var searchIsMissing = false
+    /// The parents of the elements read from pages, whether they were read or not.
+    private var holders: Set<AccessibilityHandle> = []
+    /// Elements the walk may gather; raised once a page answers what it shows.
+    private var elementLimit: Int
 
     init(query: AccessibilityQuery, attributes: AXAttributeReader, maximumNodes: Int) {
         self.query = query
         self.attributes = attributes
         self.maximumNodes = maximumNodes
+        elementLimit = max(0, query.maxElements)
     }
+
+    /// Everything is asked for, to look for hidden texts.
+    private var wantsHidden: Bool { query.includeOffscreen }
 
     private var isOutOfTime: Bool { attributes.timeBudget?.isExhausted() ?? false }
 
@@ -62,9 +74,9 @@ struct AccessibilityWindowWalk {
             var read = attributes.draftRead(
                 element: item.element, id: ElementID(rawValue: ""), parent: nil,
                 depth: item.parent.map { entries[$0].draft.depth + 1 } ?? 0,
-                actionPolicy: query.interactiveOnly ? .interactiveQuery : .all
+                actionPolicy: AccessibilityActionReadPolicy(for: query)
             )
-            attributes.addSliderRange(to: &read.draft, of: item.element)
+            if query.record != .nothing { attributes.addSliderRange(to: &read.draft, of: item.element) }
             let index = append(item.element, read.draft, parent: item.parent)
             if read.incomplete { return cut(.time) }
 
@@ -74,7 +86,7 @@ struct AccessibilityWindowWalk {
                 metPage = true
                 pageFingerprint = attributes.url(item.element, "AXURL").map(PageAddress.fingerprint)
             }
-            if matching >= max(0, query.maxElements) { return cut(.limit) }
+            if matching >= elementLimit { return cut(.limit) }
             guard read.draft.depth < query.maxDepth else { continue }
             if isOutOfTime { return cut(.time) }
             if isPage, readVisible(of: index) {
@@ -108,21 +120,26 @@ struct AccessibilityWindowWalk {
 
     // MARK: A page
 
-    /// Reads what the page at `root` shows. False when it does not answer the search: its tree is walked, as before.
-    /// A reading that wants everything, seen or not, walks the tree too.
+    /// Reads what the page at `root` shows, or all of it (`wantsHidden`). False when it does not answer the search: its
+    /// tree is walked, as before.
     private mutating func readVisible(of root: Int) -> Bool {
-        guard !query.includeOffscreen else {
-            if report.path == .tree { report.reason = .wholeTree }
-            return false
-        }
         guard !searchIsMissing else { return false }
         let limit = maximumNodes - report.nodes
-        let kind = query.controlsOnly ? WebPageSearch.Kind.controls : .everything
-        var answer = attributes.search(entries[root].handle, WebPageSearch(kind: kind, visibleOnly: true, limit: limit))
-        if query.controlsOnly, let controls = answer.found {
-            // A page's "next" is often a link drawn as a button.
-            answer = attributes.search(entries[root].handle, WebPageSearch(kind: .links, visibleOnly: true, limit: limit))
-            answer.found = answer.found.map { controls + $0 }
+        // The controls of a page and its links: a "next" is often a link drawn as a button.
+        // For hidden texts, the texts and then whatever else may hold one: a name, a description, a placeholder.
+        let kinds: [WebPageSearch.Kind] = query.controlsOnly ? [.controls, .links] : wantsHidden ? [.everything, .texts] : [.everything]
+        var answer: (found: [AXUIElement]?, error: AXError) = ([], .success)
+        var inOrder: [AXUIElement] = []
+        for kind in kinds {
+            let next = attributes.search(
+                entries[root].handle, WebPageSearch(kind: kind, visibleOnly: !wantsHidden, limit: limit))
+            if kind == .everything { inOrder = next.found ?? [] }
+            guard let more = next.found else {
+                // A page that answers the first question and not this one still has its first answer.
+                if !wantsHidden || inOrder.isEmpty { answer = next }
+                break
+            }
+            answer.found = kind == .texts ? more + (answer.found ?? []) : (answer.found ?? []) + more
         }
         guard let found = answer.found, !found.isEmpty else {
             let isMissing = [.parameterizedAttributeUnsupported, .attributeUnsupported, .notImplemented].contains(answer.error)
@@ -137,38 +154,67 @@ struct AccessibilityWindowWalk {
         report.reason = nil
         let before = entries.count
         let isWhole = read(found, under: root)
-        report.visible += entries.count - before
+        if wantsHidden {
+            sort(pageAt: root, by: inOrder.map(AccessibilityHandle.init))
+        } else {
+            report.visible += entries.count - before
+        }
         if isWhole, found.count >= limit { cut(.limit) }
         if query.controlsOnly { offscreenLeftOut = true }
         guard !truncated, !query.controlsOnly else { return true }
-        pages.append(Page(root: root, visible: Set(found.map(AccessibilityHandle.init))))
+        if !wantsHidden { pages.append(Page(root: root, visible: Set(found.map(AccessibilityHandle.init)))) }
         readFrames(from: before)
         return true
     }
 
+    /// Elements read between two looks at the time.
+    private static let batch = 64
+
     /// Reads `found` in its order. False when it was cut.
     private mutating func read(_ found: [AXUIElement], under root: Int, isOffscreen: Bool = false) -> Bool {
-        for handle in found where known[AccessibilityHandle(handle)] == nil {
+        // The answers of two searches hold some elements twice.
+        var asked: Set<AccessibilityHandle> = []
+        let wanted = found.filter { known[AccessibilityHandle($0)] == nil && asked.insert(AccessibilityHandle($0)).inserted }
+        let policy = AccessibilityActionReadPolicy(for: query)
+        for start in stride(from: 0, to: wanted.count, by: Self.batch) {
             if isOffscreen, isPastOffscreenDeadline { return false }
             if isOutOfTime { return stop(.time, isOffscreen) }
-            if report.nodes >= maximumNodes { return stop(.limit, isOffscreen) }
-            switch attributes.pageElement(handle) {
-            case .gone:
-                // It left the page while it was being read: nothing is missing.
-                continue
-            case .unanswered:
-                if isOutOfTime { return stop(.time, isOffscreen) }
-                if isOffscreen { offscreenLeftOut = true } else { cut(.unanswered) }
-            case let .read(values):
-                report.nodes += 1
-                // What holds a control is not looked for when only the controls are wanted.
-                let parent = query.controlsOnly ? root : place(of: values.parent, under: root)
-                guard add(handle, values, parent: parent) != nil else { continue }
-                if isOutOfTime { return stop(.time, isOffscreen) }
-                if matching >= max(0, query.maxElements) { return stop(.limit, isOffscreen) }
+            if matching >= max(0, query.maxElements) {
+                guard !isOffscreen, matching < query.maxShownInPage ?? 0, !isPastOffscreenDeadline else {
+                    return stop(.limit, isOffscreen)
+                }
+            }
+            let handles = Array(wanted[start ..< min(start + Self.batch, wanted.count)])
+            let answers = attributes.pageElements(handles, actions: policy) { [known, entries] parent in
+                known[AccessibilityHandle(parent)].map { entries[$0].draft.actions.contains("AXPress") } ?? false
+            }
+            for (handle, answer) in zip(handles, answers) where known[AccessibilityHandle(handle)] == nil {
+                if report.nodes >= maximumNodes { return stop(.limit, isOffscreen) }
+                switch answer.element {
+                case .gone:
+                    // It left the page while it was being read: nothing is missing.
+                    continue
+                case .unanswered:
+                    if isOutOfTime { return stop(.time, isOffscreen) }
+                    if isOffscreen { offscreenLeftOut = true } else { cut(.unanswered) }
+                case let .read(values):
+                    report.nodes += 1
+                    if let parent = values.parent { holders.insert(AccessibilityHandle(parent)) }
+                    // What holds an element is not looked for when only the controls, or only the texts, are wanted.
+                    guard let parent = query.controlsOnly || wantsHidden ? root : place(of: values.parent, under: root)
+                    else { return stop(.time, isOffscreen) }
+                    guard add(handle, values, parent: parent, actions: answer.actions) != nil else { continue }
+                    if matching >= shownLimit(isOffscreen) { return stop(.limit, isOffscreen) }
+                }
             }
         }
         return true
+    }
+
+    private mutating func shownLimit(_ isOffscreen: Bool) -> Int {
+        guard !isOffscreen else { return max(0, query.maxElements) }
+        elementLimit = max(0, query.maxElements, query.maxShownInPage ?? 0)
+        return elementLimit
     }
 
     private mutating func stop(_ reason: AccessibilityReadingReport.Reason, _ isOffscreen: Bool) -> Bool {
@@ -177,21 +223,22 @@ struct AccessibilityWindowWalk {
     }
 
     /// Nil when the element is deeper than the reading goes.
-    private mutating func add(_ handle: AXUIElement, _ values: AXPageElementValues, parent: Int) -> Int? {
+    private mutating func add(
+        _ handle: AXUIElement, _ values: AXPageElementValues, parent: Int, actions known: [String]? = nil
+    ) -> Int? {
         let depth = entries[parent].draft.depth + 1
         guard depth <= query.maxDepth else { return nil }
         // The text of a button or a link: the press belongs to what holds it.
         let isTextOfAControl = values.rawRole == "AXStaticText" && entries[parent].draft.actions.contains("AXPress")
-        let policy: AccessibilityActionReadPolicy = query.interactiveOnly ? .interactiveQuery : .all
-        let actions = isTextOfAControl || !policy.shouldReadActions(rawRole: values.rawRole) ? [] : attributes.actionNames(handle)
-        var draft = values.draft(depth: depth, actions: actions)
-        attributes.addSliderRange(to: &draft, of: handle)
+        let hasNone = isTextOfAControl || !AccessibilityActionReadPolicy(for: query).shouldReadActions(rawRole: values.rawRole)
+        var draft = values.draft(depth: depth, actions: hasNone ? [] : known ?? attributes.actionNames(handle))
+        if query.record != .nothing { attributes.addSliderRange(to: &draft, of: handle) }
         return append(handle, draft, parent: parent)
     }
 
     /// The entry of the parent. One the search left out is read and added with whatever leads to it, so the hierarchy
-    /// is the tree's; a chain that never gets to the page hangs from the page itself.
-    private mutating func place(of parent: AXUIElement?, under root: Int) -> Int {
+    /// is the tree's; a chain that never gets to the page hangs from the page itself. Nil when the time ran out on the way.
+    private mutating func place(of parent: AXUIElement?, under root: Int) -> Int? {
         var chain: [(handle: AXUIElement, values: AXPageElementValues)] = []
         var next = parent
         while let handle = next, chain.count < AccessibilityAncestry.maximumDepth {
@@ -201,8 +248,10 @@ struct AccessibilityWindowWalk {
                     return add(link.handle, link.values, parent: above) ?? above
                 }
             }
-            guard !isOutOfTime, case let .read(values) = attributes.pageElement(handle) else { break }
+            guard !isOutOfTime else { return nil }
+            guard case let .read(values) = attributes.pageElement(handle) else { break }
             chain.append((handle, values))
+            if let above = values.parent { holders.insert(AccessibilityHandle(above)) }
             next = values.parent
         }
         return root
@@ -218,18 +267,20 @@ struct AccessibilityWindowWalk {
     /// A page inside the page that the search from outside did not go into: a frame with nothing found in it is asked
     /// for what it shows. When the search does go into frames, none is empty and nothing is asked.
     private mutating func readFrames(from first: Int) {
-        let holders = Set(entries.compactMap(\.parent))
-        let empty = entries.indices.dropFirst(first).filter { !holders.contains($0) }
+        let empty = entries.indices.dropFirst(first).filter { !holders.contains(AccessibilityHandle(entries[$0].handle)) }
         for index in empty where entries[index].draft.rawRole == "AXWebArea" {
             _ = readVisible(of: index)
             if truncated { return }
         }
         let boxes = empty.filter { index in
             let draft = entries[index].draft
-            guard Self.frameRoles.contains(draft.rawRole), let size = draft.frame?.size else { return false }
+            guard Self.frameRoles.contains(draft.rawRole) else { return false }
+            // Instructions hide in a frame of no size as well.
+            if wantsHidden { return true }
+            guard let size = draft.frame?.size else { return false }
             return size.width >= Self.leastFrameSide && size.height >= Self.leastFrameSide
         }.sorted { area($0) > area($1) }
-        for index in boxes.prefix(Self.framesLookedInto) {
+        for index in boxes.prefix(wantsHidden ? boxes.count : Self.framesLookedInto) {
             guard let child = attributes.children(of: entries[index].handle).first,
                   known[AccessibilityHandle(child)] == nil,
                   case let .read(values) = attributes.pageElement(child), values.rawRole == "AXWebArea",
@@ -281,7 +332,11 @@ struct AccessibilityWindowWalk {
         }
         var own: [Int: Int] = [:]
         for index in inside.sorted(by: >) {
-            guard let place = places[AccessibilityHandle(entries[index].handle)] ?? own[index] else { continue }
+            guard let place = places[AccessibilityHandle(entries[index].handle)] ?? own[index] else {
+                // A text past the end of the answer that gives the order.
+                if wantsHidden { entries[index].place = .max }
+                continue
+            }
             entries[index].place = place
             if let parent = entries[index].parent { own[parent] = min(own[parent] ?? .max, place) }
         }

@@ -46,6 +46,7 @@ struct WebPageSearch: Hashable, Sendable {
         case everything = "AXAnyTypeSearchKey"
         case controls = "AXControlSearchKey"
         case links = "AXLinkSearchKey"
+        case texts = "AXStaticTextSearchKey"
     }
 
     var kind = Kind.everything
@@ -73,7 +74,7 @@ struct AccessibilityReadingReport: Equatable, Sendable {
     enum Path: String, Sendable { case search, tree, controls }
     /// Why the tree was walked in a page's place, or what was left out.
     enum Reason: String, Sendable {
-        case noPage, noSearch, searchFailed, searchEmpty, wholeTree, time, limit, unanswered, offscreen
+        case noPage, noSearch, searchFailed, searchEmpty, time, limit, unanswered, offscreen
     }
 
     var path = Path.tree

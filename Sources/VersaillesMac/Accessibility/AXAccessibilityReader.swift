@@ -1402,18 +1402,29 @@ struct AXPageElementValues {
     func draft(depth: Int, actions: [String]) -> AccessibilityDraftElement { makeDraft(depth, actions) }
 }
 
-/// Requests made in one reading, which is synchronous.
-final class AccessibilityRequestCount {
-    var made = 0
+/// Requests made in one reading, some of them two at a time.
+final class AccessibilityRequestCount: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = 0
+    var made: Int { lock.withLock { value } }
+    func add() { lock.withLock { value += 1 } }
 }
 
 /// Controls when the extra AX round trip for action names is worthwhile.
 enum AccessibilityActionReadPolicy {
     case all
     case interactiveQuery
+    /// Only the texts are looked at.
+    case none
+
+    init(for query: AccessibilityQuery) {
+        self = query.record == .nothing ? .none : query.interactiveOnly ? .interactiveQuery : .all
+    }
 
     func shouldReadActions(rawRole: String?) -> Bool {
         switch self {
+        case .none:
+            return false
         case .all:
             return true
         case .interactiveQuery:
@@ -1471,7 +1482,7 @@ struct AXAttributeReader {
         guard applyBudgetedTimeout(to: element) else {
             return AXAttributeCopyResult(value: nil, error: nil, skippedForBudget: true)
         }
-        count?.made += 1
+        count?.add()
         let (value, error) = requests.attribute(element, attribute)
         guard error == .success else {
             return AXAttributeCopyResult(value: nil, error: error, skippedForBudget: false)
@@ -1556,7 +1567,7 @@ struct AXAttributeReader {
     func actionNames(_ element: AXUIElement) -> [String] {
         guard OwnProcessAccessibility.permitsRequest(to: element, operation: "read action names"),
               applyBudgetedTimeout(to: element) else { return [] }
-        count?.made += 1
+        count?.add()
         return requests.actionNames(element) ?? []
     }
 
@@ -1592,7 +1603,7 @@ struct AXAttributeReader {
     func copyDraftAttributeValues(_ element: AXUIElement) -> [String: CFTypeRef]? {
         guard OwnProcessAccessibility.permitsRequest(to: element, operation: "read element attributes"),
               applyBudgetedTimeout(to: element) else { return nil }
-        count?.made += 1
+        count?.add()
         return requests.attributes(element, Self.draftAttributes).values.map { usable($0, of: Self.draftAttributes) }
     }
 
@@ -1620,7 +1631,7 @@ struct AXAttributeReader {
     func pageElement(_ element: AXUIElement) -> PageElement {
         guard OwnProcessAccessibility.permitsRequest(to: element, operation: "read element attributes"),
               applyBudgetedTimeout(to: element) else { return .unanswered }
-        count?.made += 1
+        count?.add()
         let answer = requests.attributes(element, Self.pageAttributes)
         guard let objects = answer.values else { return answer.error == .invalidUIElement ? .gone : .unanswered }
         let values = usable(objects, of: Self.pageAttributes)
@@ -1632,10 +1643,63 @@ struct AXAttributeReader {
         })
     }
 
+    struct PageAnswer {
+        var element = PageElement.unanswered
+        /// Nil when they were not asked for.
+        var actions: [String]?
+    }
+
+    /// `pageElement` for each of `handles`, in their order, with the names of its actions. Two requests are made at a time:
+    /// measured on real pages, that takes half the time, and four take no less.
+    ///
+    /// The text of what is pressed has no actions of its own worth a request; `isPressed` knows the elements read before.
+    func pageElements(
+        _ handles: [AXUIElement], actions policy: AccessibilityActionReadPolicy, isPressed: (AXUIElement) -> Bool
+    ) -> [PageAnswer] {
+        var answers = [PageAnswer](repeating: PageAnswer(), count: handles.count)
+        inPairs(&answers) { index, answer in
+            answer.element = pageElement(handles[index])
+            guard case let .read(values) = answer.element, values.rawRole != "AXStaticText",
+                  policy.shouldReadActions(rawRole: values.rawRole) else { return }
+            answer.actions = actionNames(handles[index])
+        }
+        guard policy.shouldReadActions(rawRole: "AXStaticText") else { return answers }
+        let pressed = Set(zip(handles, answers).compactMap { handle, answer in
+            answer.actions?.contains("AXPress") == true ? AccessibilityHandle(handle) : nil
+        })
+        inPairs(&answers) { index, answer in
+            guard case let .read(values) = answer.element, values.rawRole == "AXStaticText" else { return }
+            if let parent = values.parent, pressed.contains(AccessibilityHandle(parent)) || isPressed(parent) { return }
+            answer.actions = actionNames(handles[index])
+        }
+        return answers
+    }
+
+    /// Runs `body` on every item, by two threads at a time, this one included.
+    private func inPairs<Item>(_ items: inout [Item], _ body: (Int, inout Item) -> Void) {
+        let next = MacLockedState(0)
+        items.withUnsafeMutableBufferPointer { items in
+            withoutActuallyEscaping(body) { body in
+                // Each index is handed out once, so no two threads touch the same item, and both are done on return.
+                nonisolated(unsafe) let (items, body) = (items, body)
+                DispatchQueue.concurrentPerform(iterations: min(2, items.count)) { _ in
+                    while true {
+                        let index = next.withValue { next in
+                            defer { next += 1 }
+                            return next
+                        }
+                        guard index < items.count else { return }
+                        body(index, &items[index])
+                    }
+                }
+            }
+        }
+    }
+
     func search(_ page: AXUIElement, _ search: WebPageSearch) -> (found: [AXUIElement]?, error: AXError) {
         guard OwnProcessAccessibility.permitsRequest(to: page, operation: "search a page"),
               applyBudgetedTimeout(to: page) else { return (nil, .cannotComplete) }
-        count?.made += 1
+        count?.add()
         return requests.search(page, search)
     }
 

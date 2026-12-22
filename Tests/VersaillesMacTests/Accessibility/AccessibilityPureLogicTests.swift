@@ -531,7 +531,7 @@ private func fixtureURL(_ name: String) -> URL {
     }
 }
 
-/// Orchestrator, 20/12/2026: a timeout is never repeated, so actions wait longer than reads.
+/// 20/12/2026: a timeout is never repeated, so actions wait longer than reads.
 @Test func actionsWaitLongerForTheAppThanReads() {
     let reader = AXAccessibilityReader(logSink: FakeLogSink())
     #expect(abs(reader.testingMessagingTimeout - 0.08) < 0.0001)

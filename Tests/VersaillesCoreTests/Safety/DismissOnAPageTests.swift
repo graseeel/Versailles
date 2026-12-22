@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import VersaillesCore
 
-/// rodada 4 (orquestrador, 21/12/2026): "Fechar", "Close", "×" or "Dispensar" on a page dismisses
+/// rodada 4 (21/12/2026): "Fechar", "Close", "×" or "Dispensar" on a page dismisses
 /// a cookie notice, a pop-up or a banner: low risk, no question. `closeOrQuit` stays for Cmd+W/Cmd+Q, closing
 /// an app's window and the save dialog.
 @Suite("Dismiss on a page")

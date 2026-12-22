@@ -331,7 +331,7 @@ struct ConfirmationCategoryTests {
         }
     }
 
-    // MARK: - The enrichment's web-page signal (orquestrador, after the web-page detection)
+    // MARK: - The enrichment's web-page signal (after the web-page detection)
 
     @Test func theWebPageSignalMakesFieldsConnectedEvenForAnUnlistedAppAndNoAddress() throws {
         // An app outside the browser list that shows a web page (an AXWebArea), with no address read.

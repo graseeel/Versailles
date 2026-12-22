@@ -55,7 +55,7 @@ struct AppMentionTests {
         var composer = AppMentionComposer(rawText: "abre /notas")
         #expect(composer.activeTrigger(cursorUTF16Offset: composer.rawText.utf16.count) == nil)
 
-        composer.setPlainText("envia para gabriel@example.com")
+        composer.setPlainText("envia para marina@example.com")
         #expect(composer.activeTrigger(cursorUTF16Offset: composer.rawText.utf16.count) == nil)
 
         composer.setPlainText("encontro @ casa")

@@ -4,7 +4,7 @@ import VersaillesCore
 import VersaillesRuntime
 @testable import VersaillesMac
 
-/// (orquestrador, 20/12/2026): `SessionGateEnrichment` says "this is a web page" whenever the
+/// (20/12/2026): `SessionGateEnrichment` says "this is a web page" whenever the
 /// detection sees a browser, even when the page address cannot be read.
 @Suite("Web page signal")
 struct WebPageSignalTests {

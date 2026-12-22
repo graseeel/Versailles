@@ -7,7 +7,7 @@
 #   scripts/verify-app.sh <host> "<comando>" [--provider <roteiro.json>] [--app <Versailles.app>]
 #                         [--launcher auto|testhost|open] [--timeout <segundos>] [--keys]
 #
-#   <host>        ssh alias of the bench (for example imac2).
+#   <host>        ssh alias of the bench (for example bench-mac).
 #   --provider    scripted decision/planner file (VERSAILLES_AGENT_TEST_PROVIDER); no paid call.
 #   --app         local bundle; default ~/.versailles-build/app-local/Versailles.app
 #                 (the output of scripts/package-app.sh without --install).

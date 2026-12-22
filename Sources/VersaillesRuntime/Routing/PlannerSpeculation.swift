@@ -4,7 +4,7 @@ import VersaillesProviders
 
 /// Internal switch for starting the planner where the person pauses, before the final.
 ///
-/// On by default since the measurements in `docs/pesquisa/instantaneo.md`; `VERSAILLES_PLANNER_SPECULATION=0`
+/// On by default, so the wait after the person stops is shorter; `VERSAILLES_PLANNER_SPECULATION=0`
 /// (environment or user default) turns it off.
 public enum PlannerSpeculationSettings: Sendable {
     public static let environmentKey = "VERSAILLES_PLANNER_SPECULATION"

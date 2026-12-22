@@ -4,7 +4,7 @@ import Testing
 import VersaillesCore
 
 /// "Abre o <app> pra mim" said aloud (bug 1719): the recognizer writes brands and foreign names by ear, and a
-/// name that matched no app went to the screen, where a tab called "Francine Ardia" was clicked instead.
+/// name that matched no app went to the screen, where a tab called "Lia Ardia" was clicked instead.
 /// Now it is the closest installed app, opened at once (product decision, 20/12/2026: no confirmation to
 /// open an installed app), and never a click. With two equally close apps the likeliest opens and the pill
 /// says which.

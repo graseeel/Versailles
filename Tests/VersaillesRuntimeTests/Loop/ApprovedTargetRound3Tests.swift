@@ -327,7 +327,7 @@ struct PressRound3Tests {
         #expect(guide.recordedCalls().last == .finish)
     }
 
-    /// V5, decided by the orchestrator: a press that timed out may have worked, so no real click follows.
+    /// V5: a press that timed out may have worked, so no real click follows.
     @Test func aPressThatTimedOutIsNeverFollowedByARealClick() async {
         let reader = liveReader()
         let approved = reader.capture().named("Arquivar")

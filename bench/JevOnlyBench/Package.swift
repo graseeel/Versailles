@@ -1,7 +1,7 @@
 // swift-tools-version: 6.0
 import PackageDescription
 
-// JevOnlyBench — measurements for docs/pesquisa/so-jev.md.
+// JevOnlyBench — measurements of the "Jev only" step loop, where Jev picks each step with no text model.
 // - fm-bench: on-device Apple model (FoundationModels): first token, a 10-item list, guided choice.
 // - jev-only-bench: the "Jev only" step loop against the real Jev (paid calls via scripts/with-keys.sh).
 // - ax-bench: read-only cost of the real accessibility read; textgen-bench: first word and cost of text providers.

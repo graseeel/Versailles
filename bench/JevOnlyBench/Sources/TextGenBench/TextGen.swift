@@ -10,7 +10,7 @@ import FoundationNetworking
 //   textgen-bench --run a,b [--calls 20]         top each label up to N calls in total (counting the logged ones)
 //   textgen-bench --summary                      table from the log
 //
-// Rules this tool enforces on itself (orchestrator, 20/12/2026): synthetic prompts only; at most 150 calls and
+// Rules this tool enforces on itself (20/12/2026): synthetic prompts only; at most 150 calls and
 // US$ 0.15 in total (persistent log, checked before every call); keys are read from the environment by variable
 // NAME (run it through scripts/with-keys.sh) and are never printed, logged or written anywhere. Output is numbers
 // plus a short error text (with any key scrubbed); the generated text goes only to the data folder, never to the repo.

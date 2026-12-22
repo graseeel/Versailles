@@ -188,11 +188,9 @@ public struct CommandGrammar: Sendable {
         return hasTail && (hasTurnLead || joined.hasSuffix(" depois") || joined.contains(" after that"))
     }
 
-    /// Volume commands. `KeyName` has no volume keys (contract drift), so no
-    /// canonical `press` line can be emitted yet. Route stays `.local` with a
-    /// volume reason and no action; the corpus harness maps the legacy
-    /// `volup`/`voldn`/`volumute` line from the reason (documented drift,
-    /// contract requests). Never emits a key the codec rejects.
+    // Volume is not handled here: `MediaCommands` reads it as a `ScreenIntent`, `FastPathEngine` adds a volume
+    // reason, and the caller presses the volume keys of `KeyName`.
+
     /// Normalizes a legacy corpus action line ("press pagedown") to the
     /// current KeyName spellings so `Action(line:)` can parse it.
     private func normalizeLegacyPressLine(_ line: String) -> String {

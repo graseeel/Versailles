@@ -7,7 +7,7 @@ import VersaillesRuntime
 import VersaillesTestSupport
 @testable import VersaillesMac
 
-/// Orchestrator, round 2 (20/12/2026): held partials reach the session for speculation through one queue,
+/// Round 2 (20/12/2026): held partials reach the session for speculation through one queue,
 /// one at a time and in order, and none does once a clause ran (the final turn then carries only the rest of the
 /// request, which a draft over the whole partial can never match).
 @Suite("AppShell held partials queued for speculation", .timeLimit(.minutes(3)))

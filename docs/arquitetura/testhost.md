@@ -34,7 +34,7 @@ O `VersaillesTestHost.app` resolve sem contornar o TCC:
 
 Antes de lançar qualquer processo filho, o `JobRunner` resolve o caminho canônico com `realpath` (o que impede escape por symlink ou colisão de prefixo) e só aceita:
 
-1. Binários dentro da raiz do repositório, quando ela está num dos locais previstos em `TestHostPaths.repoRootURL`.
+1. Binários dentro da raiz do repositório (`TestHostPaths.repoRootURL`). O `install.sh` grava em `VERSAILLES_REPO_ROOT`, no LaunchAgent, a pasta do clone em que ele está (ou a que você puser nessa variável); sem ela, valem `~/Developer/Versailles` e `~/Developer/Projetos/Versailles`.
 2. Caminhos exatos listados em `~/.config/versailles/testhost-allow.txt` (ou subdiretórios terminados em `/`). Regras que resolvem para `/` são ignoradas mesmo se estiverem no arquivo.
 
 Qualquer outro caminho é recusado com código `126` e registrado em log (`[WARN] DENIED ...`).

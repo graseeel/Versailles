@@ -78,7 +78,7 @@ func accessibilityReaderRecordsSnapshotLatencyMeasurements() async throws {
         "assertedP50UpperBoundMilliseconds": 225,
     ]
     let directory = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("versailles-data/lenotre", isDirectory: true)
+        .appendingPathComponent("versailles-data/accessibility", isDirectory: true)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     let data = try JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys])
     try data.write(to: directory.appendingPathComponent("ax-snapshot-performance.json"))

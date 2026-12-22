@@ -377,7 +377,7 @@ struct ApprovedPlaceTests {
 
     /// V5: the owner allows the real mouse without a warning, as long as the element is still there. Only
     /// when the application refuses the press: after a timeout it may have worked, and a click would be a
-    /// second one (orchestrator, 20/12/2026).
+    /// second one (20/12/2026).
     @Test func fallbackClickStillHappensOnTheApprovedElement() async {
         let reader = liveReader()
         let approved = reader.capture().named("Arquivar")

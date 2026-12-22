@@ -31,8 +31,8 @@ struct AllowlistTests {
         let allowlistFile = root.appendingPathComponent("allow.txt")
 
         let realBinary = buildRoot
-            .appendingPathComponent("lebrun/out/Products/Debug/VersaillesApp")
-        let symlinkDir = buildRoot.appendingPathComponent("lebrun/debug")
+            .appendingPathComponent("sample/out/Products/Debug/VersaillesApp")
+        let symlinkDir = buildRoot.appendingPathComponent("sample/debug")
         let symlinkBinary = symlinkDir.appendingPathComponent("VersaillesApp")
         let siblingBinary = siblingDir.appendingPathComponent("evil")
 
@@ -40,7 +40,7 @@ struct AllowlistTests {
         try makeExecutable(at: siblingBinary)
         try FileManager.default.createSymbolicLink(
             at: symlinkDir,
-            withDestinationURL: buildRoot.appendingPathComponent("lebrun/out/Products/Debug", isDirectory: true)
+            withDestinationURL: buildRoot.appendingPathComponent("sample/out/Products/Debug", isDirectory: true)
         )
 
         let ruleLine = buildRoot.path + "/\n"

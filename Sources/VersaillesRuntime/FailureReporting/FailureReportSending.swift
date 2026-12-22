@@ -184,15 +184,22 @@ public struct HTTPFailureReportSender: FailureReportSending {
         [301, 302, 303, 307, 308].contains(response.statusCode)
     }
 
-    /// Refuses authentication challenges and every redirect before a second request can occur.
-    private final class NoCredentialRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    /// Refuses authentication challenges and every redirect before a second request can occur. The check of the
+    /// server certificate, which every HTTPS connection goes through, is left to the system.
+    final class NoCredentialRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+        /// `NSURLAuthenticationMethodServerTrust`, spelled out: Foundation on Linux marks the constant unavailable.
+        private static let serverTrust = "NSURLAuthenticationMethodServerTrust"
+
+        // Without a method for the session, the system brings the server certificate here too.
         func urlSession(
             _ session: URLSession,
             task: URLSessionTask,
             didReceive challenge: URLAuthenticationChallenge,
-            completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+            completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
         ) {
-            completionHandler(.cancelAuthenticationChallenge, nil)
+            // Default handling validates the certificate as always; an invalid one still fails the connection.
+            let checksServer = challenge.protectionSpace.authenticationMethod == Self.serverTrust
+            completionHandler(checksServer ? .performDefaultHandling : .cancelAuthenticationChallenge, nil)
         }
 
         func urlSession(
@@ -200,7 +207,7 @@ public struct HTTPFailureReportSender: FailureReportSending {
             task: URLSessionTask,
             willPerformHTTPRedirection response: HTTPURLResponse,
             newRequest request: URLRequest,
-            completionHandler: @escaping (URLRequest?) -> Void
+            completionHandler: @escaping @Sendable (URLRequest?) -> Void
         ) {
             completionHandler(nil)
         }

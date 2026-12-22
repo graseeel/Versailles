@@ -319,6 +319,47 @@ struct TabSearchTests {
         #expect(reports.last?.end == .alreadyInFront)
     }
 
+    /// The page in front is about the site and is not it: saying "done" there would leave the person on the wrong tab.
+    @Test(arguments: ["Como crescer no YouTube - Blog da Ana", "O fim do YouTube? | Jornal da Tarde", "Ana no YouTube"])
+    func aTitleThatOnlyMentionsTheNameIsNotTheTab(front: String) async throws {
+        for tabs in [[front, "Caixa de entrada", "YouTube"], [front, "Gatos dormindo - YouTube"]] {
+            let app = SearchBrowser(tabs)
+            let reports = Reports()
+
+            let decision = try await route("vai para a aba do youtube", on: app, reports: reports)
+
+            #expect(app.title == tabs.last)
+            #expect(lines(decision) == ["wait 0"])
+            #expect(reports.last?.end == .switched)
+        }
+    }
+
+    /// No other tab answers: the search says so, and it is closed.
+    @Test func aTitleThatMentionsTheNameIsTheTabWhenTheSearchPointsAtIt() async throws {
+        let app = SearchBrowser(["Caixa de entrada", "Como crescer no YouTube - Blog da Ana"]) { $0.current = 1 }
+        let reports = Reports()
+
+        let decision = try await route("vai para a aba do youtube", on: app, reports: reports)
+
+        #expect(app.presses == 1 && !app.isOpen)
+        #expect(app.title == "Como crescer no YouTube - Blog da Ana")
+        #expect(lines(decision) == ["wait 0"])
+        #expect(reports.last?.end == .alreadyInFront)
+    }
+
+    /// The name itself, a title that starts with it, or the site at the end of the title.
+    @Test(arguments: ["YouTube", "(3) YouTube", "You Tube Music", "Gatos dormindo - YouTube", "Gatos | dormindo | YouTube", "Gatos – YouTube"])
+    func aTitleOfTheTabAskedForNeedsNoSearch(front: String) async throws {
+        let app = SearchBrowser([front, "YouTube"])
+        let reports = Reports()
+
+        _ = try await route("vai para a aba do youtube", on: app, reports: reports)
+
+        #expect(app.presses == 0 && app.sent.isEmpty)
+        #expect(app.title == front)
+        #expect(reports.last?.end == .alreadyInFront)
+    }
+
     /// Fifteen tabs of one title, with one of them in front: Return may go to any of them and the title never changes.
     @Test func anotherTabOfTheSameTitleIsTheSame() async throws {
         let app = SearchBrowser(Array(repeating: "Painel de vendas do mês", count: 15)) { $0.returnDoesNothing = true }

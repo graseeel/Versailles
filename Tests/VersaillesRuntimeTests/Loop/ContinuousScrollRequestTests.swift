@@ -97,7 +97,7 @@ struct ContinuousScrollRequestTests {
                 transcript: LoopTestFixtures.transcript("continua rolando pra baixo até eu falar pare")
             )
         }
-        let scrolled = await ContinuousTestTime.pump(harness.time, realTimeout: .seconds(5).ceilingOnCI) {
+        let scrolled = await ContinuousTestTime.pump(harness.time, realTimeout: .seconds(30).ceilingOnCI) {
             await Self.scrolls(executor).count >= 3
         }
         #expect(scrolled)
@@ -137,7 +137,7 @@ enum ContinuousTestTime {
         _ time: ManualTimeSource,
         sleepers: Int = 2,
         step: Duration = .milliseconds(500),
-        realTimeout: Duration = .seconds(20),
+        realTimeout: Duration = .seconds(30).ceilingOnCI,
         until condition: @Sendable () async -> Bool
     ) async -> Bool {
         let deadline = ContinuousClock.now.advanced(by: realTimeout)

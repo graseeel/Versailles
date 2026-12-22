@@ -17,7 +17,13 @@ struct DobraMicrophone: View {
             p.move(to: CGPoint(x: 200, y: 300))
             p.addCurve(to: CGPoint(x: 246, y: 368), control1: CGPoint(x: 200, y: 340), control2: CGPoint(x: 214, y: 364))
         }
-        let head = Path(roundedRect: CGRect(x: 138, y: 24, width: 124, height: 218), cornerRadius: 62)
+        // Two arcs, not `Path(roundedRect:)`: under a shadow and scaled down, macOS 27 filled the whole canvas of a
+        // rounded rectangle with its gradient, a blue square over the drawing.
+        let head = Path { p in
+            p.addArc(center: CGPoint(x: 200, y: 86), radius: 62, startAngle: .degrees(180), endAngle: .degrees(0), clockwise: false)
+            p.addArc(center: CGPoint(x: 200, y: 180), radius: 62, startAngle: .degrees(0), endAngle: .degrees(180), clockwise: false)
+            p.closeSubpath()
+        }
         // The fold: the light runs down one side of the head, as on the ribbon's tail.
         let fold = Path { p in
             p.move(to: CGPoint(x: 172, y: 190))
@@ -34,6 +40,8 @@ struct DobraMicrophone: View {
         .frame(width: 400, height: 400)
         .scaleEffect(0.05)
         .frame(width: 20, height: 20)
+        // A shadow put on it falls from the whole drawing, not from each of its pieces.
+        .compositingGroup()
     }
 }
 

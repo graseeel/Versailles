@@ -53,7 +53,7 @@ struct FocusMovedOffFieldsTests {
     private func sends(
         approved: ScreenElement = element("e5", "AXGroup", y: 100),
         now: ScreenElement = element("focused", "AXScrollArea", y: 160),
-        sameWindow: Bool = true, front: AppRef = app
+        sameWindow: Bool = true, front: AppRef = app, key: String = "escape", text: String? = nil
     ) async -> Bool {
         let snapshot = AccessibilitySnapshot(
             app: Self.app, windowTitle: "Calc", elements: [approved], capturedAt: Date(), focusedElement: approved.id
@@ -65,13 +65,24 @@ struct FocusMovedOffFieldsTests {
                 base: FakeAccessibilityReader(snapshots: [snapshot], frontmost: front), named: now,
                 sameWindow: sameWindow)
         )
-        _ = await executor.executeStep(
-            LoopTestFixtures.step(.press(try! KeyCombo(key: "escape"))), approvedTarget: approved)
+        let action: Action = text.map { .typeText(text: $0, into: .focused) } ?? .press(try! KeyCombo(key: key))
+        _ = await executor.executeStep(LoopTestFixtures.step(action), approvedTarget: approved)
         return !input.recordedPrimitives().isEmpty
     }
 
     @Test func groupToScrollAreaInTheSameWindow() async {
         #expect(await sends())
+    }
+
+    /// "Cancel" was judged; the focus is on "Send" now.
+    @Test func aKeyThatPressesWhatHasTheFocusNeedsTheSameControl() async {
+        let cancel = Self.element("e5", "AXButton", y: 100), send = Self.element("focused", "AXButton", y: 160)
+        for key in ["return", "space", "delete", "forward-delete"] {
+            #expect(await !sends(approved: cancel, now: send, key: key), "\(key)")
+        }
+        #expect(await !sends(approved: cancel, now: send, text: " "))
+        #expect(await sends(approved: cancel, now: send))
+        #expect(await sends(approved: cancel, now: send, text: "90*52="))
     }
 
     @Test func aFieldAPasswordAnotherWindowOrAnotherAppStillRefuse() async {

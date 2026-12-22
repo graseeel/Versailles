@@ -438,7 +438,10 @@ public struct OrdinalTargeting: Sendable {
         "patrocinado", "patrocinada", "patrocinados", "anuncio", "anuncios", "publicidade", "promovido", "promovida",
         "sponsored", "ad", "ads", "advertisement", "promoted",
         "publicidad", "anunciado", "annonce", "sponsorise", "anzeige", "gesponsert", "annuncio", "sponsorizzato",
+        "publi",
     ]
+    /// The markers said in two words.
+    static let adPhrases = ["parceria paga", "paid partnership"]
 
     /// The items that are ads: one that starts with a marker in its own first words, sits inside an element marked
     /// so, or has a marker next to it (above it, under it, or as a source line "Anúncio · site"). Under or above:
@@ -467,9 +470,13 @@ public struct OrdinalTargeting: Sendable {
     /// A short text (four words at most) carrying an ad marker, or a longer line that starts with one
     /// ("Anúncio · loja.exemplo.com › formas").
     static func isMarker(_ element: ScreenElement) -> Bool {
-        guard let text = LocalTargetWords.visibleText(element) else { return false }
+        // A static text read on the Mac has its words in its value.
+        guard let text = LocalTargetWords.visibleText(element) ?? (element.role == .staticText ? element.value : nil)
+        else { return false }
         let words = TextNormalizer.words(TextNormalizer.normalize(text))
         guard !words.isEmpty else { return false }
+        let line = words.joined(separator: " ") + " "
+        if adPhrases.contains(where: { line.hasPrefix($0 + " ") }) { return true }
         if words.count <= 4, words.contains(where: { adMarkers.contains($0) }) { return true }
         return words.prefix(2).contains { adMarkers.contains($0) }
     }

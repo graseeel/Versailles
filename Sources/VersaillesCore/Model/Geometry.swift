@@ -169,6 +169,10 @@ public enum ElementRole: String, CaseIterable, Hashable, Codable, Sendable {
 
 /// One element in an accessibility snapshot.
 public struct ScreenElement: Hashable, Codable, Sendable {
+    /// Set by the reader on the buttons of a video's floating (picture-in-picture) window, which are not part of
+    /// the window being read.
+    public static let floatingPlayerSubrole = "VersaillesFloatingPlayer"
+
     public var id: ElementID
     public var role: ElementRole
     public var rawRole: String

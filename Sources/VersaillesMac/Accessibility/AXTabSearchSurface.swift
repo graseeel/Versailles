@@ -75,7 +75,23 @@ public struct AXTabSearchSurface: TabSearchSurface {
     private static func describe(_ element: AXUIElement, pid: pid_t) -> TabSearchFocus {
         TabSearchFocus(id: identifier(element, pid: pid), rawRole: string(element, "AXRole") ?? "",
                        names: ["AXTitle", "AXPlaceholderValue", "AXDescription"].compactMap { string(element, $0) }
-                           .filter { !$0.isEmpty })
+                           .filter { !$0.isEmpty },
+                       isInPage: isInPage(element))
+    }
+
+    /// Whether a web area around `element` shows a page. A Chromium browser draws its own tab search as a web area
+    /// too, at an internal address; a web area with no address is taken for a page.
+    private static func isInPage(_ element: AXUIElement) -> Bool {
+        var current = Self.element(element, "AXParent")
+        for _ in 0..<60 {
+            guard let found = current else { return false }
+            if string(found, "AXRole") == "AXWebArea" {
+                let address = (value(found, "AXURL") as? URL)?.scheme?.lowercased()
+                return address.map { ["http", "https", "file", "data", "blob", "about"].contains($0) } ?? true
+            }
+            current = Self.element(found, "AXParent")
+        }
+        return false
     }
 
     private static func identifier(_ element: AXUIElement, pid: pid_t) -> String {

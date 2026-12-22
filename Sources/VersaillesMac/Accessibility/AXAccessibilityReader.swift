@@ -342,6 +342,10 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
             )
 
             var truncated = traversal.truncated || pruneResult.truncated
+            let floating = floatingPlayerButtons(applicationElement: applicationElement, attributes: attributes)
+            let floatingElements = AccessibilityTreePruner.prune(
+                drafts: floating.map(\.draft), query: query, app: app, focusedID: nil
+            ).elements
             var windowTitle: String?
             if budget.isExhausted() {
                 truncated = true
@@ -355,7 +359,7 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
             let snapshot = AccessibilitySnapshot(
                 app: app,
                 windowTitle: windowTitle,
-                elements: pruneResult.elements,
+                elements: pruneResult.elements + floatingElements,
                 capturedAt: capturedAt,
                 truncated: truncated,
                 focusedElement: pruneResult.focusedElement,
@@ -363,7 +367,7 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
             )
 
             state.withValue { value in
-                value.handles = traversal.handles
+                value.handles = traversal.handles.merging(floating.map { ($0.draft.id, $0.handle) }) { first, _ in first }
                 value.latestSnapshot = snapshot
             }
             let snapshotElapsedNanos = nowNanoseconds() - snapshotStartedNanos
@@ -1111,7 +1115,35 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         if let main = attributes.element(applicationElement, "AXMainWindow") {
             return main
         }
-        return attributes.elements(applicationElement, "AXWindows").first
+        // A video's floating picture-in-picture window comes first in the list: it is not the app's window.
+        return attributes.elements(applicationElement, "AXWindows").first {
+            attributes.string($0, "AXSubrole") != "AXSystemFloatingWindow"
+        }
+    }
+
+    /// The buttons of the app's floating video window, when it has one. That window is not the one read: these are
+    /// added beside it, marked, so that "pause" can press there without going to the video's tab.
+    private func floatingPlayerButtons(
+        applicationElement: AXUIElement, attributes: AXAttributeReader
+    ) -> [(draft: AccessibilityDraftElement, handle: AXUIElement)] {
+        guard let window = attributes.elements(applicationElement, "AXWindows").first(where: {
+            attributes.string($0, "AXSubrole") == "AXSystemFloatingWindow"
+        }) else { return [] }
+        var found: [(draft: AccessibilityDraftElement, handle: AXUIElement)] = []
+        var stack = [window]
+        var scanned = 0
+        while let next = stack.popLast(), scanned < 40, !(attributes.timeBudget?.isExhausted() ?? false) {
+            scanned += 1
+            if attributes.string(next, "AXRole") == "AXButton" {
+                let id = ElementID(rawValue: "floating\(found.count + 1)")
+                var draft = attributes.draftRead(element: next, id: id, parent: nil, depth: 1, actionPolicy: .all).draft
+                draft.subrole = ScreenElement.floatingPlayerSubrole
+                found.append((draft, next))
+            } else {
+                stack.append(contentsOf: attributes.children(of: next).reversed())
+            }
+        }
+        return found
     }
 
     /// The element the application itself names as having the keyboard focus.

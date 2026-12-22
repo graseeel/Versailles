@@ -741,11 +741,13 @@ public struct ActionExecutor: Sendable {
             await tracker.markEffectApplied()
 
         case let .press(combo):
-            let focused = try await confirmFocus(approvedTarget)
+            // The gate judged the control that has the focus: a key that acts on it goes to that one only.
+            let acts = Self.actsOnFocus(combo)
+            let focused = try await confirmFocus(approvedTarget, sameElement: acts)
             try Task.checkCancellation()
             // Keystrokes go to whichever application is in front, not to the one that owns the element.
             try await bringTargetToFront(approvedTarget)
-            _ = try await awaitFocus(focused)
+            _ = try await awaitFocus(focused, sameElement: acts)
             // The wait for the focus can take long enough for another application to come forward.
             try await requireFront(approvedTarget)
             await tracker.use(.keys)
@@ -1243,21 +1245,23 @@ public struct ActionExecutor: Sendable {
 
     /// Checks that keyboard input still goes to `target`, and returns it as it is now. Without an approved
     /// element there is no proof of where the keys would land, so nothing is sent.
-    private func confirmFocus(_ target: ScreenElement?) async throws -> ScreenElement {
+    private func confirmFocus(_ target: ScreenElement?, sameElement: Bool = false) async throws -> ScreenElement {
         guard let target else { throw TargetResolutionError.noFocusedElement }
         let live = try await pinAnswered(target)
-        guard await takesKeys(live) else { throw TargetResolutionError.focusMoved(target.id) }
+        guard await takesKeys(live, sameElement: sameElement) else {
+            throw TargetResolutionError.focusMoved(target.id)
+        }
         return live
     }
 
     /// `confirmFocus` for right after a focus request or an activation, which applications carry out late.
-    private func awaitFocus(_ target: ScreenElement) async throws -> ScreenElement {
+    private func awaitFocus(_ target: ScreenElement, sameElement: Bool = false) async throws -> ScreenElement {
         var live = try await pinAnswered(target)
-        var focused = await takesKeys(live)
+        var focused = await takesKeys(live, sameElement: sameElement)
         for _ in 0..<Self.focusPolls where !focused {
             try await clock.sleep(for: Self.frontPoll)
             live = try await pinAnswered(live)
-            focused = await takesKeys(live)
+            focused = await takesKeys(live, sameElement: sameElement)
         }
         guard focused else { throw TargetResolutionError.focusMoved(target.id) }
         return live
@@ -1282,11 +1286,17 @@ public struct ActionExecutor: Sendable {
     /// Whether keys may go out for `live`: it holds the focus, or neither it nor what holds the focus now takes
     /// text, and both are in the same window of the application in front. An app that opens moves its focus from one
     /// part of its window to another (Calculator: a group, then a scroll area), and the keys go to the same place.
-    private func takesKeys(_ live: ScreenElement) async -> Bool {
+    /// With `sameElement`, only the element itself counts.
+    private func takesKeys(_ live: ScreenElement, sameElement: Bool) async -> Bool {
         if await holdsFocus(live) { return true }
-        guard !Self.takesText(live), let app = live.app, await isFrontmost(app),
+        guard !sameElement, !Self.takesText(live), let app = live.app, await isFrontmost(app),
               let beside = try? await accessibility.focusedElementBeside(live) else { return false }
         return !Self.takesText(beside)
+    }
+
+    /// Return, Enter, the space bar and the two delete keys act on whatever has the focus, modifiers or not.
+    private static func actsOnFocus(_ combo: KeyCombo) -> Bool {
+        ["return", "enter", "space", "delete", "forward-delete"].contains(combo.key.lowercased())
     }
 
     private static func takesText(_ element: ScreenElement) -> Bool {
@@ -1484,13 +1494,15 @@ public struct ActionExecutor: Sendable {
         context: StepContext
     ) async throws {
         try await bringTargetToFront(context.approvedTarget)
-        var focused = try await awaitFocus(field)
+        // A space or a line break typed on a button presses it.
+        let acts = groups.contains { $0.contains(where: \.isWhitespace) }
+        var focused = try await awaitFocus(field, sameElement: acts)
         await context.tracker.use(.keys)
         for (index, group) in groups.enumerated() {
             if index > 0 {
                 if let interval { try await clock.sleep(for: interval) }
                 // Checked against its previous state, so a field that grows with the text stays the same one.
-                focused = try await confirmFocus(focused)
+                focused = try await confirmFocus(focused, sameElement: acts)
             }
             try await requireFront(context.approvedTarget)
             try Task.checkCancellation()

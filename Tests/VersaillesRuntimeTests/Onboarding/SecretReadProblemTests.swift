@@ -100,8 +100,9 @@ struct SecretReadProblemTests {
         for code: Int32 in [-25293, -25308, -128, -50] {
             let problem = SecretAccessProblem(code: code)
             #expect(problem.messagePtBR.contains("\(code)"))
-            #expect(!problem.messagePtBR.contains("Falta"))
-            #expect(!problem.shortLabelPtBR.contains("Falta"))
+            #expect(!problem.messagePtBR.contains(appText("Falta", "missing")))
+            #expect(!problem.messagePtBR.contains(appText("Falta", "hasn't been added")))
+            #expect(!problem.shortLabelPtBR.contains(appText("Falta", "missing")))
         }
         #expect(SecretAccessProblem(code: -25293).messagePtBR.contains(appText("outra versão do Versailles", "another version of Versailles")))
     }

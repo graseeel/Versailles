@@ -81,10 +81,15 @@ struct SpokenStopTests {
         return scroll
     }
 
+    /// The limits for opening again and for the first audio run on a time nobody moves: a loaded machine never gives up.
+    private func listener(_ recognizer: MortalRecognizer) -> StopOnlyListener {
+        StopOnlyListener(audioInput: FakeAudioInput.openMicrophone(), recognizer: recognizer, clock: ManualTimeSource().source)
+    }
+
     @Test("the recognizer dies in the middle of the scroll and comes back: 'para de descer' still stops it")
     func recognizerDiesAndComesBack() async throws {
         let recognizer = MortalRecognizer()
-        let scroll = await startScroll(StopOnlyListener(audioInput: FakeAudioInput.openMicrophone(), recognizer: recognizer))
+        let scroll = await startScroll(listener(recognizer))
         try #require(await recognizer.sessions.first).die()
         #expect(await waitUntil { await recognizer.sessions.count == 2 })
         #expect(await scroll.coordinator.continuousRun?.listeningForStop == true)
@@ -98,7 +103,7 @@ struct SpokenStopTests {
     @Test("the recognizer dies and does not come back: the scroll ends and the pill says why")
     func recognizerDiesForGood() async throws {
         let recognizer = MortalRecognizer(limit: 1)
-        let scroll = await startScroll(StopOnlyListener(audioInput: FakeAudioInput.openMicrophone(), recognizer: recognizer))
+        let scroll = await startScroll(listener(recognizer))
         let before = await scroll.count()
         try #require(await recognizer.sessions.first).die()
         #expect(await ContinuousTestTime.pump(scroll.time) { await scroll.coordinator.state == .idle })

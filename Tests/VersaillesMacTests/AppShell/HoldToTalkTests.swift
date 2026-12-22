@@ -151,7 +151,7 @@ struct HoldToTalkTests {
         controller.endHold(.tap)
         try? await Task.sleep(for: .milliseconds(200))
         #expect(model.phase == .typing)
-        #expect(!(model.announcement ?? "").contains("microfone"), "\(model.announcement ?? "")")
+        #expect(!(model.announcement ?? "").contains(appText("microfone", "microphone")), "\(model.announcement ?? "")")
         #expect(!controller.isShowingFailure)
         #expect(await !voice.isListening)
     }

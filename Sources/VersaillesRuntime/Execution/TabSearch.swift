@@ -37,6 +37,8 @@ public struct TabSearchReport: Hashable, Sendable {
         /// The tab asked for is in front: its title says so, or, for a change of tab only, the search closed on
         /// Return and the title is still to come.
         case switched
+        /// The tab in front already is the one asked for, or has the very title of the row chosen: nothing to go to.
+        case alreadyInFront
         /// Return was sent and the window's title does not show the tab; for a change of tab, only when the search
         /// also stayed open or another app came forward.
         case unconfirmed
@@ -50,7 +52,7 @@ public struct TabSearchReport: Hashable, Sendable {
         var isUnavailable: Bool {
             switch self {
             case .noMenu, .noField, .noList, .focusLost, .inputFailed: true
-            case .switched, .unconfirmed, .notFound, .ambiguous: false
+            case .switched, .alreadyInFront, .unconfirmed, .notFound, .ambiguous: false
             }
         }
     }
@@ -126,6 +128,9 @@ public struct TabSearch: Sendable {
         -> TabSearchReport.End {
         try Task.checkCancellation()
         guard await surface.isInFront(app) else { return .focusLost }
+        // A close goes on: other tabs may answer to the name as well.
+        let page = closing ? nil : await surface.windowTitle(of: app).flatMap { Self.pageTitle(of: $0, in: app) }
+        if let page, TabStrip.score(title: page, name: name) == 2 { return .alreadyInFront }
         let before = await surface.focus(in: app)
         // Already open: pressing the item again would close it. What is typed there is replaced.
         let wasOpen = before.map(Self.isSearchField) ?? false
@@ -174,6 +179,9 @@ public struct TabSearch: Sendable {
             report.matched = answering.count
             let chosen = narrowed[index]
             if closing, Set(answering.map { Self.comparable(narrowed[$0]) }).count > 1 { return .ambiguous }
+
+            // The same title as the tab in front: Return would leave the window as it is, and nothing would confirm it.
+            if let page, !Self.comparable(page).isEmpty, Self.comparable(page) == Self.comparable(chosen) { return .alreadyInFront }
 
             // The first row is the one Return takes: the arrows go from there.
             for _ in 0..<index {
@@ -271,6 +279,20 @@ public struct TabSearch: Sendable {
         return focus.names.map(TabStrip.words).contains { name in wanted.contains { name.starts(with: $0) } }
     }
 
+    /// The page's part of a window title, which a browser ends with its own name (and a profile's after it). Nil when the
+    /// title does not carry the application's name: what is the page's is then not known.
+    static func pageTitle(of window: String, in app: AppRef) -> String? {
+        let name = TabStrip.words(app.name)
+        guard !name.isEmpty else { return nil }
+        var parts = [window]
+        for dash in [" - ", " – ", " — "] { parts = parts.flatMap { $0.components(separatedBy: dash) } }
+        guard let end = parts.indices.dropFirst().last(where: { index in
+            let words = TabStrip.words(parts[index])
+            return !words.isEmpty && (words.allSatisfy(name.contains) || words.starts(with: name))
+        }) else { return nil }
+        return parts[..<end].joined(separator: " - ")
+    }
+
     /// A title's words without a leading count of messages ("(3) Gmail").
     static func comparable(_ title: String) -> [String] {
         Array(TabStrip.words(title).drop { $0.allSatisfy(\.isNumber) })
@@ -325,7 +347,7 @@ extension TurnRouterEngine {
         func say(_ message: String) -> RouteDecision { .unableToDecide(message: message, metrics: metrics) }
 
         switch report.end {
-        case .switched:
+        case .switched, .alreadyInFront:
             // The close goes through the gate like any step: the tab is confirmed in front by now.
             if closing { return steps(.press(try KeyCombo(key: "w", modifiers: [.command]))) }
             // Nothing left to do; the step keeps "próxima" going on from here.

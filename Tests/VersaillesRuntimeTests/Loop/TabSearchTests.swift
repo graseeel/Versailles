@@ -308,6 +308,52 @@ struct TabSearchTests {
         #expect(reports.last?.end == .unconfirmed)
     }
 
+    @Test func theTabAlreadyInFrontIsTheOneAskedFor() async throws {
+        let app = SearchBrowser(wikipedia) { $0.current = 5 }
+        let reports = Reports()
+
+        let decision = try await route("vai para a aba do banco central", on: app, reports: reports)
+
+        #expect(app.presses == 0 && app.sent.isEmpty)
+        #expect(lines(decision) == ["wait 0"])
+        #expect(reports.last?.end == .alreadyInFront)
+    }
+
+    /// Fifteen tabs of one title, with one of them in front: Return may go to any of them and the title never changes.
+    @Test func anotherTabOfTheSameTitleIsTheSame() async throws {
+        let app = SearchBrowser(Array(repeating: "Painel de vendas do mês", count: 15)) { $0.returnDoesNothing = true }
+        let reports = Reports()
+
+        // Not the words as the title has them, so the search opens.
+        let decision = try await route("vai para a aba vendas painel", on: app, reports: reports)
+
+        #expect(lines(decision) == ["wait 0"])
+        #expect(said(decision) == nil)
+        #expect(reports.last?.end == .alreadyInFront && reports.last?.matched == 15)
+        #expect(!app.isOpen, "what the search opened is closed")
+    }
+
+    /// Every window of a browser ends with its name: that is no tab.
+    @Test func theBrowsersOwnNameInTheTitleIsNotTheTab() async throws {
+        let app = SearchBrowser(["Caixa de entrada", "Browser de arquivos"])
+
+        _ = try await route("vai para a aba do browser", on: app)
+
+        #expect(app.title == "Browser de arquivos")
+        let chrome = AppRef(bundleID: "a", name: "Google Chrome", pid: 1)
+        #expect(TabSearch.pageTitle(of: "Mapa - Google Chrome - Ana", in: chrome) == "Mapa")
+        #expect(TabSearch.pageTitle(of: "Google - Mapa - Google Chrome", in: chrome) == "Google - Mapa")
+        #expect(TabSearch.pageTitle(of: "Mapa", in: chrome) == nil)
+    }
+
+    @Test func aCloseStillLooksForEveryTabOfThatName() async throws {
+        let app = SearchBrowser(wikipedia) { $0.current = 1 }
+
+        let decision = try await route("fecha a aba da Wikipédia", on: app)
+
+        #expect(said(decision) == SpokenMessages.tabAmbiguous(name: "wikipedia", said: "fecha a aba da Wikipédia"))
+    }
+
     @Test func aSleepingTabIsNeverClosedWithoutItsTitle() async throws {
         let app = SearchBrowser(wikipedia) { $0.titleAfter = .milliseconds(1_500) }
 

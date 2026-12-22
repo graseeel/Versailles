@@ -53,6 +53,9 @@ public protocol Observer: Sendable {
     func endActiveObservation() async
     /// Captures the current accessibility snapshot and optional screen frame.
     func currentObservation() async throws -> ObservationUpdate
+    /// Asked right before an action that stays on its screen, so the next re-observation also counts what changed
+    /// while it ran.
+    func listenBeforeAction() async
     /// Re-observes the screen after executing an action.
     func reobserve(after action: Action) async throws -> ObservationUpdate
     /// Asked right before the picture of `update` leaves the Mac: false when another application came to the front
@@ -62,6 +65,7 @@ public protocol Observer: Sendable {
 
 public extension Observer {
     func beginActiveObservation() async {}
+    func listenBeforeAction() async {}
     func endActiveObservation() async {}
     /// Default for observers that take no picture of the real screen.
     func mayStillSendPicture(of update: ObservationUpdate) async -> Bool { true }

@@ -8,6 +8,8 @@ public enum ObservationSettleEvidence: Hashable, Sendable {
     case frameDiff(changeRatio: Double)
     /// A post-action accessibility notification arrived.
     case accessibilityChange(kind: AccessibilityChange.Kind)
+    /// The action's change was heard while it ran and is already in the tree: no need to wait out the ceiling.
+    case heardDuringAction
     /// No settlement signal arrived before the configured ceiling.
     case timeout
     /// The calling task was cancelled while waiting.

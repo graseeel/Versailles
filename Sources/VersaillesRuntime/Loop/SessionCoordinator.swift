@@ -1242,7 +1242,9 @@ public actor SessionCoordinator {
 
     private func reobserveForLoop(after action: Action) async throws -> ObservationUpdate {
         if let detailed = dependencies.observer as? any DetailedObserver {
-            return portableUpdate(from: try await detailed.reobserveDetailed(after: action))
+            let observation = try await detailed.reobserveDetailed(after: action)
+            diagnose(SettleListening.logLine(action, observation.measurement))
+            return portableUpdate(from: observation)
         }
         return try await dependencies.observer.reobserve(after: action)
     }
@@ -2788,6 +2790,9 @@ public actor SessionCoordinator {
         guard !Task.isCancelled, activeTurnGeneration == generation else {
             isExecutingStep = false
             return .stopTurnInterrupted
+        }
+        if reobserveAfter, !SettleListening.mayOpenSomething(step.action, target: resolvedElement) {
+            await dependencies.observer.listenBeforeAction()
         }
         // Hand over the very element the gate evaluated; the executor acts on it or refuses.
         let executionResult = await dependencies.executor.executeStep(

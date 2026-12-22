@@ -174,7 +174,13 @@ struct OrdinalTargetingTests {
         #expect(targeting.resolve(OrdinalReference(position: 3, noun: .link), on: snapshot) == .target(OrdinalFixtures.id("r3")))
     }
 
-    @Test(arguments: [OrdinalFixtures.AdMarker.staticText, .insideLink, .parent])
+    @Test func anAdThatSaysSoInItsOwnTitleIsNotCounted() {
+        let snapshot = OrdinalFixtures.resultList(adFirst: true, adMarker: .insideLink)
+        #expect(targeting.resolve(OrdinalReference(position: 1, noun: .result), on: snapshot) == .target(OrdinalFixtures.id("r1")))
+    }
+
+    /// A mark above an item may head a block whose other ads say nothing: nothing is counted alone.
+    @Test(arguments: [OrdinalFixtures.AdMarker.staticText, .parent])
     func anAdvertisementAtOrAboveTheTargetGoesToTheJev(marker: OrdinalFixtures.AdMarker) {
         let snapshot = OrdinalFixtures.resultList(adFirst: true, adMarker: marker)
         guard case let .ambiguous(candidates, reason) = targeting.resolve(OrdinalReference(position: 1, noun: .result), on: snapshot) else {

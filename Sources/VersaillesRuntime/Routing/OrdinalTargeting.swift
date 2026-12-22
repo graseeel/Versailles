@@ -11,6 +11,8 @@ import VersaillesCore
 public struct OrdinalReference: Hashable, Sendable {
     public enum Noun: String, Hashable, Sendable {
         case result, video, link, photo, item
+        /// An e-mail or a message: a row of the list when the page shows no link for it.
+        case message
     }
 
     /// The position of "último"/"last": counted from the end of the list.
@@ -25,22 +27,53 @@ public struct OrdinalReference: Hashable, Sendable {
         self.noun = noun
     }
 
-    /// The reference, when the whole request is "[verb] [the] <ordinal> <result|video|photo|item|link>" in Portuguese or
-    /// English, with courtesy words around it. Nil for anything else ("fecha o primeiro vídeo", "clica no resultado",
-    /// two requests in one).
+    /// The reference, when the whole request is "[verb] [the] <ordinal> <thing>" or "[verb] [the] <thing> number N",
+    /// in Portuguese or English, with courtesy words around it. Nil for anything else ("fecha o primeiro vídeo",
+    /// "clica no resultado", two requests in one).
     public static func parse(_ text: String) -> OrdinalReference? {
+        var words = core(of: text)
+        if words.count >= 2, let noun = nouns[words[0]] {
+            // "o vídeo número 3", "result number 2".
+            let numbered = words.count >= 3 && ["numero", "number"].contains(words[1])
+            let at = numbered ? 2 : 1
+            if let position = Int(words[at]) ?? (numbered ? nil : ordinalWords[words[at]]), (1...20).contains(position) || position == last,
+               ends(words.dropFirst(at + 1)) {
+                return OrdinalReference(position: position, noun: noun)
+            }
+        }
+        guard words.count >= 2, let position = ordinal(words[0]), let noun = nouns[words[1]] else { return nil }
+        words.removeFirst(2)
+        guard ends(words[...]) else { return nil }
+        return OrdinalReference(position: position, noun: noun)
+    }
+
+    /// "O segundo", "abre o último": a position with nothing named. Only the request before says of what.
+    public static func position(alone text: String) -> Int? {
+        var words = core(of: text)
+        while let first = words.first, ["e", "and", "agora", "now"].contains(first) { words.removeFirst() }
+        while let first = words.first, fillerWords.contains(first) || verbs.contains(first) { words.removeFirst() }
+        return words.count == 1 ? ordinal(words[0]) : nil
+    }
+
+    /// The words without courtesy, the verb and the articles in front.
+    private static func core(of text: String) -> [String] {
         var words = LocalTargetWords.trimCourtesy(TextNormalizer.words(TextNormalizer.normalize(text)))
-        guard !words.isEmpty else { return nil }
+        // "e-mail" is read as two words.
+        if let at = words.indices.dropLast().first(where: { words[$0] == "e" && ["mail", "mails"].contains(words[$0 + 1]) }) {
+            words.replaceSubrange(at...(at + 1), with: ["email"])
+        }
+        guard !words.isEmpty else { return [] }
         if verbs.contains(words[0]) { words.removeFirst() }
         var fillers = 0
         while let first = words.first, fillerWords.contains(first), fillers < 3 {
             words.removeFirst()
             fillers += 1
         }
-        guard words.count >= 2, let position = ordinal(words[0]), let noun = nouns[words[1]] else { return nil }
-        let rest = Array(words.dropFirst(2))
-        guard rest.isEmpty || trailingPlaces.contains(rest) else { return nil }
-        return OrdinalReference(position: position, noun: noun)
+        return words
+    }
+
+    private static func ends(_ rest: ArraySlice<String>) -> Bool {
+        rest.isEmpty || trailingPlaces.contains(Array(rest))
     }
 
     private static let verbs: Set<String> = [
@@ -54,6 +87,11 @@ public struct OrdinalReference: Hashable, Sendable {
     private static let nouns: [String: Noun] = [
         "resultado": .result, "result": .result, "video": .video, "link": .link, "item": .item,
         "foto": .photo, "imagem": .photo, "photo": .photo, "picture": .photo, "image": .photo,
+        "musica": .item, "song": .item,
+        // "The second one": the number words are read as digits.
+        "one": .item, "1": .item,
+        "noticia": .result, "artigo": .result, "article": .result, "story": .result,
+        "email": .message, "mensagem": .message, "message": .message,
     ]
     private static let trailingPlaces: Set<[String]> = [
         ["da", "lista"], ["da", "pagina"], ["da", "busca"], ["da", "pesquisa"],
@@ -61,17 +99,19 @@ public struct OrdinalReference: Hashable, Sendable {
     ]
     private static let ordinalWords: [String: Int] = [
         "primeiro": 1, "primeira": 1, "segundo": 2, "segunda": 2, "terceiro": 3, "terceira": 3,
-        "quarto": 4, "quarta": 4, "quinto": 5, "quinta": 5,
-        "first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5,
+        "quarto": 4, "quarta": 4, "quinto": 5, "quinta": 5, "sexto": 6, "sexta": 6, "setimo": 7, "setima": 7,
+        "oitavo": 8, "oitava": 8, "nono": 9, "nona": 9, "decimo": 10, "decima": 10,
+        "first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5, "sixth": 6, "seventh": 7, "eighth": 8,
+        "ninth": 9, "tenth": 10,
         "ultimo": last, "ultima": last, "last": last,
     ]
 
     /// "primeiro", "first", "1º", "2o", "3rd".
     private static func ordinal(_ word: String) -> Int? {
         if let value = ordinalWords[word] { return value }
-        guard let digit = word.first?.wholeNumberValue, (1...9).contains(digit) else { return nil }
-        let suffix = word.dropFirst()
-        return ["º", "ª", "o", "a", "st", "nd", "rd", "th"].contains(String(suffix)) ? digit : nil
+        let digits = word.prefix { $0.isNumber }
+        guard let number = Int(digits), (1...10).contains(number) else { return nil }
+        return ["º", "ª", "o", "a", "st", "nd", "rd", "th"].contains(String(word.dropFirst(digits.count))) ? number : nil
     }
 }
 
@@ -172,6 +212,11 @@ public struct OrdinalTargeting: Sendable {
         }
         // Pictures with no sign of video among them are banners or photos, not the list asked for.
         if reference.noun == .photo { return media.isEmpty ? (.noCandidates, []) : byPictures() }
+        // A mail program lists its messages as rows with no link in them.
+        if reference.noun == .message {
+            let rows = Self.messageRows(in: snapshot)
+            if !rows.isEmpty { return (close(reference, rows, isStructured: true, on: snapshot), rows) }
+        }
         if reference.noun == .video, media.contains(where: { Self.hasMediaSignal($0, in: media, snapshot: snapshot) }) {
             return byPictures()
         }
@@ -213,11 +258,25 @@ public struct OrdinalTargeting: Sendable {
         if columns.count > 1, columns[1].count >= 2, columns[1].count * 2 > columns[0].count {
             return ambiguous(clean(ordered), .competingLists)
         }
-        let list = Self.readingOrder(columns[0])
+        var list = Self.readingOrder(columns[0])
         if zip(list, list.dropFirst()).contains(where: { Self.sameRow($0.frame, $1.frame) }) {
             return ambiguous(clean(list), .grid)
         }
-        let ads = Self.advertisementIndexes(in: list, snapshot: snapshot)
+        // One item alone is no list to count in.
+        if list.count < 2 { return ambiguous(clean(list), .unclear) }
+        // Scrolled part of the way: an item cut by the top of the page, so "the first" may be out of sight.
+        if let top = snapshot.elements.first(where: { $0.rawRole == "AXWebArea" })?.frame?.minY,
+           list.contains(where: { $0.frame.minY <= top + 1 }) {
+            return ambiguous(clean(list), .unclear)
+        }
+        var ads = Self.advertisementIndexes(in: list, snapshot: snapshot)
+        // Ads that each carry their own mark are not counted ("o primeiro resultado" is the first after them). A mark
+        // above an item may head a block of ads whose others say nothing: then nothing is counted here.
+        if [.result, .video].contains(reference.noun), !ads.isEmpty, Self.marksAreOfTheirOwnItems(ads, in: list, snapshot: snapshot) {
+            list = list.enumerated().filter { !ads.contains($0.offset) }.map(\.element)
+            ads = []
+            if list.isEmpty { return .noCandidates }
+        }
         let isLast = reference.position == OrdinalReference.last
         let position = isLast ? list.count : reference.position
         // The rest of the page was not read: neither the last item nor how many there are is known.
@@ -243,10 +302,35 @@ public struct OrdinalTargeting: Sendable {
         // banner): the Jev reads them.
         guard isStructured, isTimed || Self.spacingIsEven(list) else { return ambiguous(clean(list), .unclear) }
         let target = list[position - 1]
-        if reference.noun == .video, !isTimed, !Self.hasMediaSignal(target, in: list, snapshot: snapshot) {
+        // A block of related questions or searches above it: whether its lines count is not clear.
+        if Self.hasAsideBlock(above: target, in: list, snapshot: snapshot) { return ambiguous(clean(list), .unclear) }
+        if reference.noun == .video, !isTimed, !Self.hasDuration(target, in: list, snapshot: snapshot) {
             return ambiguous(clean(list), .unclear)
         }
         return .target(target.element.id)
+    }
+
+    /// Rows of one size under one another, each with two lines of text or more: the messages of a mail program. A
+    /// sidebar of folders has one line a row.
+    static func messageRows(in snapshot: AccessibilitySnapshot) -> [Candidate] {
+        let byID = Dictionary(snapshot.elements.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var texts: [ElementID: [(y: Double, text: String)]] = [:]
+        for element in snapshot.elements where element.role == .staticText {
+            guard let frame = element.frame,
+                  let text = LocalTargetWords.visibleText(element) ?? element.value, !text.isEmpty else { continue }
+            var parent = element.parent
+            for _ in 0..<4 {
+                guard let id = parent, let ancestor = byID[id] else { break }
+                if ancestor.role == .row { texts[id, default: []].append((frame.minY, text)); break }
+                parent = ancestor.parent
+            }
+        }
+        return snapshot.elements.enumerated().compactMap { index, element in
+            guard element.role == .row, element.isEnabled, let frame = element.frame, frame.size.height > 0,
+                  let lines = texts[element.id], Set(lines.map(\.y)).count >= 2,
+                  !isInPageLevelPart(element, byID: byID) else { return nil }
+            return Candidate(element: element, frame: frame, text: lines.map(\.text).joined(separator: " "), index: index)
+        }
     }
 
     // MARK: - Candidates
@@ -485,7 +569,47 @@ public struct OrdinalTargeting: Sendable {
         return words.prefix(2).contains { adMarkers.contains($0) }
     }
 
+    /// Whether every ad found is marked by its own words, or by a mark that starts no higher than it does.
+    static func marksAreOfTheirOwnItems(_ ads: Set<Int>, in list: [Candidate], snapshot: AccessibilitySnapshot) -> Bool {
+        let markers = snapshot.elements.filter { element in
+            isMarker(element) && !list.contains { $0.element.id == element.id }
+        }
+        return markers.allSatisfy { marker in
+            guard let frame = marker.frame else { return true }
+            // Beside the list's column: of something else.
+            let beside = list.allSatisfy { frame.maxX <= $0.extent.minX - 40 || frame.minX >= $0.extent.maxX + 40 }
+            return beside || ads.contains { frame.minY >= list[$0].frame.minY - 2 && frame.minY <= list[$0].extent.maxY + 60 }
+        }
+    }
+
+    /// Headings of blocks that are no results, in the column of the list and above the item.
+    static let asideHeadings = [
+        "as pessoas tambem perguntam", "pessoas tambem perguntam", "as pessoas tambem pesquisaram",
+        "pesquisas relacionadas", "perguntas relacionadas", "people also ask", "people also search for",
+        "related searches", "related questions",
+    ]
+
+    static func hasAsideBlock(above target: Candidate, in list: [Candidate], snapshot: AccessibilitySnapshot) -> Bool {
+        snapshot.elements.contains { element in
+            guard let frame = element.frame, frame.minY < target.frame.minY,
+                  frame.maxX > target.extent.minX, frame.minX < target.extent.maxX,
+                  let text = LocalTargetWords.visibleText(element) ?? element.value else { return false }
+            let line = TextNormalizer.words(TextNormalizer.normalize(text)).joined(separator: " ")
+            return asideHeadings.contains(line)
+        }
+    }
+
     // MARK: - Video
+
+    /// A length on the item or next to it, drawn ("10:32") or said in words.
+    static func hasDuration(_ item: Candidate, in list: [Candidate], snapshot: AccessibilitySnapshot) -> Bool {
+        guard let position = list.firstIndex(where: { $0.element.id == item.element.id }) else { return false }
+        let own = [item.picture].compactMap { $0 } + (owned(by: list, snapshot: snapshot)[position] ?? [])
+        let texts = [item.text] + own.compactMap {
+            LocalTargetWords.visibleText($0) ?? ($0.role == .staticText ? $0.value : nil)
+        }
+        return texts.contains { endsWithLength($0) || $0.range(of: #"\b\d{1,2}:\d{2}\b"#, options: .regularExpression) != nil }
+    }
 
     /// Links inside a heading whose name ends with a length said in words ("… 1 hora e 5 minutos"), on screen and
     /// outside the page's own parts. Those below the fold have no height and are left out.
@@ -834,5 +958,38 @@ enum LocalTargetWords {
             if !trimmed.isEmpty { return trimmed }
         }
         return nil
+    }
+}
+
+// MARK: - A position said alone
+
+/// What the request before was about, for a position said alone ("o segundo"): kept only while the requests are
+/// searches, lists and positions.
+final class LastList: @unchecked Sendable {
+    private let lock = NSLock()
+    private var noun: OrdinalReference.Noun?
+
+    /// Takes in the request now being routed; for a position said alone, what it points at.
+    func take(for text: String, opened actions: [Action]) -> (reference: OrdinalReference, isAlone: Bool)? {
+        lock.withLock {
+            if let position = OrdinalReference.position(alone: text) {
+                return noun.map { (OrdinalReference(position: position, noun: $0), true) }
+            }
+            if let reference = OrdinalReference.parse(text) {
+                noun = reference.noun
+                return (reference, false)
+            }
+            noun = Self.searches(text, opened: actions) ? .result : nil
+            return nil
+        }
+    }
+
+    private static func searches(_ text: String, opened actions: [Action]) -> Bool {
+        let words = TextNormalizer.words(TextNormalizer.normalize(NextOrder.split(text)?.head ?? text))
+        return words.prefix(6).contains(where: SearchFieldTargeting.searchVerbs.contains)
+            || actions.contains { action in
+                guard case let .openURL(url) = action else { return false }
+                return URLComponents(url: url, resolvingAgainstBaseURL: false)?.query != nil
+            }
     }
 }

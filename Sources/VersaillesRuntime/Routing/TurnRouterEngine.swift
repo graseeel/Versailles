@@ -92,6 +92,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
     /// reasons only, never the words (`PlannerSpeculationEvent.logLine`).
     public var onSpeculation: (@Sendable (PlannerSpeculationEvent) -> Void)?
     private let plannerSpeculation = SpeculativePlannerCoordinator()
+    private let lastList = LastList()
     /// The `round` a speculative planner call reports in the log (`planner call … round=-2`).
     static let speculativeRound = -2
     /// Internal clock seam for deterministic timeout tests (no public API change).
@@ -179,6 +180,8 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
             lastActionLine: context.lastActionLine
         )
         metrics.fastPathDuration = fastPathStarted.duration(to: clock.now)
+        // Every request is taken in, whatever answers it: a position said alone points at the one before.
+        let listed = lastList.take(for: transcript.text, opened: fast.actions)
 
         // A name that sounds like an installed app but is none for sure is answered with a question. It never
         // goes to the screen, where something carrying a similar name (a tab, a contact) could be clicked.
@@ -255,6 +258,21 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
             metrics.totalDuration = started.duration(to: clock.now)
             return .planned(
                 Self.stream(of: [.control(.answer(PlannerAnswer(text: sum.text, readsScreen: false)))]), metrics: metrics)
+        }
+
+        // "O segundo", said after a search or a list: the item of the list on screen, or the model's when unsure.
+        if let listed, listed.isAlone, context.sessionOpen, !fast.stop, fast.intent == nil, fast.actions.isEmpty {
+            if let step = ordinalStep(listed.reference, on: snapshot, generation: context.snapshotGeneration) {
+                metrics.totalDuration = started.duration(to: clock.now)
+                return .steps([step], metrics: metrics, route: .local)
+            }
+            metrics.usedPlannerFallback = true
+            return try await plannerDecision(
+                transcript: transcript, snapshot: snapshot, screenImage: screenImage,
+                screenImageFrameInPoints: screenImageFrameInPoints ?? context.screenImageFrameInPoints,
+                context: context, prefetched: nil, draft: draft,
+                metrics: &metrics, started: started, clock: clock
+            )
         }
 
         let hasScreenImage = screenImage != nil
@@ -464,6 +482,16 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         guard decision.route == .local, decision.actions.count == 1, case let .openURL(page) = decision.actions[0],
               SearchThenOrder(page: page, request: transcript.text) != nil else { return nil }
         return page
+    }
+
+    /// The click of a position the screen settles. The gate judges it like any item picked by its place.
+    private func ordinalStep(
+        _ reference: OrdinalReference, on snapshot: AccessibilitySnapshot?, generation: UInt64?
+    ) -> ActionStep? {
+        guard let snapshot, case let .target(id) = OrdinalTargeting().resolve(reference, on: snapshot) else { return nil }
+        let action = Action.click(target: .element(id), button: .left, count: 1)
+        return ActionStep(id: UUID(), action: action, origin: .planner,
+                          provenance: Self.provenance(for: action, snapshot: snapshot, snapshotGeneration: generation))
     }
 
     /// The search results a request with a second order asks for first: of a site of the table, or of the web when

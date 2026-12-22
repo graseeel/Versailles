@@ -124,12 +124,8 @@ struct OrdinalMediaTests {
 
     @Test func aSponsoredCardIsNotOneOfTheItems() {
         let page = Cards.page(sponsoredFirst: true)
-        guard case let .ambiguous(candidates, reason) = resolve("clica no primeiro vídeo", on: page) else {
-            Issue.record("an ad at the asked place is not clicked alone")
-            return
-        }
-        #expect(reason == .advertisement)
-        #expect(candidates == [Cards.id("t2"), Cards.id("t3")])
+        // The mark is under the card's own title: the first video is the one after it.
+        #expect(resolve("clica no primeiro vídeo", on: page) == .target(Cards.id("t2")))
         let check = TargetClickCheck()
         #expect(check.clickPoint(for: "clica no primeiro vídeo", at: Cards.center("p1", in: page), visible: 0.9,
                                  boxConfidence: 0.9, on: page, onlyKnown: true) == nil)

@@ -343,6 +343,13 @@ struct OriginalAlignment {
         return token.hasSuffix(",") || token.hasSuffix(";")
     }
 
+    /// The words that follow a comma, a semicolon or the end of a sentence.
+    func clauseStarts() -> Set<Int> {
+        Set(tokenOfWord.indices.dropFirst().filter { index in
+            tokenOfWord[index] != tokenOfWord[index - 1] && tokens[tokenOfWord[index - 1]].last.map(",;.!?".contains) == true
+        })
+    }
+
     /// Whether words `index` and `other` come from the same original token ("e-mail" gives "e" and "mail").
     func sharesToken(atWord index: Int, withWord other: Int) -> Bool {
         guard tokenOfWord.indices.contains(index), tokenOfWord.indices.contains(other) else { return false }

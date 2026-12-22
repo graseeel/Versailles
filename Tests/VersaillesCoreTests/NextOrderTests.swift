@@ -12,6 +12,9 @@ struct NextOrderTests {
         ("pesquisa gatos e então coloca em tela cheia", "pesquisa gatos", "coloca em tela cheia"),
         ("search cats and then click the first video", "search cats", "click the first video"),
         ("search cats and scroll down", "search cats", "scroll down"),
+        ("entra no youtube, pesquisa gatos, clica no primeiro", "entra no youtube, pesquisa gatos", "clica no primeiro"),
+        ("Pesquisa gatos. Clica no primeiro.", "Pesquisa gatos", "Clica no primeiro"),
+        ("pesquisa gatos, clica no primeiro, me manda o link", "pesquisa gatos", "clica no primeiro, me manda o link"),
     ])
     func theSearchEndsWhereTheOrderBegins(text: String, head: String, orders: String) {
         let split = NextOrder.split(text)
@@ -21,7 +24,7 @@ struct NextOrderTests {
 
     @Test(arguments: [
         "pesquisa Romeu e Julieta", "pesquisa como abrir e fechar arquivo", "pesquisa sobe e desce",
-        "pesquisa aperta o play música",
+        "pesquisa aperta o play música", "pesquisa bolo, abre e fecha", "pesquisa gatos, cachorros e passarinhos",
     ])
     func whatOnlySoundsLikeAnOrderStaysSearched(text: String) {
         #expect(NextOrder.split(text) == nil)
@@ -30,6 +33,8 @@ struct NextOrderTests {
     @Test(arguments: [
         ("entra no youtube, pesquisa gatos e clica no primeiro", "https://www.youtube.com/results?search_query=gatos"),
         ("go to youtube and search cats and then play the first one", "https://www.youtube.com/results?search_query=cats"),
+        ("entra no youtube, pesquisa gatos, clica no primeiro", "https://www.youtube.com/results?search_query=gatos"),
+        ("Entra no YouTube. Pesquisa gatos. Clica no primeiro.", "https://www.youtube.com/results?search_query=gatos"),
         ("entra no youtube e pesquisa como abrir e fechar arquivo",
          "https://www.youtube.com/results?search_query=como%20abrir%20e%20fechar%20arquivo"),
     ])

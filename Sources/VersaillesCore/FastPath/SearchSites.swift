@@ -164,7 +164,9 @@ extension SearchSites {
     static func request(words: [String], from start: Int, alignment: OriginalAlignment) -> SiteRequest? {
         // After "entra no <site> e pesquisa X", a second order ("… e clica no primeiro") ends what is searched: it is
         // left over, as written. A request that names the site later stays whole when it has more to do.
-        guard enterVerbs.contains(words[start]), let order = NextOrder.start(in: Array(words[start...])) else {
+        let breaks = Set(alignment.clauseStarts().compactMap { $0 > start ? $0 - start : nil })
+        guard enterVerbs.contains(words[start]),
+              let order = NextOrder.start(in: Array(words[start...]), breaks: breaks) else {
             return clause(words: words, from: start, alignment: alignment)?.request
         }
         guard let head = clause(words: Array(words[..<(start + order.joiner)]), from: start, alignment: alignment),

@@ -1,27 +1,31 @@
 import Foundation
 
 /// Where one spoken request ends and the next order begins: "pesquisa gatos | e clica no primeiro". An order is a
-/// joining word, an imperative and something on the screen to act on; anything less stays in what is searched
-/// ("Romeu e Julieta", "como abrir e fechar arquivo", "sobe e desce").
+/// joining word, a comma or a full stop, then an imperative and something on the screen to act on; anything less stays
+/// in what is searched ("Romeu e Julieta", "como abrir e fechar arquivo", "bolo, abre e fecha").
 public enum NextOrder {
-    /// The request up to the joining word, and the orders from their first verb on, both as written. Nil when the
+    /// The request before the next order, and the orders from their first verb on, both as written. Nil when the
     /// request has no second order.
     public static func split(_ text: String) -> (head: String, orders: String)? {
         let words = TextNormalizer.words(TextNormalizer.normalize(text))
-        guard let found = start(in: words) else { return nil }
         let alignment = OriginalAlignment(words: words, original: text)
+        guard let found = start(in: words, breaks: alignment.clauseStarts()) else { return nil }
         let trimmed = CharacterSet(charactersIn: " ,;.!?").union(.whitespacesAndNewlines)
         guard let head = alignment.originalText(wordRange: 0..<found.joiner),
               let orders = alignment.originalText(wordRange: found.verb..<words.count) else { return nil }
         return (head.trimmingCharacters(in: trimmed), orders.trimmingCharacters(in: trimmed))
     }
 
-    /// The first joining word that introduces an order, and where the order's verb is.
-    static func start(in words: [String]) -> (joiner: Int, verb: Int)? {
-        for index in words.indices.dropFirst() where joiners.contains(words[index]) {
-            var verb = index + 1
+    /// Where the first order after the start begins: what comes before ends at `joiner` (a joining word, or the verb
+    /// itself after punctuation), and the order's verb is at `verb`. `breaks`: the words written after a comma or a stop.
+    static func start(in words: [String], breaks: Set<Int> = []) -> (joiner: Int, verb: Int)? {
+        for index in words.indices.dropFirst() where joiners.contains(words[index]) || breaks.contains(index) {
+            var verb = index
             while verb < words.count, joiners.contains(words[verb]) || ["agora", "now"].contains(words[verb]) { verb += 1 }
-            if verb < words.count, isOrder(words[verb...]) { return (index, verb) }
+            guard verb < words.count, verb > index || breaks.contains(index) else { continue }
+            // The order ends where the next punctuation is: "clica no primeiro, me manda o link".
+            let end = breaks.filter { $0 > verb }.min() ?? words.count
+            if isOrder(words[verb..<end]) { return (index, verb) }
         }
         return nil
     }

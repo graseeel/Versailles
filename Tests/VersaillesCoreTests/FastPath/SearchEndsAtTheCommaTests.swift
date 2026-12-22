@@ -18,9 +18,7 @@ struct SearchEndsAtTheCommaTests {
         "entra no youtube, pesquisa gatos, clica no primeiro e pausa o vídeo",
     ])
     func anOrderAfterACommaIsNotSearched(_ text: String) {
-        withKnownIssue("Only a joining word ends the search, so the order is searched for as text.") {
-            #expect(opened(text).allSatisfy { $0 == "https://www.youtube.com/results?search_query=gatos" })
-        }
+        #expect(opened(text) == ["https://www.youtube.com/results?search_query=gatos"])
     }
 
     @Test(arguments: ["entra no youtube, pesquisa gatos e clica no primeiro", "entra no youtube, pesquisa gatos, depois clica no primeiro"])

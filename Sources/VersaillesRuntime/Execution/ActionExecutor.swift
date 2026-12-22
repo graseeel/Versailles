@@ -506,6 +506,7 @@ public struct ActionExecutor: Sendable {
                     approvedApplication: approvedApplication,
                     openURLWith: openURLWith,
                     replacingAllowed: step.userAskedToReplaceText,
+                    replacesFieldText: step.replacesFieldText,
                     readsBackText: step.rationale != ActionStep.directWriteRationale,
                     style: style,
                     tracker: tracker,
@@ -705,6 +706,7 @@ public struct ActionExecutor: Sendable {
         approvedApplication: AppRef?,
         openURLWith: AppRef?,
         replacingAllowed: Bool,
+        replacesFieldText: Bool = false,
         readsBackText: Bool = true,
         style: ActionStyle,
         tracker: StepMetadataTracker,
@@ -772,7 +774,12 @@ public struct ActionExecutor: Sendable {
         case let .typeText(text, target):
             let field = try await focusTarget(target ?? .focused, context: context)
             try Task.checkCancellation()
-            try await write(text, into: field, context: context)
+            let selects = replacesFieldText && !text.isEmpty && Self.holdsReplaceableText(field)
+            if selects {
+                guard !ControlCharacterPolicy.containsForbidden(text) else { throw TargetResolutionError.controlCharacter }
+                try await selectAll(in: field, context: context)
+            }
+            try await write(text, into: field, byKeys: selects, context: context)
             if readsBackText {
                 try await confirmWritten(text, into: field, before: field.value, typed: true)
             }
@@ -1379,7 +1386,8 @@ public struct ActionExecutor: Sendable {
     /// Text from the model reaches this point only after the safety check approved the step, and a secure
     /// field is refused there; the inserter refuses one again on its own. Keystrokes follow the keyboard focus
     /// wherever it goes, so `field` must have it before every group.
-    private func write(_ text: String, into field: ScreenElement, context: StepContext) async throws {
+    /// With `byKeys` the text always goes as keys: it follows a shortcut, and the two arrive in order only by the same way.
+    private func write(_ text: String, into field: ScreenElement, byKeys: Bool = false, context: StepContext) async throws {
         guard !text.isEmpty else { return }
         // R1: the safety check refuses it first; this holds for any caller that skipped it.
         guard !ControlCharacterPolicy.containsForbidden(text) else { throw TargetResolutionError.controlCharacter }
@@ -1405,7 +1413,7 @@ public struct ActionExecutor: Sendable {
             try await typeGroups(groups, interval: interval > .zero ? interval : nil, into: field, context: context)
 
         case .insertAtOnce:
-            if let textInserter {
+            if let textInserter, !byKeys {
                 let focused = try await awaitFocus(field)
                 try Task.checkCancellation()
                 do {
@@ -1436,6 +1444,28 @@ public struct ActionExecutor: Sendable {
                 context: context
             )
         }
+    }
+
+    // MARK: Replacing what a field holds
+
+    /// Whether there may be something to replace: a text field, not known to be empty. A field that takes several lines is a
+    /// document unless the router said it searches, and only what the router marked gets here.
+    private static func holdsReplaceableText(_ field: ScreenElement) -> Bool {
+        takesTextInBlocks(field) && field.value?.isEmpty != true
+    }
+
+    /// Selects everything in `field`, so that the next text typed takes its place. The same checks as for any key come right
+    /// before it: elsewhere the shortcut would select a page or a whole list.
+    private func selectAll(in field: ScreenElement, context: StepContext) async throws {
+        // B: `write` refuses it too, but that is after the shortcut.
+        guard context.approvedTarget?.app != nil else { throw TargetResolutionError.noApplicationForField }
+        try await bringTargetToFront(context.approvedTarget)
+        _ = try await awaitFocus(field, sameElement: true)
+        try await requireFront(context.approvedTarget)
+        try Task.checkCancellation()
+        await context.tracker.use(.keys)
+        try await input.execute(.press(Self.selectAllKey))
+        await context.tracker.markEffectApplied()
     }
 
     // MARK: Typing outside a text field
@@ -1589,6 +1619,8 @@ public struct ActionExecutor: Sendable {
 
     // swiftlint:disable:next force_try
     private static let returnKey = try! KeyCombo(key: "return")
+    // swiftlint:disable:next force_try
+    private static let selectAllKey = try! KeyCombo(key: "a", modifiers: [.command])
     // swiftlint:disable:next force_try
     private static let tabKey = try! KeyCombo(key: "tab")
     // swiftlint:disable:next force_try

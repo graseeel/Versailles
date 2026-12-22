@@ -12,7 +12,7 @@ public enum ScreenNeed: Sendable, Equatable {
     case newTab
     /// The person goes somewhere else in the application in front: the glance is enough in most of them.
     case navigation(PersonNavigation)
-    /// One control of what is in front, which the words name: the player's button or its bar, or a tab by its title. The
+    /// One control of what is in front, which the words name: the player's button or its bar, a tab by its title, or a field to type into. The
     /// controls are read without the texts around them and without the picture, and the whole screen only if that one is
     /// not clearly there (`ScreenlessRouting.settles`).
     case controls
@@ -213,7 +213,8 @@ extension TurnRouterEngine: ScreenlessRouting {
     public func screenNeed(_ transcript: Transcript, context: RoutingContext) -> ScreenNeed {
         let need = lightestNeed(transcript, context: context)
         guard need == .wholeScreen else { return need }
-        if OrdinalReference.parse(transcript.text) != nil || fastPath.webSearchQuery(in: transcript) != nil { return .tree }
+        if OrdinalReference.parse(transcript.text) != nil || fastPath.webSearchQuery(in: transcript) != nil
+            || fastPath.longDictation(in: transcript) != nil { return .tree }
         let decision = fastPath.evaluate(
             transcript: transcript, sessionOpen: context.sessionOpen, snapshot: nil,
             lastActionLine: RouterSessionContext(context).lastActionLine)
@@ -221,11 +222,15 @@ extension TurnRouterEngine: ScreenlessRouting {
     }
 
     public func needsNoModel(_ transcript: Transcript, on snapshot: AccessibilitySnapshot, context: RoutingContext) -> Bool {
-        if let need = PlayerControls.need(of: transcript), PlayerControls.isMissing(need, in: snapshot) { return false }
         let decision = fastPath.evaluate(
             transcript: transcript, sessionOpen: context.sessionOpen, snapshot: snapshot,
             lastActionLine: RouterSessionContext(context).lastActionLine)
         guard decision.clarification == nil, !decision.stop else { return false }
+        if let request = fieldTyping(transcript, decision, on: snapshot), let plan = plan(request, on: snapshot, generation: nil) {
+            if case .model = plan { return false }
+            return true
+        }
+        if let need = PlayerControls.need(of: transcript), PlayerControls.isMissing(need, in: snapshot) { return false }
         if decision.route == .local {
             guard let intent = decision.intent, decision.actions.isEmpty else { return !decision.actions.isEmpty }
             // As `screenIntentDecision` asks it.
@@ -244,6 +249,7 @@ extension TurnRouterEngine: ScreenlessRouting {
         let decision = fastPath.evaluate(
             transcript: transcript, sessionOpen: context.sessionOpen, snapshot: nil,
             lastActionLine: RouterSessionContext(context).lastActionLine)
+        if fieldTyping(transcript, decision, on: nil) != nil { return .controls }
         let namesAControl = decision.route == .local && decision.clarification == nil && !decision.stop
             && decision.actions.isEmpty && decision.intent.map(ScreenlessRequest.namesAControl) == true
         guard PlayerControls.need(of: transcript) == nil else { return namesAControl ? .controls : .wholeScreen }
@@ -285,6 +291,10 @@ extension TurnRouterEngine: ScreenlessRouting {
         let decision = fastPath.evaluate(
             transcript: transcript, sessionOpen: context.sessionOpen, snapshot: snapshot,
             lastActionLine: RouterSessionContext(context).lastActionLine)
+        // A reading that was cut may have left out a second field by the same name.
+        if fieldTyping(transcript, decision, on: snapshot) != nil {
+            return !snapshot.truncated && typesIntoAField(transcript, decision, on: snapshot)
+        }
         guard decision.route == .local, decision.clarification == nil, !decision.stop, decision.actions.isEmpty,
               let intent = decision.intent, ScreenlessRequest.namesAControl(intent) else { return false }
         if let need = PlayerControls.need(of: transcript), PlayerControls.isMissing(need, in: snapshot) { return false }
@@ -294,6 +304,15 @@ extension TurnRouterEngine: ScreenlessRouting {
             namesWhatIsHeard: fastPath.namesWhatIsHeard(transcript),
             namesTheMedia: fastPath.namesTheMedia(transcript)) else { return false }
         return ScreenlessRequest.settles(intent, by: actions, on: snapshot)
+    }
+
+    /// Whether the screen has the one field `transcript` asks to type into.
+    func typesIntoAField(_ transcript: Transcript, _ decision: FastPathDecision, on snapshot: AccessibilitySnapshot) -> Bool {
+        guard let request = fieldTyping(transcript, decision, on: snapshot) else { return false }
+        switch plan(request, on: snapshot, generation: nil) {
+        case .steps, .typeThenModel: return true
+        case .model, nil: return false
+        }
     }
 
     private func navigation(_ actions: [Action], _ transcript: Transcript, _ context: RoutingContext) -> PersonNavigation? {

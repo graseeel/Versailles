@@ -67,8 +67,10 @@ struct StepRefusal: Equatable, Sendable {
             guard let target else {
                 return unknownFocus("Não sei qual controle está em foco, então não fiz nada.")
             }
-            return disabled(target)
-        case .click(.element, _, _), .scroll(.element, _, _), .typeText(_, .some(.element)), .setValue:
+            return target.refusesClicks ? disabled(target) : nil
+        case .click(.element, _, _), .scroll(.element, _, _):
+            return target.flatMap { $0.refusesClicks ? disabled($0) : nil }
+        case .typeText(_, .some(.element)), .setValue:
             return target.flatMap(disabled)
         default:
             return nil

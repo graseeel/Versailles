@@ -274,3 +274,11 @@ public enum PageAddress {
         return text.utf8.reduce(0xcbf2_9ce4_8422_2325) { ($0 ^ UInt64($1)) &* 0x100_0000_01b3 }
     }
 }
+
+extension ScreenElement {
+    /// Whether a click on it does nothing because it is disabled: a greyed button, a menu item, a field. Rows, cells,
+    /// texts, images and groups of a sidebar, a list or a file tree often say they are disabled and still take the click.
+    public var refusesClicks: Bool {
+        !isEnabled && ![.row, .cell, .list, .staticText, .image, .group].contains(role)
+    }
+}

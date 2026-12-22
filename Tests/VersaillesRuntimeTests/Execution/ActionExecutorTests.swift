@@ -855,6 +855,24 @@ struct ActionExecutorTests {
         #expect(await journal.undoAction(for: entry.id) == .setValue(element, value: "previous text"))
     }
 
+    /// The rows of a sidebar and of a playlist often say they are disabled and still take the click.
+    @Test func aDisabledListItemIsClicked() async {
+        for role in [ElementRole.row, .cell, .staticText, .image, .group] {
+            let id = ElementID(rawValue: "e9")
+            let app = AppRef(bundleID: "com.apple.TextEdit", name: "TextEdit", pid: 42)
+            let item = ScreenElement(id: id, role: role, rawRole: "AXItem", title: "Receitas",
+                                     frame: Rect(x: 100, y: 100, width: 80, height: 30), isEnabled: false, app: app)
+            let harness = ExecutorHarness(snapshot: AccessibilitySnapshot(
+                app: app, windowTitle: "Doc", elements: [item], capturedAt: Date(timeIntervalSince1970: 1_000), focusedElement: nil))
+            let outcome = await harness.run(makeStep(.click(target: .element(id), button: .left, count: 1))).outcome
+            #expect(outcome == .success, "\(role): \(outcome)")
+            #expect(!harness.accessibility.recordedActions().isEmpty || !harness.input.recordedPrimitives().isEmpty)
+            #expect(StepRefusal.check(.click(target: .element(id), button: .left, count: 1), target: item, application: app) == nil)
+        }
+        let button = ScreenElement(id: ElementID(rawValue: "e1"), role: .button, rawRole: "AXButton", title: "Receitas", isEnabled: false)
+        #expect(StepRefusal.check(.click(target: .element(button.id), button: .left, count: 1), target: button, application: nil) != nil)
+    }
+
     @Test func disabledElementFailsCleanlyWithoutCoordinateClick() async {
         let app = AppRef(bundleID: "com.apple.TextEdit", name: "TextEdit", pid: 42)
         let disabledButton = ScreenElement(

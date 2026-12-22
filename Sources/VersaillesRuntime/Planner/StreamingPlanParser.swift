@@ -632,7 +632,10 @@ struct PlannerStreamCore {
             recordInvalidLine(line, reason: reason, into: &batch)
             return
         }
-        guard !references.contains(where: { elementsByID[$0]?.isEnabled == false }) else {
+        let isClick = if case .click = action { true } else { false }
+        guard !references.contains(where: { id in
+            elementsByID[id].map { isClick ? $0.refusesClicks : !$0.isEnabled } ?? false
+        }) else {
             recordInvalidLine(line, reason: "disabled element reference", into: &batch)
             return
         }

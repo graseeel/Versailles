@@ -50,11 +50,18 @@ public enum CommonActionPolicy {
 
     /// Whether a low-risk planner step may run silently although screen text reached the model.
     ///
-    /// Only ordinary surfaces qualify: no sensitive flow, no shell, settings, password manager, system
+    /// For a step that acts on the window in front only ordinary surfaces qualify: no sensitive flow, no shell, settings, password manager, system
     /// security dialog, the agent's own UI or a secure field. Key presses are limited to common shortcuts
     /// and navigation keys, and an address that carries personal data still asks.
     public static func allowsLowRiskStepDespiteScreenText(_ step: ActionStep, context: SafetyContext) -> Bool {
         let target = context.target
+        // Opening a site or an application, switching to one and waiting do nothing to the window in front, so what that
+        // window is (settings, a terminal, a password manager, a checkout) is no reason to ask. The address is still judged.
+        switch step.action {
+        case .wait, .activate, .openApplication: return !target.isSystemSecurityDialog
+        case let .openURL(url): return !target.isSystemSecurityDialog && !urlCarriesPersonalData(url)
+        default: break
+        }
         // In a chat (the only flow is `.messaging`), typing the message is not the risky part; the
         // send (Return, a line break, the Send button) is judged on its own and asks unless the person asked.
         let typingInAChat = target.sensitiveFlows == [.messaging] && isTypingWithoutLineBreak(step.action)
@@ -68,7 +75,7 @@ public enum CommonActionPolicy {
               !target.isFocusedElementSecure else { return false }
 
         switch step.action {
-        case .wait, .moveMouse, .scroll, .activate, .openApplication:
+        case .moveMouse, .scroll:
             return true
         case .click, .performElementAction:
             // On a web page, a button with no words (an icon) could be "send" or "buy"; after
@@ -78,14 +85,12 @@ public enum CommonActionPolicy {
             return SafetyTextAnalysis.returnKeyCount(in: text) == 0 || lineBreakIsSafe(target)
         case let .setValue(_, value):
             return SafetyTextAnalysis.returnKeyCount(in: value) == 0 || lineBreakIsSafe(target)
-        case let .openURL(url):
-            return !urlCarriesPersonalData(url)
         case let .press(combo):
             if combo.key == "return" && combo.modifiers.isEmpty {
                 return lineBreakIsSafe(target) && (target.returnSendsNothing || target.element?.role != .textArea || target.returnIsANewLine)
             }
             return isCommonShortcut(combo, in: target.app, webPage: target.isWebPage) || isNavigationKey(combo)
-        case .drag:
+        case .drag, .wait, .activate, .openApplication, .openURL:
             return false
         }
     }

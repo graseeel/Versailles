@@ -187,7 +187,8 @@ public enum ConfirmationCategoryPolicy {
         }
         if isClickLike(step.action), category != .deletePermanently {
             // The words are the name of the thing to open, not a command.
-            if ItemName.isCited(context.target.element, in: intent) { return true }
+            if context.target.sensitiveFlows.isDisjoint(with: [.checkout, .banking]) || !intent.asksToOpenAResult,
+               ItemName.isCited(context.target.element, in: intent) { return true }
             if category == .terminalAndSystemSettings, context.target.isSystemSettingsSurface {
                 return intent.asksAbout(SafetyTextAnalysis.visibleLabel(context.target.element))
             }
@@ -195,7 +196,8 @@ public enum ConfirmationCategoryPolicy {
         switch category {
         case .sendOrPublish:
             if context.target.sensitiveFlows.isEmpty, pressesReturn(step.action),
-               intent.asksForReturn(inTallBox: (context.target.element?.frame?.size.height ?? 0) >= tallBox) { return true }
+               intent.asksForReturn(inTallBox: (context.target.element?.frame?.size.height ?? 0) >= RiskClassifier.tallBox,
+                                    mayHoldATask: SafetyTextAnalysis.mayHoldATask(context.target)) { return true }
             return messageActs(of: step.action, element: context.target.element).isSubset(of: intent.acts)
         case .closeOrQuit:
             return asksToClose(step.action, target: context.target, intent: intent)
@@ -204,9 +206,6 @@ public enum ConfirmationCategoryPolicy {
             return intent.categories.contains(category)
         }
     }
-
-    /// From this height, in points, a text box holds several lines: an editor, not the line of a chat.
-    private static let tallBox = 120.0
 
     /// Return, alone or as a line break of a text. Cmd+Return is a shortcut to send.
     private static func pressesReturn(_ action: Action) -> Bool {

@@ -560,6 +560,23 @@ struct StreamingPlanParserTests {
         }
     }
 
+    /// Rows and texts of a sidebar often say they are disabled and still take the click; typing into one is still cut.
+    @Test func aDisabledListItemCanBeClickedButNotTypedInto() async throws {
+        let row = PlannerTestFixtures.element("e1", role: .row, title: "Receitas", enabled: false)
+        let steps = try await PlannerTestFixtures.collect(
+            StreamingPlanParser().parse(
+                PlannerTestFixtures.throwingGenerationStream([
+                    .textDelta("click @e1\ntype @e1 \"oi\"\n"),
+                    .finished(PlannerTestFixtures.usage()),
+                ]),
+                snapshot: PlannerTestFixtures.snapshot(elements: [row])
+            )
+        )
+        #expect(PlannerTestFixtures.actions(from: steps).map(\.action)
+            == [.click(target: .element(ElementID(rawValue: "e1")), button: .left, count: 1)])
+        #expect(PlannerTestFixtures.lineErrors(from: steps).count == 1)
+    }
+
     @Test func disabledElementReferencesAreRejected() async throws {
         let disabled = PlannerTestFixtures.element("e1", role: .button, title: "Indisponível", enabled: false)
         let steps = try await PlannerTestFixtures.collect(

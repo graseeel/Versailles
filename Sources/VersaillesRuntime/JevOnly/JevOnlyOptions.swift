@@ -65,7 +65,7 @@ public struct JevOnlyOptionBuilder: Sendable {
             : nil
         var scored: [(index: Int, element: ScreenElement, text: String, score: Int)] = []
         for (index, element) in snapshot.elements.enumerated() {
-            guard element.isEnabled else { continue }
+            guard !element.refusesClicks else { continue }
             if let ordinalCandidates, !ordinalCandidates.contains(element.id) { continue }
             let isInput = Self.inputRoles.contains(element.role)
             // Dictated text is never typed into a secure field by this path; the gate would stop it anyway.

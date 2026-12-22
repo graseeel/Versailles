@@ -24,7 +24,17 @@ public enum RiskClassifier {
             bundleIdentifier: bundleIdentifier
         )
 
-        let targetUnavailable = context.target.element.map { !$0.isEnabled } ?? true
+        // A click on something that says it is disabled is no reason to ask: rows and texts of a sidebar often say so and
+        // take the click, and a greyed button refuses it (`ScreenElement.refusesClicks`), so the model tries another way.
+        let isClick: Bool = {
+            switch step.action {
+            case .click: return step.origin != .untrusted
+            case let .performElementAction(_, name):
+                return step.origin != .untrusted && SafetyTextAnalysis.normalized(name) == "axpress"
+            default: return false
+            }
+        }()
+        let targetUnavailable = context.target.element.map { !$0.isEnabled && !isClick } ?? true
         // A common shortcut (Cmd+N, Cmd+T, Cmd+F, Cmd+L...) is handled by the application in front, wherever
         // its focus is, and the executor sends it only to the approved application. With that application
         // known, an unknown focus does not make it risky (product decision, 20/12/2026 22h20). An untrusted
@@ -89,7 +99,7 @@ public enum RiskClassifier {
             }
             return (.medium, context.target.sensitiveFlows.contains(.deletion) ? [.possibleDataLoss] : [])
         case let .openApplication(name):
-            return classifyOpenApplication(name: name, bundleIdentifier: bundleIdentifier, context: context)
+            return classifyOpenApplication(name: name, bundleIdentifier: bundleIdentifier)
         case let .openURL(url):
             return classifyOpenURL(url, context: context)
         case .activate:
@@ -145,8 +155,7 @@ public enum RiskClassifier {
 
     private static func classifyOpenApplication(
         name: String,
-        bundleIdentifier: String?,
-        context: SafetyContext
+        bundleIdentifier: String?
     ) -> (RiskLevel, [SafetyReason]) {
         // Explicit bundle ID takes priority over the action name (which may be localized).
         let candidateBundleID = normalizedBundleIdentifier(bundleIdentifier)
@@ -161,12 +170,12 @@ public enum RiskClassifier {
         }
 
         let normalized = SafetyTextAnalysis.normalized(name)
-        if context.target.sensitiveFlows.contains(.installation)
-            || normalized.contains("install") || normalized.contains("instal")
+        // The application to open decides, never the one in front.
+        if normalized.contains("install") || normalized.contains("instal")
             || normalized.contains("setup") || normalized.contains("pkg") {
             return (.high, [.install])
         }
-        if context.target.isPasswordManagerSurface || normalized.contains("1password") || normalized.contains("keychain") {
+        if normalized.contains("1password") || normalized.contains("keychain") {
             return (.high, [.passwordManager])
         }
         if let reason = explicitConfirmationReason(name: name, bundleIdentifier: bundleIdentifier) {
@@ -424,6 +433,18 @@ public enum RiskClassifier {
         return (.medium, [])
     }
 
+    /// From this height, in points, a text box holds several lines: an editor, not the line of a chat.
+    static let tallBox = 120.0
+
+    /// The Return key, or a text that ends with it in a box too short to be an editor.
+    private static func isReturnKey(_ action: Action, in element: ScreenElement?) -> Bool {
+        switch action {
+        case .press: return true
+        case let .typeText(text, _): return text.last?.isNewline == true && (element?.frame?.size.height ?? 0) < tallBox
+        default: return false
+        }
+    }
+
     private static func classifyReturn(
         step: ActionStep,
         context: SafetyContext,
@@ -458,8 +479,9 @@ public enum RiskClassifier {
         }
         // An application that is not known to edit documents may be a conversation, whatever its name: the Return
         // key in its text box may send (`TargetContext.returnIsANewLine`). A text of several lines is not judged
-        // here: writing a list in the body of an unknown editor is what the person asked for.
-        if case .press = step.action, flows.isEmpty, step.origin != .untrusted,
+        // here, nor one that ends in a line break in a box as tall as an editor: writing a list in the body of an unknown
+        // editor is what the person asked for.
+        if isReturnKey(step.action, in: context.target.element), flows.isEmpty, step.origin != .untrusted,
            [.textArea, .textField].contains(context.target.element?.role),
            !context.target.returnIsANewLine {
             return (.medium, [.send])
@@ -472,6 +494,12 @@ public enum RiskClassifier {
 
     static func classifyClickLike(context: SafetyContext) -> (RiskLevel, [SafetyReason]) {
         if SafetyTextAnalysis.isSecureTextField(context.target) {
+            return (.low, [])
+        }
+
+        // A click in a text puts the cursor there. What the text says ("copiar a lista", "fechar a conta") is what the
+        // person wrote, not the name of a button (a note asked "Clicar em Notas?", 21/12/2026).
+        if isTextInput(context.target.element), !context.target.sensitiveFlows.contains(.browserPermission) {
             return (.low, [])
         }
 

@@ -5,6 +5,7 @@ import Foundation
 ///
 /// It covers only steps the classifier ties to no kind of action:
 /// - a click or `AXPress` on a known, enabled control that shows no words, on an ordinary surface;
+/// - a click at a point where nothing can be read, in an application known to work on documents (`.documentEditing`);
 /// - a plain key (Space, arrows, letters), also when the focused element cannot be read;
 /// - a common shortcut (`CommonActionPolicy.isCommonShortcut`), reloading, saving, full screen and moving by word;
 /// - a digit, when the focus was read and is no protected field, or when the person said that digit.
@@ -45,7 +46,13 @@ enum EverydayActionPolicy {
 
         let own = Set(reasons).subtracting([.contaminatedSession])
         switch step.action {
-        case .click:
+        case let .click(place, _, _):
+            // A point of the picture where nothing can be read. In a store, an installer or a call it could buy, install or
+            // dial, so being one of the system's own applications is not enough.
+            if case .point = place, target.element == nil {
+                return risk <= .medium && own == [.unknownTarget] && target.sensitiveFlows.isEmpty
+                    && target.editsDocuments && !target.isWebPage
+            }
             return risk == .low && own.isEmpty && isHarmlessControl(target)
         case let .performElementAction(_, name):
             return SafetyTextAnalysis.normalized(name) == "axpress"
@@ -58,12 +65,17 @@ enum EverydayActionPolicy {
         }
     }
 
-    /// Scrolling, Space (a preview, the next page), Cmd+O and Cmd+Down (open the selected item) in any application. Space
+    /// Scrolling, a click in a text, Space (a preview, the next page), Cmd+O and Cmd+Down (open the selected item) in any application. Space
     /// on a focused button presses it, so it is judged as that click.
     private static func onlyLooks(_ action: Action, context: SafetyContext) -> Bool {
         switch action {
         case .scroll:
             return true
+        case .click:
+            // In a text: it only puts the cursor there, in a conversation or a form too.
+            return !context.target.isPasswordManagerSurface && !SafetyTextAnalysis.isSecureTextField(context.target)
+                && !context.target.sensitiveFlows.contains(.browserPermission)
+                && context.target.element.map { textRoles.contains($0.role) } == true
         case let .press(combo):
             guard !context.target.isPasswordManagerSurface else { return false }
             if combo.modifiers == [.command] { return ["o", "down", "up"].contains(combo.key) }

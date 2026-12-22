@@ -109,7 +109,23 @@ public enum ComposerNeighborhood {
     private static let purchases: Set<String> = ["pedido", "compra", "pagamento", "order", "purchase", "payment", "checkout"]
 
     /// Whether the element is an item with a name (an e-mail in a list, a headline), and not a control.
-    public static func isNamedItem(_ element: ScreenElement) -> Bool { ItemName.isName(element) }
+    public static func isNamedItem(_ element: ScreenElement) -> Bool {
+        if ItemName.isName(element) { return true }
+        // "Entrada", a mailbox: one word that says no command. A row with no name may be anything.
+        guard [.row, .cell, .staticText].contains(element.role) else { return false }
+        let label = SafetyTextAnalysis.visibleLabel(element)
+        guard label.contains(where: \.isLetter), !agreeingLabels.contains(label), !isAVerb(label) else { return false }
+        let alone = RiskClassifier.classifyClickLike(context: SafetyContext(
+            target: TargetContext(app: element.app, element: element), now: Date(timeIntervalSince1970: 0)))
+        return alone.0 <= .low
+    }
+
+    /// "Ligar", "Atender", "Call": one word that is an order, on a row of a conversation too.
+    private static func isAVerb(_ label: String) -> Bool {
+        let words = RequestIntent.words(label)
+        guard words.count == 1, let word = words.first else { return false }
+        return word.count > 3 && ["ar", "er", "ir"].contains(String(word.suffix(2))) || ["call", "join", "answer", "accept", "dial"].contains(word)
+    }
 
     /// Whether the field searches instead of writing to someone.
     public static func isSearchField(_ element: ScreenElement) -> Bool { SafetyTextAnalysis.isSearchField(element) }

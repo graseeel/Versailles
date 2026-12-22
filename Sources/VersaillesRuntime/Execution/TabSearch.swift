@@ -104,12 +104,14 @@ public struct TabSearch: Sendable {
 
     /// Brings the tab that answers to `name` to the front, typing `query`. `closing`: the tab will be closed
     /// after, so two different titles that answer alike are not chosen between.
-    func run(name: [String], query: String, closing: Bool, in app: AppRef) async throws -> TabSearchReport {
+    /// `only`: the titles that may be chosen, when having the name in them is not enough.
+    func run(name: [String], query: String, closing: Bool, in app: AppRef,
+             only: (@Sendable (String) -> Bool)? = nil) async throws -> TabSearchReport {
         let started = clock.now()
         var report = TabSearchReport()
         var field: TabSearchFocus?
         do {
-            report.end = try await search(name: name, query: query, closing: closing, in: app,
+            report.end = try await search(name: name, query: query, closing: closing, in: app, only: only,
                                           field: &field, report: &report)
         } catch {
             if let field { await dismiss(field, in: app) }
@@ -123,7 +125,7 @@ public struct TabSearch: Sendable {
         return report
     }
 
-    private func search(name: [String], query: String, closing: Bool, in app: AppRef,
+    private func search(name: [String], query: String, closing: Bool, in app: AppRef, only: (@Sendable (String) -> Bool)?,
                         field: inout TabSearchFocus?, report: inout TabSearchReport) async throws
         -> TabSearchReport.End {
         try Task.checkCancellation()
@@ -172,7 +174,7 @@ public struct TabSearch: Sendable {
 
             guard let narrowed = try await settled(from: list, field: opened, in: app) else { return .focusLost }
             report.rows = narrowed.count
-            let scored = narrowed.map { TabStrip.score(title: $0, name: name) }
+            let scored = narrowed.map { only?($0) == false ? 0 : TabStrip.score(title: $0, name: name) }
             let best = scored.max() ?? 0
             guard best > 0, let first = scored.firstIndex(of: best) else { return .notFound }
             let answering = narrowed.indices.filter { scored[$0] == best }

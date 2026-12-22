@@ -326,6 +326,9 @@ public final class InvocationPanelController {
     private var liveSpeechStopTask: Task<Void, Never>?
     /// The session ignored a clause said while holding: the end says so instead of closing as done.
     private var liveSpeechIgnoredClause = false
+    /// What the session told the person of the request that is ending in this conversation (why it did nothing, what it
+    /// did not find). The listening pill comes back over the session's own at once, and says it until new words come.
+    private var conversationTold: String?
     /// The clause turn that just ended, when the session ignored it: what depends on it goes with it to the final.
     private var liveSpeechIgnoredRequest: LiveSpeechRequest?
     /// Why the listening ended was written for this opening.
@@ -472,6 +475,7 @@ public final class InvocationPanelController {
         conversing = conversation != nil && liveSpeechGrammar != nil && !holding
             && !voiceSkippedInOnboarding && mode != .textOnly
         conversationHadRequest = false
+        conversationTold = nil
         utteranceHeardSound = false
         utteranceHasWords = false
         gaveSoundHint = false
@@ -1085,6 +1089,8 @@ public final class InvocationPanelController {
     /// microphone the request closed (a continuous scroll) opens again.
     private func conversationRequestEnded() async {
         let ignored = liveSpeechIgnoredClause
+        let told = conversationTold
+        conversationTold = nil
         liveSpeechIgnoredClause = false
         liveSpeechFinalHandled = false
         liveSpeechEndpointPending = false
@@ -1100,7 +1106,7 @@ public final class InvocationPanelController {
             presentForVoice?()
         }
         model.update(phase: model.phase, mode: model.mode,
-                     announcement: ignored ? Self.ignoredClauseDetail : HeldAnswer.speakNow, audioLevel: model.audioLevel)
+                     announcement: ignored ? Self.ignoredClauseDetail : told ?? HeldAnswer.speakNow, audioLevel: model.audioLevel)
         let listens = await voice.isListeningNow
         if !listens, conversing, isOpen, !answering, failureTask == nil { startMicrophone() }
     }
@@ -1709,6 +1715,14 @@ public final class InvocationPanelController {
         if isOpen, case .submitting(.text) = session?.state, state == .error || state == .interrupted,
            let detail, !detail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             submissionMessage = detail
+        }
+        if isOpen, conversing {
+            switch state {
+            case .error, .interrupted:
+                conversationTold = detail.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+            case .thinking, .acting, .awaitingConfirmation: conversationTold = nil
+            case .idle, .listening: break
+            }
         }
         guard isOpen, holding || conversationPillShowsTurn, failureTask == nil else { return false }
         switch state {

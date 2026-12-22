@@ -78,7 +78,7 @@ extension CommandGrammar {
     /// "fecha a calculadora", "sai do Safari", "quit X": the app comes to the front and gets Cmd+Q; one that is
     /// not running is only reported, never opened. "fecha a janela" and "fecha essa aba" are Cmd+W. Nil when the
     /// words are none of these, and the request goes on as before.
-    func closeCommand(words: [String]) -> CommandMatch? {
+    func closeCommand(words: [String], original: String? = nil, snapshot: AccessibilitySnapshot? = nil) -> CommandMatch? {
         var rest = Self.withoutCourtesy(words)
         guard rest.count >= 2 else { return nil }
         let verb = rest.removeFirst()
@@ -102,6 +102,10 @@ extension CommandGrammar {
             rest.removeFirst()
         }
         if rest.count > 1, rest.last == "app" { rest.removeLast() }
+        // "fecha o site do X": the site by its name.
+        if closes, rest.count > 2, ["site", "website", "pagina"].contains(rest[0]), ["do", "da", "de"].contains(rest[1]) {
+            rest.removeFirst(2)
+        }
         guard let head = rest.first else { return nil }
         if Self.screenThings.contains(head) {
             return closes ? .decision(.unresolvedTarget) : nil
@@ -109,7 +113,17 @@ extension CommandGrammar {
 
         // "fecha" also closes things on the screen, so a name that only sounds like an app's is taken for one only
         // with a verb that quits.
-        switch namedApplication(rest.joined(separator: " "), byEar: quits) {
+        let named = namedApplication(rest.joined(separator: " "), byEar: quits)
+        if closes {
+            var application: FastPathApplication?
+            if case let .one(app) = named { application = app }
+            var isTied = false
+            if case .several = named { isTied = tabSite(rest) == nil }
+            if !isTied, let close = namedClose(rest, application: application, original: original, snapshot: snapshot) {
+                return .intent(.close(close))
+            }
+        }
+        switch named {
         case let .one(app):
             // The file manager does not quit: Cmd+Q does nothing there, so the words are read as before.
             guard app.bundleID != Self.fileManagerBundleID else { return nil }

@@ -65,9 +65,11 @@ public struct FastPathEngine: Sendable {
     private func misheardOpening(
         _ transcript: Transcript, sessionOpen: Bool, snapshot: AccessibilitySnapshot?, lastActionLine: String?
     ) -> FastPathDecision? {
-        guard transcript.isDeliberate, !transcript.text.contains("?") else { return nil }
+        guard transcript.isDeliberate else { return nil }
         let words = body(of: transcript).words
+        // "Abriu o X?" may ask whether it did; no other of these verbs asks anything.
         guard let verb = words.first, SpokenImperatives.soundsLikeOpen(verb),
+              !(["abriu", "abri"].contains(verb) && transcript.text.contains("?")),
               !["abriu", "abri"].contains(verb) || Self.namesSomething(transcript.text, after: verb) else { return nil }
         if let action = grammar.wholeNameOpening(Array(words.dropFirst())) {
             return FastPathDecision(addressed: true, stop: false, route: .local, actions: [action])
@@ -117,7 +119,39 @@ public struct FastPathEngine: Sendable {
 
     /// Evaluates one transcript against the local grammar. An order that is denied ("não rola pra baixo") is never done here,
     /// whatever part of the grammar read it.
+    ///
+    /// Words the person only starts talking with ("agora vai", "okay so") are taken away when what is left is a whole local
+    /// order, and only then (`LeadWords`).
     public func evaluate(
+        transcript: Transcript,
+        sessionOpen: Bool,
+        snapshot: AccessibilitySnapshot?,
+        lastActionLine: String?
+    ) -> FastPathDecision {
+        let decision = evaluateAsSaid(transcript: transcript, sessionOpen: sessionOpen, snapshot: snapshot, lastActionLine: lastActionLine)
+        guard !decision.stop, !Self.isWholeOrder(decision) else { return decision }
+        let normalized = TextNormalizer.normalize(transcript.text)
+        let stripped = Addressing.stripWake(normalized: normalized, original: transcript.text, config: config)
+        let cuts = LeadWords.cuts(stripped.words)
+        guard !cuts.isEmpty else { return decision }
+        let tokens = LiveSpeechTokens(transcript.text).tokens
+        let before = TextNormalizer.words(normalized).count - stripped.words.count
+        for cut in cuts where before + cut < tokens.count && tokens[before..<(before + cut)].map(\.word) == Array(stripped.words[..<cut]) {
+            var rest = transcript
+            rest.text = String(transcript.text[tokens[before + cut].range.lowerBound...])
+            let order = evaluateAsSaid(transcript: rest, sessionOpen: sessionOpen || stripped.hasWakeWord, snapshot: snapshot,
+                                       lastActionLine: lastActionLine)
+            if !order.stop, Self.isWholeOrder(order) { return order }
+        }
+        return decision
+    }
+
+    private static func isWholeOrder(_ decision: FastPathDecision) -> Bool {
+        decision.route == .local && decision.clarification == nil && decision.remainder == nil
+            && (!decision.actions.isEmpty || decision.intent != nil)
+    }
+
+    private func evaluateAsSaid(
         transcript: Transcript,
         sessionOpen: Bool,
         snapshot: AccessibilitySnapshot?,
@@ -480,14 +514,19 @@ public struct FastPathEngine: Sendable {
     /// Strips polite/request lead-ins so the grammar sees the command verb:
     /// "por favor abre o terminal", "pode abrir o Safari",
     /// "voce consegue abrir o terminal", "please scroll down", "can you open...".
+    private static let politeModals: Set<String> = ["pode", "poderia", "podia", "consegue"]
+
     static func stripRequestLeadIns(_ joined: String) -> String {
         var words = TextNormalizer.words(joined)
         func drop(prefix: [String]) {
             if Array(words.prefix(prefix.count)) == prefix { words.removeFirst(prefix.count) }
         }
         drop(prefix: ["por", "favor"])
+        // "Você pode fechar o X?" asks for it, as "pode fechar" does.
+        if words.count > 2, ["voce", "vc"].contains(words[0]), Self.politeModals.contains(words[1]) { words.removeFirst(2) }
+        if words.count > 2, ["could", "would", "will"].contains(words[0]), words[1] == "you" { words.removeFirst(2) }
+        if words.count > 1, ["poderia", "podia"].contains(words[0]) { words.removeFirst() }
         drop(prefix: ["pode"])
-        drop(prefix: ["voce", "consegue"])
         drop(prefix: ["consegue"])
         drop(prefix: ["can", "you"])
         drop(prefix: ["please"])

@@ -274,6 +274,56 @@ struct TabSearchTests {
         #expect(lines(decision) == ["press cmd+w"])
     }
 
+    /// "Fecha o <name>" in a browser that shows no strip: only a tab of that very name is gone to and closed.
+    @Test func aNameAloneClosesOnlyTheTabOfThatName() async throws {
+        let there = SearchBrowser(["Caixa de entrada", "Como crescer no YouTube - Blog da Ana", "Gatos dormindo - YouTube"])
+        #expect(lines(try await route("Fecha o YouTube?", on: there)) == ["press cmd+w"])
+        #expect(there.title == "Gatos dormindo - YouTube")
+
+        let mentioned = SearchBrowser(["Caixa de entrada", "Como crescer no YouTube - Blog da Ana"])
+        let nothing = try await route("Fecha o YouTube?", on: mentioned)
+        #expect(said(nothing) == SpokenMessages.nothingOpenByThatName("youtube", said: "Fecha o YouTube?"))
+        #expect(mentioned.title == "Caixa de entrada" && !mentioned.isOpen)
+
+        let two = SearchBrowser(["Caixa de entrada", "Gatos - YouTube", "Cães - YouTube"])
+        #expect(said(try await route("Fecha o YouTube?", on: two)) == SpokenMessages.tabAmbiguous(name: "youtube", said: "Fecha o YouTube?"))
+        #expect(two.title == "Caixa de entrada")
+    }
+
+    /// The search opens in front of the person: a common noun ("a conta") is no reason for it.
+    @Test func aCommonNounOpensNoSearch() async throws {
+        let app = SearchBrowser(["Caixa de entrada", "Conta"])
+        _ = try? await route("fecha a conta", on: app)
+        #expect(app.presses == 0 && app.sent.isEmpty && app.title == "Caixa de entrada")
+    }
+
+    /// An app of that name that is not running does not hide the tab of the same name, and is not opened to be closed.
+    @Test func anAppThatIsNotRunningComesAfterTheTabs() async throws {
+        struct Apps: FastPathApplicationResolving {
+            func resolveApplication(named name: String) -> FastPathApplication? {
+                name == "mensageiro" ? FastPathApplication(displayName: "Mensageiro", bundleID: "app.mensageiro") : nil
+            }
+            func resolveExactApplication(named name: String) -> FastPathApplication? { resolveApplication(named: name) }
+            func isApplicationRunning(bundleID: String) -> Bool? { false }
+        }
+        func close(_ app: SearchBrowser) async throws -> RouteDecision {
+            var engine = engine(app)
+            engine.fastPath = FastPathEngine(appResolver: Apps())
+            return try await engine.route(
+                transcript: LoopTestFixtures.transcript("fecha o Mensageiro"), snapshot: noStrip(), screenImage: nil,
+                context: RouterSessionContext(sessionOpen: true), speculated: nil)
+        }
+        #expect(lines(try await close(SearchBrowser(["Caixa de entrada", "(2) Mensageiro"]))) == ["press cmd+w"])
+        #expect(said(try await close(SearchBrowser(["Caixa de entrada"]))) == SpokenMessages.applicationNotRunning(name: "Mensageiro"))
+    }
+
+    @Test func whatIsNotOpenIsSaidInBothLanguages() {
+        #expect(SpokenMessages.nothingOpenByThatName("x", said: "Fecha o X?", preferredLanguages: ["pt-BR"])
+            == "Não achei nenhuma aba desta janela nem app aberto com o nome “X”. Não fechei nada.")
+        #expect(SpokenMessages.nothingOpenByThatName("x", said: "close X", preferredLanguages: ["en-US"])
+            == "I found no tab in this window and no open app called “X”. I closed nothing.")
+    }
+
     @Test func nothingIsClosedWhenTheWindowDoesNotShowTheTab() async throws {
         let app = SearchBrowser(wikipedia) { $0.returnDoesNothing = true }
 

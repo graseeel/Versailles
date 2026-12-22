@@ -120,16 +120,16 @@ public enum SpokenMessages: Sendable {
 
     /// A request with several steps, or text to write, and no text model to plan it.
     public static func needsTextModel(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
-        isPortuguese(preferredLanguages)
-            ? "Para esse pedido eu preciso de um modelo de texto (ChatGPT, Claude ou Gemini). Conecte um em Ajustes › Provedores."
-            : "For this request I need a text model (ChatGPT, Claude or Gemini). Connect one in Settings › Providers."
+        appText("Para esse pedido eu preciso de um modelo de texto (ChatGPT, Claude ou Gemini). Conecte um em Ajustes › Provedores.",
+                "For this request I need a text model (ChatGPT, Claude or Gemini). Connect one in Settings › Providers.",
+                preferredLanguages: preferredLanguages)
     }
 
     /// A search or a page was opened locally, and finishing needs a text model that is not connected.
     public static func openedButNeedsTextModel(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
-        isPortuguese(preferredLanguages)
-            ? "Abri a busca, mas para terminar preciso de um modelo de texto (ChatGPT, Claude ou Gemini). Clique no que quiser ou conecte um em Ajustes › Provedores."
-            : "I opened the search, but to finish I need a text model (ChatGPT, Claude or Gemini). Click the one you want, or connect one in Settings › Providers."
+        appText("Abri a busca, mas para terminar preciso de um modelo de texto (ChatGPT, Claude ou Gemini). Clique no que quiser ou conecte um em Ajustes › Provedores.",
+                "I opened the search, but to finish I need a text model (ChatGPT, Claude or Gemini). Click the one you want, or connect one in Settings › Providers.",
+                preferredLanguages: preferredLanguages)
     }
 
     /// Nothing is assembled without a decision model, so this is what is missing whatever text model is connected.
@@ -235,12 +235,14 @@ public enum SpokenMessages: Sendable {
             : "The text model answered without any action I can take. Try again or pick a larger model in Settings › Providers."
     }
 
-    /// The text model said `done` before anything was done in the turn: the request is not served, and the
-    /// person is told so instead of the pill closing without a word.
-    public static func plannerDoneWithoutActing(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
-        isPortuguese(preferredLanguages)
-            ? "O modelo de texto disse que já estava tudo feito, mas eu não fiz nada. Tente de novo ou diga o pedido de outro jeito."
-            : "The text model said everything was already done, but I did nothing. Try again or say the request another way."
+    /// The first answer was `done` and nothing was done: the request was not understood, with the words that were heard, so
+    /// a mishearing shows itself.
+    public static func requestNotUnderstood(heard: String, preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        let shown = shortened(heard.trimmingCharacters(in: .whitespacesAndNewlines), maxCharacters: 60)
+        guard !shown.isEmpty else { return notARequest(.nothingHeard, preferredLanguages: preferredLanguages) }
+        return isPortuguese(preferredLanguages)
+            ? "Não entendi o pedido “\(shown)”. Não fiz nada."
+            : "I didn't understand the request “\(shown)”. I did nothing."
     }
 
     /// Why the text model gave no plan, for the pill. Nil for an error that is not the model's
@@ -286,8 +288,8 @@ public enum SpokenMessages: Sendable {
                 : "The chosen text model does not exist for this key. Check the model name in Settings › Providers."
         case .http(429, _):
             return pt
-                ? "O modelo de texto atingiu o limite de uso. Espere um minuto e tente de novo; se continuar, o limite do dia pode ter acabado: tente amanhã ou conecte outro modelo em Ajustes › Provedores."
-                : "The text model hit its usage limit. Wait a minute and try again; if it keeps happening, today's limit may be used up: try tomorrow or connect another model in Settings › Providers."
+                ? "O modelo de texto atingiu o limite. Espere um minuto; se continuar, tente amanhã ou use outro modelo."
+                : "The text model hit its limit. Wait a minute; if it keeps happening, try tomorrow or use another model."
         case let .http(status, _) where (500...599).contains(status):
             return modelDown(pt)
         case .providerUnavailable:
@@ -378,6 +380,11 @@ public enum SpokenMessages: Sendable {
         isPortuguese(preferredLanguages) ? "Já está tocando" : "It is already playing"
     }
 
+    /// The screen already shows what was asked for (full screen, a paused video).
+    public static func alreadySo(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages) ? "Já está assim." : "It is already like that."
+    }
+
     public static func searchedInBrowser(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
         isPortuguese(preferredLanguages) ? "Pesquisei no navegador" : "Searched in the browser"
     }
@@ -466,15 +473,25 @@ public enum SpokenMessages: Sendable {
             : "More than one tab matches \(shortened(name, maxCharacters: 60)); I closed none."
     }
 
+    /// Asked to close something by a name that neither the page in front, nor another tab of its window, nor an open app has.
+    public static func nothingOpenByThatName(
+        _ name: String, said: String, preferredLanguages: [String] = Locale.preferredLanguages
+    ) -> String {
+        let shown = asSaid(name, in: said, quotesOnly: true)
+        return isPortuguese(preferredLanguages)
+            ? "Não achei nenhuma aba desta janela nem app aberto com o nome \(shown). Não fechei nada."
+            : "I found no tab in this window and no open app called \(shown). I closed nothing."
+    }
+
     /// The name with the article and the spelling the person's request had ("do Brasil"), or quoted.
-    private static func asSaid(_ name: String, in said: String) -> String {
+    private static func asSaid(_ name: String, in said: String, quotesOnly: Bool = false) -> String {
         let words = said.split(whereSeparator: \.isWhitespace).map { String($0).trimmingCharacters(in: .punctuationCharacters) }
         let plain = words.map { TextNormalizer.normalize($0) }
         let wanted = TextNormalizer.words(TextNormalizer.normalize(name))
         if !wanted.isEmpty, plain.count >= wanted.count {
             for start in 0...(plain.count - wanted.count) where Array(plain[start..<start + wanted.count]) == wanted {
                 let spelled = shortened(words[start..<start + wanted.count].joined(separator: " "), maxCharacters: 60)
-                if start > 0, ["de", "da", "do", "das", "dos"].contains(plain[start - 1]) {
+                if !quotesOnly, start > 0, ["de", "da", "do", "das", "dos"].contains(plain[start - 1]) {
                     return "\(words[start - 1].lowercased()) \(spelled)"
                 }
                 return "“\(spelled)”"

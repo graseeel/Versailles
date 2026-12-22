@@ -258,8 +258,8 @@ private struct Harness {
         }
     }
 
-    /// `selects`: whether pressing a tab brings it to the front.
-    init(elements: [ScreenElement], app: AppRef = browser, selects: Bool = true) {
+    /// `selects`: whether pressing a tab brings it to the front. `titles`: the window's, when the request is read and after.
+    init(elements: [ScreenElement], app: AppRef = browser, selects: Bool = true, titles: (first: String, then: String)? = nil) {
         let reader = LiveTreeAccessibilityReader(
             app: app, nodes: elements.map { Node(key: $0.id.rawValue, element: $0) }, focusedKey: nil
         )
@@ -275,8 +275,14 @@ private struct Harness {
             }
         }
         self.reader = reader
-        let observer = FakeObserver(snapshot: reader.capture()) { _, index in
-            ObservationUpdate(snapshot: reader.capture(), elementsInvalidated: true, generation: UInt64(index + 2))
+        @Sendable func screen(_ title: String?) -> AccessibilitySnapshot {
+            var screen = reader.capture()
+            if let title { screen.windowTitle = title }
+            return screen
+        }
+        let later = titles?.then
+        let observer = FakeObserver(snapshot: screen(titles?.first)) { _, index in
+            ObservationUpdate(snapshot: screen(later), elementsInvalidated: true, generation: UInt64(index + 2))
         }
         let (activity, _) = AsyncStream.makeStream(of: UserInputEvent.self)
         let gate = SafetyStepGate(
@@ -324,6 +330,78 @@ struct TabByVoiceTurnTests {
         #expect(harness.performed == 1)
         #expect(harness.keys == ["press cmd+w"])
         #expect(harness.asked.total == 0)
+    }
+
+    /// "Fecha o <name>", with or without the mark a recognizer adds: another tab of the window.
+    @Test(arguments: ["Fecha o YouTube?", "Agora vai, fecha o YouTube.", "Você pode fechar o YouTube?", "close YouTube"])
+    func closingByNameAloneDoesTheSame(_ text: String) async {
+        let harness = Harness(elements: browserElements())
+
+        await harness.say(text)
+
+        #expect(harness.performed == 1)
+        #expect(harness.keys == ["press cmd+w"])
+        #expect(harness.asked.total == 0)
+    }
+
+    @Test func theTabInFrontClosesByItsNameWithoutBeingPressed() async {
+        let harness = Harness(elements: browserElements(selected: 1))
+
+        await harness.say("Fecha o YouTube?")
+
+        #expect(harness.performed == 0)
+        #expect(harness.keys == ["press cmd+w"])
+        #expect(harness.asked.total == 0)
+    }
+
+    /// Nothing has the name, or only a title that mentions it: nothing is closed.
+    @Test(arguments: ["Fecha o GitHub?", "Fecha o Pão.", "Fecha o Zebra."])
+    func nothingElseIsEverClosedByName(_ text: String) async {
+        let harness = Harness(elements: browserElements())
+
+        await harness.say(text)
+
+        #expect(harness.performed == 0)
+        #expect(harness.keys.isEmpty)
+        #expect(harness.asked.total == 0)
+    }
+
+    /// The person goes to another tab after the reading: Command-W would close that one.
+    @Test(arguments: ["Fecha o YouTube", "close YouTube"])
+    func nothingIsClosedWhenAnotherTabCameToTheFrontMeanwhile(_ text: String) async {
+        let harness = Harness(elements: browserElements(selected: 1))
+        harness.reader.withState { state in
+            for index in state.nodes.indices where state.nodes[index].element.role == .tab {
+                let isIt = state.nodes[index].key == "t1"
+                state.nodes[index].element.isSelected = isIt
+                state.nodes[index].element.value = isIt ? "1" : "0"
+            }
+        }
+
+        await harness.say(text)
+
+        #expect(harness.performed == 0)
+        #expect(harness.keys.isEmpty)
+    }
+
+    /// With no strip to read, the window's title says whether it is still the same page; a count in it may change.
+    @Test(arguments: [("(3) Gatos - YouTube", true), ("Gatos - YouTube", true), ("Caixa de entrada", false)])
+    func aWindowWithNoStripIsKnownByItsTitle(_ then: String, _ closes: Bool) async {
+        let harness = Harness(elements: [element("w", .window, "AXWindow", depth: 0)], titles: ("(2) Gatos - YouTube", then))
+
+        await harness.say("Fecha o YouTube")
+
+        #expect(harness.keys == (closes ? ["press cmd+w"] : []))
+        #expect(harness.asked.total == 0)
+    }
+
+    @Test func nothingIsClosedByNameWhenTheTabDoesNotComeToTheFront() async {
+        let harness = Harness(elements: browserElements(), selects: false)
+
+        await harness.say("Fecha o YouTube?")
+
+        #expect(harness.performed == 1)
+        #expect(harness.keys.isEmpty)
     }
 
     @Test func nothingIsClosedWhenTheTabDoesNotComeToTheFront() async {

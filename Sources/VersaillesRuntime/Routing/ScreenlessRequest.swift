@@ -144,7 +144,7 @@ enum ScreenlessRequest {
     static func namesAControl(_ intent: ScreenIntent) -> Bool {
         switch intent {
         case .fullScreen, .media, .skip, .seek, .seekTo, .tab(.named): true
-        case .volume, .mute, .scrollContinuously, .leaveMedia, .tab, .closeTab: false
+        case .volume, .mute, .scrollContinuously, .leaveMedia, .tab, .closeTab, .close: false
         }
     }
 
@@ -163,7 +163,7 @@ enum ScreenlessRequest {
         case .seek: return clicks
         // With no time to read beside the bar the player's skip button would do, and the whole screen may have the time.
         case .skip, .seekTo: return clicks
-        case .volume, .mute, .scrollContinuously, .leaveMedia, .tab, .closeTab: return false
+        case .volume, .mute, .scrollContinuously, .leaveMedia, .tab, .closeTab, .close: return false
         }
     }
 

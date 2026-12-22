@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import Testing
+import VersaillesRuntime
 import VersaillesCore
 @testable import VersaillesMac
 
@@ -113,5 +114,22 @@ struct PillFinishTests {
         let line: CGFloat = InvocationPanel.width - 28 - 32 - 12 - 12 - 28
         #expect(LiveWordsLayout.noteWidth(hint) * 0.8 <= line)
         #expect(LiveWordsLayout.noteWidth("Com som tocando, diga Versailles antes") <= line, "at its full size in Portuguese")
+    }
+
+    /// Why nothing was done, said in an open conversation: longer than the line, it takes up to three and is not cut.
+    @Test(arguments: [["pt-BR"], ["en-US"]])
+    func aLongNoticeTakesMoreLines(languages: [String]) {
+        let line: CGFloat = InvocationPanel.width - 28 - 32 - 12 - 12 - 28
+        let font = NSFont.systemFont(ofSize: 13, weight: .semibold)
+        for notice in [
+            SpokenMessages.nothingOpenByThatName("zebra", said: "Fecha o Zebra?", preferredLanguages: languages),
+            SpokenMessages.requestNotUnderstood(heard: String(repeating: "palavra ", count: 30), preferredLanguages: languages),
+        ] {
+            #expect(LiveWordsLayout.noteNeedsLines(notice, width: line), "\(notice)")
+            let box = (notice as NSString).boundingRect(
+                with: NSSize(width: line, height: .infinity), options: .usesLineFragmentOrigin, attributes: [.font: font])
+            #expect(box.height <= 50, "\(notice)")
+        }
+        #expect(!LiveWordsLayout.noteNeedsLines(HeldAnswer.speakNow, width: line))
     }
 }

@@ -498,7 +498,7 @@ public struct LiveSpeechCoordinator: Sendable {
                 // "próximo" alone may be the start of anything, and a step back is not always the step undone.
                 case let .media(command): command != .next && command != .previous
                 // Half a name ("aba do You") would pick another tab: it waits for the pause.
-                case .leaveMedia, .scrollContinuously, .tab, .closeTab: false
+                case .leaveMedia, .scrollContinuously, .tab, .closeTab, .close: false
                 }
             }
             return switch action {
@@ -725,6 +725,7 @@ public struct LiveSpeechCoordinator: Sendable {
             if ["delete", "backspace", "forward-delete"].contains(combo.key) { return true }
         }
         if case .closeTab? = clause.intent { return true }
+        if case .close? = clause.intent { return true }
         guard clause.intent == nil, clause.kind != .navigation else { return false }
         let words = TextNormalizer.words(FastPathEngine.stripRequestLeadIns(TextNormalizer.normalize(canonical(segment.text))))
         guard let verb = words.first else { return false }

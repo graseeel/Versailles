@@ -73,7 +73,13 @@ struct AppCommandsTests {
     func notRunning(text: String) {
         var apps = Apps()
         apps.running = []
-        let decision = evaluate(text, apps: apps)
+        // Over a browser, "fecha" first looks for a tab of that name (`NamedClose`); the answer then is the same.
+        let overABrowser = evaluate(text, apps: apps)
+        #expect(overABrowser.route == .local && overABrowser.actions.isEmpty, "\(text): \(overABrowser.actions)")
+        if case let .close(asked)? = overABrowser.intent {
+            #expect(asked.application?.isRunning == false, "\(text)")
+        }
+        let decision = evaluate(text, apps: apps, front: Self.files)
         #expect(decision.route == .local && decision.actions.isEmpty, "\(text): \(decision.actions)")
         guard case .applicationNotRunning? = decision.clarification else {
             Issue.record("\(text): \(String(describing: decision.clarification))")
@@ -107,7 +113,12 @@ struct AppCommandsTests {
 
     @Test("a name that is no app is left as it was; fecha never guesses one by ear")
     func unknownName() {
-        #expect(evaluate("fecha o Notchon").route == .decision)
+        #expect(evaluate("fecha o Notchon", front: nil).route == .decision)
+        guard case let .close(asked)? = evaluate("fecha o Notchon").intent else {
+            Issue.record("looked for on the screen by the name that was said")
+            return
+        }
+        #expect(asked.application == nil && asked.words == ["notchon"])
         #expect(!lines(evaluate("sai da conta")).contains("press cmd+q"))
         #expect(!lines(evaluate("encerra a chamada")).contains("press cmd+q"))
     }

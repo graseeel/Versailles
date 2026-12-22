@@ -149,11 +149,19 @@ struct ScreenIntentRoutingTests {
         #expect(result?.actions == [Self.press("media-play-pause")])
     }
 
-    @Test func alreadyPausedDoesNothing() async throws {
-        let result = steps(try await route(.media(.pause), router: TurnRouterEngine(),
-                                           snapshot: Self.snapshot([Self.button("b1", "Reproduzir (k)")])))
-        #expect(result?.actions == [])
-        #expect(result?.route == .local)
+    /// Nothing to do, and said in its own words: never in silence, nor as a request nobody understood.
+    @Test func alreadyPausedDoesNothingAndSaysSo() async throws {
+        let decision = try await route(.media(.pause), router: TurnRouterEngine(),
+                                       snapshot: Self.snapshot([Self.button("b1", "Reproduzir (k)")]))
+        guard case let .planned(stream, _) = decision else {
+            Issue.record("\(decision)")
+            return
+        }
+        var planned: [PlannedStep] = []
+        for try await step in stream { planned.append(step) }
+        #expect(planned == [.control(.answer(PlannerAnswer(text: SpokenMessages.alreadySo(), readsScreen: false)))])
+        #expect(SpokenMessages.alreadySo(preferredLanguages: ["pt-BR"]) == "Já está assim.")
+        #expect(SpokenMessages.alreadySo(preferredLanguages: ["en-US"]) == "It is already like that.")
     }
 
     @Test func aSeekTheJevPointsAtClicksTheAskedFractionOfThatSlider() async throws {

@@ -130,7 +130,7 @@ public struct CommandGrammar: Sendable {
             return .noMatch(.openEndedTask)
         }
         // --- close or quit a named app, a window or a tab
-        if let result = closeCommand(words: words) { return result }
+        if let result = closeCommand(words: words, original: originalRemainder, snapshot: snapshot) { return result }
         // --- close something else (a thing on the screen) -> decision
         if words.first == "fecha", words.count >= 2, !isTabClose(words) {
             return .decision(.unresolvedTarget)

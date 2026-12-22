@@ -10,6 +10,7 @@ public enum ScreenIntent: Hashable, Sendable, Codable {
     case leaveMedia                       // "sai do vídeo": Escape, depois voltar
     case tab(TabTarget)                   // "aba 4", "a aba do X": uma aba da janela da frente
     case closeTab(name: String)           // "fecha a aba do X"
+    case close(NamedClose)                // "fecha o X": a aba ou o app desse nome, e nada além dele
     public enum MediaCommand: String, Hashable, Sendable, Codable { case playPause, play, pause, next, previous }
 
     /// Whether the system's keys do it, whatever is on screen: it can close together with opening an app. A play is
@@ -18,7 +19,7 @@ public enum ScreenIntent: Hashable, Sendable, Codable {
         switch self {
         case .volume, .mute: true
         case let .media(command): command != .play && command != .playPause
-        case .fullScreen, .seek, .seekTo, .skip, .scrollContinuously, .leaveMedia, .tab, .closeTab: false
+        case .fullScreen, .seek, .seekTo, .skip, .scrollContinuously, .leaveMedia, .tab, .closeTab, .close: false
         }
     }
 }

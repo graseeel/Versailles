@@ -332,7 +332,7 @@ public enum ConfirmationCategoryPolicy {
                                     mayHoldATask: SafetyTextAnalysis.mayHoldATask(context.target)) { return true }
             return messageActs(of: step.action, element: context.target.element).isSubset(of: intent.acts)
         case .closeOrQuit:
-            return asksToClose(step.action, target: context.target, intent: intent)
+            return asksToClose(step, target: context.target, intent: intent)
         case .deleteRecoverably where intent.deletesOnlyWords:
             return intent.categories.contains(category) && context.target.element.map { writing.contains($0.role) } == true
         case .payOrBuy, .deletePermanently, .deleteRecoverably, .copyAndPaste, .terminalAndSystemSettings,
@@ -364,12 +364,20 @@ public enum ConfirmationCategoryPolicy {
 
     /// Whether the words ask for what this step closes: a window, the application, a session, or a window
     /// without saving. One does not stand for another ("fecha a janela" does not sign out).
-    private static func asksToClose(_ action: Action, target: TargetContext, intent: RequestIntent) -> Bool {
+    private static func asksToClose(_ step: ActionStep, target: TargetContext, intent: RequestIntent) -> Bool {
+        let action = step.action
         if case let .press(combo) = action {
             switch combo.key {
             case "q": return intent.asksToQuit(app: target.app)
             case "d": return intent.asksToDiscard
-            default: return intent.asksToClose(app: target.app)
+            default:
+                if intent.asksToClose(app: target.app) { return true }
+                // "Fecha o X": the local path found it by that name and saw it in front.
+                if step.origin == .fastPath, [NamedClose.rationale, NamedClose.inFrontRationale, TabCommands.closeRationale].contains(step.rationale),
+                   intent.namesWhatToClose { return true }
+                // Whoever chose the step, the page in front is the one named.
+                return combo.key == "w" && KnownApplications.isBrowser(target.app?.bundleID)
+                    && intent.asksToClose(anyOf: PageName.names(title: target.windowTitle, address: target.url, app: target.app))
             }
         }
         let label = SafetyTextAnalysis.elementText(target.element)

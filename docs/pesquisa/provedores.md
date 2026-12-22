@@ -23,7 +23,7 @@ ao adicionar perguntas (Google AI Studio, Decisions API).
 
 Fontes: Google AI Studio (`aistudio.google.com/docs/decisions-api`, `learn/getting-started-with-gemini-decisions-api`),
 OpenAI Developers (`/api/docs/guides/decisions`), OpenRouter docs (`/docs/guides/features/decisions`, páginas de modelo),
-Benson (`~/scratch/benson/Sources/Jarvis/Brain/JevClient.swift`).
+Benson (`Sources/Jarvis/Brain/JevClient.swift`).
 
 ## 3. Diferenças que importam
 

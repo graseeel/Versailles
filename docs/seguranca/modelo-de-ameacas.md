@@ -1,6 +1,6 @@
 # Modelo de ameaças do Versailles
 
-**Data:** 19/12/2026 · **Fase:** 1a · **Escopo:** modelo de ameaças do produto, sem implementação. A política executável correspondente está em `docs/seguranca/politica-safetygate.md`; os casos de teste planejados estão em `docs/seguranca/vetores-de-teste.md`.
+**Data:** 19/12/2026 · **Escopo:** modelo de ameaças do produto. A política executável correspondente está em `docs/seguranca/politica-safetygate.md`; os casos de teste planejados estão em `docs/seguranca/vetores-de-teste.md`.
 
 O Versailles vê a tela, ouve a voz e age no computador da pessoa. Esse poder de ação é também o seu principal risco: um erro de compreensão, um texto malicioso em uma página ou um áudio de terceiros podem virar cliques, compras, envios, apagamentos ou vazamento de dados. Por isso a segurança é tratada como parte do produto, não como um acessório.
 
@@ -150,7 +150,7 @@ Prioridade: **P0** = exigido antes de qualquer uso real com ações; **P1** = ex
 | Elevation of privilege | Conteúdo externo ou erro do agente completa login, push de MFA ou passkey em nome do usuário | A2, A4, A7 | bloqueio absoluto de aprovação de autenticação; prova de presença permanece manual | P0 |
 | Elevation of privilege | Terminal ou shell executa comando não autorizado | A2, A5, A7 | comandos de escrita/rede/pacotes como alto risco; pipelines remotos e exfiltração bloqueados; taint restringe | P0 |
 | Elevation of privilege | URL ou app abre manuseador perigoso (`javascript:`, esquema customizado, arquivo executável) | A5, A7 | política de esquemas, `javascript:`/`data:` bloqueados, esquemas externos em confirmação | P1 |
-| Elevation of privilege | Dependência ou download adulterado introduz código hostil | A5, A7, A8 | zero dependências na Fase 1, downloads explícitos com hash, revisão do orquestrador para qualquer dependência | P1 |
+| Elevation of privilege | Dependência ou download adulterado introduz código hostil | A5, A7, A8 | sem dependências externas, downloads explícitos com hash, revisão obrigatória de qualquer dependência nova | P1 |
 
 ## 7. Análise por vetor prioritário
 
@@ -198,7 +198,7 @@ A afirmação honesta para o usuário é: o Versailles não protege um macOS já
 
 ### 7.5 Erro do próprio agente
 
-Mesmo sem adversário, o agente pode clicar no botão errado, confundir dois “OK”, agir sobre um frame velho, errar a mira ou transformar uma instrução ambígua em ação irreversível. O benchmark do Colbert já mostra que o modo de falha dominante de escolha AX é forçar uma opção quando o correto seria `none`; a confiança do `box` não é calibrada.
+Mesmo sem adversário, o agente pode clicar no botão errado, confundir dois “OK”, agir sobre um frame velho, errar a mira ou transformar uma instrução ambígua em ação irreversível. O benchmark de decisão já mostra que o modo de falha dominante de escolha AX é forçar uma opção quando o correto seria `none`; a confiança do `box` não é calibrada.
 
 As mitigações são independentes de adversário:
 
@@ -220,7 +220,7 @@ As mitigações são independentes de adversário:
 
 ## 9. Referências internas
 
-- `docs/PLANO.md` — arquitetura por alvos, fases e regras de trabalho.
+- `docs/PLANO.md` — objetivo, decisões, arquitetura por alvos e fases.
 - `docs/arquitetura/contratos.md` — `RiskLevel`, `ActionStep.origin`, `ConfirmationRequest`, `Secret`, `Redactor`, `InputDriver`, `Overlay` e contratos de provedores.
 - `docs/pesquisa/benson.md` §2 e §5 — SafetyGate fora do modelo, taint persistente, hard-blocks, confirmação de 15 s, PrivacyRedactor e Keychain.
 - `docs/pesquisa/freefall.md` §2 — gate em todo comando, testes de paridade, kill switch com tag de evento e separação planner/decider.

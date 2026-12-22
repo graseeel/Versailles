@@ -1,8 +1,8 @@
-# Contratos da Fase 1: tipos compartilhados e protocolos
+# Contratos: tipos compartilhados e protocolos
 
-Versão 1, de 19/12/2026. Autor: o orquestrador. Este documento é a especificação. Quem implementa é o Le Vau.
+Versão 1, de 19/12/2026, com acréscimos datados. Este documento é a especificação dos tipos e protocolos.
 
-Os contratos são o que permite à Fase 1 andar em paralelo: cada módulo implementa um protocolo daqui, no seu próprio diretório, sem tocar nos arquivos dos outros. Mudar um contrato depois da Fase 1a exige o aval do orquestrador.
+Cada módulo implementa um protocolo daqui, no seu próprio diretório. Os contratos são estáveis: mudanças são aditivas e registradas aqui.
 
 ## 1. Princípios
 
@@ -18,7 +18,7 @@ Os contratos são o que permite à Fase 1 andar em paralelo: cada módulo implem
   - Importam só `Foundation`, mais `FoundationNetworking` com `#if canImport`.
   - Proibido: AppKit, CoreGraphics, ScreenCaptureKit, AVFoundation, Speech, Security, ApplicationServices, Cocoa, os e Combine.
   - O `scripts/check-portable.sh` falha o CI se aparecer um desses imports.
-- **Zero dependências externas na Fase 1.** Toda dependência nova precisa do aval do orquestrador.
+- **Sem dependências externas.** Uma dependência nova precisa de justificativa explícita.
 - **Idioma:** código, identificadores e comentários em inglês; os documentos em `docs/` ficam em português.
 - **Testes:** com o swift-testing (`import Testing`).
 - **Segredos:**
@@ -28,35 +28,35 @@ Os contratos são o que permite à Fase 1 andar em paralelo: cada módulo implem
   - Em pontos globais de tela, com a origem no canto superior esquerdo da tela principal (a mesma convenção do AX e do CGEvent no macOS).
   - Quem converte coordenadas de imagem (pixels, ou 0–1 normalizado) para pontos é dono dessa conversão e precisa documentá-la.
 
-## 2. Mapa de diretórios e donos
+## 2. Mapa de diretórios
 
-| Diretório | Dono | Fase |
-|---|---|---|
-| `Sources/VersaillesCore/Model/` | Le Vau | 1a |
-| `Sources/VersaillesCore/Events/` | Le Vau | 1a |
-| `Sources/VersaillesCore/Logging/` | Le Vau | 1a |
-| `Sources/VersaillesCore/Safety/` | Vauban | 1b |
-| `Sources/VersaillesCore/Journal/` (ActionJournal, undo) | Bontemps | 1b |
-| `Sources/VersaillesRuntime/Execution/` (ActionExecutor; o alvo `VersaillesRuntime` depende de Core, Platform e Providers) | Bontemps | 1b |
-| `Sources/VersaillesCore/FastPath/` (camada local sem modelo) | Colbert | 1b |
-| `Sources/VersaillesRuntime/Loop/` (coordenador do ciclo em tempo real, `ciclo.md`) | Bontemps | 2 |
-| `Sources/VersaillesRuntime/Planner/` (prompt e parser em streaming) | Le Vau | 2 |
-| `Sources/VersaillesRuntime/Routing/` (roteador e especulação) | Colbert | 2 |
-| `Sources/VersaillesRuntime/Voice/` (pipeline de voz, barge-in, TTS) | Lully | 2 |
-| `Sources/VersaillesRuntime/Observation/` (snapshot, diff, pré-busca) | Le Nôtre | 2 |
-| `Sources/VersaillesProviders/Contracts/` | Le Vau | 1a |
-| `Sources/VersaillesProviders/Decision/` | Colbert | 1b |
-| `Sources/VersaillesProviders/Generators/` | Racine | 1b |
-| `Sources/VersaillesProviders/Speech/` (STT e TTS em nuvem) | Lully | 1b |
-| `Sources/VersaillesPlatform/` (protocolos e `EnvironmentSecretStore`) | Le Vau | 1a |
-| `Sources/VersaillesTestSupport/` (fakes de todos os protocolos) | Le Vau | 1a; cada dono acrescenta o próprio fake em `Fakes/<Area>/` |
-| `Sources/VersaillesMac/Screen/` e `Sources/VersaillesMac/Accessibility/` | Le Nôtre | 1b |
-| `Sources/VersaillesMac/Input/` e `Sources/VersaillesMac/Apps/` | Bontemps | 1b |
-| `Sources/VersaillesMac/Audio/` e `Sources/VersaillesMac/Speech/` | Lully | 1b |
-| `Sources/VersaillesMac/System/` (Keychain, permissões, perfil de hardware) | Vauban | 1b |
-| `Sources/VersaillesMac/Overlay/` e `Sources/VersaillesApp/` | Le Brun (depois da escolha do visual) | 1b |
-| `Tests/<Alvo>Tests/<Area>/` | o dono da área correspondente | — |
-| `Package.swift`, `.github/`, `scripts/` | Mansart (o Le Vau propõe na Fase 1a) | — |
+| Diretório | Conteúdo |
+|---|---|
+| `Sources/VersaillesCore/Model/` | tipos do modelo |
+| `Sources/VersaillesCore/Events/` | eventos |
+| `Sources/VersaillesCore/Logging/` | log e redação |
+| `Sources/VersaillesCore/Safety/` | política de segurança |
+| `Sources/VersaillesCore/Journal/` | diário e undo |
+| `Sources/VersaillesRuntime/Execution/` | `ActionExecutor` |
+| `Sources/VersaillesCore/FastPath/` | camada local sem modelo |
+| `Sources/VersaillesRuntime/Loop/` | coordenador do ciclo em tempo real (`ciclo.md`) |
+| `Sources/VersaillesRuntime/Planner/` | prompt e parser em streaming |
+| `Sources/VersaillesRuntime/Routing/` | roteador e especulação |
+| `Sources/VersaillesRuntime/Voice/` | pipeline de voz, barge-in, TTS |
+| `Sources/VersaillesRuntime/Observation/` | snapshot, diff, pré-busca |
+| `Sources/VersaillesProviders/Contracts/` | contratos dos provedores |
+| `Sources/VersaillesProviders/Decision/` | provedores de decisão |
+| `Sources/VersaillesProviders/Generators/` | geradores de texto |
+| `Sources/VersaillesProviders/Speech/` | STT e TTS em nuvem |
+| `Sources/VersaillesPlatform/` | protocolos e `EnvironmentSecretStore` |
+| `Sources/VersaillesTestSupport/` | fakes dos protocolos, em `Fakes/<Area>/` |
+| `Sources/VersaillesMac/Screen/` e `Sources/VersaillesMac/Accessibility/` | tela e acessibilidade |
+| `Sources/VersaillesMac/Input/` e `Sources/VersaillesMac/Apps/` | entrada e apps |
+| `Sources/VersaillesMac/Audio/` e `Sources/VersaillesMac/Speech/` | áudio e fala |
+| `Sources/VersaillesMac/System/` | Keychain, permissões, perfil de hardware |
+| `Sources/VersaillesMac/Overlay/` e `Sources/VersaillesApp/` | overlay e app |
+
+Os testes de cada área ficam em `Tests/<Alvo>Tests/<Area>/`.
 
 > Decisão de 19/12/2026: o Core não depende do Platform. Por isso, a composição que usa os protocolos de plataforma (executor e ciclo) fica no alvo portátil `VersaillesRuntime`, acima de Core, Platform e Providers. Nada de protocolos espelhados no Core.
 
@@ -113,7 +113,7 @@ Entrada e ações:
   - `wait(milliseconds)`
 - `RiskLevel`, `Comparable`: `none < low < medium < high < blocked`.
 - `ActionStep`: `id: UUID`, `action`, `rationale: String?`, `risk: RiskLevel?`, `origin: .user | .planner | .fastPath | .untrusted`, `provenance: StepProvenance?`.
-- `StepProvenance` (decisão do orquestrador, 20/12/2026): `referencedElementIDs: [ElementID]` ordenados por valor bruto e sem duplicatas, `textFromScreen: Bool`, `snapshotGeneration: UInt64`. Vale para **toda** origem: quem produz um passo a partir de um snapshot (planejador; roteador local/decision quando usa o snapshot) preenche a proveniência; `snapshotGeneration == 0` significa produtor sem consciência de geração. Em `ActionStep`, o campo é opcional com padrão `nil` no `init` e o `Codable` sintetizado aceita JSON antigo sem a chave `provenance`. O coordenador do ciclo valida o par `(ElementID, snapshotGeneration)` a partir de `step.provenance` **antes** de chamar o gate, e deriva dele a proveniência entregue ao `StepGateContext` (inclusive `textFromScreen`, sinal de possível injeção pela tela).
+- `StepProvenance` (decisão de 20/12/2026): `referencedElementIDs: [ElementID]` ordenados por valor bruto e sem duplicatas, `textFromScreen: Bool`, `snapshotGeneration: UInt64`. Vale para **toda** origem: quem produz um passo a partir de um snapshot (planejador; roteador local/decision quando usa o snapshot) preenche a proveniência; `snapshotGeneration == 0` significa produtor sem consciência de geração. Em `ActionStep`, o campo é opcional com padrão `nil` no `init` e o `Codable` sintetizado aceita JSON antigo sem a chave `provenance`. O coordenador do ciclo valida o par `(ElementID, snapshotGeneration)` a partir de `step.provenance` **antes** de chamar o gate, e deriva dele a proveniência entregue ao `StepGateContext` (inclusive `textFromScreen`, sinal de possível injeção pela tela).
 - `ActionOutcome`: `.success`, `.failed(reason)`, `.skipped(reason)` ou `.cancelled`.
 
 Conversa e estado:
@@ -214,7 +214,7 @@ Decisão:
   - `var limits: DecisionLimits`;
   - `func decide(_ request: DecisionRequest) async throws -> DecisionResponse`;
   - `func warmUp() async`, que abre e mantém a conexão HTTP/2 quente.
-- Regra de desenho, medida pelo Colbert:
+- Regra de desenho, tirada das medições:
   - Uma chamada por turno, com as perguntas agrupadas.
   - O `state` define a semântica de todas as perguntas do grupo, então perguntas sobre assuntos diferentes vão em requisições separadas.
 
@@ -276,7 +276,7 @@ Configuração e registro:
   - `snapshot(_ query: AccessibilityQuery) async throws -> AccessibilitySnapshot`;
   - `element(at: Point) async throws -> ScreenElement?`;
   - `element(at: Point, in app: AppRef) async throws -> ScreenElement?` (aditivo, 19/12/2026): hit test endereçado só a `app`. Quem conhece o app alvo deve preferir esta forma. A implementação padrão filtra o resultado de `element(at:)` pelo dono;
-  - `pin(_ approved: ScreenElement) async throws -> ScreenElement` (aprovado em 20/12/2026): prende um elemento já aprovado ao seu handle vivo, sem reler a árvore. Aceita também o elemento devolvido por um `pin` anterior: confere o mesmo handle e mantém o id;
+  - `pin(_ approved: ScreenElement) async throws -> ScreenElement` (20/12/2026): prende um elemento já aprovado ao seu handle vivo, sem reler a árvore. Aceita também o elemento devolvido por um `pin` anterior: confere o mesmo handle e mantém o id;
   - `pin(_ approved: ScreenElement, at point: Point) async throws -> ScreenElement` (aditivo, 20/12/2026): o mesmo, e confere que um clique em `point` ainda chega nesse elemento. Se outro estiver na frente, lança `ApprovedElementError.covered`. A implementação padrão combina `pin` com `element(at:)`. No leitor do Mac, “outro na frente” inclui a janela de outro app que a lista de janelas põe primeiro no ponto, fora as nossas, a barra de menus e a camada transparente do Dock (20/12/2026);
   - `perform(_ actionName: String, on: ElementID) async throws`. Depois de enviada a ação, só “ação não suportada” é recusa do app (`VersaillesError.invalidInput`). Sem resposta a tempo é `VersaillesError.timeout`. Qualquer outro erro, como “elemento inválido” ou a falha genérica, lança `AccessibilityActionError.unconfirmed(id, action:)`: a ação pode ter acontecido. Erros antes do envio seguem como antes. No leitor do Mac, a ação espera até 400 ms, e as leituras continuam com 80 ms (20/12/2026);
   - `setValue(_ value: String, on: ElementID) async throws`;
@@ -290,14 +290,14 @@ Configuração e registro:
     - no `VersaillesRuntime`, `StepExecutor.executeStep(_ step: ActionStep, approvedTarget: ScreenElement?) async -> ActionExecutionResult` recebe o mesmo elemento que o gate avaliou: o referenciado ou, para entrada de teclado, o focado. Um passo que referencia um elemento sem trazê-lo é recusado. Com `targetChanged == true` no resultado, o coordenador observa e decide de novo, no máximo uma vez;
     - `StepExecutor.executeStep(_:approvedTarget:approvedDropTarget:approvedApplication:)` (aditivo, 20/12/2026) traz também o elemento no destino de um arraste e o app que estava na frente quando o gate avaliou o passo. A implementação padrão chama a forma curta;
     - **teclado:** digitar, colar (Cmd+V) e apertar teclas sem Cmd nem Ctrl exigem um elemento aprovado com foco. Os demais atalhos com Cmd ou Ctrl exigem só que o app da frente seja o aprovado; com foco desconhecido, continuam com risco alto e pedem confirmação. A última conferência antes de cada tecla, ou grupo de teclas, é que o app do elemento aprovado continua na frente; se outro app veio para a frente, o passo para ali, sem trazê-lo de volta e sem repetir o que já foi enviado (20/12/2026). Quebra de linha e Tab saem como teclas próprias (Return e Tab), e o foco é conferido antes do trecho seguinte. Num texto multilinha, como uma nota, o Tab vira texto e o foco fica. Os outros caracteres de controle (U+0000 a U+001F e U+007F) são recusados em `typeText`, pelo gate (`SafetyReason.controlCharacter`, bloqueio absoluto) e pelo executor, e nada é digitado (20/12/2026);
-    - **clique por acessibilidade:** um `AXPress` que expira, ou que recebe `AccessibilityActionError.unconfirmed`, não vira clique físico. O passo falha com `effectApplied == true` e a nova leitura da tela decide. O clique físico só substitui um `AXPress` que o app recusou (“ação não suportada”) ou que falhou antes do envio (decisão do orquestrador, 20/12/2026). O mesmo vale para `performElementAction`, que nunca repete a ação (20/12/2026);
+    - **clique por acessibilidade:** um `AXPress` que expira, ou que recebe `AccessibilityActionError.unconfirmed`, não vira clique físico. O passo falha com `effectApplied == true` e a nova leitura da tela decide. O clique físico só substitui um `AXPress` que o app recusou (“ação não suportada”) ou que falhou antes do envio (decisão de 20/12/2026). O mesmo vale para `performElementAction`, que nunca repete a ação (20/12/2026);
     - **recusa antes da pergunta:** o que já se sabe que será recusado é recusado antes de pedir confirmação, com mensagem em português.
   - **O próprio processo (issue #5).** Nenhuma implementação envia pedido AX ao processo do Versailles. Um pedido ao próprio pid é atendido dentro do processo, na thread de quem chama, e levou o AppKit e o SwiftUI para fora da main no travamento do “Teste final”. Para o próprio processo, o contrato é:
     - `frontmostApplication()` devolve `nil`, e `frontmostResolution()` devolve `.ownProcess`. Assim, `nil` continua compatível, mas quem precisa distinguir “sou eu” de “desconhecido” usa `frontmostResolution()`. É o caso do `ScreenObserver`, que alimenta o `focusedApp` do gate;
     - `snapshot` com o próprio app, explícito ou resolvido pela frente, devolve um snapshot **vazio** do próprio app (`elements == []`, `focusedElement == nil`), sem exigir permissão, e descarta os handles anteriores;
     - `element(at:)`, sem alvo, é *fail-closed*: se **qualquer** janela própria visível contém o ponto, devolve uma superfície própria sintética, sem AX. A ordem z e a camada não importam. Essa superfície tem `rawRole == "AXWindow"`, `app` igual ao próprio app, `isEnabled == false` e nenhum handle, então ações nela dão `elementNotFound`. O hit test global só roda quando nenhuma janela própria contém o ponto;
     - `element(at:in:)` com o próprio app devolve a mesma superfície sintética, sem AX. Com um app externo, o pedido vai só para aquele pid;
-    - `element(at:in:)` responde qual é o elemento **daquele app** no ponto, e não o que um clique ali atingiria. Uma janela nossa por cima do ponto não aparece nessa resposta. Quem valida um clique por coordenada precisa, além disso, do fato “há UI própria no ponto”, que é o A5 da nota do Le Nôtre;
+    - `element(at:in:)` responde qual é o elemento **daquele app** no ponto, e não o que um clique ali atingiria. Uma janela nossa por cima do ponto não aparece nessa resposta. Quem valida um clique por coordenada precisa, além disso, do fato “há UI própria no ponto”, que o leitor não informa;
     - `perform`, `setValue` e `focus` num handle do próprio processo dão `VersaillesError.unsupported`;
     - `changes(for: próprio)` termina na hora, e o stream de todos os apps nunca observa o próprio pid.
 - `InputDriver`:
@@ -351,24 +351,19 @@ Um alvo portátil, só usado pelos testes, com um fake de cada protocolo:
 
 As fixtures ficam em `Tests/Fixtures/`. Inclua pelo menos um snapshot AX realista: uma janela do Mail com cerca de 40 elementos.
 
-## 8. Package.swift e CI (a proposta do Le Vau, que o Mansart aplica)
+## 8. Package.swift e CI
 
-- O novo alvo `VersaillesTestSupport` (portátil), que depende de Core, Providers e Platform.
-- O alvo `VersaillesRuntime` (portátil), exportado como library, que depende de Core, Platform e Providers e recebe a composição de alto nível.
-- Os alvos de teste `VersaillesCoreTests`, `VersaillesProvidersTests`, `VersaillesPlatformTests` e `VersaillesRuntimeTests` (portáteis), mais `VersaillesMacTests` (só no macOS).
-- O `scripts/check-portable.sh`, que procura os imports proibidos nos alvos portáteis e sai com erro.
-- CI (Mansart):
-  - macOS com `swift build` e `swift test`;
-  - Linux com `swift build` e `swift test` só dos portáteis;
-  - a imagem do Linux alinhada à toolchain das máquinas (Swift 6.4; se não houver a tag, a mais nova disponível);
-  - o `check-portable.sh` rodando nos dois jobs.
+- `VersaillesTestSupport` (portátil) depende de Core, Providers e Platform.
+- `VersaillesRuntime` (portátil), exportado como library, depende de Core, Platform e Providers e recebe a composição de alto nível.
+- Alvos de teste portáteis: `VersaillesCoreTests`, `VersaillesProvidersTests`, `VersaillesPlatformTests` e `VersaillesRuntimeTests`; `VersaillesMacTests` só no macOS.
+- `scripts/check-portable.sh` procura os imports proibidos nos alvos portáteis e sai com erro.
+- CI: build e testes no macOS; no Linux, só os alvos portáteis; o `check-portable.sh` roda nos dois.
 
-## 9. Critérios de aceite da Fase 1a
+## 9. Critérios de qualidade dos contratos
 
-1. `swift build` e `swift test` passam no imac2. O CI fica verde no macOS e no Linux.
-2. Nenhum import proibido nos portáteis: o `check-portable.sh` passa.
+1. `swift build` e `swift test` passam, e o CI fica verde no macOS e no Linux.
+2. Nenhum import proibido nos portáteis.
 3. Zero avisos de concorrência no modo Swift 6.
 4. Cada protocolo tem um fake no TestSupport e pelo menos um teste que o exercita.
 5. Testes de ida e volta: `Action` ↔ linha canônica (pelo menos 25 casos, inclusive aspas e unicode em pt-BR); `Codable` dos tipos do modelo; política de roteamento do `ProviderRegistry`; redação do `Secret` e do `Redactor`.
 6. Comentário de documentação curto em cada tipo e protocolo público.
-7. Nenhuma implementação real de plataforma ou de provedor: isso é da Fase 1b.

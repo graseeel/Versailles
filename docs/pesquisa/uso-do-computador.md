@@ -1,32 +1,14 @@
 # Uso do computador: como dois projetos fazem e o que recomendamos para o Versailles
 
-## Resumo para o dono do produto
+## Resumo
 
 1. Estudamos dois projetos abertos que controlam o Mac: agent-desktop (Vercel) e cua (trycua). Só lemos o código.
 2. O jeito mais rápido e seguro de "clicar" quase nunca usa o mouse: o app pede ao macOS "aperte este botão".
-3. Assim, o seu cursor não sai do lugar e o botão certo é apertado mesmo que a janela tenha mudado de posição.
-4. O Versailles já faz isso no clique simples. Quando não dá certo, ele pega o seu mouse sem avisar. Isso precisa mudar.
-5. Para escrever, dá para inserir o texto inteiro de uma vez, com acentos, em vez de tecla por tecla. Ainda não fazemos isso.
-6. Arrastar, passar o mouse por cima e clicar em desenhos (Figma, jogos) ainda exigem o mouse de verdade.
-7. Nesses casos, o Versailles deve avisar, agir rápido, devolver o cursor ao lugar e parar se você mexer no mouse.
-8. O cursor animado do Versailles já existe, mas leva 1,13 s e o clique não espera por ele. Sugerimos no máximo 0,2 s.
-9. Há truques não oficiais da Apple que fazem mais coisas em segundo plano. Eles quebram quando o macOS muda; sugerimos não usar agora.
-10. Antes de tudo, há uma falha a corrigir: entre a checagem de segurança e o clique, o alvo pode trocar (seção 4.1).
-
----
-
-**Data:** 20/12/2026 · **Base do Versailles:** `7dd8131` mais as mudanças locais daquele dia (as linhas citadas podem se deslocar)
-
-**Referências lidas**
-
-| Sigla | Projeto | Commit | Licença |
-|---|---|---|---|
-| **AD** | [vercel-labs/agent-desktop](https://github.com/vercel-labs/agent-desktop) | `433a9ca3624e44ebdd56827e9b5017fb19803a32` | Apache 2.0 |
-| **CUA** | [trycua/cua](https://github.com/trycua/cua), parte `libs/cua-driver` | `c03cd8c098dc8e20b388fe0aaf14be6dbcc481f1` | MIT |
-
-**Como ler os caminhos.** `AD:` parte de `crates/macos/src/`, `AD-core:` de `crates/core/src/` e `AD-docs:` de `apps/docs/content/docs/`. `CUA:` parte de `libs/cua-driver/rust/crates/platform-macos/src/`, `CUA-core:` de `libs/cua-driver/rust/crates/cua-driver-core/src/` e `CUA-docs:` de `libs/cua-driver/`. Os demais caminhos partem da raiz de cada repositório.
-
-**Limites.** Nada foi executado, e nenhuma permissão do macOS foi pedida. Os números são **citados** dos projetos ou **estimados** a partir das esperas fixas do código. Nenhum foi medido no Versailles: os nossos spikes de AX e de input seguem bloqueados por permissão (`docs/pesquisa/maos-input.md`). O que é dedução nossa está marcado como **inferência**.
+3. Assim, o cursor da pessoa não sai do lugar e o botão certo é apertado mesmo que a janela tenha mudado de posição.
+4. Para escrever, dá para inserir o texto inteiro de uma vez, com acentos, em vez de tecla por tecla.
+5. Arrastar, passar o mouse por cima e clicar em desenhos (Figma, jogos) ainda exigem o mouse de verdade.
+6. Nesses casos, o Versailles deve avisar, agir rápido, devolver o cursor ao lugar e parar se a pessoa mexer no mouse.
+7. Há truques não oficiais da Apple que fazem mais coisas em segundo plano. Eles quebram quando o macOS muda; a recomendação é não usar.
 
 ## 1. O que cada projeto faz
 
@@ -162,27 +144,9 @@ A Cua criou as tarefas e concorre no teste, e os intervalos são largos. Ainda a
 
 Fontes: `AD-docs:platforms/macos.mdx:9-13,37`, `MACOS.md:120-134,284-316` e `docs/pesquisa/maos-input.md`. O desenho recomendado **não pede permissão nova**.
 
-## 2. O Versailles hoje
+## 2. Diferença de contexto
 
-| Tema | Situação | Onde |
-|---|---|---|
-| Leitura AX | Boa: em lote (13 atributos), teto de 150 ms e de 2.000 nós, 80 ms por chamada | `AXAccessibilityReader.swift:107-148,955-993` |
-| Chromium/Electron | **Falta** ligar a árvore: não há `AXManualAccessibility` nem `AXEnhancedUserInterface` em `Sources/` | busca no código |
-| Clique esquerdo simples | `AXPress` primeiro | `ActionExecutor.swift:502-518` |
-| Se o `AXPress` falha | Usa o mouse real, sem avisar e sem conferir se algo cobre o alvo | `ActionExecutor.swift:515-525` |
-| Clique direito e duplo | Sempre com o mouse real | `ActionExecutor.swift:505,524` |
-| Envio de eventos | Só global; nada por processo | `CGEventInputDriver.swift:495-498` |
-| Intervalo entre apertar e soltar | Nenhum; o CUA diz que isso pode perder o clique num `NSButton` | `CGEventInputDriver.swift:254-255`; `CUA:input/mouse.rs:589-592` |
-| Digitação | Foca e digita pelo teclado global, sem conferir se o foco chegou | `ActionExecutor.swift:416-423`; `CGEventInputDriver.swift:297-313` |
-| Arrastar | Salto único, com `mouseMoved` em vez de `leftMouseDragged` | `ActionExecutor.swift:528-546` |
-| Custo por passo | Nova leitura da árvore para cada alvo | `ActionExecutor.swift:593-621` |
-| Cursor e foco | Não são devolvidos | `ActionExecutor.swift` |
-| Interrupção | Esc duas vezes sempre; mouse e tecla só durante um passo | `ActionExecutor.swift:163-174` |
-| Cursor próprio | Voa por 1,13 s, parte sempre da pílula, e a ação não espera | `NotchOverlay.swift:263-292` |
-
-O cursor só aparece em ações por ponto. Quando o alvo é um elemento, aparece só o contorno (`SessionCoordinator.swift:1539-1543`).
-
-**Diferença de contexto importante (inferência).** AD e CUA foram feitos para um agente que trabalha *atrás* da janela da pessoa. No Versailles, a pessoa fala sobre o app que está *na frente*, quase sempre. O foco já está certo, e a parte mais difícil e frágil dos dois projetos deixa de ser necessária. Para nós, "segundo plano" significa sobretudo **não mexer no cursor**.
+**Inferência.** AD e CUA foram feitos para um agente que trabalha *atrás* da janela da pessoa. No Versailles, a pessoa fala sobre o app que está *na frente*, quase sempre. O foco já está certo, e a parte mais difícil e frágil dos dois projetos deixa de ser necessária. Para nós, "segundo plano" significa sobretudo **não mexer no cursor**.
 
 ## 3. Desenho recomendado
 
@@ -216,7 +180,7 @@ No arraste: pontos intermediários com `leftMouseDragged`, não um salto.
 
 ### 3.3 Interrupção
 
-A decisão do dono do produto (issue #59) vale e combina com este desenho: ouvindo ou pensando, o mouse não interrompe; **agindo**, mouse ou teclado reais param tudo. Não propomos mudar isso agora.
+A decisão de produto (issue #59) vale e combina com este desenho: ouvindo ou pensando, o mouse não interrompe; **agindo**, mouse ou teclado reais param tudo. Não propomos mudar isso.
 
 Pergunta para depois: quando a ação for toda por AX e não usar o mouse, um simples *movimento* do mouse ainda deve cancelá-la? Para o nível 4, a resposta deve continuar sendo sim.
 
@@ -237,7 +201,7 @@ Ele cabe na janela que já existe, atrás de `Overlay.showPointerIntent(at:)`: t
 - **não** usar uma janela do tamanho da tela para o cursor, como faz o CUA: todo clique por ponto cairia em "interface própria";
 - antes de testar o ponto seguinte, esconder o cursor ou usar `element(at:in:)`, que pergunta só ao app-alvo.
 
-Qualquer exceção nessa regra precisa passar pelo Vauban.
+Qualquer exceção nessa regra precisa de revisão de segurança.
 
 ### 3.5 APIs privadas: o custo
 
@@ -251,54 +215,12 @@ O que dariam: clique em segundo plano dentro do Chromium e foco sem trazer a jan
 
 **Recomendação:** não adotar. Reavaliar só se os testes mostrarem um caso frequente que os níveis 1 a 4 não resolvem, e então atrás de uma chave desligada por padrão.
 
-## 4. O que falta no nosso código
+## 4. Regras que passaram ao contrato
 
-### 4.1 Corrigir primeiro: o alvo pode trocar depois da checagem de segurança
+- **Agir só sobre o elemento aprovado** pelo portão de segurança: um identificador como `e12` é só a ordem de leitura e pode nomear outro controle na leitura seguinte.
+- **Um `AXPress` que talvez tenha acontecido não vira clique físico.**
 
-1. O coordenador confere a geração da leitura e a segurança aprova o elemento, por exemplo `e12` (`SessionCoordinator.swift:1413-1462`).
-2. O executor lê a árvore **de novo** e procura `e12` (`ActionExecutor.swift:593-602`).
-3. Esses nomes são só a ordem de leitura (`AXAccessibilityReader.swift:641`). Se um item surgiu no meio tempo, `e12` pode ser **outro botão**, que a segurança não avaliou.
-
-Encontrado por leitura; **não reproduzimos**. Um teste com um leitor falso que muda a árvore entre as duas leituras deve confirmar. Correção sugerida: agir sobre a referência da leitura aprovada e conferir papel, título e posição antes. Isso também elimina uma leitura por passo, que pode custar até 150 ms.
-
-### 4.2 Lista de trabalho
-
-| # | Item | Dono, pelo contrato | Prioridade |
-|---|---|---|---|
-| 1 | Agir sobre o elemento aprovado, sem nova leitura | Bontemps e Le Nôtre, revisão do Vauban | Alta |
-| 2 | Fim da troca silenciosa para o mouse; registrar o nível usado | Bontemps | Alta |
-| 3 | Texto via `AXSelectedText`, com releitura, exceto terminais e Chromium | Le Nôtre e Bontemps | Alta |
-| 4 | Conferir o foco antes de digitar e entre blocos | Bontemps | Alta |
-| 5 | Ligar a árvore do Chromium/Electron ao ativar o app, não na hora do comando | Le Nôtre | Alta |
-| 6 | Intervalo entre apertar e soltar; arraste com pontos intermediários | Bontemps | Média |
-| 7 | Envio por processo: `InputPrimitive` precisa do processo-alvo | Le Vau e Bontemps, com aval do orquestrador | Média |
-| 8 | Conferir o que cobre o alvo; devolver cursor e foco | Bontemps | Média |
-| 9 | Cursor rápido e contínuo | Le Brun | Média |
-| 10 | `AXShowMenu` e `AXOpen` para clique direito e duplo | Bontemps | Média |
-
-### 4.3 Meta de velocidade
-
-A meta local é de cerca de 110 ms (`docs/arquitetura/ciclo.md:11`). Se o `AXPress` levar mesmo perto de 80 ms, sobram uns 30 ms: **não cabe outra leitura da árvore nem esperar o cursor**. Por isso os itens 1 e 9 pesam tanto na sensação de rapidez. O nível 4 provavelmente passa da meta, o que é aceitável por ser exceção.
-
-### 4.4 Riscos
-
-| Risco | Como reduzir |
-|---|---|
-| App aceita o `AXPress` e não faz nada | Reler a tela; informar "não confirmado" em vez de "feito" |
-| Texto via AX aparece, mas o site não percebe | No Chromium, usar teclas e conferir |
-| Ligar a árvore do Chromium deixa o app mais pesado | Só nos apps em uso; medir |
-| O nosso próprio evento conta como da pessoa | Manter a marca `agentTag` e testar também o envio por processo |
-| Acento separado da letra entre dois blocos | Normalizar o texto e cortar por caractere visível (`KeyCodeMapping.swift:144-173` corta por escalar Unicode) |
-
-### 4.5 O que medir quando houver permissão
-
-Depende do Gabriel conceder Acessibilidade e Monitoramento de Entrada numa sessão local do Mac (passos em `docs/pesquisa/maos-input.md`). Apps sugeridos: TextEdit, Notas, Safari, Chrome, Slack, VS Code e Terminal.
-
-1. Tempo do `AXPress` e do `AXSelectedText` (p50 e p95).
-2. Digitação de "Não, você já fez a ação às 10h" em cada app e por cada nível.
-3. Clique por `postToPid` só com a API pública.
-4. Tempo até a árvore do Chrome e do Slack ficar utilizável.
-5. Clique físico com 0, 10 e 28 ms entre apertar e soltar.
+O detalhe está em [`contratos.md`](../arquitetura/contratos.md) §6.
 
 ## 5. Licenças
 

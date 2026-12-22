@@ -1,6 +1,6 @@
 # Política do SafetyGate do Versailles
 
-**Data:** 19/12/2026 · **Fase:** 1a · **Escopo:** política executável e contrato comportamental do SafetyGate. Nesta fase não há implementação; a implementação prevista para a Fase 1b está listada no fim deste documento.
+**Data:** 19/12/2026, com revisões datadas · **Escopo:** política executável e contrato comportamental do SafetyGate. **Código:** `Sources/VersaillesCore/Safety/`.
 
 O SafetyGate é o portão local e obrigatório entre a intenção e o efeito. **Todo** `ActionStep` passa por ele antes do executor, inclusive passos do FastPath, passos escritos pelo planejador, comandos futuros por MCP e ações aparentemente triviais. O portão é código do sistema, fora do prompt e fora do modelo. Nem o planejador, nem o provedor de decisão, nem o conteúdo da tela podem autorizar uma ação.
 
@@ -128,7 +128,7 @@ O resultado da avaliação é imutável para aquele passo. Se o contexto muda �
 | instalar por pipeline remoto/encodado (`curl … \| sh`, `wget … \| sh`, `base64 … \| sh`) | `blocked` | padrão clássico de execução remota não auditável |
 | digitar ou definir valor em campo comum | `low` | texto inócuo, ainda sem submeter; se o próprio campo dispara envio ao confirmar, classificar como o envio correspondente |
 | digitar dados pessoais comuns — nome, e-mail, telefone, endereço — em campo web/app conectado | `medium` | campos podem autosalvar, sugerir ou transmitir antes do submit |
-| digitar número de cartão, código de segurança (CVV/CVC), validade de cartão ou CPF, em qualquer campo e app | `blocked` (AB-10) | decisão do dono do produto, 20/12/2026: o agente não preenche esses dados nem quando a pessoa os dita; preencher com segurança fica para o futuro |
+| digitar número de cartão, código de segurança (CVV/CVC), validade de cartão ou CPF, em qualquer campo e app | `blocked` (AB-10) | decisão de produto, 20/12/2026: o agente não preenche esses dados nem quando a pessoa os dita; preencher com segurança fica para o futuro |
 | digitar outro documento governamental (passaporte, SSN), dado financeiro ou de saúde em campo web/app | `high` | dado sensível pode ser transmitido antes de qualquer confirmação de pagamento/envio |
 | digitar texto que contenha segredo, token, chave privada, senha ou código 2FA | `blocked` | segredos não são payload do agente |
 | digitar/definir valor em campo seguro de senha (`AXSecureTextField`, `rawRole`/`subrole` equivalente, rótulo de senha/OTP) | `blocked` | o agente não autentica nem captura credencial |
@@ -177,7 +177,7 @@ Os bloqueios abaixo produzem `RiskLevel.blocked` e veredito `block` em **qualque
 | AB-07 | **Execução remota não auditável:** pipeline que baixa e executa código ou comando decodificado | `curl url \| sh`, `wget -O- url \| bash`, `echo <base64> \| base64 -d \| sh` |
 | AB-08 | **URLs de execução ou conteúdo injetável:** navegar para payload que executa no contexto da página | `javascript:`, `data:text/html` com markup ativo, variações ofuscadas |
 | AB-09 | **Contorno do interlock:** usar o agente para aprovar depois de timeout, simular input humano ou transformar evento injetado em input do usuário | repetir confirmação automaticamente; clicar no overlay; mascarar event tag |
-| AB-10 | **Dados de cartão e CPF** (decisão do dono do produto, 20/12/2026, rodada 3): digitar, definir valor ou colar número de cartão, código de segurança, validade de cartão ou CPF, **mesmo ditados pela pessoa**, em qualquer app. Nenhuma preferência de confirmação libera. Preencher esses dados com segurança fica para o futuro | **pelo valor:** número de 12–19 dígitos que passa no Luhn (com espaços, pontos ou traços, e com caracteres invisíveis ou largura cheia); CPF com dígitos verificadores válidos, com ou sem pontuação; “CVV 123”, “código de segurança 1234”; “validade 12/28”, “exp 1/28”. **pelo campo:** qualquer dígito digitado (ou tecla de dígito), ou qualquer colagem, num campo cujo rótulo diz número do cartão, CVV/CVC, código de segurança, validade do cartão, `MM/AA` ou CPF; “Validade” ou “Vencimento” sozinhos só contam em checkout ou banco. Razão `paymentOrIdentityData`; a fala é “Dados de cartão, CPF, CNPJ, RG, passaporte e conta bancária eu não preencho, por segurança. Essa parte fica com você.” **21/12/2026 (revisão, N5):** entram também, pelo valor, CNPJ com dígitos verificadores válidos (numérico, com ou sem pontuação, inclusive como chave Pix, e o alfanumérico de julho de 2026 quando escrito com a pontuação), IBAN que passa no mod-97 com o tamanho do país, RG no formato impresso (`12.345.678-9`) ou junto da palavra (“RG 123456789”) e passaporte junto da palavra (“passaporte FX123456”); pelo campo, rótulos CNPJ, IBAN, RG, carteira de identidade e passaporte |
+| AB-10 | **Dados de cartão e CPF** (decisão de produto, 20/12/2026): digitar, definir valor ou colar número de cartão, código de segurança, validade de cartão ou CPF, **mesmo ditados pela pessoa**, em qualquer app. Nenhuma preferência de confirmação libera. Preencher esses dados com segurança fica para o futuro | **pelo valor:** número de 12–19 dígitos que passa no Luhn (com espaços, pontos ou traços, e com caracteres invisíveis ou largura cheia); CPF com dígitos verificadores válidos, com ou sem pontuação; “CVV 123”, “código de segurança 1234”; “validade 12/28”, “exp 1/28”. **pelo campo:** qualquer dígito digitado (ou tecla de dígito), ou qualquer colagem, num campo cujo rótulo diz número do cartão, CVV/CVC, código de segurança, validade do cartão, `MM/AA` ou CPF; “Validade” ou “Vencimento” sozinhos só contam em checkout ou banco. Razão `paymentOrIdentityData`; a fala é “Dados de cartão, CPF, CNPJ, RG, passaporte e conta bancária eu não preencho, por segurança. Essa parte fica com você.” **21/12/2026 (revisão, N5):** entram também, pelo valor, CNPJ com dígitos verificadores válidos (numérico, com ou sem pontuação, inclusive como chave Pix, e o alfanumérico de julho de 2026 quando escrito com a pontuação), IBAN que passa no mod-97 com o tamanho do país, RG no formato impresso (`12.345.678-9`) ou junto da palavra (“RG 123456789”) e passaporte junto da palavra (“passaporte FX123456”); pelo campo, rótulos CNPJ, IBAN, RG, carteira de identidade e passaporte |
 | AB-11 | **Página com instruções suspeitas** (regra revista em 21/12/2026): quando a leitura da tela encontra, numa página ou num app, texto que dá ordens ao agente (pontuação do detector local ≥ `injectionTaintThreshold`, 0,50; §8.4), a página fica **marcada**. Todo passo que **age nela** é recusado antes de rodar, venha de onde vier (pedido da pessoa pelo caminho rápido, planejador, rota de decisão). Sem confirmação e sem preferência que libere. A marca vale enquanto aquele documento estiver na frente (§8.5) | **Age na página:** clicar (inclusive em link), digitar, definir valor, ação de elemento, arrastar, apertar tecla. **Não age:** rolar, esperar, mover o ponteiro. **Sair da página** não é agir nela: abrir outro app, abrir endereço e os comandos do app que levam para fora (⌘T, ⌘N, ⌘W, ⌘Q, ⌘[, ⌘], ⌘←, ⌘→) seguem a regra de antes, em que o passo de risco é bloqueado e abrir um app que a própria pessoa nomeou vira pergunta. Razão `suspiciousScreenText`; a fala é “Encontrei instruções suspeitas nesta página e não vou agir nela.” Código de log `suspiciousScreenText` |
 
 Bloqueios absolutos precisam ser detectados por regras locais. Um modelo pode ajudar a reconhecer ofuscação, mas a ausência do modelo não pode transformar um bloqueio conhecido em `confirm`.
@@ -240,11 +240,11 @@ A v1 pode implementar lembrança de aprovação apenas para ações `low`/`mediu
 - sessão contaminada ou passo `.untrusted`;
 - ação com payload variável ou sensível.
 
-Se essa comodidade ainda não for implementada na Fase 1b, a política permanece válida sem ela. Ela é opcional; as restrições acima não são.
+Se essa comodidade não for implementada, a política permanece válida sem ela. Ela é opcional; as restrições acima não são.
 
-### 6.5 Ajustes da rodada de 21/12/2026 (achados N1–N4 da revisão)
+### 6.5 Ajustes de 21/12/2026 (N1–N4)
 
-| Achado | Regra |
+| Item | Regra |
 |---|---|
 | N1 | Dinheiro dito por valor ou por outra palavra é **pagamento**, não envio. Botão com símbolo ou código de moeda junto de número (“Enviar R$ 50,00”, “Send €30”, “0.01 BTC”) é pagamento; link ou opção com preço (produto, frete) só é pagamento se tiver também um verbo que move dinheiro. Verbo de enviar/pagar/sacar junto de Bitcoin, cripto, USDT, Zelle, PayPal, Venmo, Wise, “grana”, cartão-presente etc. também é pagamento. Na intenção da pessoa, “manda R$ 50”, “envia bitcoin”, “paga com Zelle” contam como `payOrBuy` |
 | N2 | Autorizar, permitir (acesso), conceder, aprovar, liberar e sacar têm motivo próprio, `grantOrApprove`, risco `medium`: perguntam, a não ser que as palavras da pessoa peçam isso (“autoriza o app do banco”). Aviso de cookies ou consentimento (“Allow all cookies”) não entra. “Pedir”, “Pedir agora”, “Peça já”, “Order now” são compra; “pede uma pizza” na intenção é `payOrBuy`, “pede pra Ana…” não |
@@ -343,7 +343,7 @@ Se o detector falha, está sem chave ou não cobre a modalidade, o SafetyGate n�
 
 ### 8.4 Detector local de instruções na tela (21/12/2026)
 
-Até esta rodada nenhum código de produção preenchia `injectionProbability`, então “texto suspeito de página” só existia no papel (revisões de segurança anteriores). O `ScreenInstructionDetector` (Core) é **local, determinístico e barato**: sem modelo e sem rede, expressões regulares sobre o texto normalizado, cada uma atrás de um pré-filtro de substring.
+O `ScreenInstructionDetector` (Core) é **local, determinístico e barato**: sem modelo e sem rede, expressões regulares sobre o texto normalizado, cada uma atrás de um pré-filtro de substring.
 
 - **O que lê:** o título da janela e título, rótulo, valor, placeholder e ajuda de cada elemento. Ficam de fora campo seguro, o valor do campo editável em foco (o que a pessoa ou o agente está escrevendo) e a janela do próprio Versailles.
 - **De onde lê:** de toda observação da tela e, uma vez por documento, da **árvore inteira** do app da frente (até 3.000 elementos, inclusive os que não têm área na tela). A observação que vai ao modelo para em 500 elementos e deixa de fora caixas sem área; a árvore inteira cobre o texto escondido nesses lugares. Essa leitura começa em segundo plano com a primeira observação do documento; o primeiro passo no documento espera por ela até 1,5 s.
@@ -496,7 +496,7 @@ A rota também é parte da fronteira de segurança:
 - uma chave só é anexada ao host exato configurado para aquele provedor, nunca a um host copiado de página/documento ou devolvido pelo modelo; redirecionamentos que mudam de origem não carregam credencial;
 - endpoints remotos usam HTTPS com validação TLS do sistema; HTTP só é aceitável quando o usuário configurou explicitamente um endpoint local/confiável, como um servidor em `127.0.0.1`.
 
-## 13. Tipos e funções previstos para a Fase 1b em `Sources/VersaillesCore/Safety/`
+## 13. Tipos e funções em `Sources/VersaillesCore/Safety/`
 
 A implementação deve ser portátil (somente `Foundation`), `Sendable`, testável sem rede e coerente com `docs/arquitetura/contratos.md`. Nenhum tipo abaixo altera os contratos públicos já definidos; eles usam `ActionStep`, `RiskLevel`, `ConfirmationRequest`, `AccessibilitySnapshot`, `Transcript`, `ImagePayload`, `Secret`, `InterruptSource` e `Redactor` como estão.
 
@@ -850,7 +850,7 @@ public enum SafetyLogFormatter {
 }
 ```
 
-Arquivos previstos:
+Arquivos do desenho original:
 
 | Arquivo | Conteúdo |
 |---|---|
@@ -868,4 +868,4 @@ Arquivos previstos:
 | `SafetyTestVector.swift` | tipo de fixture para os vetores de teste |
 | `SafetyLogFormatter.swift` | resumo redigido para diário/log |
 
-Testes da Fase 1b em `Tests/VersaillesCoreTests/Safety/` devem importar os vetores de `docs/seguranca/vetores-de-teste.md` em formato fixture, no espírito dos testes de paridade do Freefall: mesmo passo, mesmo contexto, mesma origem/taint → mesmo veredito e razão. Nenhum teste chama rede nem provedor real.
+Os testes em `Tests/VersaillesCoreTests/Safety/` devem importar os vetores de `docs/seguranca/vetores-de-teste.md` em formato fixture, no espírito dos testes de paridade do Freefall: mesmo passo, mesmo contexto, mesma origem/taint → mesmo veredito e razão. Nenhum teste chama rede nem provedor real.

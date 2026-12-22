@@ -2,7 +2,7 @@
 
 **Alvo:** `VersaillesRuntime/Onboarding/` · **Data:** 19/12/2026
 
-Este documento descreve a máquina de estados portátil (`OnboardingFlow`), a recomendação de voz no estilo Soto (`SpeechRecommendation`), o catálogo de textos (`OnboardingStrings`, em `pt-BR` e `en`) e a persistência do progresso (`OnboardingStateStore`). A tela do Le Brun apenas lê os descritores e dispara as ações.
+Este documento descreve a máquina de estados portátil (`OnboardingFlow`), a recomendação de voz no estilo Soto (`SpeechRecommendation`), o catálogo de textos (`OnboardingStrings`, em `pt-BR` e `en`) e a persistência do progresso (`OnboardingStateStore`). A tela apenas lê os descritores e dispara as ações.
 
 ## 1. Fluxo de passos (`OnboardingStep`)
 
@@ -19,7 +19,7 @@ Este documento descreve a máquina de estados portátil (`OnboardingFlow`), a re
 
 ## 2. Permissões e nomes de painel por versão do macOS
 
-Regras alinhadas com as notas do Vauban e do Le Nôtre (`docs/arquitetura/notas-1b/vauban.md` e `lenotre.md`):
+Regras:
 
 - **Nunca aprova sozinho:** `refreshPermissions()` consulta apenas `PermissionsProvider.status(_:)`. `openSystemSettings(for:)` é acionado somente por clique explícito do usuário em `"Abrir Ajustes"` / `"Open Settings"`.
 - **Revalidação ao voltar ao primeiro plano:** o app deve chamar `refreshPermissions()` sempre que retornar ao foco (`didBecomeActive`).
@@ -35,19 +35,20 @@ Para Microfone e Reconhecimento de Fala o nome do painel permanece o próprio no
 
 ## 3. Recomendação de voz estilo Soto (`SpeechRecommendation`)
 
-`SpeechRecommendation.recommend(for:locale:)` recebe `HardwareInfo` (via `HardwareProfileProvider`) e aplica uma regra determinística e sem rede:
+`SpeechRecommendation.recommend(for:locale:)` recebe `HardwareInfo` (via `HardwareProfileProvider`) e aplica uma regra determinística e sem rede.
 
-| Condição | Recomendação | Detalhe |
-|---|---|---|
-| **macOS 26+** (`osName` contém `mac`/`darwin` e `osVersion.major >= 26`) | **`appleSpeech`** | Integrado via `SpeechAnalyzer`: sem chave de API, sem servidor e sem download. |
-| **macOS < 26** (ou outra plataforma) | **`cloudBYOK`** | Alternativa disponível hoje usando chave OpenAI-compatible do usuário. |
-| **`parakeetLocal`** | Sempre listado como **`em breve` / `coming soon`** (`isAvailableNow = false`) | Não selecionável ainda (`selectSpeechEngine` lança `VersaillesError.unsupported`). Exibe nota de adequação ao hardware. |
+Disponibilidade:
 
-### Regra de nota de hardware para o Parakeet local
+- **`appleSpeech`:** macOS 26+ (`SpeechAnalyzer`), sem chave de API, sem servidor e sem download.
+- **`parakeetLocal`:** Apple Silicon com Neural Engine e pelo menos 7,5 GiB de RAM (Macs de 8 GB). Para selecioná-lo, o modelo precisa estar baixado e verificado.
+- **`cloudBYOK`:** chave própria de uma API compatível com OpenAI.
 
-- **Apple Silicon (`arm64` + `hasNeuralEngine`) com ≥ 16 GB de RAM:** indicado como ótimo encaixe para o chip atual.
-- **Apple Silicon (`arm64` + `hasNeuralEngine`) com 8–15 GB de RAM:** compatível, preferindo modo compacto.
-- **Sem Neural Engine ou < 8 GB de RAM:** sinaliza que exige Apple Silicon com Neural Engine e pelo menos 8 GB.
+Recomendação, na ordem:
+
+1. Apple Silicon com Neural Engine e pelo menos 16 GiB de RAM: Parakeet local.
+2. Senão, no macOS 26+: Apple Speech.
+3. Senão, se o hardware comporta o Parakeet: Parakeet local.
+4. Senão: nuvem com chave própria.
 
 ## 4. Provedores, chaves e "Testar conexão"
 

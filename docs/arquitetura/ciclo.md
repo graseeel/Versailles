@@ -1,10 +1,10 @@
 # Ciclo em tempo real: desenho da Fase 2
 
-**Data:** 19/12/2026 · **Autor:** orquestrador · **Estado:** desenho aprovado para execução
+**Data:** 19/12/2026 · **Estado:** implementado; atualizado até 21/12/2026
 
 ## Metas
 
-O ciclo junta as peças da Fase 1b num agente que ouve, decide e age enquanto o usuário fala. O usuário pode interromper a qualquer momento.
+O ciclo junta os módulos num agente que ouve, decide e age enquanto o usuário fala. O usuário pode interromper a qualquer momento.
 
 | Caminho | Do fim da fala à primeira ação | Quando |
 |---|---|---|
@@ -19,16 +19,16 @@ Os números vêm de `docs/pesquisa/latencia-jev.md` e `docs/arquitetura/fastpath
 
 Tudo o que compõe protocolos de plataforma fica no alvo portátil `VersaillesRuntime` (`contratos.md` §2).
 
-| Peça | Caminho | Dono | Função |
-|---|---|---|---|
-| Planejador | `Runtime/Planner/` | Le Vau | prompt compacto e parser de linhas canônicas em streaming (`planner.md`) |
-| Roteador | `Runtime/Routing/` | Colbert | junta FastPath, Decisão e Planejador num `RouteDecision`; especulação sobre transcrição volátil |
-| Coordenador da sessão | `Runtime/Loop/` | Bontemps | máquina de estados, árvore de `Task`, interrupção, ciclo observar → agir |
-| Pipeline de voz | `Runtime/Voice/` | Lully | sessão de STT, fim de fala (endpointing), interrupção pela fala (barge-in), respostas faladas (TTS) |
-| Observador | `Runtime/Observation/` | Le Nôtre | snapshot de AX e quadro, pré-busca, diff depois de cada ação, invalidação de `@eN` |
-| Portão de segurança no ciclo | `Runtime/Loop/` (chamada) + `Core/Safety/` (regra) | Vauban | toda ação passa pelo gate; a confirmação vai ao overlay e à voz |
-| Composição do app | `VersaillesApp/` | Le Brun | liga as peças concretas do Mac, atalho global, ajustes e onboarding |
-| Latência ponta a ponta | `bench/LoopLatency/` | Colbert | mede cada etapa com eventos de tempo no `EventBus` |
+| Peça | Caminho | Função |
+|---|---|---|
+| Planejador | `Runtime/Planner/` | prompt compacto e parser de linhas canônicas em streaming (`planner.md`) |
+| Roteador | `Runtime/Routing/` | junta FastPath, Decisão e Planejador num `RouteDecision`; especulação sobre transcrição volátil |
+| Coordenador da sessão | `Runtime/Loop/` | máquina de estados, árvore de `Task`, interrupção, ciclo observar → agir |
+| Pipeline de voz | `Runtime/Voice/` | sessão de STT, fim de fala (endpointing), interrupção pela fala (barge-in), respostas faladas (TTS) |
+| Observador | `Runtime/Observation/` | snapshot de AX e quadro, pré-busca, diff depois de cada ação, invalidação de `@eN` |
+| Portão de segurança no ciclo | `Runtime/Loop/` (chamada) + `Core/Safety/` (regra) | toda ação passa pelo gate; a confirmação vai ao overlay e à voz |
+| Composição do app | `VersaillesApp/` | liga as peças concretas do Mac, atalho global, ajustes e onboarding |
+| Latência ponta a ponta | `bench/LoopLatency/` | mede cada etapa com eventos de tempo no `EventBus` |
 
 ## 2. Fluxo de um turno
 
@@ -43,7 +43,7 @@ Tudo o que compõe protocolos de plataforma fica no alvo portátil `VersaillesRu
    - em ~50% do enunciado, "é comigo?", que acertou 17/18 na pesquisa;
    - em ~75%, a rota provável. Se for decisão, o lote de perguntas é pré-montado; se for planejador, o prompt é pré-montado.
    - Ação especulada **nunca** executa antes da transcrição final.
-   - **Decisão (19/12/2026, achado B6 do Dangeau):** a fração do enunciado não é medida. Durante a fala não há como saber quanto falta, e estimar por parcial contra final é frágil. Os "50%" e "75%" são heurísticas do roteador sobre cada parcial (rota incerta → pergunta "é comigo?"; rota provável → pré-monta). A voz não emite fração. O parâmetro `utteranceFraction` do roteador fica opcional, para testes e bench, e nenhum produtor o preenche hoje. O reaproveitamento continua exigindo igualdade exata do texto final (RT3b).
+   - **Decisão (19/12/2026):** a fração do enunciado não é medida. Durante a fala não há como saber quanto falta, e estimar por parcial contra final é frágil. Os "50%" e "75%" são heurísticas do roteador sobre cada parcial (rota incerta → pergunta "é comigo?"; rota provável → pré-monta). A voz não emite fração. O parâmetro `utteranceFraction` do roteador fica opcional, para testes e bench, e nenhum produtor o preenche hoje. O reaproveitamento continua exigindo igualdade exata do texto final (RT3b).
    - **Rascunho do planejador (21/12/2026):** quando o reconhecedor marca que a pessoa fez uma pausa (`Transcript.endsSegment`), o planejador já começa a responder. Sem a marca não há rascunho, por mais que as palavras fiquem paradas. São no máximo 2 por fala, somando todos os trechos que rodam com o atalho apertado (`RoutingContext.speech`). No atalho, a parcial é lida como o final será: só ruído ("hum", "ok") fica de fora. Vale também para a rota de decisão, em paralelo com o Jev.
      - **Pílula do atalho:** ela tem microfone próprio, então avisa a sessão ao abrir (`beginPanelSpeech`) e ao desistir (`cancelPanelSpeech`). A abertura lê a tela, sem esperar. As conexões com os modelos já abrem no aperto do atalho (`PressedRouter`), uma vez por aperto; sem chave, nenhuma.
      - **O final manda:** ele sempre lê o áudio inteiro, e o texto da pausa nunca o substitui: um "não" dito baixo passa por silêncio. Nenhum passo do rascunho sai antes dele. Um trecho que roda com o atalho apertado (`runClauseTurn`) faz o próprio plano.
@@ -55,14 +55,14 @@ Tudo o que compõe protocolos de plataforma fica no alvo portátil `VersaillesRu
      - **Registro:** `speculation started`, `reused saved-ms=…`, `discarded reason=…`, `cut answer`, `cut text` e `skipped reason=…`, sem palavras da pessoa.
 3. **Fim da fala.** O pipeline de voz detecta o fim (endpointing do SpeechAnalyzer mais silêncio) e entrega o `Transcript` final. O roteador decide:
    - **local:** os passos saem do FastPath;
-   - **decisão:** um `DecisionRequest` em lote (o `state` define a semântica de todas as perguntas, regra do Colbert), e a resposta vira passos;
+   - **decisão:** um `DecisionRequest` em lote (o `state` define a semântica de todas as perguntas), e a resposta vira passos;
    - **planejador:** o `StreamingPlanParser` emite `PlannedStep` conforme as linhas fecham;
    - **ignorar:** nada acontece; a sessão volta a `idle` ou continua aberta.
 4. **Cada passo**, em ordem:
    1. Validação: `Action.validate()`, e cada `@eN` precisa existir no snapshot vigente.
    2. `SafetyGate` decide entre três saídas:
       - **permitir:** segue;
-      - **confirmar:** estado `awaitingConfirmation`; a pílula mostra o resumo redigido e a voz pergunta. A resposta vem por clique físico (painel do Le Brun) ou por voz ("sim"/"não"). Expirar equivale a "não";
+      - **confirmar:** estado `awaitingConfirmation`; a pílula mostra o resumo redigido e a voz pergunta. A resposta vem por clique físico (no painel) ou por voz ("sim"/"não"). Expirar equivale a "não";
       - **bloquear:** fala o motivo curto; o turno termina.
    3. `ActionExecutor` executa (estado `acting`). O overlay realça o alvo e mostra o cursor fantasma.
    4. `ActionJournal` registra.
@@ -76,29 +76,29 @@ Tudo o que compõe protocolos de plataforma fica no alvo portátil `VersaillesRu
 
 - O coordenador é um `actor`. Cada turno é **uma** `Task` raiz com filhas estruturadas: roteamento, geração, execução e fala.
 - **Interromper = cancelar a raiz.** A interrupção chega:
-  - pelo Esc×2 (detector vivo durante a sessão, já implementado pelo Bontemps);
+  - pelo Esc×2 (detector vivo durante a sessão);
   - pelo mouse ou teclado do usuário (eventos não sintéticos);
   - pela voz;
   - pela UI;
   - pelo `SafetyGate`.
-- O cancelamento cooperativo já existe no executor, no gerador e na fala. A limpeza crítica, como o mouseUp, roda fora do cancelamento, como o Bontemps fez.
+- O cancelamento cooperativo já existe no executor, no gerador e na fala. A limpeza crítica, como o mouseUp, roda fora do cancelamento.
 - Um enunciado novo endereçado durante um turno ativo cancela o turno anterior (barge-in), **exceto** "sim"/"não" quando há confirmação pendente.
 - Depois de uma interrupção:
   - estado `interrupted` por ~1,5 s, depois `idle`;
   - o diário guarda tudo;
   - "desfaz" no turno seguinte usa as estratégias de undo do diário.
 - **Nunca há duas ações de entrada ao mesmo tempo.** A execução é serial; só observação e rede rodam em paralelo.
-- **Semântica de parada da voz (decisão de 19/12/2026, achado B4 do Dangeau):**
+- **Semântica de parada da voz (decisão de 19/12/2026):**
   - `VoicePipeline.stop()` encerra tudo: escuta, STT **e** a fala em curso (cancela o TTS e para o playback).
   - `stopSpeaking()` para só a fala; a escuta continua (é o caminho do barge-in).
   - Cancelar a `Task` de quem chamou `speak()` para o playback. A fala é trabalho estruturado, não `Task` solta.
   - Em qualquer desses caminhos, `speechFinished` sai **exatamente uma vez** por fala iniciada, inclusive quando interrompida.
   - Parar fala é rápido: a meta de Stop ≤10 ms vale para o playback.
-- **Final do STT (decisão de 19/12/2026, pedido de contrato nº 2 do Lully):** a sessão de STT garante que `finishInput()` só retorna depois de emitir o transcript final, ou depois de fechar o stream sem final. O `VoicePipeline` não usa espera fixa: aguarda `finishInput()` e drena o stream antes de declarar o fim do enunciado.
-- **Geração do turno (decisão de 19/12/2026, rodada 8 do Bontemps):**
+- **Final do STT (decisão de 19/12/2026):** a sessão de STT garante que `finishInput()` só retorna depois de emitir o transcript final, ou depois de fechar o stream sem final. O `VoicePipeline` não usa espera fixa: aguarda `finishInput()` e drena o stream antes de declarar o fim do enunciado.
+- **Geração do turno (decisão de 19/12/2026):**
   - Todo efeito depois de um `await` (falar, publicar estado, mexer em observação, token ou turno) confere antes se a geração do turno ainda é a ativa. Se não for, o efeito é descartado.
   - Abrir a escuta (`beginListening()`) começa uma geração nova.
-- **Coordenador de uso único (decisão de 19/12/2026, L-R7-3):**
+- **Coordenador de uso único (decisão de 19/12/2026):**
   - Depois de `stop()`, o `SessionCoordinator` não volta a funcionar. Cada sessão cria um coordenador novo (`SessionAssembly.makeSession`).
   - Um `start()` depois de `stop()` é recusado e registra `SessionCoordinatorStartError.alreadyStopped` em `startError`. Não lança erro, para não mudar a assinatura usada pela `AppComposition`.
   - Se um dia alguém precisar reiniciar a mesma instância, essa recusa tem de virar erro lançado, com log.
@@ -124,19 +124,7 @@ Tudo o que compõe protocolos de plataforma fica no alvo portátil `VersaillesRu
 - O `bench/LoopLatency` reproduz turnos com áudio de arquivo e apps de teste, e mede p50/p95 de "fim da fala → início da primeira ação" por caminho.
 - Logs passam pelo `Redactor`. Nenhum texto do usuário vai para disco fora do que o diário já permite.
 
-## 6. Ordem de execução da Fase 2
-
-1. **Em paralelo:**
-   - Planejador (Le Vau, em andamento);
-   - Roteador (Colbert, depois do FastPath);
-   - Pipeline de voz (Lully, depois da 1b);
-   - Observador (Le Nôtre, depois da revisão).
-2. **Coordenador** (Bontemps). Pode começar contra fakes de todas as peças, porque os contratos já fixam as interfaces.
-3. **Composição do app**, com atalho e onboarding (Le Brun e Vauban).
-4. **Medição ponta a ponta e ajuste** (Colbert). Cada peça passa por revisor (Saint-Simon ou Dangeau) antes de entrar no ciclo.
-
-## 7. Fora do escopo da Fase 2
+## 6. Fora do escopo da Fase 2
 
 - MCP, modos Padrão/Rápido e avaliação estilo OSWorld: Fase 3.
-- Parakeet local: entra como outro `SpeechToTextProvider` quando houver tempo, sem mudar o ciclo.
 - Tool calling nativo dos geradores: só se o planejador por linhas canônicas mostrar limite real.

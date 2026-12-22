@@ -13,7 +13,7 @@ import VersaillesTestSupport
 /// The video showed, for each action said while holding: the listening pill vanished, the session's own pill came
 /// with "Agindo", then "Pronto", then nothing. While the keys are down the pill stays listening; what was done shows
 /// in it as a short line; only the release ends it.
-@Suite("AppShell pill kept listening while held")
+@Suite("AppShell pill kept listening while held", .timeLimit(.minutes(2)))
 @MainActor
 struct HeldPillTests {
     private actor Voice: InvocationVoiceControlling {
@@ -82,7 +82,7 @@ struct HeldPillTests {
     }
 
     private func waitFor(_ condition: @MainActor () async -> Bool) async {
-        await pollWhile { await !condition() }
+        await waitWhile { await !condition() }
     }
 
     /// The person's request, with Apple's real partials: open, new note, then the list, all while holding.
@@ -199,7 +199,8 @@ struct HeldPillTests {
         controller.configureLiveSpeech(fastPath: RoutingServices(registry: ProviderRegistry(), applications: catalog).fastPath)
         controller.open(hold: true)
         await pipeline.emitForInvocationTest(.transcript(transcript("abre o Notas e cria uma nova nota", final: false)))
-        await waitFor { model.announcement == "Abri Notas" }
+        // It opened, and the pill went on to the next words: "Abri Notas" itself may leave as soon as it comes.
+        await waitFor { !apps.recordedOpenedApplications().isEmpty && model.announcement != "Abrindo Notas" }
         #expect(apps.recordedOpenedApplications() == ["com.apple.Notes"])
         #expect(controller.isHolding)
         #expect(model.phase == .listening)

@@ -2,7 +2,7 @@
 
 **Data:** 20/12/2026 · **Execução:** `20261220T050750643Z-33F3A4D7`
 
-## Resumo para o Gabriel
+## Resumo
 
 - **Para velocidade, o Jev continua na frente:** mediana de 184 ms na triagem de voz e 186 ms na escolha AX; também teve o menor custo total da execução.
 - **O GLiDE foi o melhor em “é comigo?”** (69/70; 98,6%), mas empatou ou perdeu nas demais medidas e foi mais lento: 464 ms na voz e 454 ms no AX.
@@ -114,5 +114,4 @@ scripts/with-keys.sh ~/.versailles-build/decision-bench-benserade/debug/decision
 
 - Código: `bench/DecisionBench/Sources/DecisionBench/{Clients,main,GlideCompare,GlideCompareSupport,GlideGrouping,GlideResponseValidation,GlideWarmups,GlideSelfTest,GlideSelfTestLegacy,GlideSelfTestExpanded,GlideSelfTestValidation}.swift`.
 - Resultados brutos: `bench/DecisionBench/results/20261220T050750643Z-33F3A4D7/` (`cases`, `attempts`, `grouping-cases`, `grouping-summary`, `summary` e `run`).
-- Imagens convertidas e log fora do repositório: `~/versailles-data/benserade/`.
-- Nenhuma chave, captura de tela ou corpo HTTP foi gravado no repositório. Não foram alterados `Sources/`, `Tests/` ou o `Package.swift` do app; não foi usado git.
+- Nenhuma chave, captura de tela ou corpo HTTP foi gravado no repositório.

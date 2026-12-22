@@ -29,7 +29,7 @@ ProviderFactory.build(...) ──► ProviderBuildResult { registry, registeredI
 - Esquema versionado com `"version": 1` (`ProvidersConfiguration.currentVersion`). Versões desconhecidas são rejeitadas na decodificação com `VersaillesError.unsupported`, sem crash.
 - Cada entrada (`ConfiguredProvider`) contém:
   - `id`: `ProviderID` estável;
-  - `type`: `jev`, `geminiDecision`, `openAICompatible`, `gemini`, `anthropic`, `openAISpeech` ou `apple`;
+  - `type`: `jev`, `geminiDecision`, `openAICompatible`, `gemini`, `anthropic`, `openAISpeech`, `apple`, `chatGPTSubscription` ou `claudeCodeSubscription`;
   - `displayName` opcional;
   - `capabilities`: conjunto de `Capability`;
   - `priority`: inteiro (maior prioridade vence no roteamento do `ProviderRegistry`);
@@ -48,13 +48,20 @@ ProviderFactory.build(...) ──► ProviderBuildResult { registry, registeredI
 | `ConfiguredProvider.geminiDecision()` | `gemini-decision` | `geminiDecision` | `gemini-decision-2` | `provider.gemini.apiKey` | 80 |
 | `ConfiguredProvider.anthropic()` | `anthropic` | `anthropic` | `claude-haiku-5-5` | `provider.anthropic.apiKey` | 95 |
 | `ConfiguredProvider.openAI()` | `openai` | `openAICompatible` | `gpt-6-luna` | `provider.openai.apiKey` | 90 |
-| `ConfiguredProvider.gemini()` | `gemini` | `gemini` | `gemini-3.5-flash-lite` (verificado em 19/12/2026 — `gemini-2.5-flash` aposentado para novos usuários, 404 `NOT_FOUND`; ver notas do Racine) | `provider.gemini.apiKey` | 85 |
+| `ConfiguredProvider.gemini()` | `gemini` | `gemini` | `gemini-3.5-flash-lite` (verificado em 19/12/2026 — `gemini-2.5-flash` aposentado para novos usuários, 404 `NOT_FOUND`) | `provider.gemini.apiKey` | 85 |
 | `ConfiguredProvider.openRouter()` | `openrouter` | `openAICompatible` | `anthropic/claude-haiku-5.5` | `provider.openrouter.apiKey` | 80 |
 | `ConfiguredProvider.ollama()` | `ollama` | `openAICompatible` | `qwen2.5:7b` | `nil` (local) | 40 (desabilitado) |
 | `ConfiguredProvider.lmStudio()` | `lmstudio` | `openAICompatible` | `local-model` | `nil` (local) | 30 (desabilitado) |
 | `ConfiguredProvider.appleSpeech()` | `apple-speech` | `apple` | `apple-speech` | `nil` (no dispositivo) | 100 |
 | `ConfiguredProvider.openAISpeechToText()` | `openai-stt` | `openAISpeech` | `whisper-1` | `provider.openai.apiKey` | 50 (desabilitado) |
 | `ConfiguredProvider.openAITextToSpeech()` | `openai-tts` | `openAISpeech` | `tts-1` | `provider.openai.apiKey` | 50 (desabilitado) |
+
+Fora dos padrões, a tela de adicionar provedor também oferece:
+
+| Preset | `id` | `type` | Modelo padrão | `secretRef` | Prioridade |
+|---|---|---|---|---|---|
+| `ConfiguredProvider.quebraGalho()` | `quebragalho` | `openAICompatible` | `muse-ember-1.1` | `provider.quebragalho.apiKey` | 85 |
+| `ConfiguredProvider.quebraGalhoAnthropic()` | `quebragalho-anthropic` | `anthropic` | `muse-ember-1.1` | `provider.quebragalho-anthropic.apiKey` | 84 |
 
 `ProvidersConfiguration.defaults` reúne Jev 1.16 (decisão padrão), Gemini Decision 2, Anthropic, OpenAI, Gemini, OpenRouter, Ollama, LM Studio e Apple Speech.
 
@@ -70,7 +77,7 @@ Na leitura (`load` / `decode`) e antes de gravar (`save`):
 ## 4. Persistência atômica (`ConfigurationStore`)
 
 - Cria o diretório pai ausente com permissão `0700`.
-- Grava o JSON em um arquivo temporário irmão já criado com `0600`, reaplica `0600` explicitamente (contra `umask`), e troca no destino de forma atômica via `rename(2)` no mesmo diretório (`SecureFileStorage.renameAtomically`; falha lança `VersaillesError.system(operation:code:)` com o `errno`, sem fallback não atômico), reaplicando `0600` no final. A posse do diretório/arquivo é conferida contra o UID efetivo (`geteuid()`), não contra o nome do usuário. Ver "Portabilidade Linux" nas notas do Racine (`notas-1b/racine.md`).
+- Grava o JSON em um arquivo temporário irmão já criado com `0600`, reaplica `0600` explicitamente (contra `umask`), e troca no destino de forma atômica via `rename(2)` no mesmo diretório (`SecureFileStorage.renameAtomically`; falha lança `VersaillesError.system(operation:code:)` com o `errno`, sem fallback não atômico), reaplicando `0600` no final. A posse do diretório/arquivo é conferida contra o UID efetivo (`geteuid()`), não contra o nome do usuário.
 - `loadIfPresent()` devolve `nil` quando o arquivo ainda não existe (útil no onboarding).
 
 ## 5. Montagem do registro (`ProviderFactory`)
@@ -78,7 +85,8 @@ Na leitura (`load` / `decode`) e antes de gravar (`save`):
 `ProviderFactory` recebe `SecretStore`, `HTTPTransport` e `PlatformProviderFactories` (fábricas injetadas pelo app para `jev`, `geminiDecision`, `appleSpeech` e `appleTextToSpeech`).
 
 - `openAICompatible`, `gemini`, `anthropic` e `openAISpeech` (STT e TTS) são instanciados diretamente usando os conectores de `VersaillesProviders`.
-- `jev`, `geminiDecision` e `apple` usam os closures injetados em `PlatformProviderFactories` (mantendo o `VersaillesRuntime` portátil e desacoplado de frameworks macOS e de implementações ainda em desenvolvimento).
+- `chatGPTSubscription` usa a sessão do “Sign in with ChatGPT”, e `claudeCodeSubscription` usa o Claude Code instalado pela pessoa, só depois de ela aceitar o aviso de risco. Nenhum dos dois guarda chave no arquivo.
+- `jev`, `geminiDecision` e `apple` usam os closures injetados em `PlatformProviderFactories` (mantendo o `VersaillesRuntime` portátil e desacoplado de frameworks macOS específicas).
 - **Degradação graciosa:** entradas desabilitadas vão para `skippedDisabledIDs`; entradas sem chave (`missingSecret`), sem fábrica (`missingFactory`), inválidas (`invalidConfiguration`), com erro de `SecretStore` (`secretStoreError`) ou falha na inicialização (`initializationFailed`) ficam fora do registro e aparecem em `issues` sem abortar os demais provedores.
 - Mensagens de erro em `ProviderBuildIssue` passam pelo `Redactor` (truncadas em 300 caracteres) e removem o valor literal da chave caso conhecido.
 
@@ -89,7 +97,6 @@ Na leitura (`load` / `decode`) e antes de gravar (`save`):
 3. Chamar `let result = await factory.build(configuration: config)`.
 4. Entregar `result.registry` ao ciclo do agente e exibir `result.issues` na tela de ajustes (ex.: botão para preencher a chave faltante de `jev` ou `anthropic`).
 
-## 7. Fora do escopo / próximos passos
+## 7. Evolução do esquema
 
-- Quando o Colbert entregar `JevDecisionProvider` e `GeminiDecisionProvider` em `VersaillesProviders/Decision/`, basta passá-los em `PlatformProviderFactories` (ou promover para instâncias padrão dentro de `ProviderFactory`).
-- Se o projeto quiser migrar de `version: 1` para `version: 2`, adicionar o conversor explícito em `ProvidersConfiguration.init(from:)` antes de validar.
+Para migrar de `version: 1` para `version: 2`, adicionar o conversor explícito em `ProvidersConfiguration.init(from:)` antes de validar.

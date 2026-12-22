@@ -1,10 +1,10 @@
-# FastPath — desenho da camada local sem modelo (Fase 1a)
+# FastPath — desenho da camada local sem modelo
 
-**Data:** 19/12/2026 · **Escopo desta fase:** documento e corpus (`docs/arquitetura/fastpath-corpus.jsonl`); nenhuma linha de código no pacote principal nesta fase. A implementação entra na Fase 1b, em `Sources/VersaillesCore/FastPath/` (mapa de donos em `contratos.md` §2), quando os contratos estiverem no repositório.
+**Data:** 19/12/2026, com acréscimos datados · **Código:** `Sources/VersaillesCore/FastPath/` · **Corpus:** `docs/arquitetura/fastpath-corpus.jsonl`
 
 O FastPath é a **Tier 0** do Benson (`JarvisOrchestrator.tryLocalFastPath`, `<35 ms, $0` — ver `docs/pesquisa/benson.md` §2) e os **comandos instantâneos** do Freefall ("scroll down", "next tab", "zoom in", "press cmd+t", "open Safari", "again" rodam "in about a millisecond with no model call and no key, through the same safety gate" — `docs/pesquisa/freefall.md` §2). No Versailles ele é o caminho local que resolve em **~110 ms do fim da fala à ação sem nenhuma chamada de rede** (`docs/pesquisa/latencia-jev.md`, "Orçamento de latência proposto"): VAD/STT locais, decisão por regras determinísticas, ação local. O Jev entra no máximo **uma vez por turno**, com as perguntas agrupadas, quando o FastPath não decide sozinho.
 
-O FastPath **não** é um modelo menor: é um classificador por regras sobre o texto (parcial ou final) da transcrição, mais um resolvedor de nomes (apps, sinônimos de comando, rótulos AX). Tudo o que ele faz é barato, previsível e testável por fixture — o corpus ao lado deste documento é a suíte de testes da Fase 1a e vira fixture dos testes da Fase 1b.
+O FastPath **não** é um modelo menor: é um classificador por regras sobre o texto (parcial ou final) da transcrição, mais um resolvedor de nomes (apps, sinônimos de comando, rótulos AX). Tudo o que ele faz é barato, previsível e testável por fixture — o corpus ao lado deste documento é a fixture dos testes.
 
 Três saídas, sempre:
 
@@ -42,16 +42,16 @@ Regras da sessão aberta:
 
 - Dentro da sessão, **não** é preciso repetir a wake word: "abre o Safari" → "agora fecha a aba" → "volta" são três turnos endereçados.
 - Fragmentos triviais em sessão aberta ("um", "é", "ah", "hmm", uma palavra só sem verbo) são `ignore` a custo zero — não fecham a sessão nem disparam decisão.
-- O timeout de sessão é **configurável** e desligável (modo push-to-talk: só a wake word abre). O padrão de 8 s é proposta desta fase; o valor final é decisão de produto do ciclo (Fase 2).
+- O timeout de sessão é **configurável** e desligável (modo push-to-talk: só a wake word abre). O padrão é 8 s.
 - Um enunciado com wake word **reabre/rearma** a sessão mesmo se ela tiver expirado.
 
-**Contexto explícito no corpus (correção do orquestrador, 19/12).** Como `evaluate` recebe contexto — `sessionOpen`, `snapshot`, `lastActionLine` (§7) —, as linhas do corpus em que a rota depende dele trazem um campo opcional:
+**Contexto explícito no corpus (19/12/2026).** Como `evaluate` recebe contexto — `sessionOpen`, `snapshot`, `lastActionLine` (§7) —, as linhas do corpus em que a rota depende dele trazem um campo opcional:
 
 ```json
 "context": {"sessionOpen": true, "snapshot": "mail-compose-pt", "lastAction": "press cmd+t"}
 ```
 
-`snapshot` é o **nome de uma fixture** (§3.7), não o snapshot inteiro; `lastAction` é a última linha canônica do diário (ou ausente, quando runner repetir sem histórico). Linha **sem** `context` vale como `sessionOpen=false`, `snapshot=nil`, `lastAction=nil` — convenção testada: o harness da Fase 1b monta `evaluate` com esses defaults e só sobrescreve o que a linha declara. Entram com contexto explícito: (a) todos os cliques e comandos dependentes de snapshot (§3.5, e as linhas `decision` irmãs — "clica em OK", "clica em Salva" —, cuja rota depende da fixture citada); (b) todas as repetições "de novo/repete/again" e irmãs (§3.6); (c) todo enunciado `addressed=true` **sem** wake word, cuja única evidência de endereçamento é a sessão aberta (`sessionOpen=true` explícito); (d) os fragmentos triviais (§1.2). Casos de repetição **sem** `lastAction` foram acrescentados ao corpus com rota `decision` (repetir sem referente não fecha local; §5).
+`snapshot` é o **nome de uma fixture** (§3.7), não o snapshot inteiro; `lastAction` é a última linha canônica do diário (ou ausente, quando runner repetir sem histórico). Linha **sem** `context` vale como `sessionOpen=false`, `snapshot=nil`, `lastAction=nil` — convenção testada: o harness dos testes monta `evaluate` com esses defaults e só sobrescreve o que a linha declara. Entram com contexto explícito: (a) todos os cliques e comandos dependentes de snapshot (§3.5, e as linhas `decision` irmãs — "clica em OK", "clica em Salva" —, cuja rota depende da fixture citada); (b) todas as repetições "de novo/repete/again" e irmãs (§3.6); (c) todo enunciado `addressed=true` **sem** wake word, cuja única evidência de endereçamento é a sessão aberta (`sessionOpen=true` explícito); (d) os fragmentos triviais (§1.2). Casos de repetição **sem** `lastAction` foram acrescentados ao corpus com rota `decision` (repetir sem referente não fecha local; §5).
 
 ### 1.3 Heurísticas de conversa paralela
 
@@ -88,14 +88,14 @@ Notas:
 
 - **"never mind"** em inglês é ambíguo (pode ser "esquece o que eu disse" = cancelar o pedido, ou só encerrar a conversa). Tratamos como **parar** quando há trabalho em curso e como fechar a sessão quando não há — nunca como comando novo.
 - **"espera"** sozinho para e pausa; "espera, abre o Safari" (pausa + comando novo) é tratado como parar o anterior e **ignorar** o resto do enunciado neste turno — o comando novo, se a pessoa ainda quiser, ela repete. Parar é atômico: não se executa metade de um enunciado de parada.
-- A parada **fecha a sessão** (§1.2)? Não por padrão: parar o trabalho não é o mesmo que dispensar o agente. "para" interrompe a ação e mantém a sessão aberta (a pessoa pode dizer "continua" ou repetir); "chega" / "pode parar" / "stop" com o agente ocioso fecha a sessão. Implementação na Fase 1b: o match de parada emite `AgentEvent.interrupted(.voice)` (`contratos.md` §4) e o ciclo decide o destino da sessão.
+- A parada **fecha a sessão** (§1.2)? Não por padrão: parar o trabalho não é o mesmo que dispensar o agente. "para" interrompe a ação e mantém a sessão aberta (a pessoa pode dizer "continua" ou repetir); "chega" / "pode parar" / "stop" com o agente ocioso fecha a sessão. O match de parada emite `AgentEvent.interrupted(.voice)` (`contratos.md` §4) e o ciclo decide o destino da sessão.
 - **Falsos positivos a evitar** (o corpus inclui): "para onde fica o café?" (para = preposição), "espera ele responder" (espera = aguarda alguém, dirigido a terceiro), citação ("ele disse 'para!'") — nenhuma dessas é parada. A regra exige posição de verbo no início do enunciado (ou após o marcador de turno) e, idealmente, que o agente esteja trabalhando; com o agente ocioso e sem sessão, "para" só fecha a sessão se já houver sessão aberta.
 
-**Convenção das paradas no corpus** (correção do orquestrador, 19/12): paradas têm `"route": "local"` e `"expected": []` — não mais `"ignore"`/`null`. A parada é uma decisão **local** (nenhum modelo, nenhuma rede) e `stop=true` já carrega toda a semântica da interrupção; a lista vazia diz apenas que não há **linha canônica** a executar — interromper é o efeito, via `AgentEvent.interrupted(.voice)` (`contratos.md` §4), que o ciclo emite a partir do sinal `stop`. Isso mantém um invariante simples para os testes da Fase 1b: `route == "local"` ⇔ decidido localmente, e `expected == actions.map(\.line)` — vazio nas paradas, uma linha nos comandos. A parada fecha a sessão ou não conforme a nota de sessão acima; isso é decisão do ciclo, não da rota.
+**Convenção das paradas no corpus** (19/12/2026): paradas têm `"route": "local"` e `"expected": []` — não mais `"ignore"`/`null`. A parada é uma decisão **local** (nenhum modelo, nenhuma rede) e `stop=true` já carrega toda a semântica da interrupção; a lista vazia diz apenas que não há **linha canônica** a executar — interromper é o efeito, via `AgentEvent.interrupted(.voice)` (`contratos.md` §4), que o ciclo emite a partir do sinal `stop`. Isso mantém um invariante simples para os testes: `route == "local"` ⇔ decidido localmente, e `expected == actions.map(\.line)` — vazio nas paradas, uma linha nos comandos. A parada fecha a sessão ou não conforme a nota de sessão acima; isso é decisão do ciclo, não da rota.
 
 ## 3. Gramática de comandos instantâneos → linhas canônicas (§3.1)
 
-Cada comando reconhecido emite **uma** linha canônica de `docs/arquitetura/contratos.md` §3.1 (`Action.line`, com ida e volta testada pelo Le Vau). O FastPath só emite linhas que o `Action` sabe parsear: `click`, `type`, `press`, `scroll`, `open`, `open-url`, `wait` — e, por extensão direta das regras de §3.1 (`click @e12`, `click 640,380 right x2`, `type "…" @e7`, `press cmd+t`, `scroll @e3 0,-400`, `open "Safari"`, `open-url https://…`, `wait 300`), nada além disso. Comandos que precisariam de uma linha que não existe em §3.1 (ex.: "arrasta da lixeira para a área de trabalho") vão para `planner`, nunca são inventados localmente.
+Cada comando reconhecido emite **uma** linha canônica de `docs/arquitetura/contratos.md` §3.1 (`Action.line`, com ida e volta testada). O FastPath só emite linhas que o `Action` sabe parsear: `click`, `type`, `press`, `scroll`, `open`, `open-url`, `wait` — e, por extensão direta das regras de §3.1 (`click @e12`, `click 640,380 right x2`, `type "…" @e7`, `press cmd+t`, `scroll @e3 0,-400`, `open "Safari"`, `open-url https://…`, `wait 300`), nada além disso. Comandos que precisariam de uma linha que não existe em §3.1 (ex.: "arrasta da lixeira para a área de trabalho") vão para `planner`, nunca são inventados localmente.
 
 Princípio da gramática: **um comando instantâneo = um verbo local + um alvo nomeado (app, site, combinação de teclas, rótulo AX) ou nenhum alvo**. Se o enunciado tem dois verbos de ação ("abre o Safari e digita…"), é composto → `decision`/`planner` (§5), aqui não.
 
@@ -140,7 +140,7 @@ Ações de janela do app da frente. Rolar emite `scroll` com delta em pontos (§
 | zoom menos / diminui o zoom / zoom out | `press cmd+-` |
 | recarrega a página / reload | `press cmd+r` |
 
-(Os nomes de tecla seguem o vocabulário de `KeyCombo` de §3: `"return"`, `"escape"`, `"pageup"`, `"pagedown"`, `"plus"` etc. — a tabela definitiva de nomes é do Le Vau; esta fase propõe, a Fase 1b confirma contra o enum.)
+(Os nomes de tecla seguem o vocabulário de `KeyCombo` de §3: `"return"`, `"escape"`, `"pageup"`, `"pagedown"`, `"plus"` etc. — a tabela definitiva de nomes está no enum.)
 
 Comandos cujo alvo a fala nomeia (nunca vão para a escolha de um item da tela):
 
@@ -191,13 +191,13 @@ click on Send            → click @e12
 | de novo / repete / outra vez / again | repete a **última** linha executada do turno anterior (ver abaixo) |
 
 - "desfaz" é sempre o atalho do app da frente (`cmd+z`) — local, sem rede, e reversível por definição do app. Se o app não tiver undo, o atalho é inofensivo (§3.1 não tem linha "undo" própria; `press cmd+z` é a tradução correta).
-- "de novo" **reemite a última ação canônica do diário** (`ActionJournal`, contratos §2 — dono Bontemps). Se não houver ação anterior nesta sessão, "de novo" não tem referente → `decision` (ou `ignore` se for conversa: "ele fez de novo" é terceira pessoa, §1.3).
+- "de novo" **reemite a última ação canônica do diário** (`ActionJournal`, contratos §2). Se não houver ação anterior nesta sessão, "de novo" não tem referente → `decision` (ou `ignore` se for conversa: "ele fez de novo" é terceira pessoa, §1.3).
 - "refaz" (redo) → `press cmd+shift+z`, mesma regra do desfazer.
-- **Saltos de contexto:** o `lastAction` chega a `evaluate` como a **última linha do diário** (§7, `lastActionLine`); no corpus ele aparece em `context.lastAction`. Repetição pode encadear: "de novo" sobre um "de novo" reemite a mesma linha já reemitida — o diário registra a linha **reemitida**, não a fala, então repetir N vezes repete a mesma ação N vezes. Isso é deliberado; o teste da Fase 1b cobre esse caso.
+- **Saltos de contexto:** o `lastAction` chega a `evaluate` como a **última linha do diário** (§7, `lastActionLine`); no corpus ele aparece em `context.lastAction`. Repetição pode encadear: "de novo" sobre um "de novo" reemite a mesma linha já reemitida — o diário registra a linha **reemitida**, não a fala, então repetir N vezes repete a mesma ação N vezes. Isso é deliberado; os testes cobrem esse caso.
 
 ### 3.7 Fixtures de snapshot citadas no corpus
 
-O campo `context.snapshot` das linhas do corpus (§1.2) nomeia o snapshot que o harness da Fase 1b deve montar em memória. As fixtures vivem em `Tests/VersaillesCoreTests/FastPath/` (adjacentes ao corpus — o corpus continua a fixture dos casos; os snapshots são acessórios nomeados). Em `ScreenElement` (`contratos.md` §3): `id` é o `ElementID` serializado como `e12` etc.; `role`/`actions` conforme o tipo de papel AX (`button`, `textField`, `staticText`…); só elementos com `AXPress` nas ações e `isEnabled=true` são clicáveis (§3.5). Elementos não listados não existem para efeitos da fixture.
+O campo `context.snapshot` das linhas do corpus (§1.2) nomeia o snapshot que o harness dos testes deve montar em memória. As fixtures vivem em `Tests/VersaillesCoreTests/FastPath/` (adjacentes ao corpus — o corpus continua a fixture dos casos; os snapshots são acessórios nomeados). Em `ScreenElement` (`contratos.md` §3): `id` é o `ElementID` serializado como `e12` etc.; `role`/`actions` conforme o tipo de papel AX (`button`, `textField`, `staticText`…); só elementos com `AXPress` nas ações e `isEnabled=true` são clicáveis (§3.5). Elementos não listados não existem para efeitos da fixture.
 
 | Fixture | Locais / app | Elementos |
 |---|---|---|
@@ -207,7 +207,7 @@ O campo `context.snapshot` das linhas do corpus (§1.2) nomeia o snapshot que o 
 | `browser-search-pt` | pt-BR, navegador | `e6` textField "Buscar" (placeholder "campo de busca") |
 | `notes-editor` | pt-BR, Notas | `e8` textField "Notas" (placeholder "campo de notas") |
 
-Mapeamento dos cliques locais do corpus: nas fixtures pt, `Enviar=e12`, `Salvar=e7`, `Cancelar=e3`, `Voltar=e5`, `Fechar=e2`; nas en, `Send=e12`, `Save=e7` — o mesmo `expected` (`click @e12`, `click @e7`, `click @e3`, `click @e5`, `click @e2`) vale nas duas línguas porque as fixtures foram desenhadas com os mesmos ids. Na Fase 1b, cada nome vira um `AccessibilitySnapshot` sintético construído em teste (`Tests/Fixtures/FastPath/<nome>.json` ou função Swift equivalente — a decidir com o dono dos contratos; o corpus não muda).
+Mapeamento dos cliques locais do corpus: nas fixtures pt, `Enviar=e12`, `Salvar=e7`, `Cancelar=e3`, `Voltar=e5`, `Fechar=e2`; nas en, `Send=e12`, `Save=e7` — o mesmo `expected` (`click @e12`, `click @e7`, `click @e3`, `click @e5`, `click @e2`) vale nas duas línguas porque as fixtures foram desenhadas com os mesmos ids. Nos testes, cada nome vira um `AccessibilitySnapshot` sintético construído em teste (`Tests/Fixtures/FastPath/<nome>.json` ou função Swift equivalente o corpus não muda).
 
 ## 4. Normalização
 
@@ -271,7 +271,7 @@ O FastPath decide localmente só o que é **certo**. Todo o resto escala exatame
 
 ## 6. Uso das transcrições parciais (decisão especulativa)
 
-O STT emite parciais contínuos (`Transcript.isFinal == false`, `contratos.md` §3); o fim do turno é decidido pelo VAD/timer do pipeline de voz (Lully), não pelo FastPath. O FastPath usa as parciais em dois pontos, ambos derivados do experimento de decisão especulativa (`latencia-jev.md` §5: com 50% da frase o provedor acerta "é comigo?" em 17/18; a rota só estabiliza aos ~75%):
+O STT emite parciais contínuos (`Transcript.isFinal == false`, `contratos.md` §3); o fim do turno é decidido pelo VAD/timer do pipeline de voz, não pelo FastPath. O FastPath usa as parciais em dois pontos, ambos derivados do experimento de decisão especulativa (`latencia-jev.md` §5: com 50% da frase o provedor acerta "é comigo?" em 17/18; a rota só estabiliza aos ~75%):
 
 1. **Wake word em parcial:** assim que a forma normalizada da parcial começa com a wake word (ou uma variante §1.1), o FastPath marca o turno como endereçado e **abre a sessão na hora** — sem esperar o fim da frase. Isso aquiece o pipeline (sessão aberta, cronômetro de follow-up armado) e encurta a percepção do fim do turno.
 2. **Parada em parcial:** uma parcial que casa a gramática de parada (§2) interrompe **imediatamente**, sem esperar o `isFinal` — é o caso mais importante: a pessoa diz "para!" no meio da própria frase para estancar uma ação errada. Alvo: ≤ 10 ms da parcial à interrupção.
@@ -280,13 +280,13 @@ O STT emite parciais contínuos (`Transcript.isFinal == false`, `contratos.md` �
 
 Risco conhecido: parciais do STT são revisadas (palavras mudam); por isso as regras 1–2 são **monotônicas e reversíveis** (abrir sessão, interromper são seguros), mas a execução da regra 3 exige o casamento **completo** da gramática na parcial atual. Se o texto final divergir do que foi executado, isso é erro do STT, não do FastPath — e o "desfaz" (§3.6) é a correção.
 
-## 7. Tipos e funções pretendidos para a Fase 1b (`Sources/VersaillesCore/FastPath/`)
+## 7. Tipos e funções (`Sources/VersaillesCore/FastPath/`)
 
-Proposta de API pública do módulo (ajustada aos contratos quando o Le Vau entregar; nenhum tipo novo de `Model/` é proposto aqui — tudo se apoia em `Transcript`, `AccessibilitySnapshot`, `Action` e `AgentEvent` de `contratos.md`):
+Parte principal da API pública do módulo (tudo se apoia em `Transcript`, `AccessibilitySnapshot` e `Action` de `contratos.md`):
 
 ```swift
 // FastPath/FastPathDecision.swift
-public enum FastPathRoute: String, Sendable, Hashable, Codable {
+public enum FastPathRoute: String, Sendable, Hashable, Codable, CaseIterable {
     case local, decision, planner, ignore
 }
 
@@ -294,21 +294,13 @@ public struct FastPathDecision: Sendable, Hashable {
     public var addressed: Bool
     public var stop: Bool
     public var route: FastPathRoute
-    public var actions: [Action]          // linhas canônicas já parseadas (§3); vazio fora de .local
-    public var reason: FastPathReason?    // diagnóstico p/ log e testes (ex.: .multipleMatches, .noMatch)
-}
-
-// FastPath/FastPathEngine.swift
-public struct FastPathEngine: Sendable {
-    public init(config: FastPathConfig = .default)
-    /// Pure, synchronous, no I/O. Called for partials and finals alike (§6).
-    public mutating func evaluate(
-        transcript: Transcript,
-        sessionOpen: Bool,
-        snapshot: AccessibilitySnapshot?,
-        lastActionLine: String?
-    ) -> FastPathDecision
-    public mutating func noteTurnEnded(addressed: Bool, at date: Date)  // sessionOpen management (§1.2)
+    public var actions: [Action]                  // linhas já parseadas (§3); num pedido composto, só o primeiro passo
+    public var reason: FastPathReason?            // diagnóstico p/ log e testes (ex.: .multipleMatches, .noMatch)
+    public var clarification: FastPathClarification?  // responder com uma pergunta em vez de agir
+    public var remainder: String?                 // o resto de um pedido composto, para o planejador
+    public var directWriteTitle: String?          // título dito para um item novo
+    public var actionItemKinds: [NewItemKind?]    // tipo de item pedido, paralelo a `actions`
+    public var intent: ScreenIntent?              // comando de tela que quem chama resolve (mídia, volume, rolagem)
 }
 
 public struct FastPathConfig: Sendable, Hashable, Codable {
@@ -318,33 +310,60 @@ public struct FastPathConfig: Sendable, Hashable, Codable {
     public var stopPhrases: [String]          // §2
 }
 
+// FastPath/FastPathEngine.swift
+public struct FastPathEngine: Sendable {
+    public init(config: FastPathConfig = .default, appResolver: (any FastPathApplicationResolving)? = nil)
+    /// Pure, synchronous, no I/O. Called for partials and finals alike (§6).
+    public func evaluate(
+        transcript: Transcript,
+        sessionOpen: Bool,
+        snapshot: AccessibilitySnapshot?,
+        lastActionLine: String?
+    ) -> FastPathDecision
+    /// Same, but may wait a moment for the browser history right after launch.
+    public func evaluateKnowingSites(
+        transcript: Transcript,
+        sessionOpen: Bool,
+        snapshot: AccessibilitySnapshot?,
+        lastActionLine: String?
+    ) async -> FastPathDecision
+    public func noteTurnEnded(addressed: Bool, at date: Date)  // hoje não guarda nada
+}
+
 // FastPath/Normalizer.swift
-public enum TextNormalizer {
-    public static func normalize(_ text: String) -> String        // §4 (caixa, acentos, espaços, artigos)
+public enum TextNormalizer: Sendable {
+    public static func normalize(_ text: String) -> String        // §4 (caixa, acentos, espaços)
     public static func normalizeNumberWords(_ text: String) -> String
+    public static func stripLeadingArticle(_ normalized: String) -> String
+    public static func words(_ normalized: String) -> [String]
 }
 
 // FastPath/CommandGrammar.swift
-public enum CommandGrammar {
-    /// One instant command → canonical lines; nil when the grammar does not close (§3, §5).
-    public static func parse(_ normalized: String,
-                             snapshot: AccessibilitySnapshot?,
-                             lastActionLine: String?) -> [Action]?
+public struct CommandGrammar: Sendable {
+    /// One instant command: canonical lines, a screen intent, a question, or why it did not close (§3, §5).
+    public func parse(
+        normalized: String,
+        originalRemainder: String?,
+        snapshot: AccessibilitySnapshot?,
+        lastActionLine: String?
+    ) -> CommandMatch
 }
 ```
 
-Arquivos previstos (um por responsabilidade, todos portáteis — só `Foundation`):
+Arquivos principais (todos portáteis, só `Foundation`):
 
 | Arquivo | Conteúdo |
 |---|---|
-| `FastPathDecision.swift` | `FastPathRoute`, `FastPathDecision`, `FastPathReason` |
+| `FastPathDecision.swift` | `FastPathRoute`, `FastPathDecision`, `FastPathReason`, `FastPathClarification`, `FastPathConfig` |
 | `FastPathEngine.swift` | Orquestração das regras §1–§2, §5–§6; sessão aberta |
-| `Normalizer.swift` | §4 (acentos, números por extenso, apelidos) |
-| `CommandGrammar.swift` | §3 (abrir app/site, navegação, teclas, digitar, clicar, desfazer/repetir) |
+| `Normalizer.swift` | §4 (acentos, números por extenso) |
+| `CommandGrammar.swift`, `AppCommands.swift`, `TabCommands.swift`, `MediaCommands.swift`, `SearchSites.swift`, `WebAddress.swift` | §3 (apps, abas, mídia e volume, sites e buscas, teclas, digitar, clicar, desfazer/repetir) |
+| `CompoundRequest.swift`, `NewItemRequest.swift`, `WriteIntoNewItem.swift` | pedidos com mais de um passo |
+| `LiveSpeech.swift` | execução trecho a trecho enquanto a pessoa fala |
 | `StopPhrases.swift` | §2 (listas pt-BR/en + posição de verbo) |
-| `Addressing.swift` | §1 (wake word e variantes, heurísticas de conversa paralela) |
+| `Addressing.swift`, `CalledByName.swift`, `OpenMicrophoneFilter.swift` | §1 (wake word e variantes, conversa paralela, escuta pelo nome) |
 
-Testes da Fase 1b: `Tests/VersaillesCoreTests/FastPath/` alimentado por `fastpath-corpus.jsonl` (este documento) como fixture — cada linha vira um caso: `addressed`, `stop`, `route` conferem; `expected` confere com `actions.map(\.line)` — **inclusive nas paradas**: `route=local`, `expected=[]`, `stop=true` (paradas são decisão local sem linha canônica, §2). O harness monta o contexto de cada linha a partir de `context` (`sessionOpen`, `snapshot` → fixture §3.7, `lastAction`); linha sem `context` usa os defaults (`false`, `nil`, `nil`). Sem rede, sem snapshot real.
+Testes: `Tests/VersaillesCoreTests/FastPath/` alimentado por `fastpath-corpus.jsonl` (este documento) como fixture — cada linha vira um caso: `addressed`, `stop`, `route` conferem; `expected` confere com `actions.map(\.line)` — **inclusive nas paradas**: `route=local`, `expected=[]`, `stop=true` (paradas são decisão local sem linha canônica, §2). O harness monta o contexto de cada linha a partir de `context` (`sessionOpen`, `snapshot` → fixture §3.7, `lastAction`); linha sem `context` usa os defaults (`false`, `nil`, `nil`). Sem rede, sem snapshot real.
 
 ## Referências
 

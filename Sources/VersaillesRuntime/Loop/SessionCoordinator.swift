@@ -203,7 +203,15 @@ public actor SessionCoordinator {
         /// A stop said in this speech stopped something of the assistant: the final, the same word, is not then
         /// for a player.
         var stoppedWork = false
+        /// Readings made during this phrase, the words of the last one, and the pause being waited for.
+        var readings = 0
+        var readText: String?
+        var pause: Task<Void, Never>?
+        var cpuAtStart = ProcessCPU.milliseconds()
     }
+    /// The words stay the same for this long: the phrase may be over, and the screen is read for it.
+    private static let speechPause = Duration.milliseconds(150)
+    private static let readingsPerPhrase = 2
 
     private struct PendingPreparedRoute {
         var partialText: String
@@ -666,6 +674,7 @@ public actor SessionCoordinator {
         panelSpeechWasCancelled = true
         speech?.preparation?.cancel()
         speech?.resuming?.cancel()
+        speech?.pause?.cancel()
         pendingPreparedRoute = nil
         await dependencies.router.cancelSpeculation()
         await endObservationIfIdle()
@@ -674,6 +683,43 @@ public actor SessionCoordinator {
     private func endObservationIfIdle() async {
         guard activeTurnTask == nil, panelSpeech == nil else { return }
         await dependencies.observer.endActiveObservation()
+    }
+
+    /// The screen read as the panel opened is old by the end of the phrase. It is read again when the words stop changing,
+    /// at most twice a phrase, so that the request finds it read instead of waiting for it.
+    private func readScreenAtThePause(after transcript: Transcript) {
+        guard let speech = panelSpeech, speech.hasScreen, activeTurnTask == nil, !transcript.isFinal else { return }
+        speech.pause?.cancel()
+        panelSpeech?.pause = nil
+        guard speech.readings < Self.readingsPerPhrase, speech.readText != transcript.text else { return }
+        let id = speech.id
+        let ready = timeSource.now().advanced(by: transcript.endsSegment ? .zero : Self.speechPause)
+        panelSpeech?.pause = Task { [weak self, timeSource] in
+            if !transcript.endsSegment { guard (try? await timeSource.sleep(ready)) != nil else { return } }
+            guard !Task.isCancelled else { return }
+            await self?.readScreen(forSpeech: id, saying: transcript.text)
+        }
+    }
+
+    private func readScreen(forSpeech id: UUID, saying text: String) async {
+        guard panelSpeech?.id == id, activeTurnTask == nil, panelSpeech?.readText != text else { return }
+        // Counted before the wait, so that a second one never starts beside it.
+        panelSpeech?.readings += 1
+        panelSpeech?.readText = text
+        guard await !dependencies.observer.readWhileSpeaking(), panelSpeech?.id == id else { return }
+        panelSpeech?.readings -= 1
+    }
+
+    /// The phrase became a request: the next one in the same panel counts from zero.
+    private func endPhrase() {
+        guard let speech = panelSpeech else { return }
+        speech.pause?.cancel()
+        let now = ProcessCPU.milliseconds()
+        diagnose("speech readings=\(speech.readings) cpuMs=\(now - speech.cpuAtStart)")
+        panelSpeech?.pause = nil
+        panelSpeech?.readings = 0
+        panelSpeech?.readText = nil
+        panelSpeech?.cpuAtStart = now
     }
 
     private func readScreenForPanelSpeech(_ id: UUID) async {
@@ -1249,6 +1295,7 @@ public actor SessionCoordinator {
         if publishes, panelSpeech == nil, state == .listening { panelSpeechWasCancelled = false }
         // The panel hands this one over itself, or gave the speech up.
         if panelSpeechWasCancelled || (publishes && panelSpeech?.handsOverPartials == true) { return }
+        readScreenAtThePause(after: transcript)
         // An earlier partial being taken up for the screen that just arrived goes first.
         if let resuming = panelSpeech?.resuming { await resuming.value }
 
@@ -1705,6 +1752,7 @@ public actor SessionCoordinator {
         pausesPlayer: Bool = false
     ) async {
         let turnDeadline = timeSource.now().advanced(by: configuration.turnTimeLimit)
+        endPhrase()
         var executedSteps = 0
         turnOpenedApplication = nil
         turnSubject = nil

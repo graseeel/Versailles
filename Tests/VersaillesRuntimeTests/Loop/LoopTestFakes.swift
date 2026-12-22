@@ -192,6 +192,11 @@ actor FakeObserver: Observer {
     private var glanceAnswer: ObservationUpdate?
     func answerGlance(_ update: ObservationUpdate) { glanceAnswer = update }
     func glance() async -> ObservationUpdate? { glanceAnswer }
+    private(set) var speechReadings = 0
+    func readWhileSpeaking() async -> Bool {
+        speechReadings += 1
+        return true
+    }
 
     func readiness(of app: AppRef, forTyping: Bool) async -> StepReadiness? {
         readinessAsked.append((app, forTyping))

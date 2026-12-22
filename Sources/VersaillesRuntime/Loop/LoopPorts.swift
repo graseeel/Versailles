@@ -67,6 +67,9 @@ public protocol Observer: Sendable {
     /// The application in front, its window and the focus, read once and without the tree. Nil for whatever a decision
     /// may hang on (a system dialog, a password field in focus, no window): the screen is then read in full.
     func glance() async -> ObservationUpdate?
+    /// Reads the screen again while the person is still saying a request, so that the request finds it read. False when it
+    /// had just been read, or is being read. An observer that keeps no reading does nothing.
+    func readWhileSpeaking() async -> Bool
     /// Asked right before the picture of `update` leaves the Mac: false when another application came to the front
     /// or the focus went into a secure field since. The tree is sent either way, only without the picture.
     func mayStillSendPicture(of update: ObservationUpdate) async -> Bool
@@ -82,6 +85,7 @@ public enum StepReadiness: Sendable {
 public extension Observer {
     func readiness(of app: AppRef, forTyping: Bool) async -> StepReadiness? { nil }
     func glance() async -> ObservationUpdate? { nil }
+    func readWhileSpeaking() async -> Bool { false }
     func readNow() async throws -> ObservationUpdate { try await reobserve(after: .wait(milliseconds: 0)) }
     func beginActiveObservation() async {}
     func listenBeforeAction() async {}

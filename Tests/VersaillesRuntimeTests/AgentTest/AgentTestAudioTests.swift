@@ -128,6 +128,15 @@ struct AgentTestAudioTests {
         #expect(spans == [.init(startMs: 200, endMs: 1_100), .init(startMs: 2_000, endMs: 2_300)])
     }
 
+    /// The last syllables are lower than the loudest one: a fixed floor would end the speech before them.
+    @Test(arguments: [1.0, 0.05]) func theEndOfALowVoiceIsWhereItIs(gain: Double) {
+        var samples: [Int16] = []
+        for (ms, level) in [(300, 0.0004), (600, 0.2), (400, 0.03), (500, 0.0004)] {
+            samples += (0..<ms * 16).map { Int16((level * gain * 32_768 * sin(Double($0) * 2 * .pi * 220 / 16_000)).rounded()) }
+        }
+        #expect(AgentTestWAV(samples: samples).speechSpans() == [.init(startMs: 300, endMs: 1_300)])
+    }
+
     @Test func blocksComeAtRealTimeAndAReopeningGoesOnFromTheClock() async throws {
         let clock = ManualClock()
         let samples = (0..<16_000).map { Int16($0 / 1360 + 1) }

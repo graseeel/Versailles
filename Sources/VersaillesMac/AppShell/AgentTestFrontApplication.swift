@@ -1,6 +1,6 @@
 import AppKit
 
-/// The app that was in front when the agent test mode started, given the front back before each request.
+/// The app that was in front when the agent test mode started, given the front back whenever Versailles holds it.
 ///
 /// Launching the test makes Versailles the active app, and its typing pill takes the keyboard: the session then
 /// read Versailles' own window and the gate refused every click and key there ("Não posso clicar na janela do
@@ -22,6 +22,8 @@ public final class AgentTestFrontApplication {
         /// Nothing was recorded (Versailles itself was in front, or nothing was).
         case nothingRecorded
         case alreadyInFront
+        /// Another app is in front, which the request itself may have opened while it was being said: it stays.
+        case anotherAppInFront
         case broughtToFront
         /// The app quit since the test opened: nothing is brought forward in its place.
         case gone
@@ -82,11 +84,15 @@ public final class AgentTestFrontApplication {
         recorded = front
     }
 
-    /// Brings the recorded app back to the front and returns once it is there, or after `checks` looks.
+    /// Brings the recorded app back when Versailles is in front, and returns once it is there, or after `checks` looks.
+    /// Any other app keeps the front: a request in two parts opens the first one's app before it ends, and the second
+    /// part happens there.
     @discardableResult
     public func restore() async -> Restore {
         guard let recorded else { return .nothingRecorded }
-        if frontmost()?.pid == recorded.pid { return .alreadyInFront }
+        let front = frontmost()
+        if front?.pid == recorded.pid { return .alreadyInFront }
+        guard front?.pid == ownPID else { return .anotherAppInFront }
         guard activate(recorded) else { return .gone }
         for _ in 0..<Self.checks {
             if frontmost()?.pid == recorded.pid { return .broughtToFront }

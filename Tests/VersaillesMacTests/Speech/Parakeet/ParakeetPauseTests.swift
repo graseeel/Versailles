@@ -43,6 +43,23 @@ private actor PauseTranscriber: ParakeetTranscribing {
     func release(_ index: Int) { gates.removeValue(forKey: index)?.resume() }
 }
 
+/// Hears the same words from the first reading on, as when the person stopped and the music did not.
+private actor FixedTranscriber: ParakeetTranscribing {
+    let text: String
+    private(set) var calls = 0
+    init(text: String) { self.text = text }
+    func transcribe(_ samples: [Float]) async throws -> (text: String, confidence: Double?) {
+        calls += 1
+        return (text, 0.9)
+    }
+}
+
+/// Whether each partial said the person paused.
+private actor Published {
+    private(set) var marks: [Bool] = []
+    func add(_ mark: Bool) { marks.append(mark) }
+}
+
 @Suite("Parakeet pause partials", .timeLimit(.minutes(1)))
 struct ParakeetPauseTests {
     private static let format = AudioFormat(sampleRate: 16_000, channelCount: 1, encoding: .pcmFloat32)
@@ -272,18 +289,42 @@ struct ParakeetPauseTests {
         await session.cancel()
     }
 
-    @Test func withLoudMusicTheRhythmIsOneSecondAndNothingIsMarked() async throws {
+    @Test func withLoudMusicTheAudioIsReadTwiceASecondAndNothingIsMarkedWhileTheWordsChange() async throws {
         let transcriber = PauseTranscriber(), session = session(transcriber)
         var sound = Sound(voice: 0.12, background: 0.06)
-        for second in 1...3 {
-            try await speak(6, &sound, to: session)
-            try await pause(4, &sound, to: session)
-            await waitForCalls(second, transcriber)
-            for _ in 0..<50 { await Task.yield() }
+        for tenth in 1...30 {
+            try await session.append(sound.chunk(tenth % 10 < 6 ? sound.voice : nil))
+            if tenth >= 10, tenth % 5 == 0 { await settle(tenth / 5 - 1, transcriber) }
         }
         let all = try await finish(session)
-        #expect(await transcriber.calls == [16_000, 32_000, 48_000, 48_000])
+        #expect(await transcriber.calls == [16_000, 24_000, 32_000, 40_000, 48_000, 48_000])
         #expect(all.allSatisfy { !$0.endsSegment })
+    }
+
+    private func settle(_ calls: Int, _ transcriber: PauseTranscriber) async {
+        await waitForCalls(calls, transcriber)
+        for _ in 0..<50 { await Task.yield() }
+    }
+
+    /// The music goes on at the same level after the voice stops: only the words tell. First read at 1 s.
+    @Test(arguments: [("Abre as notas.", 15...16), ("Manda um e-mail para", 25...28)])
+    func withLoudMusicThePauseIsWhereTheWordsStandStill(_ text: String, markedAt: ClosedRange<Int>) async throws {
+        let transcriber = FixedTranscriber(text: text)
+        let session = ParakeetSpeechSession(locale: "pt-BR", format: Self.format, providerID: "parakeet-local", inference: transcriber,
+                                            partials: .standard, clock: RecordingClock())
+        let published = Published()
+        let reader = Task { for try await item in session.transcripts where !item.isFinal { await published.add(item.endsSegment) } }
+        var sound = Sound(voice: 0.12, background: 0.06), marks: [Int] = []
+        for tenth in 1...50 {
+            try await session.append(sound.chunk(nil))
+            try await Task.sleep(for: .milliseconds(5))
+            if await published.marks.count(where: { $0 }) > marks.count { marks.append(tenth) }
+        }
+        await session.cancel()
+        try await reader.value
+        #expect(await published.marks == [false, true], "marked once, and music alone does not take it back")
+        #expect(marks.count == 1 && markedAt.contains(marks[0]), "\(marks)")
+        #expect(await transcriber.calls <= 11, "words that stand still are read often for a moment, then once a second")
     }
 
     @Test func aQuietRoomCostsNothing() async throws {

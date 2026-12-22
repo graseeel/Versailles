@@ -344,12 +344,9 @@ struct ShortcutRecoveryTests {
         for _ in 0..<20 { await Task.yield() }
     }
 
-    /// Ends as soon as the condition holds; `signalWaitLimit` is only the ceiling (60 s on CI).
+    /// Ends when the condition holds; only the suite's time limit ends a wait for what never comes.
     private func waitUntil(_ condition: () -> Bool) async {
-        let deadline = ContinuousClock.now.advanced(by: TestEnvironment.signalWaitLimit)
-        while !condition(), ContinuousClock.now < deadline {
-            try? await Task.sleep(for: .milliseconds(2))
-        }
+        await waitWhile(every: .milliseconds(2)) { !condition() }
     }
 
     private func finishes<T: Sendable>(_ task: Task<T, Never>, within limit: Duration) async -> Bool {

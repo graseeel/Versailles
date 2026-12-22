@@ -97,7 +97,8 @@ struct PlayByName: Equatable {
     func isOnScreen(_ snapshot: AccessibilitySnapshot) -> Bool {
         let wanted = Set(Self.terms(query))
         return snapshot.elements.contains { element in
-            [.button, .link, .menuItem, .checkbox].contains(element.role)
+            element.subrole != ScreenElement.floatingPlayerSubrole
+                && [.button, .link, .menuItem, .checkbox].contains(element.role)
                 && [element.title, element.label].compactMap({ $0 }).contains { Set(Self.terms($0)) == wanted }
         }
     }
@@ -127,18 +128,58 @@ struct PlayByName: Equatable {
             .prefix(Self.considered))
     }
 
-    /// The result that carries most of the name, the first of them on a tie; nil when none carries two of its words
-    /// (one, when it has only one).
+    /// The result that carries most of the name; on a tie, one that is no other version nobody asked for (karaoke,
+    /// cover, live), and then the first. Nil when none carries two thirds of the words asked: the model chooses.
     func choice(on snapshot: AccessibilitySnapshot) -> ScreenElement? {
         let terms = Set(Self.terms(query))
         guard !terms.isEmpty else { return nil }
-        var best: (element: ScreenElement, score: Int)?
+        var best: (element: ScreenElement, score: Int, plain: Bool)?
         for item in results(on: snapshot) {
             let score = terms.intersection(Self.terms(item.text)).count
-            if score > (best?.score ?? 0) { best = (item.element, score) }
+            let plain = !isOtherVersion(item.text)
+            if score > best?.score ?? 0 || score == best?.score && plain && best?.plain == false {
+                best = (item.element, score, plain)
+            }
         }
-        guard let best, best.score >= min(2, terms.count) else { return nil }
+        guard let best, best.score * 3 >= terms.count * 2 else { return nil }
         return best.element
+    }
+
+    /// A karaoke, cover or live version, by what its title says, when the name asked for does not say so.
+    private func isOtherVersion(_ title: String) -> Bool {
+        let text = Self.spoken(title), asked = Self.spoken(query)
+        return Self.versionMarks.contains { text.contains(" " + $0 + " ") && !asked.contains(" " + $0 + " ") }
+    }
+
+    // MARK: - After the press
+
+    /// The page's own play button, only while the window in front is still the pressed video's: the same
+    /// application, and a title that is the result's (less its length) followed by the site's name. Never one of
+    /// the floating video window, which plays something else; and only when there is just one.
+    func playButton(
+        on snapshot: AccessibilitySnapshot, pressed video: ScreenElement, in app: AppRef
+    ) -> ScreenElement? {
+        guard snapshot.app == app, isPage(of: video, snapshot.windowTitle) else { return nil }
+        let buttons = ScreenIntentResolver.buttons(in: snapshot.elements, named: ScreenControlVocabulary.play)
+            .filter { button in
+                button.subrole != ScreenElement.floatingPlayerSubrole
+                    && button.frame.map { $0.size.width > 0 && $0.size.height > 0 } == true
+            }
+        return buttons.count == 1 ? buttons[0] : nil
+    }
+
+    private func isPage(of video: ScreenElement, _ windowTitle: String?) -> Bool {
+        // A browser writes the number of unread notices before the title: "(9) …".
+        let title = Self.spoken((windowTitle ?? "").replacingOccurrences(
+            of: #"^\s*\(\d+\+?\)"#, with: "", options: .regularExpression))
+        let words = Self.allWords(LocalTargetWords.visibleText(video) ?? "")
+        return words.indices.contains { last in
+            let rest = words[(last + 1)...].joined(separator: " ")
+            guard rest.isEmpty || rest.range(of: Self.spokenLength, options: .regularExpression) != nil else {
+                return false
+            }
+            return title.hasPrefix(" " + words[...last].joined(separator: " ") + Self.spoken(site))
+        }
     }
 
     /// A list, a mix or a channel by what its title says, unless the name asked for says so too.
@@ -146,7 +187,8 @@ struct PlayByName: Equatable {
         !Self.collectionWords.isDisjoint(with: Set(Self.terms(title)).subtracting(terms))
     }
 
-    /// Reads the results as they arrive: the choice is pressed once a second reading finds it where it was.
+    /// Reads the results as they arrive: the choice is pressed on the second reading in a row that has it, wherever
+    /// the page put it meanwhile.
     struct Watch {
         enum Reading: Equatable {
             case waiting
@@ -155,11 +197,18 @@ struct PlayByName: Equatable {
             case none
         }
 
+        /// Why nothing was chosen so far, for the log: no page of these results, none read on it, none with the
+        /// name, or the choice not yet the same twice.
+        enum Miss: String {
+            case title, empty, nomatch, moving
+        }
+
         /// Readings with the same results and none of them the one asked, before they are taken as all there is.
         static let settledReadings = 4
 
         let request: PlayByName
-        private var last: (label: String, frame: Rect)?
+        private(set) var miss = Miss.empty
+        private var last: String?
         private var others: [String] = []
         private var same = 0
 
@@ -168,18 +217,21 @@ struct PlayByName: Equatable {
         mutating func read(_ snapshot: AccessibilitySnapshot) -> Reading {
             guard request.showsResults(snapshot) else {
                 (last, others, same) = (nil, [], 0)
+                miss = .title
                 return .waiting
             }
-            guard let found = request.choice(on: snapshot), let frame = found.frame else {
+            guard let found = request.choice(on: snapshot) else {
                 last = nil
                 let shown = request.results(on: snapshot).map(\.text)
+                miss = shown.isEmpty ? .empty : .nomatch
                 same = shown == others ? same + 1 : 1
                 others = shown
                 return !shown.isEmpty && same >= Self.settledReadings ? .none : .waiting
             }
             let label = found.title ?? found.label ?? ""
-            defer { last = (label, frame) }
-            return last.map { $0.label == label && $0.frame == frame } == true ? .chosen(found) : .waiting
+            defer { last = label }
+            miss = .moving
+            return last == label ? .chosen(found) : .waiting
         }
     }
 
@@ -215,6 +267,12 @@ struct PlayByName: Equatable {
         "third", "last",
     ]
     private static let endings: Set<String> = ["ai", "mim", "pra", "para", "por", "favor", "please", "agora", "now"]
+    private static let versionMarks = ["karaoke", "cover", "live", "ao vivo"]
+    /// A length said in words and nothing else ("3 minutos e 46 segundos"), as a results page ends its titles.
+    private static let spokenLength: String = {
+        let part = "[0-9]+ (?:hora|horas|minuto|minutos|segundo|segundos|hour|hours|minute|minutes|second|seconds)"
+        return "^" + part + "(?: (?:e |and )?" + part + ")*$"
+    }()
     private static let collectionWords: Set<String> = ["mix", "playlist", "canal", "channel"]
     private static let fillers: Set<String> = ["o", "a", "os", "as", "de", "da", "do", "the", "of", "e", "and"]
 

@@ -32,7 +32,7 @@ private func results(_ titles: [String]) -> AccessibilitySnapshot {
 private let loading = screen("Nova guia", [])
 private let wanted = "Adele - Easy On Me (Oficial) 3 minutos e 46 segundos"
 private let found = results(["Adele - Hello (Clipe) 6 minutos e 7 segundos", wanted])
-private let video = screen("Adele - Easy On Me - YouTube", [
+private let video = screen("(9) Adele - Easy On Me (Oficial) - YouTube", [
     element("play", .button, "AXButton", "Reproduzir atalho do teclado k", Rect(x: 20, y: 828, width: 36, height: 37)),
 ])
 
@@ -142,6 +142,7 @@ private struct Session {
     let executor: FakeStepExecutor
     let speakers = Speakers()
     let overlay = LoopFakeOverlay()
+    let log = Lines()
 
     /// `soundAfter`: how many presses of the video start its sound; 0, none ever does. `moved`: the page moves
     /// before the first press lands.
@@ -169,7 +170,8 @@ private struct Session {
         coordinator = SessionCoordinator(
             dependencies: SessionCoordinator.Dependencies(
                 router: router, gate: FakeStepGate(), executor: executor, observer: observer, voice: FakeVoiceIO(),
-                overlay: overlay, journal: ActionJournal(), eventBus: EventBus(), mediaPlayback: speakers),
+                overlay: overlay, journal: ActionJournal(), eventBus: EventBus(),
+                diagnostics: log.append, mediaPlayback: speakers),
             configuration: SessionCoordinatorConfiguration(interruptedDisplayDuration: .milliseconds(80)),
             timeSource: ShortWaits().source)
     }
@@ -194,6 +196,16 @@ private struct Session {
 
     var errors: [String] {
         get async { await overlay.states.filter { $0.0 == .error }.compactMap(\.1) }
+    }
+}
+
+private final class Lines: @unchecked Sendable {
+    private let lock = NSLock()
+    private var lines: [String] = []
+
+    var all: [String] { lock.withLock { lines } }
+    var append: @Sendable (String) -> Void {
+        { line in self.lock.withLock { self.lines.append(line) } }
     }
 }
 
@@ -249,6 +261,14 @@ struct PlayByNameLoopTests {
         #expect(await session.done == ["open"])
         #expect(await session.router.notes.first == PlayByName.resultsNote)
         #expect(await session.observer.readings == PlayByName.Watch.settledReadings)
+        await session.coordinator.stop()
+    }
+
+    @Test func theLogSaysWhyNothingWasPressed() async {
+        let session = Session([results(["Como tocar piano em casa 3 minutos", "Receita de bolo 5 minutos"])])
+        await session.say()
+        let line = session.log.all.first { $0.hasPrefix("play by name ") }
+        #expect(line == "play by name chosen=no readings=4 reason=nomatch")
         await session.coordinator.stop()
     }
 

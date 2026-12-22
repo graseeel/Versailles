@@ -604,3 +604,16 @@ private func approvedField(frame: Rect = Rect(x: 100, y: 220, width: 120, height
     #expect(AccessibilityRoleMapper.role(rawRole: "AXRadioButton", subrole: nil) == .radio)
     #expect(AccessibilityRoleMapper.role(rawRole: "AXRadioButton") == .radio)
 }
+
+/// A page big enough to spend the whole reading budget on its tree still comes back with the window's name.
+@Test func aTreeThatSpendsTheBudgetLeavesTheWindowItsName() {
+    let clock = ManualNanosecondClock(initialNanoseconds: 1_000)
+    let budget = AccessibilityTimeBudget(limitNanoseconds: 100_000_000, nowNanoseconds: { clock.now })
+    let read = AXAccessibilityReader.nameThenTree(
+        budget: budget,
+        name: { budget.isExhausted() ? nil : "Results - Site" },
+        tree: { clock.advance(by: 200_000_000) })
+    #expect(read.named.title == "Results - Site")
+    #expect(!read.named.cut)
+    #expect(budget.isExhausted())
+}

@@ -129,17 +129,70 @@ struct PlayByNameChoiceTests {
         #expect(one.choice(on: page)?.id.rawValue == "t0")
     }
 
-    @Test func theChoiceWaitsForASecondReadingInTheSamePlace() {
+    /// The second reading that has the choice presses it where it is now, even when the page moved it.
+    @Test func theChoiceIsPressedOnTheSecondGoodReading() {
         var watch = PlayByName.Watch(request)
         let early = Results.results(["Adele - Easy On Me 3 minutos e 45 segundos"])
         let moved = Results.results(["Um resultado que chegou depois 2 minutos", "Adele - Easy On Me 3 minutos e 45 segundos"])
         #expect(watch.read(early) == .waiting)
-        #expect(watch.read(moved) == .waiting)
         guard case let .chosen(element) = watch.read(moved) else {
-            Issue.record("not chosen on the second reading in place")
+            Issue.record("not chosen on the second good reading")
             return
         }
         #expect(element.id.rawValue == "a1")
+    }
+
+    @Test func theWatchSaysWhyNothingWasChosen() {
+        var watch = PlayByName.Watch(request)
+        let good = Results.results(["Adele - Easy On Me 3 minutos e 45 segundos"])
+        var unnamed = good
+        unnamed.windowTitle = nil
+        #expect(watch.miss == .empty)
+        _ = watch.read(unnamed)
+        #expect(watch.miss == .title)
+        _ = watch.read(Results.results([]))
+        #expect(watch.miss == .empty)
+        _ = watch.read(Results.results(["Como tocar piano em casa 3 minutos"]))
+        #expect(watch.miss == .nomatch)
+        _ = watch.read(good)
+        #expect(watch.miss == .moving)
+    }
+
+    @Test func twoThirdsOfTheNameAreAsked() {
+        let other = "Outro assunto qualquer aqui"
+        // Three of the four words are enough; two are not.
+        #expect(request.choice(on: Results.page(["Adele - Easy piano on stage", other]))?.id.rawValue == "t0")
+        #expect(request.choice(on: Results.page(["Adele canta On the Road", other])) == nil)
+    }
+
+    @Test(arguments: ["Adele Easy On Me karaokê", "Adele Easy On Me (Cover)", "Adele Easy On Me ao vivo",
+                      "Adele Easy On Me (Live)"])
+    func onATieAnotherVersionNobodyAskedForLoses(_ other: String) {
+        #expect(request.choice(on: Results.page([other, "Adele - Easy On Me"]))?.id.rawValue == "t1")
+        #expect(request.choice(on: Results.page([other, "Outro assunto qualquer aqui"]))?.id.rawValue == "t0")
+    }
+
+    @Test func theVersionAskedForIsTaken() {
+        let karaoke = PlayByName.read(typed("coloca a música Easy On Me karaokê"), front: browser)!
+        #expect(karaoke.choice(on: Results.page(["Easy On Me karaokê", "Easy On Me"]))?.id.rawValue == "t0")
+    }
+
+    @Test(arguments: [
+        ("(9) Adele - Easy On Me (Oficial) - YouTube", true), ("Adele - Easy On Me (Oficial) - YouTube - Navegador", true),
+        ("Adele - Easy On Me - YouTube", false), ("Outra Adele - Easy On Me (Oficial) - YouTube", false),
+        ("Easy On Me da Adele - YouTube", false), ("", false),
+    ])
+    func thePlayButtonIsOnlyTheOneOfTheVideoPressed(_ title: String, _ own: Bool) {
+        let video = Results.element("a", .link, "Adele - Easy On Me (Oficial) 1 hora, 3 minutos e 46 segundos",
+                                    Rect(x: 10, y: 10, width: 200, height: 24))
+        var button = Results.element("play", .button, "Reproduzir", Rect(x: 20, y: 800, width: 36, height: 37))
+        var page = AccessibilitySnapshot(app: browser, windowTitle: title, elements: [button],
+                                         capturedAt: Date(timeIntervalSince1970: 1))
+        #expect((request.playButton(on: page, pressed: video, in: browser) != nil) == own)
+        #expect(request.playButton(on: page, pressed: video, in: player) == nil)
+        button.subrole = ScreenElement.floatingPlayerSubrole
+        page.elements = [button]
+        #expect(request.playButton(on: page, pressed: video, in: browser) == nil)
     }
 
     /// The titles a results page reads out, each with its length, and no picture in the tree.

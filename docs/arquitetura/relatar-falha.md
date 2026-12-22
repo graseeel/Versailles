@@ -1,5 +1,9 @@
 # Relatar falha: serviço intermediário
 
+> **Atualização:** o serviço existe em [`relay/`](../../relay/README.md). Ficou mais simples do que
+> a proposta abaixo: um servidor Node sem pacotes, limite por endereço de rede (sem identificador
+> por instalação) e uma chave do GitHub que só mexe em Issues. Onde houver diferença, vale o `relay/`.
+
 ## O que já está pronto no app
 
 A parte portátil fica em `Sources/VersaillesRuntime/FailureReporting/`:

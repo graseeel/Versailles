@@ -99,6 +99,8 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
     private let lastList = LastList()
     /// The `round` a speculative planner call reports in the log (`planner call … round=-2`).
     static let speculativeRound = -2
+    /// Tells the time and the date; its clock, zone and language are replaced in tests.
+    var spokenClock = SpokenClock()
     /// Internal clock seam for deterministic timeout tests (no public API change).
     var decisionClock: RouterClock = .continuous
     /// Internal clock seam for the wait on the text model, like `decisionClock` (no public API change).
@@ -292,6 +294,14 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
             metrics.totalDuration = started.duration(to: clock.now)
             return .planned(
                 Self.stream(of: [.control(.answer(PlannerAnswer(text: sum.text, readsScreen: false)))]), metrics: metrics)
+        }
+
+        // So are the time and the date, here or in a place this Mac knows.
+        if fast.route != .ignore, fast.actions.isEmpty, fast.intent == nil, !fast.stop,
+           let told = await clockAnswer(to: transcript) {
+            metrics.totalDuration = started.duration(to: clock.now)
+            return .planned(
+                Self.stream(of: [.control(.answer(PlannerAnswer(text: told, readsScreen: false)))]), metrics: metrics)
         }
 
         // "O segundo", said after a search or a list: the item of the list on screen, or the model's when unsure.
@@ -1449,7 +1459,10 @@ extension TurnRouterEngine: TurnRouter, EarlyRoundPlanning {
             await plannerSpeculation.hear(transcript.text, report: onSpeculation)
             return prepared
         }
-        if let obstacle = draftObstacle(speculation, transcript: transcript, context: context) {
+        var obstacle = draftObstacle(speculation, transcript: transcript, context: context)
+        // What this Mac tells by itself needs no paid draft either.
+        if obstacle == nil, await clockAnswer(to: transcript) != nil { obstacle = .localRoute }
+        if let obstacle {
             await plannerSpeculation.hold(for: obstacle, report: onSpeculation)
             return prepared
         }
@@ -1492,6 +1505,10 @@ extension TurnRouterEngine: TurnRouter, EarlyRoundPlanning {
             )
         }
         return prepared
+    }
+
+    private func clockAnswer(to transcript: Transcript) async -> String? {
+        await spokenClock.answer(transcript.text, locale: transcript.locale, wakeWords: Set(fastPath.config.wakeWordVariants))
     }
 
     private static func asFinal(_ partial: Transcript) -> Transcript {

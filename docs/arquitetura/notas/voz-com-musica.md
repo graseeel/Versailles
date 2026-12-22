@@ -1,4 +1,4 @@
-# Voz com música tocando no próprio Mac (etapa 111)
+# Voz com música tocando no próprio Mac
 
 Com música saindo dos alto-falantes, o microfone do MacBook ouve a música junto com a voz e os pedidos se perdem. O Mac sabe o que está tocando, então o `EchoCanceller` (`Sources/VersaillesMac/Audio/EchoCanceller.swift`) aprende o caminho do alto-falante até o microfone e subtrai a música. Esta etapa traz só essa peça e a bancada; ela ainda não está ligada ao app.
 

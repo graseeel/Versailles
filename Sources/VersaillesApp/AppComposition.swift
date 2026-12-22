@@ -22,9 +22,18 @@ final class AppComposition {
         var timing: @MainActor (LoopTimingEvent) async -> Void
         /// Brings back to the front the app that was there when the test started (the request runs there).
         var restoreFront: (@MainActor () async -> Void)? = nil
+        /// Recorded-audio run: watches what the pill hears.
+        var voice: (@MainActor (any InvocationVoiceControlling) -> any InvocationVoiceControlling)? = nil
+        /// Recorded-audio run: what the pill showed as a failure.
+        var failure: (@MainActor (String) -> Void)? = nil
     }
 
-    private let microphone = EngineAudioInput()
+    /// The device, or the recording of an agent test run: then no device is ever made or opened.
+    private let microphone: any AudioInput
+    private let recordedMicrophone: Bool
+    /// Set only while the agent test mode runs a recording through the shortcut and the pill.
+    private var voiceTest: AgentTestHooks?
+    private var voiceTestObservers: [Task<Void, Never>] = []
     private let permissions = MacPermissionsProvider()
     private let stateChanged: @MainActor (AgentState) -> Void
     private let activated: @MainActor () -> Void
@@ -87,7 +96,14 @@ final class AppComposition {
         installedApplications: installedApplications,
         acceptsInput: { [weak overlay] event, point in
             overlay?.shouldInterrupt(for: event, mouseDown: point) ?? true
-        })
+        },
+        mayOpenStopMicrophone: Self.stopMicrophoneRule(recorded: recordedMicrophone))
+
+    /// A recording needs no permission for the stop-only microphone; the device asks the system as usual.
+    private static func stopMicrophoneRule(recorded: Bool) -> (@Sendable () -> Bool)? {
+        guard recorded else { return nil }
+        return { true }
+    }
 
     private(set) lazy var model = makeModel()
 
@@ -112,7 +128,10 @@ final class AppComposition {
          activated: @escaping @MainActor () -> Void,
          secrets: any SecretStore = KeychainSecretStore(),
          transport: any HTTPTransport = URLSessionTransport(),
-         usesTestKeys: Bool = false) {
+         usesTestKeys: Bool = false,
+         recording: (any AudioInput)? = nil) {
+        self.microphone = recording ?? EngineAudioInput()
+        self.recordedMicrophone = recording != nil
         self.stateChanged = stateChanged
         self.activated = activated
         self.secretStore = secrets
@@ -133,7 +152,8 @@ final class AppComposition {
         switch phase {
         case .pressed:
             let voice = model.state.selectedSpeechEngine != nil && !model.state.skippedSteps.contains(.voice)
-            let canHold = model.ready && model.state.currentStep == .completed && voice && !running && !invoking
+            let configured = voiceTest != nil || (model.ready && model.state.currentStep == .completed)
+            let canHold = configured && voice && !running && !invoking
             guard hold.press(at: now, canHold: canHold) == .open else { return }
             ShortcutTrace.log("hold pressed: opening the pill listening")
             toggleInvocation(holdToTalk: true)
@@ -242,7 +262,8 @@ final class AppComposition {
                     Task { await currentToStop.stop() }
                 }
             }
-            if let missing = await model.missingPermission(voice: opensMicrophone) {
+            // A recording needs no microphone permission: none is read.
+            if voiceTest == nil, let missing = await model.missingPermission(voice: opensMicrophone) {
                 ShortcutTrace.log("invocation stopped: permissions missing permission=\(missing.rawValue)", level: .warning)
                 if holdToTalk { hold.closed() }
                 if opensMicrophone { voiceNotNeeded("permission") }
@@ -265,9 +286,10 @@ final class AppComposition {
                 }
                 let current = try assembly.makeSession(
                     router: router, speech: speech,
-                    synthesis: synthesis ?? AppleTextToSpeechProvider(), silent: model.silent,
+                    synthesis: synthesis ?? AppleTextToSpeechProvider(), silent: model.silent || voiceTest != nil,
                     events: events)
                 currentToStop = current
+                if let voiceTest { await observe(current, events: events, for: voiceTest) }
                 guard let pipeline = await current.invocationVoicePipeline else {
                     ShortcutTrace.log("invocation stopped: session has no voice pipeline", level: .error)
                     showFailure("Não foi possível preparar a escuta.", ticket: ticket)
@@ -280,11 +302,12 @@ final class AppComposition {
                     CalledVoice(await InvocationVoiceAdapter(pipeline: pipeline),
                                 origin: activation == nil ? .shortcut : .wakePhrase)
                 }
+                let watched = voiceTest?.voice?(voice) ?? voice
                 // Called by voice, the person's hands are elsewhere: the pill does not take the keyboard.
                 let spoken = activation != nil && !voiceSkipped
                 let controller = InvocationPanelController(
                     model: invocationModel,
-                    voice: voice,
+                    voice: watched,
                     coordinator: InvocationCoordinatorAdapter(session: current),
                     present: { [weak self] in
                         self?.invocationWindow.show(
@@ -300,8 +323,14 @@ final class AppComposition {
                     announce: { NSAccessibility.post(element: NSApp as Any,
                         notification: .announcementRequested,
                         userInfo: [.announcement: $0, .priority: NSAccessibilityPriorityLevel.high.rawValue]) },
-                    onFailure: { [weak self] in self?.model.notice = $0 },
-                    releaseFocus: { [weak self] in await self?.invocationWindow.releaseFocus() },
+                    onFailure: { [weak self] in
+                        self?.model.notice = $0
+                        self?.voiceTest?.failure?($0)
+                    },
+                    releaseFocus: { [weak self] in
+                        await self?.invocationWindow.releaseFocus()
+                        await self?.voiceTest?.restoreFront?()
+                    },
                     presentForVoice: { [weak self] in
                         self?.invocationWindow.show(
                             focus: false,
@@ -355,6 +384,8 @@ final class AppComposition {
                     guard !Task.isCancelled else { return }
                     await self?.finishInvocation(current)
                 }
+                // The pill remembers the app in front when it opens: the test's app, not Versailles.
+                await voiceTest?.restoreFront?()
                 controller.open(mode: spoken ? .voiceOnly : .unified,
                                 voiceSkippedInOnboarding: voiceSkipped && heard == nil, hold: holdToTalk)
                 if holdToTalk {
@@ -385,6 +416,7 @@ final class AppComposition {
     /// Writes an error in the pill for a moment when no invocation could be opened, and keeps it for Settings.
     private func showFailure(_ message: String, ticket: InvocationGate.Ticket) {
         model.notice = message
+        voiceTest?.failure?(message)
         guard invocationGate.isCurrent(ticket), invocation?.isActive != true else { return }
         invocationModel.showFailure(message)
         invocationWindow.show(onKey: {}, onCancel: { [weak self] in self?.dismissFailure() })
@@ -405,6 +437,9 @@ final class AppComposition {
     }
 
     private func makeRouter() async -> any TurnRouter {
+        if let registry = voiceTest?.registry {
+            return await RoutingServices(registry: registry, applications: installedApplications).makeRouter()
+        }
         if usesTestKeys || ProcessInfo.processInfo.environment["VERSAILLES_AGENT_TEST"] == "1" {
             let selection = await AgentTestProviderConfigSelector.select(
                 hasTestKeys: usesTestKeys, onboardingCompleted: model.state.currentStep == .completed,
@@ -429,22 +464,82 @@ final class AppComposition {
         try? await Task.sleep(for: .seconds(3))
         if model.ready, model.state.currentStep == .completed, model.state.selectedSpeechEngine != nil,
            !model.state.skippedSteps.contains(.voice) {
-            await microphone.prepare(voiceProcessing: VoiceInputSettings.load().reduceNoise)
+            await (microphone as? EngineAudioInput)?.prepare(voiceProcessing: VoiceInputSettings.load().reduceNoise)
         }
         try? await Task.sleep(for: .seconds(12))
         await model.warmSpeechCacheIfNeeded()
     }
 
-    func startInstalledApplications() async {
+    /// `firstScan`: the agent test mode sends its request at once, so it waits for the whole first list.
+    func startInstalledApplications(firstScan limit: Duration? = nil) async {
         await applicationsMonitor.start()
         installedApplications.setMissHandler { [applicationsMonitor] in
             Task { await applicationsMonitor.refresh() }
         }
         let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: .seconds(2))
-        while installedApplications.snapshot().isEmpty && clock.now < deadline {
+        let deadline = clock.now.advanced(by: limit ?? .seconds(2))
+        while clock.now < deadline {
+            let waiting = if limit == nil {
+                installedApplications.snapshot().isEmpty
+            } else {
+                await !applicationsMonitor.hasLoaded
+            }
+            guard waiting else { break }
             try? await Task.sleep(for: .milliseconds(50))
         }
+        guard limit != nil else { return }
+        let loaded = await applicationsMonitor.hasLoaded
+        print("Versailles agent test: installed apps \(loaded ? "listed" : "NOT listed in time, going on") "
+            + "count=\(installedApplications.snapshot().count)")
+    }
+
+    // MARK: - Agent test with a recording
+
+    /// Gets the app ready for a recording. Returns why it cannot run, or `nil`. No microphone or speech
+    /// permission is asked or read.
+    func prepareRecordingTest(_ hooks: AgentTestHooks) async -> String? {
+        if let missing = await model.missingPermission(voice: false) {
+            return VoiceProblem.permissionMissing(missing).message()
+        }
+        guard model.state.selectedSpeechEngine != nil, !model.state.skippedSteps.contains(.voice) else {
+            return "no voice is chosen in this app's settings"
+        }
+        await startInstalledApplications(firstScan: .seconds(10))
+        // Loaded before the recording starts, as in an app that has been open for a while.
+        await model.prewarmVoice()
+        voiceTest = hooks
+        return nil
+    }
+
+    func pressShortcutForTest() { shortcutPhase(.pressed) }
+    func releaseShortcutForTest() { shortcutPhase(.released) }
+
+    var recordingTestIsIdle: Bool { invocation == nil && session == nil && !invocationGate.isPreparing }
+
+    /// Open and only listening: no request running.
+    func recordingTestIsQuiet() async -> Bool {
+        guard let session, invocationModel.phase == .ready || invocationModel.phase == .listening else { return false }
+        let state = await session.state
+        return state == .idle || state == .listening
+    }
+
+    func closeRecordingTestPill() { invocation?.cancel() }
+
+    func interruptRecordingTest() async { await session?.interrupt(source: .ui) }
+
+    func endRecordingTest() async {
+        invocation?.cancel()
+        await (microphone as? AgentTestAudioInput)?.stop()
+        for task in voiceTestObservers { task.cancel() }
+        voiceTestObservers = []
+        voiceTest = nil
+    }
+
+    private func observe(_ current: SessionCoordinator, events: EventBus, for test: AgentTestHooks) async {
+        let observed = await events.subscribe()
+        let timing = await current.subscribeTiming()
+        voiceTestObservers.append(Task { for await event in observed { await test.event(event) } })
+        voiceTestObservers.append(Task { for await event in timing { await test.timing(event) } })
     }
 
     func runInvocationForAgentTest(_ command: String, hooks: AgentTestHooks) async -> Bool {
@@ -460,7 +555,7 @@ final class AppComposition {
             stateChanged(.idle)
         }
         guard await model.hasAccess(voice: false) else { return false }
-        await startInstalledApplications()
+        await startInstalledApplications(firstScan: .seconds(10))
         do {
             let events = EventBus()
             let observed = await events.subscribe()

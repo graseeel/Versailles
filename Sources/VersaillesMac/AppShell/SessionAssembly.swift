@@ -309,6 +309,10 @@ public struct SessionAssembly: Sendable {
     /// in-memory store in tests (so no test reads the machine's settings).
     let confirmationPreferences: any ConfirmationPreferencesStore
 
+    /// Replaces the microphone-permission question of the stop-only microphone when the audio does not come
+    /// from a device (agent test mode with a recording).
+    let mayOpenStopMicrophone: (@Sendable () -> Bool)?
+
     public init(screen: any ScreenSource, accessibility: any AccessibilityReader,
                 input: any InputDriver, applications: any ApplicationController,
                 microphone: any AudioInput, speakers: any AudioOutput, overlay: any Overlay,
@@ -316,7 +320,9 @@ public struct SessionAssembly: Sendable {
                 gateEnrichment: any StepGateContextEnrichmentProvider = SessionGateEnrichment(),
                 installedApplications: (any FastPathApplicationResolving)? = nil,
                 acceptsInput: @escaping @MainActor @Sendable (UserInputEvent, Point?) -> Bool = { _, _ in true },
-                confirmationPreferences: any ConfirmationPreferencesStore = UserDefaultsConfirmationPreferencesStore()) {
+                confirmationPreferences: any ConfirmationPreferencesStore = UserDefaultsConfirmationPreferencesStore(),
+                mayOpenStopMicrophone: (@Sendable () -> Bool)? = nil) {
+        self.mayOpenStopMicrophone = mayOpenStopMicrophone
         self.confirmationPreferences = confirmationPreferences
         let selected = observer ?? ScreenObserver(accessibilityReader: accessibility, screenSource: screen,
             configuration: .init(ownProcessID: ShellIdentity.pid, ownBundleIdentifiers: ShellIdentity.bundles))
@@ -357,7 +363,7 @@ public struct SessionAssembly: Sendable {
         // whatever recognizer the person chose for requests. It never asks for the microphone permission.
         let stopListener = StopOnlyListener(
             audioInput: microphone, recognizer: (speech as? AppleSpeechProvider) ?? AppleSpeechProvider(),
-            mayOpenMicrophone: { AVCaptureDevice.authorizationStatus(for: .audio) == .authorized },
+            mayOpenMicrophone: mayOpenStopMicrophone ?? { AVCaptureDevice.authorizationStatus(for: .audio) == .authorized },
             diagnostics: { ShortcutTrace.log($0) })
         return SessionCoordinator(dependencies: .init(router: router, gate: makeGate(), executor: executor,
             observer: observer, voice: voice, overlay: overlay, journal: journal, eventBus: events,

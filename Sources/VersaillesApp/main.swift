@@ -44,7 +44,7 @@ if let code = KeychainHandoff.runIfRequested(arguments: CommandLine.arguments) {
 // is created because AppKit reads the default while it sets up exception handling.
 UserDefaults.standard.register(defaults: ["NSApplicationCrashOnExceptions": true])
 
-// One-shot agent test mode: only with VERSAILLES_AGENT_TEST=1 and both --agent-test-* arguments.
+// One-shot agent test mode: only with VERSAILLES_AGENT_TEST=1, --agent-test-report and a command or a recording.
 // Redirect the logs before anything prints, so the report's log.txt is complete.
 let agentTest = AgentTestOptions.parse(arguments: CommandLine.arguments,
                                        environment: ProcessInfo.processInfo.environment)

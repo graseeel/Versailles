@@ -15,6 +15,8 @@ public actor InstalledApplicationsMonitor {
     private var generation: UInt64 = 0
     private var lastRefresh: ContinuousClock.Instant?
     public private(set) var lastError: String?
+    /// Whether a scan has already filled the catalog (agent test mode waits for it before its request).
+    public private(set) var hasLoaded = false
     public var isRunning: Bool { updateTask != nil }
 
     public init(
@@ -81,6 +83,7 @@ public actor InstalledApplicationsMonitor {
     private func publish(_ apps: [InstalledApp], generation: UInt64) {
         guard generation == self.generation, !Task.isCancelled else { return }
         catalog.replaceApps(apps)
+        hasLoaded = true
         lastError = nil
     }
 

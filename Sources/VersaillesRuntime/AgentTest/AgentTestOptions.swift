@@ -3,10 +3,11 @@ import VersaillesCore
 
 /// Launch options for the one-shot agent test mode.
 ///
-/// The mode is active only when `VERSAILLES_AGENT_TEST=1` is in the environment *and* both
-/// `--agent-test-command` and `--agent-test-report` are on the command line. Anything less leaves
-/// the app unchanged. The mode never listens on a port or socket: it runs one typed command,
-/// writes a report and quits.
+/// The mode is active only when `VERSAILLES_AGENT_TEST=1` is in the environment *and*
+/// `--agent-test-report` is on the command line with one of `--agent-test-command` or
+/// `--agent-test-audio`. Anything less leaves the app unchanged. The mode never listens on a port or
+/// socket: it runs one typed command (or one recording in the microphone's place), writes a report
+/// and quits.
 public struct AgentTestOptions: Hashable, Sendable {
     public static let environmentFlag = "VERSAILLES_AGENT_TEST"
     public static let providerVariable = "VERSAILLES_AGENT_TEST_PROVIDER"
@@ -14,6 +15,10 @@ public struct AgentTestOptions: Hashable, Sendable {
     public static let commandFlag = "--agent-test-command"
     public static let reportFlag = "--agent-test-report"
     public static let keysFlag = "--agent-test-keys"
+    public static let audioFlag = "--agent-test-audio"
+    public static let audioModeFlag = "--agent-test-audio-mode"
+    public static let releaseAfterFlag = "--agent-test-release-after"
+    public static let maximumReleaseAfterMs = 60_000
     public static let defaultTimeout: Duration = .seconds(60)
     public static let maximumTimeout: Duration = .seconds(600)
 
@@ -28,9 +33,13 @@ public struct AgentTestOptions: Hashable, Sendable {
     /// Load `VERSAILLES_*` keys from `~/.config/versailles/keys.env` into an in-memory overlay.
     public var loadKeys: Bool
 
+    /// A recording that takes the microphone's place; `command` is then empty.
+    public var audio: AgentTestAudioOptions?
+
     public init(command: String, reportDirectory: URL, providerScript: URL? = nil,
                 timeout: Duration = AgentTestOptions.defaultTimeout,
-                loadKeys: Bool = false) {
+                loadKeys: Bool = false, audio: AgentTestAudioOptions? = nil) {
+        self.audio = audio
         self.command = command
         self.reportDirectory = reportDirectory
         self.providerScript = providerScript
@@ -52,6 +61,8 @@ public struct AgentTestOptions: Hashable, Sendable {
         var command: String?
         var report: String?
         var loadKeys = false
+        var audioValues: [String: String] = [:]
+        let audioFlags = [audioFlag, audioModeFlag, releaseAfterFlag]
         var index = 1
         while index < arguments.count {
             let argument = arguments[index]
@@ -61,13 +72,16 @@ public struct AgentTestOptions: Hashable, Sendable {
                 index += 1
                 continue
             }
-            guard argument == commandFlag || argument == reportFlag else {
+            guard argument == commandFlag || argument == reportFlag || audioFlags.contains(argument) else {
                 index += 1
                 continue
             }
             guard index + 1 < arguments.count else { return .invalid("\(argument) needs a value") }
             let value = arguments[index + 1]
-            if argument == commandFlag {
+            if audioFlags.contains(argument) {
+                guard audioValues[argument] == nil else { return .invalid("\(argument) given twice") }
+                audioValues[argument] = value
+            } else if argument == commandFlag {
                 guard command == nil else { return .invalid("\(argument) given twice") }
                 command = value
             } else {
@@ -76,10 +90,36 @@ public struct AgentTestOptions: Hashable, Sendable {
             }
             index += 2
         }
-        guard let command, let report else { return .disabled }
+        let audioPath = audioValues[audioFlag]
+        guard let report, command != nil || audioPath != nil else { return .disabled }
+        guard command == nil || audioPath == nil else {
+            return .invalid("give \(commandFlag) or \(audioFlag), not both")
+        }
+        guard audioPath != nil || audioValues.isEmpty else {
+            return .invalid("\(audioModeFlag) and \(releaseAfterFlag) need \(audioFlag)")
+        }
 
-        let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return .invalid("\(commandFlag) is empty") }
+        let trimmed = (command ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard audioPath != nil || !trimmed.isEmpty else { return .invalid("\(commandFlag) is empty") }
+
+        var audio: AgentTestAudioOptions?
+        if let audioPath {
+            guard audioPath.hasPrefix("/") else { return .invalid("\(audioFlag) must be an absolute path") }
+            let rawMode = audioValues[audioModeFlag] ?? AgentTestAudioMode.hold.rawValue
+            guard let mode = AgentTestAudioMode(rawValue: rawMode) else {
+                return .invalid("\(audioModeFlag) must be hold or open")
+            }
+            var releaseAfter = 0
+            if let raw = audioValues[releaseAfterFlag] {
+                guard mode == .hold else { return .invalid("\(releaseAfterFlag) only applies to hold") }
+                guard let value = Int(raw), (0...maximumReleaseAfterMs).contains(value) else {
+                    return .invalid("\(releaseAfterFlag) must be whole milliseconds between 0 and 60000")
+                }
+                releaseAfter = value
+            }
+            audio = AgentTestAudioOptions(file: URL(fileURLWithPath: audioPath), mode: mode,
+                                          releaseAfter: .milliseconds(releaseAfter))
+        }
         let reportURL: URL
         do {
             reportURL = try validateReportPath(report)
@@ -104,7 +144,7 @@ public struct AgentTestOptions: Hashable, Sendable {
         return .enabled(AgentTestOptions(command: trimmed,
                                          reportDirectory: reportURL,
                                          providerScript: script, timeout: timeout,
-                                         loadKeys: loadKeys))
+                                         loadKeys: loadKeys, audio: audio))
     }
 
     /// Pure syntactic validation for a report directory path.

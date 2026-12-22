@@ -317,8 +317,17 @@ public protocol DetailedObserver: Observer {
     func currentDetailedObservation() async throws -> ScreenObservation
     /// Invalidates the current generation, waits for settlement and returns a detailed observation.
     func reobserveDetailed(after action: Action) async throws -> ScreenObservation
+    /// The same; without the picture when nothing says a model will look at this screen. The next `currentObservation`
+    /// then reads the screen again, with it.
+    func reobserveDetailed(after action: Action, picture: Bool) async throws -> ScreenObservation
     /// Emits measurements intended for the latency bench.
     func measurementEvents() async -> AsyncStream<ObservationMeasurement>
+}
+
+extension DetailedObserver {
+    public func reobserveDetailed(after action: Action, picture: Bool) async throws -> ScreenObservation {
+        try await reobserveDetailed(after: action)
+    }
 }
 
 /// Recoverable errors produced by generation-aware element validation.

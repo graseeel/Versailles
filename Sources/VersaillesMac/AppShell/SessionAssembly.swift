@@ -145,6 +145,10 @@ struct InvokedRouter: TurnRouter, InvocationFastPathProviding, DirectTextWriting
         engine.settles(transcript, on: snapshot, context: context)
     }
 
+    func needsNoModel(_ transcript: Transcript, on snapshot: AccessibilitySnapshot, context: RoutingContext) -> Bool {
+        engine.needsNoModel(transcript, on: snapshot, context: context)
+    }
+
     /// Direct writing uses the planner's own split and text model, fallback and limits included.
     private var writer: DirectTextWriter {
         DirectTextWriter(fastPath: engine.fastPath, generator: engine.generator,

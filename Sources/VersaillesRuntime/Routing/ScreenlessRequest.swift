@@ -14,6 +14,9 @@ public enum ScreenNeed: Sendable, Equatable {
     /// controls are read without the texts around them and without the picture, and the whole screen only if that one is
     /// not clearly there (`ScreenlessRouting.settles`).
     case controls
+    /// An item by its place in a list, a search that names no site, or words the local grammar reads by itself: the whole tree may settle it, and only
+    /// a model would look at the picture (`ScreenlessRouting.needsNoModel`).
+    case tree
     /// Everything else, and whatever is in doubt.
     case wholeScreen
 }
@@ -53,9 +56,12 @@ public protocol ScreenlessRouting: Sendable {
     func screenNeed(_ transcript: Transcript, context: RoutingContext) -> ScreenNeed
     /// Whether the controls in `snapshot` hold the one the words name, with nothing left to choose or to guess.
     func settles(_ transcript: Transcript, on snapshot: AccessibilitySnapshot, context: RoutingContext) -> Bool
+    /// Whether the request is decided on the whole tree in `snapshot` without asking a model.
+    func needsNoModel(_ transcript: Transcript, on snapshot: AccessibilitySnapshot, context: RoutingContext) -> Bool
 }
 
 extension ScreenlessRouting {
+    public func needsNoModel(_ transcript: Transcript, on snapshot: AccessibilitySnapshot, context: RoutingContext) -> Bool { false }
     public func settles(_ transcript: Transcript, on snapshot: AccessibilitySnapshot, context: RoutingContext) -> Bool { false }
 
     public func needsNoScreen(_ transcript: Transcript, context: RoutingContext) -> Bool {
@@ -106,7 +112,7 @@ enum ScreenlessRequest {
         case .nothing: true
         case .browserInFront: showsABrowser(glance)
         case let .navigation(navigation): allows(navigation, on: glance)
-        case .controls, .wholeScreen: false
+        case .controls, .tree, .wholeScreen: false
         }
     }
 
@@ -181,6 +187,35 @@ enum ScreenlessRequest {
 
 extension TurnRouterEngine: ScreenlessRouting {
     public func screenNeed(_ transcript: Transcript, context: RoutingContext) -> ScreenNeed {
+        let need = lightestNeed(transcript, context: context)
+        guard need == .wholeScreen else { return need }
+        if OrdinalReference.parse(transcript.text) != nil || fastPath.webSearchQuery(in: transcript) != nil { return .tree }
+        let decision = fastPath.evaluate(
+            transcript: transcript, sessionOpen: context.sessionOpen, snapshot: nil,
+            lastActionLine: RouterSessionContext(context).lastActionLine)
+        return decision.route == .local && decision.clarification == nil && !decision.stop ? .tree : .wholeScreen
+    }
+
+    public func needsNoModel(_ transcript: Transcript, on snapshot: AccessibilitySnapshot, context: RoutingContext) -> Bool {
+        if let need = PlayerControls.need(of: transcript), PlayerControls.isMissing(need, in: snapshot) { return false }
+        let decision = fastPath.evaluate(
+            transcript: transcript, sessionOpen: context.sessionOpen, snapshot: snapshot,
+            lastActionLine: RouterSessionContext(context).lastActionLine)
+        guard decision.clarification == nil, !decision.stop else { return false }
+        if decision.route == .local {
+            guard let intent = decision.intent, decision.actions.isEmpty else { return !decision.actions.isEmpty }
+            // As `screenIntentDecision` asks it.
+            guard case let .actions(actions) = ScreenIntentResolver().resolve(
+                intent, on: snapshot, audioPlaying: context.audioPlaying,
+                namesWhatIsHeard: fastPath.namesWhatIsHeard(transcript),
+                namesTheMedia: fastPath.namesTheMedia(transcript)) else { return false }
+            return !actions.isEmpty
+        }
+        return [.planner, .decision].contains(decision.route) && decision.actions.isEmpty
+            && localScreenSteps(transcript, on: snapshot, generation: nil) != nil
+    }
+
+    private func lightestNeed(_ transcript: Transcript, context: RoutingContext) -> ScreenNeed {
         // Without a snapshot: an answer that needs one is no answer here.
         let decision = fastPath.evaluate(
             transcript: transcript, sessionOpen: context.sessionOpen, snapshot: nil,

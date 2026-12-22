@@ -458,7 +458,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
     }
 
     /// The steps of a request that needs no model: an ordinal the screen settles, or a search that names no site.
-    private func localScreenSteps(
+    func localScreenSteps(
         _ transcript: Transcript, on snapshot: AccessibilitySnapshot?, generation: UInt64?
     ) -> [ActionStep]? {
         if let query = fastPath.webSearchQuery(in: transcript),

@@ -30,6 +30,42 @@ struct RequestedActionGateTests {
             asksBefore: defaults, requestText: request).verdict
     }
 
+    // MARK: The person named the button
+
+    @Test("a button the person names and tells to press runs without a question", arguments: [
+        ("clica em enviar", "Enviar"), ("aperta o botão enviar", "Enviar"), ("toca em enviar", "Enviar"), ("clique no botão Enviar, por favor", "Enviar"),
+        ("clica em enviar agora", "Enviar"), ("clica em enviar no e-mail da Ana", "Enviar"), ("escreve oi e clica em enviar", "Enviar"),
+        ("press send", "Send"), ("click the send button", "Send"), ("clica em publicar", "Publicar"),
+        ("clica em comprar agora", "Comprar agora"), ("aperta comprar", "Comprar"), ("clica em finalizar compra", "Finalizar compra"),
+        ("clica em apagar", "Apagar"), ("aperta excluir", "Excluir"), ("clica em responder a todos", "Responder a todos"),
+    ])
+    func namedButton(_ example: (request: String, title: String)) throws {
+        let button = element(.button, "AXButton", example.title, app: browser)
+        #expect(try verdict("click @e1", app: browser, element: button, web: true, request: example.request) == .allow)
+    }
+
+    @Test("another button, a longer name, a denial, a delay or a question is no request for that button", arguments: [
+        ("clica em baixar relatório", "Apagar relatório"), ("clica em exportar projeto", "Excluir projeto"), ("clica em enviar", "Enviar para todos"),
+        ("não clica em enviar", "Enviar"), ("escreve oi mas não clica em enviar", "Enviar"), ("clica em enviar amanhã", "Enviar"),
+        ("clica em enviar só se eu mandar", "Enviar"), ("clica em enviar, não, deixa pra lá", "Enviar"),
+        ("acha o botão de enviar", "Enviar"), ("onde eu clico pra enviar?", "Enviar"), ("como clicar em enviar", "Enviar"),
+        ("clica em comprar", "Comprar agora com 1 clique"), ("clica no link", "Comprar agora"), ("clica nesse botão", "Enviar"),
+    ])
+    func notTheNamedButton(_ example: (request: String, title: String)) throws {
+        let button = element(.button, "AXButton", example.title, app: browser)
+        #expect(try verdict("click @e1", app: browser, element: button, web: true, request: example.request) == .confirm)
+    }
+
+    @Test("deleting for good asks, also when its button is named", arguments: [
+        ("clica em excluir permanentemente", "Excluir permanentemente"), ("clica em esvaziar lixo", "Esvaziar Lixo"),
+        ("clica em apagar para sempre", "Apagar para sempre"), ("click delete permanently", "Delete permanently"),
+        ("clica em excluir conta", "Excluir conta"),
+    ])
+    func namedPermanentDeletion(_ example: (request: String, title: String)) throws {
+        let button = element(.button, "AXButton", example.title, app: browser)
+        #expect(try verdict("click @e1", app: browser, element: button, web: true, request: example.request) == .confirm)
+    }
+
     // MARK: Sent, published or bought without being asked
 
     @Test("a button that buys, in the imperative stores use, asks when nobody asked to buy", arguments: [

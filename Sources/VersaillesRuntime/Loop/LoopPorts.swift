@@ -291,6 +291,8 @@ public struct StepGateContext: Sendable {
     public var speaker: RequestSpeaker
     /// The enrichment's web-page signal (`StepGateContextEnrichment.isWebPage`).
     public var isWebPage: Bool
+    /// The application in front is the one this request opened (`SessionCoordinator`, never the model).
+    public var frontApplicationWasOpenedByThisRequest = false
     /// Legacy surface hints (default `false`). The coordinator never sets them; the official
     /// `SafetyStepGate` ORs them conservatively with its own raw-fact derivation. Kept so the
     /// official gate compiles against this port until Runtime/Safety drops the legacy path.

@@ -49,6 +49,8 @@ public struct SafetyStepGateInput: Sendable {
     public var speaker: RequestSpeaker
     /// The enrichment's web-page signal: fields there count as connected even without an address.
     public var isWebPage: Bool
+    /// `StepGateContext.frontApplicationWasOpenedByThisRequest`.
+    public var frontApplicationWasOpenedByThisRequest = false
 
     public init(
         snapshot: AccessibilitySnapshot? = nil,
@@ -176,7 +178,7 @@ public struct SafetyStepGate: StepGate {
             containsScreenReadText: context.containsScreenReadText,
             screenTextSource: context.screenTextSource
         )
-        let input = SafetyStepGateInput(
+        var input = SafetyStepGateInput(
             snapshot: context.snapshot,
             observationMetadata: metadata,
             focusedApp: context.focusedApp,
@@ -202,6 +204,7 @@ public struct SafetyStepGate: StepGate {
             speaker: context.speaker,
             isWebPage: context.isWebPage
         )
+        input.frontApplicationWasOpenedByThisRequest = context.frontApplicationWasOpenedByThisRequest
         return await evaluate(step: step, input: input)
     }
 
@@ -320,7 +323,7 @@ public struct SafetyStepGate: StepGate {
         let isPasswordManagerSurface = SurfaceClassifier.isPasswordManagerSurface(app: elementOwner)
             || SurfaceClassifier.isPasswordManagerSurface(app: surfaceApp)
 
-        let target = TargetContext(
+        var target = TargetContext(
             app: elementOwner ?? surfaceApp,
             windowTitle: input.snapshot?.windowTitle,
             url: targetURL,
@@ -337,6 +340,7 @@ public struct SafetyStepGate: StepGate {
             focusedElementFrame: focusedElementFrame,
             isWebPage: input.isWebPage
         )
+        target.wasOpenedByThisRequest = input.frontApplicationWasOpenedByThisRequest
         let safetyContext = SafetyContext(
             target: target,
             clipboard: input.clipboard,

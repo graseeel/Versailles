@@ -189,6 +189,15 @@ struct SettleAfterActionTests {
         #expect(!settled(screen("42%"), key), "so does a percentage")
     }
 
+    @Test("a sentence may only say that the work began, or change by itself", arguments: [
+        ("Pronto", "Carregando…"), ("Pronto", "Loading…"), ("Pronto", "Atualizando 3 itens"),
+        ("12 não lidas", "13 não lidas"), ("há 1 min", "há 2 min"),
+    ])
+    func aSentenceIsNotTheEffect(before: String, after: String) throws {
+        let key = try #require(Action(line: "press 7"))
+        #expect(!ScreenObserver.showsSettledChange(from: screen(before), to: screen(after), after: key))
+    }
+
     @Test("a selection, a search or a press on a row announce content that is still coming")
     func contentStillToCome() throws {
         func snapshot(_ element: ScreenElement) -> AccessibilitySnapshot {
@@ -243,7 +252,7 @@ struct SettleAfterActionTests {
 
     @Test("the log says what the wait heard and found, with fixed values only")
     func logOfTheWait() async throws {
-        let stage = try await Stage.make()
+        let stage = try await Stage.patient()
         await stage.observer.listenBeforeAction()
         stage.show(screen("7"))
         try await stage.signalDuringAction()
@@ -354,14 +363,14 @@ struct SettleAfterActionTests {
     func logLine() async throws {
         let stage = try await Stage.patient()
         await stage.observer.listenBeforeAction()
-        stage.show(screen("segredo"))
+        stage.show(screen("987654321"))
         try await stage.signalDuringAction()
         let observation = try await stage.reobserve()
         let line = SettleListening.logLine(.press(try KeyCombo(key: "7")), observation.measurement)
         #expect(line.hasPrefix("settle action="), "\(line)")
         #expect(line.contains("end=heardDuringAction settleMs="), "\(line)")
         #expect(line.contains(" readMs="), "\(line)")
-        #expect(!line.contains("segredo"))
+        #expect(!line.contains("987654321"))
         await stage.observer.stop()
     }
 }

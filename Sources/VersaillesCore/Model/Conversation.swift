@@ -34,6 +34,9 @@ public struct Transcript: Hashable, Codable, Sendable {
     /// A partial published because the person stopped talking: the words so far are a whole stretch, and the planner
     /// may start on them at once. False when the recognizer does not say.
     public var endsSegment: Bool
+    /// These words hold what the turn just before already did, because it ran while they were still being said ("pausa a
+    /// música", then "… quando acabar"): the request is whole, and that part is not done again.
+    public var continuesLastAction = false
 
     /// `origin`: when not given, the keyboard provider's text is typed and anything else is overheard speech.
     public init(
@@ -77,7 +80,7 @@ public struct Transcript: Hashable, Codable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, text, isFinal, locale, confidence, startedAt, updatedAt, providerID, mentionedApplications, origin
-        case conversation, endsSegment
+        case conversation, endsSegment, continuesLastAction
     }
 
     public init(from decoder: any Decoder) throws {
@@ -92,6 +95,7 @@ public struct Transcript: Hashable, Codable, Sendable {
         providerID = try container.decode(String.self, forKey: .providerID)
         mentionedApplications = try container.decodeIfPresent([MentionedApplication].self, forKey: .mentionedApplications) ?? []
         endsSegment = try container.decodeIfPresent(Bool.self, forKey: .endsSegment) ?? false
+        continuesLastAction = try container.decodeIfPresent(Bool.self, forKey: .continuesLastAction) ?? false
         origin = try container.decodeIfPresent(RequestOrigin.self, forKey: .origin)
             ?? Self.defaultOrigin(providerID: providerID)
         conversation = try container.decodeIfPresent(ConversationSound.self, forKey: .conversation)
@@ -115,6 +119,7 @@ public struct Transcript: Hashable, Codable, Sendable {
         }
         try container.encodeIfPresent(conversation, forKey: .conversation)
         if endsSegment { try container.encode(endsSegment, forKey: .endsSegment) }
+        if continuesLastAction { try container.encode(true, forKey: .continuesLastAction) }
     }
 }
 

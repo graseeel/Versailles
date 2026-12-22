@@ -19,7 +19,7 @@ struct PlaybackRequestTests {
     @Test("Verbs that ask to play, in Portuguese and English", arguments: [
         "toca Hello da Adele", "coloca a música Easy On Me da Adele", "bota um vídeo de gatos",
         "põe pra tocar Garota de Ipanema", "play Bohemian Rhapsody", "put on some music",
-        "entra no youtube e coloca um clipe",
+        "entra no youtube e coloca um clipe", "coloca essa música no Spotify", "bota um vídeo de gatos no YouTube",
     ])
     func asksToPlay(_ text: String) {
         #expect(PlaybackRequest.asks(text, opened: []))
@@ -29,6 +29,11 @@ struct PlaybackRequestTests {
         "toca no botão de enviar", "coloca o volume no máximo", "coloca o vídeo em tela cheia",
         "pesquisa músicas da Adele", "pesquisa como tocar violão", "coloca reunião no assunto",
         "search how to play guitar",
+        // Putting it somewhere is done when it is there.
+        "coloca o vídeo na pasta Viagem", "coloca essa música na playlist Treino", "bota o vídeo na lixeira",
+        "coloca o filme na lista de compras", "põe o nome do álbum na planilha", "coloque um vídeo no slide 3",
+        // A tap.
+        "toque duas vezes na foto", "toca o botão enviar",
     ])
     func doesNotAskToPlay(_ text: String) {
         #expect(!PlaybackRequest.asks(text, opened: []))

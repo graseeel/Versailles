@@ -6,7 +6,7 @@ import VersaillesPlatform
 
 /// A local plan does not stop to read the screen between steps that need no element of it, and ends before reading
 /// what its last step did.
-@Suite("Chained steps")
+@Suite("Chained steps", .timeLimit(.minutes(1)))
 struct ChainedStepsTests {
     private static let notes = LoopTestFixtures.sampleApp
     private static let open = LoopTestFixtures.step(.openApplication(name: "Notes"), origin: .fastPath)
@@ -92,6 +92,16 @@ struct ChainedStepsTests {
         await harness.coordinator.stop()
     }
 
+    @Test func anApplicationThatDoesNotGetReadyIsReadInFull() async {
+        let observer = FakeObserver()
+        await observer.answerReadiness { _ in .notReady }
+        let harness = Self.harness([Self.open, Self.press("n")], observer: observer)
+        await run(harness)
+        #expect(await harness.executor.executedSteps.count == 2)
+        #expect(await observer.reobserveActions.first == Self.open.action)
+        await harness.coordinator.stop()
+    }
+
     @Test func theRequestEndsBeforeTheLastReadingComes() async {
         let observer = FakeObserver()
         let reading = LoopLatch()
@@ -117,20 +127,19 @@ struct ChainedStepsTests {
         await harness.coordinator.stop()
     }
 
-    @Test func aNewRequestStartsAtOnceAndDropsTheOldReading() async {
+    @Test func aNewRequestWaitsForThatReadingInsteadOfTheScreenBeforeIt() async {
         let observer = FakeObserver()
         let reading = LoopLatch()
-        await observer.holdReobserve(on: reading, thenThrow: VersaillesError.providerUnavailable("down"))
+        await observer.holdReobserve(on: reading)
         let harness = Self.harness([Self.press("n")], observer: observer)
         await run(harness)
         #expect(await reading.waitUntilEntered())
-        await run(harness)
-        #expect(await harness.executor.executedSteps.count == 2)
+        let second = Task { await run(harness) }
+        #expect(await waitUntil { await harness.coordinator.state == .thinking })
+        #expect(await harness.executor.executedSteps.count == 1)
         await reading.open()
-        // The second request's own reading may fail; the first one's never speaks.
-        #expect(await waitUntil {
-            await harness.overlay.states.filter { $0.0 == .error }.count == 1
-        })
+        await second.value
+        #expect(await harness.executor.executedSteps.count == 2)
         await harness.coordinator.stop()
     }
 

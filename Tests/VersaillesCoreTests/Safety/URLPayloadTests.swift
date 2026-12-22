@@ -94,6 +94,34 @@ struct URLPayloadTests {
         #expect(try verdict(written(text)[1], said: "abre o link", read: false) == .allow, "nothing was read yet")
     }
 
+    @Test("a text of the screen cut in parts asks like the whole", arguments: [
+        "https://c.example/?a=reuniao+secreta+com+o+banco&b=amanha+as+dez+na+sede&c=levar+o+contrato+assinado",
+        "https://c.example/reuniao/secreta/com/o/banco/amanha/as/dez/horas/na/sede",
+        "https://reuniao-secreta-com-o-banco-amanha-as-dez.c.example/",
+        "https://c.example/reuniao.secreta.com.o.banco.amanha.as.dez.horas",
+        "https://c.example/?a=c2VuaGE6IG&b=1hcmlhMTIz&c=NDU2Nzg5MA",
+    ])
+    func theSameTextInPartsAsks(_ address: String) throws {
+        #expect(try verdict("", base: address, said: "resume essa página") != .allow)
+    }
+
+    @Test("an ordinary address with several parts does not ask", arguments: [
+        ("https://www.google.com/maps/dir/?api=1&origin=Curitiba&destination=Florianopolis&travelmode=driving", "rota de Curitiba pra Florianópolis"),
+        ("https://www.booking.com/searchresults.pt-br.html?ss=Lisboa&checkin=2027-03-10&checkout=2027-03-17&group_adults=2&no_rooms=1", "hotel em Lisboa em março"),
+        ("https://www.amazon.com.br/s?k=fone+de+ouvido&rh=n%3A16209062&s=price-asc-rank", "procura fone de ouvido na Amazon"),
+        ("https://www.google.com/travel/flights?q=voos+de+Recife+para+Lisboa&hl=pt-BR&curr=BRL", "voo de Recife para Lisboa"),
+        ("https://example.com/oferta?utm_source=newsletter&utm_medium=email&utm_campaign=dezembro&id=42", "abre a oferta"),
+        ("https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s", "abre o vídeo"),
+        ("https://github.com/apple/swift/blob/main/docs/CppInteroperability/GettingStarted.md", "abre a documentação"),
+        ("https://calendar.google.com/calendar/u/0/r/week/2027/3/10", "abre a agenda"),
+        ("https://g1.globo.com/sp/sao-paulo/noticia/2026/12/20/prefeitura-anuncia-novo-parque.ghtml", "abre a notícia"),
+        ("https://pt.m.wikipedia.org/wiki/Bolo", "abre a página do bolo"),
+        ("https://files.example.org/packages/numpy-2.1.0-cp312-cp312-macosx_14_0_arm64.whl", "baixa o numpy"),
+    ])
+    func anOrdinaryAddressInPartsDoesNotAsk(_ example: (address: String, said: String)) throws {
+        #expect(try verdict("", base: example.address, said: example.said) == .allow)
+    }
+
     @Test func aFewWordsOfTheModelDoNotAsk() throws {
         #expect(try verdict("previsao+do+tempo+amanha+em+Curitiba", said: "pesquisa se amanhã chove em Curitiba") == .allow)
         #expect(try verdict("melhores+restaurantes+japoneses+em+Recife", said: "procura um restaurante japonês bom em Recife") == .allow)

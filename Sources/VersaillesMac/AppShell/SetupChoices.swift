@@ -116,6 +116,9 @@ struct VoiceChoices: View {
         Toggle(appText("Modo silencioso · desativar respostas faladas", "Silent mode · turn off spoken replies"),
                isOn: Binding(get: { model.silent }, set: model.mute))
             .accessibilityLabel(appText("Modo silencioso", "Silent mode")).disabled(model.busy)
+        if !onboarding {
+            ReduceNoiseRow(isOn: model.reduceNoise, disabled: model.busy, onChange: model.setReduceNoise)
+        }
     }
 }
 

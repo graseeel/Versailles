@@ -38,6 +38,8 @@ A medição usou limiar fixo de 0,02 RMS (−34 dBFS). Depois dela o código gan
 
 Medimos: com ele ligado, os outros apps recebem o microfone cerca de 27 dB mais baixo enquanto o Versailles está aberto. Acontece mesmo sem escutar, porque o motor de áudio fica preparado para o próximo atalho. É um defeito conhecido do macOS ([WebKit 294623](https://bugs.webkit.org/show_bug.cgi?id=294623), [Mozilla 1922313](https://bugzilla.mozilla.org/show_bug.cgi?id=1922313)). No uso real com a opção desligada, o reconhecimento funcionou bem.
 
+A opção fica em Ajustes › Voz e vale na hora: o motor preparado é trocado. Ao desligar, o motor com processamento de voz é solto logo ou, se estiver em uso, quando a escuta (ou a resposta que toca nele) termina.
+
 Quem já escolheu mantém a escolha. O ganho da opção em lugar barulhento ainda não foi medido: o processamento de voz não roda sobre arquivo (erro −10863 no modo offline).
 
 Desligado, nada cancela o eco das respostas faladas. Quem evita que o app ouça a si mesmo é o `VoicePipeline`: fora do modo de segurar o atalho, o som ouvido durante uma resposta não vai ao reconhecedor, a não ser que alguém fale bem mais alto que ela (`BargeInGate`).

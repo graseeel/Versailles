@@ -1,0 +1,50 @@
+import VersaillesCore
+
+/// Which actions may be read as soon as their change is heard, and the log line of each re-observation.
+enum SettleListening {
+    /// An action that may open an app, a window, a sheet, a menu or a page: its screen arrives in stages or late,
+    /// so it keeps the full wait. A point has no role to judge by, and counts as one.
+    static func mayOpenSomething(_ action: Action, target: ScreenElement?) -> Bool {
+        switch action {
+        case .openApplication, .openURL, .activate, .drag:
+            true
+        case let .press(combo):
+            // Command shortcuts open windows and tabs or load pages; Return submits; Space presses a button.
+            !combo.modifiers.isDisjoint(with: [.command, .control, .option])
+                || [KeyName.return.rawValue, KeyName.space.rawValue].contains(combo.key)
+        case .click, .performElementAction:
+            opensWhenPressed(target)
+        case let .typeText(text, _):
+            text.contains(where: \.isNewline)
+        case .moveMouse, .scroll, .setValue, .wait:
+            false
+        }
+    }
+
+    private static func opensWhenPressed(_ element: ScreenElement?) -> Bool {
+        guard let element else { return true }
+        let openers: Set<String> = [
+            "AXLink", "AXMenuItem", "AXMenuBarItem", "AXMenuButton", "AXPopUpButton", "AXDockItem",
+        ]
+        return openers.contains(element.rawRole)
+    }
+
+    /// Why the wait ended, how long it was and how long the tree took. No screen text.
+    static func logLine(_ action: Action, _ measurement: ObservationMeasurement) -> String {
+        let end = switch measurement.settleEvidence {
+        case .heardDuringAction?: "heardDuringAction"
+        case .frameDiff?: "frame"
+        case let .accessibilityChange(kind)?: "notification:\(kind.rawValue)"
+        case .timeout?: "ceiling"
+        case .cancelled?: "cancelled"
+        case nil: "none"
+        }
+        let settle = measurement.settleDuration.map(milliseconds) ?? 0
+        let read = max(0, milliseconds(measurement.snapshotDuration))
+        return "settle action=\(LoopDiagnostics.verb(of: action)) end=\(end) settleMs=\(settle) readMs=\(read)"
+    }
+
+    private static func milliseconds(_ duration: Duration) -> Int {
+        Int(duration.components.seconds) * 1000 + Int(duration.components.attoseconds / 1_000_000_000_000_000)
+    }
+}

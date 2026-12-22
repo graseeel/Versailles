@@ -1,0 +1,315 @@
+import Foundation
+import Testing
+import VersaillesCore
+import VersaillesPlatform
+import VersaillesTestSupport
+@testable import VersaillesRuntime
+
+private let calc = AppRef(bundleID: "com.example.calc", name: "Calc", pid: 7)
+
+private func screen(_ value: String, extra: [ScreenElement] = [], focused: Bool = false) -> AccessibilitySnapshot {
+    let display = ScreenElement(id: ElementID(rawValue: "e1"), role: .staticText, rawRole: "AXStaticText", value: value,
+                                frame: Rect(x: 0, y: 0, width: 200, height: 40), app: calc)
+    let button = ScreenElement(id: ElementID(rawValue: "e2"), role: .button, rawRole: "AXButton", title: "7",
+                               frame: Rect(x: 0, y: 50, width: 40, height: 40), isFocused: focused, app: calc)
+    return AccessibilitySnapshot(app: calc, elements: [display, button] + extra, capturedAt: Date())
+}
+
+private func changedFrame() -> ScreenFrame {
+    ScreenFrame(id: UInt64.random(in: 1 ... .max), display: DisplayID(rawValue: 1), capturedAt: Date(),
+                frameInPoints: Rect(x: 0, y: 0, width: 1440, height: 900), scale: 1,
+                image: ImagePayload(data: Data([1]), mimeType: "image/jpeg", pixelWidth: 8, pixelHeight: 8),
+                changeRatio: 0.004)
+}
+
+/// The observer with a screen that can be changed at a chosen moment.
+private struct Stage {
+    let reader: FakeAccessibilityReader
+    let screenSource: FakeScreenSource
+    let observer: ScreenObserver
+
+    /// `ceiling` is far above the real 450 ms where a test must not depend on the machine's load.
+    static func make(ceiling: Duration = .seconds(3)) async throws -> Stage {
+        let reader = FakeAccessibilityReader(snapshots: [screen("0")], frontmost: calc)
+        let source = FakeScreenSource()
+        let observer = ScreenObserver(
+            accessibilityReader: reader, screenSource: source,
+            configuration: ScreenObserverConfiguration(settleTimeout: ceiling, ownProcessID: -1)
+        )
+        await observer.beginActiveObservation()
+        _ = try await observer.currentDetailedObservation()
+        try await Task.sleep(for: .milliseconds(30))
+        return Stage(reader: reader, screenSource: source, observer: observer)
+    }
+
+    func show(_ snapshot: AccessibilitySnapshot) { reader.setSnapshots([snapshot], frontmost: calc) }
+
+    func notify(_ kind: AccessibilityChange.Kind = .valueChanged) {
+        reader.emitChange(AccessibilityChange(kind: kind, app: calc, at: Date()))
+    }
+
+    /// Something heard while the action runs.
+    func signalDuringAction(_ kind: AccessibilityChange.Kind = .valueChanged) async throws {
+        notify(kind)
+        try await Task.sleep(for: .milliseconds(20))
+    }
+
+    /// The observation the next step is judged against, with `change` happening `delay` after the action ended.
+    func reobserve(after delay: Int? = nil, _ change: @escaping @Sendable (Stage) -> Void = { _ in })
+        async throws -> ScreenObservation {
+        let later = delay.map { delay in
+            Task {
+                try? await Task.sleep(for: .milliseconds(delay))
+                change(self)
+            }
+        }
+        let observation = try await observer.reobserveDetailed(after: .wait(milliseconds: 0))
+        await later?.value
+        return observation
+    }
+
+    static func shown(_ observation: ScreenObservation) -> String? { observation.update.snapshot.elements.first?.value }
+}
+
+/// The wait after an action ends early only when the change was heard while the action ran and the tree already shows
+/// it. Whatever arrives later is still waited for, so the next step never acts on the old screen.
+@Suite("The wait after an action", .serialized)
+struct SettleAfterActionTests {
+    @Test("a change that happened during the action is read without waiting out the ceiling")
+    func heardDuringAction() async throws {
+        let stage = try await Stage.make()
+        await stage.observer.listenBeforeAction()
+        stage.show(screen("7"))
+        try await stage.signalDuringAction()
+        let observation = try await stage.reobserve()
+        #expect(Stage.shown(observation) == "7")
+        #expect(observation.measurement.settleEvidence == .heardDuringAction)
+        let settle = try #require(observation.measurement.settleDuration)
+        #expect(settle < .milliseconds(400), "\(settle), against a ceiling of 3 s")
+        await stage.observer.stop()
+    }
+
+    @Test("a frame during the action counts too, and its picture goes with the tree")
+    func heardFrame() async throws {
+        let stage = try await Stage.make()
+        await stage.observer.listenBeforeAction()
+        stage.show(screen("7"))
+        stage.screenSource.enqueueFrame(changedFrame())
+        try await Task.sleep(for: .milliseconds(30))
+        let observation = try await stage.reobserve()
+        #expect(observation.measurement.settleEvidence == .heardDuringAction)
+        #expect(observation.update.image != nil)
+        await stage.observer.stop()
+    }
+
+    @Test("something else heard during the action never hides a change that comes later", arguments: [50, 200, 400])
+    func lateChangeAfterAnUnrelatedSignal(delay: Int) async throws {
+        let stage = try await Stage.make()
+        await stage.observer.listenBeforeAction()
+        // A pressed button takes the focus: heard, but the tree still says the same.
+        stage.show(screen("0", focused: true))
+        try await stage.signalDuringAction(.focusChanged)
+        let observation = try await stage.reobserve(after: delay) { stage in
+            stage.show(screen("7"))
+            stage.notify()
+        }
+        #expect(Stage.shown(observation) == "7", "change at \(delay) ms")
+        await stage.observer.stop()
+    }
+
+    @Test("with nothing heard during the action, the first signal after it is waited for", arguments: [50, 200, 400])
+    func lateChangeInSilence(delay: Int) async throws {
+        let stage = try await Stage.make()
+        await stage.observer.listenBeforeAction()
+        let observation = try await stage.reobserve(after: delay) { stage in
+            stage.show(screen("7"))
+            stage.notify()
+        }
+        #expect(Stage.shown(observation) == "7", "change at \(delay) ms")
+        await stage.observer.stop()
+    }
+
+    @Test("a late change that only the picture announces is waited for as well", arguments: [50, 200, 400])
+    func lateFrame(delay: Int) async throws {
+        let stage = try await Stage.make()
+        await stage.observer.listenBeforeAction()
+        stage.show(screen("0", focused: true))
+        try await stage.signalDuringAction(.focusChanged)
+        let observation = try await stage.reobserve(after: delay) { stage in
+            stage.show(screen("7"))
+            // Two frames: the first still moving, then still.
+            stage.screenSource.enqueueFrame(changedFrame())
+        }
+        #expect(Stage.shown(observation) == "7", "change at \(delay) ms")
+        await stage.observer.stop()
+    }
+
+    @Test("a first stage that only adds or disables something is not the end of it", arguments: [50, 200, 400])
+    func twoStages(delay: Int) async throws {
+        let spinner = ScreenElement(id: ElementID(rawValue: "e3"), role: .other, rawRole: "AXProgressIndicator",
+                                    frame: Rect(x: 0, y: 100, width: 20, height: 20), app: calc)
+        let stage = try await Stage.make()
+        await stage.observer.listenBeforeAction()
+        stage.show(screen("0", extra: [spinner]))
+        try await stage.signalDuringAction(.treeChanged)
+        let observation = try await stage.reobserve(after: delay) { stage in
+            stage.show(screen("done"))
+            stage.notify(.treeChanged)
+        }
+        #expect(Stage.shown(observation) == "done", "second stage at \(delay) ms")
+        await stage.observer.stop()
+    }
+
+    @Test("what counts as the whole effect")
+    func settledChange() throws {
+        let extra = ScreenElement(id: ElementID(rawValue: "e3"), role: .button, rawRole: "AXButton", app: calc)
+        let scroll = try #require(Action(line: "scroll focused 0,-400"))
+        let key = try #require(Action(line: "press 7"))
+        func settled(_ after: AccessibilitySnapshot, _ action: Action) -> Bool {
+            ScreenObserver.showsSettledChange(from: screen("0"), to: after, after: action)
+        }
+        #expect(settled(screen("7"), key))
+        #expect(!settled(screen("0"), key), "nothing changed yet")
+        #expect(!settled(screen("0", focused: true), key), "focus alone")
+        #expect(!settled(screen("7", extra: [extra]), key), "something new may be a first stage")
+        #expect(settled(screen("0", extra: [extra]), scroll))
+        #expect(!settled(screen("0"), scroll))
+    }
+
+    @Test("a window or a sheet that came up keeps the ordinary wait, so what is still coming is read", arguments: [
+        50, 200, 400,
+    ])
+    func newSurface(delay: Int) async throws {
+        let stage = try await Stage.make()
+        await stage.observer.listenBeforeAction()
+        stage.show(screen("half"))
+        try await stage.signalDuringAction(.windowCreated)
+        let observation = try await stage.reobserve(after: delay) { stage in
+            stage.show(screen("whole"))
+            stage.notify(.treeChanged)
+        }
+        #expect(Stage.shown(observation) == "whole", "change at \(delay) ms")
+        #expect(observation.measurement.settleEvidence != .heardDuringAction)
+        await stage.observer.stop()
+    }
+
+    @Test("a screen that keeps signalling is read at the short ceiling once it shows the change")
+    func continuousSignals() async throws {
+        let stage = try await Stage.make()
+        await stage.observer.listenBeforeAction()
+        stage.show(screen("7"))
+        try await stage.signalDuringAction()
+        let noise = Task {
+            while !Task.isCancelled {
+                stage.notify(.treeChanged)
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+        }
+        let observation = try await stage.reobserve()
+        noise.cancel()
+        #expect(observation.measurement.settleEvidence == .heardDuringAction)
+        let settle = try #require(observation.measurement.settleDuration)
+        #expect(settle < .milliseconds(600), "\(settle)")
+        await stage.observer.stop()
+    }
+
+    @Test("an action that was not listened to waits as before")
+    func notListening() async throws {
+        let stage = try await Stage.make(ceiling: .milliseconds(200))
+        stage.show(screen("7"))
+        try await stage.signalDuringAction()
+        let observation = try await stage.reobserve()
+        #expect(observation.measurement.settleEvidence == .timeout)
+        await stage.observer.stop()
+    }
+
+    @Test("listening left over from an action that was never read does not speed up the next one")
+    func leftover() async throws {
+        let stage = try await Stage.make(ceiling: .milliseconds(200))
+        await stage.observer.listenBeforeAction()
+        stage.show(screen("7"))
+        try await stage.signalDuringAction()
+        // The action was cancelled; the screen is observed again before the next one runs.
+        try await Task.sleep(for: .milliseconds(600))
+        _ = try await stage.observer.currentDetailedObservation()
+        stage.show(screen("8"))
+        let observation = try await stage.reobserve()
+        #expect(observation.measurement.settleEvidence != .heardDuringAction)
+        await stage.observer.stop()
+    }
+
+    @Test("which actions may open something and keep the full wait")
+    func openers() throws {
+        func element(_ rawRole: String) -> ScreenElement {
+            ScreenElement(id: ElementID(rawValue: "e1"), role: .button, rawRole: rawRole, app: calc)
+        }
+        func press(_ line: String) throws -> Action { try #require(Action(line: line)) }
+        let click = Action.click(target: .element(ElementID(rawValue: "e1")), button: .left, count: 1)
+        for line in ["press cmd+t", "press cmd+n", "press cmd+w", "press return", "press space", "press ctrl+tab",
+                     "open \"Calc\"", "open-url https://example.com"] {
+            #expect(SettleListening.mayOpenSomething(try press(line), target: nil), "\(line)")
+        }
+        for line in ["press 7", "press tab", "press down", "press delete", "type \"abc\"", "scroll focused 0,-400"] {
+            #expect(!SettleListening.mayOpenSomething(try press(line), target: nil), "\(line)")
+        }
+        #expect(SettleListening.mayOpenSomething(.typeText(text: "a\n", into: .focused), target: nil))
+        #expect(!SettleListening.mayOpenSomething(click, target: element("AXButton")))
+        for opener in ["AXLink", "AXMenuItem", "AXPopUpButton", "AXMenuButton"] {
+            #expect(SettleListening.mayOpenSomething(click, target: element(opener)), "\(opener)")
+        }
+        #expect(SettleListening.mayOpenSomething(click, target: nil), "a point has no role to judge by")
+    }
+
+    @Test("the log line says why the wait ended and how long it took, with no screen text")
+    func logLine() async throws {
+        let stage = try await Stage.make()
+        await stage.observer.listenBeforeAction()
+        stage.show(screen("segredo"))
+        try await stage.signalDuringAction()
+        let observation = try await stage.reobserve()
+        let line = SettleListening.logLine(.press(try KeyCombo(key: "7")), observation.measurement)
+        #expect(line.hasPrefix("settle action="), "\(line)")
+        #expect(line.contains("end=heardDuringAction settleMs="), "\(line)")
+        #expect(line.contains(" readMs="), "\(line)")
+        #expect(!line.contains("segredo"))
+        await stage.observer.stop()
+    }
+}
+
+/// Records, in order, when the loop asked to listen and what it re-observed.
+private actor ListeningSpy: Observer {
+    private(set) var calls: [String] = []
+    private let update = ObservationUpdate(snapshot: LoopTestFixtures.snapshot(), generation: 1)
+
+    func listenBeforeAction() async { calls.append("listen") }
+    func currentObservation() async throws -> ObservationUpdate { update }
+    func reobserve(after action: Action) async throws -> ObservationUpdate {
+        calls.append(LoopDiagnostics.verb(of: action))
+        return update
+    }
+}
+
+@Suite("The loop listens before the actions that stay on their screen")
+struct ListeningInTheLoopTests {
+    @Test("typing is listened to; a shortcut that opens a tab is not")
+    func perStep() async throws {
+        let steps = [
+            LoopTestFixtures.step(.typeText(text: "a", into: .focused), origin: .fastPath),
+            LoopTestFixtures.step(.press(try KeyCombo(key: "t", modifiers: [.command])), origin: .fastPath),
+            LoopTestFixtures.step(.press(try KeyCombo(key: "7")), origin: .fastPath),
+        ]
+        let spy = ListeningSpy()
+        let coordinator = SessionCoordinator(dependencies: SessionCoordinator.Dependencies(
+            router: FakeTurnRouter(routeHandler: { _, _ in .local(steps: steps) }),
+            gate: FakeStepGate(), executor: FakeStepExecutor(), observer: spy, voice: FakeVoiceIO(),
+            overlay: LoopFakeOverlay(), journal: ActionJournal(), eventBus: EventBus()
+        ))
+        await coordinator.runTurn(transcript: LoopTestFixtures.transcript("digita a, abre uma aba e aperta 7"))
+        let calls = await spy.calls
+        await coordinator.stop()
+        #expect(calls.count == 5, "\(calls)")
+        #expect(calls.first == "listen", "\(calls)")
+        #expect(calls.filter { $0 == "listen" }.count == 2, "\(calls)")
+        #expect(calls.count == 5 && calls[2] != "listen" && calls[3] == "listen", "\(calls)")
+    }
+}

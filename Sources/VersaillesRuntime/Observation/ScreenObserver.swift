@@ -17,6 +17,10 @@ public struct ScreenObserverConfiguration: Hashable, Sendable {
     public var frameSettleChangeRatio: Double
     /// Required quiet time after the last unstable frame before accepting a stable frame.
     public var frameSettleQuietWindow: Duration
+    /// Quiet time, after the action and after its last signal, before a change heard during the action is read.
+    public var heardQuietWindow: Duration
+    /// Longest that quiet is waited for after the action when signals keep coming.
+    public var heardSettleCeiling: Duration
     /// Delay between dropping capture to idle and cancelling the stream outside a session.
     public var idleStopDelay: Duration
     /// Process identity used only for diagnostic own-Versailles metadata.
@@ -54,6 +58,8 @@ public struct ScreenObserverConfiguration: Hashable, Sendable {
         settleTimeout: Duration = .milliseconds(450),
         frameSettleChangeRatio: Double = 0.01,
         frameSettleQuietWindow: Duration = .milliseconds(30),
+        heardQuietWindow: Duration = .milliseconds(80),
+        heardSettleCeiling: Duration = .milliseconds(150),
         idleStopDelay: Duration = .seconds(30),
         ownProcessID: Int32? = ProcessInfo.processInfo.processIdentifier,
         ownBundleIdentifiers: Set<String> = [],
@@ -72,6 +78,8 @@ public struct ScreenObserverConfiguration: Hashable, Sendable {
         self.settleTimeout = settleTimeout
         self.frameSettleChangeRatio = frameSettleChangeRatio
         self.frameSettleQuietWindow = frameSettleQuietWindow
+        self.heardQuietWindow = heardQuietWindow
+        self.heardSettleCeiling = heardSettleCeiling
         self.idleStopDelay = idleStopDelay
         self.ownProcessID = ownProcessID
         self.ownBundleIdentifiers = ownBundleIdentifiers
@@ -276,6 +284,8 @@ public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
     private var invalidationEpoch: UInt64 = 0
     private var nextObservationOperationID: UInt64 = 0
     private var inflightObservation: InflightObservation?
+    /// What was heard since just before the action now running (`listenBeforeAction`), until it is read.
+    private var listening: ActionListening?
     private var latestObservation: ScreenObservation?
     private var latestHitTestIndex: RawHitTestIndex?
     private var latestSnapshotInstant: ContinuousClock.Instant?
@@ -361,6 +371,7 @@ public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
 
     /// Drops capture to idle and schedules stream shutdown outside the session.
     public func endActiveObservation() async {
+        listening = nil
         guard !stopped, isActive else { return }
         isActive = false
         activityController.setActivity(.idle)
@@ -501,10 +512,19 @@ public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
         try await reobserveDetailed(after: action).update
     }
 
+    /// Starts listening right before an action, so that a change that arrives while it runs is not lost. Only for
+    /// actions that stay in the screen they act on: one that may open a window, a page or an app keeps the full wait.
+    public func listenBeforeAction() async {
+        guard !stopped, let latestObservation, !latestGenerationInvalidated else { return }
+        listening = ActionListening(
+            before: latestObservation.update.snapshot, generation: generation,
+            frameSequence: latestFrameReceptionSequence
+        )
+    }
+
     /// Invalidates the current generation, waits for UI settlement and captures a fresh snapshot.
     public func reobserveDetailed(after action: Action) async throws -> ScreenObservation {
         try throwIfStopped()
-        _ = action
         invalidateLatestGeneration()
 
         if let existing = inflightObservation {
@@ -515,9 +535,13 @@ public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
         let operationID = nextObservationOperationID
         let operationStartedAt = clock.now
         let accessibilitySignalCutoff = Date()
-        let staleFrameSequence = latestFrameReceptionSequence
+        // Listening left over from an action that was never re-observed says nothing about this one.
+        if listening?.generation != generation { listening = nil }
+        // A frame that arrived while the action ran is the screen as it is now, not a stale one.
+        let staleFrameSequence = listening?.frameSequence ?? latestFrameReceptionSequence
         let task = Task {
             try await self.runReobserveOperation(
+                after: action,
                 operationID: operationID,
                 operationStartedAt: operationStartedAt,
                 staleFrameSequence: staleFrameSequence,
@@ -632,6 +656,7 @@ public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
     }
 
     private func runReobserveOperation(
+        after action: Action,
         operationID: UInt64,
         operationStartedAt: ContinuousClock.Instant,
         staleFrameSequence: UInt64,
@@ -643,8 +668,20 @@ public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
             }
         }
 
+        defer { listening = nil }
+        if let observation = try await readAfterHeardChange(
+            after: action, operationStartedAt: operationStartedAt, staleFrameSequence: staleFrameSequence
+        ) {
+            return observation
+        }
+
         let settleStarted = operationStartedAt
-        let evidence = await waitForSettle(accessibilitySignalCutoff: accessibilitySignalCutoff)
+        // After a first read that showed no change yet, only what is left of the ceiling is waited.
+        let waited = settleStarted.duration(to: clock.now)
+        let evidence = await waitForSettle(
+            accessibilitySignalCutoff: listening?.readAt ?? accessibilitySignalCutoff,
+            ceiling: listening?.readAt == nil ? configuration.settleTimeout : configuration.settleTimeout - waited
+        )
         let settleDuration = settleStarted.duration(to: clock.now)
         if evidence == .cancelled {
             throw CancellationError()
@@ -657,6 +694,64 @@ public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
             settleEvidence: evidence,
             staleFrameSequence: staleFrameSequence
         )
+    }
+
+    /// The read for an action whose change was heard while it ran: once the signals go quiet (`heardQuietWindow`,
+    /// at most `heardSettleCeiling` after the action) the tree is read, and kept when it already shows the whole
+    /// effect (`showsSettledChange`). Nil when nothing was heard, a window or app changed, or the effect may still be
+    /// coming: the ordinary wait goes on.
+    private func readAfterHeardChange(
+        after action: Action,
+        operationStartedAt: ContinuousClock.Instant,
+        staleFrameSequence: UInt64
+    ) async throws -> ScreenObservation? {
+        guard listening?.lastSignalAt != nil else { return nil }
+        let cap = operationStartedAt.advanced(by: configuration.heardSettleCeiling)
+        while let heard = listening, let signal = heard.lastSignalAt, !heard.sawNewSurface {
+            let quiet = max(signal, operationStartedAt).advanced(by: configuration.heardQuietWindow)
+            let until = min(quiet, cap)
+            let now = clock.now
+            if now >= until { break }
+            try await clock.sleep(for: now.duration(to: until))
+        }
+        guard let heard = listening, !heard.sawNewSurface else { return nil }
+        let readAt = Date()
+        let observation = try await captureSnapshotBody(
+            kind: .reobserve,
+            operationStartedAt: operationStartedAt,
+            settleDuration: operationStartedAt.duration(to: clock.now),
+            settleEvidence: .heardDuringAction,
+            staleFrameSequence: staleFrameSequence
+        )
+        if listening?.sawNewSurface != true,
+           Self.showsSettledChange(from: heard.before, to: observation.update.snapshot, after: action) {
+            return observation
+        }
+        latestGenerationInvalidated = true
+        listening?.readAt = readAt
+        return nil
+    }
+
+    /// Whether the tree already shows the whole effect of `action`. Focus does not count: a pressed button may take
+    /// it before anything else happens. A scroll moves and replaces elements, so any other difference is its effect.
+    /// For the rest only new values do (a display, the text of a field): an element that came, went, was renamed or
+    /// disabled may be the first stage of something longer (a spinner, a sheet, suggestions), which is waited for.
+    static func showsSettledChange(
+        from before: AccessibilitySnapshot, to after: AccessibilitySnapshot, after action: Action
+    ) -> Bool {
+        guard before.app == after.app else { return false }
+        let pairs = zip(before.elements, after.elements)
+        let sameShape = before.elements.count == after.elements.count && pairs.allSatisfy { old, new in
+            old.role == new.role && old.title == new.title && old.label == new.label
+                && old.placeholder == new.placeholder && old.isEnabled == new.isEnabled
+                // A new value may resize its own element (a longer number on a display), and nothing else.
+                && (old.frame == new.frame || old.value != new.value)
+        }
+        if case .scroll = action {
+            return before.elements.count != after.elements.count || !sameShape
+                || pairs.contains { $0.value != $1.value }
+        }
+        return sameShape && pairs.contains { $0.value != $1.value || $0.isSelected != $1.isSelected }
     }
 
     private func captureSnapshotBody(
@@ -889,7 +984,7 @@ public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
         return result
     }
 
-    private func waitForSettle(accessibilitySignalCutoff: Date) async -> ObservationSettleEvidence {
+    private func waitForSettle(accessibilitySignalCutoff: Date, ceiling: Duration) async -> ObservationSettleEvidence {
         let waiter = SettleWaiter(
             id: UUID(),
             baselineFrameReceptionSequence: latestFrame == nil ? nil : latestFrameReceptionSequence,
@@ -899,7 +994,7 @@ public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
         let center = settleCenter
         let clock = clock
         center.addWaiter(waiter)
-        let timeout = maxDuration(configuration.settleTimeout, .zero)
+        let timeout = maxDuration(ceiling, .zero)
         let timeoutTask = Task {
             do {
                 if timeout > .zero {
@@ -949,6 +1044,7 @@ public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
         latestFrame = frame
         latestFrameFront = front
         latestFrameReceptionSequence += 1
+        if frame.changeRatio != 0 { listening?.lastSignalAt = clock.now }
         settleCenter.handleFrame(
             frame,
             receptionSequence: latestFrameReceptionSequence,
@@ -982,6 +1078,13 @@ public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
     }
 
     private func ingestAccessibilityChange(_ change: AccessibilityChange) {
+        listening?.lastSignalAt = clock.now
+        switch change.kind {
+        case .windowCreated, .windowClosed, .applicationActivated, .applicationDeactivated:
+            listening?.sawNewSurface = true
+        case .treeChanged, .focusChanged, .valueChanged:
+            break
+        }
         settleCenter.handleAccessibilityChange(change)
     }
 
@@ -1041,4 +1144,17 @@ public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
             return []
         }
     }
+}
+
+/// The signals heard since just before an action.
+private struct ActionListening {
+    /// The tree the action was planned on, and its generation.
+    var before: AccessibilitySnapshot
+    var generation: UInt64
+    var frameSequence: UInt64
+    var lastSignalAt: ContinuousClock.Instant?
+    /// A window, a sheet or another app came or went: the full wait applies.
+    var sawNewSurface = false
+    /// When a read found the tree still unchanged; the ordinary wait then listens from here.
+    var readAt: Date?
 }

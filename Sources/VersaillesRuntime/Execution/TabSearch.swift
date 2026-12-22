@@ -9,11 +9,14 @@ public struct TabSearchFocus: Hashable, Sendable {
     public var rawRole: String
     /// Its title, placeholder and description.
     public var names: [String]
+    /// The element belongs to a page shown in the window, not to the app's own interface.
+    public var isInPage: Bool
 
-    public init(id: String, rawRole: String, names: [String]) {
+    public init(id: String, rawRole: String, names: [String], isInPage: Bool = false) {
         self.id = id
         self.rawRole = rawRole
         self.names = names
+        self.isInPage = isInPage
     }
 }
 
@@ -253,7 +256,8 @@ public struct TabSearch: Sendable {
     }
 
     static func isSearchField(_ focus: TabSearchFocus) -> Bool {
-        guard ["AXTextField", "AXComboBox"].contains(focus.rawRole) else { return false }
+        // A page may call a field of its own "Search tabs": the name typed there, and Return, would be the page's.
+        guard !focus.isInPage, ["AXTextField", "AXComboBox"].contains(focus.rawRole) else { return false }
         let wanted = titles.map(TabStrip.words)
         return focus.names.map(TabStrip.words).contains { name in wanted.contains { name.starts(with: $0) } }
     }

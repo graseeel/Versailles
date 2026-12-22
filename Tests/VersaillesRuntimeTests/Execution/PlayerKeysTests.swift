@@ -55,10 +55,10 @@ struct PlayerKeysTests {
         #expect(next(nil, playing: true, named: false) == .actions([Player.key("media-next")]))
     }
 
-    /// "Próximo" alone in a form, or with nothing playing, is not the player's.
+    /// "Próximo" alone in a form is the form's button; with no button and nothing playing it is not the player's.
     @Test func nextAloneIsNotAPlayerCommandWithoutAPlayer() {
         let form = Player.screen([Player.element("b", .button, "Próximo", 500, 600)])
-        #expect(next(form, playing: true, named: false) == .notScreenResolvable)
+        #expect(next(form, playing: true, named: false) == .actions([Player.press("b")]))
         #expect(next(Player.screen([]), playing: false, named: false) == .notScreenResolvable)
     }
 

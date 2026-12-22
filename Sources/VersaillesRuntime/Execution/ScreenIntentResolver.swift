@@ -56,7 +56,14 @@ public struct ScreenIntentResolver: Sendable {
         _ intent: ScreenIntent, on snapshot: AccessibilitySnapshot?, audioPlaying: Bool? = nil,
         namesWhatIsHeard: Bool = false, namesTheMedia: Bool = false
     ) -> ScreenIntentResolution {
-        let elements = snapshot?.elements ?? []
+        var elements = snapshot?.elements ?? []
+        // The floating window of a video whose tab is not in front: only "pause" looks at it, and presses its button.
+        let floating = elements.filter { $0.subrole == ScreenElement.floatingPlayerSubrole }
+        elements.removeAll { $0.subrole == ScreenElement.floatingPlayerSubrole }
+        if intent == .media(.pause), !(namesWhatIsHeard && audioPlaying == true),
+           let button = Self.buttons(in: floating, named: ScreenControlVocabulary.pause).first {
+            return .actions([Self.press(button)])
+        }
         switch intent {
         case let .fullScreen(enter):
             return fullScreen(enter: enter, elements: elements)
@@ -65,7 +72,7 @@ public struct ScreenIntentResolver: Sendable {
             if command == .pause, namesWhatIsHeard, audioPlaying == true { return .actions([Self.mediaKey]) }
             if command == .next || command == .previous {
                 return track(forward: command == .next, elements: elements, audioPlaying: audioPlaying,
-                             namesWhatIsHeard: namesWhatIsHeard, namesTheMedia: namesTheMedia)
+                             namesWhatIsHeard: namesWhatIsHeard, namesTheMedia: namesTheMedia, unread: snapshot == nil)
             }
             return media(command, elements: elements, audioPlaying: audioPlaying)
         case let .seek(fraction):
@@ -188,11 +195,24 @@ public struct ScreenIntentResolver: Sendable {
     /// The player's own next or previous button, or the system's key: one press, either way. "Next" alone on a screen
     /// whose "next" is no player's (a form, a list of pages), or with nothing that plays, is not closed here.
     private func track(
-        forward: Bool, elements: [ScreenElement], audioPlaying: Bool?, namesWhatIsHeard: Bool, namesTheMedia: Bool
+        forward: Bool, elements: [ScreenElement], audioPlaying: Bool?, namesWhatIsHeard: Bool, namesTheMedia: Bool,
+        unread: Bool
     ) -> ScreenIntentResolution {
         let key = forward ? Self.nextKey : Self.previousKey
-        // What is heard is not the page in front.
-        if Self.anotherTabIsSounding(elements) || (namesWhatIsHeard && audioPlaying == true) { return .actions([key]) }
+        // A player on screen: its play or pause button, or its progress bar, which stays when the buttons hide.
+        let player = Self.buttons(in: elements, named: ScreenControlVocabulary.pause.union(ScreenControlVocabulary.play))
+        // With no screen read there is nothing in front to take the word for.
+        let hasPlayer = unread || !player.isEmpty || elements.contains { element in
+            element.role == .slider
+                && ScreenControlVocabulary.mentions(ScreenControlVocabulary.progressWords, in: Self.names(of: element))
+                && !ScreenControlVocabulary.mentions(ScreenControlVocabulary.volumeWords, in: Self.names(of: element))
+        }
+        // What is heard is not the page in front. With no player here, "next" alone is about what is in front (slides,
+        // a calendar, a form): only the media named makes it the song's.
+        if namesTheMedia || hasPlayer,
+           Self.anotherTabIsSounding(elements) || (namesWhatIsHeard && audioPlaying == true) {
+            return .actions([key])
+        }
         let named = forward ? ScreenControlVocabulary.nextMedia : ScreenControlVocabulary.previousMedia
         let bare = forward ? ScreenControlVocabulary.next : ScreenControlVocabulary.previous
         let controls = elements.filter { element in
@@ -202,7 +222,6 @@ public struct ScreenIntentResolver: Sendable {
         func called(_ names: Set<String>) -> [ScreenElement] {
             controls.filter { element in Self.names(of: element).contains { names.contains($0) } }
         }
-        let player = Self.buttons(in: elements, named: ScreenControlVocabulary.pause.union(ScreenControlVocabulary.play))
         let beside = called(named.union(bare)).filter { control in
             guard let frame = control.frame else { return false }
             return player.contains { button in
@@ -215,9 +234,13 @@ public struct ScreenIntentResolver: Sendable {
         let specific = called(named)
         if specific.count == 1 { return .actions([Self.press(specific[0])]) }
         if specific.count > 1 { return .needsDecision(candidates: specific.map(\.id)) }
-        if !namesTheMedia, !called(bare).isEmpty || (player.isEmpty && audioPlaying != true) {
-            return .notScreenResolvable
+        if !namesTheMedia, !hasPlayer {
+            // The screen's own next button, if there is one; else whoever reads the screen decides.
+            let own = called(bare)
+            if own.count == 1 { return .actions([Self.press(own[0])]) }
+            return own.isEmpty ? .notScreenResolvable : .needsDecision(candidates: own.map(\.id))
         }
+        if !namesTheMedia, !called(bare).isEmpty { return .notScreenResolvable }
         return .actions([key])
     }
 

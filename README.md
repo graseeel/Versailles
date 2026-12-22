@@ -29,8 +29,8 @@ keys or subscriptions. It is written in Swift 6.
 Simple commands run on the Mac without calling a model. Everything else needs a
 decision model.
 
-The interface is mostly in Brazilian Portuguese. Commands work in Portuguese
-and English.
+The app follows your Mac's language: Portuguese if that is the first one, English
+otherwise. Commands work in both.
 
 ## Model providers
 
@@ -40,12 +40,23 @@ You add them in Settings. Keys are stored in the macOS Keychain.
 |---|---|
 | Decisions (what to do next) | TypeSafe Jev, Google Gemini Decisions, or none (local commands only) |
 | Text (multi-step requests, writing, answers) | OpenAI, Anthropic, Google Gemini, OpenRouter, Ollama, LM Studio, QuebraGalho, any OpenAI- or Anthropic-compatible endpoint, your ChatGPT plan, or your Claude subscription through an installed Claude Code (after a risk notice) |
-| Speech to text | Apple Speech (on the Mac, macOS 26+), Parakeet Ultra (on the Mac, Apple Silicon, Portuguese, downloaded on request), or OpenAI (cloud) |
+| Speech to text | Apple Speech (on the Mac, macOS 26+), Parakeet Ultra (on the Mac, Apple Silicon, 25 languages including English and Portuguese, downloaded on request), or OpenAI (cloud) |
 | Spoken replies | The macOS voices or OpenAI, or turned off |
 
-## Install
+## Download
 
-There is no prebuilt download: you build it from source.
+You need a Mac with Apple Silicon and macOS 14 or later.
+
+1. Get `Versailles-<version>.dmg` and its `.sha256` file from
+   [Releases](https://github.com/graseeel/Versailles/releases).
+2. To check the download, run this in the folder with both files:
+   `shasum -a 256 -c Versailles-<version>.dmg.sha256`
+3. Open the `.dmg`, drag Versailles to Applications, and open it from there. It
+   lives in the menu bar and walks you through the setup.
+
+To update, quit Versailles and replace the copy in Applications.
+
+## Build from source
 
 You need macOS 14 or later and Xcode 27 / Swift 6.4 or newer. Swift 6.3
 (Xcode 26) crashes while compiling
@@ -71,7 +82,7 @@ in System Settings.
 | Permission | Why | Required |
 |---|---|---|
 | Accessibility | Read what is on screen and act on it | Yes |
-| Screen & System Audio Recording | See the screen | Yes |
+| Screen & System Audio Recording | See images on the screen | No. Without it, the app only knows the text and buttons that apps report |
 | Input Monitoring | Notice when you take over | Yes |
 | Microphone, Speech Recognition | Voice | Only for voice |
 
@@ -92,9 +103,7 @@ in System Settings.
 ## Not there yet
 
 - Windows and Linux. Parts of the code are portable, but there is no app.
-- A signed and notarized download.
 - The MCP server (`versailles-mcp`) is only a placeholder.
-- A full English interface.
 
 ## Documentation
 

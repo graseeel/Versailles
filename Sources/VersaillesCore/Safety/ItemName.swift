@@ -12,9 +12,14 @@ enum ItemName {
         "sim", "yes", "quero", "desejo", "clique", "click", "continuar", "continue", "prosseguir", "proceed",
     ]
 
+    private static let orderVerbs: Set<String> = ActionVerbs.forms(["fechar", "efetuar", "realizar"])
+        .union(["fazer", "faca", "faz", "submit", "make"])
+    private static let orderObjects: Set<String> = ["pedido", "pix", "ted", "pagamento", "transferencia", "order", "payment"]
+
     private static let commandVerbs: Set<String> = ActionVerbs.send.union(ActionVerbs.forward).union(ActionVerbs.pay)
         .union(ActionVerbs.delete).union(ActionVerbs.empty).union(ActionVerbs.forms(["finalizar", "concluir", "confirmar"]))
-        .union(["confirm", "complete", "finalize", "finish", "place"])
+        .union(["confirm", "complete", "finalize", "finish", "place", "share"])
+        .union(ActionVerbs.forms(["compartilhar"]))
 
     /// Whether the text of `element` names an item, so no word in it is a command.
     static func isName(_ element: ScreenElement?) -> Bool {
@@ -29,14 +34,22 @@ enum ItemName {
         // A list also holds plain commands: "Sair", "Sair da conta".
         guard count > (isLink ? linkCommandWords : 1),
               isLink || !SafetyTextAnalysis.containsAnyTerm(text, RiskClassifier.signOutLabelTerms) else { return false }
-        return !parts(of: element).contains(where: saysCommand)
+        let hasPrice = SafetyTextAnalysis.namesAnAmount(element)
+        return !parts(of: element).contains { saysCommand($0, hasPrice: hasPrice) }
     }
 
     /// Whether one part of a label says to send, publish, pay, buy, finish or delete: "Comprar agora", "Pagar com Pix",
     /// "Finalizar compra e pagar". A noun or a participle does not ("Compra do mês", "Seu pedido foi enviado").
-    private static func saysCommand(_ part: String) -> Bool {
+    /// After a price a verb that pays is one too ("R$ 90,00 Pagar agora"), and so is closing an order or making a Pix.
+    private static func saysCommand(_ part: String, hasPrice: Bool) -> Bool {
         let words = RequestIntent.words(part)
-        if let first = words.first, commandLeads.contains(first) { return true }
+        if let first = words.first {
+            if commandLeads.contains(first) { return true }
+            if orderVerbs.contains(first), !orderObjects.isDisjoint(with: words) { return true }
+        }
+        if hasPrice, words.indices.dropFirst().contains(where: { index in
+            ActionVerbs.pay.contains(words[index]) && words[index - 1].allSatisfy(\.isNumber)
+        }) { return true }
         return words.indices.contains { index in
             guard index == 0 || ["e", "and"].contains(words[index - 1]) else { return false }
             return commandVerbs.contains(words[index])
@@ -56,8 +69,18 @@ enum ItemName {
             let words = RequestIntent.words(part)
             return words.count > 1 && intent.asksToOpenItem(named: words, label: label, needsKind: !isItem && parts.count == 1)
         }
+        if isPageOfThatName(element, parts: parts), intent.asksToOpenAResult { return true }
+        let hasPrice = SafetyTextAnalysis.namesAnAmount(element)
         // "Comprar agora, Dom Casmurro" is not cited by "abre o Dom Casmurro".
-        return parts.contains(where: isSaid) && !parts.contains { saysCommand($0) && !isSaid($0) }
+        return parts.contains(where: isSaid) && !parts.contains { saysCommand($0, hasPrice: hasPrice) && !isSaid($0) }
+    }
+
+    /// The title of a page in a list of results, long and followed by the name of its site: "Pagar conta de luz pela
+    /// internet | Enel". With a price or "agora" in it, it is a button.
+    private static func isPageOfThatName(_ element: ScreenElement, parts: [String]) -> Bool {
+        guard element.role == .link, parts.count > 1, !SafetyTextAnalysis.namesAnAmount(element) else { return false }
+        let words = parts.flatMap { RequestIntent.words($0) }
+        return words.count >= 6 && Set(words).isDisjoint(with: ["agora", "ja", "now", "clique", "click", "pix"])
     }
 
     private static func parts(of element: ScreenElement) -> [String] {

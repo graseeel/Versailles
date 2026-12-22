@@ -16,6 +16,8 @@ import Foundation
 /// also needs an object that fits (21/12/2026): "me manda o resumo" talks to the assistant, "fecha a porta" is
 /// about nothing an app closes, "order the list" is no purchase. In doubt the answer is "not asked".
 ///
+/// "Manda amanhã" and "compra mais tarde" ask for nothing now (`RequestTiming`).
+///
 /// A refusal without a verb ("não", "deixa pra lá") takes back everything asked before it (`RequestRefusal`); only a
 /// verb said after it asks again.
 ///
@@ -112,7 +114,9 @@ struct RequestIntent {
                     continue
                 }
                 allClauses.append(clause)
-                if !clause.negated {
+                if !clause.negated, let later = Self.deferred(by: clause) {
+                    denied.acts.formUnion(later)
+                } else if !clause.negated {
                     let own = Self.asked(by: clause)
                     here.acts.formUnion(own.acts)
                     here.closeNames.formUnion(own.closeNames)
@@ -172,23 +176,28 @@ struct RequestIntent {
         }
     }
 
-    /// Whether the words ask for what a Return does where nothing shows that it sends: the key itself, a search, or a new
-    /// line, a list or an item in a box tall enough to hold them. In a box of one line, "pula uma linha" may send.
-    func asksForReturn(inTallBox: Bool) -> Bool {
+    /// Whether the words ask for what a Return does where nothing shows that it sends: the key itself, a new item of a
+    /// list of tasks (in a field that may hold one) or, in a box as tall as an editor, a line or a list. A search is no reason: its field is known by
+    /// itself (`ComposerNeighborhood.isSearchField`), and here the text may be a message.
+    func asksForReturn(inTallBox: Bool, mayHoldATask: Bool) -> Bool {
         let own = clauses.filter { !$0.negated }
         if own.contains(where: { !Set($0.afterHead).isDisjoint(with: ["enter", "return"]) }) { return true }
-        if inTallBox, own.contains(where: { !Self.lineWords.isDisjoint(with: $0.tokens) }) { return true }
-        let heads = Set(own.compactMap(\.head))
-        return !heads.isDisjoint(with: Self.searchVerbs) && heads.isDisjoint(with: Self.writingVerbs)
+        // "Adiciona outra tarefa", "add a task": no conversation has those.
+        if mayHoldATask, own.contains(where: { clause in
+            guard let head = clause.head, Self.addingVerbs.contains(head) else { return false }
+            return clause.afterHead.first { !Self.determiners.contains($0) && !Self.anotherWords.contains($0) }.map(Self.taskWords.contains) == true
+        }) { return true }
+        return inTallBox && own.contains { !Self.lineWords.isDisjoint(with: $0.tokens) }
     }
+    private static let addingVerbs: Set<String> = ActionVerbs.forms(["adicionar", "acrescentar", "criar", "incluir"])
+        .union(["add", "create", "nova", "new"])
+    private static let anotherWords: Set<String> = ["outra", "outras", "mais", "nova", "novas", "another", "new", "more"]
+    private static let taskWords: Set<String> = ["tarefa", "tarefas", "task", "tasks", "todo", "todos"]
+
     private static let lineWords: Set<String> = [
         "linha", "linhas", "paragrafo", "paragrafos", "lista", "listas", "item", "itens", "topico", "topicos",
         "line", "lines", "paragraph", "paragraphs", "list", "lists", "items", "bullet", "bullets",
     ]
-    private static let searchVerbs: Set<String> = ActionVerbs.forms(["buscar", "procurar", "pesquisar"])
-        .union(["busque", "procure", "pesquise", "search", "find", "look", "google"])
-    private static let writingVerbs: Set<String> = ActionVerbs.forms(["escrever", "digitar"]).union(ActionVerbs.send)
-        .union(["escreve", "escreva", "digita", "digite", "write", "type"])
 
     /// The person asked for something with most of these words in it: "põe no modo escuro", for "Escura".
     func asksAbout(_ text: String) -> Bool {
@@ -248,6 +257,19 @@ struct RequestIntent {
         }
     }
 
+    /// The person asked to open one of the results or links of the screen by its place ("abre o primeiro resultado").
+    var asksToOpenAResult: Bool {
+        clauses.contains { clause in
+            guard !clause.negated, let head = clause.head, Self.openItemVerbs.contains(head) else { return false }
+            let said = clause.afterHead.filter { !Self.determiners.contains($0) }
+            return said.count >= 2 && Self.placeWords.contains(said[0]) && Self.resultWords.contains(said[1])
+        }
+    }
+    private static let placeWords: Set<String> = [
+        "primeiro", "segundo", "terceiro", "quarto", "quinto", "ultimo", "first", "second", "third", "fourth", "fifth", "last",
+    ]
+    private static let resultWords: Set<String> = ["resultado", "link", "result"]
+
     /// Whether the person said `digit`, as a number or as a word ("aperta 4", "aperta quatro").
     func says(digit: String) -> Bool {
         if normalizedText.contains(digit) { return true }
@@ -303,6 +325,18 @@ struct RequestIntent {
     private static let pluralDeterminers: Set<String> = ["os", "as", "esses", "essas", "estes", "estas", "these", "those"]
 
     // MARK: What a clause asks
+
+    /// What the clause puts off (`RequestTiming`): "manda amanhã"; or, only a time, whatever is sent or bought around it
+    /// ("manda pro Beto, mas só amanhã"). Nil when it puts nothing off.
+    private static func deferred(by clause: Clause) -> Set<Act>? {
+        let messages: Set<Act> = [.send, .forward, .toEveryone]
+        if RequestTiming.isOnlyLater(clause.tokens) { return messages.union([.pay]) }
+        guard let head = clause.headIndex else { return nil }
+        let acts = asked(by: clause).acts
+        let buys = acts.contains(.pay)
+        guard buys || !acts.isDisjoint(with: messages), RequestTiming.isForLater(clause.tokens, head: head, buys: buys) else { return nil }
+        return buys ? [.pay] : messages
+    }
 
     private static func asked(by clause: Clause) -> Asked {
         guard let head = clause.head, !isNoun(head, in: clause) else { return Asked() }
@@ -539,6 +573,9 @@ struct RequestIntent {
         (("forget", #"\b(don.?t|do not) forget to (?=\w)"#), ""),
         // "Envia de novo" is "envia".
         (("de novo", #"(?<=\w) de novo\b"#), ""),
+        // "Envia depois" puts it off; "envia, depois fecha" is two requests.
+        (("depois", RequestTiming.afterwardsPattern), RequestTiming.afterwards),
+        (("after", RequestTiming.afterwardsPattern), RequestTiming.afterwards),
         (("eh p", #"(?<!nao )\beh (pra|para) (?=\w+r\b)"#), ""),
         (("eh p", #"\bnao eh (pra|para) (?=\w+r\b)"#), "nao "),
     ]

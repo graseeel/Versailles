@@ -336,7 +336,7 @@ public struct SessionAssembly: Sendable {
     // Keep the tracker scoped to one invocation, even when the assembly is reused.
     private func makeGate() -> SafetyStepGate {
         SafetyStepGate(taintTracker: TaintTracker(), ownProcessIdentity: ShellIdentity.agent,
-                       preferencesStore: confirmationPreferences)
+                       preferencesStore: confirmationPreferences, diagnostics: { ShortcutTrace.log($0) })
     }
 
     /// Create a fresh stream subscription only for an explicitly invoked, authorized session.

@@ -351,10 +351,22 @@ enum SafetyTextAnalysis {
         ]) else {
             return false
         }
-        return !containsAnyTerm(hints, [
-            "mensagem", "message", "comentario", "comment", "responder", "resposta", "reply", "escrever", "escreva",
-            "write", "compose", "chat", "conversa", "enviar", "send", "post", "publicar", "ask", "perguntar",
+        return !containsAnyTerm(hints, peopleTerms + [
+            "escrever", "escreva", "write", "compose", "enviar", "send", "post", "publicar", "ask", "perguntar",
         ])
+    }
+
+    private static let peopleTerms = [
+        "mensagem", "message", "comentario", "comment", "responder", "resposta", "reply", "chat", "conversa",
+    ]
+
+    /// Whether the field may hold an item of a list of tasks: it says nothing about writing to people, and is no field of a
+    /// card or of a document.
+    static func mayHoldATask(_ target: TargetContext) -> Bool {
+        guard let element = target.element, !isSecureTextField(target),
+              !PaymentAndIdentityData.isBlockedField(element, flows: target.sensitiveFlows) else { return false }
+        let hints = normalized([element.label, element.title, element.placeholder].compactMap { $0 }.joined(separator: " "))
+        return !containsAnyTerm(hints, peopleTerms)
     }
 
     /// A web page: the enrichment said so, or a known browser is the target's app (fallback when the signal
@@ -374,6 +386,12 @@ enum SafetyTextAnalysis {
         guard let element else { return "" }
         return normalized([element.title, element.label, element.value, element.help]
             .compactMap { $0 }.joined(separator: " ")).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Whether the label carries an amount of money: "R$ 90,00", "$9.99".
+    static func namesAnAmount(_ element: ScreenElement) -> Bool {
+        let label = [element.title, element.label].compactMap { $0 }.joined(separator: " ")
+        return label.contains { "$€£¥₿".contains($0) } && label.contains(where: \.isNumber)
     }
 
     /// Returns true when the action delivers keyboard input to whatever holds accessibility focus

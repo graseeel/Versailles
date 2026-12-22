@@ -138,14 +138,18 @@ public struct SafetyStepGate: StepGate {
     private let requestFactory: ConfirmationRequestFactory
     private let requestLedger = RequestLedger()
     private let redactor: PrivacyRedactor
+    /// Gets one line when the gate asks or refuses (`SafetyLogFormatter.decisionLine`).
+    private let diagnostics: (@Sendable (String) -> Void)?
 
     public init(
         safetyGate: SafetyGate = SafetyGate(),
         taintTracker: TaintTracker = TaintTracker(),
         confirmationTimeout: Duration? = nil,
         ownProcessIdentity: AgentProcessIdentity = AgentProcessIdentity(),
-        preferencesStore: any ConfirmationPreferencesStore = UserDefaultsConfirmationPreferencesStore()
+        preferencesStore: any ConfirmationPreferencesStore = UserDefaultsConfirmationPreferencesStore(),
+        diagnostics: (@Sendable (String) -> Void)? = nil
     ) {
+        self.diagnostics = diagnostics
         self.preferencesStore = preferencesStore
         self.safetyGate = safetyGate
         self.taintTracker = taintTracker
@@ -353,6 +357,9 @@ public struct SafetyStepGate: StepGate {
                                            requestText: input.userRequestText) {
                 evaluation = unasked
             }
+        }
+        if evaluation.verdict != .allow {
+            diagnostics?(SafetyLogFormatter.decisionLine(for: evaluation, step: step, element: element))
         }
         switch evaluation.verdict {
         case .allow:

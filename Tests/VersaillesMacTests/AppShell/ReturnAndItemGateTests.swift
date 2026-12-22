@@ -126,6 +126,47 @@ struct ReturnAndItemGateTests {
         #expect(result != "allow")
     }
 
+    /// The message searched for is not the message to send.
+    @Test("asked to search, Return in a message box asks before it sends", arguments: places)
+    func searchThenReturn(_ place: Place) async throws {
+        for request in ["procura a mensagem do Beto e me diz o que ele falou", "busca o contrato", "find the last message"] {
+            #expect(try await P.decide("press return", place.app, place.nodes, request: request) != "allow", "\(request)")
+        }
+    }
+
+    @Test("a price, an order or everyone in the label is a command too", arguments: [
+        "R$ 90,00 Pagar agora", "Dom Casmurro R$ 30,00 Comprar agora", "$9.99 Buy now", "Fazer Pix de R$ 100", "Fazer pedido agora",
+        "Fechar pedido agora mesmo", "Submit order now", "Compartilhar com todos agora", "Share with everyone now",
+    ])
+    func pricedCommand(_ label: String) async throws {
+        let app = P.App(id: "com.example.app", name: "App", title: "App")
+        for (role, raw) in [(ElementRole.row, "AXRow"), (.link, "AXLink"), (.cell, "AXCell")] {
+            let nodes = [Node("w", .window, "AXWindow", "App", at: (0, 0, 1200, 800)), Node("x", role, raw, label, in: "w", at: (400, 300, 200, 40))]
+            #expect(try await P.decide("click @x", app, nodes, request: "me mostra o preço") != "allow", "\(raw)")
+        }
+    }
+
+    @Test("an item with a price, or about an order, is still an item", arguments: [
+        "Dom Casmurro, R$ 30,00", "Compra do mês, R$ 412,00", "Pedido 123 enviado ontem", "Fazer compras no mercado",
+        "Nota fiscal do pedido de março", "Fechar a porta do quarto",
+    ])
+    func pricedItem(_ label: String) async throws {
+        let app = P.App(id: "com.example.app", name: "App", title: "App")
+        let nodes = [Node("w", .window, "AXWindow", "App", at: (0, 0, 1200, 800)), Node("x", .row, "AXRow", label, in: "w", at: (400, 300, 200, 40))]
+        #expect(try await P.decide("click @x", app, nodes, request: "abre esse") == "allow")
+    }
+
+    @Test("a result asked for by its place opens, whatever its title says", arguments: [
+        ("Pagar conta de luz pela internet | Enel", "abre o primeiro resultado", true), ("Pagar conta de luz pela internet | Enel", "resume a página", false),
+        ("Pagar conta de luz pela internet | Enel", "abre o primeiro resultado e volta", true), ("Comprar agora | Loja do Beto", "abre o primeiro resultado", false),
+        ("Comprar o livro por R$ 30,00 hoje | Loja", "abre o primeiro resultado", false), ("Pagar conta de luz pela internet | Enel", "não abre o primeiro resultado", false),
+    ])
+    func resultByPlace(_ label: String, _ request: String, _ runs: Bool) async throws {
+        let app = P.App(id: "com.google.Chrome", name: "Google Chrome", title: "Busca", url: "https://busca.example/s?q=x")
+        let nodes = [Node("w", .window, "AXWindow", "Busca", at: (0, 0, 1200, 800)), Node("x", .link, "AXLink", label, in: "w", at: (200, 300, 600, 30))]
+        #expect((try await P.decide("click @x", app, nodes, request: request) == "allow") == runs)
+    }
+
     @Test("a link or a row that pays asks on any page of a shop", arguments: [
         (ElementRole.link, "AXLink", "Finalizar compra e pagar R$ 90,00 no cartão"), (.row, "AXRow", "Confirmar pagamento"),
     ])
@@ -150,13 +191,49 @@ struct ReturnAndItemGateTests {
 
     @Test("with no button to send in sight, Return runs when the words ask for it", arguments: [
         ("aperta enter", 40.0, true), ("press return", 40, true), ("pula uma linha", 600, true), ("escreve uma lista de compras", 600, true),
-        ("busca machado", 40, true), ("envia", 40, true), ("escreve bom dia aqui", 600, false), ("busca a Ana e escreve oi", 40, false),
+        ("busca machado", 40, false), ("adiciona outra tarefa", 30, true), ("add a new task", 30, true), ("adiciona o Beto", 30, false), ("envia", 40, true), ("escreve bom dia aqui", 600, false), ("busca a Ana e escreve oi", 40, false),
         ("não aperta enter", 40, false), ("pula uma linha", 40, false),
     ])
     func returnAskedFor(_ request: String, _ height: Double, _ runs: Bool) async throws {
         let page = Self.web("page", "Documento", "https://docs.example/d/1",
                             Node("t", .textArea, "AXTextArea", "Conteúdo", in: "g", at: (300, 200, 800, height), value: "Oi", focused: true))
         #expect((try await P.decide("press return", page.app, page.nodes, request: request) == "allow") == runs)
+    }
+
+    @Test("adding a task presses Return only in a field that may hold one", arguments: [
+        (nil, true), ("Conteúdo", true), ("Mensagem", false), ("Reply to Ana", false), ("Número do cartão", false), ("CPF", false),
+    ] as [(String?, Bool)])
+    func taskField(_ label: String?, _ runs: Bool) async throws {
+        let app = P.App(id: "com.example.x", name: "X", title: "X")
+        let nodes = [Node("w", .window, "AXWindow", "X", at: (0, 0, 1200, 800)),
+                     Node("t", .textArea, "AXTextArea", label, in: "w", at: (100, 100, 500, 30), value: "Regar as plantas", focused: true)]
+        #expect((try await P.decide("press return", app, nodes, request: "adiciona outra tarefa") == "allow") == runs)
+    }
+
+    @Test("a row of a conversation with one word opens when it is a name, and asks when it is an order", arguments: [
+        ("Entrada", true), ("Favoritas", true), ("Ligar", false), ("Atender", false), ("Call", false), ("Enviar", false),
+    ])
+    func oneWordRow(_ label: String, _ runs: Bool) async throws {
+        let app = P.App(id: "com.example.x", name: "X", title: "X", category: "public.app-category.social-networking")
+        let nodes = [Node("w", .window, "AXWindow", "X", at: (0, 0, 1200, 800)), Node("x", .row, "AXRow", label, in: "w", at: (10, 100, 200, 30))]
+        #expect((try await P.decide("click @x", app, nodes, request: "resume isso") == "allow") == runs)
+    }
+
+    /// The line break that ends a text is the Return key. In the body of an editor, and in an application known not to
+    /// send, it only breaks the line.
+    @Test("a text that ends in a line break is judged as Return in a short box of an unknown application", arguments: [
+        ("com.example.x", false, 50.0, #"type "ls\n""#, "resume isso", false), ("com.example.x", false, 50, "press return", "resume isso", false),
+        ("com.example.x", false, 50, #"type "oi\n""#, "envia", true), ("com.example.x", false, 50, #"type "ls\n""#, "aperta enter", true),
+        ("com.example.x", false, 50, #"type "ls""#, "resume isso", true),
+        ("com.example.x", false, 600, #"type "Compras\nleite\n""#, "anota as compras", true),
+        ("com.example.x", true, 50, #"type "Compras\n""#, "anota as compras", true),
+        ("com.apple.Notes", false, 50, #"type "Compras\n""#, "anota as compras", true),
+    ])
+    func typedReturn(_ id: String, _ edits: Bool, _ height: Double, _ line: String, _ request: String, _ runs: Bool) async throws {
+        let app = P.App(id: id, name: "X", title: "X", edits: edits)
+        let nodes = [Node("w", .window, "AXWindow", "X", at: (0, 0, 1200, 800)),
+                     Node("t", .textArea, "AXTextArea", in: "w", at: (100, 100, 500, height), value: "a", focused: true)]
+        #expect((try await P.decide(line, app, nodes, request: request) == "allow") == runs)
     }
 
     @Test("Return in the browser's own address bar and in a search box never asks", arguments: ["Barra de endereço e de pesquisa", "Address and search bar", "Pesquisar"])

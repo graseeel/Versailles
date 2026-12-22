@@ -21,6 +21,11 @@ public struct ApplicationDeclaration: Sendable, Hashable {
                   editsDocuments: types.contains { $0["CFBundleTypeRole"] as? String == "Editor" })
     }
 
+    /// It works on what the person keeps (notes, files, photos) and sells, installs and calls nothing.
+    var worksOnOwnThings: Bool {
+        ["productivity", "photography", "graphics-design"].contains { category == "public.app-category." + $0 }
+    }
+
     var isSocial: Bool { category == "public.app-category.social-networking" }
 
     /// The declaration of the installed application, or nil when it is not found.
@@ -109,6 +114,11 @@ public struct SessionGateEnrichment: StepGateContextEnrichmentProvider {
             isConversationApp = declared?.isSocial == true
             mayBeConversation = declared?.editsDocuments != true
             if !isConversationApp, !mayBeConversation { result.sensitiveFlows.insert(.documentEditing) }
+        }
+        if case .click(.point, _, _) = step.action, !isConversationApp, !isWebPage, !Self.declarationMatters(snapshot.app),
+           await readDeclaration(snapshot.app)?.worksOnOwnThings == true {
+            // One of the system's own: the category tells Notes and the Finder from a store, an installer and a call.
+            result.sensitiveFlows.insert(.documentEditing)
         }
         if isConversationApp || mayBeConversation {
             let target = ConversationTarget(step.action, in: snapshot)

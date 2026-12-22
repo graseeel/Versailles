@@ -979,7 +979,8 @@ public struct ActionExecutor: Sendable {
             return nil
 
         case let .element(elementID):
-            let element = try await pinEnabledElement(elementID, approvedTarget: context.approvedTarget)
+            let element = try await pinElement(elementID, approvedTarget: context.approvedTarget)
+            guard !element.refusesClicks else { throw TargetResolutionError.elementDisabled(elementID) }
             try Task.checkCancellation()
             return try await clickElement(element, approvedID: elementID, button: button, count: count, context: context)
 

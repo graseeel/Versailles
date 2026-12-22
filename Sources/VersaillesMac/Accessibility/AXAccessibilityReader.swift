@@ -62,7 +62,8 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         var nextHitIndex: UInt64 = 0
         /// Handles bound by `pin`, oldest first. Kept apart from `handles` so a later snapshot cannot
         /// make a pinned id name another control.
-        var pinned: [(recorded: ScreenElement, handle: AXUIElement)] = []
+        /// `window` and `screen` are what a replacement is looked for with, should the handle die.
+        var pinned: [(recorded: ScreenElement, handle: AXUIElement, window: AXUIElement?, screen: [ScreenElement])] = []
         var nextPinIndex: UInt64 = 0
         var measurements: [SnapshotMeasurement] = []
         var changeCenter: AccessibilityChangeCenter?
@@ -485,13 +486,18 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         guard environment.isProcessTrusted() else {
             throw VersaillesError.permissionDenied(.accessibility)
         }
-        let entry = state.read { value -> (recorded: ScreenElement, handle: AXUIElement, isPinned: Bool)? in
+        typealias Entry = (recorded: ScreenElement, handle: AXUIElement, window: AXUIElement?, screen: [ScreenElement],
+                           isPinned: Bool)
+        let entry = state.read { value -> Entry? in
             if let pinned = value.pinned.first(where: { $0.recorded.id == approved.id }) {
-                return (pinned.recorded, pinned.handle, true)
+                return (pinned.recorded, pinned.handle, pinned.window, pinned.screen, true)
             }
-            guard let recorded = value.latestSnapshot?.elements.first(where: { $0.id == approved.id }),
+            guard let screen = value.latestSnapshot?.elements,
+                  let recorded = screen.first(where: { $0.id == approved.id }),
                   let handle = value.handles[approved.id] else { return nil }
-            return (recorded, handle, false)
+            // The traversal starts at the window in front, so the first element is that window.
+            let isWindow = ["AXWindow", "AXSheet"].contains(screen.first?.rawRole)
+            return (recorded, handle, isWindow ? screen.first.flatMap { value.handles[$0.id] } : nil, screen, false)
         }
         guard let entry else { throw ApprovedElementError.vanished(approved.id) }
         // The approved copy went through the observer, which redacts values.
@@ -503,24 +509,20 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
             throw ApprovedElementError.changed(approved.id, attribute: attribute)
         }
         try requireExternal(entry.handle, operation: "re-read approved element", element: approved.id)
-        try requireAlive(entry.handle, approvedID: approved.id)
+        var handle = entry.handle
+        if try isDead(handle, recorded: entry.recorded, approvedID: approved.id) {
+            guard let center = entry.recorded.frame?.center, let other = replacement(
+                for: entry.recorded, on: entry.screen, in: entry.window, at: center
+            ) else { throw ApprovedElementError.vanished(approved.id) }
+            handle = other
+        }
 
         let attributes = AXAttributeReader(
             messagingTimeout: axMessagingTimeout,
             timeBudget: makeSnapshotBudget(startedNanoseconds: nowNanoseconds())
         )
-        let read = attributes.draftRead(element: entry.handle, id: approved.id, parent: nil, depth: entry.recorded.depth)
-        guard !read.incomplete else { throw VersaillesError.timeout }
-        var live = ScreenElement(draft: read.draft, app: entry.recorded.app)
-        // Same rule as the snapshot: some elements have the focus without saying so themselves.
-        if !live.isFocused, let app = live.app, app.pid != ownProcessID,
-           let focused = attributes.element(AXUIElementCreateApplication(app.pid), "AXFocusedUIElement") {
-            live.isFocused = CFEqual(focused, entry.handle)
-        }
-        // A row named by its texts (`ListRowName`) is named again from the texts it holds now: a row that
-        // moved under the same frame shows another title, and the label tells them apart.
-        if ListRowName.needsName(live), entry.recorded.label != nil {
-            live.label = liveRowName(entry.handle, element: live, attributes: attributes)
+        guard let live = liveElement(at: handle, id: approved.id, recorded: entry.recorded, attributes: attributes) else {
+            throw VersaillesError.timeout
         }
         if let attribute = ElementIdentity.mismatch(approved: entry.recorded, live: live) {
             throw ApprovedElementError.changed(approved.id, attribute: attribute)
@@ -531,12 +533,13 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
             if entry.isPinned {
                 if let index = value.pinned.firstIndex(where: { $0.recorded.id == approved.id }) {
                     value.pinned[index].recorded = pinned
+                    value.pinned[index].handle = handle
                 }
                 return pinned
             }
             value.nextPinIndex += 1
             pinned.id = ElementID(rawValue: "pin-\(value.nextPinIndex)")
-            value.pinned.append((pinned, entry.handle))
+            value.pinned.append((pinned, handle, entry.window, entry.screen))
             if value.pinned.count > Self.maximumPinnedHandles { value.pinned.removeFirst() }
             return pinned
         }
@@ -641,15 +644,75 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
     private static let liveRowNameDepth = 6
 
     /// A dead handle answers every attribute with nothing, which must not be read as an element that has
-    /// none of them.
-    private func requireAlive(_ handle: AXUIElement, approvedID: ElementID) throws {
+    /// none of them. Other failures are thrown.
+    private func isDead(_ handle: AXUIElement, recorded: ScreenElement, approvedID: ElementID) throws -> Bool {
         applyMessagingTimeout(to: handle)
         var role: CFTypeRef?
         let error = AXUIElementCopyAttributeValue(handle, "AXRole" as CFString, &role)
-        if error == .invalidUIElement { throw ApprovedElementError.vanished(approvedID) }
+        if AccessibilityReplacement.isDead(error: error, role: role as? String, recordedRole: recorded.rawRole) {
+            return true
+        }
         guard error == .success else {
             throw axError(error, operation: "re-read approved element", element: approvedID)
         }
+        return false
+    }
+
+    /// The element at `handle` as it is now, read as the snapshot reads it. Nil when the time budget cut it short.
+    private func liveElement(
+        at handle: AXUIElement, id: ElementID, recorded: ScreenElement, attributes: AXAttributeReader
+    ) -> ScreenElement? {
+        let read = attributes.draftRead(element: handle, id: id, parent: nil, depth: recorded.depth)
+        guard !read.incomplete else { return nil }
+        var live = ScreenElement(draft: read.draft, app: recorded.app)
+        // Same rule as the snapshot: some elements have the focus without saying so themselves.
+        if !live.isFocused, let app = live.app, app.pid != ownProcessID,
+           let focused = attributes.element(AXUIElementCreateApplication(app.pid), "AXFocusedUIElement") {
+            live.isFocused = CFEqual(focused, handle)
+        }
+        // A row named by its texts (`ListRowName`) is named again from the texts it holds now: a row that
+        // moved under the same frame shows another title, and the label tells them apart.
+        if ListRowName.needsName(live), recorded.label != nil {
+            live.label = liveRowName(handle, element: live, attributes: attributes)
+        }
+        return live
+    }
+
+    /// The longest the search for a replacement may take.
+    private static let replacementNanoseconds: UInt64 = 30_000_000
+
+    /// The node that took the place of a dead or detached handle: asked of the application at `point`, walking up,
+    /// inside the recorded window (`AccessibilityReplacement`). Nil when there is not exactly one.
+    private func replacement(
+        for recorded: ScreenElement, on screen: [ScreenElement], in window: AXUIElement?, at point: Point,
+        budget given: AccessibilityTimeBudget? = nil
+    ) -> AXUIElement? {
+        guard let window, let app = recorded.app, app.pid != ownProcessID,
+              AccessibilityReplacement.mayReplace(recorded, on: screen) else { return nil }
+        let budget = given ?? AccessibilityTimeBudget(
+            limitNanoseconds: Self.replacementNanoseconds, nowNanoseconds: nowNanoseconds
+        )
+        let attributes = AXAttributeReader(messagingTimeout: axMessagingTimeout, timeBudget: budget)
+        // The application's own hit test: a window of another application at the point is never answered.
+        let root = AXUIElementCreateApplication(app.pid)
+        guard let timeout = budget.timeoutSeconds(defaultTimeout: axMessagingTimeout) else { return nil }
+        _ = AXUIElementSetMessagingTimeout(root, timeout)
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(root, Float(point.x), Float(point.y), &hit) == .success, let hit,
+              !OwnProcessAccessibility.isOwnProcess(hit, ownPID: ownProcessID) else { return nil }
+        return AccessibilityReplacement.find(
+            from: hit,
+            window: window,
+            recordedRole: recorded.rawRole,
+            parent: { attributes.element($0, "AXParent") },
+            isSame: { CFEqual($0, $1) },
+            role: { attributes.string($0, "AXRole") },
+            matches: { node in
+                liveElement(at: node, id: recorded.id, recorded: recorded, attributes: attributes)
+                    .map { ElementIdentity.mismatch(approved: recorded, live: $0) == nil } ?? false
+            },
+            isOutOfTime: { budget.isExhausted() }
+        )
     }
 
     /// `pin`, plus a hit test at `point`.
@@ -700,8 +763,45 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
             handle, descendant: hit, parent: { attributes.element($0, "AXParent") }, isSame: { CFEqual($0, $1) }
         )
         // A password field inside the approved element is not what was approved.
-        guard isInside, attributes.string(hit, "AXSubrole") != "AXSecureTextField" else { throw covered }
+        let hitIsSecure = attributes.string(hit, "AXSubrole") == "AXSecureTextField"
+        if isInside, !hitIsSecure { return live }
+        // The window checks above are about this point; the new node still has to be what the point reaches.
+        guard !hitIsSecure, let replaced = replacingOrphan(live, at: point),
+              CFEqual(hit, replaced) || AccessibilityAncestry.contains(
+                  replaced, descendant: hit, parent: { attributes.element($0, "AXParent") },
+                  isSame: { CFEqual($0, $1) }
+              ) else { throw covered }
         return live
+    }
+
+    /// The other cause of "covered": the node was rebuilt and the old handle, which still answers, hangs from
+    /// nothing, so the hit test names the new one. Binds the pin to the new node and returns it.
+    private func replacingOrphan(_ live: ScreenElement, at point: Point) -> AXUIElement? {
+        let entry = state.read { $0.pinned.first { $0.recorded.id == live.id } }
+        guard let entry else { return nil }
+        // One budget for the check and the search.
+        let budget = AccessibilityTimeBudget(
+            limitNanoseconds: Self.replacementNanoseconds, nowNanoseconds: nowNanoseconds
+        )
+        let attributes = AXAttributeReader(messagingTimeout: axMessagingTimeout, timeBudget: budget)
+        let isOrphan = AccessibilityReplacement.isOrphan(
+            entry.handle,
+            parent: { attributes.element($0, "AXParent") },
+            children: { holder in
+                let listed = attributes.children(of: holder)
+                return listed.isEmpty ? nil : listed
+            },
+            isSame: { CFEqual($0, $1) }
+        )
+        guard isOrphan, let other = replacement(
+            for: entry.recorded, on: entry.screen, in: entry.window, at: point, budget: budget
+        ), !CFEqual(other, entry.handle) else { return nil }
+        state.withValue { value in
+            if let index = value.pinned.firstIndex(where: { $0.recorded.id == live.id }) {
+                value.pinned[index].handle = other
+            }
+        }
+        return other
     }
 
     public func perform(_ actionName: String, on element: ElementID) async throws {

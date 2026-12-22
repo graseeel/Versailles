@@ -10,7 +10,10 @@ import VersaillesRuntime
 import VersaillesTestSupport
 
 @MainActor @Suite struct ReduceNoiseRowTests {
-    private func withModel(_ body: @MainActor (ShellModel, UserDefaults) async throws -> Void) async throws {
+    private func withModel(
+        permissions: FakePermissionsProvider = FakePermissionsProvider(statuses: [:]),
+        _ body: @MainActor (ShellModel, UserDefaults) async throws -> Void
+    ) async throws {
         let suite = "Versailles.ReduceNoiseRowTests." + UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -21,7 +24,7 @@ import VersaillesTestSupport
             UserDefaults.standard.removePersistentDomain(forName: suite)
         }
         let model = ShellModel(
-            permissions: FakePermissionsProvider(statuses: [:]),
+            permissions: permissions,
             hardware: FakeHardwareProfile(hardwareInfo: HardwareInfo(
                 chip: "Apple M1", architecture: "arm64", physicalMemoryBytes: 8 << 30,
                 hasNeuralEngine: true, osName: "macOS", osVersion: OSVersion(major: 27, minor: 3, patch: 0))),
@@ -32,6 +35,9 @@ import VersaillesTestSupport
             defaults: defaults,
             parakeetManager: ParakeetModelManager(modelDirectory: directory.appendingPathComponent("parakeet")),
             runDemo: { _ in .succeeded }, onMute: { _ in })
+        // A tap that is never opened, and whose "asked" is of this test only.
+        model.systemAudio = SystemAudioTapPermission(
+            defaults: defaults, isSupported: true, open: { _, _ in .init(close: {}) })
         try await body(model, defaults)
     }
 
@@ -48,23 +54,61 @@ import VersaillesTestSupport
         }
     }
 
-    @Test func theSoundIsLoweredUntilThePersonChooses() async throws {
-        try await withModel { model, defaults in
-            #expect(model.lowersSound)
-            #expect(ListeningVolume.isEnabled(in: defaults))
-            model.setLowersSound(false)
-            #expect(!model.lowersSound)
-            #expect(!ListeningVolume.isEnabled(in: defaults))
+    @Test func withoutAChoiceTheSwitchFollowsThePermission() async throws {
+        let permissions = FakePermissionsProvider(statuses: [.screenRecording: .denied])
+        try await withModel(permissions: permissions) { model, defaults in
+            await model.refreshPermissions()
+            #expect(model.lowersSound && !model.separatesVoice)
+
+            permissions.set(.granted, for: .screenRecording)
+            await model.refreshPermissions()
+            #expect(!model.lowersSound && model.separatesVoice)
+
+            permissions.set(.denied, for: .screenRecording)
+            await model.refreshPermissions()
+            #expect(model.lowersSound && !model.separatesVoice)
+            #expect(ListeningVolume.choice(in: defaults) == nil, "following is not choosing")
         }
     }
 
-    @Test func soundCopyFollowsTheSystemLanguage() {
-        let pt = LowerSoundCopy(preferredLanguages: ["pt-BR"])
+    @Test func theSoundOfTheMacAloneTurnsTheSwitchOffToo() async throws {
+        try await withModel { model, _ in
+            await model.refreshPermissions()
+            #expect(model.lowersSound)
+            await model.allowSystemAudio()
+            #expect(!model.lowersSound && model.separatesVoice)
+
+            // Only zeros: not allowed after all.
+            model.systemAudio.refused()
+            model.checkSeparation()
+            #expect(model.lowersSound && !model.separatesVoice)
+        }
+    }
+
+    @Test(arguments: [true, false], [PermissionStatus.granted, .denied])
+    func theChoiceOfThePersonRulesTheSwitch(chosen: Bool, screen: PermissionStatus) async throws {
+        try await withModel(permissions: FakePermissionsProvider(statuses: [.screenRecording: screen])) { model, defaults in
+            await model.refreshPermissions()
+            model.setLowersSound(chosen)
+            #expect(model.lowersSound == chosen)
+            #expect(ListeningVolume.choice(in: defaults) == chosen)
+            await model.refreshPermissions()
+            #expect(model.lowersSound == chosen)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func soundCopyFollowsTheSystemLanguage(separatesVoice: Bool) {
+        let pt = LowerSoundCopy(separatesVoice: separatesVoice, preferredLanguages: ["pt-BR"])
         #expect(pt.title == "Abaixar o som enquanto você fala")
-        #expect(pt.detail == "A música e os vídeos ficam mais baixos enquanto o Versailles ouve você, e voltam em seguida.")
-        let en = LowerSoundCopy(preferredLanguages: ["en-US"])
+        #expect(pt.detail == (separatesVoice
+            ? "Não precisa: o Versailles já separa a sua voz da música."
+            : "Ajuda o Versailles a ouvir você com música. Liberando o som do Mac em Permissões, não precisa."))
+        let en = LowerSoundCopy(separatesVoice: separatesVoice, preferredLanguages: ["en-US"])
         #expect(en.title == "Lower the sound while you speak")
-        #expect(en.detail == "Music and videos get quieter while Versailles listens to you, then come back.")
+        #expect(en.detail == (separatesVoice
+            ? "No need: Versailles already separates your voice from the music."
+            : "Helps Versailles hear you over music. Allow Mac sound in Permissions and you won't need it."))
     }
 
     @Test func copyFollowsTheSystemLanguage() {
@@ -92,7 +136,9 @@ import VersaillesTestSupport
         try await withModel { model, _ in
             let folder = ProcessInfo.processInfo.environment["VERSAILLES_SETTINGS_SNAPSHOTS"]
             let noise = height(AnyView(ReduceNoiseRow(isOn: false, onChange: { _ in })))
-            let sound = height(AnyView(LowerSoundRow(isOn: true, onChange: { _ in })))
+            let sound = height(AnyView(LowerSoundRow(isOn: true, separatesVoice: false, onChange: { _ in })))
+            let needless = height(AnyView(LowerSoundRow(isOn: false, separatesVoice: true, onChange: { _ in })))
+            #expect(needless >= 44 && needless <= 120)
             #expect(noise >= 44 && noise <= 120)
             #expect(sound >= 44 && sound <= 120)
             // Not loaded yet, there are no voices to list: only "Modo silencioso" and, in Settings, the rows after it.

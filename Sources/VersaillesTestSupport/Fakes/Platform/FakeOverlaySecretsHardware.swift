@@ -155,6 +155,11 @@ public final class FakePermissionsProvider: PermissionsProvider, @unchecked Send
         self.state = LockedState(State(statuses: statuses, requestResults: requestResults))
     }
 
+    /// The person, or macOS, changes a permission.
+    public func set(_ status: PermissionStatus, for permission: Permission) {
+        state.withValue { $0.statuses[permission] = status }
+    }
+
     /// Returns permissions requested so far.
     public func recordedRequests() -> [Permission] {
         state.withValue { $0.requested }

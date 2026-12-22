@@ -20,23 +20,28 @@ struct LowerSoundCopy: Equatable, Sendable {
     let title: String
     let detail: String
 
-    init(preferredLanguages: [String] = Locale.preferredLanguages) {
+    init(separatesVoice: Bool, preferredLanguages: [String] = Locale.preferredLanguages) {
         title = appText("Abaixar o som enquanto você fala", "Lower the sound while you speak", preferredLanguages: preferredLanguages)
-        detail = appText("A música e os vídeos ficam mais baixos enquanto o Versailles ouve você, e voltam em seguida.",
-                         "Music and videos get quieter while Versailles listens to you, then come back.",
-                         preferredLanguages: preferredLanguages)
+        detail = separatesVoice
+            ? appText("Não precisa: o Versailles já separa a sua voz da música.",
+                      "No need: Versailles already separates your voice from the music.",
+                      preferredLanguages: preferredLanguages)
+            : appText("Ajuda o Versailles a ouvir você com música. Liberando o som do Mac em Permissões, não precisa.",
+                      "Helps Versailles hear you over music. Allow Mac sound in Permissions and you won't need it.",
+                      preferredLanguages: preferredLanguages)
     }
 }
 
 /// Settings row for `ListeningVolume`. Never in the onboarding.
 struct LowerSoundRow: View {
     let isOn: Bool
+    let separatesVoice: Bool
     var disabled = false
     var preferredLanguages = Locale.preferredLanguages
     let onChange: @MainActor (Bool) -> Void
 
     var body: some View {
-        let copy = LowerSoundCopy(preferredLanguages: preferredLanguages)
+        let copy = LowerSoundCopy(separatesVoice: separatesVoice, preferredLanguages: preferredLanguages)
         SettingSwitchRow(title: copy.title, detail: copy.detail, isOn: isOn, disabled: disabled, onChange: onChange)
     }
 }

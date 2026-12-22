@@ -53,8 +53,12 @@ public final class ShellModel {
     private(set) var modelListErrors: [ProviderID: String] = [:]
     public private(set) var state = OnboardingState()
     public private(set) var silent: Bool
-    /// "Abaixar o som enquanto você fala" (`ListeningVolume`, which reads the choice at every listening).
-    private(set) var lowersSound: Bool
+    /// What the person chose for "Abaixar o som enquanto você fala"; nil until they do.
+    private(set) var lowersSoundChoice: Bool?
+    /// The app can hear the Mac's sound, and so take the music out of the microphone. Read again with the permissions.
+    private(set) var separatesVoice = false
+    /// What the next listening does (`ListeningVolume`).
+    var lowersSound: Bool { ListeningVolume.isEnabled(choice: lowersSoundChoice, separatesVoice: separatesVoice) }
     /// "Reduzir ruído" (`VoiceInputSettings`).
     private(set) var reduceNoise: Bool
     /// The person changed "Reduzir ruído", already saved.
@@ -105,7 +109,7 @@ public final class ShellModel {
         self.appleSpeechAssets = appleSpeechAssets
         // Not `bool(forKey:)`: whoever never chose hears no spoken replies.
         silent = defaults.object(forKey: "Versailles.silent") as? Bool ?? true
-        lowersSound = ListeningVolume.isEnabled(in: defaults)
+        lowersSoundChoice = ListeningVolume.choice(in: defaults)
         reduceNoise = VoiceInputSettings.load(from: defaults).reduceNoise
         speechLanguage = .current(in: defaults)
         factory = ProviderFactory(secretStore: secrets, transport: transport, platformFactories: factories,
@@ -162,6 +166,7 @@ public final class ShellModel {
     private func update() async {
         state = await flow.currentState()
         descriptor = await flow.currentDescriptor()
+        checkSeparation()
         if state.currentStep == .completed, let finished = setupFinished {
             setupFinished = nil
             finished()
@@ -215,7 +220,10 @@ public final class ShellModel {
     func allowSystemAudio() async {
         guard systemAudioOffer == .offered else { return }
         isAskingSystemAudio = true
-        defer { isAskingSystemAudio = false }
+        defer {
+            isAskingSystemAudio = false
+            checkSeparation()
+        }
         guard await !systemAudio.ask() else { return }
         notice = appText("Não foi possível pedir agora. Tente de novo.", "Couldn't ask right now. Try again.")
     }
@@ -360,8 +368,13 @@ public final class ShellModel {
         onMute(enabled)
     }
 
+    /// The same two ways in as the capture's (`SystemAudioReference.Driver.live`): Screen Recording, or the tap.
+    func checkSeparation() {
+        separatesVoice = state.permissionStatuses[.screenRecording] == .granted || systemAudio.mayCapture
+    }
+
     func setLowersSound(_ enabled: Bool) {
-        lowersSound = enabled
+        lowersSoundChoice = enabled
         defaults.set(enabled, forKey: ListeningVolume.enabledKey)
     }
 

@@ -84,7 +84,8 @@ final class AppComposition {
         return shortcut
     }()
     private var hold = ShortcutHold()
-    /// The music goes down while the person holds the shortcut to talk, or says the request after the name.
+    /// The music goes down, when `ListeningVolume` says it should, while the person holds the shortcut to talk or says
+    /// the request after the name.
     private let listeningVolume = ListeningVolume()
     /// The shortcut held over a question, from the press until its microphone is closed.
     private var answering: HeldAnswer?

@@ -42,6 +42,9 @@ public struct ActionExecutionResult: Hashable, Sendable {
     public var interruptSource: InterruptSource?
     public var previousValue: String?
     public var usedAccessibilityAction: String?
+    /// The field the text was read back in, as it is now: the proof that the step did what was asked. Nil when the text
+    /// was not seen there, or was not looked for.
+    public var writtenField: ScreenElement?
     public var openedApplication: AppRef?
     /// Whether the action's side effect had already been applied (including partial `typeText`).
     public var effectApplied: Bool
@@ -67,7 +70,8 @@ public struct ActionExecutionResult: Hashable, Sendable {
         openedApplication: AppRef? = nil,
         effectApplied: Bool? = nil,
         targetChanged: Bool = false,
-        inputLevel: InputLevel? = nil
+        inputLevel: InputLevel? = nil,
+        writtenField: ScreenElement? = nil
     ) {
         self.step = step
         self.outcome = outcome
@@ -79,6 +83,7 @@ public struct ActionExecutionResult: Hashable, Sendable {
         self.effectApplied = effectApplied ?? (outcome == .success)
         self.targetChanged = targetChanged
         self.inputLevel = inputLevel
+        self.writtenField = writtenField
     }
 }
 
@@ -150,6 +155,7 @@ private extension ApprovedElementError {
 private struct StepExecutionMetadata: Sendable {
     var previousValue: String?
     var usedAccessibilityAction: String?
+    var writtenField: ScreenElement?
     var openedApplication: AppRef?
     var effectApplied = false
     var targetChanged = false
@@ -161,6 +167,10 @@ private actor StepMetadataTracker {
 
     func setPreviousValue(_ value: String?) {
         metadata.previousValue = value
+    }
+
+    func setWrittenField(_ field: ScreenElement?) {
+        metadata.writtenField = field
     }
 
     func setUsedAccessibilityAction(_ name: String?) {
@@ -612,7 +622,8 @@ public struct ActionExecutor: Sendable {
             openedApplication: metadata.openedApplication,
             effectApplied: metadata.effectApplied,
             targetChanged: metadata.targetChanged,
-            inputLevel: metadata.inputLevel
+            inputLevel: metadata.inputLevel,
+            writtenField: outcome == .success ? metadata.writtenField : nil
         )
     }
 
@@ -772,16 +783,18 @@ public struct ActionExecutor: Sendable {
             await tracker.markEffectApplied()
 
         case let .typeText(text, target):
-            let field = try await focusTarget(target ?? .focused, context: context)
+            var field = try await focusTarget(target ?? .focused, context: context)
             try Task.checkCancellation()
             let selects = replacesFieldText && !text.isEmpty && Self.holdsReplaceableText(field)
             if selects {
                 guard !ControlCharacterPolicy.containsForbidden(text) else { throw TargetResolutionError.controlCharacter }
-                try await selectAll(in: field, context: context)
+                field = try await selectAll(in: field, context: context)
             }
-            try await write(text, into: field, byKeys: selects, context: context)
+            let written = try await write(
+                text, into: field, byKeys: selects, replaces: replacesFieldText, context: context)
             if readsBackText {
-                try await confirmWritten(text, into: field, before: field.value, typed: true)
+                await tracker.setWrittenField(
+                    try await confirmWritten(text, into: written, before: field.value, typed: true))
             }
 
         case let .press(combo) where combo.targetsFrontApplication:
@@ -797,11 +810,11 @@ public struct ActionExecutor: Sendable {
         case let .press(combo):
             // The gate judged the control that has the focus: a key that acts on it goes to that one only.
             let acts = Self.actsOnFocus(combo)
-            let focused = try await confirmFocus(approvedTarget, sameElement: acts)
+            let focused = try await confirmFocus(approvedTarget, sameElement: acts, forKey: true)
             try Task.checkCancellation()
             // Keystrokes go to whichever application is in front, not to the one that owns the element.
             try await bringTargetToFront(approvedTarget)
-            _ = try await awaitFocus(focused, sameElement: acts)
+            _ = try await awaitFocus(focused, sameElement: acts, forKey: true)
             // The wait for the focus can take long enough for another application to come forward.
             try await requireFront(approvedTarget)
             await tracker.use(.keys)
@@ -879,7 +892,7 @@ public struct ActionExecutor: Sendable {
             try await accessibility.setValue(written, on: element.id)
             await tracker.markEffectApplied()
             if readsBackText {
-                try await confirmWritten(written, into: element, before: element.value, typed: false)
+                _ = try await confirmWritten(written, into: element, before: element.value, typed: false)
             }
 
         case let .wait(milliseconds):
@@ -1275,7 +1288,8 @@ public struct ActionExecutor: Sendable {
             } catch VersaillesError.cancelled {
                 throw VersaillesError.cancelled
             } catch VersaillesError.elementNotFound {
-                // The control is gone; whatever is at its old position was never approved.
+                // The control is gone; whatever is at its old position was never approved, unless the page put it there.
+                if let other = await successor(of: element, byName: true) { return other }
                 throw VersaillesError.elementNotFound(element.id)
             } catch {
                 guard let frame = element.frame else {
@@ -1299,26 +1313,74 @@ public struct ActionExecutor: Sendable {
 
     /// Checks that keyboard input still goes to `target`, and returns it as it is now. Without an approved
     /// element there is no proof of where the keys would land, so nothing is sent.
-    private func confirmFocus(_ target: ScreenElement?, sameElement: Bool = false) async throws -> ScreenElement {
+    ///
+    /// The field that took the place of the approved one (`ReplacedField`) is returned instead of it. `forKey`: a key acts
+    /// on the field instead of writing in it, so it follows only from one search field to another.
+    private func confirmFocus(
+        _ target: ScreenElement?, sameElement: Bool = false, forKey: Bool = false
+    ) async throws -> ScreenElement {
         guard let target else { throw TargetResolutionError.noFocusedElement }
-        let live = try await pinAnswered(target)
-        guard await takesKeys(live, sameElement: sameElement) else {
-            throw TargetResolutionError.focusMoved(target.id)
+        var why: any Error = TargetResolutionError.focusMoved(target.id)
+        do {
+            let live = try await pinAnswered(target)
+            if await takesKeys(live, sameElement: sameElement) { return live }
+        } catch let error as ApprovedElementError {
+            why = error
         }
-        return live
+        if Self.isGone(why), FieldFinder.isTextField(target) {
+            // Another field may be on its way.
+            return try await awaitFocus(target, sameElement: sameElement, forKey: forKey)
+        }
+        if let other = await successor(of: target, forKey: forKey, byName: false) {
+            logReplaced(target)
+            return other
+        }
+        throw why
     }
 
-    /// `confirmFocus` for right after a focus request or an activation, which applications carry out late.
-    private func awaitFocus(_ target: ScreenElement, sameElement: Bool = false) async throws -> ScreenElement {
-        var live = try await pinAnswered(target)
-        var focused = await takesKeys(live, sameElement: sameElement)
-        for _ in 0..<Self.focusPolls where !focused {
-            try await clock.sleep(for: Self.frontPoll)
-            live = try await pinAnswered(live)
-            focused = await takesKeys(live, sameElement: sameElement)
+    /// `confirmFocus` for right after a focus request or an activation, which applications carry out late. So does a page
+    /// that puts another field in the place of the approved one: between the two, neither has the focus.
+    private func awaitFocus(
+        _ target: ScreenElement, sameElement: Bool = false, forKey: Bool = false
+    ) async throws -> ScreenElement {
+        var live = target
+        var why: any Error = TargetResolutionError.focusMoved(target.id)
+        for poll in 0...Self.focusPolls {
+            if poll > 0 { try await clock.sleep(for: Self.frontPoll) }
+            // One that is gone does not come back.
+            if !Self.isGone(why) {
+                do {
+                    live = try await pinAnswered(live)
+                    if await takesKeys(live, sameElement: sameElement) { return live }
+                } catch let error as ApprovedElementError {
+                    why = error
+                }
+            }
+            if let other = await successor(of: live, forKey: forKey, byName: Self.isGone(why)) {
+                logReplaced(live)
+                return other
+            }
+            // Only a field that left may have another one on its way.
+            if why is ApprovedElementError, !Self.isGone(why) || !FieldFinder.isTextField(live) { throw why }
         }
-        guard focused else { throw TargetResolutionError.focusMoved(target.id) }
-        return live
+        throw why
+    }
+
+    private static func isGone(_ error: any Error) -> Bool {
+        if case ApprovedElementError.vanished = error { true } else { false }
+    }
+
+    /// The field with the keyboard focus, when it is the one the page put in the place of `field`.
+    private func successor(of field: ScreenElement, forKey: Bool = false, byName: Bool) async -> ScreenElement? {
+        guard FieldFinder.isTextField(field), let app = field.app, await isFrontmost(app),
+              let other = try? await accessibility.pinFocused(inWindowOf: field),
+              ReplacedField.isSuccessor(other, of: field, byName: byName),
+              !forKey || (FieldFinder.isSearch(field) && FieldFinder.isSearch(other)) else { return nil }
+        return other
+    }
+
+    private func logReplaced(_ field: ScreenElement) {
+        logSink?.log(.info, category: "ActionExecutor", "field replaced by the page element=\(field.id.rawValue)")
     }
 
     /// Whether the keyboard focus is on `live`, by its own word or by its application's.
@@ -1387,8 +1449,12 @@ public struct ActionExecutor: Sendable {
     /// field is refused there; the inserter refuses one again on its own. Keystrokes follow the keyboard focus
     /// wherever it goes, so `field` must have it before every group.
     /// With `byKeys` the text always goes as keys: it follows a shortcut, and the two arrive in order only by the same way.
-    private func write(_ text: String, into field: ScreenElement, byKeys: Bool = false, context: StepContext) async throws {
-        guard !text.isEmpty else { return }
+    /// `replaces`: the text takes the place of what the field holds. Returns the field that got the text: `field`, or the one
+    /// the page put in its place.
+    private func write(
+        _ text: String, into field: ScreenElement, byKeys: Bool = false, replaces: Bool = false, context: StepContext
+    ) async throws -> ScreenElement {
+        guard !text.isEmpty else { return field }
         // R1: the safety check refuses it first; this holds for any caller that skipped it.
         guard !ControlCharacterPolicy.containsForbidden(text) else { throw TargetResolutionError.controlCharacter }
         // B: with no application known, a direct insertion would go to whatever has the focus system-wide.
@@ -1405,22 +1471,26 @@ public struct ActionExecutor: Sendable {
         }
 
         if context.style.visibility == .foreground, let pointerGuide {
-            await pointerGuide.beginTyping(near: context.approvedTarget?.frame?.center)
+            // Only a drawing: the keys do not wait for it, and it is over before the cursor is removed.
+            let center = context.approvedTarget?.frame?.center
+            context.pointer.add(Task { await pointerGuide.beginTyping(near: center) })
         }
 
         switch plan {
         case let .groups(groups, interval):
-            try await typeGroups(groups, interval: interval > .zero ? interval : nil, into: field, context: context)
+            return try await typeGroups(
+                groups, interval: interval > .zero ? interval : nil, into: field, replaces: replaces, context: context)
 
         case .insertAtOnce:
-            if let textInserter, !byKeys {
+            inserting: if let textInserter, !byKeys {
                 let focused = try await awaitFocus(field)
                 try Task.checkCancellation()
+                if Self.needsSelecting(focused, insteadOf: field, replaces: replaces) { break inserting }
                 do {
                     await context.tracker.use(.accessibility)
                     try await textInserter.insert(text, in: context.approvedTarget?.app, into: focused)
                     await context.tracker.markEffectApplied()
-                    return
+                    return focused
                 } catch TextInsertionError.notApplied {
                     // Nothing changed on screen, so writing it another way cannot duplicate it.
                 } catch TextInsertionError.focusChanged {
@@ -1437,10 +1507,11 @@ public struct ActionExecutor: Sendable {
             }
             // One burst, but every line break is a Return that can move the focus: the text after it is
             // checked like a group of its own.
-            try await typeGroups(
+            return try await typeGroups(
                 keys ?? TypingPlan.splittingLineBreaks(text),
                 interval: keys == nil ? nil : Self.keyInterval,
                 into: field,
+                replaces: replaces,
                 context: context
             )
         }
@@ -1454,18 +1525,31 @@ public struct ActionExecutor: Sendable {
         takesTextInBlocks(field) && field.value?.isEmpty != true
     }
 
+    /// Whether what `focused` holds is still to be selected: the page put it in the place of `field`, which was.
+    private static func needsSelecting(_ focused: ScreenElement, insteadOf field: ScreenElement, replaces: Bool) -> Bool {
+        replaces && focused.id != field.id && holdsReplaceableText(focused)
+    }
+
     /// Selects everything in `field`, so that the next text typed takes its place. The same checks as for any key come right
     /// before it: elsewhere the shortcut would select a page or a whole list.
-    private func selectAll(in field: ScreenElement, context: StepContext) async throws {
+    /// Returns the field where it was done.
+    private func selectAll(in field: ScreenElement, context: StepContext) async throws -> ScreenElement {
         // B: `write` refuses it too, but that is after the shortcut.
         guard context.approvedTarget?.app != nil else { throw TargetResolutionError.noApplicationForField }
         try await bringTargetToFront(context.approvedTarget)
-        _ = try await awaitFocus(field, sameElement: true)
+        let focused = try await awaitFocus(field, sameElement: true)
+        // The step was judged on a field that looked empty: nobody was asked about a text that shows up now. Only a search on
+        // one line is typed over all the time.
+        if context.approvedTarget?.value?.isEmpty == true, focused.value?.isEmpty == false,
+           !FieldFinder.isSearch(focused) || ExistingTextProtection.isMultiline(focused) {
+            throw VersaillesError.invalidInput(ExistingTextProtection.unseenTextReason)
+        }
         try await requireFront(context.approvedTarget)
         try Task.checkCancellation()
         await context.tracker.use(.keys)
         try await input.execute(.press(Self.selectAllKey))
         await context.tracker.markEffectApplied()
+        return focused
     }
 
     // MARK: Typing outside a text field
@@ -1534,10 +1618,16 @@ public struct ActionExecutor: Sendable {
     /// reader that cannot read the field again, or a reading that fails, changes nothing: the step stays as it was.
     /// After `type`, keys may still be on their way when the field is still focused and unchanged, so it is read
     /// one more time, after the same short pause; a field that lost the focus is final at once.
-    private func confirmWritten(_ text: String, into field: ScreenElement, before: String?, typed: Bool) async throws {
+    ///
+    /// A page may have put another field in the place of this one, which is then empty or gone: the text is looked for in
+    /// the field with the focus too (`ReplacedField`). Returns the field the text was seen in, nil when it was not seen.
+    private func confirmWritten(
+        _ text: String, into field: ScreenElement, before: String?, typed: Bool
+    ) async throws -> ScreenElement? {
         guard accessibility.readsWrittenFields,
-              WrittenTextCheck.shouldRead(text: text, field: field, typed: typed) else { return }
-        for attempt in 1...(typed ? 2 : 1) {
+              WrittenTextCheck.shouldRead(text: text, field: field, typed: typed) else { return nil }
+        let attempts = typed ? 2 : 1
+        for attempt in 1...attempts {
             try await clock.sleep(for: Self.writtenTextPause)
             try Task.checkCancellation()
             let reading: WrittenFieldReading
@@ -1547,9 +1637,9 @@ public struct ActionExecutor: Sendable {
                 throw CancellationError()
             } catch {
                 logSink?.log(.info, category: "ActionExecutor", "written text not read back element=\(field.id.rawValue)")
-                return
+                return nil
             }
-            guard case let .read(value, isFocused) = reading else { return }
+            guard case let .read(value, isFocused) = reading else { return nil }
             let lost: Bool
             if let value {
                 lost = WrittenTextCheck.isLost(written: text, before: before, now: value)
@@ -1557,11 +1647,37 @@ public struct ActionExecutor: Sendable {
                 // Nothing to compare: after `type`, a field without the focus is where the keys did not stay.
                 lost = typed && !isFocused
             }
-            guard lost else { return }
-            if typed, isFocused, attempt == 1 { continue }
+            guard lost else {
+                guard isFocused, ReplacedField.holds(text, value: value) else { return nil }
+                var written = field
+                written.value = value
+                written.isFocused = true
+                return written
+            }
+            var isReplaced = false
+            // A field that still holds what it held is the one on screen, unless it is gone.
+            let mayBeReplaced = WrittenTextCheck.folded(value ?? "").isEmpty ? true : await hasLeft(field)
+            if mayBeReplaced, !isFocused || attempt == attempts, let other = await successor(of: field, byName: true) {
+                if ReplacedField.holds(text, other) {
+                    logReplaced(field)
+                    return other
+                }
+                isReplaced = other.id != field.id
+            }
+            if typed, isFocused || isReplaced, attempt == 1 { continue }
             logSink?.log(.info, category: "ActionExecutor",
                          "written text not kept element=\(field.id.rawValue) focused=\(isFocused) typed=\(typed)")
             throw TargetResolutionError.textNotKept(field.id)
+        }
+        return nil
+    }
+
+    private func hasLeft(_ field: ScreenElement) async -> Bool {
+        do {
+            _ = try await accessibility.pin(field)
+            return false
+        } catch {
+            return Self.isGone(error)
         }
     }
 
@@ -1572,12 +1688,16 @@ public struct ActionExecutor: Sendable {
         _ groups: [String],
         interval: Duration?,
         into field: ScreenElement,
+        replaces: Bool,
         context: StepContext
-    ) async throws {
+    ) async throws -> ScreenElement {
         try await bringTargetToFront(context.approvedTarget)
         // A space or a line break typed on a button presses it.
         let acts = groups.contains { $0.contains(where: \.isWhitespace) }
         var focused = try await awaitFocus(field, sameElement: acts)
+        if Self.needsSelecting(focused, insteadOf: field, replaces: replaces) {
+            focused = try await selectAll(in: focused, context: context)
+        }
         await context.tracker.use(.keys)
         for (index, group) in groups.enumerated() {
             if index > 0 {
@@ -1589,6 +1709,7 @@ public struct ActionExecutor: Sendable {
             try Task.checkCancellation()
             try await sendKeys(group, tracker: context.tracker)
         }
+        return focused
     }
 
     /// One keyboard burst. Cancellation during it counts as applied: the driver may have posted some of it.
@@ -1943,11 +2064,14 @@ final class PointerTrip: @unchecked Sendable {
 final class StepPointer: @unchecked Sendable {
     private let lock = NSLock()
     private var trips: [PointerTrip] = []
+    private var drawings: [Task<Void, Never>] = []
 
     func add(_ trip: PointerTrip) { lock.withLock { trips.append(trip) } }
+    func add(_ drawing: Task<Void, Never>) { lock.withLock { drawings.append(drawing) } }
 
     func settle() async {
         for trip in lock.withLock({ trips }) { await trip.settle() }
+        for drawing in lock.withLock({ drawings }) { await drawing.value }
     }
 
     func cancel() {

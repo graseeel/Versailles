@@ -25,6 +25,10 @@ public enum ExistingTextProtection {
         "The field already has text that could not be read, so set-value was refused to avoid erasing it; "
         + "write into a new document or ask the person whether to replace the text"
 
+    /// The reason given when a field that was judged empty has text by the time it would be typed over.
+    public static let unseenTextReason =
+        "The field has text that was not there when the step was checked, so nothing was typed over it"
+
     /// Decides one `set-value` on `element` as read live right before acting.
     public static func decide(newValue: String, element: ScreenElement, replacingAllowed: Bool) -> Decision {
         guard !replacingAllowed, isMultiline(element) else { return .replace }

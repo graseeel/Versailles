@@ -53,7 +53,10 @@ enum FieldFinder {
 
     /// Neither a secret, payment or identity data by anything the field says of itself, nor a terminal or a password manager.
     private static func takesOrdinaryText(_ field: ScreenElement, in snapshot: AccessibilitySnapshot) -> Bool {
-        let app = field.app ?? snapshot.app
+        takesOrdinaryText(field, app: field.app ?? snapshot.app)
+    }
+
+    static func takesOrdinaryText(_ field: ScreenElement, app: AppRef) -> Bool {
         guard !SurfaceClassifier.isSecureTextField(field), !ObservationValuePolicy.isSecureSingleElement(field),
               // Judged as on a page that sells: a bare "validade" may be the card's.
               !PaymentAndIdentityData.isBlockedField(field, flows: [.checkout]),
@@ -63,7 +66,7 @@ enum FieldFinder {
         return !said.contains(where: ["cartao", "card", "cardholder", "titular"].contains)
     }
 
-    private static func isTextField(_ element: ScreenElement) -> Bool {
+    static func isTextField(_ element: ScreenElement) -> Bool {
         [.textField, .textArea, .comboBox].contains(element.role) || WrittenTextCheck.textRawRoles.contains(element.rawRole)
     }
 
@@ -79,7 +82,7 @@ enum FieldFinder {
     }
 
     /// What the person can call the field: its title, its label or its placeholder, without "obrigatório".
-    private static func names(of field: ScreenElement) -> [String] {
+    static func names(of field: ScreenElement) -> [String] {
         [field.title, field.label, field.placeholder].compactMap { text in
             var words = TextNormalizer.words(FieldTypingRequest.normalizedName(text ?? ""))
             while words.count > 1, let last = words.last, ["obrigatorio", "obrigatoria", "opcional", "required", "optional"].contains(last) { words.removeLast() }

@@ -90,7 +90,7 @@ struct StopOnlyListenerTests {
     func onlyStopPhrasesComeOut() async throws {
         let audio = FakeAudioInput.openMicrophone()
         let recognizer = ScriptedOnDeviceRecognizer()
-        let listener = StopOnlyListener(audioInput: audio, recognizer: recognizer)
+        let listener = StopOnlyListener(audioInput: audio, recognizer: recognizer, clock: ManualTimeSource().source)
         let stops = await listener.open(locale: "pt-BR")
         #expect(await listener.isListening)
         let session = try #require(await recognizer.sessions.first)
@@ -111,7 +111,8 @@ struct StopOnlyListenerTests {
     func directionOnceThenStop() async throws {
         let audio = FakeAudioInput.openMicrophone()
         let recognizer = ScriptedOnDeviceRecognizer()
-        let listener = StopOnlyListener(audioInput: audio, recognizer: recognizer)
+        // "role para" waits 0.7 s for its next word: on a time nobody moves, a slow machine does not make it a stop.
+        let listener = StopOnlyListener(audioInput: audio, recognizer: recognizer, clock: ManualTimeSource().source)
         let commands = await listener.open(locale: "pt-BR")
         let session = try #require(await recognizer.sessions.first)
 

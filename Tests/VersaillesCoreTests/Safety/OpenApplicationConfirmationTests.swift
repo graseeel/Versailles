@@ -170,7 +170,7 @@ struct OpenApplicationConfirmationTests {
         #expect(result.summary.contains(localizedText("Calculadora", "Calculator")))
         #expect(!result.summary.contains("Finder"))
         #expect(!result.summary.contains("com.apple.calculator"))
-        #expect(!result.summary.contains(" em "))
+        #expect(!result.summary.contains(localizedText(" em ", " in ")))
     }
 
     @Test func catalogDisplayNameWinsOverBundleIdentifier() {

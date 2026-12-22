@@ -145,7 +145,7 @@ struct PaymentAndIdentityDataBlockTests {
         #expect(message == SafetyBlockMessage.paymentOrIdentityDataRefusal)
         #expect(message.contains(localizedText("cartão", "card")) && message.contains("CPF")
             && message.contains(localizedText("por segurança", "For your security")))
-        #expect(!message.contains("senha"))
+        #expect(!message.contains(localizedText("senha", "password")))
     }
 
     // MARK: Recognizer

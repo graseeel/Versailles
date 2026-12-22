@@ -1147,26 +1147,6 @@ private final class DecisionRaceGate: @unchecked Sendable {
 /// (never a blind normalized click). The planner's `X,Y`, pixels of the same
 /// image, are converted once, by `StreamingPlanParser` (`PlannerScreenImage`).
 extension TurnRouterEngine: TurnRouter {
-    /// Maps the loop context onto the router session context the FastPath needs.
-    private func sessionContext(from context: RoutingContext) -> RouterSessionContext {
-        RouterSessionContext(
-            sessionOpen: context.sessionOpen,
-            lastActionLine: context.history.last?.redactedLine ?? context.recentScrollLine,
-            actionHistory: context.history,
-            snapshotGeneration: context.snapshotGeneration,
-            screenImageFrameInPoints: context.screenImageFrameInPoints,
-            observationMetadata: context.observationMetadata,
-            pictureCheck: context.pictureCheck, audioPlaying: context.audioPlaying
-            // `RoutingContext.observationMetadata` is
-            // forwarded as-is: secure/hidden element ids of THIS observation,
-            // used by `DecisionBatchBuilder` to omit placeholder text of
-            // secure/hidden fields from decision evidence (R6). The builder
-            // additionally re-derives the same sets locally via
-            // `ObservationValuePolicy.classify(snapshot)` — defense in depth,
-            // never a substitute for the forwarded metadata.
-        )
-    }
-
     /// Plans the next round of a multi-step request from the screen as it is now.
     ///
     /// The same request and the steps already done (in `context.history`) go to the planner with the new
@@ -1229,7 +1209,7 @@ extension TurnRouterEngine: TurnRouter {
             partial: transcript,
             snapshot: context.snapshot,
             screenImage: context.screenImage,
-            context: sessionContext(from: context),
+            context: RouterSessionContext(context),
             utteranceFraction: nil
         )
         let prepared: PreparedRoute? = if case let .probableRoute(route) = speculation { route } else { nil }
@@ -1362,7 +1342,7 @@ extension TurnRouterEngine: TurnRouter {
             snapshot: context.snapshot,
             screenImage: context.screenImage,
             screenImageFrameInPoints: context.screenImageFrameInPoints,
-            context: sessionContext(from: context),
+            context: RouterSessionContext(context),
             speculated: preparedRoute
         )
         switch decision {

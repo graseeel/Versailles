@@ -109,8 +109,8 @@ public struct AgentTestVoiceTimeline: Sendable {
 public protocol AgentTestVoiceSurface: AnyObject {
     func pressShortcut()
     func releaseShortcut()
-    /// Opens the pill listening with no key held ("Ativar escuta").
-    func openByTap()
+    /// The menu's "Ativar escuta": listening with no key held.
+    func activateListening()
     /// Nothing open and nothing being prepared.
     var isIdle: Bool { get }
     /// Open but with no request running.
@@ -150,15 +150,11 @@ public struct AgentTestVoiceScript {
             surface.releaseShortcut()
             try await waitUntilIdle(surface, end: end + options.releaseAfter)
         case .open:
-            let spans = input.recording.speechSpans()
-            // A request ends the pill: while the file still has speech to come, it is called again.
-            for _ in 0..<(spans.count * 3 + 3) {
-                surface.openByTap()
-                try await waitUntilIdle(surface, end: end)
-                if !input.hasStarted { return false }
-                let now = AgentTestAudioInput.milliseconds(input.position)
-                guard spans.contains(where: { $0.endMs > now }) else { break }
-            }
+            // Once, as a person would: the listening stays open by itself. Were the pill to close halfway, the rest
+            // of the file goes unheard, and the report shows it.
+            surface.activateListening()
+            try await waitUntilIdle(surface, end: end)
+            if !input.hasStarted { return false }
         }
         return true
     }

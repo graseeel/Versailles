@@ -346,6 +346,13 @@ final class AppComposition {
                     controller.configureLiveSpeech(fastPath: invoked.invocationFastPath, applicationNames: { [installedApplications] in
                         installedApplications.snapshot().map(\.displayName)
                     })
+                    // "Ativar escuta" asks to be listened to until told otherwise, whatever the open window after
+                    // a call by name is set to. A held shortcut never becomes a conversation.
+                    invocationWindow.isConversing = { [weak self] in self?.invocation?.isConversing == true }
+                    controller.configureConversation(window: WakeSettings.load().listeningDuration, isRequest: {
+                        HeardVoice.isForTheAssistant($0, fastPath: invoked.invocationFastPath,
+                                                     locale: WakeSettings.recognizerLocale())
+                    })
                 }
                 await controller.prepareVoice()
                 let stream = await events.subscribe()
@@ -656,11 +663,13 @@ final class AppComposition {
         invocationWatcher?.cancel()
         invocationWatcher = nil
         session = nil
+        // A listening the person ended stays ended: no open window brings the microphone back.
+        let endedListening = invocation?.closedConversation == true
         invocation = nil
         invocationWindow.hide()
         stateChanged(.idle)
         shortcut.revalidate()
-        wake?.requestEnded(madeRequest: requestMade)
+        wake?.requestEnded(madeRequest: requestMade && !endedListening)
         calledByVoice = false
         ShortcutTrace.log("invocation finished; back to idle")
     }

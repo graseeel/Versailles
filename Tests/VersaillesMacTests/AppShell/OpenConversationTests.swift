@@ -1,0 +1,332 @@
+import Foundation
+import Testing
+import VersaillesCore
+import VersaillesPlatform
+import VersaillesProviders
+import VersaillesRuntime
+@testable import VersaillesMac
+
+/// "Ativar escuta" opens a conversation: the pill takes one request after another. A tap of the shortcut never does.
+@Suite("AppShell open conversation", .timeLimit(.minutes(1)))
+@MainActor
+struct OpenConversationTests {
+    private static let window = Duration.seconds(60)
+
+    /// The panel's timers, elapsed only when the test says so.
+    private actor Clock {
+        private var sleepers: [UUID: Sleeper] = [:]
+        private struct Sleeper {
+            let duration: Duration
+            let end: AsyncStream<Void>.Continuation
+        }
+
+        func sleep(_ duration: Duration) async throws {
+            let id = UUID()
+            let (ended, end) = AsyncStream<Void>.makeStream()
+            sleepers[id] = Sleeper(duration: duration, end: end)
+            var elapsed = false
+            for await _ in ended { elapsed = true; break }
+            sleepers[id] = nil
+            if !elapsed { throw CancellationError() }
+        }
+        func count(_ duration: Duration) -> Int { sleepers.values.count { $0.duration == duration } }
+        func elapse(_ duration: Duration) {
+            for sleeper in sleepers.values where sleeper.duration == duration { sleeper.end.yield() }
+        }
+    }
+
+    private actor Voice: InvocationVoiceControlling {
+        nonisolated let events: AsyncStream<VoiceEvent>
+        private let continuation: AsyncStream<VoiceEvent>.Continuation
+        nonisolated let errors = AsyncStream<VersaillesError> { _ in }
+        nonisolated let level = AsyncStream<Float> { _ in }
+        private(set) var starts = 0
+        private(set) var stops = 0
+        private(set) var manual: [Bool] = []
+        private var listening = false
+
+        init() { (events, continuation) = AsyncStream.makeStream(of: VoiceEvent.self) }
+        var isListeningNow: Bool { listening }
+        func startListening(locale: String, format: AudioFormat) async throws {
+            starts += 1
+            listening = true
+        }
+        func stopListening() async {
+            stops += 1
+            listening = false
+        }
+        func setManualEndpointing(_ value: Bool) async { manual.append(value) }
+        nonisolated func emit(_ event: VoiceEvent) { continuation.yield(event) }
+    }
+
+    private actor Coordinator: InvocationTurnCoordinating {
+        private(set) var turns: [String] = []
+        private(set) var interrupts = 0
+        private var holdNext = false
+        private var gate: CheckedContinuation<Void, Never>?
+
+        func hold() { holdNext = true }
+        func runTurn(transcript: Transcript) async {
+            turns.append(transcript.text)
+            if holdNext {
+                holdNext = false
+                await withCheckedContinuation { gate = $0 }
+            }
+        }
+        func interrupt() async {
+            interrupts += 1
+            gate?.resume()
+            gate = nil
+        }
+    }
+
+    private final class Keyboard {
+        var taken = 0
+        var released = 0
+    }
+
+    private struct Fixture {
+        let keyboard = Keyboard()
+        let controller: InvocationPanelController
+        let model: InvocationPanelModel
+        let voice = Voice()
+        let coordinator = Coordinator()
+        let clock = Clock()
+
+        @MainActor init(conversation: Bool = true) {
+            let model = InvocationPanelModel()
+            self.model = model
+            let clock = clock
+            controller = InvocationPanelController(
+                model: model, voice: voice, coordinator: coordinator,
+                idleTimeout: UnexercisedClocks.idleTimeout, audioLimit: .seconds(7_000),
+                watchdogSleep: { try await clock.sleep($0) },
+                present: {}, dismiss: {}, announce: { _ in },
+                releaseFocus: { [keyboard] in keyboard.released += 1 },
+                presentForVoice: {}, focusForTyping: { [keyboard] in keyboard.taken += 1 },
+                frontmostApplication: { "com.apple.Safari" })
+            let fastPath = RoutingServices(registry: ProviderRegistry(),
+                                           applications: InstalledAppsCatalog(initialApps: [])).fastPath
+            controller.configureLiveSpeech(fastPath: fastPath)
+            guard conversation else { return }
+            controller.configureConversation(window: OpenConversationTests.window) {
+                HeardVoice.isForTheAssistant($0, fastPath: fastPath, locale: "pt-BR")
+            }
+        }
+
+        func say(_ text: String, final: Bool = true, pause: Bool = false) {
+            let now = Date()
+            voice.emit(.userSpeechStarted)
+            voice.emit(.transcript(Transcript(id: UUID(), text: text, isFinal: final, locale: "pt-BR",
+                                              startedAt: now, updatedAt: now, providerID: "test", endsSegment: pause)))
+            if final { voice.emit(.endpointReached) }
+        }
+    }
+
+    private func wait(_ condition: () async -> Bool) async {
+        await waitWhile { await !condition() }
+    }
+
+    private func settle() async {
+        try? await Task.sleep(for: .milliseconds(150))
+    }
+
+    /// The order of the owner's run: scroll, scroll the other way, "para".
+    @Test func threeThingsSaidOneAfterTheOther() async {
+        let f = Fixture()
+        f.controller.open()
+        await wait { await f.voice.starts == 1 }
+        f.say("Rola pra baixo.")
+        await wait { await f.coordinator.turns.count == 1 }
+        f.say("Agora rola para cima.")
+        await wait { await f.coordinator.turns.count == 2 }
+        f.say("Para")
+        await settle()
+        #expect(await f.coordinator.turns == ["Rola pra baixo.", "Agora rola para cima."])
+        #expect(await f.coordinator.interrupts == 0, "nothing was running")
+        #expect(f.controller.isActive)
+        #expect(!f.controller.isHolding)
+        #expect(f.model.phase == .listening)
+        #expect(await f.voice.starts == 1, "the microphone stayed open")
+        #expect(await f.voice.stops == 0)
+        #expect(await f.voice.manual.last == false, "a pause ends the utterance again")
+        #expect(f.keyboard.released == 2, "a command that arrives whole, as a final, runs with the pill out of the way")
+        await f.controller.shutdown()
+    }
+
+    @Test func aLocalCommandActsOnTheStablePartialAndTalkNeverActs() async {
+        let f = Fixture()
+        f.controller.open()
+        f.say("Tela cheia.", final: false, pause: true)
+        await wait { await f.coordinator.turns.count == 1 }
+        #expect(await f.coordinator.turns == ["Tela cheia"])
+        f.say("Tela cheia.")
+        await settle()
+        let talk = "hoje o dia está bonito e eu acho que vou almoçar mais tarde"
+        f.say(talk, final: false, pause: true)
+        f.say(talk)
+        await settle()
+        #expect(await f.coordinator.turns == ["Tela cheia"])
+        f.say("Rola pra baixo.")
+        await wait { await f.coordinator.turns.count == 2 }
+        #expect(await f.coordinator.turns.last == "Rola pra baixo.")
+        await f.controller.shutdown()
+    }
+
+    /// The owner's run: the partial had every word 10 ms after the speech ended and no pause mark; the final took
+    /// 800 ms more.
+    @Test(arguments: ["Rola pra baixo", "rola para cima", "role para baixo", "agora rola pra cima",
+                      "tela cheia", "pausa a música"])
+    func aWholeLocalCommandDoesNotWaitForTheFinal(command: String) async {
+        let f = Fixture()
+        f.controller.open()
+        f.say(command, final: false)
+        await wait { await !f.coordinator.turns.isEmpty }
+        #expect(await f.coordinator.turns.map { $0.lowercased() } == [command.lowercased()])
+        await f.controller.shutdown()
+    }
+
+    /// Acting on the partial keeps the pill where it is, unless it still has the keyboard: nothing may run under it.
+    @Test func thePillWithTheKeyboardNeverStaysOverAnAction() async {
+        let f = Fixture()
+        f.controller.open()
+        f.say("Tela cheia.", final: false, pause: true)
+        await wait { await f.coordinator.turns.count == 1 }
+        #expect(f.keyboard.released == 1, "opened from the menu, it had the keyboard")
+        f.say("Tela cheia.")
+        await settle()
+        f.say("Rola pra baixo.", final: false, pause: true)
+        await wait { await f.coordinator.turns.count == 2 }
+        #expect(f.keyboard.released == 1, "given back once: now the pill stays, listening")
+        await f.controller.shutdown()
+    }
+
+    @Test func sixtySecondsWithoutARequestCloseIt() async {
+        let f = Fixture()
+        f.controller.open()
+        await wait { await f.clock.count(Self.window) == 1 }
+        f.say("Rola pra baixo.")
+        await wait { await f.coordinator.turns.count == 1 }
+        await settle()
+        #expect(await f.clock.count(Self.window) == 1, "one window, started again")
+        #expect(f.controller.isActive)
+        await f.clock.elapse(Self.window)
+        await wait { !f.controller.isActive }
+        #expect(!f.controller.isActive)
+        await f.controller.shutdown()
+    }
+
+    @Test(arguments: ["shortcut", "escape", "words"])
+    func itClosesInTheMiddleOfARequest(how: String) async {
+        let f = Fixture()
+        f.controller.open()
+        await f.coordinator.hold()
+        f.say("Rola pra baixo.")
+        await wait { await f.coordinator.turns.count == 1 }
+        switch how {
+        case "shortcut": f.controller.shortcutPressed()
+        case "escape": f.controller.cancel()
+        default: f.say("Pare de ouvir.")
+        }
+        await wait { await f.coordinator.interrupts >= 1 }
+        #expect(!f.controller.isActive)
+        #expect(await f.coordinator.interrupts >= 1)
+        await f.controller.shutdown()
+    }
+
+    @Test func paraStopsWhatIsRunning() async {
+        let f = Fixture()
+        f.controller.open()
+        await f.coordinator.hold()
+        f.say("Rola pra baixo.")
+        await wait { await f.coordinator.turns.count == 1 }
+        f.say("Para")
+        await wait { await f.coordinator.interrupts == 1 }
+        #expect(await f.coordinator.interrupts == 1)
+        #expect(f.controller.isActive)
+        await f.controller.shutdown()
+    }
+
+    /// The owner's rule of 20/12: hold to talk, tap to type, with the listening configured or not.
+    @Test(arguments: [true, false])
+    func aTapOfTheShortcutTypes(conversation: Bool) async {
+        let f = Fixture(conversation: conversation)
+        f.controller.open(hold: true)
+        await wait { await f.voice.starts == 1 }
+        f.controller.endHold(.tap)
+        await wait { await f.voice.stops >= 1 }
+        #expect(f.model.phase == .typing)
+        #expect(f.keyboard.taken == 1)
+        #expect(!f.controller.isConversing)
+        f.say("Rola pra baixo.")
+        await settle()
+        #expect(await f.coordinator.turns.isEmpty, "nothing listens")
+        await f.controller.shutdown()
+    }
+
+    /// A press while the pill is open reaches the controller as `shortcutPressed`: it ends the listening.
+    @Test func aTapWhileListeningEndsItWithoutOpeningTheField() async {
+        let f = Fixture()
+        f.controller.open()
+        await wait { await f.voice.starts == 1 }
+        f.say("Rola pra baixo.")
+        await wait { await f.coordinator.turns.count == 1 }
+        await settle()
+        f.controller.shortcutPressed()
+        await wait { await f.voice.stops >= 1 }
+        #expect(!f.controller.isActive)
+        #expect(f.model.phase != .typing)
+        #expect(f.controller.closedConversation, "no open window may bring the microphone back")
+        await f.controller.shutdown()
+    }
+
+    @Test func aRequestSpokenWithTheShortcutHeldIsNotAConversation() async {
+        let f = Fixture()
+        f.controller.open(hold: true)
+        await wait { await f.voice.starts == 1 }
+        #expect(!f.controller.isConversing)
+        f.controller.endHold(.talk)
+        f.say("Rola pra baixo.")
+        await wait { !f.controller.isActive }
+        #expect(await f.coordinator.turns == ["Rola pra baixo."])
+        #expect(!f.controller.isActive)
+        await f.controller.shutdown()
+    }
+
+    /// The owner's measurement: "role para baixo", two seconds, "agora rola pra cima". Each acts on its partial.
+    @Test func theSecondCommandActsOnItsPartialToo() async {
+        let f = Fixture()
+        f.controller.open()
+        f.say("Role para baixo", final: false)
+        await wait { await f.coordinator.turns.count == 1 }
+        f.say("Role para baixo.")
+        await settle()
+        f.say("Agora rola pra cima", final: false)
+        await wait { await f.coordinator.turns.count == 2 }
+        #expect(await f.coordinator.turns.count == 2, "no final of the second one was given")
+        f.say("Agora rola pra cima.")
+        await settle()
+        #expect(await f.coordinator.turns.count == 2, "and its final does not run it again")
+        await f.controller.shutdown()
+    }
+
+    @Test func activatingTheListeningLastsAsLongWithTheOpenWindowOff() {
+        let off = WakeSettings(followUpEnabled: false)
+        #expect(off.followUpDuration == nil)
+        #expect(off.listeningDuration == .seconds(60))
+        #expect(WakeSettings(followUpEnabled: false, followUpSeconds: 90).listeningDuration == .seconds(90))
+    }
+
+    @Test func typingTurnsItIntoTheField() async {
+        let f = Fixture()
+        f.controller.open()
+        await wait { await f.voice.starts == 1 }
+        f.controller.keyPressed()
+        await wait { await f.voice.stops >= 1 }
+        f.say("Rola pra baixo.")
+        await settle()
+        #expect(f.model.phase == .typing)
+        #expect(await f.coordinator.turns.isEmpty)
+        await f.controller.shutdown()
+    }
+}

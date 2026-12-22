@@ -52,6 +52,11 @@ public final class InvocationPanelWindow {
 
     /// `focus`: take the keyboard (typing, or a pill that may be typed into). Without it the pill only shows: the
     /// app in front keeps the keyboard while the person holds the shortcut and talks.
+    /// An open conversation (`InvocationPanelController.isConversing`): the pill has no keyboard, so Escape is
+    /// watched everywhere, and a click elsewhere is the person working, not dismissing it.
+    public var isConversing: @MainActor () -> Bool = { false }
+    private var globalKeyMonitor: Any?
+
     public func show(focus: Bool = true, onKey: @escaping () -> Void, onCancel: @escaping () -> Void) {
         guard !panel.isVisible else { return }
         self.onKey = onKey
@@ -71,7 +76,18 @@ public final class InvocationPanelWindow {
             self?.handle(event) == true ? nil : event
         }
         globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
-            Task { @MainActor in self?.onCancel?() }
+            Task { @MainActor in
+                if self?.isConversing() != true { self?.onCancel?() }
+            }
+        }
+        globalKeyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            // The agent's own Escape ("fechar") is not the person's.
+            guard event.keyCode == 53,
+                  event.cgEvent?.getIntegerValueField(.eventSourceUserData) != CGInputMapping.defaultAgentEventTag
+            else { return }
+            Task { @MainActor in
+                if self?.isConversing() == true { self?.onCancel?() }
+            }
         }
     }
 
@@ -249,6 +265,8 @@ public final class InvocationPanelWindow {
         if let globalMonitor { NSEvent.removeMonitor(globalMonitor) }
         localMonitor = nil
         globalMonitor = nil
+        if let globalKeyMonitor { NSEvent.removeMonitor(globalKeyMonitor) }
+        globalKeyMonitor = nil
         panel.orderOut(nil)
         let own = ProcessInfo.processInfo.processIdentifier
         let previous = previousApp

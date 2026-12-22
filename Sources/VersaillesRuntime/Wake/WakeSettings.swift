@@ -127,6 +127,10 @@ public struct WakeSettings: Hashable, Sendable {
         followUpEnabled ? .seconds(followUpSeconds) : nil
     }
 
+    /// How long a listening asked for by hand ("Ativar escuta") lasts after the last request: the open window's
+    /// time, whether or not the window itself is on.
+    public var listeningDuration: Duration { .seconds(followUpSeconds) }
+
     // MARK: Phrase validation
 
     /// Why `phrase` cannot join `existing`, or `nil` when it can. Ajustes shows the reason.

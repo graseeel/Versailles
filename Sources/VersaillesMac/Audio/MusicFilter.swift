@@ -3,16 +3,6 @@ import Foundation
 import VersaillesCore
 import VersaillesRuntime
 
-/// What the filter needs from an echo canceller.
-protocol EchoCancelling: AnyObject {
-    func process(microphone: UnsafePointer<Float>, left: UnsafePointer<Float>, right: UnsafePointer<Float>,
-                 output: UnsafeMutablePointer<Float>) -> EchoCanceller.Report
-    func outputGainChanged(by factor: Float)
-    func reset()
-}
-
-extension EchoCanceller: EchoCancelling {}
-
 /// Takes the music out of what the microphones of the app hear (``MicrophoneLane``): decides when that is worth it,
 /// keeps the capture of the Mac's sound (``SystemAudioReference``) and the echo canceller.
 ///
@@ -107,8 +97,8 @@ final class MusicFilter: @unchecked Sendable {
 
     // On `queue` only.
     let reference: SystemAudioReference
-    /// Made at the first use, and kept for what it learned.
-    private var learned: (any EchoCancelling)?
+    /// Made at the first use, and kept for what the canceller learned.
+    private(set) lazy var room = EchoRoom(environment.makeCanceller())
     private var phase = Phase.off
     private var lanes: [ObjectIdentifier: MicrophoneLane] = [:]
     /// The microphone that opened last: the canceller follows one at a time.
@@ -127,10 +117,9 @@ final class MusicFilter: @unchecked Sendable {
     private var failures = 0
     private var saidWhyNot: String?
     private var path: EchoPath?
-    /// The volume the canceller knows of, and the changes still to reach it, each at its moment.
-    private var knownGain: Float?
+    /// The volume at the last block asked about, and the changes after it, each at its moment.
+    private var gain: Float?
     private var gainChanges: [(time: Double, gain: Float)] = []
-    private var isMuted = false
     var tally = MusicFilterTally()
 
     init(environment: Environment) {
@@ -368,36 +357,29 @@ final class MusicFilter: @unchecked Sendable {
 
     // MARK: - The canceller
 
-    /// The canceller, ready for the way the sound takes now and for a block heard at `time`; nil when there is no echo
-    /// to take out (muted).
-    func canceller(voiceProcessing: Bool, at time: Double) -> (any EchoCancelling)? {
-        guard let output else { return nil }
-        let path = EchoPath(output: output.device, input: output.input, voiceProcessing: voiceProcessing)
-        let current = learned ?? environment.makeCanceller()
-        learned = current
-        if self.path != path {
-            if self.path != nil { current.reset() }
-            self.path = path
-            gainChanges = []
-            isMuted = output.gain == 0
-            knownGain = isMuted ? nil : output.gain
-        } else if gainChanges.isEmpty {
-            // Also what changed while nobody listened.
-            hear(output.gain, current)
-        }
-        while let next = gainChanges.first, next.time <= time {
-            gainChanges.removeFirst()
-            hear(next.gain, current)
-        }
-        return isMuted ? nil : current
+    /// Whether the sound takes another way now than the one the canceller learned: the caller finishes what it has and
+    /// calls ``enterRoom(voiceProcessing:)``. Nil with no output.
+    func isAnotherRoom(voiceProcessing: Bool) -> Bool? {
+        currentPath(voiceProcessing: voiceProcessing).map { $0 != path }
     }
 
-    private func hear(_ gain: Float?, _ canceller: any EchoCancelling) {
-        isMuted = gain == 0
-        guard let gain else { return }
-        guard gain > 0, gain != knownGain else { return }
-        if let knownGain { canceller.outputGainChanged(by: gain / knownGain) }
-        knownGain = gain
+    func enterRoom(voiceProcessing: Bool) {
+        if path != nil { room.forget() }
+        path = currentPath(voiceProcessing: voiceProcessing)
+        gainChanges = []
+        gain = output?.gain
+    }
+
+    private func currentPath(voiceProcessing: Bool) -> EchoPath? {
+        output.map { EchoPath(output: $0.device, input: $0.input, voiceProcessing: voiceProcessing) }
+    }
+
+    /// The volume a block heard at `time` was under, asked in the order of the blocks.
+    func volume(at time: Double) -> Float? {
+        // Also what changed while nobody listened.
+        if gainChanges.isEmpty { gain = output?.gain }
+        while let next = gainChanges.first, next.time <= time { gain = gainChanges.removeFirst().gain }
+        return gain
     }
 
     // MARK: - Tests
@@ -418,6 +400,8 @@ struct MusicFilterTally {
     var passed = 0
     var volumeChanges = 0
     var longestWait = 0.0
+    /// Blocks heard twice, to clean from the start in a room not known yet.
+    var rehearsed = 0
     /// Energy before and after, of the blocks without the person.
     var energyIn = 0.0
     var energyOut = 0.0
@@ -432,6 +416,7 @@ struct MusicFilterTally {
     var summary: String {
         let audio = Double(cleaned) * Double(EchoCanceller.blockSize) / EchoCanceller.sampleRate
         return "removed=\(removed.map { String(format: "%.1f dB", $0) } ?? "unknown") cleaned=\(cleaned) passed=\(passed) "
+            + "rehearsed=\(rehearsed) "
             + "wait=\(Int(longestWait * 1000)) ms volume=\(volumeChanges) "
             + "cpu=\(audio > 0 ? String(format: "%.2f%%", processing / audio * 100) : "0%")"
     }

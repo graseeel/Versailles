@@ -185,7 +185,7 @@ public enum ConfirmationCategoryPolicy {
             // The person named the app and asked to open it (not "não abre o Terminal", not "lê sobre atalhos").
             return applicationNameFromUserRequest && intent.asksToOpen && !intent.isNegated(name)
         }
-        if isClickLike(step.action) {
+        if isClickLike(step.action), category != .deletePermanently {
             // The words are the name of the thing to open, not a command.
             if ItemName.isCited(context.target.element, in: intent) { return true }
             if category == .terminalAndSystemSettings, context.target.isSystemSettingsSurface {
@@ -194,12 +194,26 @@ public enum ConfirmationCategoryPolicy {
         }
         switch category {
         case .sendOrPublish:
+            if context.target.sensitiveFlows.isEmpty, pressesReturn(step.action),
+               intent.asksForReturn(inTallBox: (context.target.element?.frame?.size.height ?? 0) >= tallBox) { return true }
             return messageActs(of: step.action, element: context.target.element).isSubset(of: intent.acts)
         case .closeOrQuit:
             return asksToClose(step.action, target: context.target, intent: intent)
         case .payOrBuy, .deletePermanently, .deleteRecoverably, .copyAndPaste, .terminalAndSystemSettings,
              .passwordManagersAndInstallers:
             return intent.categories.contains(category)
+        }
+    }
+
+    /// From this height, in points, a text box holds several lines: an editor, not the line of a chat.
+    private static let tallBox = 120.0
+
+    /// Return, alone or as a line break of a text. Cmd+Return is a shortcut to send.
+    private static func pressesReturn(_ action: Action) -> Bool {
+        switch action {
+        case let .press(combo): return combo.key == "return" && !combo.modifiers.contains(.command)
+        case let .typeText(text, _), let .setValue(_, text): return SafetyTextAnalysis.returnKeyCount(in: text) > 0
+        default: return false
         }
     }
 

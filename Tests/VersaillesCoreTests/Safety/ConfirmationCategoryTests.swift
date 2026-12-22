@@ -338,7 +338,8 @@ struct ConfirmationCategoryTests {
         let shell = AppRef(bundleID: "com.example.webshell", name: "WebShell", pid: 499)
         let field = element("eQ", role: .textField, rawRole: "AXTextField", label: "Campo", app: shell)
         func context(web: Bool) -> SafetyContext {
-            SafetyContext(target: TargetContext(app: shell, element: field, isWebPage: web), now: now)
+            SafetyContext(target: TargetContext(app: shell, element: field, sensitiveFlows: web ? [] : [.documentEditing],
+                                                isWebPage: web), now: now)
         }
         let typed = evaluate(type("maria.silva@example.com"), context(web: true), asks: allOff, request: "pesquisa receitas")
         #expect(typed.verdict == .confirm)
@@ -348,8 +349,7 @@ struct ConfirmationCategoryTests {
         let enter = evaluate(try step("press return"), context(web: true), asks: allOff, request: "lê a página")
         #expect(enter.verdict == .confirm)
         #expect(enter.reasons.contains(.send))
-        // Without the signal the same Return is low risk, with no send (it still asks after screen text by A1,
-        // because a single-line field is neither a search nor a note).
+        // In an application that says it edits documents the same Return is low risk, with no send.
         let native = evaluate(try step("press return"), context(web: false), asks: allOff, request: "lê a página")
         #expect(native.risk == .low)
         #expect(!native.reasons.contains(.send))

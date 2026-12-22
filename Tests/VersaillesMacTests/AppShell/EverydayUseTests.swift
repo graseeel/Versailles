@@ -95,7 +95,7 @@ struct EverydayUseTests {
     }
 
     @Test("the name of a link, a track or a file is no command; a button that says the same is", arguments: [
-        (ElementRole.link, "AXLink", "Adele - Send My Love (To Your New Lover)", true), (.row, "AXRow", "Compra-me", true),
+        (ElementRole.link, "AXLink", "Adele - Hello, Rolling in the Deep", true), (.row, "AXRow", "Compra do mês", true),
         (.cell, "AXCell", "comprovante de pagamento.pdf", true), (.link, "AXLink", "Comprar agora", false),
         (.link, "AXLink", "Yes, delete my account now", false), (.link, "AXLink", "Clique aqui para comprar agora", false),
         (.row, "AXRow", "Excluir conta", false), (.row, "AXRow", "Sair da conta", false), (.row, "AXRow", "Enviar", false), (.button, "AXButton", "Enviar currículo", false),

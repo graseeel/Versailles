@@ -35,8 +35,8 @@ public enum SensitiveFlow: String, Sendable, Hashable, Codable {
     /// `TargetContext` keeps it apart as `isInsideNotice`.
     case notice
 
-    /// Not a risk: Return in the focused field sends nothing, because the application is no conversation and no
-    /// button to send, comment or publish belongs to that field. `TargetContext` keeps it as `returnSendsNothing`.
+    /// Not a risk: Return in the focused field sends nothing, because the application is the system's own or says that it
+    /// edits documents, and it is no conversation. `TargetContext` keeps it as `returnSendsNothing`.
     case plainReturn
 
     /// The facts about the surface that travel with the flows and make nothing sensitive.

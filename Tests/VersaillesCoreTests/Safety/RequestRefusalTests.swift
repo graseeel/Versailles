@@ -12,7 +12,7 @@ struct RequestRefusalTests {
         "no", "not yet", "never mind", "forget it", "cancel that", "hold on a second", "no way", "maybe later", "please don't",
         "no thanks", "wait", "leave it", "don't do it",
         "não faz isso", "agora não, obrigado", "ah, deixa", "não, brincadeira", "calma aí", "segura um pouco", "nunca", "nope",
-        "stop, never mind", "not now, thanks",
+        "stop, never mind", "not now, thanks", "mudei de ideia", "deixa quieto", "nada disso", "I changed my mind", "let's not",
     ])
     func refusals(_ words: String) {
         #expect(RequestRefusal.isRefusal(words))
@@ -32,10 +32,24 @@ struct RequestRefusalTests {
     @Test("what was asked keeps its release when nothing took it back", arguments: [
         "manda oi pra Ana, não esquece", "não fecha, só manda oi pra Ana", "manda essa foto, não é essa, é a de baixo",
         "não, manda oi pra Ana", "manda oi pra Ana\nsim", "responde pra Ana que ainda não vou", "manda oi pra Ana, por favor",
-        "manda oi pra Ana\nnão\nagora manda",
+        "manda oi pra Ana\nnão\nagora manda", "não esquece de mandar oi pra Ana", "don't forget to send it to Bob",
+        "por que não enviou? envia de novo", "não é pra apagar, é pra enviar", "manda oi pra Ana, não pro Beto",
+        "não precisa revisar, manda pra Ana", "don't wait, send it to Bob",
     ])
     func stillAsked(_ request: String) {
         #expect(RequestIntent(request).acts.contains(.send))
+    }
+
+    @Test("only a refusal that leaves no doubt drops the request; a bare 'não' may answer the question")
+    func drops() {
+        for words in ["cancela", "esquece", "deixa pra lá", "deixa quieto", "mudei de ideia", "não faz isso", "para", "never mind",
+                      "forget it", "I changed my mind", "don't", "don't do it"] {
+            #expect(RequestRefusal.dropsRequest(words), "\(words)")
+        }
+        for words in ["não", "não, obrigado", "no", "no thanks", "ainda não", "não precisa", "não quero mais", "depois eu vejo",
+                      "não, a Ana Paula", "não esquece", "sim"] {
+            #expect(!RequestRefusal.dropsRequest(words), "\(words)")
+        }
     }
 
     @Test("every kind of action is taken back, also without a comma", arguments: [

@@ -838,9 +838,9 @@ public actor SessionCoordinator {
         }
 
         // 3. Remaining stop phrases (e.g. "cancela", "pode parar") interrupt when no confirmation is pending.
-        // Said to the model's question, "cancela" and "espera" are a refusal like "não": the turn says so and ends.
+        // Said to the model's question, "cancela" and "espera" drop the request: the turn says so and ends.
         let continuedQuestion = openQuestion.flatMap { timeSource.now() < $0.expiresAt ? $0 : nil }
-        let refusesQuestion = continuedQuestion != nil && RequestRefusal.isRefusal(transcript.text)
+        let refusesQuestion = continuedQuestion != nil && RequestRefusal.dropsRequest(transcript.text)
         if !refusesQuestion, StopPhrases.isStop(normalized: normalized, config: .default) {
             openQuestion = nil
             await dependencies.eventBus.publish(.transcript(transcript))
@@ -1200,8 +1200,9 @@ public actor SessionCoordinator {
         turnJournalBaseline = await dependencies.journal.entries().last?.id
         typedIntoHiddenFields.reset()
 
-        // Nothing but a refusal to the model's question ends the request here; the model is not asked again.
-        if continuedQuestion != nil, RequestRefusal.isRefusal(transcript.text) {
+        // "Cancela" or "deixa pra lá" to the model's question ends the request here; the model is not asked again. A bare
+        // "não" goes to the model, and `currentRequestText` no longer releases what was asked before it.
+        if continuedQuestion != nil, RequestRefusal.dropsRequest(transcript.text) {
             turnConversation = nil
             diagnose("request refused after a question")
             launchDetachedTeardownIfActive(generation: generation)

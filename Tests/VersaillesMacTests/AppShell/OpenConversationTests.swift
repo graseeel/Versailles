@@ -111,6 +111,10 @@ struct OpenConversationTests {
                 await withCheckedContinuation { gate = $0 }
             }
         }
+        func letGo() {
+            gate?.resume()
+            gate = nil
+        }
         func interrupt() async {
             interrupts += 1
             gate?.resume()
@@ -203,6 +207,30 @@ struct OpenConversationTests {
         #expect(await f.voice.stops == 0)
         #expect(await f.voice.manual.last == false, "a pause ends the utterance again")
         #expect(f.keyboard.released == 2, "a command that arrives whole, as a final, runs with the pill out of the way")
+        await f.controller.shutdown()
+    }
+
+    /// Field log of 22/12/2026: the request ended with nothing done, and the listening pill covered the reason at once.
+    @Test func whatTheSessionSaidOfTheRequestStaysOnTheListeningPill() async {
+        let f = Fixture()
+        f.controller.open()
+        await wait { await f.voice.starts == 1 }
+        await f.coordinator.hold()
+        f.say("Rola pra baixo.")
+        await wait { await f.coordinator.turns.count == 1 }
+        #expect(!f.controller.absorbSessionState(.thinking, detail: nil))
+        #expect(!f.controller.absorbSessionState(.error, detail: "Não entendi"), "the session's own pill shows it too")
+        #expect(!f.controller.absorbSessionState(.idle, detail: nil))
+        await f.coordinator.letGo()
+        await wait { f.model.announcement == "Não entendi" }
+        #expect(f.model.announcement == "Não entendi")
+        #expect(f.model.phase == .listening && f.controller.isActive)
+
+        // The next request that goes well says nothing of the one before.
+        f.say("Rola pra baixo.")
+        await wait { await f.coordinator.turns.count == 2 }
+        await wait { f.model.announcement == HeldAnswer.speakNow }
+        #expect(f.model.announcement == HeldAnswer.speakNow)
         await f.controller.shutdown()
     }
 

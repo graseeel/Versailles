@@ -29,6 +29,9 @@ struct LiveWordsLayout: Equatable {
         ceil((note as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: fontSize, weight: .semibold)]).width)
     }
 
+    /// A notice that would be cut on one line, even written smaller (why nothing was done): it takes more lines.
+    static func noteNeedsLines(_ note: String, width: CGFloat) -> Bool { noteWidth(note) * 0.8 > width }
+
     mutating func hear(_ text: String, width available: CGFloat) {
         let spoken = text.split(whereSeparator: \.isWhitespace).map(String.init)
         // Another sentence, not this one rewritten: the line starts over.
@@ -64,6 +67,8 @@ struct LiveWordsLine: View {
     let reduced: Bool
     @State private var layout: LiveWordsLayout
 
+    private var isLongNote: Bool { note.map { LiveWordsLayout.noteNeedsLines($0, width: width) } ?? false }
+
     init(words: String, note: String?, width: CGFloat, palette: DobraPalette, reduced: Bool) {
         self.words = words
         self.note = note
@@ -82,8 +87,8 @@ struct LiveWordsLine: View {
     var body: some View {
         ZStack(alignment: .leading) {
             if let note {
-                Text(verbatim: note).font(.system(size: LiveWordsLayout.fontSize, weight: .semibold))
-                    .lineLimit(1).truncationMode(.tail).minimumScaleFactor(0.8)
+                Text(verbatim: note).font(.system(size: isLongNote ? 13 : LiveWordsLayout.fontSize, weight: .semibold))
+                    .lineLimit(isLongNote ? 3 : 1).truncationMode(.tail).minimumScaleFactor(0.8)
                     // Another notice is another text: it fades in as the words do, instead of being swapped.
                     .id(note)
                     .transition(Self.oneAfterTheOther)
@@ -107,7 +112,7 @@ struct LiveWordsLine: View {
                 .transition(Self.oneAfterTheOther)
             }
         }
-        .frame(width: width, height: 28, alignment: .leading)
+        .frame(width: width, height: isLongNote ? 50 : 28, alignment: .leading)
         .foregroundStyle(palette.primaryText)
         .animation(.easeOut(duration: 0.16), value: note)
         .onChange(of: words) { _, words in

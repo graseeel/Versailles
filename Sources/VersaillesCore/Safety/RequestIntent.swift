@@ -70,7 +70,10 @@ struct RequestIntent {
         /// "Comprar esse livro vale a pena?" asks about buying. "Pode comprar?" asks for it.
         var asksWhether: Bool {
             guard let head, let headIndex, RequestIntent.isInfinitive(head) else { return false }
-            return Set(tokens[..<headIndex]).isDisjoint(with: ["pode", "poderia", "consegue", "podes", "quero", "queria", "preciso"])
+            // "Fechar a aba?": the mark is the recognizer's. Nothing is left in it to ask about, and only closing is let through.
+            if ActionVerbs.close.contains(head), RequestIntent.objectWords(of: self).count <= 1,
+               RequestIntent.asked(by: self).acts.isSubset(of: [.closeSurface]) { return false }
+            return Set(tokens[..<headIndex]).isDisjoint(with: ["pode", "poderia", "podia", "consegue", "podes", "quero", "queria", "preciso"])
         }
         var beforeHead: ArraySlice<String> { tokens[..<(headIndex ?? tokens.count)] }
         var afterHead: ArraySlice<String> { headIndex.map { tokens[($0 + 1)...] } ?? [] }
@@ -310,6 +313,12 @@ struct RequestIntent {
     func asksToClose(named words: Set<String>) -> Bool {
         !words.isEmpty && closeNames.contains { words.isSubset(of: $0) }
     }
+
+    /// Something was asked to close by a name of its own.
+    var namesWhatToClose: Bool { !closeNames.isEmpty }
+
+    /// The person asked to close exactly one of `names`, no more and no less words.
+    func asksToClose(anyOf names: Set<Set<String>>) -> Bool { !closeNames.isDisjoint(with: names) }
 
     /// The application in front was named after "fecha" or "sai de": by its name, or by its name without the
     /// maker's ("Chrome" for Google Chrome).
@@ -781,6 +790,11 @@ struct RequestIntent {
     }
 
     private static func clause(_ tokens: [String]) -> Clause {
+        // "Beleza, vai fecha o X": what opens the talk is no verb. Only for opening and closing: what sends, pays or deletes
+        // is read as it always was.
+        for cut in LeadWords.cuts(tokens) where startsPlainly.contains(tokens[cut]) {
+            return clause(Array(tokens[cut...]))
+        }
         var negated = false
         // Brazilian Portuguese also negates at the end ("manda não", "responde não"). "Responde que
         // não" (reply with a no) keeps the request.
@@ -798,6 +812,7 @@ struct RequestIntent {
         return Clause(tokens: tokens, headIndex: nil, negated: negated)
     }
 
+    private static let startsPlainly = ActionVerbs.close.union(ActionVerbs.quit).union(ActionVerbs.open)
     private static let endNegations: Set<String> = ["nao", "not", "nunca", "jamais", "never"]
 
     /// Words after which a final "não" is the content of the reply, not a negation: "responde que não",

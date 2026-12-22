@@ -94,6 +94,9 @@ public struct ScreenIntentResolver: Sendable {
             return selectTab(target, on: snapshot)
         case let .closeTab(name):
             return closeTab(named: name, on: snapshot)
+        case let .close(asked):
+            guard let snapshot, case let .actions(actions, _)? = NamedCloseFinder.find(asked, on: snapshot) else { return .needsPlanner }
+            return .actions(actions)
         }
     }
 
@@ -106,7 +109,7 @@ public struct ScreenIntentResolver: Sendable {
         case .media(.next): [nextKey]
         case .media(.previous): [previousKey]
         case .media(.pause): audioPlaying == false ? [] : [mediaKey]
-        case .media, .fullScreen, .seek, .seekTo, .skip, .scrollContinuously, .leaveMedia, .tab, .closeTab: []
+        case .media, .fullScreen, .seek, .seekTo, .skip, .scrollContinuously, .leaveMedia, .tab, .closeTab, .close: []
         }
     }
 

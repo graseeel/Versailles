@@ -9,7 +9,12 @@ extension FastPathDecision {
     /// `request` tells Command-N for a window from Command-N for a note.
     public func onlyMovesTheScreen(saying request: String) -> Bool {
         guard route == .local, clarification == nil, remainder == nil else { return false }
-        if stop || intent != nil { return true }
+        switch intent {
+        // By the name of the page or of the tab, it is still closing.
+        case .close, .closeTab: return false
+        case .some: return true
+        case nil: if stop { return true }
+        }
         if actions.isEmpty {
             return [.volumeUp, .volumeDown, .volumeMute].contains(reason)
         }

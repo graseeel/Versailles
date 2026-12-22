@@ -24,7 +24,9 @@ struct PillMessageWidthTests {
             SpokenMessages.needsDecisionKey(preferredLanguages: language), SpokenMessages.localModeOnly(preferredLanguages: language),
             SpokenMessages.needsTextModel(preferredLanguages: language), SpokenMessages.plannerGaveNoAction(preferredLanguages: language),
             SpokenMessages.decisionUnavailable(.failed, preferredLanguages: language),
+            SpokenMessages.textModelFailure(VersaillesError.http(status: 429, bodyPreview: ""), preferredLanguages: language) ?? "",
         ] {
+            #expect(!message.isEmpty)
             for controls in [PillControls.dismiss, .retry] {
                 let width = DobraLayout.messageWidth(message, controls: controls, least: 396 + controls.width)
                 #expect(width <= 640 && Self.fits(message, width: width, controls: controls), "\(message)")

@@ -2483,8 +2483,10 @@ public actor SessionCoordinator {
         for (index, step) in steps.enumerated() {
             guard !Task.isCancelled, activeTurnGeneration == generation else { return nil }
             if wasDoneWhileSpeaking(step) { continue }
-            if step.rationale == TabCommands.closeRationale {
-                let confirmed = await confirmsTabInFront(tabToClose, generation: generation)
+            if [TabCommands.closeRationale, NamedClose.inFrontRationale].contains(step.rationale) {
+                let confirmed = step.rationale == NamedClose.inFrontRationale
+                    ? await confirmsPageStillInFront(generation: generation)
+                    : await confirmsTabInFront(tabToClose, generation: generation)
                 guard !Task.isCancelled, activeTurnGeneration == generation else { return nil }
                 if !confirmed {
                     diagnose("step refused action=press reason=tabNotConfirmedInFront")
@@ -2825,6 +2827,21 @@ public actor SessionCoordinator {
         return false
     }
 
+    /// Whether what was in front on the screen the request was routed from still is, on a screen read now: its tab, or
+    /// the window's title when no strip was read.
+    private func confirmsPageStillInFront(generation: UInt64) async -> Bool {
+        guard let before = currentObservation?.snapshot else { return false }
+        if let tab = TabStrip.strips(in: before).filter({ !$0.isInPage }).flatMap(\.tabs).first(where: TabStrip.isSelected) {
+            return await confirmsTabInFront(tab, generation: generation)
+        }
+        guard let updated = try? await reobserveForLoop(after: .wait(milliseconds: 0), picture: false),
+              activeTurnGeneration == generation else { return false }
+        currentObservation = updated
+        observationLacksPicture = true
+        guard updated.snapshot.app.pid == before.app.pid, let was = before.windowTitle, let now = updated.snapshot.windowTitle else { return false }
+        return TabSearch.comparable(was) == TabSearch.comparable(now)
+    }
+
     private func executePlannerLoop(
         transcript: Transcript,
         initialStream: AsyncThrowingStream<PlannedStep, Error>,
@@ -2840,6 +2857,8 @@ public actor SessionCoordinator {
         var currentStream: AsyncThrowingStream<PlannedStep, Error>? = initialStream
         var streamScreenTextInPrompt = initialScreenTextInPrompt
         var failureReplanUsed = !mayReplanAfterFailure
+        // A step of this request ran while the person still spoke: something was done, though no step runs now.
+        var foundDoneWhileSpeaking = false
         var pendingFailureReplanReason: String?
         // Why a step was refused, until another step works or the person has been told.
         var untoldRefusal: String?
@@ -3069,6 +3088,7 @@ public actor SessionCoordinator {
                         continue
 
                     case let .action(step) where wasDoneWhileSpeaking(step):
+                        foundDoneWhileSpeaking = true
                         continue
 
                     case .action(var step):
@@ -3546,10 +3566,11 @@ public actor SessionCoordinator {
                     await emitTiming(stage: .turnFinished, detail: finished)
                     await transition(to: .idle, detail: nil, expectedGeneration: generation)
                     return
-                } else if executedSteps == 0 {
+                } else if executedSteps == 0, !foundDoneWhileSpeaking {
                     // `done` before a single step was tried: the request is not served, and the pill never
-                    // closes in silence over that (the field log, 20/12/2026).
-                    await presentFailure(SpokenMessages.plannerDoneWithoutActing(), generation: generation)
+                    // closes in silence over that (the field log, 20/12/2026). It says what was heard: a mishearing
+                    // is the usual reason (22/12/2026).
+                    await presentFailure(SpokenMessages.requestNotUnderstood(heard: transcript.text), generation: generation)
                     guard canContinueGeneration(generation) else { return }
                 }
                 if untoldRefusal == nil, executedSteps > 0, let withheld = takeWithheldDataNotice() {
@@ -3557,7 +3578,7 @@ public actor SessionCoordinator {
                     await presentNotice(withheld, generation: generation, state: .error)
                     guard canContinueGeneration(generation) else { return }
                 }
-                let finished = untoldRefusal != nil ? "failed" : executedSteps == 0 ? "nothing-done" : "done"
+                let finished = untoldRefusal != nil ? "failed" : executedSteps == 0 && !foundDoneWhileSpeaking ? "nothing-done" : "done"
                 await emitTiming(stage: .turnFinished, detail: finished)
                 await transition(to: .idle, detail: nil, expectedGeneration: generation)
                 return

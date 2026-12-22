@@ -332,6 +332,18 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
                 metrics.totalDuration = started.duration(to: clock.now)
                 return .steps(steps, metrics: metrics, route: .local)
             }
+            if case let .close(asked) = intent {
+                if let decision = try await namedCloseDecision(
+                    asked, transcript: transcript, snapshot: snapshot, context: context, metrics: metrics, started: started) {
+                    return decision
+                }
+                return try await decisionDecision(
+                    transcript: transcript, snapshot: snapshot, screenImage: screenImage,
+                    screenImageFrameInPoints: screenImageFrameInPoints ?? context.screenImageFrameInPoints,
+                    fastPathReason: .unresolvedTarget, context: context, prefetched: nil, draft: draft,
+                    onlyKnown: plannerSeesPictures, metrics: &metrics, started: started, clock: clock
+                )
+            }
             if let decision = try await screenIntentDecision(
                 intent, transcript: transcript, snapshot: snapshot, screenImage: screenImage,
                 screenImageFrameInPoints: screenImageFrameInPoints, context: context,
@@ -1633,6 +1645,7 @@ public struct ScreenIntentReport: Hashable, Sendable {
         case .leaveMedia: "leaveMedia"
         case .tab: "tab"
         case .closeTab: "closeTab"
+        case .close: "close"
         }
     }
 }
@@ -1690,10 +1703,10 @@ extension TurnRouterEngine {
             return steps(actions)
         case .alreadyDone:
             report(.alreadyDone)
-            // "dá play" with no stopped player in sight is answered, not left to look like a failure.
-            guard intent == .media(.play) else { return steps([]) }
+            // Answered, not left to look like a failure or like a request nobody understood.
             metrics.totalDuration = started.duration(to: clock.now)
-            let said = PlannerAnswer(text: SpokenMessages.alreadyPlaying(), readsScreen: false)
+            let said = PlannerAnswer(
+                text: intent == .media(.play) ? SpokenMessages.alreadyPlaying() : SpokenMessages.alreadySo(), readsScreen: false)
             return .planned(Self.stream(of: [.control(.answer(said))]), metrics: metrics)
         case let .menu(titles, fallback):
             if let menuCommand, let app = snapshot?.app {

@@ -248,6 +248,11 @@ struct InvokedRouter: TurnRouter, InvocationFastPathProviding, DirectTextWriting
         switch try await engine.route(transcript: transcript, snapshot: snapshot,
             screenImage: context.screenImage, context: session,
             speculated: preparedRoute) {
+        // A menu item already did it (`screenIntentDecision`): there is nothing to run and nothing to explain.
+        case let .steps(steps, _, .local) where steps.isEmpty
+            && engine.fastPath.evaluate(transcript: transcript, sessionOpen: context.sessionOpen, snapshot: snapshot,
+                                        lastActionLine: context.history.last?.redactedLine).intent != nil:
+            return .local(steps: [], spokenReply: nil)
         case let .steps(steps, _, .local) where steps.isEmpty:
             return .local(steps: [], spokenReply: setAsideReply(transcript, context: context, snapshot: snapshot))
         case let .steps(steps, _, .local):

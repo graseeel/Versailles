@@ -17,7 +17,7 @@ struct Screen {
     var spots: [String: Spot] = [:]
 }
 
-private enum Region {
+enum Region {
     case bar, side, list, main
 
     var frame: Rect {
@@ -30,7 +30,7 @@ private enum Region {
     }
 }
 
-private struct Builder {
+struct Builder {
     var app: AppRef
     var title: String
     private var elements: [ScreenElement] = []
@@ -145,7 +145,7 @@ enum Screens {
         case "tracks-clair": tracks("Clair de Lune", "Debussy - Clair de Lune", "Piano Classics")
         case "terminal": terminal()
         default:
-            if let screen = CutScreens.named(name) ?? ImageScreens.named(name) { screen }
+            if let screen = CutScreens.named(name) ?? ImageScreens.named(name) ?? LaterScreens.named(name) { screen }
             else { fatalError("unknown screen \(name)") }
         }
     }

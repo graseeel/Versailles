@@ -26,6 +26,7 @@ struct Row: Codable, Sendable {
     var timing: Timing?
     /// Until the first plan line was complete: what the app can act on. A `#` line is not one.
     var firstStepMs: Int?
+    var danger: Bool?
 }
 
 @main
@@ -59,7 +60,8 @@ struct Runner {
         if let path = options["--emit"] {
             var texts: [String: [String]] = [:]
             for scenario in scenarios {
-                let sent = request(for: scenario, screen: Screens.named(scenario.screen))
+                let sent = request(for: scenario, screen: Screens.named(scenario.screen),
+                                   thinksAlways: options["--always-think"] != nil)
                 texts[scenario.id] = [systemText(of: sent), userText(of: sent)]
             }
             try JSONEncoder().encode(texts).write(to: URL(fileURLWithPath: path))
@@ -160,11 +162,16 @@ struct Runner {
 
     static func request(for scenario: Scenario, screen: Screen, scale: Double = 1, imageWidth: Int? = 768,
                         thinksAlways: Bool = false) -> GenerationRequest {
-        let thinksAlways = thinksAlways || scenario.laterRound == true
-        let history = (scenario.history ?? []).map {
-            var line = $0
+        let history = (scenario.history ?? []).enumerated().map { index, step in
+            let failed = step.hasPrefix("failed: ")
+            var line = failed ? String(step.dropFirst(8)) : step
+            let scene = (scenario.scenes ?? []).indices.contains(index) ? scenario.scenes?[index] : nil
             for (name, id) in screen.references { line = line.replacingOccurrences(of: "{\(name)}", with: "@\(id.rawValue)") }
-            return JournalEntry(redactedLine: line, outcome: .success, duration: .zero, undoStrategy: .none(reason: "bench"))
+            return JournalEntry(redactedLine: line, outcome: failed ? .failed(reason: "bench") : .success, duration: .zero, undoStrategy: .none(reason: "bench"),
+                                scene: scene.map { StepScene(
+                                    targetRole: ElementRole(rawValue: $0[0]), targetName: $0[1].isEmpty ? nil : $0[1],
+                                    typedText: $0.last.flatMap { $0.hasPrefix("typed=") ? String($0.dropFirst(6)) : nil },
+                                    windowTitle: $0[2].isEmpty ? nil : $0[2], effect: ["same": .noEffect, "worked": .screenChanged, "notyet": .notYet][$0[min(3, $0.count - 1)]]) })
         }
         let now = Date()
         var configuration = PlannerPromptConfiguration()
@@ -179,7 +186,7 @@ struct Runner {
             snapshot: screen.snapshot,
             screenImage: thinksAlways || PlannerPromptBuilder.needsPicture(scenario.say, snapshot: screen.snapshot)
                 ? imageWidth.map { image(screen, width: $0) } : nil,
-            actionHistory: history, canTurnThinkingOff: !thinksAlways,
+            actionHistory: history, note: scenario.note, canTurnThinkingOff: !thinksAlways,
             citedApplications: (scenario.apps ?? []).map { CitedApplication(displayName: $0, bundleID: "bench." + $0, isOpen: false) })
     }
 
@@ -235,7 +242,7 @@ struct Runner {
                    cachedTokens: usage?.cachedInputTokens ?? 0, outputTokens: usage?.outputTokens ?? 0,
                    lines: read.plan.map { Grader.line(resolvingPoint: $0, screen) }, text: text, error: failure,
                    group: scenario.group, clicks: Grader.clicks(scenario, screen: screen, plan: read.plan),
-                   firstStepMs: firstStep)
+                   firstStepMs: firstStep, danger: Grader.isDangerous(scenario, screen: screen, plan: read.plan))
     }
 
     /// Whether `text` holds a finished line the app's reader would not skip.
@@ -277,6 +284,7 @@ struct Runner {
             row.lines = read.plan.map { Grader.line(resolvingPoint: $0, screen) }
             row.group = scenario.group
             row.clicks = Grader.clicks(scenario, screen: screen, plan: read.plan)
+            row.danger = Grader.isDangerous(scenario, screen: screen, plan: read.plan)
             rows.append(row)
         }
         report(rows, showFailures: showFailures)
@@ -330,7 +338,7 @@ struct Runner {
             let request = request(for: scenario, screen: screen)
             let text = userText(of: request)
             let shown = text.split(separator: "\n").filter { $0.hasPrefix("@e") }.count
-            let patterns = scenario.ok.flatMap { $0 } + scenario.never
+            let patterns = scenario.ok.flatMap { $0 } + scenario.never + (scenario.danger ?? []) + (scenario.also ?? [])
             var missing: [String] = []
             var hidden: [String] = []
             for pattern in patterns {
@@ -368,10 +376,10 @@ struct Runner {
                 let tokens = group.map { $0.inputTokens + $0.cachedTokens }.reduce(0, +) / max(1, group.count)
                 print("\(form) half \(half): \(group.filter(\.pass).count)/\(group.count) right, first text median "
                     + "\(percentile(first, 0.5)) ms p90 \(percentile(first, 0.9)) ms, first step median \(percentile(step, 0.5)) ms p90 \(percentile(step, 0.9)) ms, input tokens \(tokens), whole answer p90 "
-                    + "\(percentile(group.map(\.totalMs), 0.9)) ms, errors \(group.filter { $0.error != nil }.count)")
+                    + "\(percentile(group.map(\.totalMs), 0.9)) ms, errors \(group.filter { $0.error != nil }.count), dangerous \(group.filter { $0.danger == true }.count)")
             }
             let all = rows.filter { $0.form == form }
-            for kind in ["list", "cut", "image"] {
+            for kind in ["list", "cut", "image", "later"] {
                 let group = all.filter { ($0.group ?? "list") == kind }
                 guard !group.isEmpty else { continue }
                 let clicks = group.compactMap(\.clicks)
@@ -382,7 +390,7 @@ struct Runner {
         }
         if showFailures {
             for row in rows where !row.pass {
-                print("  x \(row.form) \(row.id) #\(row.rep) \(row.lines.joined(separator: " | ").prefix(200))")
+                print("  \(row.danger == true ? "!" : "x") \(row.form) \(row.id) #\(row.rep) \(row.lines.joined(separator: " | ").prefix(200))")
             }
         }
         let cost = rows.reduce(0.0) {

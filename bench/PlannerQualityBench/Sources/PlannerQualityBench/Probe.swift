@@ -183,6 +183,12 @@ struct Variant: Sendable {
         var effort: String?
         var image: Int?
         var replace: [[String]]?
+        /// Whether a text of `replace` that is not in the prompt is left alone.
+        var optional: Bool?
+        /// The same, in the person's message: the screen, the history and the line after them.
+        var replaceUser: [[String]]?
+        /// Always thinking, with the picture.
+        var before: Bool?
     }
 
     static func named(_ name: String) -> Variant? {
@@ -190,13 +196,23 @@ struct Variant: Sendable {
             // A file: {"thinking": "disabled", "effort": "low", "image": 512, "replace": [["old", "new"], ...]}.
             guard let data = FileManager.default.contents(atPath: name),
                   let recipe = try? JSONDecoder().decode(Recipe.self, from: data) else { return nil }
-            return Variant(name: name, imageWidth: recipe.image == 0 ? nil : recipe.image ?? 768, edit: { body in
+            return Variant(name: name, imageWidth: recipe.image == 0 ? nil : recipe.image ?? 768,
+                           thinksAlways: recipe.before == true, edit: { body in
+                if let pairs = recipe.replaceUser {
+                    editUser(&body) { blocks in
+                        for index in blocks.indices {
+                            guard var text = blocks[index]["text"] as? String else { continue }
+                            for pair in pairs { text = text.replacingOccurrences(of: pair[0], with: pair[1]) }
+                            blocks[index]["text"] = text
+                        }
+                    }
+                }
                 if let thinking = recipe.thinking { body["thinking"] = ["type": thinking] }
                 if let effort = recipe.effort { body["output_config"] = ["effort": effort] }
                 guard var system = body["system"] as? [[String: Any]], !system.isEmpty,
                       var text = system[0]["text"] as? String else { return }
                 for pair in recipe.replace ?? [] {
-                    precondition(text.contains(pair[0]), "not in the system prompt: \(pair[0])")
+                    precondition(recipe.optional == true || text.contains(pair[0]), "not in the system prompt: \(pair[0])")
                     text = text.replacingOccurrences(of: pair[0], with: pair[1])
                 }
                 system[0]["text"] = text

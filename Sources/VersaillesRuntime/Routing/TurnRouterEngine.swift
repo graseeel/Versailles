@@ -1191,13 +1191,15 @@ extension TurnRouterEngine: TurnRouter {
             ))])
         }
         guard let snapshot = context.snapshot else { return nil }
-        let image = await sendable(plannerScreenImage(context.screenImage), context.pictureCheck)
+        // A round with a note is one that went wrong: it always sees the picture.
+        let picture = context.plannerNote == nil
+            ? plannerScreenImage(context.screenImage, for: transcript, on: snapshot) : plannerScreenImage(context.screenImage)
+        let image = await sendable(picture, context.pictureCheck)
         recordPlannerText(transcript)
-        // The rounds after the first keep thinking and the picture: without thinking the model did again a step the
-        // history says is done (a second new note), measured on 21/12/2026.
         let request = plannerPromptBuilder.makeRequest(
             transcript: transcript, snapshot: snapshot, screenImage: image, actionHistory: context.history,
-            note: context.plannerNote, citedApplications: cited(in: transcript, on: snapshot)
+            note: context.plannerNote, canTurnThinkingOff: generator.canTurnThinkingOff,
+            citedApplications: cited(in: transcript, on: snapshot)
         )
         let parser = planParser.answering(request, imageFrameInPoints: context.screenImageFrameInPoints)
         return parser.parse(

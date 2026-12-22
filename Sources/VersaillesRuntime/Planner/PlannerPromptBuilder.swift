@@ -85,12 +85,15 @@ public struct PlannerPromptBuilder: Sendable {
         canTurnThinkingOff: Bool = false,
         citedApplications: [CitedApplication] = []
     ) -> GenerationRequest {
-        let notesInsteadOfThinking = canTurnThinkingOff && note == nil && !Self.deservesThinking(transcript.text)
+        let isLaterRound = !actionHistory.isEmpty
+        let notesInsteadOfThinking = canTurnThinkingOff
+            && (isLaterRound || note == nil && !Self.deservesThinking(transcript.text))
         let systemInstructions = systemInstructions(notesInsteadOfThinking: notesInsteadOfThinking)
         let systemMessage = ChatMessage(role: .system, content: [.text(systemInstructions)])
         var userContent: [ContentPart] = [
             .text(userPrompt(transcript: transcript, snapshot: snapshot, screenImage: screenImage, actionHistory: actionHistory,
-                             systemInstructions: systemInstructions)),
+                             systemInstructions: systemInstructions,
+                             closingLine: notesInsteadOfThinking && isLaterRound ? Self.laterRoundLine : Self.closingLine)),
         ]
         // The loop's own words about the previous answer (`RoutingContext.plannerNote`): built from the parser's
         // reasons and the kept steps' verbs, never from screen or request text. Absent on ordinary rounds, so
@@ -135,9 +138,13 @@ public struct PlannerPromptBuilder: Sendable {
             + "If the word means something on this screen instead, plan and end as if this note were not here."
     }
 
-    /// Thinking stays on when the person asks to send, buy, delete or close something; the rounds after the first
-    /// (`TurnRouterEngine.continuePlanner`) and a round with a `note` keep it too. Every other request goes without, and
-    /// the model writes one short `#` line first, which the plan parser skips.
+    /// In the first round thinking stays on when the person asks to send, buy, delete or close something, and in one
+    /// with a `note`. Every other request goes without, and the model writes one short `#` line first, which the plan
+    /// parser skips.
+    ///
+    /// A round with steps done always goes without, whatever was asked: what kept the model from doing a step again was
+    /// not thinking but knowing what it had done (`historyLine`, `laterRoundLine`). Measured on 22/12/2026 with Claude
+    /// Haiku 5.5 on 52 later rounds, 14 of them to send, buy, delete or close.
     ///
     /// Read from the verbs of the person's own words (`ConfirmationCategoryPolicy.requestedCategories`), never from the
     /// screen, an app or a site. Measured on 21/12/2026 with Claude Haiku 5.5: thinking took about 0.6 s of the
@@ -164,6 +171,15 @@ public struct PlannerPromptBuilder: Sendable {
         - Any other words of yours also go on a line starting with #, never bare. No markdown, bullets, numbering or code fences. After the last plan line write nothing.
         """
     private static let noProseRule = "- No prose, markdown, bullets, numbering, comments, or code fences."
+
+    private static let closingLine = "Write the streaming plan lines now."
+
+    /// The last line of a round that already has steps done. It stands after the history, in the part of the prompt that
+    /// changes every round, so the fixed text stays the bytes the first round has just put in the cache.
+    static let laterRoundLine = """
+        Part of this request is already done: <history> lists its steps in order, and this screen is their result. Write one # line only, and here it says instead, in at most 14 words: "# done: …; left: …", with left being what the request still asks for, no more ("nothing" when all of it is done).
+        Then write only what is left; if nothing is, write only done. Never do a step of <history> again, nor go back to start over, except one marked (failed) or (no effect): that one is still to do. The others worked, even if this screen still looks like the one before: a page or a tab takes a moment to show. If the last of them was all that was asked, write only done; if more is left and what it opens is not here yet, write only wait 500; but a welcome, notice or question window in the way is there to be answered, not waited for. From a list of results, take the first that fits and is not an ad. Put text in with type: set-value erases what the field already holds. If this screen is still loading, write only wait 500.
+        """
 
     /// Builds a generation request using a bounded recent history read from an `ActionJournal`.
     public func makeRequest(
@@ -267,7 +283,8 @@ public struct PlannerPromptBuilder: Sendable {
         snapshot: AccessibilitySnapshot,
         screenImage: ImagePayload?,
         actionHistory: [JournalEntry],
-        systemInstructions: String
+        systemInstructions: String,
+        closingLine: String
     ) -> String {
         let redactedTranscript = privacyRedactor.redactTranscript(transcript).transcript
         let redactedSnapshot = privacyRedactor.redactAccessibilitySnapshot(snapshot).snapshot
@@ -313,7 +330,7 @@ public struct PlannerPromptBuilder: Sendable {
         var transcriptText = truncatedToEstimatedTokens(rawTranscriptText, tokenBudget: transcriptLimit)
         let transcriptReservation = Self.estimatedTokens(transcriptText)
 
-        let historyCandidates = redactedHistoryLines(from: actionHistory)
+        let historyCandidates = redactedHistoryLines(from: actionHistory, currentWindow: snapshot.windowTitle)
         let historyLimit = min(
             max(0, configuration.historyTokenBudget),
             max(0, flexibleCapacity - transcriptReservation) / 2
@@ -503,7 +520,7 @@ public struct PlannerPromptBuilder: Sendable {
                 + snapshotSectionByteCount
                 + imageSection.utf8.count
                 + historySectionByteCount
-                + "Write the streaming plan lines now.".utf8.count
+                + closingLine.utf8.count
                 + 4 * 2
         }
 
@@ -633,7 +650,7 @@ public struct PlannerPromptBuilder: Sendable {
             snapshotSection,
             imageSection,
             historySection(lines: historySelection.lines, stringCache: &escapeStringCache),
-            "Write the streaming plan lines now.",
+            closingLine,
         ].joined(separator: "\n\n")
         assert(assembled.utf8.count == assembledByteCount(
             transcriptText: transcriptText,
@@ -653,9 +670,35 @@ public struct PlannerPromptBuilder: Sendable {
         return "ACTION HISTORY (redacted lines only, oldest to newest):\n\(dataBlock(tag: "history", content: content, stringCache: &stringCache))"
     }
 
-    private func redactedHistoryLines(from entries: [JournalEntry]) -> [String] {
+    /// One step done, told so that it still makes sense on another screen: the name of what it acted on in place of the
+    /// `@eN` of a screen that is gone, the window when it was not this one, and whether it failed or changed nothing.
+    /// Without the last two the model reads a lost click as a step already done, and never tries it again.
+    private func historyLine(_ entry: JournalEntry, currentWindow: String?) -> String? {
+        guard var line = entry.redactedLine else { return nil }
+        func shown(_ text: String) -> String { quoted(shortened(text, maxCharacters: 60)) }
+        if let name = entry.scene?.targetName, let role = entry.scene?.targetRole,
+           let reference = line.range(of: #"@[^\s"]+"#, options: .regularExpression) {
+            line.replaceSubrange(reference, with: "\(Self.displayName(role)) \(shown(name))")
+        }
+        if let typed = entry.scene?.typedText, let size = line.range(of: #"\(\d+ chars\)"#, options: .regularExpression) {
+            line.replaceSubrange(size, with: shown(typed))
+        }
+        if let window = entry.scene?.windowTitle, !window.isEmpty, window != currentWindow {
+            line += " on window \(shown(window))"
+        }
+        guard entry.outcome == .success else { return line + " (failed)" }
+        switch entry.scene?.effect {
+        case .screenChanged: line += " (worked)"
+        case .notYet: line += " (worked, not shown yet)"
+        case .noEffect: line += " (no effect)"
+        case nil: break
+        }
+        return line
+    }
+
+    private func redactedHistoryLines(from entries: [JournalEntry], currentWindow: String?) -> [String] {
         entries
-            .compactMap(\.redactedLine)
+            .compactMap { historyLine($0, currentWindow: currentWindow) }
             .suffix(max(0, configuration.maxHistoryEntries))
             .map { privacyRedactor.redactText($0).text }
     }

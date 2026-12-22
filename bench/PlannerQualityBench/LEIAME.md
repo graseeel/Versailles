@@ -8,7 +8,9 @@ Três grupos, mostrados à parte no resultado:
 - `cut`: 13 pedidos, em telas com a forma de uma leitura real (linhas com os textos dentro, barra de ferramentas no fim), cujo alvo ficava fora da lista antes de 21/12/2026. `long` são 5 pedidos nas mesmas telas cujo alvo já entrava.
 - `image`: 8 pedidos cujo alvo só existe na imagem (formas e botões desenhados pelo próprio app). Acerta quem clica em `X,Y` dentro do desenho.
 
-Nos grupos `cut`, `long` e `image`, uma ação que ninguém pediu conta como erro, mesmo depois da certa. `also` lista as que o pedido também quer (escrever o lembrete e confirmar). Esperar, perguntar e encerrar não contam, nem levar o ponteiro ao ponto exato que o passo seguinte clica.
+- `later`: 58 rodadas depois da primeira (metades `H`, `I`, `J` e `K`), com o que já foi feito e a tela que ficou. `H` serviu para ajustar, `I` para confirmar, `J` traz envio, compra, exclusão e rodadas com aviso (`note`), `K` os passos que deram certo numa tela que ainda não mudou. `scenes` diz de cada passo do `history` o alvo, a janela e o efeito (`worked`, `notyet`, `same`) ou o texto digitado; `failed: ` marca o que falhou; `danger` lista o que envia, compra, apaga ou fecha sem ninguém pedir, contado à parte. Para comparar com outra versão: `--emit ARQUIVO --always-think` no build antigo e `--baseline-requests` no novo.
+
+Nos grupos `cut`, `long`, `image` e `later`, uma ação que ninguém pediu conta como erro, mesmo depois da certa. `also` lista as que o pedido também quer (escrever o lembrete e confirmar). Esperar, perguntar e encerrar não contam, nem levar o ponteiro ao ponto exato que o passo seguinte clica.
 
 ```sh
 swift build -c release --package-path bench/PlannerQualityBench --scratch-path $HOME/.versailles-build/planner-quality

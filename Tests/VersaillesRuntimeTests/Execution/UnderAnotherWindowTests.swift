@@ -210,6 +210,17 @@ struct UnderAnotherWindowTests {
         #expect(sought.clicks.isEmpty)
     }
 
+    /// The bar's own steps and the arrow keys are no way around it either: the keys could be the dialog's.
+    @Test(arguments: [
+        WindowCover.Window(frame: floating, app: AppRef(bundleID: "com.apple.SecurityAgent", name: "SecurityAgent", pid: 9)),
+        WindowCover.Window(frame: floating, app: app, asksForAnAnswer: true),
+    ], [[], ["AXIncrement", "AXDecrement"]])
+    func theBarDoesNotMoveUnderADialog(window: WindowCover.Window, actions: [String]) async {
+        let sought = await run(seek(70), on: Self.bar(actions), windows: [window], goal: 70)
+        #expect(sought.input.isEmpty && sought.page.steps.isEmpty && !sought.page.focused)
+        #expect(sought.result.wasRefusedUntouched)
+    }
+
     // MARK: The wheel
 
     @Test func theWheelTurnsOverAnyFreePlaceOfThePage() async {

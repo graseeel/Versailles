@@ -26,18 +26,21 @@ struct HeldPartialSpeculationTests {
     /// Round 2 (20/12/2026): while a turn runs (an early clause, or the final), a held partial is
     /// not speculated: the draft would be made over a screen that turn is changing, and paid for in vain.
     @Test func aHeldPartialWhileATurnRunsIsNotSpeculated() async {
+        // The turn runs until the test lets it end, however long the test itself takes to get there.
+        let turnMayEnd = LoopLatch()
         let router = FakeTurnRouter { _, _ in
-            try await Task.sleep(for: .milliseconds(400))
+            await turnMayEnd.enterAndWait()
             return .ignore
         }
         let harness = LoopTestHarness(router: router)
         await harness.coordinator.handleTranscript(LoopTestFixtures.transcript("abre as notas", isFinal: true))
-        _ = await SignalWait.poll(every: .milliseconds(2)) { await !router.routedTranscripts.isEmpty }
+        _ = await SignalWait.poll(every: .milliseconds(2)) { await turnMayEnd.hasEntered }
         #expect(await router.routedTranscripts.count == 1, "the turn is running")
 
         await harness.coordinator.speculate(partial: LoopTestFixtures.transcript("abre as notas e escreve", isFinal: false))
 
         #expect(await router.speculatedTexts.isEmpty)
+        await turnMayEnd.open()
     }
 
     @Test func aFinalHandedOverAsAPartialIsIgnored() async {

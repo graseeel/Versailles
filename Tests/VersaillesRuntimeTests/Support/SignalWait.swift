@@ -12,7 +12,9 @@ enum SignalWait {
         return environment["CI"] != nil || environment["GITHUB_ACTIONS"] != nil
     }()
 
-    static let limit: Duration = onCI ? .seconds(60) : .seconds(10)
+    /// Only a ceiling for a test that hangs: a wait ends as soon as the condition holds. A loaded machine can take
+    /// over 10 s to run the task that makes it hold, so it is the same on a developer's Mac as on CI.
+    static let limit: Duration = .seconds(60)
 
     /// Polls `condition` until it holds or `limit` passes (by the clock, not by a count of turns).
     static func poll(

@@ -573,28 +573,6 @@ enum SafetyTextAnalysis {
         return normalizedText != text && SecretPatternMatcher.containsSecret(normalizedText)
     }
 
-    /// Whether path, query or fragment carry a substantial encoded blob that can exfiltrate local data.
-    static func urlCarriesBulkEncodedData(_ url: URL) -> Bool {
-        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return false }
-        var candidates: [String] = []
-        if let query = components.percentEncodedQuery { candidates.append(query) }
-        if let fragment = components.percentEncodedFragment { candidates.append(fragment) }
-        candidates.append(components.percentEncodedPath)
-
-        for candidate in candidates {
-            for piece in candidate.split(whereSeparator: { "=&#/?".contains($0) }) {
-                let value = String(piece)
-                guard value.count >= 32 else { continue }
-                let base64Like = value.allSatisfy { character in
-                    character.isLetter || character.isNumber || character == "+" || character == "/" || character == "=" || character == "-" || character == "_"
-                }
-                let hexLike = value.allSatisfy(\.isHexDigit)
-                if base64Like || hexLike { return true }
-            }
-        }
-        return false
-    }
-
     /// Whether a file URL names a common executable, installer or script.
     static func isExecutableFileURL(_ url: URL) -> Bool {
         guard url.scheme?.lowercased() == "file" else { return false }

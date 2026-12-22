@@ -31,7 +31,7 @@ struct RequestOriginTests {
 
     /// Requests whose first word is no known command verb, as heard or as said.
     static let unreadRequests = [
-        "Abro os notas no meu Mac", "Crio uma nova nota", "Abro notas",
+        "Crio uma nova nota", "Abri as notas ontem",
         "o volume tá muito alto", "essa janela tá na frente de tudo", "do começo",
         "Opened the notes on my Mac", "Creating a new note", "Opens notes",
         "the volume is way too loud", "this window is in the way", "from the beginning",
@@ -44,6 +44,14 @@ struct RequestOriginTests {
             #expect(decision.addressed)
             #expect(decision.route == .planner, "\(decision)")
         }
+    }
+
+    /// "Abre" misheard, and the whole name of an installed app: opened at once, when the person called.
+    @Test(arguments: ["Abro os notas no meu Mac", "Abro notas", "Abriu as notas"])
+    func aMisheardOpeningOfAnAppOpensIt(_ text: String) {
+        #expect(evaluate(text, .shortcut).actions == [.openApplication(name: "Notas")])
+        #expect(evaluate(text, .openMicrophone).route == .ignore)
+        #expect(evaluate(text, nil).route == .ignore)
     }
 
     @Test("the same words overheard by an open microphone are still set aside", arguments: unreadRequests)

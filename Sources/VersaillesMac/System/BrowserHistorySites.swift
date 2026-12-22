@@ -14,8 +14,9 @@ import VersaillesRuntime
 ///   Access; without it, it is skipped).
 /// - Off by choice: with `PrivacySettings.useBrowserHistory` false no history file is opened and the index in
 ///   memory is dropped. The choice is read at every call, so it applies without restarting the app.
-/// - The index is built in the background and refreshed at most every `refreshInterval`; a lookup never waits for
-///   it. Until the first build ends, nothing is known.
+/// - The index is built in the background, the first time when the app opens, and refreshed at most every
+///   `refreshInterval`; a lookup never waits for it. Until the first build ends nothing is known, and a request for a
+///   name nothing else knows may wait for that build (`firstIndexArrived`).
 public final class BrowserHistorySites: Sendable {
     public static let shared = BrowserHistorySites()
 
@@ -70,9 +71,24 @@ public final class BrowserHistorySites: Sendable {
             return true
         }
         guard start else { return }
-        Task.detached(priority: .utility) { [self] in
+        // The first one may have a person waiting for it.
+        let isFirst = state.withLock { $0.builtAt == nil }
+        Task.detached(priority: isFirst ? .userInitiated : .utility) { [self] in
             await rebuild()
         }
+    }
+
+    /// Waits for the first index, `limit` at most, when it is being built. True when it arrived meanwhile; false at once
+    /// when there is an index already, when none is being built and when the histories may not be used.
+    public func firstIndexArrived(within limit: Duration = .milliseconds(600)) async -> Bool {
+        guard allowed(), state.withLock({ $0.building && $0.builtAt == nil }) else { return false }
+        let deadline = ContinuousClock.now + limit
+        while ContinuousClock.now < deadline {
+            // Cancelled: the request is over.
+            guard (try? await Task.sleep(for: .milliseconds(10))) != nil else { return false }
+            if state.withLock({ $0.builtAt != nil }) { return true }
+        }
+        return false
     }
 
     /// Reads every history found and replaces the index. Internal for tests.

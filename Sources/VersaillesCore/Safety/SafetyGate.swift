@@ -30,8 +30,15 @@ public struct SafetyGate: Sendable {
                          asksBefore: Set<ConfirmationCategory>? = nil,
                          requestText: String? = nil) -> SafetyEvaluation {
         let absoluteReasons = AbsoluteBlockDetector.evaluate(step: step, context: context)
-        let classification = RiskClassifier.classify(step: step, context: context, policy: policy,
-                                                     bundleIdentifier: bundleIdentifier)
+        let stateIsContaminated: Bool
+        if case .contaminated = taint {
+            stateIsContaminated = true
+        } else {
+            stateIsContaminated = false
+        }
+        let classification = RiskClassifier.classify(
+            step: step, context: context, policy: policy, bundleIdentifier: bundleIdentifier, requestText: requestText,
+            screenWasRead: stateIsContaminated || step.origin == .untrusted || context.injectionProbability != nil)
         var risk = absoluteReasons.isEmpty ? classification.risk : .blocked
 
         var reasons = absoluteReasons.isEmpty ? classification.reasons : absoluteReasons
@@ -60,12 +67,6 @@ public struct SafetyGate: Sendable {
             }
         }
 
-        let stateIsContaminated: Bool
-        if case .contaminated = taint {
-            stateIsContaminated = true
-        } else {
-            stateIsContaminated = false
-        }
         // A high injection score is treated conservatively even if the caller has not yet updated its tracker.
         let scoreContaminates = (injectionProbability ?? 0) >= policy.injectionTaintThreshold
         let contaminated = stateIsContaminated || scoreContaminates

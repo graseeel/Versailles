@@ -659,15 +659,46 @@ public struct CommandGrammar: Sendable {
         return .noMatch(.openEndedTask)
     }
 
+    /// The name after an opening verb: no article, no "por favor", no "no meu Mac".
+    private func openedName(_ words: [String]) -> [String] {
+        let rest = TextNormalizer.words(TextNormalizer.stripLeadingArticle(words.joined(separator: " ")))
+        return Self.strippingThisComputer(stripPolitenessTail(rest))
+    }
+
+    /// What opens when `words` are, whole, the name of an installed app, of a site of the table or of a site of the
+    /// browser's history; nil for anything else. Never by ear, by part of a name or by asking.
+    func wholeNameOpening(_ words: [String]) -> Action? {
+        let name = openedName(words)
+        guard !name.isEmpty else { return nil }
+        if let app = appResolver?.resolveExactApplication(named: name.joined(separator: " ")) {
+            return .openApplication(name: app.displayName)
+        }
+        return (SearchSites.site(named: name)?.home ?? historySite(named: name)).map(Action.openURL)
+    }
+
+    /// Whether `words` could be a site's name in the browser's history, once it is read: "o X", "o site do X".
+    func couldNameASite(_ words: [String]) -> Bool {
+        var name = openedName(words)
+        if let first = name.first, ["site", "website", "pagina"].contains(first) {
+            name.removeFirst()
+            if let next = name.first, Self.ofWords.contains(next) { name.removeFirst() }
+        }
+        return Self.isSiteName(name)
+    }
+
+    /// A short name that is no kind of thing ("a nota X") and no position ("o primeiro").
+    private static func isSiteName(_ words: [String]) -> Bool {
+        (1...2).contains(words.count) && !positionWords.contains(words.joined(separator: " "))
+            && !words.contains(where: nonApplicationHeads.contains)
+    }
+
     private static let ofWords: Set<String> = ["da", "do", "de", "das", "dos", "of"]
 
     /// The home page of a short name the browser's history knows as a site. Never a kind of thing ("a nota X") or a
     /// position ("o primeiro").
     private func historySite(named words: [String]) -> URL? {
         let name = words.joined(separator: " ")
-        guard (1...2).contains(words.count), !Self.positionWords.contains(name),
-              !words.contains(where: Self.nonApplicationHeads.contains),
-              let site = appResolver?.knownSite(named: name),
+        guard Self.isSiteName(words), let site = appResolver?.knownSite(named: name),
               ["http", "https"].contains(site.scheme?.lowercased()) else { return nil }
         return site
     }

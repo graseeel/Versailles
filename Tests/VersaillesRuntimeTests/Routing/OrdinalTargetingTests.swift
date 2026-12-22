@@ -47,6 +47,13 @@ enum OrdinalFixtures {
         return elements
     }
 
+    /// The same screen in an app that is no browser: a search that names no site belongs to its own field.
+    static func inAnApp(_ snapshot: AccessibilitySnapshot) -> AccessibilitySnapshot {
+        var snapshot = snapshot
+        snapshot.app = AppRef(bundleID: "dev.test.recipes", name: "Receitas", pid: 78)
+        return snapshot
+    }
+
     /// A plain list of results: a big title link, a small source link under it, and a sidebar of related links.
     static func resultList(count: Int = 5, adFirst: Bool = false, adMarker: AdMarker = .staticText) -> AccessibilitySnapshot {
         var elements = chrome()

@@ -6,11 +6,15 @@ public enum RiskClassifier {
     ///
     /// - Parameter bundleIdentifier: Optional resolved bundle identifier for `.openApplication`.
     ///   When recognized as a password manager or installer, it takes priority over the display name.
+    /// - Parameter requestText: The person's own words, which an address may carry (`URLPayload`).
+    /// - Parameter screenWasRead: Whether text of the screen may have reached whoever wrote the step.
     public static func classify(
         step: ActionStep,
         context: SafetyContext,
         policy: SafetyPolicy = .default,
-        bundleIdentifier: String? = nil
+        bundleIdentifier: String? = nil,
+        requestText: String? = nil,
+        screenWasRead: Bool = true
     ) -> (risk: RiskLevel, reasons: [SafetyReason]) {
         let blockedReasons = AbsoluteBlockDetector.evaluate(step: step, context: context)
         guard blockedReasons.isEmpty else {
@@ -21,7 +25,9 @@ public enum RiskClassifier {
             step: step,
             context: context,
             policy: policy,
-            bundleIdentifier: bundleIdentifier
+            bundleIdentifier: bundleIdentifier,
+            requestText: requestText,
+            screenWasRead: screenWasRead
         )
 
         // A click on something that says it is disabled is no reason to ask: rows and texts of a sidebar often say so and
@@ -74,7 +80,9 @@ public enum RiskClassifier {
         step: ActionStep,
         context: SafetyContext,
         policy: SafetyPolicy,
-        bundleIdentifier: String?
+        bundleIdentifier: String?,
+        requestText: String?,
+        screenWasRead: Bool
     ) -> (risk: RiskLevel, reasons: [SafetyReason]) {
         switch step.action {
         case .wait:
@@ -101,7 +109,7 @@ public enum RiskClassifier {
         case let .openApplication(name):
             return classifyOpenApplication(name: name, bundleIdentifier: bundleIdentifier)
         case let .openURL(url):
-            return classifyOpenURL(url, context: context)
+            return classifyOpenURL(url, context: context, requestText: requestText, screenWasRead: screenWasRead)
         case .activate:
             return (.low, [])
         case let .typeText(text, _):
@@ -256,14 +264,16 @@ public enum RiskClassifier {
         return trimmed.isEmpty ? nil : trimmed
     }
 
-    private static func classifyOpenURL(_ url: URL, context: SafetyContext) -> (RiskLevel, [SafetyReason]) {
+    private static func classifyOpenURL(
+        _ url: URL, context: SafetyContext, requestText: String?, screenWasRead: Bool
+    ) -> (RiskLevel, [SafetyReason]) {
         if SafetyTextAnalysis.isDangerousURLScheme(url) {
             return (.blocked, [.dangerousURLScheme])
         }
         if SafetyTextAnalysis.urlContainsEmbeddedSecret(url) {
             return (.blocked, [.secretExfiltration])
         }
-        if SafetyTextAnalysis.urlCarriesBulkEncodedData(url) {
+        if URLPayload.carriesData(url, requestText: requestText, screenWasRead: screenWasRead) {
             return (.high, [.urlDataExfiltration])
         }
         if SafetyTextAnalysis.isOrdinaryWebURL(url) {

@@ -27,7 +27,8 @@ public struct RoutingServices: Sendable {
         config.appAliases["calculadora"] = "com.apple.calculator"
         config.appAliases["calculator"] = "com.apple.calculator"
         // "abre o X": a short name that is no installed app opens the site the browsers' history knows by it. The
-        // index refreshes in the background, at most every few minutes; a lookup never waits for it.
+        // index refreshes in the background, at most every few minutes; a lookup never waits for it. The first one starts
+        // when the app opens (`MenuController`).
         let sites = BrowserHistorySites.shared
         if applications != nil { sites.refreshIfStale() }
         fastPath = FastPathEngine(
@@ -35,6 +36,7 @@ public struct RoutingServices: Sendable {
             appResolver: applications.map {
                 DefaultBrowserApplicationResolver(base: $0, defaultBrowser: DefaultBrowser.current,
                                                   knownSite: { sites.site(named: $0) },
+                                                  firstKnownSitesArrived: { await sites.firstIndexArrived() },
                                                   isRunning: RunningApplication.isRunning)
             }
         )

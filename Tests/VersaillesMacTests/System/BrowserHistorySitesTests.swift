@@ -87,6 +87,25 @@ struct BrowserHistorySitesTests {
         #expect(BrowserHistoryIndex.key(forHost: host) == nil)
     }
 
+    /// The first request after the app opens may come before the first index: it waits for it, never longer than the limit,
+    /// and never when there is nothing to wait for.
+    @Test func theFirstIndexIsWaitedForOnlyWhileItIsBuilt() async throws {
+        let file = try Self.chromium([("https://x.com/home", 40)])
+        let quick = BrowserHistorySites(sources: { Thread.sleep(forTimeInterval: 0.1); return [file] }, isAllowed: { true })
+        #expect(await !quick.firstIndexArrived(), "nothing is being built")
+        quick.refreshIfStale()
+        #expect(quick.site(named: "x") == nil)
+        #expect(await quick.firstIndexArrived(within: .seconds(20)))
+        #expect(quick.site(named: "x") == URL(string: "https://x.com"))
+        #expect(await !quick.firstIndexArrived(), "it is there already")
+
+        let slow = BrowserHistorySites(sources: { Thread.sleep(forTimeInterval: 2); return [file] }, isAllowed: { true })
+        slow.refreshIfStale()
+        let started = ContinuousClock.now
+        #expect(await !slow.firstIndexArrived(within: .milliseconds(100)))
+        #expect(started.duration(to: .now) < .milliseconds(1_900), "the limit holds")
+    }
+
     /// The person's choice (`PrivacySettings.useBrowserHistory`) is read at every call: off, no file is opened and
     /// the index is dropped; on again, the next build finds the sites. No restart in between.
     @Test func theChoiceAppliesWithoutRestartingTheApp() async throws {

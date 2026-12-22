@@ -739,14 +739,20 @@ struct SafetyStepGateTests {
         }
     }
 
-    @Test("R1: unresolved focus on press/type confirms at high risk with unknown field summary")
+    @Test("R1: unresolved focus on Return/type confirms at high risk with unknown field summary; a plain key runs")
     func unresolvedFocusConfirmsHighNeverMedium() async throws {
         let app = mailApp()
         let snap = snapshot(app: app, windowTitle: "Unknown", elements: [], focused: nil)
         let gate = SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore())
 
+        // A plain key does not ask (voice test of 21/12/2026, 15h25); Return may send, so it does.
+        let plainKey = await gate.evaluate(
+            step: ActionStep(id: UUID(), action: .press(try KeyCombo(key: "a")), origin: .planner),
+            input: SafetyStepGateInput(snapshot: snap, focusedApp: app, now: Date())
+        )
+        #expect(plainKey == .allow, "\(plainKey)")
         for step in [
-            ActionStep(id: UUID(), action: .press(try KeyCombo(key: "a")), origin: .planner),
+            ActionStep(id: UUID(), action: .press(try KeyCombo(key: "return")), origin: .planner),
             typeStep("texto", into: nil, origin: .planner),
             typeStep("texto", into: .focused, origin: .planner),
         ] {

@@ -449,7 +449,7 @@ public enum RiskClassifier {
         return (.low, [])
     }
 
-    private static func classifyClickLike(context: SafetyContext) -> (RiskLevel, [SafetyReason]) {
+    static func classifyClickLike(context: SafetyContext) -> (RiskLevel, [SafetyReason]) {
         if SafetyTextAnalysis.isSecureTextField(context.target) {
             return (.low, [])
         }

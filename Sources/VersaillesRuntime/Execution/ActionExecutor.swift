@@ -845,11 +845,54 @@ public struct ActionExecutor: Sendable {
         try await bringTargetToFront(context.approvedTarget)
         await awaitPointer(at: point, pulse: pulse, context: context)
         try Task.checkCancellation()
-        let live = try await confirmPoint(point, reaches: element)
+        let live: ScreenElement?
+        do {
+            live = try await confirmPoint(point, reaches: element)
+        } catch ApprovedElementError.covered(let id) where element != nil && Self.revealsByHovering(primitive) {
+            // Only a passive surface of the same app that holds the control (the video under its own progress
+            // bar) is worth a hover; a button, a field or a dialog in front means the target is really covered.
+            guard let element, let hit = try? await accessibility.element(at: point),
+                  Self.mayHideControls(hit, over: element) else { throw ApprovedElementError.covered(id) }
+            // Players and toolbars hide their controls until the pointer is over them: the progress bar of a video
+            // is in the tree, but the hit test reaches the video above it (field test of 21/12/2026, 15h25: the
+            // seek failed twice as "covered"). The pointer goes there first, with no button down, and the same
+            // check runs once more; still covered, nothing is clicked.
+            try Task.checkCancellation()
+            await context.tracker.use(.mouse)
+            try await input.execute(.moveMouse(to: point))
+            try await clock.sleep(for: Self.hoverRevealDelay)
+            try Task.checkCancellation()
+            do {
+                live = try await confirmPoint(point, reaches: element)
+            } catch ApprovedElementError.covered {
+                throw ApprovedElementError.covered(id)
+            }
+        }
         try Task.checkCancellation()
         await context.tracker.use(.mouse)
         try await input.execute(primitive)
         return live
+    }
+
+    /// How long a hover gets to bring hidden controls back before the click is checked again.
+    static let hoverRevealDelay = Duration.milliseconds(250)
+
+    /// The thing hit is a passive surface (a group, an image, a video, a scroll area) of the approved element's
+    /// own app, and it holds the approved element: what players and toolbars draw their hidden controls over.
+    static func mayHideControls(_ hit: ScreenElement, over approved: ScreenElement) -> Bool {
+        guard [.group, .image, .other, .scrollArea].contains(hit.role),
+              !["AXSheet", "AXWindow", "AXDialog"].contains(hit.rawRole),
+              !["AXDialog", "AXSystemDialog", "AXFloatingWindow"].contains(hit.subrole ?? "") else { return false }
+        if let hitApp = hit.app?.pid, let approvedApp = approved.app?.pid, hitApp != approvedApp { return false }
+        guard let outer = hit.frame, let inner = approved.frame else { return false }
+        return outer.minX <= inner.minX && outer.minY <= inner.minY
+            && outer.maxX >= inner.maxX && outer.maxY >= inner.maxY
+    }
+
+    /// A click (no button held, nothing dragged): hovering first changes nothing the person did not ask for.
+    static func revealsByHovering(_ primitive: InputPrimitive) -> Bool {
+        if case .click = primitive { return true }
+        return false
     }
 
     /// Checks that a real click at `point` reaches the approved element.

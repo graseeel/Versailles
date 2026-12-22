@@ -1418,8 +1418,9 @@ public actor SessionCoordinator {
         return try await currentObservationForLoop()
     }
 
-    /// Opening an application or an address, and the system's volume and media keys, are decided by the words alone: the application in front, its window and the
-    /// focus are enough to judge it, and the tree is read only behind the step. Nil: the screen is read as usual.
+    /// Opening an application or an address, and the system's volume and media keys, are decided by the words alone: the
+    /// application in front, its window and the focus are enough to judge it, and the tree is read only behind the step.
+    /// So does a request that starts by opening one: the tree is the new application's. Nil: the screen is read as usual.
     private func glanceForNewRequest(_ transcript: Transcript) async -> ObservationUpdate? {
         guard let router = dependencies.router as? any ScreenlessRouting else { return nil }
         var context = RoutingContext(history: await currentTurnHistory(), sessionOpen: true)

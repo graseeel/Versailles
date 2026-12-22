@@ -34,9 +34,11 @@ public protocol TabSearchSurface: Sendable {
 /// How one search of the open tabs ended, for the log: counts, time and a tag, never a title or a name.
 public struct TabSearchReport: Hashable, Sendable {
     public enum End: String, Sendable {
-        /// The tab asked for is in front, confirmed by the window's title.
+        /// The tab asked for is in front: its title says so, or, for a change of tab only, the search closed on
+        /// Return and the title is still to come.
         case switched
-        /// Return was sent and the window's title does not show the tab.
+        /// Return was sent and the window's title does not show the tab; for a change of tab, only when the search
+        /// also stayed open or another app came forward.
         case unconfirmed
         /// The list was read and no title answers to the name.
         case notFound
@@ -81,6 +83,8 @@ public struct TabSearch: Sendable {
     /// A list that keeps what it had may not have been narrowed yet.
     static let unchangedQuiet = Duration.milliseconds(250)
     static let confirmLimit = Duration.milliseconds(700)
+    /// A change of tab waits this long for the title: a sleeping tab loads before it names itself.
+    static let lateTitleLimit = Duration.milliseconds(2_500)
     static let dismissLimit = Duration.milliseconds(200)
     static let menuTimeout = Duration.milliseconds(400)
 
@@ -180,7 +184,7 @@ public struct TabSearch: Sendable {
             guard let now = await surface.rows(listedWith: opened, in: app), await surface.isInFront(app),
                   now.contains(chosen) else { return .focusLost }
             try await send(.press(Self.key("return")))
-            return try await isInFront(chosen, field: opened, in: app) ? .switched : .unconfirmed
+            return try await isInFront(chosen, field: opened, closing: closing, in: app) ? .switched : .unconfirmed
         } catch is CancellationError {
             throw CancellationError()
         } catch VersaillesError.cancelled {
@@ -209,17 +213,22 @@ public struct TabSearch: Sendable {
         }
     }
 
-    /// The search closed and the window's title starts with the row's: a browser adds its name after it.
-    private func isInFront(_ row: String, field: TabSearchFocus, in app: AppRef) async throws -> Bool {
+    /// Whether Return took: the search closed and the window's title starts with the row's (a browser adds its name
+    /// after it). A tab is closed only on that title. A change of tab waits longer for it while the search is closed
+    /// and the app in front, and then takes the change as made.
+    private func isInFront(_ row: String, field: TabSearchFocus, closing: Bool, in app: AppRef) async throws -> Bool {
         let wanted = Self.comparable(row)
-        let deadline = clock.now() + Self.confirmLimit
+        let typed = clock.now()
         while !wanted.isEmpty {
             try Task.checkCancellation()
-            if await surface.focus(in: app)?.id != field.id, await surface.isInFront(app),
-               let title = await surface.windowTitle(of: app), Self.comparable(title).starts(with: wanted) {
+            let left = await surface.focus(in: app)?.id != field.id
+            let front = await surface.isInFront(app)
+            if left, front, let title = await surface.windowTitle(of: app), Self.comparable(title).starts(with: wanted) {
                 return true
             }
-            if clock.now() >= deadline { break }
+            let waited = clock.now() - typed
+            if waited >= Self.confirmLimit, closing || !(left && front) { break }
+            if waited >= Self.lateTitleLimit { return true }
             try await clock.sleep(Self.step)
         }
         return false

@@ -3,18 +3,34 @@ import VersaillesCore
 
 /// A router that can tell, from the words alone, that a request is the same whatever is on screen.
 public protocol ScreenlessRouting: Sendable {
-    /// True for opening applications and addresses and for the system's volume and media keys. In doubt, false: the
-    /// screen is read before deciding, as always.
+    /// True for opening applications and addresses, alone or as the first of two parts, and for the system's volume and
+    /// media keys. In doubt, false: the screen is read before deciding, as always.
     func needsNoScreen(_ transcript: Transcript, context: RoutingContext) -> Bool
 }
 
 /// The actions decided and judged without the tree: none of them acts on the page in front (`SuspiciousPagePolicy`).
+/// A request in two parts that starts with one of the openings begins the same way; what comes after it is judged on
+/// the screen the opening leaves, read whole by then.
 enum ScreenlessRequest {
     static func allows(_ action: Action) -> Bool {
         switch action {
         case .openApplication, .openURL: true
         case let .press(combo): SuspiciousPagePolicy.isSystemKey(combo)
         default: false
+        }
+    }
+
+    /// Whether a request in two parts starts by opening an application or a site. Not one that goes on with words
+    /// already acted on, whose opening may be done; nor a site followed by something to play, whose results the loop
+    /// tells from the page that was there before.
+    static func startsByOpening(_ decision: FastPathDecision, _ transcript: Transcript) -> Bool {
+        guard decision.route == .local || decision.route == .planner, !transcript.continuesLastAction,
+              let first = decision.actions.first,
+              decision.actions.count > 1 || decision.route == .planner || decision.intent != nil else { return false }
+        switch first {
+        case .openApplication: return true
+        case .openURL: return decision.route == .local || !PlaybackRequest.asks(transcript.text, opened: [first])
+        default: return false
         }
     }
 
@@ -41,7 +57,9 @@ extension TurnRouterEngine: ScreenlessRouting {
            let play = PlayByName.read(transcript, front: nil), play.namesTheKind, play.covers(decision.actions) {
             return true
         }
-        guard decision.route == .local, decision.clarification == nil, !decision.stop else { return false }
+        guard decision.clarification == nil, !decision.stop else { return false }
+        if ScreenlessRequest.startsByOpening(decision, transcript) { return true }
+        guard decision.route == .local else { return false }
         if let intent = decision.intent {
             return decision.actions.isEmpty && ScreenlessRequest.allows(
                 intent, namesWhatIsHeard: fastPath.namesWhatIsHeard(transcript), audioPlaying: context.audioPlaying)

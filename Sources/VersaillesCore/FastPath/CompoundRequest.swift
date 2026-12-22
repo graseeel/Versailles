@@ -12,7 +12,8 @@ enum CompoundRequest {
     /// Words that join the steps of a compound request.
     static let connectors: Set<String> = ["e", "and", "depois", "entao", "then", "ai"]
 
-    /// The local first steps and the rest of a compound request that starts with an app opening.
+    /// The local first steps and the rest of a compound request that starts with an app opening, or with a site's
+    /// address (only the opening is local then).
     ///
     /// The split is tried only at a step boundary: before a joining word ("e", "depois", "and", "then") or
     /// after a token that ends with a comma or a semicolon. The first prefix that the grammar closes as one
@@ -48,7 +49,16 @@ enum CompoundRequest {
             guard isBoundary(at: end, words: words, alignment: alignment) else { continue }
             let prefix = words[..<end].joined(separator: " ")
             guard case let .local(actions) = parse(prefix, alignment.originalText(wordRange: 0..<end)),
-                  actions.count == 1, case .openApplication = actions[0] else { continue }
+                  actions.count == 1 else { continue }
+            if case .openURL = actions[0] {
+                // A site and then something on it: the address opens, the rest is the model's. A search of the site
+                // table keeps its own reading; and no new item is made with the browser's shortcuts.
+                let restStart = skippingConnectors(from: end, in: words)
+                guard restStart < words.count, SearchSites.request(words: words, original: original) == nil,
+                      let rest = alignment.originalText(wordRange: restStart..<words.count) else { return nil }
+                return (actions, [nil], rest, nil)
+            }
+            guard case .openApplication = actions[0] else { continue }
             var localActions = actions
             var itemKinds: [NewItemKind?] = [nil]
             var restStart = skippingConnectors(from: end, in: words)

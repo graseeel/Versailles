@@ -60,21 +60,97 @@ struct DecideBeforeReadingTests {
     private static let engine = TurnRouterEngine(fastPath: FastPathEngine(appResolver: InstalledAppsCatalog(initialApps: [
         InstalledApp(displayName: "Mapas", bundleID: "test.maps", path: "/Applications/Mapas.app"),
         InstalledApp(displayName: "Safari", bundleID: "com.apple.Safari", path: "/Applications/Safari.app"),
+        InstalledApp(displayName: "Calculadora", bundleID: "com.apple.calculator", path: "/Applications/Calculator.app"),
     ])))
 
     private static func needsNoScreen(_ text: String) -> Bool {
         engine.needsNoScreen(LoopTestFixtures.transcript(text), context: RoutingContext(sessionOpen: true))
     }
 
-    @Test(arguments: ["abre o Mapas", "abre o Safari", "open Safari", "abre o site exemplo.com", "aumenta o volume", "abaixa o volume", "tira o som"])
+    @Test(arguments: [
+        "abre o Mapas", "abre o Safari", "open Safari", "abre o site exemplo.com", "aumenta o volume", "abaixa o volume",
+        "tira o som", "abre o Mapas e cria uma nota", "abre o Mapas e aumenta o volume", "abre o Mapas e clica em Enviar",
+        "abre a Calculadora e calcula 71 vezes 71", "abre o site exemplo.com e clica em Entrar",
+    ])
     func settledByTheWords(_ text: String) { #expect(Self.needsNoScreen(text)) }
 
     @Test(arguments: [
         "clica em Enviar", "rola pra baixo", "mais", "pausa o vídeo", "pausa a música", "próxima música", "próxima aba",
-        "abre o Mapas e cria uma nota", "abre o primeiro vídeo", "abre a mensagem da Ana", "fecha a janela", "para", "tela cheia",
-        "abre o Mapas e aumenta o volume", "volta 10 segundos",
+        "abre o primeiro vídeo", "abre a mensagem da Ana", "fecha a janela", "para", "tela cheia", "volta 10 segundos",
+        "clica em Enviar e abre o Mapas", "abre o site exemplo.com e toca o vídeo de abertura",
     ])
     func inDoubtTheScreenIsRead(_ text: String) { #expect(!Self.needsNoScreen(text)) }
+
+    /// A site and then something on it: only the address is local. No new item with the browser's shortcuts, and a
+    /// search of the site table stays one address.
+    @Test func aSiteAndThenSomethingOnItOpensTheAddressFirst() throws {
+        func decide(_ text: String) -> FastPathDecision {
+            Self.engine.fastPath.evaluate(
+                transcript: LoopTestFixtures.transcript(text), sessionOpen: true, snapshot: nil, lastActionLine: nil)
+        }
+        let address = try #require(URL(string: "https://exemplo.com"))
+        for text in ["abre o site exemplo.com e clica em Entrar", "abre o site exemplo.com e cria um documento novo"] {
+            #expect(decide(text).actions == [.openURL(address)], "\(text)")
+            #expect(decide(text).route == .planner, "\(text)")
+        }
+        #expect(decide("abre o youtube e pesquisa gatos").actions
+            == decide("entra no youtube e pesquisa gatos").actions)
+    }
+
+    /// Live speech may have opened the application already: the rest is read on the screen, as always.
+    @Test func wordsAlreadyActedOnReadTheScreen() {
+        var said = LoopTestFixtures.transcript("abre o Mapas e cria uma nota")
+        said.continuesLastAction = true
+        #expect(!Self.engine.needsNoScreen(said, context: RoutingContext(sessionOpen: true)))
+    }
+
+    /// Two parts, the real router: nothing of the screen in front is read, the opening is judged on the glance and
+    /// each step after it on the screen of what was opened.
+    @Test func aSumForTheCalculatorReadsOnlyTheCalculator() async {
+        let calculator = AppRef(bundleID: "com.apple.calculator", name: "Calculadora", pid: 60)
+        var after = Self.glance
+        after.snapshot = AccessibilitySnapshot(
+            app: calculator, windowTitle: "Calculadora",
+            elements: [ScreenElement(id: ElementID(rawValue: "f"), role: .textField, rawRole: "AXTextField",
+                                     isFocused: true, app: calculator)],
+            capturedAt: Date(), focusedElement: ElementID(rawValue: "f"))
+        let opened = after
+        let observer = FakeObserver()
+        await observer.answerGlance(Self.glance)
+        await observer.setObservation(opened)
+        let judged = JudgedScreens()
+        let gate = FakeStepGate { step, context in
+            judged.add(context.snapshot?.app.bundleID, for: step.action)
+            return .allow
+        }
+        let router = FakeTurnRouter(
+            routeHandler: { try await Self.engine.route(transcript: $0, context: $1) }, screenless: true)
+        let harness = LoopTestHarness(observer: observer, router: router, gate: gate, executor: FakeStepExecutor())
+        await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("abre a Calculadora e calcula 71 vezes 71"))
+        #expect(await harness.executor.executedSteps.count == 3)
+        #expect(judged.apps == [LoopTestFixtures.sampleApp.bundleID, "com.apple.calculator", "com.apple.calculator"])
+        await harness.coordinator.stop()
+    }
+
+    /// The part left to the model is planned on the screen of what was opened, never on the glance.
+    @Test func theRestIsPlannedOnTheNewScreen() async {
+        let observer = FakeObserver()
+        await observer.answerGlance(Self.glance)
+        let new = ObservationUpdate(snapshot: AccessibilitySnapshot(
+            app: LoopTestFixtures.sampleApp, windowTitle: "Nova",
+            elements: [ScreenElement(id: ElementID(rawValue: "b"), role: .button, rawRole: "AXButton", label: "Enviar")],
+            capturedAt: Date()))
+        await observer.setObservation(new)
+        let router = FakeTurnRouter(
+            routeHandler: { _, _ in .planner(stream: makePlannedStream([.action(Self.open)])) },
+            continueHandler: { _, _ in makePlannedStream([.control(.done)]) },
+            screenless: true)
+        let harness = LoopTestHarness(observer: observer, router: router, executor: FakeStepExecutor())
+        await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("abre o Mapas e clica em Enviar"))
+        #expect(await observer.currentCount == 0, "nothing read before the opening")
+        #expect(await router.continuationContexts.map { $0.snapshot?.windowTitle } == ["Nova"])
+        await harness.coordinator.stop()
+    }
 
     @Test(arguments: [("pausa a música", true, true), ("próxima música", true, true), ("pausa a música", false, false),
                       ("pausa o vídeo", true, false), ("toca a música", true, false)])
@@ -190,4 +266,12 @@ struct DecideBeforeReadingTests {
         }
         #expect(held > 0, "the same trees do hold a key that reaches the application")
     }
+}
+
+private final class JudgedScreens: @unchecked Sendable {
+    private let lock = NSLock()
+    private var seen: [String?] = []
+
+    var apps: [String?] { lock.withLock { seen } }
+    func add(_ app: String?, for action: Action) { lock.withLock { seen.append(app) } }
 }

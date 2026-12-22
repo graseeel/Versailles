@@ -2432,8 +2432,9 @@ public actor SessionCoordinator {
                             // Never run and never in the journal: the history already has the step, as done.
                             let verb = LoopDiagnostics.verb(of: step.action)
                             if repeatRefused {
-                                // Asked once more, the model still sees nothing else to do: what it was asked is done.
+                                // Asked once more, the model still sees nothing else to do: the request ends, and the person is told.
                                 diagnose("step refused action=\(verb) reason=repeated again; turn finished")
+                                await presentNotice(SpokenMessages.repeatedOnce(), generation: generation, state: .acting)
                                 sawTerminal = true
                                 break
                             }

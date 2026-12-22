@@ -48,12 +48,19 @@ struct RepeatedStepGuardTests {
     }
 
     @Test(arguments: ["cria duas notas", "abre outra aba", "apaga os rascunhos", "cria 3 pastas", "faz de novo", "delete the old drafts",
-                      "open two tabs", "do it again", "mais uma"])
+                      "open two tabs", "do it again", "mais uma", "apaga esse e-mail e o próximo", "apaga esse e depois o seguinte",
+                      "fecha a primeira aba e a segunda", "delete this one and the next", "abre uma aba e depois abre uma aba",
+                      "manda oi pra Ana e manda oi pro Caio", "responde a Ana e apaga os rascunhos", "cria mais uma nota", "manda oi pra Ana e pro Caio",
+                      "apaga todos os e-mails", "apaga minhas notas antigas"])
     func askedForMoreThanOne(_ request: String) {
         #expect(!refuses(press("n"), after: press("n"), request: request))
     }
 
-    @Test(arguments: ["cria uma nota", "delete the draft", "apaga o rascunho", "open a new tab", "manda a mensagem"])
+    @Test(arguments: ["cria uma nota", "delete the draft", "apaga o rascunho", "open a new tab", "manda a mensagem",
+                      "abre uma aba com os preços do hotel", "open a tab with the hotel prices", "cria uma nota com as compras",
+                      "abre uma aba e depois escreve oi", "cria uma nota e escreve os ingredientes", "abre o Mapas e o Safari",
+                      "abre uma aba sobre o hotel mais barato", "cria um lembrete pra segunda", "create a note about my trips",
+                      "cria uma nota e abre o Mapas"])
     func askedForOne(_ request: String) {
         #expect(refuses(press("n"), after: press("n"), request: request))
     }
@@ -109,5 +116,23 @@ struct RepeatedStepGuardTests {
         let run = await model.run("abre uma aba nova")
         #expect(run.executedVerbs == ["press"])
         #expect(model.account.calls == 3)
+    }
+
+    @Test("The person is told when a second refusal ends the request, and only then")
+    func toldAtTheEnd() async {
+        let again = { @Sendable in makePlannedStream([.action(ActionStep(id: UUID(), action: .press(try! KeyCombo(key: "t", modifiers: [.command])), origin: .planner))]) }
+        for insists in [true, false] {
+            let observer = FakeObserver(snapshot: Self.anotherWindow(nil), reobserveHandler: { _, index in
+                ObservationUpdate(snapshot: Self.anotherWindow(index), elementsInvalidated: true, generation: UInt64(index + 2))
+            })
+            let router = FakeTurnRouter(routeHandler: { _, _ in .planner(stream: again()) }, continueHandler: { _, context in
+                insists || context.plannerNote == nil ? again() : makePlannedStream([.control(.done)])
+            })
+            let harness = LoopTestHarness(observer: observer, router: router, executor: FakeStepExecutor())
+            await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("abre uma aba nova"))
+            #expect(await harness.executor.executedSteps.count == 1)
+            #expect(await harness.overlay.states.contains { $0.1 == SpokenMessages.repeatedOnce() } == insists)
+            await harness.coordinator.stop()
+        }
     }
 }

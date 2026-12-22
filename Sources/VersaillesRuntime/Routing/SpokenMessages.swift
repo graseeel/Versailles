@@ -398,6 +398,13 @@ public enum SpokenMessages: Sendable {
         return "“\(shortened(name, maxCharacters: 60))”"
     }
 
+    /// The model asked twice for a step that had just worked: it ran once, and the person can ask for more.
+    public static func repeatedOnce(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages)
+            ? "Fiz isso uma vez só. Se era para repetir, peça de novo."
+            : "I did that only once. If you wanted it repeated, ask again."
+    }
+
     /// The text was written into a field, and right after it the field did not hold it (N3): it lost the focus or
     /// cleared itself. Starts with "Não consegui", so the end of the turn says it as it is (M13).
     public static func textNotKept(preferredLanguages: [String] = Locale.preferredLanguages) -> String {

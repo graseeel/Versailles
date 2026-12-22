@@ -259,6 +259,10 @@ public actor SessionCoordinator {
     public private(set) var continuousRun: ContinuousRunStatus?
     /// The turn generation whose loop owns `continuousRun` and the stop-only microphone.
     private var continuousRunGeneration: UInt64?
+    /// The area the running loop scrolls, chosen at its first step and kept while it exists.
+    private var continuousScrollAnchor: ScrollAnchor?
+    /// Where the last click of a request landed: a narrow list it was in is the one to scroll.
+    private var lastClickPoint: Point?
     /// The last scroll that ran, in any turn, and when (on `timeSource`): "mais" right after it scrolls again
     /// (`ScrollFollowUp`).
     private var lastScroll: (line: String, at: ContinuousClock.Instant)?
@@ -2414,7 +2418,9 @@ public actor SessionCoordinator {
             return await refuseForSafety(step, reason: SuspiciousPagePolicy.refusal, generation: generation)
         }
 
-        let resolvedElement: ScreenElement?
+        var resolvedElement: ScreenElement?
+        // Set only for a scroll without a target: the area and the point chosen for it.
+        var scroll: ScrollChoice?
         // What the observer said about that element (hidden value, password field), read with it.
         let resolvedMetadata: ObservationMetadata?
         do {
@@ -2454,6 +2460,22 @@ public actor SessionCoordinator {
             )
             await dependencies.eventBus.publish(.stepFinished(step, outcome))
             return .failure(reason: reason, userMessage: "Não encontrei esse elemento na tela.")
+        }
+
+        // 1a'. A scroll without a target goes to the area of the front window, not to the keyboard focus: the gate
+        // and the executor get that area.
+        if case .scroll(.focused, _, _) = step.action {
+            let surroundings = await dependencies.executor.pointerSurroundings()
+            guard activeTurnGeneration == generation else { return .stopTurnInterrupted }
+            let looping = continuousRunGeneration == generation
+            scroll = currentObservation.flatMap {
+                ScrollAreaChooser.choose(
+                    in: $0.snapshot, surroundings: surroundings, lastClick: lastClickPoint,
+                    keeping: looping ? continuousScrollAnchor : nil
+                )
+            }
+            if looping, let scroll { continuousScrollAnchor = scroll.anchor }
+            resolvedElement = scroll?.area
         }
 
         // 1b. A deleting key lands only on the item this request chose, focused or selected there (G4). A key the
@@ -2575,7 +2597,7 @@ public actor SessionCoordinator {
         }
         await transition(to: .acting, detail: detail, expectedGeneration: generation)
 
-        if let frame = resolvedElement?.frame {
+        if let frame = scroll?.visible ?? resolvedElement?.frame {
             await dependencies.overlay.highlight(frame, style: configuration.highlightStyle)
         } else if let point = Self.directPoint(for: step.action) {
             await dependencies.overlay.showPointerIntent(at: point)
@@ -2598,7 +2620,8 @@ public actor SessionCoordinator {
             approvedTarget: approvedTarget,
             approvedDropTarget: approvedDropTarget,
             approvedApplication: gateContext.focusedApp,
-            openURLWith: urlApplication(for: step)
+            openURLWith: urlApplication(for: step),
+            scrollPoint: scroll?.point
         )
         isExecutingStep = false
         await emitTiming(stage: .actionFinished, detail: Self.outcomeDetail(for: executionResult.outcome))
@@ -2609,6 +2632,11 @@ public actor SessionCoordinator {
         noteTurnLocalProgress(step: step, result: executionResult, frontApplication: gateContext.focusedApp)
         if executionResult.outcome == .success {
             if case .scroll = step.action, let line = try? step.action.line { lastScroll = (line, timeSource.now()) }
+            if case let .click(target, _, _) = step.action {
+                if case let .point(point) = target { lastClickPoint = point } else {
+                    lastClickPoint = approvedTarget?.frame?.center
+                }
+            }
             if Self.isNewItemShortcut(step.action) { turnPressedNewItemShortcut = true }
             typedIntoHiddenFields.record(step.action, into: resolvedElement, metadata: resolvedMetadata)
             if DeletingKeyGuard.choosesItem(step.action), let approvedTarget { turnSubject = approvedTarget }
@@ -2709,6 +2737,7 @@ public actor SessionCoordinator {
         }
         continuousRun = ContinuousRunStatus(action: request.action, detail: detail, listeningForStop: listening)
         continuousRunGeneration = generation
+        continuousScrollAnchor = nil
         await showActing(detail: detail, expectedGeneration: generation)
         diagnose("continuous started action=\(LoopDiagnostics.verb(of: request.action)) stopListening=\(listening)")
 

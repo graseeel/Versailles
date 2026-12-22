@@ -437,6 +437,26 @@ public struct ActionExecutor: Sendable {
         approvedApplication: AppRef?,
         openURLWith: AppRef?
     ) async -> ActionExecutionResult {
+        await executeStep(
+            step, approvedTarget: approvedTarget, approvedDropTarget: approvedDropTarget,
+            approvedApplication: approvedApplication, openURLWith: openURLWith, scrollPoint: nil
+        )
+    }
+
+    public func pointerSurroundings() async -> PointerSurroundings {
+        await input.pointerSurroundings()
+    }
+
+    /// The same, and for a scroll without a target the point the wheel goes to (`ScrollAreaChooser`):
+    /// `approvedTarget` is then the area to scroll, which needs no keyboard focus.
+    public func executeStep(
+        _ step: ActionStep,
+        approvedTarget: ScreenElement?,
+        approvedDropTarget: ScreenElement?,
+        approvedApplication: AppRef?,
+        openURLWith: AppRef?,
+        scrollPoint: Point?
+    ) async -> ActionExecutionResult {
         let clock = ContinuousClock()
         let start = clock.now
 
@@ -478,6 +498,7 @@ public struct ActionExecutor: Sendable {
             do {
                 try await self.performAction(
                     step.action,
+                    scrollPoint: scrollPoint,
                     approvedTarget: approvedTarget,
                     approvedDropTarget: approvedDropTarget,
                     approvedApplication: approvedApplication,
@@ -611,6 +632,7 @@ public struct ActionExecutor: Sendable {
 
     private func performAction(
         _ action: Action,
+        scrollPoint: Point?,
         approvedTarget: ScreenElement?,
         approvedDropTarget: ScreenElement?,
         approvedApplication: AppRef?,
@@ -655,7 +677,13 @@ public struct ActionExecutor: Sendable {
             try await performDrag(from: from, to: to, context: context)
 
         case let .scroll(target, dx, dy):
-            let (point, element) = try await resolvePoint(for: target, approvedTarget: approvedTarget)
+            let (point, element): (Point, ScreenElement?) = if target == .focused, let scrollPoint,
+                let approvedTarget {
+                // The mouse check right before the wheel still proves the point reaches this area.
+                (scrollPoint, approvedTarget)
+            } else {
+                try await resolvePoint(for: target, approvedTarget: approvedTarget)
+            }
             try Task.checkCancellation()
             try await mouse(.scroll(at: point, dx: dx, dy: dy), at: point, on: element, pulse: false, context: context)
             await tracker.markEffectApplied()

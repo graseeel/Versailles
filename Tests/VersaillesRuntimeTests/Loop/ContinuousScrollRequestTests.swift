@@ -16,14 +16,26 @@ struct ContinuousScrollRequestTests {
         })
     }
 
+    /// The front window: every real reading starts with it, and it is what a scroll goes to when nothing in it
+    /// is a readable area.
+    static let window = ScreenElement(
+        id: ElementID(rawValue: "e0"), role: .window, rawRole: "AXWindow",
+        frame: Rect(origin: Point(x: 0, y: 0), size: Size(width: 800, height: 600)), app: LoopTestFixtures.sampleApp
+    )
+
     /// A page that keeps moving: every re-observation shows other content.
     static func movingPage() -> FakeObserver {
-        FakeObserver(reobserveHandler: { _, index in
-            ObservationUpdate(
-                snapshot: LoopTestFixtures.snapshot(elements: [LoopTestFixtures.fieldE2, ContinuousTestPages.row(at: index)]),
-                generation: UInt64(index + 2)
-            )
-        })
+        FakeObserver(
+            snapshot: LoopTestFixtures.snapshot(elements: [window, LoopTestFixtures.fieldE2]),
+            reobserveHandler: { _, index in
+                ObservationUpdate(
+                    snapshot: LoopTestFixtures.snapshot(
+                        elements: [window, LoopTestFixtures.fieldE2, ContinuousTestPages.row(at: index)]
+                    ),
+                    generation: UInt64(index + 2)
+                )
+            }
+        )
     }
 
     static func scrolls(_ executor: FakeStepExecutor) async -> [Action] {
@@ -36,7 +48,9 @@ struct ContinuousScrollRequestTests {
     @Test("'mais' within 10 s of a scroll scrolls again")
     func moreRightAfterScrollScrollsAgain() async throws {
         let executor = FakeStepExecutor()
-        let harness = LoopTestHarness(router: Self.realRouter(), executor: executor)
+        let harness = LoopTestHarness(
+            observer: Self.movingPage(), router: Self.realRouter(), executor: executor
+        )
         await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("rola pra baixo"))
         #expect(await Self.scrolls(executor).count == 1)
 
@@ -51,7 +65,9 @@ struct ContinuousScrollRequestTests {
     @Test("'mais um pouco' after a scroll up scrolls up again")
     func moreAfterScrollUpKeepsDirection() async throws {
         let executor = FakeStepExecutor()
-        let harness = LoopTestHarness(router: Self.realRouter(), executor: executor)
+        let harness = LoopTestHarness(
+            observer: Self.movingPage(), router: Self.realRouter(), executor: executor
+        )
         await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("sobe"))
         harness.time.advance(by: .seconds(3))
         await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("mais um pouco"))
@@ -69,7 +85,9 @@ struct ContinuousScrollRequestTests {
     @Test("'mais' more than 10 s after the scroll does not scroll")
     func moreAfterWindowDoesNotScroll() async throws {
         let executor = FakeStepExecutor()
-        let harness = LoopTestHarness(router: Self.realRouter(), executor: executor)
+        let harness = LoopTestHarness(
+            observer: Self.movingPage(), router: Self.realRouter(), executor: executor
+        )
         await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("rola pra baixo"))
         harness.time.advance(by: .seconds(11))
         await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("mais"))
@@ -80,7 +98,9 @@ struct ContinuousScrollRequestTests {
     @Test("'desce' and 'sobe' scroll on their own, with or without a scroll before")
     func shortScrollsNeedNoWindow() async throws {
         let executor = FakeStepExecutor()
-        let harness = LoopTestHarness(router: Self.realRouter(), executor: executor)
+        let harness = LoopTestHarness(
+            observer: Self.movingPage(), router: Self.realRouter(), executor: executor
+        )
         await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("desce"))
         harness.time.advance(by: .seconds(30))
         await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("sobe"))

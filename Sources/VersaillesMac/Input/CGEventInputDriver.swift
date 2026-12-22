@@ -654,6 +654,18 @@ public final class CGEventInputDriver: InputDriver, @unchecked Sendable {
         return event
     }
 
+    public func pointerSurroundings() async -> PointerSurroundings {
+        var count: UInt32 = 0
+        var displays = [CGDirectDisplayID](repeating: 0, count: 16)
+        if CGGetActiveDisplayList(UInt32(displays.count), &displays, &count) != .success { count = 0 }
+        let screens = displays.prefix(Int(count)).map { display in
+            let bounds = CGDisplayBounds(display)
+            return Rect(x: bounds.minX, y: bounds.minY, width: bounds.width, height: bounds.height)
+        }
+        let location = CGEvent(source: nil)?.location
+        return PointerSurroundings(pointer: location.map { Point(x: $0.x, y: $0.y) }, screens: screens)
+    }
+
     private func post(_ event: CGEvent) {
         sink(tagged(event))
     }

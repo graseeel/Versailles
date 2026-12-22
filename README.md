@@ -23,7 +23,8 @@ keys or subscriptions. It is written in Swift 6.
   Wikipedia, GitHub, Amazon and Mercado Livre.
 - **Music and video.** Play, pause, skip, seek, volume and full screen.
 - **Questions and sums.** Answers appear in the pill, the small panel where you
-  talk to it, and can be read aloud. Simple arithmetic is worked out on the Mac.
+  talk to it, and can be read aloud. Simple arithmetic, the date and the
+  time, here or in another city, are answered by the Mac itself.
 - **Confirmations.** By default it asks before deleting something for good and
   before using password managers or installers. In Settings you can also have it
   ask before sending, paying, quitting apps and more. Some things, such as

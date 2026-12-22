@@ -227,7 +227,7 @@ struct RequestedActionGateTests {
         #expect(try click("Sair", "sai da conta") == .allow)
         #expect(try click("Sair", "fecha a aba") == .confirm)
         #expect(try click("Fechar conta", "fecha a janela") == .confirm)
-        #expect(try click("Fechar conta", "fecha a conta") == .allow)
+        #expect(try click("Fechar conta", "fecha a conta") == .confirm, "an account does not come back")
     }
 
     @Test("'Fechar' in a notice or a dialog is a click; a window's own button and a menu item close")
@@ -283,7 +283,7 @@ struct RequestedActionGateTests {
         #expect(try verdict("press return", app: chat, element: box, flows: [.documentEditing], request: "escreve a lista") == .allow)
         #expect(try verdict("press return", app: chat, element: box, flows: [.documentEditing, .messaging],
                             request: "escreve a lista") == .confirm)
-        #expect(try verdict("type \"leite\\npão\"", app: chat, element: box, request: "escreve a lista") == .allow)
+        #expect(try verdict("type \"leite\\npão\"", app: chat, element: box, request: "escreve a lista") == .confirm, "the break sends the first line")
         #expect(try verdict("type \"leite\\npão\"", app: chat, element: box, flows: [.messaging],
                             request: "resume a conversa") == .confirm)
     }

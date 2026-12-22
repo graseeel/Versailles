@@ -56,13 +56,15 @@ public struct FastPathEngine: Sendable {
 
     /// "Abriu um X.", "Abreu o Google.", "Abriu x.com", when the person called the assistant for these words: the verb is
     /// "abre" when all that follows is an address, or the whole name of an installed app, of a site of the table or of one
-    /// the browser's history knows. "Abriu a loja ontem" is none, and goes on as any other sentence.
+    /// the browser's history knows. "Abriu a loja ontem" is none, and goes on as any other sentence; so is "abriu a loja":
+    /// "abriu" and "abri" also tell the past, so what follows must be written as a name or an address.
     private func misheardOpening(
         _ transcript: Transcript, sessionOpen: Bool, snapshot: AccessibilitySnapshot?, lastActionLine: String?
     ) -> FastPathDecision? {
         guard transcript.isDeliberate, !transcript.text.contains("?") else { return nil }
         let words = body(of: transcript).words
-        guard let verb = words.first, SpokenImperatives.soundsLikeOpen(verb) else { return nil }
+        guard let verb = words.first, SpokenImperatives.soundsLikeOpen(verb),
+              !["abriu", "abri"].contains(verb) || Self.namesSomething(transcript.text, after: verb) else { return nil }
         if let action = grammar.wholeNameOpening(Array(words.dropFirst())) {
             return FastPathDecision(addressed: true, stop: false, route: .local, actions: [action])
         }
@@ -73,6 +75,14 @@ public struct FastPathEngine: Sendable {
         guard decision.route == .local, decision.clarification == nil, decision.remainder == nil,
               decision.actions.count == 1, case .openURL = decision.actions[0] else { return nil }
         return decision
+    }
+
+    /// Whether a word after `verb` has a capital or is an address: "um X", "o Safari", "example.com".
+    private static func namesSomething(_ text: String, after verb: String) -> Bool {
+        let words = text.split(whereSeparator: \.isWhitespace).drop { TextNormalizer.words(TextNormalizer.normalize(String($0))) != [verb] }
+        return words.dropFirst().contains { word in
+            word.first?.isUppercase == true || word.dropLast().contains(".")
+        }
     }
 
     /// `evaluate`, except right after the app opened, while the browser's history is being read for the first time: an
@@ -95,6 +105,7 @@ public struct FastPathEngine: Sendable {
         let words = body(of: transcript).words
         guard let verb = words.first else { return false }
         let isMisheard = SpokenImperatives.soundsLikeOpen(verb) && transcript.isDeliberate
+            && (!["abriu", "abri"].contains(verb) || Self.namesSomething(transcript.text, after: verb))
         guard isMisheard || ["abre", "abra", "abrir", "open"].contains(verb) else { return false }
         return grammar.wholeNameOpening(Array(words.dropFirst())) == nil
             && grammar.couldNameASite(Array(words.dropFirst()))

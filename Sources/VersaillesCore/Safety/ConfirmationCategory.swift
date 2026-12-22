@@ -157,7 +157,7 @@ public enum ConfirmationCategoryPolicy {
         switch step.origin {
         case .user:
             askedByPerson = true
-        case .fastPath where !reasons.contains(.contaminatedSession):
+        case .fastPath where !reasons.contains(.contaminatedSession) && DialogPurpose.of(step.action, target: context.target) == nil:
             // The local grammar turned the person's words into this step, in a clean session.
             askedByPerson = true
         case .fastPath, .planner:
@@ -209,6 +209,11 @@ public enum ConfirmationCategoryPolicy {
         return isCopyOrPaste(step.action, context: context)
     }
 
+    /// Pressing a tab only shows what is in it, whatever its title says ("Pagamento", "Excluir conta - Ajuda").
+    static func switchesTab(_ step: ActionStep, context: SafetyContext) -> Bool {
+        isClickLike(step.action) && RiskClassifier.isTab(context.target)
+    }
+
     /// Reasons of a step that reaches other people, spends, or cannot be taken back.
     private static let lastingReasons: Set<SafetyReason> = [
         .send, .submit, .sharing, .payment, .purchase, .grantOrApprove, .permanentDelete, .massDelete, .install,
@@ -242,10 +247,17 @@ public enum ConfirmationCategoryPolicy {
             // The person named the app and asked to open it (not "não abre o Terminal", not "lê sobre atalhos").
             return applicationNameFromUserRequest && intent.asksToOpen && !intent.isNegated(name)
         }
+        // "Clica em ok" names the button, not what the dialog does.
+        switch DialogPurpose.of(step.action, target: context.target) {
+        case .erase: return intent.acts.contains(.deletePermanently)
+        case .pay: return intent.acts.contains(.pay)
+        case .sendToMany: return intent.acts.isSuperset(of: [.send, .toEveryone])
+        case nil: break
+        }
+        // "Aperta command w": whoever says the keys knows what these do.
+        if case let .press(combo) = step.action, [.closeOrQuit, .copyAndPaste].contains(category), intent.dictates(combo) { return true }
         if isClickLike(step.action), [.sendOrPublish, .payOrBuy, .deleteRecoverably, .closeOrQuit, .copyAndPaste].contains(category),
            let element = context.target.element,
-           // An account does not come back.
-           category != .deleteRecoverably || accountWords.isDisjoint(with: RequestIntent.words(SafetyTextAnalysis.visibleLabel(element))),
            intent.asksToPress([element.title, element.label].compactMap { $0.map(withoutShortcut) }) { return true }
         if isClickLike(step.action), category != .deletePermanently {
             // The words are the name of the thing to open, not a command.
@@ -268,8 +280,6 @@ public enum ConfirmationCategoryPolicy {
             return intent.categories.contains(category)
         }
     }
-
-    private static let accountWords: Set<String> = ["conta", "contas", "perfil", "account", "accounts", "profile"]
 
     /// Return, alone or as a line break of a text. Cmd+Return is a shortcut to send.
     private static func pressesReturn(_ action: Action) -> Bool {

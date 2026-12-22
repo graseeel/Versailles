@@ -45,7 +45,7 @@ public enum ConfirmationQuestion {
             default: verb = "Clicar"
             }
             let on = item.named.map { " \(preposition(for: item))\($0)" } ?? ""
-            return "\(verb)\(on)\(item.impliesApplication ? "" : inPlace)?"
+            return "\(verb)\(on)\(item.impliesApplication ? "" : inPlace)\(answered(action, target))?"
         case let .typeText(text, _):
             let what = showsValue ? quoted(cut(text, limit: valueLimit)) ?? "um texto" : "um texto"
             let returns = SafetyTextAnalysis.returnKeyCount(in: text)
@@ -94,6 +94,13 @@ public enum ConfirmationQuestion {
             return "Aguardar?"
         }
     }
+
+    /// What the click answers, when the button does not say it: ", em resposta a “Excluir permanentemente 340 itens?”".
+    private static func answered(_ action: Action, _ target: TargetContext) -> String {
+        guard DialogPurpose.of(action, target: target) != nil, let text = cut(target.dialogText, limit: dialogLimit) else { return "" }
+        return ", em resposta a “\(text)”"
+    }
+    private static let dialogLimit = 90
 
     /// The target element as a phrase: "a nota “Teste Versailles”", "o campo “Nome”", "o botão “Enviar”".
     struct Item {

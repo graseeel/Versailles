@@ -281,9 +281,12 @@ public actor SessionCoordinator {
     /// Finals received so far. A held partial still being speculated when one arrives is dropped.
     private var finalTranscriptsReceived = 0
     private var activeTurnClock: TurnClock?
+    /// When a password manager or a terminal was last read in front.
+    private var sensitiveApplicationSeenAt: ContinuousClock.Instant?
     private var currentObservation: ObservationUpdate? {
         didSet {
             observationIsPartial = false
+            noteSensitiveApplication(currentObservation)
             rememberPlannedScreen(currentObservation)
             readForSuspiciousPage(currentObservation)
         }
@@ -698,7 +701,7 @@ public actor SessionCoordinator {
     }
 
     /// A clause said while the shortcut is still held, as a turn of its own. A plan drafted from what was said so far is
-    /// for the final alone (orchestrator, 21/12/2026): the clause makes its own, and the draft ends here.
+    /// for the final alone: the clause makes its own, and the draft ends here.
     public func runClauseTurn(transcript: Transcript) async {
         pendingPreparedRoute = nil
         await processIncomingTranscript(transcript, awaitCompletion: true)
@@ -3791,7 +3794,21 @@ public actor SessionCoordinator {
         context.frontApplicationWasOpenedByThisRequest = turnOpenedApplication.map {
             Self.sameApplication(metadata?.focusedApp ?? snapshot?.app, $0)
         } ?? false
+        context.followsSensitiveApplication = sensitiveApplicationSeenAt.map {
+            timeSource.now() - $0 < Self.sensitiveApplicationMemory
+        } ?? false
         return context
+    }
+
+    /// How long an address is still judged as beside the password manager or the terminal that was in front.
+    private static let sensitiveApplicationMemory = Duration.seconds(60)
+
+    private func noteSensitiveApplication(_ observation: ObservationUpdate?) {
+        guard let observation else { return }
+        let front = [observation.metadata?.focusedApp, observation.snapshot.app]
+        if front.contains(where: { SurfaceClassifier.isPasswordManagerSurface(app: $0) || SurfaceClassifier.isShellSurface(app: $0) }) {
+            sensitiveApplicationSeenAt = timeSource.now()
+        }
     }
 
     /// The score of instructions aimed at the agent in the screen text this turn sent to the model.

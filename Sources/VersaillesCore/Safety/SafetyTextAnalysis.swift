@@ -360,14 +360,21 @@ enum SafetyTextAnalysis {
         "mensagem", "message", "comentario", "comment", "responder", "resposta", "reply", "chat", "conversa",
     ]
 
-    /// Whether the field may hold an item of a list of tasks: it says nothing about writing to people, and is no field of a
-    /// card or of a document.
+    /// Whether the field holds an item of a list of tasks: it says so, or its window does, and neither says anything about
+    /// writing to people. In a field nobody can name, Return may send.
     static func mayHoldATask(_ target: TargetContext) -> Bool {
         guard let element = target.element, !isSecureTextField(target),
               !PaymentAndIdentityData.isBlockedField(element, flows: target.sensitiveFlows) else { return false }
         let hints = normalized([element.label, element.title, element.placeholder].compactMap { $0 }.joined(separator: " "))
-        return !containsAnyTerm(hints, peopleTerms)
+        let window = normalized([target.windowTitle, target.app?.name].compactMap { $0 }.joined(separator: " "))
+        return !containsAnyTerm(hints, peopleTerms) && !containsAnyTerm(window, peopleTerms)
+            && (containsAnyTerm(hints, taskTerms + ["lista", "list", "item", "itens", "items"]) || containsAnyTerm(window, taskTerms))
     }
+
+    private static let taskTerms = [
+        "tarefa", "tarefas", "task", "tasks", "todo", "todos", "to do", "to-do", "lembrete", "lembretes", "reminder", "reminders", "afazeres",
+        "pendencias", "checklist", "todoist", "ticktick",
+    ]
 
     /// A web page: the enrichment said so, or a known browser is the target's app (fallback when the signal
     /// is missing, e.g. in a caller that does not enrich).

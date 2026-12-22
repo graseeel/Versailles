@@ -287,7 +287,9 @@ public enum RiskClassifier {
         if SafetyTextAnalysis.urlContainsEmbeddedSecret(url) {
             return (.blocked, [.secretExfiltration])
         }
-        if URLPayload.carriesData(url, requestText: requestText, screenWasRead: screenWasRead) {
+        if URLPayload.carriesData(url, requestText: requestText, screenWasRead: screenWasRead,
+                                  secretsAreNear: context.target.isPasswordManagerSurface || context.target.isShellSurface
+                                    || context.target.followsSensitiveApplication) {
             return (.high, [.urlDataExfiltration])
         }
         if SafetyTextAnalysis.isOrdinaryWebURL(url) {
@@ -395,6 +397,10 @@ public enum RiskClassifier {
                 return (.medium, [.send])
             }
             return plain
+        case "space" where combo.modifiers.isEmpty && !isTextInput(context.target.element):
+            return DialogPurpose.ofClick(context.target)?.risk ?? (.low, [])
+        case "d" where combo.modifiers == [.command, .shift] && context.target.app?.bundleID?.lowercased() == "com.apple.mail":
+            return (.medium, [.send])
         case "d" where combo.modifiers == [.command]:
             // In a save sheet, Cmd+D is "Don't Save".
             if containsAny(elementAndWindowText(context), ["save", "salvar", "salvo", "salva"]) {
@@ -462,11 +468,11 @@ public enum RiskClassifier {
     /// From this height, in points, a text box holds several lines: an editor, not the line of a chat.
     static let tallBox = 120.0
 
-    /// The Return key, or a text that ends with it in a box too short to be an editor.
+    /// The Return key, or a text with one in a box too short to be an editor: each line break is typed as that key.
     private static func isReturnKey(_ action: Action, in element: ScreenElement?) -> Bool {
         switch action {
         case .press: return true
-        case let .typeText(text, _): return text.last?.isNewline == true && (element?.frame?.size.height ?? 0) < tallBox
+        case let .typeText(text, _): return SafetyTextAnalysis.returnKeyCount(in: text) > 0 && (element?.frame?.size.height ?? 0) < tallBox
         default: return false
         }
     }
@@ -479,6 +485,7 @@ public enum RiskClassifier {
         if context.target.isShellSurface {
             return classifyShellInput(step: step, context: context, policy: policy)
         }
+        if case .press = step.action, let purpose = DialogPurpose.ofReturn(context.target) { return purpose.risk }
         let flows = context.target.sensitiveFlows
         if flows.contains(.messaging) {
             return (.high, [.send])
@@ -504,9 +511,8 @@ public enum RiskClassifier {
             return (.medium, [.send])
         }
         // An application that is not known to edit documents may be a conversation, whatever its name: the Return
-        // key in its text box may send (`TargetContext.returnIsANewLine`). A text of several lines is not judged
-        // here, nor one that ends in a line break in a box as tall as an editor: writing a list in the body of an unknown
-        // editor is what the person asked for.
+        // key in its text box may send (`TargetContext.returnIsANewLine`). A text with line breaks in a box as tall as
+        // an editor is not judged here: writing a list in the body of an unknown editor is what the person asked for.
         if isReturnKey(step.action, in: context.target.element), flows.isEmpty, step.origin != .untrusted,
            [.textArea, .textField].contains(context.target.element?.role),
            !context.target.returnIsANewLine {
@@ -529,6 +535,8 @@ public enum RiskClassifier {
             return (.low, [])
         }
 
+        if isTab(context.target) { return (.low, []) }
+
         let fullText = SafetyTextAnalysis.elementText(context.target.element)
         // The name of an e-mail, a song or a file is content: a word in it ("enviado", "compra") is no command.
         let text = ItemName.isName(context.target.element) ? "" : fullText
@@ -550,6 +558,9 @@ public enum RiskClassifier {
 
         // Before anything else the label may say, and also on a list item: there is no way back.
         if PermanentErasure.isCommand(context.target) { return (.high, [.permanentDelete]) }
+
+        // "OK" and "Sim" do what the dialog says.
+        if let purpose = DialogPurpose.ofClick(context.target) { return purpose.risk }
 
         // Money that is "sent" is a payment, not a message ("Enviar Pix", "Send money").
         if containsAny(text, [
@@ -632,7 +643,7 @@ public enum RiskClassifier {
 
         if SafetyTextAnalysis.isWebSurface(context.target) || context.target.isInsideNotice,
            !SafetyTextAnalysis.isMenuItem(context.target.element), isDismissControl(context.target.element) {
-            // Rodada 4 (orquestrador, 21/12/2026): "Fechar", "Close", "×" or "Dispensar" on a page (cookie
+            // "Fechar", "Close", "×" or "Dispensar" on a page (cookie
             // notice, pop-up, banner) or inside a notice, a balloon or a dialog of an app dismisses something; it
             // does not close an app. Low risk, no question. A menu's "Fechar" closes the window.
             return (.low, [])
@@ -716,6 +727,11 @@ public enum RiskClassifier {
     private static func isTextInput(_ element: ScreenElement?) -> Bool {
         guard let element else { return false }
         return element.role == .textField || element.role == .textArea || element.role == .comboBox
+    }
+
+    /// A tab, outside the sheets and dialogs where it could be drawn over a question of the system or of a browser.
+    static func isTab(_ target: TargetContext) -> Bool {
+        target.element?.role == .tab && !target.sensitiveFlows.contains(.browserPermission) && !target.isSystemSecurityDialog
     }
 
     private static func isForceQuitSurface(_ context: SafetyContext) -> Bool {
@@ -814,6 +830,9 @@ public enum RiskClassifier {
 
     /// A currency symbol or code next to a number, or a number followed by a currency word.
     private static let moneyAmountRegex = try? NSRegularExpression(pattern: #"(?:(?:r|us|u|a|c|nz|hk|mx)?\$|€|£|¥|₿|₹|₽|₩|₺|₱|₦)\s?\d|\d(?:[\d.,]*\d)?\s?(?:€|£|\$|₿)|\b(?:brl|usd|eur|gbp|jpy|chf|cad|aud|ars|mxn|clp|cop|btc|eth|usdt|usdc)\s?\d|\d(?:[\d.,]*\d)?\s?(?:mil\s+|k\s+)?(?:brl|usd|eur|gbp|btc|eth|usdt|usdc|reais|real|dolares|dolar|dollars?|euros?|libras?|pounds?|bucks|pesos?|sats|satoshis?)\b"#)
+
+    /// Whether `text` (normalized) names an amount of money.
+    static func namesAnAmount(_ text: String) -> Bool { SecretPatternMatcher.containsMatch(regex: moneyAmountRegex, in: text) }
 
     /// Review item N1. An amount makes a button a payment; anything else with a price (a product link, a size or
     /// shipping option) needs a verb that moves money too. A money word always needs such a verb.

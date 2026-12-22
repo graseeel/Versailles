@@ -11,6 +11,9 @@ public struct ScreenObserverConfiguration: Hashable, Sendable {
     public var captureConfiguration: CaptureConfiguration
     /// How long a prefetch/current snapshot can be reused before another AX traversal is needed.
     public var snapshotReuseWindow: Duration
+    /// How long a reading made while the person spoke serves the request, in an application that announces its changes
+    /// and announced none since. What only the picture shows is not announced, so it is short.
+    public var speechReuseWindow: Duration = .seconds(2)
     /// Maximum wait for post-action UI settlement.
     public var settleTimeout: Duration
     /// Reduced-frame ratio at or below which a frame is considered stable.
@@ -300,6 +303,9 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
     private var movedFrames = 0
     /// When the last of those came.
     private var signalAt: ContinuousClock.Instant?
+    /// The reading made while the person speaks (`readWhileSpeaking`): under way, and the one that came of it.
+    private var speechOperation: (id: UInt64, startedAt: ContinuousClock.Instant)?
+    private var speechGeneration: UInt64?
     /// Told of the first signal after an early reading was handed out.
     private var earlyReader: (@Sendable (EarlyReading) -> Void)?
 
@@ -523,6 +529,12 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
         if let cached = reusableCachedObservation() {
             return cached
         }
+        if let kept = await keptFromSpeech() { return kept }
+        // Something changed after the reading made during the speech began: it may hold what was there before.
+        if let speechOperation, inflightObservation?.id == speechOperation.id, signalled(since: speechOperation.startedAt) {
+            inflightObservation?.task.cancel()
+            inflightObservation = nil
+        }
         let task: Task<ScreenObservation, Error>
         let operationID: UInt64
         if let existing = inflightObservation, !existing.task.isCancelled {
@@ -533,6 +545,44 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
             operationID = nextObservationOperationID
         }
         return try await value(of: task, operationID: operationID)
+    }
+
+    /// A reading this recent, with nothing announced since, is not made again.
+    private static let speechReadingAge = Duration.milliseconds(300)
+
+    public func readWhileSpeaking() async -> Bool {
+        guard !stopped, isActive, inflightObservation == nil else { return false }
+        if !latestGenerationInvalidated, let started = latestObservation?.measurement.snapshotStartedAt,
+           started.duration(to: clock.now) <= Self.speechReadingAge, !signalled(since: started) { return false }
+        let task = startObservationTask(kind: .prefetch)
+        let id = nextObservationOperationID
+        speechOperation = (id, clock.now)
+        let read = try? await task.value
+        if speechOperation?.id == id {
+            speechOperation = nil
+            speechGeneration = read?.generation
+        }
+        return true
+    }
+
+    private func signalled(since instant: ContinuousClock.Instant) -> Bool { signalAt.map { $0 >= instant } ?? false }
+
+    private var speechReading: ScreenObservation? {
+        guard !latestGenerationInvalidated, let latestObservation, latestObservation.generation == speechGeneration,
+              let latestSnapshotInstant,
+              latestSnapshotInstant.duration(to: clock.now) <= configuration.speechReuseWindow,
+              accessibilityReader.observesChanges(of: latestObservation.update.snapshot.app) == true,
+              !signalled(since: latestObservation.measurement.snapshotStartedAt) else { return nil }
+        return latestObservation
+    }
+
+    /// The reading made during the speech, when nothing changed since: no announcement, and the same application and
+    /// window in front, asked now. A password field in focus or a system dialog is always read again.
+    private func keptFromSpeech() async -> ScreenObservation? {
+        guard let reading = speechReading, let now = await glance(), now.snapshot.app.pid == reading.update.snapshot.app.pid,
+              now.snapshot.windowTitle == reading.update.snapshot.windowTitle,
+              speechReading?.generation == reading.generation else { return nil }
+        return reused(reading)
     }
 
     public func readNow() async throws -> ObservationUpdate {
@@ -775,20 +825,24 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
               latestSnapshotInstant.duration(to: clock.now) <= configuration.snapshotReuseWindow else {
             return nil
         }
-        var measurement = latestObservation.measurement
+        return reused(latestObservation)
+    }
+
+    private func reused(_ observation: ScreenObservation) -> ScreenObservation {
+        var measurement = observation.measurement
         measurement.reusedSnapshot = true
         measurement.reusedAt = clock.now
         return ScreenObservation(
-            update: latestObservation.update,
-            generation: latestObservation.generation,
-            metadata: latestObservation.metadata,
+            update: observation.update,
+            generation: observation.generation,
+            metadata: observation.metadata,
             measurement: measurement,
-            imageFrameInPoints: latestObservation.imageFrameInPoints
+            imageFrameInPoints: observation.imageFrameInPoints
         )
     }
 
     private func startSnapshotIfNeeded(kind: ObservationMeasurementKind) {
-        guard inflightObservation == nil, reusableCachedObservation() == nil else { return }
+        guard inflightObservation == nil, reusableCachedObservation() == nil, speechReading == nil else { return }
         _ = startObservationTask(kind: kind)
     }
 

@@ -25,6 +25,7 @@ struct PermissionRows: View {
                             Text(item.panelName).font(.caption).foregroundStyle(Color.setupAccent)
                         }
                         PermissionHelpText(item: item, asked: model.askedPermissions.contains(item.permission))
+                        if item.permission == .screenRecording { SystemAudioOfferRow(model: model) }
                     }.fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
                     if granted {

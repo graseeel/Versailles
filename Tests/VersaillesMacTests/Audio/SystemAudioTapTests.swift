@@ -343,6 +343,28 @@ struct SystemAudioChoiceTests {
         }
     }
 
+    @Test func theQuestionEndsWithTheFirstSoundOrWithTheTime() async throws {
+        defer { clean() }
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        let closed = Locked(0)
+        for sample in [Float(0.1), 0] {
+            let permission = SystemAudioTapPermission(defaults: defaults, isSupported: true, open: { onAudio, _ in
+                let audio = AVAudioPCMBuffer(
+                    pcmFormat: AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!, frameCapacity: 1)!
+                audio.frameLength = 1
+                audio.floatChannelData![0][0] = 0
+                audio.floatChannelData![1][0] = sample
+                onAudio(audio, 1)
+                return .init(close: { closed.update { $0 += 1 } })
+            })
+            permission.refused()
+            // With sound it does not wait at all: these checks would take longer than the test may.
+            #expect(await permission.ask(checks: sample == 0 ? 3 : 1_000_000, every: .milliseconds(1)))
+            #expect(permission.mayCapture, "a new question ends the rest")
+        }
+        #expect(closed.value == 2)
+    }
+
     @Test func refusedItRestsAndIsTriedAgainLater() throws {
         defer { clean() }
         let permission = try permission(asked: true)

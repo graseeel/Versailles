@@ -85,7 +85,7 @@ in System Settings.
 | Permission | Why | Required |
 |---|---|---|
 | Accessibility | Read what is on screen and act on it | Yes |
-| Screen & System Audio Recording | See images on the screen, and take the sound your Mac plays out of the microphone | No. Without it, the app only knows the text and buttons that apps report, and music on the speakers can cover your voice |
+| Screen & System Audio Recording | See images on the screen, and take the sound your Mac plays out of the microphone | No. Without it, the app only knows the text and buttons that apps report, and music on the speakers can cover your voice. For the music alone, macOS 14.2 or later can allow just the sound: click **Allow** on this line |
 | Input Monitoring | Notice when you take over | Yes |
 | Microphone, Speech Recognition | Voice | Only for voice |
 

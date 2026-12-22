@@ -394,7 +394,7 @@ struct ApprovedPlaceTests {
         #expect(input.recordedPrimitives() == [.click(button: .left, at: archiveFrame.center, count: 1)])
     }
 
-    /// Hulot (21/12/2026): a failure that is not a refusal (here a generic one) never turns into a real click.
+    /// A failure that is not a refusal (here a generic one) never turns into a real click.
     @Test(arguments: [
         VersaillesError.invalidInput("AX perform action failed with error -25200"),
         VersaillesError.permissionDenied(.accessibility),

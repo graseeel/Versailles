@@ -121,7 +121,8 @@ public struct FastPathEngine: Sendable {
     /// whatever part of the grammar read it.
     ///
     /// Words the person only starts talking with ("agora vai", "okay so") are taken away when what is left is a whole local
-    /// order, and only then (`LeadWords`).
+    /// order, and only then (`LeadWords`). When nothing at all matches, a verb the recognizer heard wrong is put back
+    /// (`MisheardVerb`) and read again by all of this.
     public func evaluate(
         transcript: Transcript,
         sessionOpen: Bool,
@@ -130,20 +131,40 @@ public struct FastPathEngine: Sendable {
     ) -> FastPathDecision {
         let decision = evaluateAsSaid(transcript: transcript, sessionOpen: sessionOpen, snapshot: snapshot, lastActionLine: lastActionLine)
         guard !decision.stop, !Self.isWholeOrder(decision) else { return decision }
+        let rests = withoutLeadWords(transcript)
+        let isOpen = sessionOpen || Addressing.stripWake(
+            normalized: TextNormalizer.normalize(transcript.text), original: transcript.text, config: config).hasWakeWord
+        var readings = [(transcript, decision)]
+        for rest in rests {
+            let order = evaluateAsSaid(transcript: rest, sessionOpen: isOpen, snapshot: snapshot, lastActionLine: lastActionLine)
+            if !order.stop, Self.isWholeOrder(order) { return order }
+            readings.append((rest, order))
+        }
+        // "Olhe a página para baixo", "Agora olhe a página para baixo".
+        for (said, reading) in readings {
+            let repaired = MisheardVerb.repaired(reading, of: said, words: body(of: said).words) {
+                evaluateAsSaid(transcript: $0, sessionOpen: isOpen, snapshot: snapshot, lastActionLine: lastActionLine)
+            }
+            if !repaired.stop, Self.isWholeOrder(repaired) { return repaired }
+        }
+        return decision
+    }
+
+    /// What is left of the request without each of the lead words it opens with, the fewest taken away first.
+    private func withoutLeadWords(_ transcript: Transcript) -> [Transcript] {
         let normalized = TextNormalizer.normalize(transcript.text)
         let stripped = Addressing.stripWake(normalized: normalized, original: transcript.text, config: config)
         let cuts = LeadWords.cuts(stripped.words)
-        guard !cuts.isEmpty else { return decision }
+        guard !cuts.isEmpty else { return [] }
         let tokens = LiveSpeechTokens(transcript.text).tokens
         let before = TextNormalizer.words(normalized).count - stripped.words.count
-        for cut in cuts where before + cut < tokens.count && tokens[before..<(before + cut)].map(\.word) == Array(stripped.words[..<cut]) {
+        return cuts.compactMap { cut in
+            guard before + cut < tokens.count,
+                  tokens[before..<(before + cut)].map(\.word) == Array(stripped.words[..<cut]) else { return nil }
             var rest = transcript
             rest.text = String(transcript.text[tokens[before + cut].range.lowerBound...])
-            let order = evaluateAsSaid(transcript: rest, sessionOpen: sessionOpen || stripped.hasWakeWord, snapshot: snapshot,
-                                       lastActionLine: lastActionLine)
-            if !order.stop, Self.isWholeOrder(order) { return order }
+            return rest
         }
-        return decision
     }
 
     private static func isWholeOrder(_ decision: FastPathDecision) -> Bool {

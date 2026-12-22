@@ -23,6 +23,8 @@ public struct TranscriptDebugLog: Sendable {
         case clause
         /// The text the local grammar (FastPath) read for a turn.
         case grammar
+        /// Words of an open conversation that were not taken for a request.
+        case discarded
         /// The request text that went to the planner.
         case planner
     }

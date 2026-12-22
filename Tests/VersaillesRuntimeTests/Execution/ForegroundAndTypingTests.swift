@@ -308,7 +308,7 @@ struct VisibilityExecutorTests {
         }
     }
 
-    /// Hulot (21/12/2026): the real click gives the cursor at most `pointerArrivalCap` (40 ms), then goes out
+    /// The real click gives the cursor at most `pointerArrivalCap` (40 ms), then goes out
     /// while the cursor is still on its way; the step still lets the cursor arrive before removing it.
     @Test func theRealClickWaitsForTheVisibleCursorOnlyBriefly() async {
         let guide = FakePointerGuide(holdTravel: true)

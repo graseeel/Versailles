@@ -5,7 +5,7 @@ import VersaillesPlatform
 @testable import VersaillesRuntime
 import VersaillesTestSupport
 
-// Hulot (21/12/2026): actions that do not wait for the drawn cursor, a click route that never switches to the
+// Actions that do not wait for the drawn cursor, a click route that never switches to the
 // mouse in silence, and drags made of small steps.
 
 private let notes = AppRef(bundleID: "com.apple.Notes", name: "Notes", pid: 51)
@@ -98,7 +98,7 @@ private final class TimedGuide: PointerGuide, @unchecked Sendable {
 
 private func step(_ action: Action) -> ActionStep { ActionStep(id: UUID(), action: action, origin: .planner) }
 
-@Suite("Faster actions (Hulot)")
+@Suite("Faster actions")
 struct FasterActionsTests {
     private func executor(
         reader: any AccessibilityReader,
@@ -128,9 +128,9 @@ struct FasterActionsTests {
     /// press, with a cursor that takes as long as the real one, for a short and a long trip. It was the whole
     /// trip (106 to 216 ms); now the press goes out at once and only the end of the step waits for the cursor.
     ///
-    /// Wall-clock, so it runs only when asked: `HULOT_MEASURE=1 swift test --filter FasterActionsTests`. The
+    /// Wall-clock, so it runs only when asked: `VERSAILLES_MEASURE=1 swift test --filter FasterActionsTests`. The
     /// deterministic proof is `thePressDoesNotWaitForTheDrawnCursor` (round 3), with a cursor held mid-way.
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["HULOT_MEASURE"] == "1"), arguments: [0.0, 1_000.0])
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["VERSAILLES_MEASURE"] == "1"), arguments: [0.0, 1_000.0])
     func thePressGoesOutWithoutWaitingForTheCursor(distance: Double) async throws {
         let snapshot = makeSnapshot()
         let reader = TimingReader(base: FakeAccessibilityReader(snapshots: [snapshot], frontmost: notes))
@@ -145,7 +145,7 @@ struct FasterActionsTests {
 
         let press = try #require(reader.performs.first)
         let trip = PointerTravel.duration(distance: distance) + .milliseconds(16)
-        print("hulot-measure ax-press distance=\(Int(distance)) press=\(press) step=\(result.duration) trip=\(trip)")
+        print("versailles-measure ax-press distance=\(Int(distance)) press=\(press) step=\(result.duration) trip=\(trip)")
         #expect(result.outcome == .success)
         #expect(arrivedAtPress.value == 0, "pressed before the cursor arrived")
         #expect(press < .milliseconds(40), "the press waited \(press)")

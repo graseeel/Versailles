@@ -5,9 +5,9 @@ import Testing
 import VersaillesCore
 @testable import VersaillesMac
 
-/// Hulot (21/12/2026): the tree of Chromium and Electron apps is switched on once per process, before it is
+/// The tree of Chromium and Electron apps is switched on once per process, before it is
 /// read. Every test runs on a fake environment: no attribute reaches a real application.
-@Suite("Chromium and Electron tree activation (Hulot)")
+@Suite("Chromium and Electron tree activation")
 struct WebEngineAccessibilityTests {
     /// A scripted world: which apps are Chromium, what each attribute answers, how the tree grows.
     private final class World: Sendable {
@@ -194,7 +194,7 @@ struct WebEngineAccessibilityTests {
 
     private func bundle(_ layout: [String]) throws -> URL {
         let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("hulot-engine-\(UUID().uuidString)/Test.app", isDirectory: true)
+            .appendingPathComponent("web-engine-\(UUID().uuidString)/Test.app", isDirectory: true)
         for path in layout {
             try FileManager.default.createDirectory(
                 at: root.appendingPathComponent("Contents/Frameworks/\(path)", isDirectory: true),

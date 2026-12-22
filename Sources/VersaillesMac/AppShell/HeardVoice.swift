@@ -42,7 +42,8 @@ public struct HeardVoice: InvocationVoiceControlling {
     ) -> Bool {
         let now = Date()
         let heard = Transcript(id: UUID(), text: request, isFinal: true, locale: locale,
-                               startedAt: now, updatedAt: now, providerID: "apple-speech", origin: .openMicrophone)
+                               startedAt: now, updatedAt: now, providerID: "apple-speech", origin: .openMicrophone,
+                               soundWhileSaid: soundPlaying != false)
         let decision = fastPath.evaluate(transcript: heard, sessionOpen: true, snapshot: nil, lastActionLine: nil)
         guard soundPlaying == false else { return decision.onlyMovesTheScreen(saying: request) }
         return OpenMicrophoneFilter.isForTheAssistant(request, route: decision.route)

@@ -266,6 +266,8 @@ public final class InvocationPanelController {
     private var liveSpeech: LiveSpeechCoordinator?
     /// What a new utterance of an open conversation is read with.
     private var liveSpeechGrammar: (fastPath: FastPathEngine, names: (@Sendable () -> [String])?)?
+    /// What was heard, written only when the owner of this Mac asked for it (`TranscriptDebugLog`).
+    var transcripts = ShortcutTrace.transcripts
     /// Open conversation ("Ativar escuta"): how long it lasts after the last accepted request, and whether words
     /// heard in it are a request at all, given whether this Mac was playing sound. Nil: one request per opening.
     private var conversation: Conversation?
@@ -279,6 +281,8 @@ public final class InvocationPanelController {
     /// The pill said, in this conversation, how to be heard over sound. Once is enough: a video keeps talking.
     private var gaveSoundHint = false
     private var soundHint: Task<Void, Never>?
+    /// The line shown for a moment, and the pill's own, which comes back after it.
+    private var passingLine: (shown: String, before: String?)?
     nonisolated static let soundHintDuration: Duration = .seconds(2)
     /// Another process was playing at some moment of the utterance being said. It holds until the utterance ends: a
     /// video that stops right after its sentence was still what the microphone heard.
@@ -714,7 +718,7 @@ public final class InvocationPanelController {
                 } else {
                     // The recognizer closed the utterance without text: say so instead of vanishing.
                     ShortcutTrace.log("voice endpoint without a final transcript")
-                    fail(appText("Não entendi o pedido. Tente de novo.", "I didn't understand the request. Try again."))
+                    fail(Self.notUnderstood)
                 }
             case .cancelSubmission:
                 submissionTask?.cancel()
@@ -876,7 +880,11 @@ public final class InvocationPanelController {
                 finalVoiceTranscript = transcript
             }
             // Only with `Versailles.debug.logTranscripts` on: the final words of the utterance, in the local log.
-            if transcript.isFinal { ShortcutTrace.transcripts.record(.final, transcript.text) }
+            if transcript.isFinal { transcripts.record(.final, transcript.text) }
+            if transcript.isFinal, isInAnotherLanguage(transcript) {
+                setAsideOtherLanguage(transcript)
+                return
+            }
             handleLiveTranscript(transcript)
         case .userSpeechStarted:
             handle(.userSpeechStarted)
@@ -929,8 +937,12 @@ public final class InvocationPanelController {
                 enqueuePolled()
             }
             // The planner can start on these words while the key is still held; nothing runs before release. What a
-            // loudspeaker may have said goes to no model.
-            if transcript.conversation == .playing { stopSpeculationFeed() } else { feedSpeculation(transcript) }
+            // loudspeaker may have said goes to no model, nor do words in a language the person does not use.
+            if transcript.conversation == .playing {
+                stopSpeculationFeed()
+            } else if !HeardLanguage.isForeign(transcript.text) {
+                feedSpeculation(transcript)
+            }
             liveSpeechStabilityTask?.cancel()
             let characters = transcript.text.count
             liveSpeechStabilityTask = Task { [weak self, speechTime] in
@@ -953,19 +965,56 @@ public final class InvocationPanelController {
         enqueueLiveRequests(conversing ? localClausesOnly(requests) : requests)
     }
 
+    // MARK: Words in a language the person does not use
+
+    /// The recognizer wrote another language, and nothing of it is a command here or already ran on its partial.
+    private func isInAnotherLanguage(_ transcript: Transcript) -> Bool {
+        guard (liveSpeech?.actedCount ?? 0) == 0, HeardLanguage.isForeign(transcript.text) else { return false }
+        let local = liveSpeechGrammar?.fastPath.evaluate(transcript: transcript, sessionOpen: true, snapshot: nil, lastActionLine: nil)
+        return local?.route != .local
+    }
+
+    /// Nobody said these words: they reach no model, and the pill says it did not understand. A conversation goes on; any
+    /// other opening ends as one with no words does (`submitVoice` without a final).
+    private func setAsideOtherLanguage(_ transcript: Transcript) {
+        ShortcutTrace.log("speech in another language, set aside chars=\(transcript.text.count)")
+        transcripts.record(.discarded, transcript.text)
+        finalVoiceTranscript = nil
+        guard conversing else { return }
+        model.forgetHeard()
+        // What a loudspeaker says in its own language is not for the pill to answer.
+        if transcript.conversation != .playing { showForAMoment(Self.notUnderstood) }
+        startNextUtterance()
+    }
+
+    nonisolated static let notUnderstood = appText("Não entendi o pedido. Tente de novo.", "I didn't understand the request. Try again.")
+
     // MARK: Open conversation
 
     /// Only the pill's line of text changes, and it changes back: no request, no turn, and the window goes on running out.
     private func showSoundHint(for words: String) {
         // With a request running, the line says what is being done.
-        guard !gaveSoundHint, model.phase == .listening || model.phase == .ready, liveSpeechQueueTask == nil,
-              let hint = conversation?.hintOverSound(words) else { return }
+        guard !gaveSoundHint, canShowForAMoment, let hint = conversation?.hintOverSound(words) else { return }
         gaveSoundHint = true
-        let before = model.announcement
+        showForAMoment(hint)
+    }
+
+    private var canShowForAMoment: Bool {
+        (model.phase == .listening || model.phase == .ready) && liveSpeechQueueTask == nil
+    }
+
+    private func showForAMoment(_ hint: String) {
+        guard canShowForAMoment, model.announcement != hint else { return }
+        soundHint?.cancel()
+        var before = model.announcement
+        if let passingLine, passingLine.shown == before { before = passingLine.before }
+        passingLine = (hint, before)
         model.update(phase: model.phase, mode: model.mode, announcement: hint, audioLevel: model.audioLevel)
         soundHint = Task { [weak self, watchdogSleep] in
             try? await watchdogSleep(Self.soundHintDuration)
-            guard !Task.isCancelled, let self, isOpen, model.announcement == hint else { return }
+            guard !Task.isCancelled, let self else { return }
+            passingLine = nil
+            guard isOpen, model.announcement == hint else { return }
             model.update(phase: model.phase, mode: model.mode, announcement: before, audioLevel: model.audioLevel)
         }
     }
@@ -1051,6 +1100,7 @@ public final class InvocationPanelController {
         let isRequest = conversation?.isRequest(transcript.text, overSound) != false
         if !acted, conversationHadRequest || overSound, !isRequest {
             ShortcutTrace.log("conversation: not a request, ignored chars=\(transcript.text.count) sound=\(overSound)")
+            transcripts.record(.discarded, transcript.text)
             model.forgetHeard()
             if overSound { showSoundHint(for: transcript.text) }
             startNextUtterance()
@@ -1291,7 +1341,7 @@ public final class InvocationPanelController {
                     } else if case .clauseTurn = request.kind {
                         ShortcutTrace.log("live: dispatched turn kind=\(request.clause.rawValue)")
                     }
-                    if early { ShortcutTrace.transcripts.record(.clause, transcript.text) }
+                    if early { transcripts.record(.clause, transcript.text) }
                     let began = ContinuousClock.now
                     liveSpeechActionFailed = false
                     var ignored = false
@@ -1513,6 +1563,7 @@ public final class InvocationPanelController {
     private func resetLiveSpeech() {
         soundHint?.cancel()
         soundHint = nil
+        passingLine = nil
         stopSpeculationFeed()
         liveSpeech = nil
         liveSpeechStabilityTask?.cancel()

@@ -243,6 +243,18 @@ struct HoldToTalkTests {
         #expect(await coordinator.transcripts.isEmpty)
     }
 
+    @Test func wordsInALanguageThePersonDoesNotUseAreSaidNotUnderstoodAndReachNoModel() async {
+        let model = InvocationPanelModel()
+        let voice = HoldVoiceFake(finalText: "Ouais mais c'est bon.")
+        let controller = makeController(model: model, voice: voice)
+        controller.open(hold: true)
+        await waitUntil { await voice.isListening }
+        controller.endHold(.talk)
+        await waitUntil { model.phase == .failed }
+        #expect(model.announcement == InvocationPanelController.notUnderstood)
+        #expect(await coordinator.transcripts.isEmpty)
+    }
+
     @Test func escapeWhileHoldingClosesAndTheReleaseChangesNothing() async {
         let model = InvocationPanelModel()
         let voice = HoldVoiceFake(finalText: "não envie")

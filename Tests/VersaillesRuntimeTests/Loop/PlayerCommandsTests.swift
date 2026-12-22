@@ -41,6 +41,7 @@ private struct PlayerSession {
     let executor: FakeStepExecutor
     let voice: FakeVoiceIO
     let eventBus: EventBus
+    let journal = ActionJournal()
 
     init(_ elements: [ScreenElement], revealed: [ScreenElement]? = nil, playing: Bool? = nil,
          router: any TurnRouter = TurnRouterEngine(), stepDelay: Duration = .zero, stopAfterStepWindow: TimeInterval = 2) {
@@ -63,7 +64,7 @@ private struct PlayerSession {
         coordinator = SessionCoordinator(
             dependencies: SessionCoordinator.Dependencies(
                 router: router, gate: FakeStepGate(), executor: executor, observer: observer, voice: voice,
-                overlay: FakeOverlay(), journal: ActionJournal(), eventBus: eventBus,
+                overlay: FakeOverlay(), journal: journal, eventBus: eventBus,
                 mediaPlayback: FixedPlayback(playing: playing)),
             configuration: configuration,
             timeSource: time.source)
@@ -119,6 +120,11 @@ struct PlayerCommandsTableTests {
         // The window is on the real clock: a stalled machine takes longer than it to get to the "pare".
         let session = PlayerSession([], playing: true, stopAfterStepWindow: 3_600)
         await session.say("pausa")
+        // "Just after" is counted in real seconds: stamped ahead, the step stays recent however slow the machine is.
+        if let step = await session.executor.executedSteps.last {
+            await session.journal.record(
+                step: step, outcome: .success, duration: .zero, recordedAt: Date().addingTimeInterval(3_600))
+        }
         await session.say(word)
         #expect(await session.actions == [mediaKey])
     }

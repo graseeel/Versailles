@@ -10,6 +10,9 @@
 # never touches TCC (no tccutil, no TCC.db, no sudo): only the user grants
 # permissions.
 #
+# VERSAILLES_VERSION, when set, marks a release (scripts/release.sh sets it): it
+# replaces the version in Info.plist and removes this Mac's paths from the binary.
+#
 # Usage:
 #   scripts/package-app.sh             build + sign, leave bundle in the scratch path
 #   scripts/package-app.sh --install   also install to ~/Applications/Versailles.app
@@ -127,6 +130,8 @@ chmod 755 "$APP_DEST/Contents/MacOS/Versailles"
 
 mkdir -p "$APP_DEST/Contents/Resources"
 cp "$ROOT/Resources/AppIcon/AppIcon.icns" "$APP_DEST/Contents/Resources/AppIcon.icns"
+# The Apache license and the attributions travel with every copy of the app.
+cp "$ROOT/LICENSE" "$ROOT/NOTICE" "$APP_DEST/Contents/Resources/"
 
 # Optional optical layer. SwiftPM builds use the native glass/material alone.
 MARE_SOURCE="$ROOT/Sources/VersaillesMac/AppShell/Shaders/Mare.metal"
@@ -183,7 +188,27 @@ cat > "$APP_DEST/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
+if [ -n "${VERSAILLES_VERSION:-}" ]; then
+    /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSAILLES_VERSION}" "$APP_DEST/Contents/Info.plist"
+fi
+
 plutil -lint "$APP_DEST/Contents/Info.plist"
+
+# A file meant for download must not carry this Mac's paths: they show the
+# account name. Before signing, because both commands change the binary.
+if [ -n "${VERSAILLES_VERSION:-}" ]; then
+    EXECUTABLE="$APP_DEST/Contents/MacOS/Versailles"
+    xcrun strip -S "$EXECUTABLE"
+    xcrun otool -l "$EXECUTABLE" |
+        awk '$1 == "cmd" { rpath = ($2 == "LC_RPATH") }
+             rpath && $1 == "path" { sub(/^[ \t]*path /, ""); sub(/ \(offset [0-9]+\)$/, ""); print }' |
+        while IFS= read -r rpath; do
+            case "$rpath" in
+                /usr/lib/*|@*) ;;
+                *) xcrun install_name_tool -delete_rpath "$rpath" "$EXECUTABLE" ;;
+            esac
+        done
+fi
 PLIST_ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_DEST/Contents/Info.plist")
 if [ "$PLIST_ID" != "$BUNDLE_ID" ]; then
     echo "[package-app] ERROR: CFBundleIdentifier is '$PLIST_ID', expected '$BUNDLE_ID'" >&2
@@ -208,7 +233,8 @@ if [ -n "$SIGN_IDENTITY" ]; then
     echo "[package-app] Signing ${APP_NAME} with VERSAILLES_SIGN_IDENTITY..."
     set -- --force --sign "$SIGN_IDENTITY" --options runtime \
         --entitlements "$SIGN_ENTITLEMENTS" --identifier "$BUNDLE_ID"
-    if [ "$DEVELOPER_ID" -eq 1 ]; then
+    # A release always needs Apple's timestamp, also when the identity is a fingerprint and does not say what it is.
+    if [ "$DEVELOPER_ID" -eq 1 ] || [ -n "${VERSAILLES_VERSION:-}" ]; then
         set -- "$@" --timestamp
     else
         set -- "$@" --timestamp=none

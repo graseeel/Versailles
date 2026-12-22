@@ -75,6 +75,15 @@ private func eventually(_ condition: @Sendable () async -> Bool) async -> Bool {
     await SignalWait.poll(every: .milliseconds(1), condition)
 }
 
+/// Says each text once the listener weighed the one before it: its time goes on only after that, on any machine.
+private func say(_ texts: [String], _ session: ScriptedStopSession, to listener: StopOnlyListener) async {
+    for text in texts {
+        let before = await listener.weighedForTesting
+        session.say(text)
+        #expect(await eventually { await listener.weighedForTesting > before }, "\(text)")
+    }
+}
+
 @Suite("StopOnlyListener: the microphone that hears only stop phrases")
 struct StopOnlyListenerTests {
     @Test("only a stop phrase comes out; other speech is dropped")
@@ -131,16 +140,15 @@ struct StopOnlyListenerTests {
         let session = try #require(await recognizer.sessions.first)
         let heard = HeardCommands()
         let reader = Task { for await command in commands { heard.add(command) } }
-        session.say("sim")
-        session.say("Versailles, abre as Notas")
-        session.say("Versailles, pode")
-        session.say("Versailles, pode mandar")
-        #expect(await eventually { time.advance(by: .milliseconds(100)); return !heard.values.isEmpty })
+        await say(["sim", "Versailles, abre as Notas", "Versailles, pode", "Versailles, pode mandar"], session, to: listener)
+        #expect(heard.values.isEmpty, "the words may still go on")
+        time.advance(by: StopOnlyListener.unfinishedStopDelay)
+        #expect(await eventually { !heard.values.isEmpty })
         #expect(heard.values == [.answer("pode mandar")])
-        session.say("Versailles, pode mandar")
-        session.say("Versailles, pode mandar, e agora")
-        session.say("Versailles, pode mandar, e agora. Versailles, não")
-        #expect(await eventually { time.advance(by: .milliseconds(100)); return heard.values.count > 1 })
+        await say(["Versailles, pode mandar", "Versailles, pode mandar, e agora", "Versailles, pode mandar, e agora. Versailles, não"],
+                  session, to: listener)
+        time.advance(by: StopOnlyListener.unfinishedStopDelay)
+        #expect(await eventually { heard.values.count > 1 })
         #expect(heard.values == [.answer("pode mandar"), .answer("não")])
         await listener.close()
         await reader.value
@@ -158,18 +166,11 @@ struct StopOnlyListenerTests {
         let session = try #require(await recognizer.sessions.first)
         let heard = HeardCommands()
         let reader = Task { for await command in commands { heard.add(command) } }
-        session.say("eu falei")
-        session.say("eu falei que o")
-        // The words reach the listener before the time goes on.
-        try await Task.sleep(for: .milliseconds(50))
+        await say(["eu falei", "eu falei que o"], session, to: listener)
         time.advance(by: silence)
-        session.say("Eu falei que o Versa")
-        session.say("Eu falei que o Versailles")
-        session.say("Eu falei que o Versailles pode")
-        for _ in 0..<20 {
-            try await Task.sleep(for: .milliseconds(10))
-            time.advance(by: .milliseconds(100))
-        }
+        await say(["Eu falei que o Versa", "Eu falei que o Versailles", "Eu falei que o Versailles pode"], session, to: listener)
+        time.advance(by: .seconds(2))
+        if answers { #expect(await eventually { !heard.values.isEmpty }) } else { try await Task.sleep(for: .milliseconds(100)) }
         #expect(heard.values == (answers ? [.answer("pode")] : []))
         await listener.close()
         await reader.value

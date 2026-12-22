@@ -7,7 +7,7 @@ import VersaillesRuntime
 @testable import VersaillesMac
 
 /// "Ativar escuta" opens a conversation: the pill takes one request after another. A tap of the shortcut never does.
-@Suite("AppShell open conversation", .timeLimit(.minutes(1)))
+@Suite("AppShell open conversation", .timeLimit(.minutes(5)))
 @MainActor
 struct OpenConversationTests {
     private static let window = Duration.seconds(60)
@@ -15,6 +15,7 @@ struct OpenConversationTests {
     /// The panel's timers, elapsed only when the test says so.
     private actor Clock {
         private var sleepers: [UUID: Sleeper] = [:]
+        private var begun: [Duration] = []
         private struct Sleeper {
             let duration: Duration
             let end: AsyncStream<Void>.Continuation
@@ -24,14 +25,48 @@ struct OpenConversationTests {
             let id = UUID()
             let (ended, end) = AsyncStream<Void>.makeStream()
             sleepers[id] = Sleeper(duration: duration, end: end)
+            begun.append(duration)
             var elapsed = false
             for await _ in ended { elapsed = true; break }
             sleepers[id] = nil
             if !elapsed { throw CancellationError() }
         }
         func count(_ duration: Duration) -> Int { sleepers.values.count { $0.duration == duration } }
+        func started(_ duration: Duration) -> Int { begun.count { $0 == duration } }
         func elapse(_ duration: Duration) {
             for sleeper in sleepers.values where sleeper.duration == duration { sleeper.end.yield() }
+        }
+    }
+
+    /// How long the words have stayed the same, moved only by the test.
+    private final class SpeechClock: @unchecked Sendable {
+        private let lock = NSLock()
+        private let origin = ContinuousClock.now
+        private var elapsed = Duration.zero
+        private var sleepers: [UUID: (wake: Duration, end: AsyncStream<Void>.Continuation)] = [:]
+
+        var time: SpeechTime {
+            SpeechTime(now: { [self] in lock.withLock { origin.advanced(by: elapsed) } }, sleep: { [self] in try await sleep($0) })
+        }
+        var sleeping: Int { lock.withLock { sleepers.count } }
+
+        private func sleep(_ duration: Duration) async throws {
+            let id = UUID()
+            let (ended, end) = AsyncStream<Void>.makeStream()
+            lock.withLock { sleepers[id] = (elapsed + duration, end) }
+            for await _ in ended { return }
+            lock.withLock { sleepers[id] = nil }
+            throw CancellationError()
+        }
+
+        func advance(by duration: Duration) {
+            let due = lock.withLock {
+                elapsed += duration
+                let due = sleepers.filter { $0.value.wake <= elapsed }
+                due.keys.forEach { sleepers[$0] = nil }
+                return due.values.map(\.end)
+            }
+            due.forEach { $0.yield() }
         }
     }
 
@@ -101,14 +136,14 @@ struct OpenConversationTests {
         let coordinator = Coordinator()
         let clock = Clock()
 
-        @MainActor init(conversation: Bool = true) {
+        @MainActor init(conversation: Bool = true, speechTime: SpeechTime = SpeechTime()) {
             let model = InvocationPanelModel()
             self.model = model
             let clock = clock
             controller = InvocationPanelController(
                 model: model, voice: voice, coordinator: coordinator,
                 idleTimeout: UnexercisedClocks.idleTimeout, audioLimit: .seconds(7_000),
-                watchdogSleep: { try await clock.sleep($0) },
+                watchdogSleep: { try await clock.sleep($0) }, speechTime: speechTime,
                 present: {}, dismiss: {}, announce: { _ in },
                 releaseFocus: { [keyboard] in keyboard.released += 1 },
                 presentForVoice: { [keyboard] in keyboard.shown += 1 }, focusForTyping: { [keyboard] in keyboard.taken += 1 },
@@ -134,6 +169,14 @@ struct OpenConversationTests {
 
     private func wait(_ condition: () async -> Bool) async {
         await waitWhile { await !condition() }
+    }
+
+    /// The first request is over once the window is armed again and the one of the opening is gone.
+    private func firstRequestEnded(_ f: Fixture) async {
+        await wait {
+            let armed = await f.clock.started(Self.window), waiting = await f.clock.count(Self.window)
+            return armed == 2 && waiting == 1
+        }
     }
 
     private func settle() async {
@@ -184,13 +227,25 @@ struct OpenConversationTests {
 
     /// The owner's run: the partial had every word 10 ms after the speech ended and no pause mark; the final took
     /// 800 ms more.
-    @Test(arguments: ["Rola pra baixo", "rola para cima", "role para baixo", "agora rola pra cima",
-                      "tela cheia", "pausa a música"])
-    func aWholeLocalCommandDoesNotWaitForTheFinal(command: String) async {
-        let f = Fixture()
+    /// `after`: how long the words stay the same before it runs. "Tela cheia" may go on, so it takes the longer pause.
+    @Test(arguments: [("Rola pra baixo", 300), ("rola para cima", 300), ("role para baixo", 300), ("agora rola pra cima", 300),
+                      ("tela cheia", 1_200), ("pausa a música", 300)])
+    func aWholeLocalCommandDoesNotWaitForTheFinal(command: String, after milliseconds: Int) async {
+        let speech = SpeechClock()
+        let f = Fixture(speechTime: speech.time)
         f.controller.open()
         f.say(command, final: false)
-        await wait { await !f.coordinator.turns.isEmpty }
+        // In a full run the main actor may take seconds to get here; only the words' own time decides, and the test moves it.
+        await waitWhile { speech.sleeping == 0 }
+        if milliseconds > 300 {
+            speech.advance(by: .milliseconds(300))
+            await waitWhile { speech.sleeping == 0 }
+        }
+        speech.advance(by: .milliseconds(milliseconds > 300 ? milliseconds - 301 : 299))
+        await settle()
+        #expect(await f.coordinator.turns.isEmpty, "the words may still change")
+        speech.advance(by: .milliseconds(1))
+        await waitWhile { await f.coordinator.turns.isEmpty }
         #expect(await f.coordinator.turns.map { $0.lowercased() } == [command.lowercased()])
         await f.controller.shutdown()
     }
@@ -216,7 +271,7 @@ struct OpenConversationTests {
         await wait { await f.clock.count(Self.window) == 1 }
         f.say("Rola pra baixo.")
         await wait { await f.coordinator.turns.count == 1 }
-        await settle()
+        await firstRequestEnded(f)
         #expect(await f.clock.count(Self.window) == 1, "one window, started again")
         #expect(f.controller.isActive)
         await f.clock.elapse(Self.window)
@@ -280,7 +335,7 @@ struct OpenConversationTests {
         await wait { await f.voice.starts == 1 }
         f.say("Rola pra baixo.")
         await wait { await f.coordinator.turns.count == 1 }
-        await settle()
+        await firstRequestEnded(f)
         f.controller.shortcutPressed()
         await wait { await f.voice.stops >= 1 }
         #expect(!f.controller.isActive)
@@ -372,7 +427,7 @@ struct OpenConversationTests {
         #expect(f.keyboard.hidden == 1)
         let (shown, yielded) = (f.keyboard.shown, f.keyboard.yielded)
         await f.coordinator.interrupt()
-        await settle()
+        await firstRequestEnded(f)
         #expect(f.keyboard.shown == shown && f.keyboard.yielded == yielded, "the end of the request leaves the answer there")
         #expect(f.model.liveNote == MentionPanelStrings.speakNow() && f.model.heard.isEmpty)
 

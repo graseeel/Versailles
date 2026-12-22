@@ -25,6 +25,54 @@ struct OpenMicrophoneIndicatorTests {
         #expect(under.maxY <= 950 - 92)
     }
 
+    /// macOS 27 drew the head of the microphone as a filled 20-point square when a shadow was put on it: a rounded
+    /// rectangle with a gradient, scaled down, under a shadow. The corners around the drawing must stay empty.
+    @Test(arguments: [1, 2]) func theMicrophoneUnderAShadowIsNoFilledSquare(scale: Int) throws {
+        let bitmap = try drawn(DobraMicrophone().shadow(color: .black.opacity(0.3), radius: 1), scale: scale)
+        func alpha(_ x: Double, _ y: Double) -> Double {
+            bitmap.colorAt(x: Int(x * Double(scale)), y: Int(y * Double(scale))).map { Double($0.alphaComponent) } ?? 1
+        }
+        #expect(alpha(18.5, 18.5) < 0.2, "bottom right")
+        #expect(alpha(1.5, 18.5) < 0.2, "bottom left")
+        #expect(alpha(18.5, 1.5) < 0.2, "top right")
+        #expect(alpha(1.5, 1.5) < 0.2, "top left")
+        #expect(alpha(10, 7) > 0.9, "the head")
+    }
+
+    /// As AppKit draws it in a window, not as `ImageRenderer` does.
+    private func drawn(_ view: some View, scale: Int) throws -> NSBitmapImageRep {
+        let host = NSHostingView(rootView: view)
+        host.frame.size = host.fittingSize
+        host.layoutSubtreeIfNeeded()
+        let size = host.bounds.size
+        let bitmap = try #require(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: Int(size.width) * scale, pixelsHigh: Int(size.height) * scale,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+            bytesPerRow: 0, bitsPerPixel: 0))
+        bitmap.size = size
+        host.cacheDisplay(in: host.bounds, to: bitmap)
+        return bitmap
+    }
+
+    /// The icon in its ring, in the three themes, light and dark, at the size of a normal and of a Retina screen.
+    @Test func theIconInItsRing() throws {
+        guard let folder = ProcessInfo.processInfo.environment["VERSAILLES_SETTINGS_SNAPSHOTS"] else { return }
+        for scheme in [ColorScheme.light, .dark] {
+            for scale in [1, 2] {
+                let view = HStack(spacing: 8) {
+                    ForEach([PillTheme.dark, .light, .liquidGlass], id: \.self) { theme in
+                        OpenMicrophonePill(remaining: 50, total: 60, preferredLanguages: ["pt-BR"])
+                            .environment(\.pillThemeOverride, theme)
+                    }
+                }
+                .padding(12).background(Color(dobra: scheme == .dark ? 0x15181f : 0xe9edf4)).environment(\.colorScheme, scheme)
+                let png = try #require(try drawn(view, scale: scale).representation(using: .png, properties: [:]))
+                try png.write(to: URL(fileURLWithPath: folder)
+                    .appendingPathComponent("icone-\(scheme == .dark ? "escuro" : "claro")-\(scale)x.png"))
+            }
+        }
+    }
+
     /// Three images for the person who decides how it looks, each with both appearances side by side.
     @Test func rendersInBothAppearances() throws {
         let backgrounds = [ColorScheme.light: Color(dobra: 0xe9edf4), .dark: Color(dobra: 0x15181f)]

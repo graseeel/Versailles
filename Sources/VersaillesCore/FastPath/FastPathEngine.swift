@@ -33,7 +33,7 @@ public struct FastPathEngine: Sendable {
     }
 
     /// The request without the wake word and the lead-ins ("por favor", "pode"), normalized and as it was written.
-    private func body(of transcript: Transcript) -> (words: [String], original: String?) {
+    func body(of transcript: Transcript) -> (words: [String], original: String?) {
         let normalized = TextNormalizer.normalize(transcript.text)
         let stripped = Addressing.stripWake(normalized: normalized, original: transcript.text, config: config)
         let body = Self.stripRequestLeadIns(stripped.words.joined(separator: " "))
@@ -48,10 +48,14 @@ public struct FastPathEngine: Sendable {
         guard let query = SearchSites.webSearchQuery(words: words, original: original) else { return nil }
         let asked = TextNormalizer.words(TextNormalizer.normalize(query))
         for index in asked.indices.dropLast() where SearchSites.sitePrepositions.contains(asked[index]) && asked.count - index <= 4 {
-            let name = TextNormalizer.stripLeadingArticle(asked[(index + 1)...].joined(separator: " "))
-            if appResolver?.resolveExactApplication(named: name) != nil || appResolver?.knownSite(named: name) != nil { return nil }
+            if isApplicationOrSite(TextNormalizer.stripLeadingArticle(asked[(index + 1)...].joined(separator: " "))) { return nil }
         }
         return query
+    }
+
+    /// Whether `name` is the whole name of an installed app or of a site the browser knows.
+    func isApplicationOrSite(_ name: String) -> Bool {
+        appResolver?.resolveExactApplication(named: name) != nil || appResolver?.knownSite(named: name) != nil
     }
 
     /// "Abriu um X.", "Abreu o Google.", "Abriu x.com", when the person called the assistant for these words: the verb is

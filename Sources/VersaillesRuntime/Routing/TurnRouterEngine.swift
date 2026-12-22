@@ -229,8 +229,37 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
             return .steps([step], metrics: metrics, route: .local)
         }
 
+        // "Digita X no campo de busca": the field the words name, when the screen has exactly that one.
+        let fieldTyping = fieldTyping(transcript, fast, on: snapshot)
+        if let fieldTyping {
+            switch snapshot.flatMap({ plan(fieldTyping, on: $0, generation: context.snapshotGeneration) }) {
+            case let .steps(steps):
+                metrics.totalDuration = started.duration(to: clock.now)
+                return .steps(steps, metrics: metrics, route: .local)
+            case let .typeThenModel(step, rest):
+                metrics.totalDuration = started.duration(to: clock.now)
+                // As in a compound request: with no terminal control, the loop observes again and asks the planner.
+                var planned: [PlannedStep] = [.action(step)]
+                if generator == nil {
+                    planned.append(.control(.cannot(SpokenMessages.restNeedsTextModel(firstStep: step.action, remainder: rest))))
+                }
+                return .planned(Self.stream(of: planned), metrics: metrics)
+            case .model where fast.route == .local:
+                // The grammar would type the name of the field too.
+                metrics.usedPlannerFallback = true
+                return try await plannerDecision(
+                    transcript: transcript, snapshot: snapshot, screenImage: screenImage,
+                    screenImageFrameInPoints: screenImageFrameInPoints ?? context.screenImageFrameInPoints,
+                    context: context, prefetched: nil, draft: draft,
+                    metrics: &metrics, started: started, clock: clock
+                )
+            case .model, nil:
+                break
+            }
+        }
+
         // Something to play, named: the video search opens now and the loop presses the result (`PlayByName`).
-        if fast.route != .ignore, !fast.stop, fast.intent == nil,
+        if fast.route != .ignore, !fast.stop, fast.intent == nil, fieldTyping?.isCertain != true,
            let play = PlayByName.read(transcript, front: snapshot?.app, windowTitle: snapshot?.windowTitle),
            play.covers(fast.actions),
            play.namesTheKind || snapshot.map({ !play.isOnScreen($0) }) == true {
@@ -469,7 +498,8 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
                 provenance: Self.provenance(for: action, snapshot: snapshot, snapshotGeneration: generation)
             )]
         }
-        return decisionBatchBuilder.localSteps(transcript: transcript, snapshot: snapshot, snapshotGeneration: generation)
+        return dictationSteps(transcript, on: snapshot, generation: generation)
+            ?? decisionBatchBuilder.localSteps(transcript: transcript, snapshot: snapshot, snapshotGeneration: generation)
     }
 
     /// The search of a named site that comes before a second order ("pesquisa X no <site> e clica …"); nil for any
@@ -1464,6 +1494,7 @@ extension TurnRouterEngine: TurnRouter, EarlyRoundPlanning {
             guard transcript.mentionedApplications.isEmpty,
                   evaluate(partial: transcript, context: context).actions.isEmpty,
                   localScreenSteps(transcript, on: snapshot, generation: context.snapshotGeneration) == nil,
+                  !typesIntoAField(transcript, evaluate(partial: transcript, context: context), on: snapshot),
                   !snapshot.elements.isEmpty || SearchSites.webSearchPage(forUtterance: transcript.text) == nil else {
                 return .localRoute
             }

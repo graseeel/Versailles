@@ -514,6 +514,9 @@ public struct ActionStep: Hashable, Codable, Sendable {
     /// to replace or erase that text. Set by the loop from the request, never decoded: a planner or a stored
     /// journal cannot grant it. Without it the executor keeps the existing text (`ExistingTextProtection`).
     public var userAskedToReplaceText: Bool = false
+    /// For typing into a one-line field the person named: the new text takes the place of what the field holds. Set by the
+    /// router from the person's own words, never decoded, as above.
+    public var replacesFieldText: Bool = false
 
     private enum CodingKeys: String, CodingKey {
         case id, action, rationale, risk, origin, provenance

@@ -1012,6 +1012,9 @@ public struct CommandGrammar: Sendable {
 
     // MARK: - type
 
+    /// The most words typed as they are; more may be something to write.
+    static let longestDictation = 12
+
     private func typeAction(normalized: String, words: [String], originalRemainder: String?) -> CommandMatch? {
         let typeVerbs: Set<String> = ["digita", "digite", "escreve", "escreva", "type", "write"]
         guard let first = words.first, typeVerbs.contains(first) else { return nil }
@@ -1019,6 +1022,10 @@ public struct CommandGrammar: Sendable {
         // Named-field targeting ("digita X no campo de busca", "escreve '...' no campo de notas"):
         // the FastPath does not aim -> decision.
         if normalized.contains(" no campo") || normalized.contains(" em campo") || normalized.contains("into the field") {
+            return .decision(.unresolvedTarget)
+        }
+        // "na busca", "in the Name field": the place is never typed as if it were part of the text.
+        if let originalRemainder, FieldTypingRequest.read(originalRemainder)?.isCertain == true {
             return .decision(.unresolvedTarget)
         }
         // Long composed text ("escreve um e-mail para o chefe...") -> planner (§5).
@@ -1052,7 +1059,7 @@ public struct CommandGrammar: Sendable {
                 if NewItemRequest.requestedKind(in: tail) != nil || WrittenComposition.isComposition(tail) {
                     return .noMatch(.openEndedTask)
                 }
-                if lower.split(separator: " ").count <= 12 {
+                if lower.split(separator: " ").count <= Self.longestDictation {
                     return .local([.typeText(text: tail, into: nil)])
                 }
                 return .noMatch(.openEndedTask)

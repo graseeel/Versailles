@@ -1,11 +1,12 @@
 #!/bin/sh
 # Self-contained stub tests for scripts/release.sh (no network, no keychain, no
-# build, no signing). swift, xcrun, codesign, security, spctl, hdiutil and ditto
-# are fakes on PATH; the real scripts/package-app.sh assembles the bundle.
+# build, no signing). swift, xcrun, codesign, security, spctl, hdiutil, ditto and
+# xattr are fakes on PATH; the real scripts/package-app.sh assembles the bundle.
 # Tests:
 #   - a real run notarizes, staples and hashes, and publishes nothing
 #   - --dry-run sends nothing to Apple; --check changes nothing
 #   - Apple refusing the app or the disk image leaves no release file
+#   - the installer window goes into the image; a failure halfway unmounts it
 #   - missing notary profile, wrong identity, wrong version, outside library
 #   - a path under the home folder in the app, or a profile that lists devices, stops it
 #   - no certificate name, Team ID, e-mail or password reaches the log
@@ -169,14 +170,26 @@ EOF
 cat > "$STUBS/hdiutil" <<'EOF'
 #!/bin/sh
 printf 'hdiutil: %s\n' "$*" >> "$STUB_TRACE"
-source="" last=""
+verb=$1 source="" last=""
+[ "$verb" != "${STUB_HDIUTIL_FAILS:-none}" ] || exit 1
 while [ $# -gt 0 ]; do
-    [ "$1" = "-srcfolder" ] && source=$2
+    case "$1" in
+        -srcfolder) source=$2 ;;
+        -mountpoint) echo "$2" > "$STUB_TRACE.mounted" ;;
+    esac
     last=$1
     shift
 done
-ls "$source" > "$STUB_TRACE.dmg-contents"
-echo "disk image" > "$last"
+case "$verb" in
+    create)
+        ls -A "$source" > "$STUB_TRACE.dmg-contents"
+        cp "$source/.DS_Store" "$STUB_TRACE.ds-store"
+        cp "$source/.background/background.tiff" "$STUB_TRACE.background"
+        echo "disk image" > "$last"
+        ;;
+    detach) rm -f "$STUB_TRACE.mounted" ;;
+    convert) echo "disk image" > "$last" ;;
+esac
 EOF
 
 cat > "$STUBS/ditto" <<'EOF'
@@ -185,6 +198,12 @@ case "$1" in
     -c) for last; do :; done; echo zip > "$last" ;;
     *) cp -R "$1" "$2" ;;
 esac
+EOF
+
+cat > "$STUBS/xattr" <<'EOF'
+#!/bin/sh
+printf 'xattr: %s\n' "$*" >> "$STUB_TRACE"
+exit "${STUB_XATTR_STATUS:-0}"
 EOF
 
 chmod +x "$STUBS"/*
@@ -199,7 +218,7 @@ setup_case() {
     : > "$TRACE"
     export STUB_TRACE="$TRACE"
     unset STUB_REFUSE STUB_PROFILE_STATUS STUB_EXTRA_LIBRARY STUB_MINOS STUB_KEYCHAIN_IDENTITY STUB_XCODEBUILD_STATUS \
-        STUB_BINARY_TEXT VERSAILLES_PROVISION_PROFILE
+        STUB_BINARY_TEXT STUB_HDIUTIL_FAILS STUB_XATTR_STATUS VERSAILLES_PROVISION_PROFILE
 }
 
 # run_release <script> <args...>; sets RC, output in $LOG.
@@ -228,6 +247,13 @@ assert_eq "app and disk image submitted" "2" "$(submissions)"
 assert_eq "app and disk image stapled" "2" "$(grep -c '^xcrun: stapler staple' "$TRACE")"
 assert_true "disk image assessed" has "spctl: --assess --verbose=4 --type open" "$TRACE"
 assert_true "Applications shortcut in the image" has "Applications" "$TRACE.dmg-contents"
+assert_true "disk icon in the image" has ".VolumeIcon.icns" "$TRACE.dmg-contents"
+assert_true "window layout in the image" cmp -s "$ROOT/Resources/DiskImage/DS_Store" "$TRACE.ds-store"
+assert_true "window background in the image" cmp -s "$ROOT/Resources/DiskImage/background.tiff" "$TRACE.background"
+assert_true "disk icon switched on" has "xattr: -wx com.apple.FinderInfo 000000000000000004" "$TRACE"
+assert_true "mounted without opening a window" has "-nobrowse -noautoopen" "$TRACE"
+assert_true "unmounted at the end" test ! -e "$TRACE.mounted"
+assert_true "still HFS+ and compressed" sh -c 'grep -q "create .*-fs HFS+" "$1" && grep -q "convert .*-format UDZO" "$1"' _ "$TRACE"
 assert_true "LICENSE in the app" cmp -s "$ROOT/LICENSE" "$OUT/build/Versailles.app/Contents/Resources/LICENSE"
 assert_true "NOTICE in the app" cmp -s "$ROOT/NOTICE" "$OUT/build/Versailles.app/Contents/Resources/NOTICE"
 assert_true "debug paths stripped" has "xcrun: strip -S" "$TRACE"
@@ -339,6 +365,36 @@ run_release --version 0.1.0
 assert_eq "exit code" "1" "$RC"
 assert_true "no release file" no_release_file
 
+echo "Test 8b: a disk image that fails halfway is unmounted and leaves no file"
+setup_case icon_fails
+export STUB_XATTR_STATUS=1
+run_release --version 0.1.0
+assert_eq "exit code" "1" "$RC"
+assert_true "says why" has "could not set the disk icon" "$LOG"
+assert_true "unmounted" test ! -e "$TRACE.mounted"
+assert_true "no release file" no_release_file
+for verb in create attach convert; do
+    setup_case "hdiutil_$verb"
+    export STUB_HDIUTIL_FAILS=$verb
+    run_release --version 0.1.0
+    assert_eq "$verb fails: exit code" "1" "$RC"
+    assert_true "$verb fails: nothing left mounted" test ! -e "$TRACE.mounted"
+    assert_true "$verb fails: no release file" no_release_file
+done
+
+echo "Test 8c: the window layout that is in the repository"
+LAYOUT="$ROOT/Resources/DiskImage/DS_Store"
+TIFF="$ROOT/Resources/DiskImage/background.tiff"
+binary_has() { LC_ALL=C grep -aF -- "$1" "$2" >/dev/null; }
+binary_lacks() { ! binary_has "$1" "$2"; }
+assert_true "points at the background" binary_has "/.background/background.tiff" "$LAYOUT"
+# With this record, Finder in macOS 26.2 and later shows no background at all.
+assert_true "has no pBBk record" binary_lacks "pBBk" "$LAYOUT"
+assert_true "no path from the Mac that made it" binary_lacks "/Users/" "$LAYOUT"
+assert_true "no path in the background" binary_lacks "/Users/" "$TIFF"
+assert_eq "1x and 2x in one file" "2" "$(tiffutil -info "$TIFF" 2>/dev/null | grep -c 'Image Width: \(660\|1320\) ')"
+assert_true "background up to 500 KB" test "$(wc -c < "$TIFF")" -le 512000
+
 echo "Test 9: wrong version"
 setup_case bad_version
 for bad in "" "0.1" "v0.1.0" "0.1.0-beta" '0.1.0; touch x'; do
@@ -350,7 +406,7 @@ setup_case plist_mismatch
 FAKE_ROOT="$CASE_DIR/repo"
 mkdir -p "$FAKE_ROOT/scripts"
 cp -R "$ROOT/Resources" "$ROOT/LICENSE" "$ROOT/NOTICE" "$FAKE_ROOT/"
-cp "$RELEASE_SCRIPT" "$FAKE_ROOT/scripts/"
+cp -R "$RELEASE_SCRIPT" "$ROOT/scripts/dmg" "$FAKE_ROOT/scripts/"
 sed 's/ShortVersionString ${VERSAILLES_VERSION}/ShortVersionString 9.9.9/' \
     "$ROOT/scripts/package-app.sh" > "$FAKE_ROOT/scripts/package-app.sh"
 run_script "$FAKE_ROOT/scripts/release.sh" --version 0.1.0

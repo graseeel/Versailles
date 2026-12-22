@@ -176,7 +176,7 @@ profile_names_no_device() {
 }
 
 check_prerequisites() {
-    for tool in swift xcrun codesign security spctl hdiutil ditto shasum plutil; do
+    for tool in swift xcrun codesign security spctl hdiutil ditto shasum plutil xattr; do
         if command -v "$tool" >/dev/null 2>&1; then found=0; else found=1; fi
         report "$found" "tool $tool" "Install Xcode or the Command Line Tools."
     done
@@ -333,7 +333,7 @@ main() {
     name="Versailles-$VERSION"
     WORK="$RELEASE_DIR/work"
     rm -rf "$WORK"
-    mkdir -p "$WORK/dmg" "$out"
+    mkdir -p "$WORK" "$out"
     # A failed run must not leave an older file that looks like this release.
     rm -f "$out/$name.dmg" "$out/$name.dmg.sha256"
 
@@ -358,11 +358,8 @@ main() {
     fi
 
     step "Creating $name.dmg..."
-    ditto "$app" "$WORK/dmg/$APP_NAME" || fail "could not copy the app"
-    ln -s /Applications "$WORK/dmg/Applications"
     dmg="$WORK/$name.dmg"
-    hdiutil create -volname "Versailles" -srcfolder "$WORK/dmg" -fs HFS+ -format UDZO -ov "$dmg" ||
-        fail "could not create the disk image"
+    sh "$ROOT/scripts/dmg/make-dmg.sh" "$app" "$dmg" || fail "could not create the disk image"
     codesign --force --sign "$SIGN_IDENTITY" --timestamp "$dmg" || fail "could not sign the disk image"
     codesign --verify --strict "$dmg" || fail "the disk image signature does not verify"
 

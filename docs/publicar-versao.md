@@ -67,10 +67,31 @@ segurança. O `scripts/release.sh` não publica nada: a publicação é o últim
    Outra pasta: `VERSAILLES_RELEASE_DIR`.
 5. **Teste como quem baixou**, de preferência em outro Mac ou em um usuário novo. Baixe o
    arquivo pelo navegador (só assim o macOS aplica a quarentena), abra o dmg, arraste para
-   Aplicativos, abra, conceda as permissões e faça um pedido. Teste também em um macOS 14,
+   Aplicativos, abra, conceda as permissões e faça um pedido. Confira a janela do instalador
+   no modo claro e no escuro: fundo, posição dos ícones e nomes legíveis. Teste também em um macOS 14,
    se houver.
 6. Publique com o comando que o script mostra no fim. Ele cria um **rascunho** no GitHub:
    confira o texto e os dois arquivos e só então clique em publicar.
+
+## A janela do instalador
+
+O `.dmg` abre numa janela com fundo próprio e o ícone do app no disco. Tudo já vai pronto no
+repositório; gerar uma versão não abre o Finder nem pede instalação de nada.
+
+- `Resources/DiskImage/background.tiff`: o fundo, em 1x e 2x. Sai de
+  `scripts/dmg/draw-background.swift`.
+- `Resources/DiskImage/DS_Store`: tamanho da janela, posição dos ícones e fundo. Sai de
+  `scripts/dmg/make-ds-store.py`, que precisa dos pacotes `ds_store` e `mac_alias` num venv.
+- `scripts/dmg/make-dmg.sh`: monta a imagem. O `release.sh` o chama; sozinho, serve para ver
+  a janela sem assinar nada:
+
+  ```sh
+  scripts/dmg/make-dmg.sh <pasta>/Versailles.app teste.dmg
+  ```
+
+Para mudar o desenho, siga as instruções no começo de cada arquivo. As posições dos ícones
+estão nos dois geradores e precisam bater. O nome embaixo de cada ícone é do Finder, que
+o escreve em preto quando há imagem de fundo: deixe claro o que fica atrás dele.
 
 ## Se algo falhar
 
@@ -78,6 +99,8 @@ segurança. O `scripts/release.sh` não publica nada: a publicação é o últim
   o motivo. Nenhum `.dmg` fica em `dist/`.
 - **"library not inside the app":** o executável depende de uma biblioteca que só existe
   no Mac de quem compilou. O app quebraria ao abrir em outro Mac.
+- **"could not create the disk image":** o motivo aparece logo acima. O script desmonta o que
+  montou, mesmo quando falha.
 - **`--check` acusa o perfil de notarização:** sem rede o teste também falha.
 - **`--check` acusa o perfil de provisionamento:** o de `VERSAILLES_PROVISION_PROFILE` lista
   aparelhos (é de desenvolvimento) ou não pôde ser lido. Ele iria dentro do app: use um de

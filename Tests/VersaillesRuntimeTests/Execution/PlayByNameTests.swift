@@ -218,11 +218,135 @@ struct PlayByNameChoiceTests {
         #expect(request.showsResults(page) == counts)
     }
 
-    @Test func resultsThatStayAndNeverMatchAreAllThereIs() {
+    @Test func resultsThatStayAndCannotBeTakenAreAllThereIs() {
         var watch = PlayByName.Watch(request)
-        let page = Results.results(["Como tocar piano em casa 3 minutos", "Receita de bolo simples 5 minutos"])
+        // No length anywhere: nothing says these are videos.
+        let page = Results.page(["Como tocar piano em casa", "Receita de bolo simples"])
+            .titled("Easy On Me da Adele - YouTube")
         for _ in 1..<PlayByName.Watch.settledReadings { #expect(watch.read(page) == .waiting) }
         #expect(watch.read(page) == .none)
+    }
+}
+
+private extension AccessibilitySnapshot {
+    func titled(_ title: String) -> AccessibilitySnapshot {
+        var copy = self
+        copy.windowTitle = title
+        return copy
+    }
+
+    func adding(_ element: ScreenElement) -> AccessibilitySnapshot {
+        var copy = self
+        copy.elements.append(element)
+        return copy
+    }
+}
+
+/// A name heard wrong: the site corrects the spelling and no title carries the words.
+@Suite("Play by name: the first result when no title has the name")
+struct PlayByNameFirstResultTests {
+    private let request = PlayByName.read(typed("coloca a música Easy On Me da Adele"), front: browser)!
+    private let titles = ["Banda Tal - Outra Canção (Oficial) 4 minutos e 2 segundos", "Banda Tal - Lado B 3 minutos"]
+
+    private func note(_ text: String, y: Double, x: Double = 690) -> ScreenElement {
+        Results.element("note", .staticText, text, Rect(x: x, y: y, width: 200, height: 18))
+    }
+
+    @Test func isTakenOnTheSecondEqualReading() {
+        var watch = PlayByName.Watch(request)
+        #expect(watch.read(Results.results(titles)) == .waiting)
+        guard case let .first(element) = watch.read(Results.results(titles)) else {
+            Issue.record("not taken on the second equal reading")
+            return
+        }
+        #expect(element.id.rawValue == "a0")
+    }
+
+    @Test func aTitleWithTheNameStillWins() {
+        var watch = PlayByName.Watch(request)
+        let page = Results.results(titles + ["Adele - Easy On Me 3 minutos e 45 segundos"])
+        #expect(watch.read(page) == .waiting)
+        guard case let .chosen(element) = watch.read(page) else {
+            Issue.record("the title with the name was not chosen")
+            return
+        }
+        #expect(element.id.rawValue == "a2")
+    }
+
+    /// The rest of the page keeps loading; its first result does not move.
+    @Test func aPageThatKeepsGrowingIsNotAwaitedForever() {
+        var watch = PlayByName.Watch(request)
+        #expect(watch.read(Results.results(Array(titles.prefix(1)))) == .waiting)
+        #expect(watch.read(Results.results(titles)) == .waiting)
+        guard case .first = watch.read(Results.results(titles + ["Banda Tal - Terceira 2 minutos"])) else {
+            Issue.record("not taken on the third reading with the same first result")
+            return
+        }
+    }
+
+    @Test func aFirstResultThatChangesStartsOver() {
+        var watch = PlayByName.Watch(request)
+        #expect(watch.read(Results.results(titles)) == .waiting)
+        #expect(watch.read(Results.results(titles.reversed())) == .waiting)
+        guard case .first = watch.read(Results.results(titles.reversed())) else {
+            Issue.record("not taken once the same twice")
+            return
+        }
+    }
+
+    @Test(arguments: ["Patrocinado", "Sponsored"])
+    func anAdIsSkipped(_ mark: String) {
+        let page = Results.results(titles).adding(note(mark, y: 245))
+        #expect(request.firstResult(on: page)?.id.rawValue == "a1")
+    }
+
+    @Test func aShortIsSkipped() {
+        #expect(request.firstResult(on: Results.results(["Banda Tal #shorts 40 segundos"] + titles))?.id.rawValue == "a1")
+        let page = Results.results(titles).adding(note("Shorts", y: 245))
+        #expect(request.firstResult(on: page)?.id.rawValue == "a1")
+    }
+
+    @Test(arguments: ["Mix Banda Tal", "Banda Tal playlist completa 50 minutos", "Canal Banda Tal 3 minutos"])
+    func aListOrAChannelIsSkipped(_ other: String) {
+        #expect(request.firstResult(on: Results.results([other] + titles))?.id.rawValue == "a1")
+    }
+
+    @Test func aListAskedForIsTaken() {
+        let asked = PlayByName.read(typed("coloca a música playlist de rock antigo"), front: browser)!
+        let page = Results.results(["Clássicos playlist completa 50 minutos"] + titles)
+        #expect(asked.firstResult(on: page)?.id.rawValue == "a0")
+    }
+
+    @Test(arguments: ["As pessoas também assistiram", "People also watched", "Para você", "Latest from Banda Tal"])
+    func whatIsUnderAnotherBlockIsLeftToTheModel(_ heading: String) {
+        let page = Results.results(titles).adding(note(heading, y: 180))
+        #expect(request.firstResult(on: page) == nil)
+    }
+
+    @Test func aPictureWithNoLengthIsNoResult() {
+        #expect(request.firstResult(on: Results.page(["Banda Tal ao vivo em algum lugar", "Outra coisa qualquer"])) == nil)
+    }
+
+    @Test func aPageThatIsNotTheseResultsIsNeverTaken() {
+        var watch = PlayByName.Watch(request)
+        for _ in 0..<6 { #expect(watch.read(Results.results(titles).titled("Início - YouTube")) == .waiting) }
+        #expect(watch.miss == .title)
+    }
+
+    @Test(arguments: [
+        ("Banda Tal - Outra (Oficial) 4 minutos e 2 segundos", "Banda Tal - Outra (Oficial)"),
+        ("Banda Tal – Outra, 1 hour, 3 minutes and 2 seconds", "Banda Tal – Outra"),
+        ("5 minutos de silêncio", "5 minutos de silêncio"), ("Duas\nlinhas", "Duas linhas"),
+    ])
+    func theTitleShownHasNoLengthAndOneLine(_ said: String, _ shown: String) {
+        let link = Results.element("a", .link, said, Rect(x: 0, y: 0, width: 10, height: 10))
+        #expect(PlayByName.shownTitle(link) == shown)
+    }
+
+    @Test func thePillSaysItInBothLanguages() {
+        #expect(SpokenMessages.playing(title: "Outra", preferredLanguages: ["pt-BR"]) == "Tocando: Outra")
+        #expect(SpokenMessages.playing(title: "Outra", preferredLanguages: ["en-US"]) == "Playing: Outra")
+        #expect(SpokenMessages.playing(title: String(repeating: "a", count: 300), preferredLanguages: ["en"]).count < 75)
     }
 }
 

@@ -143,10 +143,13 @@ struct TextModelWaitClock: Sendable {
     var now: @Sendable () -> ContinuousClock.Instant
     /// Returns at `deadline`, or throws `CancellationError` when the task is cancelled first.
     var sleep: @Sendable (ContinuousClock.Instant) async throws -> Void
+    /// The same for something the eye follows, which the system may not put off. Nil: `sleep`.
+    var sleepOnTime: (@Sendable (ContinuousClock.Instant) async throws -> Void)? = nil
 
     static let continuous = TextModelWaitClock(
         now: { ContinuousClock.now },
-        sleep: { try await Task.sleep(until: $0, clock: .continuous) }
+        sleep: { try await Task.sleep(until: $0, clock: .continuous) },
+        sleepOnTime: { try await Task.sleep(until: $0, tolerance: .milliseconds(2), clock: .continuous) }
     )
 }
 

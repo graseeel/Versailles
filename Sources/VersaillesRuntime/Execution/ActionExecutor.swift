@@ -58,6 +58,8 @@ public struct ActionExecutionResult: Hashable, Sendable {
     public var inputLevel: InputLevel?
     /// The windows over a target that they hide whole, which had no other way to be pressed: empty otherwise.
     public var hiddenBehind: [Rect] = []
+    /// Where the wheel turned, over an area checked to be there; nil for anything else.
+    public var wheelPoint: Point?
 
     /// Refused before anything reached the screen: it is as it was, and nothing on it is waited for.
     public var wasRefusedUntouched: Bool {
@@ -175,6 +177,7 @@ private struct StepExecutionMetadata: Sendable {
     var targetChanged = false
     var inputLevel: InputLevel?
     var hiddenBehind: [Rect] = []
+    var wheelPoint: Point?
 }
 
 private actor StepMetadataTracker {
@@ -204,6 +207,10 @@ private actor StepMetadataTracker {
     /// Only while nothing has been applied: after that, deciding the request again would repeat it.
     func markTargetChanged() {
         if !metadata.effectApplied { metadata.targetChanged = true }
+    }
+
+    func turnedWheel(at point: Point) {
+        metadata.wheelPoint = point
     }
 
     func hidden(behind windows: [Rect]) {
@@ -512,6 +519,18 @@ public struct ActionExecutor: Sendable {
 
     public func pointerGone() async { await trail.end() }
 
+    public var glidesScrolls: Bool { true }
+
+    public func glide(dx: Double, dy: Double, at point: Point, in app: AppRef, checksWindow: Bool) async -> Bool {
+        if checksWindow, await accessibility.windowInFront(of: app, at: point) == nil { return false }
+        guard !Task.isCancelled else { return false }
+        return (try? await input.execute(.scroll(at: point, dx: dx, dy: dy))) != nil
+    }
+
+    public func wheelReaches(_ area: ScreenElement, at point: Point) async -> Bool {
+        (try? await accessibility.pin(area, at: point)) != nil
+    }
+
     private func run(
         _ step: ActionStep,
         approvedTarget: ScreenElement?,
@@ -698,6 +717,7 @@ public struct ActionExecutor: Sendable {
             writtenField: outcome == .success ? metadata.writtenField : nil
         )
         result.hiddenBehind = metadata.hiddenBehind
+        result.wheelPoint = metadata.wheelPoint
         result.openedApplicationWasRunning = metadata.openedApplicationWasRunning
         return result
     }
@@ -1121,6 +1141,7 @@ public struct ActionExecutor: Sendable {
         try Task.checkCancellation()
         await context.tracker.use(.mouse)
         try await input.execute(primitive(point))
+        if element != nil, case .scroll = primitive(point) { await context.tracker.turnedWheel(at: point) }
         return live
     }
 

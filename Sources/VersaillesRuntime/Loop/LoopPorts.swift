@@ -527,6 +527,13 @@ public protocol StepExecutor: Sendable {
     func pointerGone() async
     /// Where the pointer is and what the screens show, to choose where a scroll goes.
     func pointerSurroundings() async -> PointerSurroundings
+    /// Whether a continuous scroll goes on by `glide` after a first whole step.
+    var glidesScrolls: Bool { get }
+    /// One more small turn of the wheel where the last whole step turned it. `checksWindow`: only while the window of
+    /// `app` is still the one there. False when nothing was sent.
+    func glide(dx: Double, dy: Double, at point: Point, in app: AppRef, checksWindow: Bool) async -> Bool
+    /// Whether the wheel at `point` still reaches `area`: the check of a whole step, with nothing sent.
+    func wheelReaches(_ area: ScreenElement, at point: Point) async -> Bool
     func resetInterruptState() async
     func stopMonitoring()
 }
@@ -589,6 +596,11 @@ public extension StepExecutor {
     func pointerGone() async {}
 
     func pointerSurroundings() async -> PointerSurroundings { PointerSurroundings() }
+
+    /// Default for executors that only run whole steps.
+    var glidesScrolls: Bool { false }
+    func glide(dx: Double, dy: Double, at point: Point, in app: AppRef, checksWindow: Bool) async -> Bool { false }
+    func wheelReaches(_ area: ScreenElement, at point: Point) async -> Bool { false }
 }
 
 extension ActionExecutor: StepExecutor {}

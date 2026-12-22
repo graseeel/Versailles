@@ -2,7 +2,8 @@ import Foundation
 import VersaillesCore
 
 /// "coloca a música Easy On Me da Adele": something to play, named. The video search of the site table is opened and
-/// the result that carries the name is pressed, with no model. Anything less clear is the model's.
+/// the result that carries the name is pressed, or the first real one when none does (a name heard wrong, which the site
+/// already searched with its spelling corrected), with no model. Anything less clear is the model's.
 struct PlayByName: Equatable {
     /// What is searched, in the person's own words.
     let query: String
@@ -151,6 +152,65 @@ struct PlayByName: Equatable {
         return best.element
     }
 
+    /// The first result of the search itself, for a name no title carries: something with a length of its own, in the
+    /// main column of the page. Never an ad, a short, a channel, a list (unless asked for), nor anything under the
+    /// heading of another block. Nil when that is not clear: the model chooses.
+    func firstResult(on snapshot: AccessibilitySnapshot) -> ScreenElement? {
+        let timed = OrdinalTargeting.timedTitles(in: snapshot)
+        let items = OrdinalTargeting.readingOrder(timed.isEmpty ? OrdinalTargeting.mediaItems(in: snapshot) : timed)
+        guard let left = OrdinalTargeting.columns(items).max(by: { $0.count < $1.count })?.first?.frame.minX else { return nil }
+        let ads = OrdinalTargeting.advertisementIndexes(in: items, snapshot: snapshot)
+        let owned = OrdinalTargeting.owned(by: items, snapshot: snapshot)
+        let terms = Set(Self.terms(query))
+        let first = items.indices.first { index in
+            let item = items[index]
+            return !ads.contains(index) && item.title != nil && abs(item.frame.minX - left) <= 24
+                && !isCollection(item.text, terms: terms)
+                && !isShort(item.text, beside: owned[index] ?? [])
+                && OrdinalTargeting.hasDuration(item, in: items, snapshot: snapshot)
+                // Side by side with another one: a shelf of the page, not its list.
+                && !items.contains { $0.element.id != item.element.id && OrdinalTargeting.sameRow($0.frame, item.frame) }
+        }
+        guard let first, !isUnderAnotherBlock(items[first], in: items, snapshot: snapshot),
+              // A tree cut short may lack the mark of an ad, unless something after this item was read.
+              !snapshot.truncated || items.contains(where: { $0.index > items[first].index }) else { return nil }
+        return items[first].element
+    }
+
+    /// Marked as a short by its own words or by a line of its own beside it.
+    private func isShort(_ title: String, beside elements: [ScreenElement]) -> Bool {
+        if !Self.shortMarks.isDisjoint(with: Self.allWords(title)) { return true }
+        return elements.contains { element in
+            let words = Self.allWords(LocalTargetWords.visibleText(element) ?? element.value ?? "")
+            return words.count <= 4 && !Self.shortMarks.isDisjoint(with: words)
+        }
+    }
+
+    /// Whether the nearest heading above the item, in its column, opens a block that is not what was searched ("people
+    /// also watched", "for you", "latest from …").
+    private func isUnderAnotherBlock(
+        _ item: OrdinalTargeting.Candidate, in items: [OrdinalTargeting.Candidate], snapshot: AccessibilitySnapshot
+    ) -> Bool {
+        if OrdinalTargeting.hasAsideBlock(above: item, in: items, snapshot: snapshot) { return true }
+        return snapshot.elements.contains { element in
+            guard let frame = element.frame, frame.minY < item.frame.minY,
+                  frame.maxX > item.extent.minX, frame.minX < item.extent.maxX,
+                  [.staticText, .other].contains(element.role) else { return false }
+            let line = Self.spoken(LocalTargetWords.visibleText(element) ?? element.value ?? "")
+            return Self.otherBlocks.contains { line.hasPrefix(" " + $0 + " ") }
+        }
+    }
+
+    /// The words of a result for the pill: its title without the length read after it, on one line.
+    static func shownTitle(_ element: ScreenElement) -> String {
+        let text = (LocalTargetWords.visibleText(element) ?? "")
+            .components(separatedBy: .controlCharacters).joined(separator: " ")
+            .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        guard OrdinalTargeting.endsWithLength(text),
+              let length = text.range(of: writtenLength, options: [.regularExpression, .caseInsensitive]) else { return text }
+        return String(text[..<length.lowerBound])
+    }
+
     /// A karaoke, cover or live version, by what its title says, when the name asked for does not say so.
     private func isOtherVersion(_ title: String) -> Bool {
         let text = Self.spoken(title), asked = Self.spoken(query)
@@ -199,7 +259,9 @@ struct PlayByName: Equatable {
         enum Reading: Equatable {
             case waiting
             case chosen(ScreenElement)
-            /// The results are there, the same for a while, and none is what was asked.
+            /// No title carries the name: the first result of the search.
+            case first(ScreenElement)
+            /// The results are there, the same for a while, and none can be taken.
             case none
         }
 
@@ -211,18 +273,25 @@ struct PlayByName: Equatable {
 
         /// Readings with the same results and none of them the one asked, before they are taken as all there is.
         static let settledReadings = 4
+        /// Readings in a row with the same results before the first of them is taken.
+        static let equalReadings = 2
+        /// Readings in a row with the same first result, on a page whose others keep changing, before it is taken.
+        static let sameFirstReadings = 3
 
         let request: PlayByName
         private(set) var miss = Miss.empty
         private var last: String?
         private var others: [String] = []
         private var same = 0
+        private var firstLabel: String?
+        private var sameFirst = 0
 
         init(_ request: PlayByName) { self.request = request }
 
         mutating func read(_ snapshot: AccessibilitySnapshot) -> Reading {
             guard request.showsResults(snapshot) else {
                 (last, others, same) = (nil, [], 0)
+                (firstLabel, sameFirst) = (nil, 0)
                 miss = .title
                 return .waiting
             }
@@ -232,8 +301,16 @@ struct PlayByName: Equatable {
                 miss = shown.isEmpty ? .empty : .nomatch
                 same = shown == others ? same + 1 : 1
                 others = shown
+                let first = request.firstResult(on: snapshot)
+                let label = first.map(PlayByName.shownTitle)
+                sameFirst = label != nil && label == firstLabel ? sameFirst + 1 : 1
+                firstLabel = label
+                if let first, same >= Self.equalReadings && sameFirst >= Self.equalReadings || sameFirst >= Self.sameFirstReadings {
+                    return .first(first)
+                }
                 return !shown.isEmpty && same >= Self.settledReadings ? .none : .waiting
             }
+            (firstLabel, sameFirst) = (nil, 0)
             let label = found.title ?? found.label ?? ""
             defer { last = label }
             miss = .moving
@@ -279,6 +356,17 @@ struct PlayByName: Equatable {
         let part = "[0-9]+ (?:hora|horas|minuto|minutos|segundo|segundos|hour|hours|minute|minutes|second|seconds)"
         return "^" + part + "(?: (?:e |and )?" + part + ")*$"
     }()
+    /// The same at the end of a title as it is written, with what parts it from the title.
+    private static let writtenLength: String = {
+        let part = #"[0-9]+\s+(?:horas?|minutos?|segundos?|hours?|minutes?|seconds?)"#
+        return #"[\s,;:.\-–—|(]*\b"# + part + #"(?:,?\s+(?:e\s+|and\s+)?"# + part + #")*[\s.)]*$"#
+    }()
+    private static let shortMarks: Set<String> = ["shorts"]
+    private static let otherBlocks = [
+        "as pessoas tambem", "pessoas tambem", "people also", "para voce", "for you", "ultimos de", "ultimos videos de",
+        "latest from", "recomendados", "recomendado", "recommended", "relacionados", "related", "videos relacionados",
+        "ja assistidos", "previously watched", "outras pessoas",
+    ]
     private static let collectionWords: Set<String> = ["mix", "playlist", "canal", "channel"]
     private static let fillers: Set<String> = ["o", "a", "os", "as", "de", "da", "do", "the", "of", "e", "and"]
 

@@ -6,11 +6,24 @@ import VersaillesCore
 ///
 /// The loop ends on the first of: a stop phrase heard by the stop-only microphone, that microphone lost for good,
 /// the kill switch (Esc, the person's own mouse or keyboard), the screen left unchanged by `unchangedStepsToStop`
-/// steps in a row (the end of the page), or `timeLimit`. "role para cima" / "desce" heard by the same microphone turns a scroll round
-/// without ending it (`turned(up:)`).
+/// steps, or readings of a glide, in a row (the end of the page), or `timeLimit`.
+/// "role para cima" / "desce" heard by the same microphone turns a scroll round without ending it (`turned(up:)`).
 public struct ContinuousActionRequest: Hashable, Sendable {
     /// Distance of one scroll step, in points. As in the grammar, a negative `dy` scrolls down.
     public static let scrollStepDistance: Double = 300
+    /// A glide: small turns of the wheel at a steady pace, 30 a second, at the speed the separate steps had.
+    public static let glideInterval: Duration = .nanoseconds(33_333_333)
+    /// Points a second.
+    static let glideSpeed: Double = 330
+    /// The most one turn of the wheel makes up for when it comes late, so that a stall never ends in a jump.
+    static let glideStepLimit: Double = 66
+    /// Between two short readings of the screen during a glide: whether it still moves and may still be scrolled.
+    static let glideReadingInterval: Duration = .seconds(1)
+    /// With no reading that said so for this long, the wheel stops until one does.
+    static let glideReadingLimit: Duration = .seconds(3)
+    /// Turns of the wheel between two looks at which window is under it: about four a second.
+    static let glideTurnsPerWindowCheck = 8
+
     /// Pause between two steps.
     public static let defaultStepInterval: Duration = .milliseconds(500)
     /// The longest a loop runs, and the longest the stop-only microphone stays open.
@@ -71,6 +84,9 @@ public enum ContinuousStopReason: String, Hashable, Sendable, CaseIterable {
 public enum ContinuousStepOutcome: Hashable, Sendable {
     /// The step ran; `screenChanged` says whether the screen after it differs from the one before.
     case done(screenChanged: Bool)
+    /// A small turn of the wheel in a glide: the next one comes at `glideInterval`. `screenChanged` only when a reading
+    /// ended since the last one.
+    case gliding(screenChanged: Bool?)
     /// The step did not run or did not finish (refused, failed, interrupted): the loop ends.
     case stopped
 }
@@ -132,6 +148,14 @@ extension SpokenMessages {
     /// The pill while a continuous scroll runs and no microphone could open: one Esc stops it.
     public static func continuousScrollingUnheard(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
         isPortuguese(preferredLanguages) ? "Rolando… aperte Esc para parar" : "Scrolling… press Esc to stop"
+    }
+
+    /// The continuous scroll came to where the page ends, or begins.
+    public static func continuousScrollEnded(
+        up: Bool, preferredLanguages: [String] = Locale.preferredLanguages
+    ) -> String {
+        if isPortuguese(preferredLanguages) { return up ? "Cheguei ao topo da página" : "Cheguei ao fim da página" }
+        return up ? "Reached the top of the page" : "Reached the end of the page"
     }
 
     /// The scroll ended because the microphone that waits for "pare" stopped hearing.
@@ -226,6 +250,7 @@ struct ContinuousActionRunner: Sendable {
     ) async -> ContinuousStopReason {
         var unchangedInARow = 0
         var lastAction = request.action
+        var lastTurn: ContinuousClock.Instant?
         while true {
             if Task.isCancelled { return .interrupted }
             if clock.now() >= deadline { return .timeLimit }
@@ -233,13 +258,28 @@ struct ContinuousActionRunner: Sendable {
             // A turned scroll starts over from where the page is: the end of the page it left is no end now.
             if action != lastAction { unchangedInARow = 0 }
             lastAction = action
+            let began = clock.now()
             switch await step(action) {
             case .stopped:
                 return Task.isCancelled ? .interrupted : .stepFailed
+            case let .gliding(screenChanged):
+                if let screenChanged { unchangedInARow = screenChanged ? 0 : unchangedInARow + 1 }
+                if unchangedInARow >= request.unchangedStepsToStop { return .endOfContent }
+                // Counted from when this turn was due, so that the pace does not drift; from now after a stall.
+                let due = (lastTurn ?? began).advanced(by: ContinuousActionRequest.glideInterval)
+                let next = max(due, clock.now())
+                lastTurn = next
+                do {
+                    try await (clock.sleepOnTime ?? clock.sleep)(min(next, deadline))
+                } catch {
+                    return .interrupted
+                }
+                continue
             case let .done(screenChanged):
                 unchangedInARow = screenChanged ? 0 : unchangedInARow + 1
                 if unchangedInARow >= request.unchangedStepsToStop { return .endOfContent }
             }
+            lastTurn = nil
             let next = clock.now().advanced(by: request.stepInterval)
             do {
                 try await clock.sleep(next < deadline ? next : deadline)
@@ -263,5 +303,45 @@ private actor CurrentContinuousAction {
         guard action != self.action else { return false }
         self.action = action
         return true
+    }
+}
+
+/// A continuous scroll as the eye follows it: small turns of the wheel at a steady pace, and what the last whole step
+/// and the last reading approved.
+struct ContinuousGlide {
+    struct Wheel {
+        var point: Point
+        var app: AppRef
+    }
+
+    /// Where the wheel turns and in which application; nil when a whole step has to say so (again).
+    var wheel: Wheel?
+    var lastTurnAt: ContinuousClock.Instant
+    /// When the last reading ended, and when one last let the wheel turn.
+    var readAt: ContinuousClock.Instant
+    var approvedAt: ContinuousClock.Instant
+    var turns = 0
+    var reading: Task<Void, Never>?
+    var readingFailed = false
+    var lastReading: ObservationUpdate?
+    /// What the last reading said, until the loop is told.
+    var changed: Bool?
+    /// Points due and not turned yet: the wheel takes whole ones.
+    private var owed: Double = 0
+
+    init(startedAt now: ContinuousClock.Instant) {
+        // The first turn is as long as any other.
+        lastTurnAt = now - ContinuousActionRequest.glideInterval
+        readAt = now
+        approvedAt = now
+    }
+
+    /// The whole points due by `now`, at most `glideStepLimit`: what a stall left behind is given up.
+    mutating func distance(at now: ContinuousClock.Instant) -> Double {
+        owed += lastTurnAt.duration(to: now) / .seconds(1) * ContinuousActionRequest.glideSpeed
+        lastTurnAt = now
+        let points = min(owed.rounded(), ContinuousActionRequest.glideStepLimit)
+        owed = owed > ContinuousActionRequest.glideStepLimit ? 0 : owed - points
+        return max(0, points)
     }
 }

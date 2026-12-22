@@ -288,6 +288,8 @@ public actor SessionCoordinator {
     private var continuousRunGeneration: UInt64?
     /// The area the running loop scrolls, chosen at its first step and kept while it exists.
     private var continuousScrollAnchor: ScrollAnchor?
+    /// The glide of the loop running now (`ContinuousGlide`).
+    private var continuousGlide: ContinuousGlide?
     /// Where the last click of a request landed: a narrow list it was in is the one to scroll.
     private var lastClickPoint: Point?
     /// The last scroll that ran, in any turn, and when (on `timeSource`): "mais" right after it scrolls again
@@ -2580,7 +2582,7 @@ public actor SessionCoordinator {
 
     // MARK: - Play by name
 
-    /// Opens the video search, presses the result that carries the name and waits for the sound (`PlayByName`), with
+    /// Opens the video search, presses the result that carries the name, or else the first one, and waits for the sound (`PlayByName`), with
     /// no model. What is not clear goes to the planner with the page already open. Every wait ends with the turn.
     private func playNamed(
         _ play: PlayByName, opening: ActionStep, transcript: Transcript,
@@ -2595,6 +2597,7 @@ public actor SessionCoordinator {
         }
 
         var watch = PlayByName.Watch(play)
+        var byName = true
         let ceiling = min(turnDeadline, timeSource.now().advanced(by: PlayByName.resultsWait))
         var chosen: ScreenElement?
         var readings = 0
@@ -2605,6 +2608,9 @@ public actor SessionCoordinator {
                 switch watch.read(update.snapshot) {
                 case let .chosen(element):
                     chosen = element
+                    break watching
+                case let .first(element):
+                    (chosen, byName) = (element, false)
                     break watching
                 case .none:
                     break watching
@@ -2618,7 +2624,7 @@ public actor SessionCoordinator {
         }
         guard canContinueGeneration(generation) else { return }
         let why = chosen == nil ? " reason=\(watch.miss.rawValue)" : ""
-        diagnose("play by name chosen=\(chosen == nil ? "no" : "yes") readings=\(readings)\(why)")
+        diagnose("play by name chosen=\(chosen == nil ? "no" : byName ? "yes" : "first") readings=\(readings)\(why)")
         guard let chosen else {
             await handOffToPlanner(transcript: transcript, turnDeadline: turnDeadline, executedSteps: &executedSteps,
                                    generation: generation, note: PlayByName.resultsNote)
@@ -2670,6 +2676,12 @@ public actor SessionCoordinator {
             }
         }
         guard canContinueGeneration(generation) else { return }
+        // On the pill only, so that the person sees when it is not the one: no model and no voice gets the page's words.
+        let title = PlayByName.shownTitle(chosen)
+        if !title.isEmpty {
+            await showActing(detail: SpokenMessages.playing(title: title), expectedGeneration: generation)
+            guard canContinueGeneration(generation) else { return }
+        }
         launchDetachedTeardownIfActive(generation: generation)
         await emitTiming(stage: .turnFinished, detail: "done")
         await transition(to: .idle, detail: nil, expectedGeneration: generation)
@@ -4255,6 +4267,11 @@ public actor SessionCoordinator {
 
         // 4. Record in journal regardless of outcome.
         await dependencies.journal.record(executionResult)
+        if continuousRunGeneration == generation, executionResult.outcome == .success {
+            continuousGlide?.wheel = executionResult.wheelPoint.flatMap { point in
+                gateContext.focusedApp.map { ContinuousGlide.Wheel(point: point, app: $0) }
+            }
+        }
         let observationBefore = currentObservation
         turnScenes[step.id] = scene(of: step.action, element: resolvedElement, on: observationBefore)
         lastStepChangedScreen = true
@@ -4560,6 +4577,7 @@ public actor SessionCoordinator {
         continuousRun = ContinuousRunStatus(action: request.action, detail: detail, listeningForStop: listening)
         continuousRunGeneration = generation
         continuousScrollAnchor = nil
+        continuousGlide = dependencies.executor.glidesScrolls ? ContinuousGlide(startedAt: timeSource.now()) : nil
         await showActing(detail: detail, expectedGeneration: generation)
         diagnose("continuous started action=\(LoopDiagnostics.verb(of: request.action)) stopListening=\(listening)")
 
@@ -4571,9 +4589,16 @@ public actor SessionCoordinator {
         })
 
         let stepsRun = continuousRun?.stepsRun ?? 0
+        let lastAction = continuousRun?.action ?? request.action
         // A newer loop may already own the microphone and the status (a request said right after an
         // interruption): only this loop's own are closed and cleared.
         if continuousRunGeneration == generation {
+            continuousGlide?.reading?.cancel()
+            // "mais" after it scrolls by a whole step, not by a turn of the glide.
+            if continuousGlide != nil, stepsRun > 0 {
+                noteFollowUp(of: ActionStep(id: UUID(), action: lastAction, origin: .fastPath))
+            }
+            continuousGlide = nil
             await dependencies.stopListener?.close()
             if continuousRunGeneration == generation {
                 continuousRun = nil
@@ -4600,6 +4625,10 @@ public actor SessionCoordinator {
             await transition(to: .idle, detail: nil, expectedGeneration: generation)
         case .stopPhrase, .endOfContent, .timeLimit:
             guard canContinueGeneration(generation) else { return }
+            if reason == .endOfContent, case let .scroll(_, _, dy) = lastAction {
+                await presentNotice(SpokenMessages.continuousScrollEnded(up: dy > 0), generation: generation, state: .acting)
+                guard canContinueGeneration(generation) else { return }
+            }
             launchDetachedTeardownIfActive(generation: generation)
             await emitTiming(stage: .turnFinished, turnID: turnID, detail: "continuous-\(reason.rawValue)")
             await transition(to: .idle, detail: nil, expectedGeneration: generation)
@@ -4622,13 +4651,11 @@ public actor SessionCoordinator {
         generation: UInt64
     ) async -> ContinuousStepOutcome {
         guard canContinueGeneration(generation) else { return .stopped }
+        if continuousGlide != nil, case let .scroll(target, _, dy) = action {
+            return await glide(target: target, up: dy > 0, turnDeadline: turnDeadline, generation: generation)
+        }
         let before = currentObservation
-        let step = ActionStep(
-            id: UUID(), action: action, origin: .fastPath,
-            provenance: before.map {
-                StepProvenance(referencedElementIDs: [], textFromScreen: false, snapshotGeneration: $0.generation ?? 0)
-            }
-        )
+        let step = continuousStep(action)
         // The loop has its own limits (time, stop phrase, end of page): its steps never use up the turn's.
         var stepsOfThisCall = 0
         let result = await runSingleStep(
@@ -4646,6 +4673,119 @@ public actor SessionCoordinator {
         case .stopTurnCleanly, .stopTurnInterrupted, .stopTurnLimitReached:
             return .stopped
         }
+    }
+
+    private func continuousStep(_ action: Action) -> ActionStep {
+        ActionStep(
+            id: UUID(), action: action, origin: .fastPath,
+            provenance: currentObservation.map {
+                StepProvenance(referencedElementIDs: [], textFromScreen: false, snapshotGeneration: $0.generation ?? 0)
+            }
+        )
+    }
+
+    /// One small turn of the wheel of a glide. The first goes through `runSingleStep`, as any step: gate, executor and
+    /// journal. The next ones only turn the wheel at the point that one was approved for, while a short reading behind
+    /// them, once a second, finds everything still as approved (`readDuringGlide`). Whatever does not is judged by a
+    /// whole step again, which refuses, asks or goes around as always. Nothing here waits for the screen to settle.
+    private func glide(
+        target: ActionTarget, up: Bool, turnDeadline: ContinuousClock.Instant, generation: UInt64
+    ) async -> ContinuousStepOutcome {
+        guard var glide = continuousGlide else { return .stopped }
+        if glide.readingFailed {
+            diagnose("continuous step failed")
+            await presentFailure(
+                appText("Não consegui observar a tela depois dessa ação.", "I couldn't read the screen after that action."),
+                generation: generation)
+            return .stopped
+        }
+        let now = timeSource.now()
+        let changed = glide.changed
+        glide.changed = nil
+        if glide.reading == nil, glide.readAt.duration(to: now) >= ContinuousActionRequest.glideReadingInterval {
+            glide.reading = Task { [weak self] in await self?.readDuringGlide(up: up, generation: generation) }
+        }
+        // Nobody knows what is there now: the wheel waits, and goes on from here.
+        if glide.approvedAt.duration(to: now) >= ContinuousActionRequest.glideReadingLimit {
+            glide.lastTurnAt = now
+            continuousGlide = glide
+            return .gliding(screenChanged: changed)
+        }
+        let distance = glide.distance(at: now)
+        glide.turns += 1
+        let checksWindow = glide.turns % ContinuousActionRequest.glideTurnsPerWindowCheck == 0
+        continuousGlide = glide
+        guard distance > 0 else { return .gliding(screenChanged: changed) }
+        let dy = up ? distance : -distance
+        if let wheel = glide.wheel,
+           await dependencies.executor.glide(dx: 0, dy: dy, at: wheel.point, in: wheel.app, checksWindow: checksWindow) {
+            guard canContinueGeneration(generation) else { return .stopped }
+            continuousRun?.stepsRun += 1
+            return .gliding(screenChanged: changed)
+        }
+        guard canContinueGeneration(generation) else { return .stopped }
+        continuousGlide?.wheel = nil
+        // A reading gives every element a new number: a whole step waits for it, and is judged on it.
+        guard continuousGlide?.reading == nil else { return .gliding(screenChanged: changed) }
+        // The loop has its own limits (time, stop phrase, end of page): its steps never use up the turn's.
+        var stepsOfThisCall = 0
+        let result = await runSingleStep(
+            continuousStep(.scroll(target: target, dx: 0, dy: dy)), turnDeadline: turnDeadline,
+            executedSteps: &stepsOfThisCall, generation: generation, reobserveAfter: false)
+        switch result {
+        case .continueTurn:
+            continuousRun?.stepsRun += 1
+            noteFollowUp(of: continuousStep(.scroll(
+                target: target, dx: 0, dy: up ? ContinuousActionRequest.scrollStepDistance : -ContinuousActionRequest.scrollStepDistance)))
+            return .gliding(screenChanged: changed)
+        case let .failure(_, userMessage, _, _):
+            diagnose("continuous step failed")
+            await presentFailure(userMessage, generation: generation)
+            return .stopped
+        case .stopTurnCleanly, .stopTurnInterrupted, .stopTurnLimitReached:
+            return .stopped
+        }
+    }
+
+    /// The short reading behind a glide: whether the page moved since the last one, and whether a whole step would be
+    /// allowed at once on what is there now, over the same area. When not, the next turn is that whole step.
+    private func readDuringGlide(up: Bool, generation: UInt64) async {
+        func isRunning() -> Bool {
+            !Task.isCancelled && continuousRunGeneration == generation && continuousGlide != nil && canContinueGeneration(generation)
+        }
+        let update = try? await dependencies.observer.readNow()
+        guard isRunning() else { return }
+        guard let update else {
+            continuousGlide?.readingFailed = true
+            return
+        }
+        let before = continuousGlide?.lastReading
+        continuousGlide?.lastReading = update
+        continuousGlide?.changed = before == nil || ContinuousScreenChange.changed(before: before, after: update)
+        currentObservation = update
+        await readWholePageIfNeeded()
+        guard isRunning() else { return }
+        let isStillApproved = await glideMayGoOn(up: up)
+        guard isRunning() else { return }
+        if !isStillApproved { continuousGlide?.wheel = nil }
+        let now = timeSource.now()
+        continuousGlide?.readAt = now
+        continuousGlide?.approvedAt = now
+        continuousGlide?.reading = nil
+    }
+
+    private func glideMayGoOn(up: Bool) async -> Bool {
+        guard let wheel = continuousGlide?.wheel, let snapshot = currentObservation?.snapshot,
+              snapshot.app.pid == wheel.app.pid else { return false }
+        let step = continuousStep(.scroll(target: .focused, dx: 0, dy: up ? 1 : -1))
+        guard !stepActsOnSuspiciousPage(step) else { return false }
+        let surroundings = await dependencies.executor.pointerSurroundings()
+        guard let scroll = ScrollAreaChooser.choose(
+            in: snapshot, surroundings: surroundings, lastClick: lastClickPoint, keeping: continuousScrollAnchor),
+              scroll.visible.contains(wheel.point) else { return false }
+        let context = await makeGateContext(for: step, resolvedElement: scroll.area, screenTextInPrompt: false)
+        guard Self.isAllow(await dependencies.gate.evaluate(step: step, context: context)) else { return false }
+        return await dependencies.executor.wheelReaches(scroll.area, at: wheel.point)
     }
 
     // MARK: - Safety refusal

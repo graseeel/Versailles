@@ -29,6 +29,12 @@ public enum SpokenMessages: Sendable {
         isPortuguese(preferredLanguages) ? "Parei o arraste no meio." : "I stopped the drag halfway."
     }
 
+    /// The result pressed for something asked by name. The title comes from the page: it is only shown.
+    public static func playing(title: String, preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        let shown = shortened(title, maxCharacters: 60)
+        return isPortuguese(preferredLanguages) ? "Tocando: \(shown)" : "Playing: \(shown)"
+    }
+
     /// Several installed apps answer to the name equally well: nothing opens until the person says which.
     public static func chooseApplication(
         options: [FastPathApplication],

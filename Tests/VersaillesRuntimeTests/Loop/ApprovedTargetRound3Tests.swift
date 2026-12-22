@@ -267,7 +267,7 @@ struct BurstRound3Tests {
 
 @Suite("Approved target, round 3: AXPress")
 struct PressRound3Tests {
-    /// N2, after Hulot (21/12/2026): the press no longer waits for the drawn cursor, so there is no travel
+    /// N2: the press no longer waits for the drawn cursor, so there is no travel
     /// window any more. The button is checked right before the press: one that became another is not pressed,
     /// and what the cursor's trip does afterwards cannot change that.
     @Test func thePressChecksTheButtonRightBeforeItGoesOut() async {
@@ -303,7 +303,7 @@ struct PressRound3Tests {
         #expect(result.failureReason == "Element is disabled: e1")
     }
 
-    /// Hulot (21/12/2026): the press goes out while the drawn cursor is still on its way, and the step still
+    /// The press goes out while the drawn cursor is still on its way, and the step still
     /// waits for the cursor to arrive before it ends.
     @Test func thePressDoesNotWaitForTheDrawnCursor() async {
         let reader = liveReader()

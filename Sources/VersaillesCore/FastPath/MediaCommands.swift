@@ -289,11 +289,11 @@ enum MediaCommands {
 
     // MARK: Skip a time, or go to one
 
-    private static let forwardVerbs: Set<String> = [
+    static let forwardVerbs: Set<String> = [
         "pula", "pular", "pule", "passa", "passar", "avanca", "avancar", "avance", "adianta", "adiantar", "adiante",
         "skip", "jump", "forward", "fast",
     ]
-    private static let backwardVerbs: Set<String> = [
+    static let backwardVerbs: Set<String> = [
         "volta", "voltar", "volte", "rebobina", "rebobinar", "rebobine", "retrocede", "retroceder", "rewind", "back",
     ]
     private static let skipFiller: Set<String> = [

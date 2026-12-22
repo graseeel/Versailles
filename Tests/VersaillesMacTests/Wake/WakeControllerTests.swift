@@ -185,6 +185,18 @@ struct WakeControllerTests {
         await controller.settleForTesting()
     }
 
+    @Test("what the open window sets aside is written only when asked for", arguments: [true, false])
+    func discardedWordsInTheLog(asked: Bool) async {
+        let written = Locked<[String]>([])
+        controller.transcripts = TranscriptDebugLog(isEnabled: { asked }, write: { line in written.update { $0.append(line) } })
+        controller.isForTheAssistant = { _, _ in false }
+        await bench.turnOn()
+        await controller.called(WakeActivation(source: .followUp, phrase: nil, request: "o jogo de ontem foi bom"))
+        #expect(written.value == (asked ? ["transcript stage=discarded chars=23 text=\"o jogo de ontem foi bom\""] : []))
+        controller.shutdown()
+        await controller.settleForTesting()
+    }
+
     @Test func theMacsSoundIsReadOnlyForARequestWithoutTheName() async {
         var asked: [Bool?] = []
         controller.isForTheAssistant = { _, playing in asked.append(playing); return playing == false }

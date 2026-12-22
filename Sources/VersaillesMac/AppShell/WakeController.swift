@@ -89,6 +89,8 @@ public final class WakeController {
     public var open: (WakeActivation) -> Bool = { _ in false }
     /// The open window after a request started (until when) or ended (nil).
     public var windowChanged: (ContinuousClock.Instant?) -> Void = { _ in }
+    /// The words set aside, written only when the owner of this Mac asked for it (`TranscriptDebugLog`).
+    var transcripts = ShortcutTrace.transcripts
     /// The person is no longer at the Mac.
     public var personLeft: () -> Void = {}
     /// Whether words heard in the open window, without the name, are for the assistant, given whether this Mac plays
@@ -354,6 +356,7 @@ public final class WakeController {
             }
             guard isForTheAssistant(request, playing) else {
                 ShortcutTrace.log("not for the assistant; the window goes on", category: "wake")
+                transcripts.record(.discarded, request)
                 finishRequest(madeRequest: false)
                 return
             }

@@ -262,6 +262,54 @@ struct ConversationOverSoundTests {
         }
     }
 
+    @Test("words the recognizer wrote in another language reach nobody, and the pill says so")
+    func anotherLanguage() async {
+        let written = Locked<[String]>([])
+        let f = Fixture(plays: false)
+        f.controller.transcripts = TranscriptDebugLog(isEnabled: { true }, write: { line in written.update { $0.append(line) } })
+        f.controller.open()
+        f.voice.emit(.userSpeechStarted)
+        await waitWhile { f.model.phase != .listening }
+        let before = f.model.announcement
+        f.hear("Ouais mais c'est bon.")
+        await waitWhile { f.model.announcement != InvocationPanelController.notUnderstood }
+        #expect(f.model.phase == .listening, "it goes on listening")
+        f.hintTime.elapse()
+        await waitWhile { f.model.announcement == InvocationPanelController.notUnderstood }
+        #expect(f.model.announcement == before)
+        #expect(await f.turns().isEmpty)
+        #expect(written.value.contains { $0.contains("stage=discarded") && $0.contains("c'est bon") })
+        await f.controller.shutdown()
+    }
+
+    @Test("no model starts on another language while it is being said, and one does on the person's own words after it")
+    func anotherLanguageIsNotDrafted() async {
+        let f = Fixture(plays: false)
+        f.controller.open()
+        f.voice.emit(.userSpeechStarted)
+        f.hear("Ouais mais c'est bon", final: false, pause: true)
+        f.hear("Ouais mais c'est bon.")
+        await waitWhile { f.model.announcement != InvocationPanelController.notUnderstood }
+        f.voice.emit(.userSpeechStarted)
+        f.hear("manda esse vídeo para um amigo", final: false, pause: true)
+        await waitWhile { await f.coordinator.drafts.isEmpty }
+        #expect(await f.coordinator.drafts == ["manda esse vídeo para um amigo"])
+        await f.controller.shutdown()
+    }
+
+    @Test("words set aside in a conversation are written only when asked for", arguments: [true, false])
+    func discardedWordsInTheLog(asked: Bool) async {
+        let written = Locked<[String]>([])
+        let f = Fixture(plays: true)
+        f.controller.transcripts = TranscriptDebugLog(isEnabled: { asked }, write: { line in written.update { $0.append(line) } })
+        f.controller.open()
+        f.say("manda esse vídeo para um amigo")
+        #expect(await f.turns().isEmpty)
+        #expect(written.value.contains { $0.contains("stage=discarded") && $0.contains("manda esse vídeo") } == asked)
+        #expect(asked || written.value.isEmpty)
+        await f.controller.shutdown()
+    }
+
     @Test("a held shortcut is the person, whatever plays")
     func theHeldShortcutDoesNotChange() async throws {
         let f = Fixture(plays: true)

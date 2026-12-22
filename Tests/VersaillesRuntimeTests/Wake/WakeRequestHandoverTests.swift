@@ -9,7 +9,7 @@ private func settings(followUp: Bool = true) -> WakeSettings {
                  followUpSeconds: 60, preferredLanguages: ["pt-BR"])
 }
 
-private func eventually(_ condition: () async -> Bool, timeout: Duration = .seconds(3)) async -> Bool {
+private func eventually(_ condition: () async -> Bool, timeout: Duration = SignalWait.limit) async -> Bool {
     let deadline = ContinuousClock.now + timeout
     while ContinuousClock.now < deadline {
         if await condition() { return true }

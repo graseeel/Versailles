@@ -278,7 +278,7 @@ struct DraftReviewTests {
         await session.observer.setObservation(screen([note], generation: 1))
         await session.coordinator.beginPanelSpeech(handsOverPartials: true)
         await session.coordinator.speculate(partial: spoken("não, arquiva a nota do mercado"))
-        #expect(await waitUntil(timeout: .seconds(3)) { session.generator.starts == 1 })
+        #expect(await waitUntil { session.generator.starts == 1 })
         await session.coordinator.runTurn(transcript: spoken("Não arquiva a nota do mercado.", final: true))
         #expect(await session.verbs.isEmpty, "\(session.log.events)")
     }
@@ -291,7 +291,7 @@ struct DraftReviewTests {
         await session.observer.setObservation(screen([field], focus: "e1", generation: 1))
         await session.coordinator.beginPanelSpeech(handsOverPartials: true)
         await session.coordinator.speculate(partial: spoken(partial))
-        #expect(await waitUntil(timeout: .seconds(3)) { session.generator.starts == 1 })
+        #expect(await waitUntil { session.generator.starts == 1 })
         await session.coordinator.runTurn(transcript: spoken("Manda uma mensagem pra Ana falando: Bom dia! Até amanhã.", final: true))
         #expect(session.generator.prompts.last?.contains("Bom dia! Até amanhã.") == true, "the model never saw the final's text")
     }
@@ -303,9 +303,24 @@ struct DraftReviewTests {
         await session.observer.setObservation(screen([button], generation: 1))
         await session.coordinator.beginPanelSpeech(handsOverPartials: true)
         await session.coordinator.speculate(partial: spoken())
-        #expect(await waitUntil { session.generator.starts == 1 })
-        try? await Task.sleep(for: .milliseconds(200))
+        #expect(await waitUntil { session.generator.ends == 1 }, "the call failed")
         await session.coordinator.runTurn(transcript: spoken(final: true))
+        #expect(session.generator.starts == 2)
+        #expect(await session.verbs == ["click"])
+    }
+
+    /// The same refusal, arriving once the turn already took the draft: still no answer, so the turn asks again.
+    @Test func aDraftWhoseCallFailsAfterTheTurnTookItDoesNotEndTheTurn() async {
+        let button = element("e1", .button, "AXButton", label: "Organizar", at: Rect(x: 0, y: 0, width: 80, height: 32), actions: ["AXPress"])
+        let session = makeSession([.never, .text("click @e1\ndone\n")])
+        await session.observer.setObservation(screen([button], generation: 1))
+        await session.coordinator.beginPanelSpeech(handsOverPartials: true)
+        await session.coordinator.speculate(partial: spoken())
+        #expect(await waitUntil { session.generator.starts == 1 })
+        let turn = Task { await session.coordinator.runTurn(transcript: spoken(final: true)) }
+        #expect(await waitUntil { session.log.events.contains { if case .reused = $0 { true } else { false } } }, "the turn took it")
+        session.generator.failOpenCalls()
+        await turn.value
         #expect(session.generator.starts == 2)
         #expect(await session.verbs == ["click"])
     }
@@ -318,7 +333,7 @@ struct DraftReviewTests {
         let session = makeSession([.text("press cmd+n\ndone\n")])
         await session.coordinator.beginPanelSpeech(handsOverPartials: true)
         await session.coordinator.speculate(partial: spoken(text))
-        let drafted = await waitUntil(timeout: .seconds(2)) { session.generator.starts == 1 }
+        let drafted = await waitUntil { session.generator.starts == 1 }
         await session.coordinator.runTurn(transcript: spoken(text, final: true))
         #expect(session.generator.starts == 1, "the final did reach the text model")
         #expect(drafted, "\(session.log.events.map(\.logLine))")
@@ -338,7 +353,7 @@ struct DraftReviewTests {
             held = stream
             stream.cancel()
         }
-        #expect(await waitUntil(timeout: .seconds(3)) { generator.ends == 1 })
+        #expect(await waitUntil { generator.ends == 1 })
         #expect(held == nil)
     }
 }
@@ -364,6 +379,7 @@ final class ReviewPlanner: GeneratorProvider, @unchecked Sendable {
     private let lock = NSLock()
     private var requests: [GenerationRequest] = []
     private var ended = 0
+    private var open: [AsyncThrowingStream<GenerationEvent, Error>.Continuation] = []
     init(_ answers: [Answer]) { self.answers = answers }
 
     var starts: Int { lock.withLock { requests.count } }
@@ -375,6 +391,12 @@ final class ReviewPlanner: GeneratorProvider, @unchecked Sendable {
         }
     }
 
+    /// The calls that never answered are refused now.
+    func failOpenCalls() {
+        let calls = lock.withLock { open }
+        for call in calls { call.finish(throwing: VersaillesError.http(status: 503, bodyPreview: "overloaded")) }
+    }
+
     func generate(_ request: GenerationRequest) -> AsyncThrowingStream<GenerationEvent, Error> {
         let index = lock.withLock { requests.append(request); return requests.count - 1 }
         let answer = answers[min(index, answers.count - 1)]
@@ -384,7 +406,7 @@ final class ReviewPlanner: GeneratorProvider, @unchecked Sendable {
                 lock.withLock { self.ended += 1 }
             }
             switch answer {
-            case .never: return
+            case .never: lock.withLock { open.append(continuation) }
             case .fails: continuation.finish(throwing: VersaillesError.http(status: 503, bodyPreview: "overloaded"))
             case let .text(text):
                 continuation.yield(.textDelta(text))

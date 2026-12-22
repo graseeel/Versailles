@@ -27,7 +27,7 @@ struct RefusalAnswerTests {
                 userActivity: activity),
             configuration: SessionCoordinatorConfiguration(interruptedDisplayDuration: .milliseconds(20), reopenListeningOnAsk: false))
         await coordinator.runTurn(transcript: LoopTestFixtures.transcript("manda oi pra Ana"))
-        _ = await waitUntil(timeout: .seconds(5)) { await coordinator.state == .idle }
+        _ = await waitUntil { await coordinator.state == .idle }
         let finished = Counter()
         let second = Task {
             await coordinator.runTurn(transcript: LoopTestFixtures.transcript(answer))

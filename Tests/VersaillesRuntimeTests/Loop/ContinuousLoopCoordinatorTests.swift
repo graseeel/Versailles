@@ -83,7 +83,7 @@ struct ContinuousLoopHarness {
                 transcript: LoopTestFixtures.transcript("continua rolando pra baixo até eu falar pare")
             )
         }
-        let started = await ContinuousTestTime.pump(time, realTimeout: .seconds(10)) {
+        let started = await ContinuousTestTime.pump(time, realTimeout: .seconds(30).ceilingOnCI) {
             await self.scrollCount() >= steps
         }
         #expect(started)
@@ -101,7 +101,7 @@ struct ContinuousLoopHarness {
     }
 
     /// Lets the loop run on until the turn ends; false if it did not within `realTimeout`.
-    func runUntilDone(_ turn: Task<Void, Never>, realTimeout: Duration = .seconds(20)) async -> Bool {
+    func runUntilDone(_ turn: Task<Void, Never>, realTimeout: Duration = .seconds(30).ceilingOnCI) async -> Bool {
         let finished = Finished()
         Task {
             await turn.value
@@ -161,7 +161,7 @@ struct ContinuousLoopCoordinatorTests {
 
         await harness.listener.hearDirection(up: true)
         let before = await harness.scrollCount()
-        let turned = await ContinuousTestTime.pump(harness.time, realTimeout: .seconds(10)) {
+        let turned = await ContinuousTestTime.pump(harness.time, realTimeout: .seconds(30).ceilingOnCI) {
             let scrolls = await ContinuousScrollRequestTests.scrolls(harness.executor)
             return scrolls.count >= before + 2 && scrolls.last == up
         }
@@ -255,7 +255,7 @@ struct ContinuousLoopCoordinatorTests {
             )
         }
         await first.value
-        let upScrolled = await ContinuousTestTime.pump(harness.time, realTimeout: .seconds(10)) {
+        let upScrolled = await ContinuousTestTime.pump(harness.time, realTimeout: .seconds(30).ceilingOnCI) {
             await ContinuousScrollRequestTests.scrolls(harness.executor).contains {
                 if case let .scroll(_, _, dy) = $0 { return dy > 0 }
                 return false

@@ -17,6 +17,7 @@ let package = Package(
             name: "PlannerQualityBench",
             dependencies: [
                 .product(name: "VersaillesCore", package: "Versailles"),
+                .product(name: "VersaillesPlatform", package: "Versailles"),
                 .product(name: "VersaillesProviders", package: "Versailles"),
                 .product(name: "VersaillesRuntime", package: "Versailles"),
             ],

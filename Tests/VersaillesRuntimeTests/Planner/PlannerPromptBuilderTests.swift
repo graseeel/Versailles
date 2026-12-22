@@ -101,7 +101,7 @@ struct PlannerPromptBuilderTests {
         #expect(user.contains("Clique em enviar"))
         #expect(user.contains("@e1 button \"Enviar\""))
         #expect(user.contains("value=\"\""))
-        #expect(user.contains("state=enabled,focused"))
+        #expect(user.contains("state=focused"))
         #expect(user.contains("- click @e1"))
         #expect(user.contains("SCREEN IMAGE: attached"))
         #expect(imageParts(request.messages[1]) == [image])
@@ -277,7 +277,7 @@ struct PlannerPromptBuilderTests {
         )
         let user = textParts(request.messages[1])
 
-        guard let firstIndex = user.range(of: "@e20 staticText")?.lowerBound,
+        guard let firstIndex = user.range(of: "@e20 text")?.lowerBound,
               let secondIndex = user.range(of: "@e9 button")?.lowerBound else {
             Issue.record("Expected both elements in the serialized snapshot")
             return
@@ -363,8 +363,9 @@ struct PlannerPromptBuilderTests {
             title: "Oferta decorativa sem relação com o pedido",
             actions: ["AXPress"]
         )
+        // Room for one line only: the labeled button's alone would not fit beside the unlabeled one.
         let request = PlannerPromptBuilder(configuration: PlannerPromptConfiguration(
-            snapshotTokenBudget: 28
+            snapshotTokenBudget: 22
         )).makeRequest(
             transcript: PlannerTestFixtures.transcript("aperte o botão sem rótulo"),
             snapshot: PlannerTestFixtures.snapshot(elements: [decorative, target])

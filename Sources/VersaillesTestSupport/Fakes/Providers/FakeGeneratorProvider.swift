@@ -11,6 +11,7 @@ public final class FakeGeneratorProvider: GeneratorProvider, @unchecked Sendable
     public let kind = ProviderKind.generator
     public let displayName: String
     public let capabilities: Set<Capability>
+    public let canTurnThinkingOff: Bool
 
     private let rules: [GenerationRule]
     private let fallbackEvents: [GenerationEvent]
@@ -25,7 +26,8 @@ public final class FakeGeneratorProvider: GeneratorProvider, @unchecked Sendable
         rules: [GenerationRule] = [],
         fallbackEvents: [GenerationEvent]? = nil,
         latency: Duration = .zero,
-        failure: VersaillesError? = nil
+        failure: VersaillesError? = nil,
+        canTurnThinkingOff: Bool = false
     ) {
         self.id = id
         self.displayName = displayName
@@ -37,6 +39,7 @@ public final class FakeGeneratorProvider: GeneratorProvider, @unchecked Sendable
         ]
         self.latency = latency
         self.failure = failure
+        self.canTurnThinkingOff = canTurnThinkingOff
     }
 
     /// Creates a provider that always emits the same events.

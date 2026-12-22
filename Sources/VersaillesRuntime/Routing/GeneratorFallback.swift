@@ -20,6 +20,9 @@ public struct GeneratorFallback: GeneratorProvider, Sendable {
     /// that takes no images goes without its image.
     public var capabilities: Set<Capability> { generators[0].capabilities }
 
+    /// Like the capabilities: the request is built for the first generator, and a later one ignores what it lacks.
+    public var canTurnThinkingOff: Bool { generators[0].canTurnThinkingOff }
+
     /// Nil without generators; the single generator itself when there is only one.
     public static func make(_ generators: [any GeneratorProvider]) -> (any GeneratorProvider)? {
         guard let first = generators.first else { return nil }

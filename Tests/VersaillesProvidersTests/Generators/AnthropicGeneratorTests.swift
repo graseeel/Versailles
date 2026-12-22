@@ -62,6 +62,23 @@ struct AnthropicGeneratorTests {
         #expect(source["data"] as? String == imageBytes.base64EncodedString())
     }
 
+    @Test func thinkingIsTurnedOffOnlyWhenAskedAndOnlyWhereTheModelTakesIt() throws {
+        func thinking(_ model: String, _ choice: ThinkingChoice?) throws -> [String: String]? {
+            let request = RichGenerationRequest(base: GenerationRequest(
+                messages: [ChatMessage(role: .user, content: [.text("go")])], thinking: choice))
+            let body = try #require(try AnthropicGenerator.makeHTTPRequest(for: request, configuration: .init(model: model)).body)
+            let json = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+            return json["thinking"] as? [String: String]
+        }
+        #expect(try thinking("claude-haiku-5-5", .off) == ["type": "disabled"])
+        #expect(try thinking("claude-haiku-5-5", nil) == nil)
+        for model in ["claude-opus-5-6", "claude-sonnet-5-5", "claude-fable-5-2", "claude-haiku-4-5", "my-proxy-model"] {
+            #expect(try thinking(model, .off) == nil, "\(model) answers 400 to it, or does not think by itself")
+            #expect(!AnthropicGenerator(configuration: .init(model: model)).canTurnThinkingOff)
+        }
+        #expect(AnthropicGenerator(configuration: .init(model: "claude-haiku-5-5")).canTurnThinkingOff)
+    }
+
     @Test func samplingParametersGoOnlyToModelsThatAcceptThem() throws {
         for model in ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2", "claude-opus-4-6", "claude-sonnet-4-7"] {
             #expect(!AnthropicGenerator.acceptsSamplingParameters(model: model), "\(model)")

@@ -29,9 +29,10 @@ public struct AnthropicGenerator: GeneratorProvider, Sendable {
         /// Effort sent when a request sets none (`output_config.effort`). Nil sends nothing.
         ///
         /// `low` is the lowest effort of the Claude 5 models. Effort does not turn thinking off. Claude Haiku 5.5
-        /// would take `thinking: disabled` (other Claude 5 models answer 400 to it), but its thinking is left on:
-        /// without it the planner answered wrong more often. A model that does not take the effort field answers
-        /// 400, and the request is then sent once more without it (see `effortLadder`).
+        /// takes `thinking: disabled` (other Claude 5 models answer 400 to it), and gets it only when a request
+        /// says so (`GenerationRequest.thinking`): off for everything, the planner answered wrong more often. A model
+        /// that does not take the effort field answers 400, and the request is then sent once more without it (see
+        /// `effortLadder`).
         /// https://docs.claude.com/en/docs/build-with-claude/effort
         public var reasoningEffort: String?
         /// Marks the system prompt as a cacheable prefix (`cache_control`); see `systemPayload`.
@@ -88,6 +89,8 @@ public struct AnthropicGenerator: GeneratorProvider, Sendable {
         self.transport = transport
         self.effortMemory = effortMemory
     }
+
+    public var canTurnThinkingOff: Bool { Self.acceptsThinkingOff(model: configuration.model) }
 
     /// What the memory is kept under: a proxy's refusal says nothing about another endpoint.
     private func memoryKey(model: String) -> String {
@@ -239,6 +242,9 @@ public struct AnthropicGenerator: GeneratorProvider, Sendable {
         if let effort = base.reasoningEffort ?? configuration.reasoningEffort, !effort.isEmpty {
             payload["output_config"] = ["effort": effort]
         }
+        if base.thinking == .off, acceptsThinkingOff(model: model) {
+            payload["thinking"] = ["type": "disabled"]
+        }
         if !base.stopSequences.isEmpty {
             payload["stop_sequences"] = base.stopSequences
         }
@@ -281,6 +287,13 @@ public struct AnthropicGenerator: GeneratorProvider, Sendable {
         let minor = numbers.count > 1 ? numbers[1] : 0
         if major >= 5 { return false }
         return !(major == 4 && minor >= 6)
+    }
+
+    /// Claude Haiku 5.x takes `thinking: {"type": "disabled"}` at effort `high` or below. The Opus, Sonnet and Fable
+    /// models of its generation answer 400, and older Haiku models do not think unless asked.
+    /// https://platform.claude.com/docs/en/build-with-claude/thinking/adaptive
+    static func acceptsThinkingOff(model: String) -> Bool {
+        model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("claude-haiku-5")
     }
 
     /// The system prompt, marked as the end of a cacheable prefix when `promptCaching` is on: one text block with

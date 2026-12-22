@@ -82,6 +82,9 @@ public struct AccessibilityQuery: Hashable, Codable, Sendable {
     public var maxShownInPage: Int?
     /// What becomes of the elements read.
     public var record = Record.steps
+    /// For a reading of everything that is only looked at: names it, so that one cut short goes on from where it stopped
+    /// when it is asked for again. The limits then hold for each part.
+    public var sweep: UUID?
 
     public enum Record: String, Hashable, Codable, Sendable {
         /// The steps that follow point at them.
@@ -108,6 +111,13 @@ public struct AccessibilityQuery: Hashable, Codable, Sendable {
         self.interactiveOnly = interactiveOnly
         self.includeOffscreen = includeOffscreen
         self.roles = roles
+    }
+
+    /// The same query without its limit of elements, for what a sweep read in several parts.
+    public var unlimited: Self {
+        var query = self
+        query.maxElements = .max
+        return query
     }
 
     /// The window of `app` and the focus, without the tree: it waits for no other reading.

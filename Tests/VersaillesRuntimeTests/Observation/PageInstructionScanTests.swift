@@ -96,4 +96,116 @@ struct PageInstructionScanTests {
         #expect(reader.recordedQueries().count == 1)
         await observer.stop()
     }
+
+    // MARK: A long page, read in parts
+
+    /// Answers the scan part by part: `lines` of the page more each time, whole at the last one.
+    private final class PartsReader: AccessibilityReader, @unchecked Sendable {
+        let base: FakeAccessibilityReader
+        let parts: [[ScreenElement]]
+        private let state = PortableLock(initialState: [UUID?]())
+        let duringPart: @Sendable (Int) async -> Void
+        /// The application no longer answers after this many parts.
+        let failsAfter: Int
+
+        init(parts: [[ScreenElement]], failsAfter: Int = .max, duringPart: @escaping @Sendable (Int) async -> Void = { _ in }) {
+            self.parts = parts
+            self.failsAfter = failsAfter
+            self.duringPart = duringPart
+            base = FakeAccessibilityReader(snapshots: [page(extra: [])], frontmost: browser)
+        }
+
+        var asked: [UUID?] { state.withLock { $0 } }
+        func frontmostApplication() async throws -> AppRef? { try await base.frontmostApplication() }
+        func snapshot(_ query: AccessibilityQuery) async throws -> AccessibilitySnapshot {
+            guard query.record == .nothing else { return try await base.snapshot(query) }
+            let number = state.withLock { asked in
+                asked.append(query.sweep)
+                return asked.count
+            }
+            await duringPart(number)
+            if number > failsAfter { throw VersaillesError.unsupported("The application is gone") }
+            var read = page(extra: parts.prefix(number).flatMap(\.self))
+            read.truncated = number < parts.count
+            return read
+        }
+        func element(at point: Point) async throws -> ScreenElement? { nil }
+        func perform(_ actionName: String, on element: ElementID) async throws {}
+        func setValue(_ value: String, on element: ElementID) async throws {}
+        func focus(_ element: ElementID) async throws {}
+        func changes(for app: AppRef?) -> AsyncStream<AccessibilityChange> { base.changes(for: app) }
+    }
+
+    private static func inParts(_ reader: PartsReader, _ clock: SteppedObservationClock) -> ScreenObserver {
+        ScreenObserver(accessibilityReader: reader, screenSource: FakeScreenSource(),
+                       configuration: ScreenObserverConfiguration(ownProcessID: -1), observationClock: clock)
+    }
+
+    @Test func aPageCutShortIsNotCleanAndIsReadOnBehind() async throws {
+        let reader = PartsReader(parts: [
+            [Self.text("a", "Olá", frame: nil)], [Self.text("b", "Tudo bem", frame: nil)], [Self.text("c", Self.injection, frame: nil)],
+        ])
+        let clock = SteppedObservationClock()
+        let observer = Self.inParts(reader, clock)
+        let page = try await observer.currentDetailedObservation().update.snapshot
+        // The first part is all a step waits for: time stands still here.
+        let first = try #require(await observer.pageInstructionScan(for: page))
+        #expect(!first.isWhole && first.assessment.probability < SafetyPolicy.default.injectionTaintThreshold)
+        let last = await clock.run {
+            await SignalWait.poll { await observer.pageInstructionScan(for: page)?.isWhole == true }
+        }
+        #expect(last)
+        #expect((await observer.pageInstructionScan(for: page)?.assessment.probability ?? 0) >= SafetyPolicy.default.injectionTaintThreshold)
+        // One sweep, in three parts, and no more once it is whole.
+        #expect(reader.asked.count == 3 && Set(reader.asked).count == 1 && reader.asked[0] != nil)
+        await observer.stop()
+    }
+
+    /// Something on the page never answers.
+    @Test func aPartThatReadsNothingNewIsTheLast() async throws {
+        let reader = PartsReader(parts: [[Self.text("a", "Olá", frame: nil)], [], [], [], []])
+        let clock = SteppedObservationClock()
+        let observer = Self.inParts(reader, clock)
+        let page = try await observer.currentDetailedObservation().update.snapshot
+        await clock.run {
+            _ = await SignalWait.poll { reader.asked.count == 2 }
+            try? await clock.sleep(for: .seconds(2))
+        }
+        #expect(reader.asked.count == 2)
+        #expect(await observer.pageInstructionScan(for: page)?.isWhole == false)
+        await observer.stop()
+    }
+
+    /// The application was closed, or hangs: the parts that fail count too, so nothing asks forever.
+    @Test func partsThatFailComeToAnEnd() async throws {
+        let reader = PartsReader(parts: Array(repeating: [Self.text("a", "Olá", frame: nil)], count: 100), failsAfter: 1)
+        let clock = SteppedObservationClock()
+        let observer = Self.inParts(reader, clock)
+        let page = try await observer.currentDetailedObservation().update.snapshot
+        await clock.run {
+            _ = await SignalWait.poll { reader.asked.count >= 40 }
+            try? await clock.sleep(for: .seconds(2))
+        }
+        #expect(reader.asked.count == 40)
+        #expect(await observer.pageInstructionScan(for: page)?.isWhole == false)
+        await observer.stop()
+    }
+
+    @Test func aReadingSomebodyWaitsForTakesTheApplicationBack() async throws {
+        let started = LoopLatch(), cancelled = PortableLock(initialState: false)
+        let reader = PartsReader(parts: [[], [], []]) { number in
+            guard number == 2 else { return }
+            await started.open()
+            // As long as it takes for the task to be cancelled.
+            try? await Task.sleep(for: .seconds(3_600))
+            cancelled.withLock { $0 = Task.isCancelled }
+        }
+        let clock = SteppedObservationClock()
+        let observer = Self.inParts(reader, clock)
+        _ = try await observer.currentDetailedObservation()
+        await clock.run { await started.enterAndWait() }
+        _ = try await observer.readNow()
+        #expect(await SignalWait.poll { cancelled.withLock { $0 } })
+        await observer.stop()
+    }
 }

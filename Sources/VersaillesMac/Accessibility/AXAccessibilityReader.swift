@@ -71,7 +71,12 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         var nextPinIndex: UInt64 = 0
         var measurements: [SnapshotMeasurement] = []
         var changeCenter: AccessibilityChangeCenter?
+        /// The sweeps that are not over (`AccessibilityQuery.sweep`), oldest first.
+        var sweeps: [(id: UUID, sweep: HiddenTextSweep)] = []
     }
+
+    /// The page in front and the one the person just left.
+    private static let sweepsKept = 2
 
     private struct TraversalResult {
         var drafts: [AccessibilityDraftElement]
@@ -81,6 +86,7 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         var report: AccessibilityReadingReport
         var focusedID: ElementID?
         var pageFingerprint: UInt64?
+        var isSweep = false
     }
 
     private struct FocusedElement {
@@ -357,7 +363,7 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
                 tree: { traverse(root: root, query: query, focused: focused, attributes: attributes) })
             let pruneResult = AccessibilityTreePruner.prune(
                 drafts: traversal.drafts,
-                query: query,
+                query: traversal.isSweep ? query.unlimited : query,
                 app: app,
                 focusedID: traversal.focusedID
             )
@@ -1238,6 +1244,9 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         focused: FocusedElement?,
         attributes: AXAttributeReader
     ) -> TraversalResult {
+        if query.includeOffscreen, query.record == .nothing {
+            return sweep(root: root, query: query, focused: focused, attributes: attributes)
+        }
         var walk = AccessibilityWindowWalk(query: query, attributes: attributes, maximumNodes: maximumScanNodes)
         walk.read(from: root)
         var elements = walk.numbered()
@@ -1264,6 +1273,36 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
             focusedID: focusedID,
             pageFingerprint: walk.pageFingerprint
         )
+    }
+
+    /// Everything in the window, for hidden texts: on from where the reading with the same `sweep` stopped. What is read
+    /// is all that was read since the first.
+    private func sweep(
+        root: AXUIElement, query: AccessibilityQuery, focused: FocusedElement?, attributes: AXAttributeReader
+    ) -> TraversalResult {
+        let kept = state.withValue { value -> HiddenTextSweep? in
+            value.sweeps.firstIndex { $0.id == query.sweep }.map { value.sweeps.remove(at: $0).sweep }
+        }
+        var sweep = kept ?? HiddenTextSweep(root: root)
+        sweep.read(with: attributes, maximumNodes: maximumScanNodes) { Task.isCancelled }
+        if !sweep.isWhole, let id = query.sweep {
+            state.withValue { value in
+                value.sweeps.append((id, sweep))
+                if value.sweeps.count > Self.sweepsKept { value.sweeps.removeFirst() }
+            }
+        }
+        var elements = sweep.numbered(deepest: query.maxDepth)
+        var focusedID = focused.flatMap { focused in elements.first { CFEqual($0.handle, focused.handle) }?.draft.id }
+        if focusedID == nil, var draft = focused?.draft, let handle = focused?.handle {
+            draft.id = ElementID(rawValue: "e\(elements.count + 1)")
+            elements.append((draft, handle))
+            focusedID = draft.id
+        }
+        var report = sweep.report
+        report.cut = !sweep.isWhole
+        return TraversalResult(
+            drafts: elements.map(\.draft), handles: [:], truncated: !sweep.isWhole, offscreenLeftOut: false, report: report,
+            focusedID: focusedID, pageFingerprint: sweep.pageFingerprint, isSweep: true)
     }
 
     private func recordMeasurement(_ measurement: SnapshotMeasurement) {
@@ -1401,6 +1440,8 @@ struct AccessibilityDraftRead {
 struct AXPageElementValues {
     let rawRole: String
     let parent: AXUIElement?
+    /// Only a sweep asks for them.
+    var children: [AXUIElement]?
     let makeDraft: (_ depth: Int, _ actions: [String]) -> AccessibilityDraftElement
 
     init(
@@ -1641,19 +1682,34 @@ struct AXAttributeReader {
         case unanswered
     }
 
-    func pageElement(_ element: AXUIElement) -> PageElement {
+    /// Each of `handles`, in their order, with its children and without its actions, two requests at a time.
+    func sweepElements(_ handles: [AXUIElement]) -> [PageElement] {
+        var answers = [PageElement](repeating: .unanswered, count: handles.count)
+        inPairs(&answers) { index, answer in
+            answer = pageElement(handles[index], asking: Self.draftAttributes)
+            // Some applications keep them under another name.
+            guard case var .read(values) = answer, values.children == nil, values.rawRole != "AXStaticText" else { return }
+            values.children = children(of: handles[index])
+            answer = .read(values)
+        }
+        return answers
+    }
+
+    func pageElement(_ element: AXUIElement, asking attributes: [String] = pageAttributes) -> PageElement {
         guard OwnProcessAccessibility.permitsRequest(to: element, operation: "read element attributes"),
               applyBudgetedTimeout(to: element) else { return .unanswered }
         count?.add()
-        let answer = requests.attributes(element, Self.pageAttributes)
+        let answer = requests.attributes(element, attributes)
         guard let objects = answer.values else { return answer.error == .invalidUIElement ? .gone : .unanswered }
-        let values = usable(objects, of: Self.pageAttributes)
+        let values = usable(objects, of: attributes)
         // An element that dies between the search and this request may still answer, with nothing in it.
         guard let role = string(from: values["AXRole"]) else { return .gone }
         let parent = values["AXParent"].flatMap { CFGetTypeID($0) == AXUIElementGetTypeID() ? ($0 as! AXUIElement) : nil }
-        return .read(AXPageElementValues(rawRole: role, parent: parent) { depth, actions in
+        var read = AXPageElementValues(rawRole: role, parent: parent) { depth, actions in
             draft(from: values, id: ElementID(rawValue: ""), parent: nil, depth: depth, actions: actions)
-        })
+        }
+        read.children = values["AXChildren"] as? [AXUIElement]
+        return .read(read)
     }
 
     struct PageAnswer {

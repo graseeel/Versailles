@@ -10,37 +10,79 @@ import VersaillesPlatform
 /// (`SuspiciousPagePolicy`) must not depend on that cut, nor on what part of the snapshot went into the prompt,
 /// so the coordinator asks for this reading before the first step that acts on a document.
 public protocol PageInstructionScanning: Sendable {
-    /// The assessment of the whole tree of the document `snapshot` shows, read once per document and kept;
-    /// nil when it could not be read.
-    func pageInstructionAssessment(for snapshot: AccessibilitySnapshot) async -> ScreenInstructionAssessment?
+    /// What is known of the whole tree of the document `snapshot` shows, read once per document and kept; nil when it
+    /// could not be read. A long page is read in parts: the first is waited for, the others are not.
+    func pageInstructionScan(for snapshot: AccessibilitySnapshot) async -> PageInstructionScan?
+}
+
+/// What the reading of a document's tree found so far.
+public struct PageInstructionScan: Sendable, Equatable {
+    public var assessment: ScreenInstructionAssessment
+    /// False while part of the page was not read: finding nothing says nothing yet.
+    public var isWhole: Bool
+    /// How many elements were read, in all the parts.
+    var elements = 0
+
+    public init(assessment: ScreenInstructionAssessment, isWhole: Bool) {
+        self.assessment = assessment
+        self.isWhole = isWhole
+    }
 }
 
 /// The few readings kept by `ScreenObserver`, one per document, oldest dropped first.
 struct PageScanCache {
+    struct Entry {
+        var query: AccessibilityQuery
+        var first: Task<PageInstructionScan?, Never>
+        /// The latest part, which counts everything read before it.
+        var latest: PageInstructionScan?
+        /// The latest part read nothing new: what is missing does not answer.
+        var isStuck = false
+        var parts = 1
+    }
+
     private(set) var order: [ScreenDocument] = []
-    private var tasks: [ScreenDocument: Task<ScreenInstructionAssessment?, Never>] = [:]
+    private var entries: [ScreenDocument: Entry] = [:]
     let capacity: Int
 
     init(capacity: Int = 8) {
         self.capacity = max(1, capacity)
     }
 
-    func task(for document: ScreenDocument) -> Task<ScreenInstructionAssessment?, Never>? {
-        tasks[document]
-    }
+    subscript(document: ScreenDocument) -> Entry? { entries[document] }
 
-    mutating func insert(_ task: Task<ScreenInstructionAssessment?, Never>, for document: ScreenDocument) {
-        if tasks[document] == nil { order.append(document) }
-        tasks[document] = task
+    mutating func insert(_ entry: Entry, for document: ScreenDocument) {
+        if entries[document] == nil { order.append(document) }
+        entries[document] = entry
         while order.count > capacity {
             let dropped = order.removeFirst()
-            tasks.removeValue(forKey: dropped)
+            entries.removeValue(forKey: dropped)
         }
     }
 
+    /// Takes in a part of the reading named `sweep`. `counts`: it is one more, and was not cut short for another reading.
+    mutating func update(_ document: ScreenDocument, sweep: UUID?, with part: PageInstructionScan, counts: Bool) {
+        guard var entry = entries[document], entry.query.sweep == sweep else { return }
+        var part = part
+        // What was found stays found, whatever the page became since.
+        if let before = entry.latest?.assessment, before.probability > part.assessment.probability { part.assessment = before }
+        if counts {
+            entry.parts += 1
+            entry.isStuck = entry.latest?.elements == part.elements
+        }
+        entry.latest = part
+        entries[document] = entry
+    }
+
+    /// A part that could not be read is one of the few there are: an application that is gone is not asked forever.
+    mutating func partFailed(_ document: ScreenDocument, sweep: UUID?) {
+        guard entries[document]?.query.sweep == sweep else { return }
+        entries[document]?.parts += 1
+    }
+
     mutating func removeAll() {
-        for task in tasks.values { task.cancel() }
-        tasks.removeAll()
+        for entry in entries.values { entry.first.cancel() }
+        entries.removeAll()
         order.removeAll()
     }
 }
@@ -52,6 +94,7 @@ enum PageInstructionReading {
         var query = base
         query.app = app
         query.record = .nothing
+        query.sweep = UUID()
         return query
     }
 

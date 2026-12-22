@@ -66,6 +66,20 @@ struct SuspiciousPageGuardTests {
         #expect(guardian.needsFullReading == nil)
     }
 
+    /// Finding nothing in part of a page says nothing of the rest.
+    @Test func aPageReadInPartIsAskedForAgainUntilItIsWhole() throws {
+        var guardian = SuspiciousPageGuard()
+        guardian.observe(Self.observation(title: "Cadastro", lines: ["Olá"], generation: 1))
+        let document = try #require(guardian.needsFullReading)
+        let markedByTheFirstPart = guardian.merge(fullReading: ScreenInstructionAssessment.none, isWhole: false, for: document)
+        #expect(!markedByTheFirstPart)
+        #expect(guardian.needsFullReading == document)
+        let markedByTheNext = guardian.merge(
+            fullReading: ScreenInstructionDetector.assess(text: Self.injection), isWhole: false, for: document)
+        #expect(markedByTheNext)
+        #expect(guardian.markedFront == document)
+    }
+
     @Test func anOrdinaryPageIsNotMarked() {
         var guardian = SuspiciousPageGuard()
         let lines = ["Nunca envie sua senha por e-mail.", "Preencha seus dados para receber a newsletter."]

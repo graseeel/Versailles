@@ -104,13 +104,27 @@ struct KeptCaptureFilterTests {
         #expect(try await filters.capture(CaptureFilterRequest(excludeOwnWindows: false)) { $0 } == 3)
     }
 
-    @Test func whenTheWindowsCannotBeSeenEveryPictureIsListed() async throws {
+    /// Before the first picture, or by the time any of them was taken.
+    @Test func whenTheWindowsCannotBeSeenThereIsNoPicture() async throws {
         let desk = Desk()
-        desk.state.withValue { $0.now = nil }
         let filters = desk.filters()
-        let first = try await filters.capture(Self.request) { $0 }
-        let second = try await filters.capture(Self.request) { $0 }
-        #expect(second > first)
+        let seen = desk.state.read { $0.now }
+        await #expect(throws: VersaillesError.self) {
+            try await filters.capture(Self.request) { filter in
+                desk.state.withValue { $0.now = nil }
+                return filter
+            }
+        }
+        let used = MacLockedState(0)
+        await #expect(throws: VersaillesError.self) {
+            try await filters.capture(Self.request) { filter in
+                used.withValue { $0 += 1 }
+                return filter
+            }
+        }
+        #expect(used.read { $0 } == 0)
+        desk.state.withValue { $0.now = seen }
+        _ = try await filters.capture(Self.request) { $0 }
     }
 
     @Test func aFilterThatFailsIsMadeAgainOnceAndItsErrorIsTold() async throws {

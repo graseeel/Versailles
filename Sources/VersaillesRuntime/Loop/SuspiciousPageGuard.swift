@@ -48,11 +48,11 @@ struct SuspiciousPageGuard {
     }
 
     /// Takes the whole-tree reading of `document` into account (nil: it could not be read). Returns true when
-    /// it marked the document.
+    /// it marked the document. One that is not whole is asked for again by the next step.
     @discardableResult
-    mutating func merge(fullReading: ScreenInstructionAssessment?, for document: ScreenDocument,
+    mutating func merge(fullReading: ScreenInstructionAssessment?, isWhole: Bool = true, for document: ScreenDocument,
                         policy: SafetyPolicy = .default) -> Bool {
-        fullyRead.insert(document)
+        if isWhole { fullyRead.insert(document) }
         guard let fullReading, document == front else { return false }
         return mark(document, with: fullReading, policy: policy)
     }

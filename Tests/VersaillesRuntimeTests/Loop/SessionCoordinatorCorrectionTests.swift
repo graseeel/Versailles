@@ -825,6 +825,8 @@ struct SessionCoordinatorCorrectionTests {
         await harness.coordinator.beginListening()
         await harness.coordinator.handleVoiceEvent(.endpointReached)
         await harness.coordinator.handleVoiceEvent(.endpointReached)
+        // The collector appends on its own; the pause after the first one gives a duplicate time to show.
+        #expect(await waitUntil { await timing.events.contains { $0.stage == .speechEnded } })
         try? await Task.sleep(for: .milliseconds(20))
 
         #expect(await timing.events.filter { $0.stage == .speechEnded }.count == 1)

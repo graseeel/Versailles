@@ -189,6 +189,7 @@ struct LiveSpeechDirectWritingTests {
         #expect(parts.contains(.text("preencha uma lista de compras com arroz, feijão e café")))
         #expect(!parts.contains { if case .image = $0 { true } else { false } })
         #expect(h.lines.all.contains("direct write start app=com.apple.Notes source=liveSpeech"), "\(h.lines.all)")
+        _ = await h.events.waitFor { $0.last == .stateChanged(.idle) }
         #expect(await h.events.stateChanges().last == .idle)
         #expect(await h.events.interrupts().isEmpty)
     }
@@ -265,6 +266,7 @@ struct LiveSpeechDirectWritingTests {
         await h.coordinator.runTurn(transcript: spoken(Self.rest), createdItemApplication: createdByLiveSpeech)
         #expect(typedText(await h.executor.executedSteps).isEmpty)
         #expect(h.lines.all.contains("step blocked action=type origin=directWrite reason=secureField"), "\(h.lines.all)")
+        _ = await h.events.waitFor { $0.contains(.interrupted(.safety)) }
         #expect(await h.events.interrupts() == [.safety])
     }
 }

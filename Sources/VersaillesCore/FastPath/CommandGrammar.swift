@@ -517,12 +517,12 @@ public struct CommandGrammar: Sendable {
         // not http or https is refused with a sentence.
         if isOpen, let address = addressMatch(rest: rest, original: originalObject) { return address }
 
-        // "abre uma aba nova" / "abre o site do banco" / quantified tabs.
+        // "abre o site da X", "a página do X", "the X website": a site by its name, never an app of that name.
+        if let site = siteNamed(rest: rest, object: object) { return site }
+
+        // "abre uma aba nova" / quantified tabs.
         if object == "aba nova" || object == "nova aba" || object == "uma aba nova" || object == "new tab" {
             if let action = combo("t", [.command]) { return .local([action]) }
-        }
-        if object.hasPrefix("site ") || object == "bank website" || object == "site do banco" {
-            return .decision(.unresolvedTarget)
         }
         // Quantity > 1 ("abre 3 abas", "abre tres abas"): decision (fastpath.md §5).
         if rest.count >= 2, rest[0].count > 0, rest[0].allSatisfy({ $0.isNumber }),
@@ -592,11 +592,7 @@ public struct CommandGrammar: Sendable {
             // No installed app, but a short name the browser's history knows as a site ("Abre o X para mim",
             // voice test 21/12/2026): that site's home page, locally. Never a kind of thing ("abre a nota X") or a
             // position ("abre o primeiro"); an installed app of that name has already opened above.
-            if isOpen, rest.count <= 2, !Self.positionWords.contains(object),
-               !rest.contains(where: Self.nonApplicationHeads.contains),
-               let site = appResolver.knownSite(named: object), ["http", "https"].contains(site.scheme?.lowercased()) {
-                return .local([.openURL(site)])
-            }
+            if isOpen, let site = historySite(named: rest) { return .local([.openURL(site)]) }
             // The name matches no installed app, not even by ear (issue #90): say so, with the name as it was
             // given, and neither click the screen nor ask a model about it.
             if isOpen, let name = missingApplicationName(rest: rest, original: originalObject) {
@@ -624,6 +620,43 @@ public struct CommandGrammar: Sendable {
         // Multi-word unknown object ("o aplicativo que eu uso para editar video",
         // "o bloco de notas"): decision.
         return .decision(.unresolvedTarget)
+    }
+
+    /// The site asked for as a site ("o site da X", "a página de X", "X website", "X's site"): the table's or the
+    /// history's home page, and with neither the request is the planner's, which sees the screen. It is never
+    /// taken for an installed app, nor for an item on the screen. Nil when no site was asked for.
+    private func siteNamed(rest: [String], object: String) -> CommandMatch? {
+        guard rest.count >= 2, let first = rest.first, let last = rest.last else { return nil }
+        var name: [String]
+        if ["site", "website", "pagina"].contains(first), Self.ofWords.contains(rest[1]) {
+            name = Array(rest.dropFirst(2))
+        } else if first == "site" || first == "website" {
+            name = Array(rest.dropFirst())
+        } else if last == "website" || last == "site" {
+            // An app really called "… Site" opens as any other.
+            if appResolver?.resolveExactApplication(named: object) != nil { return nil }
+            name = Array(rest.dropLast())
+            // "X's site": the apostrophe became a space.
+            if name.count > 1, name.last == "s" { name.removeLast() }
+        } else {
+            return nil
+        }
+        if let site = SearchSites.site(named: name) { return .local([.openURL(site.home)]) }
+        if let site = historySite(named: name) { return .local([.openURL(site)]) }
+        return .noMatch(.openEndedTask)
+    }
+
+    private static let ofWords: Set<String> = ["da", "do", "de", "das", "dos", "of"]
+
+    /// The home page of a short name the browser's history knows as a site. Never a kind of thing ("a nota X") or a
+    /// position ("o primeiro").
+    private func historySite(named words: [String]) -> URL? {
+        let name = words.joined(separator: " ")
+        guard (1...2).contains(words.count), !Self.positionWords.contains(name),
+              !words.contains(where: Self.nonApplicationHeads.contains),
+              let site = appResolver?.knownSite(named: name),
+              ["http", "https"].contains(site.scheme?.lowercased()) else { return nil }
+        return site
     }
 
     /// Words that name a position or a reference in the thing being talked about ("abre o primeiro e-mail",

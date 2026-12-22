@@ -25,7 +25,7 @@
 {"text": "Versailles, abre google.com", "locale": "pt-BR", "addressed": true, "stop": false, "route": "local", "expected": ["open-url https://google.com"]}
 {"text": "abre github.com", "locale": "pt-BR", "addressed": true, "stop": false, "route": "local", "expected": ["open-url https://github.com"], "context": {"sessionOpen": true}}
 {"text": "vai para o youtube.com", "locale": "pt-BR", "addressed": true, "stop": false, "route": "local", "expected": ["open-url https://youtube.com"], "context": {"sessionOpen": true}}
-{"text": "abre o site do banco", "locale": "pt-BR", "addressed": true, "stop": false, "route": "decision", "expected": null, "context": {"sessionOpen": true}}
+{"text": "abre o site do banco", "locale": "pt-BR", "addressed": true, "stop": false, "route": "planner", "expected": null, "context": {"sessionOpen": true}}
 {"text": "rola para baixo", "locale": "pt-BR", "addressed": true, "stop": false, "route": "local", "expected": ["scroll @focused 0,-400"], "context": {"sessionOpen": true}}
 {"text": "Versailles, rola para baixo", "locale": "pt-BR", "addressed": true, "stop": false, "route": "local", "expected": ["scroll @focused 0,-400"]}
 {"text": "rola pra cima", "locale": "pt-BR", "addressed": true, "stop": false, "route": "local", "expected": ["scroll @focused 0,400"], "context": {"sessionOpen": true}}
@@ -126,7 +126,7 @@
 {"text": "open github.com", "locale": "en", "addressed": true, "stop": false, "route": "local", "expected": ["open-url https://github.com"], "context": {"sessionOpen": true}}
 {"text": "go to youtube.com", "locale": "en", "addressed": true, "stop": false, "route": "local", "expected": ["open-url https://youtube.com"], "context": {"sessionOpen": true}}
 {"text": "open https://example.com/news", "locale": "en", "addressed": true, "stop": false, "route": "local", "expected": ["open-url https://example.com/news"], "context": {"sessionOpen": true}}
-{"text": "open the bank website", "locale": "en", "addressed": true, "stop": false, "route": "decision", "expected": null, "context": {"sessionOpen": true}}
+{"text": "open the bank website", "locale": "en", "addressed": true, "stop": false, "route": "planner", "expected": null, "context": {"sessionOpen": true}}
 {"text": "scroll down", "locale": "en", "addressed": true, "stop": false, "route": "local", "expected": ["scroll @focused 0,-400"], "context": {"sessionOpen": true}}
 {"text": "scroll up", "locale": "en", "addressed": true, "stop": false, "route": "local", "expected": ["scroll @focused 0,400"], "context": {"sessionOpen": true}}
 {"text": "next page", "locale": "en", "addressed": true, "stop": false, "route": "local", "expected": ["press pagedown"], "context": {"sessionOpen": true}}

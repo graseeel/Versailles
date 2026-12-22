@@ -956,7 +956,7 @@ public actor SessionCoordinator {
         // generation all come from this same capture, so an update landing during a suspension can never mix
         // one frame's pixels with another's geometry.
         let observation = currentObservation
-        let context = RoutingContext(
+        var context = RoutingContext(
             snapshot: observation?.snapshot,
             screenImage: observation?.image,
             // The request being said has not done anything yet, and what earlier ones did is not "done" here.
@@ -971,6 +971,7 @@ public actor SessionCoordinator {
             screenImageFrameInPoints: observation?.imageFrameInPoints,
             observationMetadata: observation?.metadata
         )
+        context.pictureCheck = pictureCheck(for: observation)
         let preparedRoute = await dependencies.router.speculate(transcript: transcript, context: context)
         if let preparedRoute {
             pendingPreparedRoute = PendingPreparedRoute(partialText: transcript.text, route: preparedRoute)
@@ -997,6 +998,14 @@ public actor SessionCoordinator {
             return portableUpdate(from: try await detailed.reobserveDetailed(after: action))
         }
         return try await dependencies.observer.reobserve(after: action)
+    }
+
+    /// The picture was checked when it was taken; the request may leave a decision call later.
+    private func pictureCheck(for observation: ObservationUpdate?) -> ScreenPictureCheck? {
+        guard let observation, observation.image != nil else { return nil }
+        return ScreenPictureCheck { [observer = dependencies.observer] in
+            await observer.mayStillSendPicture(of: observation)
+        }
     }
 
     private func portableUpdate(from observation: ScreenObservation) -> ObservationUpdate {
@@ -1301,6 +1310,7 @@ public actor SessionCoordinator {
             screenImageFrameInPoints: observation.imageFrameInPoints,
             observationMetadata: observation.metadata
         )
+        routingContext.pictureCheck = pictureCheck(for: observation)
         // "mais" right after a scroll of an earlier turn scrolls again, for `ScrollFollowUp.window` only.
         routingContext.recentScrollLine = ScrollFollowUp.line(lastScroll?.line, scrolledAt: lastScroll?.at,
                                                               now: timeSource.now())
@@ -2118,6 +2128,7 @@ public actor SessionCoordinator {
             screenImageFrameInPoints: observation?.imageFrameInPoints,
             observationMetadata: observation?.metadata
         )
+        context.pictureCheck = pictureCheck(for: observation)
         // The loop's note and the M2 fact (the app has no such item) share the one `<runtime>` block, once.
         context.plannerNote = [note, turnMissingItemNotice].compactMap { $0 }.joined(separator: "\n")
         if context.plannerNote?.isEmpty == true { context.plannerNote = nil }
@@ -3258,6 +3269,7 @@ public actor SessionCoordinator {
             screenImageFrameInPoints: observation?.imageFrameInPoints,
             observationMetadata: observation?.metadata
         )
+        context.pictureCheck = pictureCheck(for: observation)
         // The M2 fact travels in the loop's own `<runtime>` note, once.
         context.plannerNote = PlannerRoundPolicy.joinedNotes(turnMissingItemNotice, note)
         turnMissingItemNotice = nil

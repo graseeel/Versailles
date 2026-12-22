@@ -189,6 +189,9 @@ public protocol AccessibilityReader: Sendable {
     /// without checking its identity again. `WrittenFieldReading.notRead` for secure or masked fields, and from
     /// readers that cannot (the default).
     func readWrittenField(_ element: ScreenElement) async throws -> WrittenFieldReading
+    /// The element of `app` that has the keyboard focus right now, read on its own: no tree, and no handle or id of
+    /// the last snapshot changes. Its id names nothing. Nil when unknown, and from readers that cannot (the default).
+    func focusedElementNow(in app: AppRef) async throws -> ScreenElement?
     /// Whether `readWrittenField` can read at all; without it, nothing waits to read a field after writing.
     var readsWrittenFields: Bool { get }
 }
@@ -205,6 +208,9 @@ extension AccessibilityReader {
     public func readWrittenField(_ element: ScreenElement) async throws -> WrittenFieldReading {
         .notRead
     }
+
+    /// Default for readers that cannot read the focus alone.
+    public func focusedElementNow(in app: AppRef) async throws -> ScreenElement? { nil }
 
     /// Default for readers that cannot read one element again.
     public var readsWrittenFields: Bool { false }

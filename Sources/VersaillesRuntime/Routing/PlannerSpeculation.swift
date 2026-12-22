@@ -217,6 +217,7 @@ actor SpeculativePlannerCoordinator {
         prepared: PreparedRoute,
         report: (@Sendable (PlannerSpeculationEvent) -> Void)? = nil,
         clock: SpeculationClock = .continuous,
+        maySend: @escaping @Sendable () async -> Bool = { true },
         makeStream: @escaping @Sendable (GenerationRequest, String) -> SpeculativePlannerStream?
     ) {
         self.report = report
@@ -238,7 +239,8 @@ actor SpeculativePlannerCoordinator {
         let revision = revision
         startTask = Task {
             try? await clock.sleep(Self.debounce)
-            guard !Task.isCancelled else { return }
+            // Another application in front by now: its picture stays here, and a plan for this screen has no use.
+            guard !Task.isCancelled, await maySend(), !Task.isCancelled else { return }
             self.start(request: request, text: text, revision: revision, makeStream: makeStream)
         }
     }

@@ -84,6 +84,14 @@ public final class FakeAccessibilityReader: AccessibilityReader, @unchecked Send
         state.withValue { $0.actions }
     }
 
+    /// The focused element of the scripted snapshot of `app`.
+    public func focusedElementNow(in app: AppRef) async throws -> ScreenElement? {
+        state.withValue { value in
+            guard let snapshot = value.snapshots.first(where: { $0.app.pid == app.pid }) else { return nil }
+            return snapshot.elements.first { $0.id == snapshot.focusedElement } ?? snapshot.elements.first(where: \.isFocused)
+        }
+    }
+
     /// Every snapshot query received, in order.
     public func recordedQueries() -> [AccessibilityQuery] {
         state.withValue { $0.queries }

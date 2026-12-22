@@ -48,6 +48,8 @@ public struct RouterSessionContext: Hashable, Sendable {
     /// for decision-evidence redaction (R6); nil means the decision builder
     /// falls back to its own policy classification of the snapshot alone.
     public var observationMetadata: ObservationMetadata?
+    /// Asked before the screen image is sent to a model (`RoutingContext.pictureCheck`).
+    public var pictureCheck: ScreenPictureCheck?
 
     public init(
         sessionOpen: Bool,
@@ -55,8 +57,10 @@ public struct RouterSessionContext: Hashable, Sendable {
         actionHistory: [JournalEntry] = [],
         snapshotGeneration: UInt64? = nil,
         screenImageFrameInPoints: Rect? = nil,
-        observationMetadata: ObservationMetadata? = nil
+        observationMetadata: ObservationMetadata? = nil,
+        pictureCheck: ScreenPictureCheck? = nil
     ) {
+        self.pictureCheck = pictureCheck
         self.sessionOpen = sessionOpen
         self.lastActionLine = lastActionLine
         self.actionHistory = actionHistory

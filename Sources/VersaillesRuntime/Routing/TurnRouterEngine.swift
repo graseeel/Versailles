@@ -501,8 +501,9 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         // `.decisionBox`). The unfiltered `screenImage` still flows to
         // `plannerOrUnable`/planner fallback below, where
         // `plannerScreenImage` re-attaches it for an image-capable generator.
-        let decisionImage = decisionScreenImage(screenImage)
-        let request = prefetched ?? decisionBatchBuilder.makeRequest(
+        let decisionImage = await sendable(decisionScreenImage(screenImage), context.pictureCheck)
+        let reusable = prefetched.flatMap { DecisionCallReport.imageSummary(for: $0).hasImage && decisionImage == nil ? nil : $0 }
+        let request = reusable ?? decisionBatchBuilder.makeRequest(
             transcript: transcript,
             snapshot: snapshot,
             observationMetadata: context.observationMetadata,
@@ -687,14 +688,15 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         }
         recordPlannerText(transcript)
         let generationRequest: GenerationRequest
-        if let prefetched {
+        let image = await sendable(plannerScreenImage(screenImage), context.pictureCheck)
+        if let prefetched, image != nil || !requestHasImage(prefetched) {
             generationRequest = prefetched
         } else {
             let promptStarted = clock.now
             generationRequest = plannerPromptBuilder.makeRequest(
                 transcript: transcript,
                 snapshot: snapshot,
-                screenImage: plannerScreenImage(screenImage),
+                screenImage: image,
                 actionHistory: context.actionHistory
             )
             metrics.plannerPromptDuration = promptStarted.duration(to: clock.now)
@@ -738,6 +740,13 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
             prefetched: nil,
             metrics: &metrics, started: started, clock: clock
         )
+    }
+
+    /// The picture, when it may still leave the Mac: the last look before a request that carries it is sent.
+    private func sendable(_ image: ImagePayload?, _ check: ScreenPictureCheck?) async -> ImagePayload? {
+        guard let image else { return nil }
+        guard let check else { return image }
+        return await check.maySend() ? image : nil
     }
 
     /// The screen image to attach to a planner prompt: only when the
@@ -1066,7 +1075,8 @@ extension TurnRouterEngine: TurnRouter {
             actionHistory: context.history,
             snapshotGeneration: context.snapshotGeneration,
             screenImageFrameInPoints: context.screenImageFrameInPoints,
-            observationMetadata: context.observationMetadata
+            observationMetadata: context.observationMetadata,
+            pictureCheck: context.pictureCheck
             // `RoutingContext.observationMetadata` is
             // forwarded as-is: secure/hidden element ids of THIS observation,
             // used by `DecisionBatchBuilder` to omit placeholder text of
@@ -1108,7 +1118,7 @@ extension TurnRouterEngine: TurnRouter {
             ))])
         }
         guard let snapshot = context.snapshot else { return nil }
-        let image = generator.capabilities.contains(.imageInput) ? context.screenImage : nil
+        let image = await sendable(plannerScreenImage(context.screenImage), context.pictureCheck)
         recordPlannerText(transcript)
         let request = plannerPromptBuilder.makeRequest(
             transcript: transcript, snapshot: snapshot, screenImage: image, actionHistory: context.history,
@@ -1144,7 +1154,13 @@ extension TurnRouterEngine: TurnRouter {
                 await plannerSpeculation.cancel(report: onSpeculation)
                 return prepared
             }
-            await plannerSpeculation.update(prepared: prepared, report: onSpeculation, clock: speculationClock) { [generator, planParser, textModelWait, onPlannerCall, textModelWaitClock] request, text in
+            var carriesPicture = false
+            if case let .planner(request) = prepared.payload { carriesPicture = requestHasImage(request) }
+            let check = carriesPicture ? context.pictureCheck : nil
+            await plannerSpeculation.update(
+                prepared: prepared, report: onSpeculation, clock: speculationClock,
+                maySend: { await check?.maySend() ?? true }
+            ) { [generator, planParser, textModelWait, onPlannerCall, textModelWaitClock] request, text in
                 guard let generator, let snapshot = context.snapshot else { return nil }
                 // A draft adopted by the turn is its first try: late, it earns the turn's one new try.
                 let events = TextModelWait.guarding(

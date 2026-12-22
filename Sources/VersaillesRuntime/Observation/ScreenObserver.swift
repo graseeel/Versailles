@@ -281,6 +281,8 @@ public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
     private var latestSnapshotInstant: ContinuousClock.Instant?
     private var latestGenerationInvalidated = false
     private var latestFrame: ScreenFrame?
+    /// What was in front when `latestFrame` arrived: it may be older than the application now in front.
+    private var latestFrameFront = FrontmostResolution.unknown
     private var latestFrameReceptionSequence: UInt64 = 0
     private var frameMonitorTask: Task<Void, Never>?
     private var frameMonitorID: UInt64 = 0
@@ -690,11 +692,23 @@ public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
         guard operationEpoch == invalidationEpoch else { throw CancellationError() }
 
         var frame = latestFrame
+        var frameFront: FrontmostResolution? = latestFrameFront
         if let staleFrameSequence, latestFrameReceptionSequence == staleFrameSequence {
             frame = nil
         }
         if frame == nil, frameMonitorTask == nil {
             frame = try? await screenSource.capture(configuration.captureConfiguration)
+            frameFront = nil
+        }
+        // The tree says one application and the picture may show another, one that came forward in between: a
+        // password manager, say. Then only the tree goes on.
+        let valueClassification = ObservationValuePolicy.classify(rawSnapshot)
+        var mayUsePicture = configuration.includeImageInUpdates && frame?.image != nil
+        if mayUsePicture {
+            mayUsePicture = await pictureShowsOnly(
+                rawSnapshot, frameFront: frameFront,
+                secureFocusKnown: Self.focusIsSecure(rawSnapshot, valueClassification)
+            )
         }
         try Task.checkCancellation()
         guard operationEpoch == invalidationEpoch else { throw CancellationError() }
@@ -704,9 +718,8 @@ public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
         let snapshotDuration = snapshotStarted.duration(to: clock.now)
         // Pair `image` and `imageFrameInPoints` from the exact same `ScreenFrame` local so
         // normalized boxes can never be converted against a different frame.
-        let image = configuration.includeImageInUpdates ? frame?.image : nil
+        let image = mayUsePicture ? frame?.image : nil
         let imageFrameInPoints = image == nil ? nil : frame?.frameInPoints
-        let valueClassification = ObservationValuePolicy.classify(rawSnapshot)
         let hitTestIndex = RawHitTestIndex(
             snapshot: rawSnapshot,
             generation: generation,
@@ -762,6 +775,50 @@ public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
         latestGenerationInvalidated = false
         measurements.yield(measurement)
         return observation
+    }
+
+    // MARK: Whether the picture may be sent
+
+    public func mayStillSendPicture(of update: ObservationUpdate) async -> Bool {
+        guard update.image != nil else { return true }
+        return await pictureShowsOnly(
+            update.snapshot, frameFront: nil, secureFocusKnown: update.metadata?.focusedElementIsSecure == true
+        )
+    }
+
+    /// Whether what is in front now, and was when the frame arrived (`frameFront`, nil when it was just taken), is
+    /// still the application of the tree, with no secure field newly in focus.
+    ///
+    /// Versailles in front changes nothing: its windows are left out of the capture. Not knowing what is in front
+    /// counts as a change; a focus that cannot be read does not, the application was recognised.
+    private func pictureShowsOnly(
+        _ snapshot: AccessibilitySnapshot, frameFront: FrontmostResolution?, secureFocusKnown: Bool
+    ) async -> Bool {
+        let app = snapshot.app
+        guard !SurfaceClassifier.isPasswordManagerSurface(app: app) else { return false }
+        let treeIsOwn = ObservationMetadataExtractor.isOwnVersailles(
+            owner: app, ownProcessID: configuration.ownProcessID, ownBundleIdentifiers: ownBundleIdentifiers)
+        func agrees(_ front: FrontmostResolution) -> Bool {
+            switch front {
+            case let .external(other):
+                return !SurfaceClassifier.isPasswordManagerSurface(app: other) && (treeIsOwn || other.pid == app.pid)
+            case .ownProcess: return true
+            case .unknown: return false
+            }
+        }
+        if let frameFront, !agrees(frameFront) { return false }
+        let front = await FrontmostApplicationLookup(
+            accessibilityReader: accessibilityReader, timeout: configuration.frontmostLookupTimeout, clock: clock
+        ).value()
+        guard agrees(front) else { return false }
+        guard !treeIsOwn, !secureFocusKnown,
+              let focus = try? await accessibilityReader.focusedElementNow(in: app) else { return true }
+        return !ObservationValuePolicy.isSecureSingleElement(focus)
+    }
+
+    private static func focusIsSecure(_ snapshot: AccessibilitySnapshot, _ values: ObservationValueClassification) -> Bool {
+        (snapshot.focusedElement ?? snapshot.elements.first(where: \.isFocused)?.id)
+            .map(values.secureElementIDs.contains) ?? false
     }
 
     private func plannerFacingSnapshot(
@@ -871,11 +928,14 @@ public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
         let monitorID = nextMonitorID
         let stream = screenSource.frames(configuration.captureConfiguration)
         frameMonitorID = monitorID
+        let reader = accessibilityReader
         frameMonitorTask = Task { [weak self] in
             do {
                 for try await frame in stream {
                     guard !Task.isCancelled else { break }
-                    await self?.ingestFrame(frame)
+                    // Asked here, before the actor: the frame is kept together with what was in front.
+                    let front = (try? await reader.frontmostResolution()) ?? .unknown
+                    await self?.ingestFrame(frame, front: front)
                 }
             } catch {
                 await self?.frameMonitorFinished(id: monitorID, clearLatestFrame: true)
@@ -885,8 +945,9 @@ public actor ScreenObserver: DetailedObserver, PageInstructionScanning {
         }
     }
 
-    private func ingestFrame(_ frame: ScreenFrame) {
+    private func ingestFrame(_ frame: ScreenFrame, front: FrontmostResolution) {
         latestFrame = frame
+        latestFrameFront = front
         latestFrameReceptionSequence += 1
         settleCenter.handleFrame(
             frame,

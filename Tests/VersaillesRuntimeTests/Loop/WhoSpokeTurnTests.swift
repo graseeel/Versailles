@@ -24,8 +24,9 @@ struct WhoSpokeTurnTests {
         let hold = LoopLatch()
 
         /// The model answers with a click on "Enviar"; `slow` keeps it thinking until the latch opens. The real gate
-        /// takes no spoken yes for a send; `voiceMayAnswer` puts one in its place whose question does.
-        init(playing: Bool?, slow: Bool = false, voiceMayAnswer: Bool = false) {
+        /// takes no spoken yes for a send; `voiceMayAnswer` puts one in its place whose question does. With `time`, the
+        /// loop's waits pass only when the test moves it.
+        init(playing: Bool?, slow: Bool = false, voiceMayAnswer: Bool = false, time: ManualTimeSource? = nil) {
             playback = CountingPlayback(playing)
             let send = LoopTestFixtures.step(.click(target: .element(LoopTestFixtures.buttonE1.id), button: .left, count: 1), origin: .planner)
             let hold = hold
@@ -40,7 +41,8 @@ struct WhoSpokeTurnTests {
             coordinator = SessionCoordinator(dependencies: SessionCoordinator.Dependencies(
                 router: router, gate: gate,
                 executor: executor, observer: FakeObserver(), voice: FakeVoiceIO(), overlay: overlay,
-                journal: ActionJournal(), eventBus: EventBus(), stopListener: listener, mediaPlayback: playback))
+                journal: ActionJournal(), eventBus: EventBus(), stopListener: listener, mediaPlayback: playback),
+                timeSource: time?.source ?? .continuous)
         }
 
         func said(_ text: String, _ origin: RequestOrigin, conversation: ConversationSound? = nil) -> Transcript {
@@ -171,16 +173,23 @@ struct WhoSpokeTurnTests {
     }
 
     @Test func aRequestDoneAtOnceNeverOpensTheMicrophone() async {
-        let bench = Bench(playing: false)
+        // The microphone opens only after a delay: on the real clock, a loaded machine could take longer than it.
+        let bench = Bench(playing: false, time: ManualTimeSource())
         #expect(await bench.sends(.wakePhrase))
         #expect(await bench.listener.openCount == 0)
     }
 
     @Test(arguments: [RequestOrigin.shortcut, .typed])
     func aRequestWithTheShortcutOrTypedOpensNoMicrophone(origin: RequestOrigin) async {
-        let bench = Bench(playing: false)
-        #expect(await bench.sends(origin))
+        // Slow on purpose: a request done at once opens no microphone whoever made it.
+        let bench = Bench(playing: false, slow: true)
+        let turn = Task { await bench.coordinator.runTurn(transcript: bench.said("manda oi pra Ana", origin)) }
+        try? await Task.sleep(for: SessionCoordinator.requestStopDelay * 2)
         #expect(await bench.listener.openCount == 0)
+        await bench.hold.open()
+        await turn.value
+        #expect(await bench.executor.executedSteps.count == 1)
+        await bench.coordinator.stop()
     }
 
     @Test(arguments: [

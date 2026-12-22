@@ -24,6 +24,22 @@ public enum ObservationMeasurementKind: String, Hashable, Sendable {
 }
 
 /// Timing and shape measurements for one observation, intended for `bench/LoopLatency`.
+/// What the wait after an action heard and found, for the log: counts, yes or no and a bundle identifier, never
+/// anything read from the screen.
+public struct SettleDiagnostics: Hashable, Sendable {
+    /// Accessibility notifications, and picture frames (all and changed ones), since right before the action when
+    /// the observer was listening, else since the wait began.
+    public var heard: Int
+    public var frames: Int
+    public var movedFrames: Int
+    /// Whether the new tree differs from the one the action was planned on.
+    public var changed: Bool?
+    /// Whether the notifications of the app in front were registered then, and at the end of the wait.
+    public var registeredBefore: Bool?
+    public var registeredAfter: Bool?
+    public var app: String?
+}
+
 public struct ObservationMeasurement: Hashable, Sendable {
     public var kind: ObservationMeasurementKind
     public var generation: UInt64
@@ -46,6 +62,8 @@ public struct ObservationMeasurement: Hashable, Sendable {
     /// Monotonic instant at which a cached observation was returned. The original operation instants
     /// remain unchanged so consumers can distinguish capture time from reuse time.
     public var reusedAt: ContinuousClock.Instant?
+    /// Only for the read after an action.
+    public var settleDiagnostics: SettleDiagnostics?
 
     public init(
         kind: ObservationMeasurementKind,

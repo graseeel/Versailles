@@ -134,6 +134,8 @@ enum Screens {
         case "repo": repository()
         case "messages": messages()
         case "music": music()
+        case "wiki": wiki()
+        case "terminal": terminal()
         default:
             if let screen = CutScreens.named(name) ?? ImageScreens.named(name) { screen }
             else { fatalError("unknown screen \(name)") }
@@ -624,6 +626,31 @@ enum Screens {
         s.add(.textField, "iMessage", "msgField", value: "", placeholder: "iMessage", focused: true)
         s.add(.button, "Gravar áudio", "audio")
         s.add(.button, "Emoji", "emoji")
+        return s.build()
+    }
+
+    private static func wiki() -> Screen {
+        var s = browser("Wikipédia, a enciclopédia livre", "https://pt.wikipedia.org/wiki/Página_principal")
+        s.add(.link, "Wikipédia, página principal")
+        s.add(.textField, "Pesquisar na Wikipédia", "siteSearch", placeholder: "Pesquisar na Wikipédia")
+        s.add(.button, "Pesquisar", "searchButton")
+        for name in ["Página principal", "Conteúdo destacado", "Eventos atuais", "Esplanada", "Página aleatória", "Portais"] {
+            s.add(.link, name, region: .side)
+        }
+        for name in ["Bem-vindo à Wikipédia", "Artigo em destaque", "Sabia que...", "Neste dia"] { s.text(name) }
+        for i in 0..<30 {
+            s.text("Parágrafo \(i) sobre um tema da enciclopédia, com datas e lugares.")
+            s.add(.link, "Ler artigo \(i)")
+        }
+        return s.build()
+    }
+
+    private static func terminal() -> Screen {
+        var s = Builder("Terminal", "com.apple.Terminal", "projeto — zsh — 120×40")
+        s.add(.button, "Nova Aba", region: .bar)
+        s.add(.scrollArea)
+        s.add(.textArea, "shell", "shell",
+              value: "~/projeto % ls\nREADME.md Sources Tests\n~/projeto % swift build\nBuild complete!\n~/projeto % ", focused: true)
         return s.build()
     }
 

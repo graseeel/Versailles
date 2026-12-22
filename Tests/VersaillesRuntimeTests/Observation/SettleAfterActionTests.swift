@@ -183,6 +183,71 @@ struct SettleAfterActionTests {
         #expect(!settled(screen("0"), scroll))
     }
 
+    @Test("a selection, a search or a press on a row announce content that is still coming")
+    func contentStillToCome() throws {
+        func snapshot(_ element: ScreenElement) -> AccessibilitySnapshot {
+            AccessibilitySnapshot(app: calc, elements: [element], capturedAt: Date())
+        }
+        func element(_ role: ElementRole, value: String? = nil, label: String? = nil, subrole: String? = nil,
+                     selected: Bool = false) -> ScreenElement {
+            ScreenElement(id: ElementID(rawValue: "e1"), role: role, rawRole: "AX", subrole: subrole, label: label,
+                          value: value, frame: Rect(x: 0, y: 0, width: 100, height: 30), isSelected: selected, app: calc)
+        }
+        func settled(_ old: ScreenElement, _ new: ScreenElement, _ action: Action) -> Bool {
+            ScreenObserver.showsSettledChange(from: snapshot(old), to: snapshot(new), after: action)
+        }
+        let key = try #require(Action(line: "press down"))
+        let type = Action.typeText(text: "a", into: .focused)
+        let click = Action.click(target: .element(ElementID(rawValue: "e1")), button: .left, count: 1)
+        for role in [ElementRole.row, .cell, .radio, .tab, .button, .staticText] {
+            #expect(!settled(element(role), element(role, selected: true), key), "selection of \(role)")
+        }
+        for role in [ElementRole.radio, .tab, .checkbox, .popUpButton, .comboBox, .row, .other] {
+            #expect(!settled(element(role, value: "0"), element(role, value: "1"), key), "value of \(role)")
+        }
+        for label in ["Buscar", "Search mail", "Pesquisar mensagens", "Filtrar", "Endereço e busca"] {
+            let empty = element(.textField, value: "", label: label)
+            #expect(!settled(empty, element(.textField, value: "a", label: label), type), "\(label)")
+        }
+        #expect(!settled(element(.textField, value: "", subrole: "AXSearchField"),
+                         element(.textField, value: "a", subrole: "AXSearchField"), type))
+        for role in [ElementRole.row, .cell, .radio, .tab, .staticText, .group] {
+            #expect(!settled(element(role, value: "1"), element(role, value: "2"), click), "press on \(role)")
+        }
+        // Still read at once: a field, a document, a display after a key or a button.
+        #expect(settled(element(.textField, value: "", label: "Nome"), element(.textField, value: "a", label: "Nome"), type))
+        #expect(settled(element(.textArea, value: ""), element(.textArea, value: "a"), type))
+        #expect(settled(element(.staticText, value: "0"), element(.staticText, value: "7"), key))
+        let button = element(.button)
+        let display = element(.staticText, value: "0")
+        var shown = display
+        shown.value = "7"
+        var pressed = button
+        pressed.id = ElementID(rawValue: "b")
+        var shownElement = shown
+        shownElement.id = ElementID(rawValue: "d")
+        var displayElement = display
+        displayElement.id = ElementID(rawValue: "d")
+        #expect(ScreenObserver.showsSettledChange(
+            from: AccessibilitySnapshot(app: calc, elements: [displayElement, pressed], capturedAt: Date()),
+            to: AccessibilitySnapshot(app: calc, elements: [shownElement, pressed], capturedAt: Date()),
+            after: .click(target: .element(pressed.id), button: .left, count: 1)
+        ))
+    }
+
+    @Test("the log says what the wait heard and found, with fixed values only")
+    func logOfTheWait() async throws {
+        let stage = try await Stage.make()
+        await stage.observer.listenBeforeAction()
+        stage.show(screen("7"))
+        try await stage.signalDuringAction()
+        let observation = try await stage.reobserve()
+        let line = SettleListening.logLine(.press(try KeyCombo(key: "7")), observation.measurement)
+        #expect(line.contains(" heard=1 frames=0 moved=0 changed=yes registered=unknown/unknown app=com.example.calc"),
+                "\(line)")
+        await stage.observer.stop()
+    }
+
     @Test("a window or a sheet that came up keeps the ordinary wait, so what is still coming is read", arguments: [
         50, 200, 400,
     ])

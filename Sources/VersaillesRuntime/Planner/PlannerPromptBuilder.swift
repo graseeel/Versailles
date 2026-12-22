@@ -160,7 +160,7 @@ public struct PlannerPromptBuilder: Sendable {
 
     /// What replaces thinking: one line the parser skips, short enough to cost about 0.2 s.
     private static let noteRule = """
-        - Always start with one note line: "# " plus at most 12 words naming the listed element that does what the user asked, and its label. If it is not the one selected or open now, say so; if several fit equally, say so (then ask); if none is listed, say what does it instead: a key by its name below, open "APP", the text to type, its place in the attached image (then X,Y), or nothing (then cannot: never another control in its place). For "the third", count in the note: 1 @eN, 2 @eN, 3 @eN.
+        - Always start with one note line: "# " plus at most 12 words naming the listed element that does what the user asked, and its label. If it is not the one selected or open now, say so; if several fit equally, say so (then ask); if none is listed, say what does it instead: a key by its name below, open "APP" or an open-url search to go there, the text to type, its place in the attached image (then X,Y), or nothing (then cannot: never another control in its place). For "the third", count in the note: 1 @eN, 2 @eN, 3 @eN.
         - Any other words of yours also go on a line starting with #, never bare. No markdown, bullets, numbering or code fences. After the last plan line write nothing.
         """
     private static let noProseRule = "- No prose, markdown, bullets, numbering, comments, or code fences."
@@ -189,7 +189,7 @@ public struct PlannerPromptBuilder: Sendable {
         guard configuration.promptTokenBudget >= Self.taskHintsMinimumPromptBudget else { return "" }
         return """
 
-        - You can do any multi-step task here; the safety gate checks risky steps. Write every step this screen allows, one per line (each runs on arrival); stop without done when the next needs the screen an action leaves (you get it); else end with done. <history> lists steps done: never repeat them. Web search: open-url a search page below with TERMS filled in; in a browser, press cmd+l to type an address. If impossible, end with cannot "REASON" (short, specific).\(searchPages)
+        - You can do any multi-step task here; the safety gate checks risky steps. Write every step this screen allows, one per line (each runs on arrival); stop without done when the next needs the screen an action leaves (you get it); else end with done. <history> lists steps done: never repeat them. Web search: open-url a search page below with TERMS filled in; in a browser, press cmd+l to type an address. Content or a service this screen lacks: go there, unasked. Only if no app, site or search can do it, end with cannot "REASON" (short, specific).\(searchPages)
         """
     }
 

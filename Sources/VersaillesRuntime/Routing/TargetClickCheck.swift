@@ -10,8 +10,14 @@ import VersaillesCore
 ///
 /// The words decide how sure the model has to be. "Enviar" is a right name for a button that says "Send", so words
 /// that have nothing of the request do not forbid the click, they ask for more certainty; so does a place with no
-/// known text (an image, a canvas). They also catch a box that is one row off in a list, which `target_visible`
-/// cannot: the element with the asked name, right beside the box, is the one clicked.
+/// known text (an image, a canvas). They also catch a box that fell in the gap beside the target: the element with the
+/// asked name, right there, is the one clicked. Only from a gap: where the model pointed at something with a name of its
+/// own, the click stays there or goes to the planner. The right button often shares no word with the request ("fecha sem
+/// salvar" is "Descartar"), and its neighbour with the word is the opposite of what was asked.
+///
+/// Part of a name counts when only one element has it ("a conversa da oficina" for "Oficina do Zé"). A target that is only
+/// in the picture gets no such help: asking the same model again on an enlarged part was measured and does not aim better
+/// (`bench/TargetVisibleBench --closer`).
 ///
 /// A refusal is never a question to the person: the request goes to the planner, with the screen.
 ///
@@ -50,19 +56,26 @@ public struct TargetClickCheck: Hashable, Sendable {
         guard let visible, visible.isFinite, visible >= minimumVisible else { return nil }
         if let boxConfidence, !(boxConfidence >= minimumBoxConfidence) { return nil }
         let evidence = Self.textEvidence(for: requestText, at: point, on: snapshot)
+        if Self.carriesARefusedWord(of: requestText, at: point, on: snapshot) { return nil }
         // "Fecha X" with X in front: what is named is the application, and nothing in its window is it, unless
         // something there has the same name (a folder "X" in X), and then only when the model is sure.
         if Self.namesTheApplication(requestText, on: snapshot) {
             return evidence == .agrees && visible >= minimumVisibleWithoutText ? point : nil
         }
-        if evidence == .agrees { return point }
+        let partly = Self.elementPartlyNamed(in: requestText, on: snapshot)
+        if evidence == .agrees {
+            // Two rows share a word ("Mochila azul", "Mochila preta") and the box is on the one that has less of the name.
+            guard let partly, !partly.frame.contains(point) else { return point }
+            return Self.decidingWords(of: requestText, at: point, on: snapshot) < partly.words ? nil : point
+        }
         let named = Self.elementsNamed(in: requestText, on: snapshot)
-        if let beside = Self.onlyOne(of: named, beside: point) { return beside }
+        if let beside = Self.onlyOne(of: named.isEmpty ? partly.map { [$0.frame] } ?? [] : named, beside: point),
+           Self.isInAGap(point, from: beside, on: snapshot) { return beside }
         switch evidence {
         case .agrees: return point
         case .silent: return visible >= minimumVisibleWithoutText ? point : nil
         // What was asked for is known to be elsewhere: this is not it.
-        case .contradicts: return named.isEmpty && visible >= minimumVisibleAgainstText ? point : nil
+        case .contradicts: return named.isEmpty && partly == nil && visible >= minimumVisibleAgainstText ? point : nil
         }
     }
 
@@ -130,13 +143,95 @@ public struct TargetClickCheck: Hashable, Sendable {
         return max(gapX, gapY) <= smallest.size.height * besideHeights ? smallest.center : nil
     }
 
+    /// The one known element that carries more of the request's deciding words than any other, one of them its own alone.
+    /// People say more than the name ("a conversa da oficina" for "Oficina do Zé"): what is said around it does not count,
+    /// and neither do words that fit many things (`genericWords`). Nil when two elements tie.
+    static func elementPartlyNamed(in requestText: String, on snapshot: AccessibilitySnapshot?) -> (frame: Rect, words: Int)? {
+        let asked = Set(namingWords(of: requestText)).filter { !isGeneric($0) && !$0.hasPrefix(refusedMark) }
+        guard let snapshot, !asked.isEmpty else { return nil }
+        let carriers = snapshot.elements.compactMap { element -> (frame: Rect, words: Set<String>)? in
+            guard let frame = element.frame, element.isEnabled else { return nil }
+            let name = nameWords(of: element)
+            let words = asked.filter { isSaid($0, in: name) }
+            return words.isEmpty ? nil : (frame, words)
+        }
+        guard let most = carriers.map(\.words.count).max() else { return nil }
+        let best = carriers.filter { $0.words.count == most }
+        guard let smallest = best.min(by: { $0.frame.size.width * $0.frame.size.height < $1.frame.size.width * $1.frame.size.height }),
+              // A control and its own caption count as one.
+              best.allSatisfy({ $0.frame.contains(smallest.frame.center) }) else { return nil }
+        let others = carriers.filter { !$0.frame.contains(smallest.frame.center) }
+        guard smallest.words.contains(where: { word in others.allSatisfy { !$0.words.contains(word) } }) else { return nil }
+        return (smallest.frame, most)
+    }
+
+    /// How many of the request's deciding words the known elements under the point carry.
+    private static func decidingWords(of requestText: String, at point: Point, on snapshot: AccessibilitySnapshot?) -> Int {
+        let asked = Set(namingWords(of: requestText)).filter { !isGeneric($0) && !$0.hasPrefix(refusedMark) }
+        let under = (snapshot?.elements ?? []).filter { $0.frame?.contains(point) == true }.flatMap(nameWords(of:))
+        return asked.count { isSaid($0, in: under) }
+    }
+
+    private static func isGeneric(_ word: String) -> Bool {
+        genericWords.contains(word) || (word.hasSuffix("s") && genericWords.contains(String(word.dropLast())))
+    }
+
     private static let besideHeights = 1.5
 
-    private static func nameWords(of element: ScreenElement) -> [String] {
-        guard carriesItsOwnName(element.role) else { return [] }
-        let texts = [element.label, element.title, element.placeholder, element.role == .staticText ? element.value : nil]
-        return texts.compactMap { $0 }.flatMap { TextNormalizer.words(TextNormalizer.normalize($0)) }
+    /// Whether nothing with a name of its own is under the point. What also holds `target` is behind both (a window, a
+    /// toolbar) and does not count.
+    private static func isInAGap(_ point: Point, from target: Point, on snapshot: AccessibilitySnapshot?) -> Bool {
+        (snapshot?.elements ?? []).allSatisfy { element in
+            guard let frame = element.frame, frame.contains(point), !frame.contains(target) else { return true }
+            return texts(of: element).allSatisfy { TextNormalizer.words(TextNormalizer.normalize($0)).isEmpty }
+        }
     }
+
+    /// Whether the element under the point carries a word the person refused ("sem salvar" on "Salvar").
+    private static func carriesARefusedWord(of requestText: String, at point: Point, on snapshot: AccessibilitySnapshot?) -> Bool {
+        let refused = namingWords(of: requestText).filter { $0.hasPrefix(refusedMark) }.map { String($0.dropFirst(refusedMark.count)) }
+        guard let snapshot, !refused.isEmpty else { return false }
+        return snapshot.elements.contains { element in
+            guard element.frame?.contains(point) == true else { return false }
+            let name = nameWords(of: element)
+            return refused.contains { word in name.contains { isLikelySameVerb(word, $0) } }
+        }
+    }
+
+    /// Looser than `isSameWord` ("saving" and "Save", "sending" and "Send"): a wrong match here only costs the planner.
+    private static func isLikelySameVerb(_ lhs: String, _ rhs: String) -> Bool {
+        let shared = zip(lhs, rhs).prefix { $0 == $1 }.count
+        return lhs == rhs || (shared >= 3 && shared >= min(lhs.count, rhs.count) - 1)
+    }
+
+    private static func nameWords(of element: ScreenElement) -> [String] {
+        carriesItsOwnName(element.role) ? texts(of: element).flatMap(wordsMarkingRefusals(in:)) : []
+    }
+
+    private static func texts(of element: ScreenElement) -> [String] {
+        [element.label, element.title, element.placeholder, element.role == .staticText ? element.value : nil].compactMap { $0 }
+    }
+
+    /// The words of a text, those under a negation marked: "sem salvar" is not "salvar", neither in a request nor in a
+    /// button's name, and "Não Salvar" is the same as "sem salvar". A negation reaches to the end of its clause.
+    private static func wordsMarkingRefusals(in text: String) -> [String] {
+        text.split(whereSeparator: { ",.;:!?\n".contains($0) }).flatMap { clause -> [String] in
+            let plain = clause.filter { !"'’".contains($0) }
+            var refuses = false
+            return TextNormalizer.words(TextNormalizer.normalize(String(plain))).compactMap { word in
+                if negations.contains(word) { refuses = true; return nil }
+                if clauseBreaks.contains(word) { refuses = false }
+                return refuses && !commandWords.contains(word) ? refusedMark + word : word
+            }
+        }
+    }
+
+    private static let refusedMark = "!"
+    /// Not "no": in Portuguese it is "in the".
+    private static let negations: Set<String> = [
+        "sem", "nao", "nunca", "nem", "jamais", "without", "not", "dont", "doesnt", "never", "cannot", "cant",
+    ]
+    private static let clauseBreaks: Set<String> = ["e", "mas", "and", "but", "then", "depois"]
 
     private static func isSaid(_ word: String, in words: [String]) -> Bool {
         words.contains { isSameWord(word, $0) }
@@ -153,7 +248,7 @@ public struct TargetClickCheck: Hashable, Sendable {
 
     /// The words of the request that can name a thing on the screen.
     static func namingWords(of requestText: String) -> [String] {
-        TextNormalizer.words(TextNormalizer.normalize(requestText)).filter { !commandWords.contains($0) }
+        wordsMarkingRefusals(in: requestText).filter { !commandWords.contains($0) }
     }
 
     /// The same word in another form: "receita" and "receitas", "arquivar" and "arquive".
@@ -162,6 +257,17 @@ public struct TargetClickCheck: Hashable, Sendable {
         let shared = zip(lhs, rhs).prefix { $0 == $1 }.count
         return shared >= 4 && Double(shared) >= 0.7 * Double(max(lhs.count, rhs.count))
     }
+
+    /// Words that fit many things on a screen: they may be part of a name, but alone they never decide which element was
+    /// meant (normalized; a final "s" is dropped before looking).
+    private static let genericWords: Set<String> = [
+        "conversa", "papo", "chat", "mensagem", "mensagen", "nota", "arquivo", "documento", "lista", "foto", "imagem", "video",
+        "musica", "faixa", "contato", "pessoa", "grupo", "novo", "nova", "outro", "outra", "primeiro", "primeira", "segundo",
+        "segunda", "terceiro", "terceira", "quarto", "quarta", "quinto", "quinta", "ultimo", "ultima", "proximo", "proxima",
+        "anterior", "todo", "toda", "tudo", "mais", "conversation", "message", "note", "file", "document", "list", "photo",
+        "picture", "image", "song", "track", "contact", "person", "group", "new", "other", "first", "second", "third", "last",
+        "next", "previous", "all", "more",
+    ]
 
     /// Words that say what to do or what kind of control it is, never which one (normalized). One missing here only
     /// asks for more certainty from the model; one too many makes the words silent.

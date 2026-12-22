@@ -630,6 +630,18 @@ public struct ActionExecutor: Sendable {
     private static let unansweredFocusReads = 12
     private static let unansweredFocusPause = Duration.milliseconds(50)
 
+    /// The identity to open for `name`: the installed application the catalog knows by it, else the running
+    /// application whose bundle identifier it is (a system app the catalog does not list is still there to be
+    /// brought forward). Anything else is refused: a name is never handed to the system to guess.
+    private func applicationIdentifier(for name: String) async throws -> String {
+        guard let applicationResolver else { return name }
+        if let resolved = applicationResolver.resolveExactApplication(named: name) { return resolved.bundleID }
+        let running = try await applications.runningApplications()
+        guard let bundleID = running.compactMap(\.bundleID).first(where: { $0.caseInsensitiveCompare(name) == .orderedSame })
+        else { throw VersaillesError.invalidInput(ApplicationOpenFailure.unresolvedReason(name)) }
+        return bundleID
+    }
+
     private func performAction(
         _ action: Action,
         scrollPoint: Point?,
@@ -719,15 +731,7 @@ public struct ActionExecutor: Sendable {
             await tracker.markEffectApplied()
 
         case let .openApplication(name):
-            let identifier: String
-            if let applicationResolver {
-                guard let resolved = applicationResolver.resolveExactApplication(named: name) else {
-                    throw VersaillesError.invalidInput(ApplicationOpenFailure.unresolvedReason(name))
-                }
-                identifier = resolved.bundleID
-            } else {
-                identifier = name
-            }
+            let identifier = try await applicationIdentifier(for: name)
             let opened = try await applications.open(application: identifier)
             await tracker.setOpenedApplication(opened)
             await tracker.markEffectApplied()

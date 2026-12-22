@@ -40,6 +40,13 @@ public enum InstalledAppEligibility: Sendable {
         return false
     }
 
+    /// Whether `CFBundlePackageType` is one of an application: "APPL", or "FNDR", which the system's file manager
+    /// declares instead. An absent type says nothing against an `.app` bundle.
+    public static func isApplicationPackageType(_ type: Any?) -> Bool {
+        guard let type = type as? String else { return true }
+        return type == "APPL" || type == "FNDR"
+    }
+
     /// Folders whose bundles must declare an icon to count as apps: the system's own helpers live there
     /// (SystemIntents, Language Chooser, rcd). Outside them a missing icon says nothing, and a third-party app
     /// without one is still an app the person can mean.

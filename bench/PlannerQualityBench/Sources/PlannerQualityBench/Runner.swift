@@ -179,7 +179,8 @@ struct Runner {
             snapshot: screen.snapshot,
             screenImage: thinksAlways || PlannerPromptBuilder.needsPicture(scenario.say, snapshot: screen.snapshot)
                 ? imageWidth.map { image(screen, width: $0) } : nil,
-            actionHistory: history, canTurnThinkingOff: !thinksAlways)
+            actionHistory: history, canTurnThinkingOff: !thinksAlways,
+            citedApplications: (scenario.apps ?? []).map { CitedApplication(displayName: $0, bundleID: "bench." + $0, isOpen: false) })
     }
 
     static func systemText(of request: GenerationRequest) -> String {

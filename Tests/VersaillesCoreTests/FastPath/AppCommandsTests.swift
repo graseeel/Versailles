@@ -13,6 +13,7 @@ private struct Apps: FastPathApplicationResolving {
         "calculadora": calculator, "calculator": calculator, "notas": notes, "notes": notes, "safari": safari,
         "ajustes": settings, "settings": settings, "notion": notion,
         "youtube": FastPathApplication(displayName: "YouTube", bundleID: "dev.test.youtube"),
+        "finder": FastPathApplication(displayName: "Finder", bundleID: "com.apple.finder"),
     ]
     var running: Set<String>? = [calculator.bundleID, notes.bundleID, safari.bundleID, settings.bundleID, notion.bundleID]
 
@@ -212,5 +213,12 @@ struct AppCommandsTests {
     func repeatedPageEnd() {
         #expect(lines(evaluate("de novo", front: Self.files, last: "press cmd+down")) == ["press end"])
         #expect(lines(evaluate("de novo", last: "press cmd+down")) == ["press cmd+down"])
+    }
+
+    @Test("the file manager is never told to quit", arguments: ["fecha o Finder", "sai do Finder", "quit Finder"])
+    func theFileManagerDoesNotQuit(text: String) {
+        var apps = Apps()
+        apps.running?.insert("com.apple.finder")
+        #expect(!lines(evaluate(text, apps: apps)).contains("press cmd+q"), "\(text)")
     }
 }

@@ -11,7 +11,7 @@ private struct FixedPlayback: MediaPlaybackProbing {
     func isAudioPlaying() async -> Bool? { playing }
 }
 
-private enum Screens {
+enum Screens {
     static let app = AppRef(bundleID: "dev.test.browser", name: "Browser", pid: 77)
 
     static func element(_ id: String, _ role: ElementRole, _ label: String?, _ frame: Rect,
@@ -99,8 +99,24 @@ struct PlayerCommandsTableTests {
 
     @Test func pauseWithTheControlsOnScreenPressesTheButton() async {
         let session = PlayerSession([Screens.player, Screens.button("pause", "Pausar (k)")], playing: true)
-        await session.say("pausa a música")
+        await session.say("pausa o vídeo")
         #expect(await session.actions == [press("pause")])
+    }
+
+    /// Live finding: the Pause on screen was a muted video's, not the music's.
+    @Test func musicByNameWithSoundPlayingUsesTheMediaKeyBeforeTheButton() async {
+        let session = PlayerSession([Screens.player, Screens.button("pause", "Pausar (k)")], playing: true)
+        await session.say("pausa a música")
+        #expect(await session.actions == [mediaKey])
+    }
+
+    /// The key toggles: a "pare" that arrives just after the step must not start the music again.
+    @Test(arguments: ["pare", "para", "stop"])
+    func aStopRightAfterAStepIsForTheAssistant(word: String) async {
+        let session = PlayerSession([], playing: true)
+        await session.say("pausa")
+        await session.say(word)
+        #expect(await session.actions == [mediaKey])
     }
 
     @Test(arguments: [true, nil] as [Bool?])

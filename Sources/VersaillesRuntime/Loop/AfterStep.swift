@@ -7,6 +7,8 @@ enum AfterStep {
     case reobserve
     /// The next step needs no element: only the conditions it needs (`Observer.readiness`).
     case awaitReady(next: Action)
+    /// This step and the next are the system's own keys ("aumenta o volume" is several): nothing on screen to wait for.
+    case goOn
     /// Nothing comes after: the request ends, and the screen is read behind it.
     case verifyBehind
 
@@ -18,6 +20,11 @@ enum AfterStep {
         }
         guard let next else {
             self = .verifyBehind
+            return
+        }
+        if case let .press(key) = step.action, case let .press(following) = next.action, next.origin == .fastPath,
+           SuspiciousPagePolicy.isSystemKey(key), SuspiciousPagePolicy.isSystemKey(following) {
+            self = .goOn
             return
         }
         // Only right after an application was opened or brought forward: after a key that opens a window or a page,

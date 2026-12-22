@@ -28,6 +28,28 @@ struct ReadinessTests {
         return answer
     }
 
+    private static func glance(front: AppRef = notes, elements: [ScreenElement] = [window], focus: ScreenElement? = nil) async -> ObservationUpdate? {
+        let observer = ScreenObserver(
+            accessibilityReader: ReadinessReader(front: front, elements: elements, focus: focus), screenSource: NoScreen(),
+            configuration: ScreenObserverConfiguration())
+        let answer = await observer.glance()
+        await observer.stop()
+        return answer
+    }
+
+    @Test func theGlanceSaysWhoIsInFrontAndGivesUpWhereADecisionMayHangOnMore() async throws {
+        let seen = try #require(await Self.glance())
+        #expect(seen.metadata?.focusedApp == Self.notes)
+        #expect(seen.generation == nil, "no element reference may point at it")
+        let vault = AppRef(bundleID: "test.vault", name: "Vault", pid: 77)
+        #expect(await Self.glance(front: vault)?.metadata?.focusedApp == vault, "the gate still sees a password manager")
+        #expect(await Self.glance(focus: Self.field("AXTextField", role: .textField, subrole: "AXSecureTextField")) == nil)
+        #expect(await Self.glance(elements: []) == nil, "no window")
+        var dialog = Self.window
+        dialog.subrole = "AXSystemDialog"
+        #expect(await Self.glance(elements: [dialog]) == nil)
+    }
+
     private func isReady(_ readiness: StepReadiness?) -> Bool {
         if case .ready = readiness { true } else { false }
     }

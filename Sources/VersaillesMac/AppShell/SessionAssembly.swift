@@ -129,13 +129,17 @@ private final class OnceTask: Sendable {
 }
 
 /// Preserve the invocation's privacy boundary during speculation and final routing.
-struct InvokedRouter: TurnRouter, InvocationFastPathProviding, DirectTextWriting, EarlyRoundPlanning {
+struct InvokedRouter: TurnRouter, InvocationFastPathProviding, DirectTextWriting, EarlyRoundPlanning, ScreenlessRouting {
     let engine: TurnRouterEngine
     private let warming = OnceTask()
 
     init(engine: TurnRouterEngine) { self.engine = engine }
 
     var invocationFastPath: FastPathEngine { engine.fastPath }
+
+    func needsNoScreen(_ transcript: Transcript, context: RoutingContext) -> Bool {
+        transcript.isFinal && engine.needsNoScreen(transcript, context: context)
+    }
 
     /// Direct writing uses the planner's own split and text model, fallback and limits included.
     private var writer: DirectTextWriter {

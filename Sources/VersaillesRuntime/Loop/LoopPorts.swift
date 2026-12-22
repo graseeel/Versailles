@@ -62,6 +62,9 @@ public protocol Observer: Sendable {
     /// window and, to type, that a text field that is not a password has the focus. No tree is read. Nil when the
     /// observer cannot tell, and the screen is re-observed as usual.
     func readiness(of app: AppRef, forTyping: Bool) async -> StepReadiness?
+    /// The application in front, its window and the focus, read once and without the tree. Nil for whatever a decision
+    /// may hang on (a system dialog, a password field in focus, no window): the screen is then read in full.
+    func glance() async -> ObservationUpdate?
     /// Asked right before the picture of `update` leaves the Mac: false when another application came to the front
     /// or the focus went into a secure field since. The tree is sent either way, only without the picture.
     func mayStillSendPicture(of update: ObservationUpdate) async -> Bool
@@ -76,6 +79,7 @@ public enum StepReadiness: Sendable {
 
 public extension Observer {
     func readiness(of app: AppRef, forTyping: Bool) async -> StepReadiness? { nil }
+    func glance() async -> ObservationUpdate? { nil }
     func beginActiveObservation() async {}
     func listenBeforeAction() async {}
     func endActiveObservation() async {}

@@ -106,4 +106,22 @@ enum PlayerControls {
     }
 
     static let revealMilliseconds = 300
+
+    /// What a click on the bar found drawn over it: the player around the bar, or, when nothing on screen looks like one,
+    /// the picture a bar that wide goes under.
+    static func player(around snapshot: AccessibilitySnapshot) -> ScreenElement? {
+        if let player = player(in: snapshot) { return player }
+        guard case let .actions(actions) = ScreenIntentResolver().resolve(.seek(fraction: 0.5), on: snapshot),
+              case let .click(.point(point), _, _)? = actions.first,
+              let bar = snapshot.elements.first(where: { $0.role == .slider && $0.frame?.contains(point) == true })?.frame
+        else { return nil }
+        let height = bar.size.width * 9 / 16
+        return ScreenElement(id: ElementID(rawValue: "player"), role: .group, rawRole: "AXGroup",
+                             frame: Rect(x: bar.minX, y: bar.maxY - height, width: bar.size.width, height: height),
+                             app: snapshot.app)
+    }
+
+    /// For the model that takes the request over.
+    static let coveredNote = "The click on the player's control was refused twice because something else is drawn over it, also "
+        + "after moving the pointer over the player. Nothing was changed. Find another way, or say it cannot be done."
 }

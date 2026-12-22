@@ -200,6 +200,19 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         return app
     }
 
+    public func windowInFront(of app: AppRef, at point: Point?) async -> Rect? {
+        guard let windows = await environment.windowsFrontToBack() else { return nil }
+        // Above the ordinary windows are the menu bar, the Dock and our own pill, which hold no page.
+        let front = windows.first { $0.layer == 0 && $0.alpha > 0 }
+        guard let front, front.ownerPID == app.pid else { return nil }
+        if let point {
+            guard front.frame.contains(point), OwnProcessAccessibility.foreignWindowTakingTheMouse(
+                at: point, approvedPID: app.pid, in: windows, screens: await environment.displayFrames(),
+                mouseTarget: await environment.windowTakingTheMouse(point), ownPID: ownProcessID) == nil else { return nil }
+        }
+        return front.frame
+    }
+
     /// Returns the frontmost application, reporting Versailles itself as `.ownProcess` rather than nil.
     public func frontmostResolution() async throws -> FrontmostResolution {
         await resolveFrontmost()

@@ -85,6 +85,15 @@ struct ControlsReadingTests {
         #expect(try await clock.run { try await observer.reobserveDetailed(after: .wait(milliseconds: 0)) }.update.image != nil)
     }
 
+    @Test func theControlsAreReadAgainWhateverIsAtHand() async throws {
+        let reader = FakeAccessibilityReader(snapshots: [Self.page()], frontmost: Self.app)
+        let observer = Self.observer(reader, Screen())
+        _ = try await observer.currentObservation()
+        #expect(await observer.controls() == nil)
+        #expect(await observer.controlsNow() != nil)
+        #expect(reader.recordedQueries().last?.controlsOnly == true)
+    }
+
     @Test func thePictureIsPreparedWhenThePersonOpensThePanelAndWhileTheySpeak() async throws {
         let screen = Screen()
         let observer = Self.observer(FakeAccessibilityReader(snapshots: [Self.page()], frontmost: Self.app), screen)

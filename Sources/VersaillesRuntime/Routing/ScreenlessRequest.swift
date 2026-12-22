@@ -8,6 +8,8 @@ public enum ScreenNeed: Sendable, Equatable {
     case nothing
     /// A key whose judgement is the same on any screen of a browser: only the application in front is asked for.
     case browserInFront
+    /// A new tab: the same, and nothing is lost by it, so a browser too busy to answer is not waited for (`Self.patience`).
+    case newTab
     /// The person goes somewhere else in the application in front: the glance is enough in most of them.
     case navigation(PersonNavigation)
     /// One control of what is in front, which the words name: the player's button or its bar, or a tab by its title. The
@@ -19,6 +21,18 @@ public enum ScreenNeed: Sendable, Equatable {
     case tree
     /// Everything else, and whatever is in doubt.
     case wholeScreen
+
+    /// How long a browser has to answer the glance before a request it cannot be hurt by goes on with what the system knows.
+    public static let patience = Duration.milliseconds(200)
+
+    /// What the person can undo by asking for the opposite: another tab, a new one, another part of the page. Closing a
+    /// tab, and everything else, waits for the application's own answer.
+    var goesOnUnanswered: Bool {
+        switch self {
+        case .newTab, .navigation: true
+        case .nothing, .browserInFront, .controls, .tree, .wholeScreen: false
+        }
+    }
 }
 
 /// Going to another tab or to another part of the page, as the person's own words ask and the local grammar reads them. No
@@ -110,10 +124,20 @@ enum ScreenlessRequest {
     static func isEnough(_ glance: AccessibilitySnapshot, for need: ScreenNeed) -> Bool {
         switch need {
         case .nothing: true
-        case .browserInFront: showsABrowser(glance)
+        case .browserInFront, .newTab: showsABrowser(glance)
         case let .navigation(navigation): allows(navigation, on: glance)
         case .controls, .tree, .wholeScreen: false
         }
+    }
+
+    /// Whether what the system says of the front is enough for `need` when the application did not answer: only a browser
+    /// known by its identity, never Apple's own (a permission sheet shows only in the tree). The focus is not known, so
+    /// every key left here is a browser's own command, which goes to the application and not to a field.
+    static func isEnoughUnanswered(_ front: AccessibilitySnapshot, for need: ScreenNeed) -> Bool {
+        guard need.goesOnUnanswered, let bundle = front.app.bundleID?.lowercased(), !bundle.hasPrefix("com.apple."),
+              KnownApplications.isBrowser(bundle) else { return false }
+        // The wheel goes to a place: the window has to be in front of all others.
+        return need != .navigation(.scroll) || front.elements.contains { $0.rawRole == "AXWindow" && $0.frame != nil }
     }
 
     /// Whether one control is all `intent` acts on.
@@ -248,6 +272,7 @@ extension TurnRouterEngine: ScreenlessRouting {
         if !decision.actions.isEmpty, decision.actions.allSatisfy(ScreenlessRequest.allows) { return .nothing }
         if decision.actions.count == 1,
            ScreenlessRequest.isBrowserCommand(decision.actions[0], words: words) {
+            if case let .press(combo) = decision.actions[0], combo.key == "t" { return .newTab }
             return .browserInFront
         }
         if !ScreenlessRequest.saysKeys(words), let navigation = navigation(decision.actions, transcript, context) {

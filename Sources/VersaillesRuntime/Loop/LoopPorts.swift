@@ -75,6 +75,11 @@ public protocol Observer: Sendable {
     /// The window in front and only the controls of the page it shows, with no picture (`ScreenNeed.controls`). Nil when
     /// the observer has none, or has the whole screen at hand: that one is then used.
     func controls() async -> ObservationUpdate?
+    /// `controls`, read now whatever is at hand: something the screen read before does not show was just brought up.
+    func controlsNow() async -> ObservationUpdate?
+    /// The application in front and where its window is, as the system knows them, with nothing asked of the application:
+    /// for when it does not answer `glance` in time. Nil when the observer cannot tell.
+    func frontNow() async -> ObservationUpdate?
     /// The whole screen with no picture (`ScreenNeed.tree`). Nil when the observer has none, or has the screen at hand.
     func tree() async -> ObservationUpdate?
     /// Reads the screen again while the person is still saying a request, so that the request finds it read. False when it
@@ -96,6 +101,8 @@ public extension Observer {
     func readiness(of app: AppRef, forTyping: Bool) async -> StepReadiness? { nil }
     func glance() async -> ObservationUpdate? { nil }
     func controls() async -> ObservationUpdate? { nil }
+    func controlsNow() async -> ObservationUpdate? { nil }
+    func frontNow() async -> ObservationUpdate? { nil }
     func reobserve(after action: Action, picture: Bool) async throws -> ObservationUpdate { try await reobserve(after: action) }
     func tree() async -> ObservationUpdate? { nil }
     func beginActiveObservation(readingAhead: Bool) async { await beginActiveObservation() }

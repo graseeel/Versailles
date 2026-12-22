@@ -191,7 +191,21 @@ actor FakeObserver: Observer {
     /// What `glance` answers; nil: the screen has to be read in full.
     private var glanceAnswer: ObservationUpdate?
     func answerGlance(_ update: ObservationUpdate) { glanceAnswer = update }
-    func glance() async -> ObservationUpdate? { glanceAnswer }
+    private var glanceHold: LoopLatch?
+    /// The application is busy: `glance` answers when the latch opens.
+    func holdGlance(on latch: LoopLatch) { glanceHold = latch }
+    func glance() async -> ObservationUpdate? {
+        await glanceHold?.enterAndWait()
+        return glanceAnswer
+    }
+    /// What the system knows of the front, asked when `glance` does not answer in time.
+    private var frontAnswer: ObservationUpdate?
+    private(set) var frontsAsked = 0
+    func answerFront(_ update: ObservationUpdate) { frontAnswer = update }
+    func frontNow() async -> ObservationUpdate? {
+        frontsAsked += 1
+        return frontAnswer
+    }
     /// What `controls` answers; nil: the screen has to be read in full.
     private var controlsAnswer: ObservationUpdate?
     private(set) var controlsAsked = 0
@@ -200,6 +214,10 @@ actor FakeObserver: Observer {
         controlsAsked += 1
         return controlsAnswer
     }
+    /// What `controlsNow` answers, after something was brought up.
+    private var controlsNowAnswer: ObservationUpdate?
+    func answerControlsNow(_ update: ObservationUpdate) { controlsNowAnswer = update }
+    func controlsNow() async -> ObservationUpdate? { controlsNowAnswer }
     /// Whether each reading after a step asked for the picture.
     private(set) var pictures: [Bool] = []
     func reobserve(after action: Action, picture: Bool) async throws -> ObservationUpdate {

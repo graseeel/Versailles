@@ -1,0 +1,112 @@
+import Foundation
+
+/// The verbs of the actions the gate asks about, by what they do, with their forms built from the infinitive.
+///
+/// A person and a button say the same verb in different forms: "comprar", "compra", "compre". Both the request
+/// (`RequestIntent`) and the labels (`RiskClassifier`) read this one table, so no form is listed by hand.
+/// Words are normalized: lowercase, no accents.
+enum ActionVerbs {
+    static let send = forms(["enviar", "mandar", "responder", "publicar", "postar", "comentar", "tuitar", "disparar",
+                             "avisar"])
+        .union(["send", "reply", "respond", "publish", "post", "comment", "tweet", "email", "text", "dm", "message"])
+    static let forward = forms(["encaminhar", "repassar", "repostar", "reencaminhar"])
+        .union(["forward", "repost", "retweet"])
+    static let pay = forms(["pagar", "comprar", "assinar", "reservar", "doar", "transferir", "adquirir", "contratar",
+                            "renovar", "encomendar"])
+        .union(["pay", "buy", "purchase", "order", "subscribe", "checkout", "book", "donate", "transfer", "renew"])
+    static let delete = forms(["apagar", "excluir", "deletar", "remover", "descartar"])
+        .union(["delete", "remove", "erase", "trash", "discard"])
+    static let empty = forms(["esvaziar"]).union(["empty"])
+    static let close = forms(["fechar", "dispensar"]).union(["close", "dismiss", "shut"])
+    static let quit = forms(["sair", "encerrar"]).union(["quit", "exit", "terminate"])
+    static let signOut = forms(["deslogar", "desconectar"]).union(["logout", "signout"])
+    static let discard = forms(["descartar"]).union(["discard"])
+    static let copy = forms(["copiar"]).union(["copy"])
+    static let paste = forms(["colar"]).union(["paste"])
+    static let install = forms(["instalar", "reinstalar", "atualizar"])
+        .union(["install", "reinstall", "update", "upgrade"])
+    static let grant = forms(["autorizar", "permitir", "conceder", "aprovar", "liberar", "sacar"])
+        .union(["authorize", "authorise", "allow", "grant", "approve", "release", "withdraw"])
+    static let open = forms(["abrir", "iniciar", "rodar", "executar", "entrar"])
+        .union(["open", "launch", "start", "run", "execute", "vai", "va", "go", "switch", "muda", "troca"])
+
+    /// The infinitive and both imperatives of Portuguese verbs: "enviar", "envia", "envie", "enviem".
+    static func forms(_ infinitives: [String]) -> Set<String> {
+        Set(infinitives.flatMap(forms(of:)))
+    }
+
+    private static func forms(of infinitive: String) -> [String] {
+        if let known = irregular[infinitive] { return [infinitive] + known }
+        let stem = String(infinitive.dropLast(2))
+        switch infinitive.suffix(2) {
+        case "ar":
+            // The sound is kept before "e": publicar, publique; pagar, pague.
+            let soft = stem.hasSuffix("c") ? stem.dropLast() + "qu" : stem.hasSuffix("g") ? stem + "u" : stem
+            return [infinitive, stem + "a", soft + "e", soft + "em"]
+        case "er":
+            return [infinitive, stem + "e", stem + "a", stem + "am"]
+        default:
+            if stem.hasSuffix("u") { return [infinitive, stem + "i", stem + "a", stem + "am"] }
+            // The last "e" of the stem closes: transferir, transfira.
+            var closed = Array(stem)
+            if let vowel = closed.lastIndex(where: { "aeiou".contains($0) }), closed[vowel] == "e" { closed[vowel] = "i" }
+            return [infinitive, stem + "e", String(closed) + "a", String(closed) + "am"]
+        }
+    }
+
+    private static let irregular: [String: [String]] = [
+        "sair": ["sai", "saia", "saiam"],
+    ]
+
+    // MARK: Labels
+
+    /// The kinds of verb a label can open with.
+    enum LabelKind {
+        case send, pay, delete, close, install, copy, confirm, download
+
+        fileprivate var words: Set<String> {
+            switch self {
+            // "Avise-me" on a shop is no message.
+            case .send: return ActionVerbs.labelSend
+            case .pay: return ActionVerbs.labelPay
+            case .delete: return ActionVerbs.labelDelete
+            case .close: return ActionVerbs.labelClose
+            case .install: return ActionVerbs.labelInstall
+            case .copy: return ActionVerbs.copy
+            case .confirm: return ActionVerbs.labelConfirm
+            case .download: return ActionVerbs.labelDownload
+            }
+        }
+    }
+
+    private static let labelSend = send.union(forward).subtracting(forms(["avisar", "disparar"]))
+        .union(forms(["transmitir", "despachar"]))
+    private static let labelPay = pay.union(forms(["alugar"])).union(["reserve", "rent"])
+    private static let labelDelete = delete.subtracting(discard)
+    private static let labelClose = forms(["fechar", "sair", "desconectar", "deslogar"])
+    private static let labelInstall = forms(["instalar"])
+    private static let labelConfirm = forms(["confirmar"])
+    private static let labelDownload = forms(["baixar"])
+
+    /// Longest text of a link or a list item still read as a command; past it, it is a headline or a content.
+    private static let commandWordLimit = 6
+
+    /// Whether the title or the label of a control opens with a verb of this kind, in any form ("Compre já",
+    /// "Mandar mensagem"). Only the first word counts: elsewhere the same letters are often a noun.
+    static func opens(_ element: ScreenElement?, with kind: LabelKind) -> Bool {
+        guard let element else { return false }
+        let isContent = [.link, .row, .cell, .staticText, .list].contains(element.role)
+        return [element.title, element.label].contains { text in
+            guard let text else { return false }
+            let words = text.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
+            guard let first = words.first, !isContent || words.count <= commandWordLimit,
+                  !hasStressMark(first) else { return false }
+            return kind.words.contains(SafetyTextAnalysis.normalized(first))
+        }
+    }
+
+    /// An accent that no form above has: "Pública" is an adjective, "publica" is the verb.
+    private static func hasStressMark(_ word: String) -> Bool {
+        word.decomposedStringWithCanonicalMapping.unicodeScalars.contains { (0x0300...0x0302).contains($0.value) }
+    }
+}

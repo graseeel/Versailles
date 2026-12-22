@@ -44,8 +44,12 @@ public enum ConfirmationCategoryPolicy {
         context: SafetyContext,
         bundleIdentifier: String?
     ) -> ConfirmationCategory? {
-        let own = Set(reasons).subtracting(contextReasons)
         let action = step.action
+        var own = Set(reasons).subtracting(contextReasons)
+        if closesFrontApplication(action), context.target.app != nil, !context.target.isShellSurface {
+            // Cmd+W and Cmd+Q go to the application in front, wherever its focus is.
+            own.remove(.unknownTarget)
+        }
 
         if case let .openApplication(name) = action {
             if own == [.passwordManager] || own == [.install] { return .passwordManagersAndInstallers }
@@ -62,6 +66,12 @@ public enum ConfirmationCategoryPolicy {
         }
         if own.isEmpty {
             guard risk == .medium, isCopyOrPaste(action, context: context) else { return nil }
+            return .copyAndPaste
+        }
+        if own == [.sensitiveDataInput], context.target.sensitiveFlows == [.messaging],
+           SafetyTextAnalysis.isPasteInvocation(action, element: context.target.element),
+           let clipboard = context.clipboard, !clipboard.containsSensitiveData {
+            // Pasting plain text into a conversation writes it; sending it is another step.
             return .copyAndPaste
         }
         if own == [.send] { return .sendOrPublish }
@@ -90,8 +100,8 @@ public enum ConfirmationCategoryPolicy {
             }
             if isClickLike(action) {
                 let label = SafetyTextAnalysis.elementText(context.target.element)
-                if isDiscardLabel(label) || isCloseLabel(label) { return .closeOrQuit }
-                if isDeleteLabel(label) { return .deleteRecoverably }
+                if isDiscardLabel(label) || isCloseControl(context.target.element) { return .closeOrQuit }
+                if isDeleteLabel(label) || ActionVerbs.opens(context.target.element, with: .delete) { return .deleteRecoverably }
             }
         }
         return nil
@@ -170,24 +180,63 @@ public enum ConfirmationCategoryPolicy {
         applicationNameFromUserRequest: Bool
     ) -> Bool {
         let intent = RequestIntent(requestText)
-        if case .openApplication = step.action {
+        if case let .openApplication(name) = step.action {
             // The person named the app and asked to open it (not "não abre o Terminal", not "lê sobre atalhos").
-            return applicationNameFromUserRequest && intent.asksToOpen
+            return applicationNameFromUserRequest && intent.asksToOpen && !intent.isNegated(name)
         }
-        guard intent.categories.contains(category) else { return false }
-        if category == .closeOrQuit {
-            if case let .press(combo) = step.action, combo.key == "q" {
-                return intent.asksToQuit(appName: context.target.app?.name)
-            }
-            if isDiscardStep(step.action, context: context) { return intent.asksToDiscard }
+        switch category {
+        case .sendOrPublish:
+            return messageActs(of: step.action, element: context.target.element).isSubset(of: intent.acts)
+        case .closeOrQuit:
+            return asksToClose(step.action, target: context.target, intent: intent)
+        case .payOrBuy, .deletePermanently, .deleteRecoverably, .copyAndPaste, .terminalAndSystemSettings,
+             .passwordManagersAndInstallers:
+            return intent.categories.contains(category)
         }
-        return true
     }
 
-    /// "Não salvar"/"Descartar" (a click) or Cmd+D in a save sheet: closing loses the work.
-    private static func isDiscardStep(_ action: Action, context: SafetyContext) -> Bool {
-        if case let .press(combo) = action { return combo.key == "d" }
-        return isClickLike(action) && isDiscardLabel(SafetyTextAnalysis.elementText(context.target.element))
+    /// What the words must ask for a step that sends: passing on someone else's message, and writing to
+    /// everyone, need their own words.
+    private static func messageActs(of action: Action, element: ScreenElement?) -> Set<RequestIntent.Act> {
+        guard isClickLike(action) else { return [.send] }
+        let label = SafetyTextAnalysis.elementText(element)
+        var acts: Set<RequestIntent.Act> = [.send]
+        let words = RequestIntent.words(label)
+        if !ActionVerbs.forward.isDisjoint(with: words) { acts.insert(.forward) }
+        if SafetyTextAnalysis.containsAnyTerm(label, ["todos", "todas", "all", "everyone"]) { acts.insert(.toEveryone) }
+        return acts
+    }
+
+    /// Whether the words ask for what this step closes: a window, the application, a session, or a window
+    /// without saving. One does not stand for another ("fecha a janela" does not sign out).
+    private static func asksToClose(_ action: Action, target: TargetContext, intent: RequestIntent) -> Bool {
+        if case let .press(combo) = action {
+            switch combo.key {
+            case "q": return intent.asksToQuit(app: target.app)
+            case "d": return intent.asksToDiscard
+            default: return intent.asksToClose(app: target.app)
+            }
+        }
+        let label = SafetyTextAnalysis.elementText(target.element)
+        if isDiscardLabel(label) { return intent.asksToDiscard }
+        if target.element?.subrole == "AXCloseButton" { return intent.asksToClose(app: target.app) }
+        if SafetyTextAnalysis.containsAnyTerm(label, RiskClassifier.signOutLabelTerms) {
+            return intent.acts.contains(.signOut)
+        }
+        let words = RequestIntent.words(SafetyTextAnalysis.visibleLabel(target.element))
+        let object = Set(words.filter { !ActionVerbs.close.contains($0) && !ActionVerbs.quit.contains($0) })
+        if words.contains(where: ActionVerbs.quit.contains) {
+            // "Sair" quits an app or leaves an account; the words say which, or say just "sai".
+            return intent.acts.contains(.signOut) || intent.asksToQuit(app: target.app)
+        }
+        // "Fechar conta" is not "Fechar".
+        return RequestIntent.isSurface(object) ? intent.asksToClose(app: target.app) : intent.asksToClose(named: object)
+    }
+
+    /// Cmd+W or Cmd+Q.
+    private static func closesFrontApplication(_ action: Action) -> Bool {
+        guard case let .press(combo) = action else { return false }
+        return combo.modifiers == [.command] && ["w", "q"].contains(combo.key)
     }
 
     /// Whether the personal data a step types (e-mail addresses, phone, CPF or other long numbers) is all in
@@ -240,7 +289,8 @@ public enum ConfirmationCategoryPolicy {
         }
         // A "Copiar"/"Copy" button or menu item.
         return isClickLike(action) && SafetyTextAnalysis.containsAnyTerm(
-            SafetyTextAnalysis.normalized(SafetyTextAnalysis.elementText(context.target.element)), ["copiar", "copy"])
+            SafetyTextAnalysis.elementText(context.target.element), ["copiar", "copy"])
+            || (isClickLike(action) && ActionVerbs.opens(context.target.element, with: .copy))
     }
 
     private static func isDiscardLabel(_ text: String) -> Bool {
@@ -253,7 +303,14 @@ public enum ConfirmationCategoryPolicy {
         SafetyTextAnalysis.containsAnyTerm(SafetyTextAnalysis.normalized(text), RiskClassifier.deleteLabelTerms)
     }
 
-    private static func isCloseLabel(_ text: String) -> Bool {
-        SafetyTextAnalysis.containsAnyTerm(SafetyTextAnalysis.normalized(text), RiskClassifier.closeLabelTerms)
+    /// Closing without saving: Cmd+D or a button that says so.
+    static func discards(_ action: Action, element: ScreenElement?) -> Bool {
+        if case let .press(combo) = action { return combo.key == "d" }
+        return isDiscardLabel(SafetyTextAnalysis.elementText(element))
+    }
+
+    private static func isCloseControl(_ element: ScreenElement?) -> Bool {
+        element?.subrole == "AXCloseButton" || ActionVerbs.opens(element, with: .close)
+            || SafetyTextAnalysis.containsAnyTerm(SafetyTextAnalysis.elementText(element), RiskClassifier.closeLabelTerms)
     }
 }

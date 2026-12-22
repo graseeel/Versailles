@@ -6,7 +6,8 @@ import Foundation
 /// It covers only steps the classifier ties to no kind of action:
 /// - a click or `AXPress` on a known, enabled control that shows no words, on an ordinary surface;
 /// - a plain key (Space, arrows, letters), also when the focused element cannot be read;
-/// - a common shortcut (`CommonActionPolicy.isCommonShortcut`).
+/// - a common shortcut (`CommonActionPolicy.isCommonShortcut`), reloading, saving, full screen and moving by word;
+/// - a digit, when the focus was read and is no protected field, or when the person said that digit.
 ///
 /// Sending, closing, quitting, copying and pasting are never decided here, whatever the focus: they belong to
 /// `ConfirmationCategoryPolicy`, which lets them run when the person's own words asked for them. A step with
@@ -14,13 +15,16 @@ import Foundation
 enum EverydayActionPolicy {
     /// Whether `step`, which the gate would confirm, runs without a question.
     ///
-    /// - Parameter strongContamination: an injection signal or any contamination stronger than screen reading.
+    /// - Parameters:
+    ///   - strongContamination: an injection signal or any contamination stronger than screen reading.
+    ///   - requestText: the person's own words for this turn.
     static func runsWithoutQuestion(
         _ step: ActionStep,
         risk: RiskLevel,
         reasons: [SafetyReason],
         context: SafetyContext,
-        strongContamination: Bool
+        strongContamination: Bool,
+        requestText: String?
     ) -> Bool {
         let target = context.target
         guard step.origin != .untrusted, !strongContamination,
@@ -42,7 +46,7 @@ enum EverydayActionPolicy {
                 && risk == .low && own.isEmpty && isHarmlessControl(target)
         case let .press(combo):
             // An unknown focus is the only thing that may be wrong with the key.
-            return own.isSubset(of: [.unknownTarget]) && isHarmlessKey(combo, context: context)
+            return own.isSubset(of: [.unknownTarget]) && isHarmlessKey(combo, context: context, requestText: requestText)
         default:
             return false
         }
@@ -62,24 +66,40 @@ enum EverydayActionPolicy {
 
     private static let playerSymbols = Set("▶►⏵⏸⏯⏹⏺⏭⏮⏩⏪🔇🔈🔉🔊⛶".unicodeScalars)
 
-    private static func isHarmlessKey(_ combo: KeyCombo, context: SafetyContext) -> Bool {
+    private static func isHarmlessKey(_ combo: KeyCombo, context: SafetyContext, requestText: String?) -> Bool {
         let target = context.target
         let isShortcut = CommonActionPolicy.isCommonShortcut(combo, in: target.app, webPage: target.isWebPage)
+            || isReversibleShortcut(combo)
         let isNavigation = navigationKeys.contains(combo.key) && combo.modifiers.isSubset(of: [.shift])
         // Moving around or finding something in a conversation sends nothing.
         if isShortcut || isNavigation { return target.sensitiveFlows.isSubset(of: [.messaging]) }
 
-        // Return sends or submits and Delete deletes. Digits keep their question so that a card number cannot
-        // be keyed one digit at a time into a field nobody could read.
-        guard combo.modifiers.isSubset(of: [.shift]), target.sensitiveFlows.isEmpty,
-              !["return", "enter", "delete", "forward-delete"].contains(combo.key),
-              !combo.key.allSatisfy(\.isNumber) else { return false }
+        // Return sends or submits and Delete deletes. A character written in the text box of a conversation is
+        // the message, not its sending.
+        let writesAMessage = target.sensitiveFlows == [.messaging] && target.element.map { textRoles.contains($0.role) } == true
+        guard combo.modifiers.isSubset(of: [.shift]), target.sensitiveFlows.isEmpty || writesAMessage,
+              !["return", "enter", "delete", "forward-delete"].contains(combo.key) else { return false }
+        // A card number could be keyed one digit at a time into a field nobody could read.
+        if combo.key.allSatisfy(\.isNumber) {
+            let focusIsKnown = target.element != nil
+                && !PaymentAndIdentityData.isBlockedField(target.element, flows: target.sensitiveFlows)
+            return focusIsKnown || RequestIntent(requestText).says(digit: combo.key)
+        }
         // Space on a focused control presses it, so it is judged as that click.
         if combo.key == "space", let element = target.element, !textRoles.contains(element.role) {
             let click = RiskClassifier.classifyClickLike(context: context)
             return click.0 == .low && click.1.isEmpty && isHarmlessControl(target)
         }
         return true
+    }
+
+    /// Reload, save (also "save as", which only opens a panel), full screen, and moving or selecting by word or
+    /// paragraph. A reload that would lose what was typed carries its own reason.
+    private static func isReversibleShortcut(_ combo: KeyCombo) -> Bool {
+        let modifiers = combo.modifiers.subtracting([.shift])
+        if modifiers == [.command] { return ["r", "s"].contains(combo.key) }
+        if modifiers == [.control, .command] { return combo.key == "f" }
+        return modifiers == [.option] && ["up", "down", "left", "right"].contains(combo.key)
     }
 
     private static let navigationKeys: Set<String> = [

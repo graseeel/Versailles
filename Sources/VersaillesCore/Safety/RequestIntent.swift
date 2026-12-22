@@ -12,96 +12,162 @@ import Foundation
 ///   compra", "read this blog post", "make a copy", "vê quando sai o resultado", "compra cola" (asks to buy,
 ///   not to paste).
 ///
+/// What was denied anywhere in the request is not asked for: "responde, mas não envia" sends nothing. The verb
+/// also needs an object that fits (21/12/2026): "me manda o resumo" talks to the assistant, "fecha a porta" is
+/// about nothing an app closes, "order the list" is no purchase. In doubt the answer is "not asked".
+///
 /// Screen text never reaches this: the text is the person's transcript (`StepGateContext.userRequestText`).
 struct RequestIntent {
+    /// One thing the words ask for. Finer than `ConfirmationCategory`, because one kind of sending or closing
+    /// does not stand for another.
+    enum Act: Hashable {
+        case send
+        /// Passing on what someone else wrote.
+        case forward
+        /// To every recipient ("responde a todos").
+        case toEveryone
+        case pay
+        /// A window, a tab, a document, "isso", or nothing named.
+        case closeSurface
+        case quitApp
+        case signOut
+        case copy
+        case paste
+        case deleteRecoverably
+        case deletePermanently
+        case install
+
+        var category: ConfirmationCategory {
+            switch self {
+            case .send, .forward, .toEveryone: return .sendOrPublish
+            case .pay: return .payOrBuy
+            case .closeSurface, .quitApp, .signOut: return .closeOrQuit
+            case .copy, .paste: return .copyAndPaste
+            case .deleteRecoverably: return .deleteRecoverably
+            case .deletePermanently: return .deletePermanently
+            case .install: return .passwordManagersAndInstallers
+            }
+        }
+    }
+
     private struct Clause {
         var tokens: [String]
-        var head: String?
-        var next: String?
+        /// Position of the verb in `tokens`.
+        var headIndex: Int?
         var negated: Bool
         var text: String { tokens.joined(separator: " ") }
+        var head: String? { headIndex.map { tokens[$0] } }
+        var next: String? { headIndex.flatMap { $0 + 1 < tokens.count ? tokens[$0 + 1] : nil } }
+        var beforeHead: ArraySlice<String> { tokens[..<(headIndex ?? tokens.count)] }
+        var afterHead: ArraySlice<String> { headIndex.map { tokens[($0 + 1)...] } ?? [] }
+    }
+
+    /// What one clause asks: known acts, and the words after "fecha"/"sai de" when they name no known object.
+    /// Those may be the application in front ("fecha o Notas"), which only the step knows.
+    private struct Asked {
+        var acts: Set<Act> = []
+        var closeNames: Set<Set<String>> = []
     }
 
     private let clauses: [Clause]
     private let normalizedText: String
-    let categories: Set<ConfirmationCategory>
+    let acts: Set<Act>
+    private let closeNames: Set<Set<String>>
+
+    /// The kinds of action asked for.
+    var categories: Set<ConfirmationCategory> { Set(acts.map(\.category)) }
 
     init(_ requestText: String?) {
-        let normalized = Self.normalize(requestText ?? "")
-        normalizedText = normalized
-        var parsed = Self.clauses(in: normalized)
+        // An answer to the assistant's question comes on its own line, after the request it continues.
+        let lines = (requestText ?? "").split(separator: "\n").map { Self.normalize(String($0)) }
+        normalizedText = lines.joined(separator: "\n")
         // A conditional ("envia só se eu mandar", "if she asks, reply", "caso…") is not a request
         // to act now; nothing in it, nor around it, releases a confirmation.
-        if Self.isConditional(normalized) {
-            parsed = parsed.map { clause in
-                var negated = clause
-                negated.negated = true
-                return negated
+        let isConditional = Self.isConditional(normalizedText)
+        var allClauses: [Clause] = []
+        var asked = Asked()
+        for line in lines {
+            var parsed = Self.clauses(in: line)
+            if isConditional || Self.isSaidToSomeoneElse(parsed) {
+                for index in parsed.indices { parsed[index].negated = true }
             }
+            allClauses += parsed
+            var here = Asked()
+            var denied = Asked()
+            for clause in parsed {
+                if !clause.negated {
+                    let own = Self.asked(by: clause)
+                    here.acts.formUnion(own.acts)
+                    here.closeNames.formUnion(own.closeNames)
+                }
+                let own = Self.denied(by: clause)
+                denied.acts.formUnion(own.acts)
+                denied.closeNames.formUnion(own.closeNames)
+            }
+            // A later line speaks last: "não envia ainda", then "agora envia".
+            asked.acts = asked.acts.subtracting(denied.acts).union(here.acts.subtracting(denied.acts))
+            asked.closeNames = asked.closeNames.subtracting(denied.closeNames)
+                .union(here.closeNames.subtracting(denied.closeNames))
         }
-        clauses = parsed
-        var result: Set<ConfirmationCategory> = []
-        for clause in clauses {
-            guard let head = clause.head, !clause.negated else { continue }
-            let tokens = Set(clause.tokens)
-            let isMoney = !tokens.isDisjoint(with: Self.moneyWords)
-            if isMoney, Self.moneyHeads.contains(head) {
-                // "manda um pix pra Ana", "faz uma TED": money, not a message. Review item N1: also
-                // "manda R$ 50", "send 50 euros", "envia bitcoin", "paga com Zelle".
-                result.insert(.payOrBuy)
-                continue
-            }
-            if Self.orderHeads.contains(head), let next = clause.next, Self.orderObjects.contains(next) {
-                // "pede uma pizza", "pede comida": ordering is buying ("pede pra Ana…" is not).
-                result.insert(.payOrBuy)
-                continue
-            }
-            for (category, verbs) in Self.verbs where verbs.contains(head) {
-                result.insert(category)
-            }
-            if let next = clause.next, Self.twoWordHeads.contains([head, next]) {
-                result.insert(head == "joga" || head == "jogar" ? .deleteRecoverably : .closeOrQuit)
-            }
-            if Self.verbs[.deleteRecoverably]?.contains(head) == true,
-               !tokens.isDisjoint(with: Self.permanentMarkers)
-                || (tokens.contains("sem") && tokens.contains("lixeira")) {
-                result.insert(.deletePermanently)
-            }
-        }
-        categories = result
+        clauses = allClauses
+        acts = asked.acts
+        closeNames = asked.closeNames
     }
 
     /// The person asked to grant access, authorize, approve, release or withdraw.
-    var asksToGrantOrApprove: Bool {
-        clauses.contains { !$0.negated && $0.head.map(Self.grantVerbs.contains) == true }
-    }
+    var asksToGrantOrApprove: Bool { asksWith(ActionVerbs.grant) }
 
     /// The person asked to open something ("abre o Terminal"), not negated ("não abre o Terminal") and not
     /// just mentioned ("lê sobre atalhos do Mac").
-    var asksToOpen: Bool {
-        clauses.contains { !$0.negated && $0.head.map(Self.openVerbs.contains) == true }
+    var asksToOpen: Bool { asksWith(ActionVerbs.open) }
+
+    /// A clause opens with one of `verbs`, and none denies them.
+    private func asksWith(_ verbs: Set<String>) -> Bool {
+        let own = clauses.filter { $0.head.map(verbs.contains) == true }
+        return !own.isEmpty && !own.contains(where: \.negated)
     }
 
     /// Quitting an app: a quit verb ("sai do Notas", "quit"), or "fecha" naming the app or saying "app".
-    func asksToQuit(appName: String?) -> Bool {
-        let appWords = Set(Self.normalize(appName ?? "").split(separator: " ").map(String.init))
-        return clauses.contains { clause in
-            guard !clause.negated, let head = clause.head else { return false }
-            if Self.quitVerbs.contains(head) { return true }
-            guard Self.closeVerbs.contains(head) else { return false }
-            let tokens = Set(clause.tokens)
-            return !tokens.isDisjoint(with: ["app", "aplicativo", "programa", "application", "tudo", "everything"])
-                || (!appWords.isEmpty && appWords.isSubset(of: tokens))
-        }
+    func asksToQuit(app: AppRef?) -> Bool { acts.contains(.quitApp) || namesToClose(app) }
+
+    /// Closing a window, a tab or a document, or the application in front by its name.
+    func asksToClose(app: AppRef?) -> Bool { acts.contains(.closeSurface) || namesToClose(app) }
+
+    /// The person asked to close exactly what `words` name ("fecha a conta", for a button "Fechar conta").
+    func asksToClose(named words: Set<String>) -> Bool {
+        !words.isEmpty && closeNames.contains { words.isSubset(of: $0) }
+    }
+
+    /// The application in front was named after "fecha" or "sai de": by its name, or by its name without the
+    /// maker's ("Chrome" for Google Chrome).
+    private func namesToClose(_ app: AppRef?) -> Bool {
+        guard let app else { return false }
+        var name = Set(Self.words(Self.normalize(app.name)))
+        if name.count > 1 { name.subtract(Self.makers) }
+        let identifier = app.bundleID?.split(separator: ".").last.map { Set([Self.normalize(String($0))]) } ?? []
+        return [name, identifier].contains(where: asksToClose(named:))
     }
 
     /// Closing without saving was said ("fecha sem salvar", "descarta", "don't save").
     var asksToDiscard: Bool {
-        clauses.contains { clause in
+        guard !clauses.contains(where: { $0.negated && $0.head.map(ActionVerbs.discard.contains) == true }) else { return false }
+        return clauses.contains { clause in
             guard !clause.negated, let head = clause.head else { return false }
-            if Self.discardVerbs.contains(head) { return true }
+            if ActionVerbs.discard.contains(head) { return true }
             let text = clause.text
             return Self.discardPhrases.contains { text.contains($0) }
+        }
+    }
+
+    /// Whether the person said `digit`, as a number or as a word ("aperta 4", "aperta quatro").
+    func says(digit: String) -> Bool {
+        if normalizedText.contains(digit) { return true }
+        let words = Self.words(normalizedText)
+        return words.indices.contains { index in
+            guard Self.digitWords[words[index]] == digit else { return false }
+            // "Um" and "one" are articles too: only right after the verb that presses or types.
+            guard digit == "1" else { return true }
+            return index > 0 && Self.keyVerbs.contains(words[index - 1])
         }
     }
 
@@ -113,13 +179,238 @@ struct RequestIntent {
         let before = normalizedText[..<range.lowerBound]
         let clauseStart = before.lastIndex(where: { ",;!?\n".contains($0) }).map { before.index(after: $0) }
             ?? before.startIndex
-        let words = before[clauseStart...].split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
+        let words = Self.words(String(before[clauseStart...]))
         let lastConjunction = words.lastIndex(where: Self.conjunctions.contains)
         let ownClause = lastConjunction.map { Array(words[($0 + 1)...]) } ?? words
         return !Set(ownClause).isDisjoint(with: Self.negations)
     }
 
+    /// How many actions of this kind the words ask for; nil when they set no limit ("para todos", "fecha as abas").
+    func timesAsked(_ category: ConfirmationCategory) -> Int? {
+        var times = 0
+        var previousAsked = false
+        for clause in clauses where !clause.negated {
+            let own = Self.asked(by: clause)
+            let asks = own.acts.contains { $0.category == category } || (category == .closeOrQuit && !own.closeNames.isEmpty)
+            // "Manda oi pra Ana e também pro Beto".
+            let isAnotherRecipient = category == .sendOrPublish && previousAsked
+                && clause.head.map(Self.prepositions.contains) == true
+            guard asks || isAnotherRecipient else {
+                previousAsked = false
+                continue
+            }
+            previousAsked = true
+            let words = Set(clause.tokens)
+            if !words.isDisjoint(with: Self.everyoneWords.union(Self.eachWords)) { return nil }
+            if category != .sendOrPublish, category != .payOrBuy, let next = clause.next,
+               Self.pluralDeterminers.contains(next) { return nil }
+            let number = asks ? clause.next.flatMap { Int(Self.digitWords[$0] ?? $0) } : nil
+            times += category == .payOrBuy ? 1 : max(number ?? 1, 1)
+        }
+        return max(times, 1)
+    }
+
+    private static let eachWords: Set<String> = ["cada", "tudo", "ambos", "ambas", "each", "every", "both", "everything"]
+    private static let pluralDeterminers: Set<String> = ["os", "as", "esses", "essas", "estes", "estas", "these", "those"]
+
+    // MARK: What a clause asks
+
+    private static func asked(by clause: Clause) -> Asked {
+        guard let head = clause.head else { return Asked() }
+        let tokens = Set(clause.tokens)
+        let hasMoney = !tokens.isDisjoint(with: moneyWords)
+        // "manda um pix pra Ana", "faz uma TED": money, not a message. Review item N1: also
+        // "manda R$ 50", "send 50 euros", "envia bitcoin", "paga com Zelle".
+        if hasMoney, moneyHeads.contains(head) { return Asked(acts: [.pay]) }
+        // "pede uma pizza", "pede comida": ordering is buying ("pede pra Ana…" is not).
+        if orderHeads.contains(head), let next = clause.next, orderObjects.contains(next) { return Asked(acts: [.pay]) }
+
+        let object = objectWords(of: clause)
+        if [["log", "out"], ["sign", "out"]].contains([head, clause.next ?? ""]) || ActionVerbs.signOut.contains(head) {
+            // "Desconecta o fone" is about no session.
+            let isSession = object.allSatisfy { sessionWords.contains($0) || surfaceWords.contains($0) || $0 == "out" }
+            return isSession ? Asked(acts: [.signOut]) : Asked(closeNames: [Set(object)])
+        }
+        if ["joga", "jogar", "jogue"].contains(head), clause.next == "fora" { return Asked(acts: [.deleteRecoverably]) }
+
+        var result = Asked()
+        if ActionVerbs.forward.contains(head) || ActionVerbs.send.contains(head) {
+            result.acts = messageActs(clause, head: head, object: object)
+        }
+        if ActionVerbs.pay.contains(head), isPurchase(head: head, clause: clause, object: object) {
+            result.acts.insert(.pay)
+        }
+        if ActionVerbs.close.contains(head) || ActionVerbs.quit.contains(head) {
+            let closing = closing(object, quits: ActionVerbs.quit.contains(head))
+            result.acts.formUnion(closing.acts)
+            result.closeNames.formUnion(closing.closeNames)
+        }
+        if ActionVerbs.discard.contains(head) { result.acts.insert(.closeSurface) }
+        if ActionVerbs.empty.contains(head) { result.acts.insert(.deletePermanently) }
+        if ActionVerbs.delete.contains(head) {
+            result.acts.insert(.deleteRecoverably)
+            if !tokens.isDisjoint(with: permanentMarkers) || (tokens.contains("sem") && tokens.contains("lixeira")) {
+                result.acts.insert(.deletePermanently)
+            }
+        }
+        if ActionVerbs.copy.contains(head) { result.acts.insert(.copy) }
+        if ActionVerbs.paste.contains(head) { result.acts.insert(.paste) }
+        if ActionVerbs.install.contains(head) { result.acts.insert(.install) }
+        return result
+    }
+
+    /// What a clause says not to do: its own verb when it is negated, and any verb after a "sem"/"não" inside
+    /// it ("responde sem enviar"). "Responde que não vou comprar" is the content of the message.
+    private static func denied(by clause: Clause) -> Asked {
+        var result = Asked()
+        var parts: [Clause] = clause.negated ? [clause] : []
+        for index in clause.tokens.indices where negations.contains(clause.tokens[index]) {
+            let part = Self.clause(Array(clause.tokens[index...]))
+            if let head = clause.headIndex, index > head, !["sem", "without"].contains(clause.tokens[index]),
+               !contentMarkers.isDisjoint(with: clause.tokens[(head + 1)..<index]),
+               part.head.map(isInfinitive) == true { continue }
+            parts.append(part)
+        }
+        for part in parts {
+            guard let head = part.head else { continue }
+            var own = asked(by: part)
+            if own.acts.contains(.toEveryone) {
+                own.acts = [.toEveryone]
+            } else if own.acts.contains(.forward) {
+                own.acts = [.forward]
+            } else if own.acts.contains(.send) || (ActionVerbs.send.contains(head) && !speaksToAssistant(part, head: head)) {
+                own.acts.formUnion([.send, .forward, .toEveryone])
+            } else if own.acts.isEmpty, own.closeNames.isEmpty {
+                // The object fits nothing, but the person said no: the whole kind is denied.
+                if ActionVerbs.pay.contains(head) { own.acts = [.pay] }
+                if ActionVerbs.close.contains(head) || ActionVerbs.quit.contains(head) {
+                    own.acts = [.closeSurface, .quitApp, .signOut]
+                }
+            }
+            result.acts.formUnion(own.acts)
+            result.closeNames.formUnion(own.closeNames)
+        }
+        return result
+    }
+
+    /// The words that say what the verb acts on, without articles, pronouns and closing words. Empty for
+    /// "fecha", "fecha isso", "fecha agora".
+    private static func objectWords(of clause: Clause) -> [String] {
+        clause.afterHead.prefix { !negations.contains($0) }.filter { !determiners.contains($0) && !closingWords.contains($0) }
+    }
+
+    // MARK: Sending
+
+    private static func messageActs(_ clause: Clause, head: String, object: [String]) -> Set<Act> {
+        guard !speaksToAssistant(clause, head: head) else { return [] }
+        // "E-mail da Ana" is a noun.
+        if ["email", "post", "dm"].contains(head), let next = clause.next, ["da", "do", "de", "das", "dos", "que"].contains(next) {
+            return []
+        }
+        if carriers.contains(head) {
+            if !Set(clause.afterHead).isDisjoint(with: trashWords) { return [.deleteRecoverably] }
+            guard isSendable(clause, object: object) else { return [] }
+        }
+        var acts: Set<Act> = [.send]
+        if ActionVerbs.forward.contains(head) { acts.insert(.forward) }
+        if !Set(clause.afterHead).isDisjoint(with: everyoneWords) { acts.insert(.toEveryone) }
+        return acts
+    }
+
+    /// "Me manda", "me responde", "send me", "manda pra mim", "avisa quando acabar": the answer is for the person
+    /// who speaks. "Responde a Ana pra mim" is a favour, and still a reply to Ana.
+    private static func speaksToAssistant(_ clause: Clause, head: String) -> Bool {
+        if !firstPerson.isDisjoint(with: clause.beforeHead) { return true }
+        guard let next = clause.next else { return false }
+        if next == "me" { return true }
+        if answerVerbs.contains(head) {
+            if questionWords.contains(next) { return true }
+            if next == "o", clause.afterHead.dropFirst().first == "que" { return true }
+        }
+        let after = Array(clause.afterHead)
+        let toMe = after.indices.dropFirst().contains { index in
+            (after[index] == "mim" && ["pra", "para", "a"].contains(after[index - 1]))
+                || (after[index] == "me" && after[index - 1] == "to")
+        }
+        guard toMe else { return false }
+        // "Responde pra mim o que ele disse", against "responde a Ana pra mim".
+        if ["mim", "me"].contains(after[1]) { return true }
+        if hasRecipient(clause) { return false }
+        return carriers.contains(head) || objectWords(of: clause).filter { $0 != "mim" }.isEmpty
+    }
+
+    /// Whether what "manda"/"send" takes is something an app sends: a message, a file, "isso", nothing, or
+    /// anything with someone to receive it. "Manda o Pedro tomar banho" is about a person.
+    private static func isSendable(_ clause: Clause, object: [String]) -> Bool {
+        let words = object.filter { !$0.allSatisfy(\.isNumber) }
+        guard let first = words.first(where: { !prepositions.contains($0) }) else { return true }
+        if clause.tokens.contains("embora") { return false }
+        if sendableWords.contains(first) { return true }
+        if let next = words.drop(while: { $0 != first }).dropFirst().first, isInfinitive(next) { return false }
+        if hasRecipient(clause) || !contentMarkers.isDisjoint(with: clause.afterHead) { return true }
+        if !groupWords.isDisjoint(with: clause.afterHead) { return true }
+        // "Manda tchau" says the message itself; "manda ver" says nothing to send.
+        return clause.next == first && !isInfinitive(first) && !["ver", "bala", "brasa"].contains(first)
+    }
+
+    private static func hasRecipient(_ clause: Clause) -> Bool {
+        let after = Array(clause.afterHead)
+        return after.indices.contains { index in
+            guard ["pra", "pro", "pras", "pros", "para", "ao", "aos", "to"].contains(after[index]) else { return false }
+            guard let name = after[(index + 1)...].first(where: { !determiners.contains($0) }) else { return false }
+            return !notRecipients.contains(name) && !isInfinitive(name)
+        }
+    }
+
+    private static func isInfinitive(_ word: String) -> Bool {
+        word.count >= 4 && ["ar", "er", "ir"].contains(word.suffix(2)) && !["jantar", "lugar", "celular"].contains(word)
+    }
+
+    // MARK: Buying
+
+    private static func isPurchase(head: String, clause: Clause, object: [String]) -> Bool {
+        let tokens = Set(clause.tokens)
+        if head == "order" {
+            // "Order the list by date" sorts.
+            return tokens.isDisjoint(with: ["by", "alphabetically"]) && object.first.map(sortableWords.contains) != true
+        }
+        if ActionVerbs.forms(["transferir"]).union(["transfer"]).contains(head) {
+            // Without an amount it may be a file or a call.
+            return clause.tokens.contains { $0.contains(where: \.isNumber) }
+        }
+        if ActionVerbs.forms(["assinar"]).contains(head) {
+            return object.first.map { ["documento", "contrato", "papel", "pdf", "termo"].contains($0) } != true
+        }
+        return true
+    }
+
+    // MARK: Closing
+
+    /// "Fecha a janela", "fecha", "fecha isso" close something on the screen; "fecha o app" quits; "sai da conta"
+    /// signs out. Anything else is kept by name.
+    private static func closing(_ object: [String], quits: Bool) -> Asked {
+        // "Fecha duas abas" is about tabs.
+        let object = object.filter { digitWords[$0] == nil && !$0.allSatisfy(\.isNumber) }
+        guard let first = object.first else { return Asked(acts: quits ? [.closeSurface, .quitApp] : [.closeSurface]) }
+        if applicationWords.contains(first) { return Asked(acts: [.closeSurface, .quitApp]) }
+        if sessionWords.contains(first) { return Asked(acts: [.signOut], closeNames: [Set(object)]) }
+        if surfaceWords.contains(first), !object.contains("cheia") {
+            // "Fecha o Notas" names an app too; "fecha essa aba no Safari" does not.
+            return Asked(acts: [.closeSurface], closeNames: object.count == 1 ? [Set(object)] : [])
+        }
+        return Asked(closeNames: [Set(object)])
+    }
+
+    /// Whether `words` (what a button says after "Fechar") name something that closes like a window or a notice.
+    static func isSurface(_ words: Set<String>) -> Bool {
+        words.subtracting(determiners).isSubset(of: surfaceWords)
+    }
+
     // MARK: Parsing
+
+    static func words(_ text: String) -> [String] {
+        text.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
+    }
 
     private static func normalize(_ text: String) -> String {
         var normalized = SafetyTextAnalysis.normalized(text)
@@ -134,7 +425,7 @@ struct RequestIntent {
 
     /// "só se", "somente se", "apenas se", "if", "only if", "unless", "caso", "a menos que", "quando eu".
     private static func isConditional(_ text: String) -> Bool {
-        let words = text.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
+        let words = words(text)
         if !Set(words).isDisjoint(with: ["if", "unless", "caso"]) { return true }
         for (first, second) in zip(words, words.dropFirst()) {
             if second == "se", ["so", "somente", "apenas", "exceto", "salvo"].contains(first) { return true }
@@ -143,6 +434,12 @@ struct RequestIntent {
             if first == "when", second == "i" { return true }
         }
         return false
+    }
+
+    /// "Mãe, fecha a porta", "gente, manda ver": the sentence opens by calling someone in the room.
+    private static func isSaidToSomeoneElse(_ clauses: [Clause]) -> Bool {
+        guard let first = clauses.first?.tokens.first(where: { !vocativeFillers.contains($0) }) else { return false }
+        return vocatives.contains(first)
     }
 
     private static func clauses(in text: String) -> [Clause] {
@@ -189,10 +486,9 @@ struct RequestIntent {
         for (index, token) in tokens.enumerated() {
             if negations.contains(token) { negated = true; continue }
             if fillers.contains(token) { continue }
-            return Clause(tokens: tokens, head: token, next: index + 1 < tokens.count ? tokens[index + 1] : nil,
-                          negated: negated)
+            return Clause(tokens: tokens, headIndex: index, negated: negated)
         }
-        return Clause(tokens: tokens, head: nil, next: nil, negated: negated)
+        return Clause(tokens: tokens, headIndex: nil, negated: negated)
     }
 
     private static let endNegations: Set<String> = ["nao", "not", "nunca", "jamais", "never"]
@@ -203,6 +499,9 @@ struct RequestIntent {
         "que", "com", "dizendo", "falando", "diz", "diga", "dizer", "fala", "falar", "say", "saying", "with",
         "um", "uma",
     ]
+
+    /// Words that open the content of a message.
+    private static let contentMarkers: Set<String> = ["que", "dizendo", "falando", "perguntando", "saying", "that", "asking"]
 
     // MARK: Words (normalized: lowercase, no accents)
 
@@ -220,54 +519,92 @@ struct RequestIntent {
         "por", "favor", "please", "pls", "pode", "podes", "poderia", "consegue", "voce", "vc", "tu",
         "can", "could", "would", "will", "you", "quero", "queria", "preciso", "eu", "i", "want", "need", "to",
         "me", "te", "lhe", "nos", "agora", "now", "so", "just", "ok", "okay", "que", "oi", "ola", "hey", "ei",
-        "ja", "la", "kindly", "lets", "let", "us", "versailles",
+        "ja", "la", "kindly", "lets", "let", "us", "versailles", "do",
     ]
 
-    private static let verbs: [ConfirmationCategory: Set<String>] = [
-        .sendOrPublish: [
-            "envia", "enviar", "envie", "manda", "mandar", "mande", "responde", "responder", "responda",
-            "publica", "publicar", "publique", "posta", "postar", "poste", "comenta", "comentar", "comente",
-            "encaminha", "encaminhar", "encaminhe", "repassa", "repassar", "repasse", "avisa", "avisar", "avise",
-            "tuita", "tuitar", "reposta", "repostar", "dispara", "disparar",
-            "send", "reply", "respond", "publish", "post", "comment", "forward", "tweet", "email", "text", "dm",
-            "message", "repost", "retweet",
-        ],
-        .payOrBuy: [
-            "paga", "pagar", "pague", "compra", "comprar", "compre", "assina", "assinar", "assine",
-            "reserva", "reservar", "reserve", "doa", "doar", "doe", "transfere", "transferir", "transfira",
-            "adquire", "adquirir", "adquira", "contrata", "contratar", "contrate", "renova", "renovar", "renove",
-            "pay", "buy", "purchase", "order", "subscribe", "checkout", "book", "donate", "transfer", "renew",
-        ],
-        .deleteRecoverably: [
-            "apaga", "apagar", "apague", "exclui", "excluir", "exclua", "deleta", "deletar", "delete",
-            "remove", "remover", "remova", "erase", "trash", "descarta", "descartar", "descarte", "discard",
-        ],
-        .deletePermanently: [
-            "esvazia", "esvaziar", "esvazie", "empty",
-        ],
-        .closeOrQuit: [
-            "fecha", "fechar", "feche", "sai", "sair", "saia", "encerra", "encerrar", "encerre",
-            "descarta", "descartar", "descarte", "dispensa", "dispensar", "dispense",
-            "close", "quit", "exit", "discard", "dismiss", "shut", "terminate",
-        ],
-        .copyAndPaste: [
-            "copia", "copiar", "copie", "cola", "colar", "cole", "copy", "paste",
-        ],
-        .passwordManagersAndInstallers: [
-            "instala", "instalar", "instale", "reinstala", "reinstalar", "atualiza", "atualizar", "atualize",
-            "install", "reinstall", "update", "upgrade",
-        ],
+    /// Articles, pronouns and quantities that name nothing by themselves.
+    private static let determiners: Set<String> = [
+        "o", "a", "os", "as", "um", "uma", "uns", "umas", "esse", "essa", "esses", "essas", "este", "esta", "estes",
+        "estas", "aquele", "aquela", "isso", "isto", "aquilo", "meu", "minha", "meus", "minhas", "ele", "ela", "do",
+        "da", "dos", "das", "de", "desse", "dessa", "deste", "desta", "no", "na", "todos", "todas", "todo", "toda",
+        "outra", "outro", "the", "this", "that", "these", "those", "it", "them", "my", "an", "of", "all", "both", "up",
+        "down",
     ]
 
-    /// "joga fora", "log out", "sign out".
-    private static let twoWordHeads: Set<[String]> = [
-        ["joga", "fora"], ["jogar", "fora"], ["log", "out"], ["sign", "out"], ["logout", "out"],
+    /// What may follow the object, or stand for none: "fecha agora", "fecha aí pra mim", "manda sim".
+    private static let closingWords: Set<String> = [
+        "agora", "ja", "logo", "aqui", "daqui", "la", "ali", "dai", "favor", "por", "mim", "pra", "rapido", "sim", "ainda",
+        "now", "please", "here", "there", "yes", "for", "me", "quickly", "atual", "current", "aberta", "aberto",
     ]
 
-    private static let moneyHeads: Set<String> = [
-        "faz", "fazer", "faca", "manda", "mandar", "mande", "envia", "enviar", "envie", "transfere", "transferir",
-        "transfira", "make", "send", "transfer", "paga", "pagar", "pague", "pay",
+    private static let vocatives: Set<String> = [
+        "mae", "mamae", "pai", "papai", "filho", "filha", "vo", "vovo", "tio", "tia", "amor", "querida", "querido",
+        "gente", "galera", "pessoal", "mom", "mum", "mommy", "dad", "daddy", "honey", "babe", "guys", "kids", "sweetie",
     ]
+    private static let vocativeFillers: Set<String> = ["o", "oi", "ei", "hey", "ola", "meu", "minha", "ou", "my"]
+
+    private static let firstPerson: Set<String> = ["me", "nos"]
+
+    /// Verbs that also answer the person who speaks: "avisa se chover", "responde quanto custa".
+    private static let answerVerbs: Set<String> = ActionVerbs.forms(["avisar", "responder"]).union(["reply", "respond"])
+    private static let questionWords: Set<String> = [
+        "se", "quando", "quanto", "quantos", "quantas", "qual", "quais", "onde", "quem", "como", "porque",
+        "when", "whether", "what", "who", "how", "where", "why",
+    ]
+
+    /// Verbs that take a thing to someone, so the thing must be one an app sends.
+    private static let carriers: Set<String> = ActionVerbs
+        .forms(["enviar", "mandar", "disparar", "encaminhar", "repassar"]).union(["send", "forward"])
+
+    private static let sendableWords: Set<String> = [
+        "mensagem", "mensagens", "msg", "email", "emails", "resposta", "relatorio", "arquivo", "arquivos", "documento",
+        "documentos", "foto", "fotos", "imagem", "imagens", "video", "audio", "link", "endereco", "localizacao",
+        "contrato", "proposta", "orcamento", "planilha", "apresentacao", "nota", "texto", "resumo", "convite",
+        "comentario", "post", "recado", "aviso", "curriculo", "comprovante", "recibo", "boleto", "fatura", "pdf", "anexo",
+        "rascunho", "lista", "codigo", "figurinha", "gif", "emoji", "print", "tudo", "oi", "ola", "ok", "bom", "boa",
+        "obrigado", "obrigada", "abraco", "beijo", "parabens",
+        "message", "messages", "reply", "report", "file", "files", "document", "photo", "photos", "picture", "image",
+        "address", "location", "invite", "invitation", "note", "summary", "draft", "everything", "attachment", "hi",
+        "hello", "thanks",
+    ]
+
+    private static let groupWords: Set<String> = ["grupo", "canal", "chat", "conversa", "group", "channel"]
+    private static let prepositions: Set<String> = ["pra", "pro", "pras", "pros", "para", "ao", "aos", "to", "em", "por"]
+
+    /// After "pra" or "to", these are places or the person who speaks, not someone who receives a message.
+    private static let notRecipients: Set<String> = [
+        "mim", "me", "fora", "casa", "cama", "escola", "banho", "la", "ca", "aqui", "frente", "tras", "baixo", "cima",
+        "segundo", "back", "front", "bed", "school", "away", "home", "top", "bottom",
+    ]
+    private static let trashWords: Set<String> = ["lixeira", "lixo", "trash"]
+    private static let everyoneWords: Set<String> = ["todos", "todas", "todo", "all", "everyone", "everybody", "geral"]
+
+    /// What an app closes, besides itself.
+    private static let surfaceWords: Set<String> = [
+        "janela", "janelas", "aba", "abas", "guia", "guias", "documento", "documentos", "arquivo", "arquivos", "nota",
+        "notas", "aviso", "banner", "popup", "pop", "dialogo", "caixa", "painel", "menu", "conversa", "chat", "pagina",
+        "paginas", "site", "tela", "pasta", "projeto", "planilha", "apresentacao", "relatorio", "texto", "pdf", "foto",
+        "imagem", "video", "email", "mensagem", "alerta", "notificacao", "anuncio", "balao", "rascunho",
+        "window", "windows", "tab", "tabs", "document", "documents", "file", "files", "note", "notes", "dialog", "panel",
+        "page", "folder", "project", "spreadsheet", "photo", "image", "message", "alert", "notification", "draft",
+    ]
+    private static let applicationWords: Set<String> = [
+        "app", "apps", "aplicativo", "aplicativos", "programa", "programas", "application", "applications", "tudo",
+        "everything", "navegador", "browser",
+    ]
+    private static let sessionWords: Set<String> = ["conta", "sessao", "login", "account", "session"]
+
+    /// Makers that open an application's name and that nobody says.
+    private static let makers: Set<String> = ["google", "microsoft", "apple", "adobe", "app"]
+
+    private static let sortableWords: Set<String> = [
+        "list", "lists", "files", "items", "results", "rows", "columns", "column", "tabs", "emails", "messages", "photos",
+        "notes", "folders", "table", "tasks", "songs", "names", "entries",
+    ]
+
+    private static let moneyHeads: Set<String> = ActionVerbs
+        .forms(["mandar", "enviar", "transferir", "pagar"])
+        .union(["faz", "fazer", "faca", "make", "send", "transfer", "pay"])
 
     private static let moneyWords: Set<String> = [
         "pix", "ted", "dinheiro", "money", "grana", "transferencia", "reais", "dolares", "dollars", "euros",
@@ -284,31 +621,20 @@ struct RequestIntent {
         "almoco", "jantar", "agora", "novamente", "outro", "outra",
     ]
 
-    private static let grantVerbs: Set<String> = [
-        "autoriza", "autorizar", "autorize", "permite", "permitir", "permita", "concede", "conceder", "conceda",
-        "aprova", "aprovar", "aprove", "libera", "liberar", "libere", "saca", "sacar", "saque",
-        "authorize", "authorise", "allow", "grant", "approve", "release", "withdraw",
-    ]
-
     private static let permanentMarkers: Set<String> = [
         "permanentemente", "definitivamente", "sempre", "forever", "permanently", "imediatamente", "immediately",
     ]
 
-    private static let openVerbs: Set<String> = [
-        "abre", "abrir", "abra", "open", "launch", "inicia", "iniciar", "inicie", "start", "roda", "rodar",
-        "rode", "run", "executa", "executar", "execute", "vai", "va", "go", "switch", "muda", "troca", "entra",
-        "entrar", "entre",
-    ]
-
-    private static let quitVerbs: Set<String> = [
-        "sai", "sair", "saia", "encerra", "encerrar", "encerre", "quit", "exit", "terminate",
-    ]
-
-    private static let closeVerbs: Set<String> = ["fecha", "fechar", "feche", "close", "shut"]
-
-    private static let discardVerbs: Set<String> = ["descarta", "descartar", "descarte", "discard"]
-
     private static let discardPhrases: [String] = [
         "sem salvar", "nao salva", "nao salvar", "dont save", "don t save", "do not save", "without saving",
+    ]
+
+    private static let keyVerbs: Set<String> = ActionVerbs.forms(["apertar", "pressionar", "digitar", "teclar"])
+        .union(["tecla", "numero", "press", "type", "hit", "number", "key"])
+
+    private static let digitWords: [String: String] = [
+        "zero": "0", "um": "1", "dois": "2", "duas": "2", "tres": "3", "quatro": "4", "cinco": "5", "seis": "6",
+        "sete": "7", "oito": "8", "nove": "9", "one": "1", "two": "2", "three": "3", "four": "4", "five": "5",
+        "six": "6", "seven": "7", "eight": "8", "nine": "9",
     ]
 }

@@ -82,7 +82,7 @@ public enum CommonActionPolicy {
             return !urlCarriesPersonalData(url)
         case let .press(combo):
             if combo.key == "return" && combo.modifiers.isEmpty {
-                return lineBreakIsSafe(target)
+                return lineBreakIsSafe(target) && (target.element?.role != .textArea || target.returnIsANewLine)
             }
             return isCommonShortcut(combo, in: target.app, webPage: target.isWebPage) || isNavigationKey(combo)
         case .drag:
@@ -142,7 +142,8 @@ public enum CommonActionPolicy {
     }
 
     /// Return (or a line break being typed) after screen text passes in a real search field, or as a new line
-    /// in a multi-line text outside a browser, such as a note. Anywhere else it may send or submit.
+    /// in a multi-line text outside a browser, such as a note. Anywhere else it may send or submit. The Return key
+    /// alone, in such a text, also needs an application known to edit documents.
     private static func lineBreakIsSafe(_ target: TargetContext) -> Bool {
         if SafetyTextAnalysis.isSearchField(target.element) { return true }
         guard let element = target.element else { return false }

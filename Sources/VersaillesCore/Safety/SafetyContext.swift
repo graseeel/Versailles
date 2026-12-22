@@ -28,6 +28,15 @@ public enum SensitiveFlow: String, Sendable, Hashable, Codable {
     case sensitiveForm
     case securitySettings
     case dataLoss
+    /// Not a risk: the application in front declares that it edits documents, so Return in its text is a new
+    /// line. `TargetContext` keeps it apart as `editsDocuments`.
+    case documentEditing
+    /// Not a risk: the target is inside a notice, a balloon or a dialog, so "Fechar" there only dismisses it.
+    /// `TargetContext` keeps it apart as `isInsideNotice`.
+    case notice
+
+    /// The facts about the surface that travel with the flows and make nothing sensitive.
+    static let surfaceFacts: Set<SensitiveFlow> = [.documentEditing, .notice]
 }
 
 /// The trusted, already-resolved context of the target of an action.
@@ -53,6 +62,17 @@ public struct TargetContext: Sendable, Hashable, Codable {
     /// enrichment observed it. What is typed there can leave the machine even when no page address was read
     ///.
     public var isWebPage: Bool
+    /// The application declares that it edits documents (`SensitiveFlow.documentEditing`).
+    public var editsDocuments: Bool
+    /// The target is inside a notice, a balloon or a dialog (`SensitiveFlow.notice`).
+    public var isInsideNotice: Bool
+
+    /// Return in the text of this application only breaks the line: one of the system's own applications (its
+    /// conversations are known and carry the `.messaging` flow), or one that declares that it edits documents.
+    /// Any other may be a conversation.
+    var returnIsANewLine: Bool {
+        !isWebPage && (editsDocuments || app?.bundleID?.lowercased().hasPrefix("com.apple.") == true)
+    }
 
     public init(
         app: AppRef? = nil,
@@ -77,7 +97,9 @@ public struct TargetContext: Sendable, Hashable, Codable {
         self.url = url
         self.element = element
         self.effectiveInput = effectiveInput
-        self.sensitiveFlows = sensitiveFlows
+        self.sensitiveFlows = sensitiveFlows.subtracting(SensitiveFlow.surfaceFacts)
+        self.editsDocuments = sensitiveFlows.contains(.documentEditing)
+        self.isInsideNotice = sensitiveFlows.contains(.notice)
         self.isSecureTextField = isSecureTextField
         self.isSystemSecurityDialog = isSystemSecurityDialog
         self.isOwnConfirmationUI = isOwnConfirmationUI
@@ -92,7 +114,7 @@ public struct TargetContext: Sendable, Hashable, Codable {
         case app, windowTitle, url, element, effectiveInput, sensitiveFlows
         case isSecureTextField, isSystemSecurityDialog, isOwnConfirmationUI
         case isShellSurface, isSystemSettingsSurface, isPasswordManagerSurface
-        case isFocusedElementSecure, focusedElementFrame, isWebPage
+        case isFocusedElementSecure, focusedElementFrame, isWebPage, editsDocuments, isInsideNotice
     }
 
     public init(from decoder: Decoder) throws {
@@ -112,6 +134,8 @@ public struct TargetContext: Sendable, Hashable, Codable {
         self.isFocusedElementSecure = try container.decodeIfPresent(Bool.self, forKey: .isFocusedElementSecure) ?? false
         self.focusedElementFrame = try container.decodeIfPresent(Rect.self, forKey: .focusedElementFrame)
         self.isWebPage = try container.decodeIfPresent(Bool.self, forKey: .isWebPage) ?? false
+        self.editsDocuments = try container.decodeIfPresent(Bool.self, forKey: .editsDocuments) ?? false
+        self.isInsideNotice = try container.decodeIfPresent(Bool.self, forKey: .isInsideNotice) ?? false
     }
 }
 

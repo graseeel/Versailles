@@ -796,7 +796,8 @@ struct TurnRouterDecisionTests {
                 "addressed": .noul(0.99),
                 "route": .choice(key: "local_command", scores: ["local_command": 0.9]),
                 "target_visible": .noul(0.97),
-                "target_box": .box(Rect(x: 0.4, y: 0.4, width: 0.2, height: 0.2), confidence: 0.9),
+                // On "Enviar": with a text model, only a known element is clicked.
+                "target_box": .box(Rect(x: 0, y: 0, width: 0.006, height: 0.01), confidence: 0.9),
             ],
             usage: DecisionUsage(model: "gated", latency: .zero)
         ))

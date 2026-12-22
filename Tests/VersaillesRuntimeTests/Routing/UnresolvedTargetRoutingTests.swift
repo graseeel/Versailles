@@ -57,7 +57,8 @@ struct UnresolvedTargetRoutingTests {
         arguments: ["clica na nota Planilha na lista do Notas", "abre a nota Planilha"]
     )
     func naturalRequestsGoToThePlanner(_ text: String) async throws {
-        // The premise of the field log: the grammar sets the target aside and the decision model says "not for me".
+        // The premise of the field log: the grammar sets the target aside. Nothing in the snapshot is called
+        // "Planilha", so the planner starts without waiting for the decision model, which says "not for me" here.
         let fast = FastPathEngine().evaluate(
             transcript: typed(text), sessionOpen: false, snapshot: notesSnapshot(), lastActionLine: nil
         )
@@ -75,7 +76,7 @@ struct UnresolvedTargetRoutingTests {
             Issue.record("esperado o planejador, veio \(routed.turnRoute.rawValue)")
             return
         }
-        #expect(await decision.calls == 1)
+        #expect(await decision.calls == 0)
     }
 
     @Test("Without a text model there is nobody to hand it to, so it stays set aside")

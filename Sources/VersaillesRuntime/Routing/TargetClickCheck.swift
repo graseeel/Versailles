@@ -15,9 +15,11 @@ import VersaillesCore
 /// own, the click stays there or goes to the planner. The right button often shares no word with the request ("fecha sem
 /// salvar" is "Descartar"), and its neighbour with the word is the opposite of what was asked.
 ///
-/// Part of a name counts when only one element has it ("a conversa da oficina" for "Oficina do Zé"). A target that is only
-/// in the picture gets no such help: asking the same model again on an enlarged part was measured and does not aim better
-/// (`bench/TargetVisibleBench --closer`).
+/// Part of a name counts when only one element has it ("a conversa da oficina" for "Oficina do Zé").
+///
+/// A target that is only in the picture is not clicked from here at all: with a look-alike beside it the model's box was
+/// right 7 times in 32, and asking it again on an enlarged part does not aim better (`bench/TargetVisibleBench`). The
+/// planner reads the picture. `mayBeKnown` tells so before the call, and the planner starts without waiting for it.
 ///
 /// A refusal is never a question to the person: the request goes to the planner, with the screen.
 ///
@@ -46,12 +48,45 @@ public struct TargetClickCheck: Hashable, Sendable {
         self.minimumBoxConfidence = minimumBoxConfidence
     }
 
+    /// Whether a known, enabled element may be what the request names: it has the name, or a word of it that decides, or
+    /// it is one of those an ordinal chooses from ("o primeiro resultado"). False when the target can only be in the
+    /// picture (or nowhere); an icon with no name of its own is in the picture.
+    public static func mayBeKnown(_ requestText: String, on snapshot: AccessibilitySnapshot?) -> Bool {
+        guard let snapshot else { return false }
+        if !elementsNamed(in: requestText, on: snapshot).isEmpty { return true }
+        if LocalScreenTargets.ordinalCandidates(for: requestText, on: snapshot) != nil { return true }
+        let asked = decidingWords(of: requestText)
+        return snapshot.elements.contains { element in
+            guard element.frame != nil, element.isEnabled else { return false }
+            let name = nameWords(of: element)
+            return asked.contains { isSaid($0, in: name) }
+        }
+    }
+
     /// The point to click for this request, or nil when it must not be clicked.
     ///
-    /// `visible` is nil when the model did not answer the question: no click then.
+    /// `visible` is nil when the model did not answer the question: no click then. With `onlyKnown`, the click lands on
+    /// a known element that has the asked name or part of it, or nowhere.
     public func clickPoint(
         for requestText: String, at point: Point, visible: Double?, boxConfidence: Double?,
-        on snapshot: AccessibilitySnapshot?
+        on snapshot: AccessibilitySnapshot?, onlyKnown: Bool = false
+    ) -> Point? {
+        guard let place = clickPoint(
+            for: requestText, at: point, visible: visible, boxConfidence: boxConfidence, among: snapshot
+        ) else { return nil }
+        guard onlyKnown else { return place }
+        if let candidates = LocalScreenTargets.ordinalCandidates(for: requestText, on: snapshot) {
+            let isCandidate = snapshot?.elements.contains { candidates.contains($0.id) && $0.frame?.contains(place) == true }
+            return isCandidate == true ? place : nil
+        }
+        let isKnown = Self.decidingWords(of: requestText, at: place, on: snapshot) > 0
+            || Self.elementsNamed(in: requestText, on: snapshot).contains { $0.contains(place) }
+        return isKnown ? place : nil
+    }
+
+    private func clickPoint(
+        for requestText: String, at point: Point, visible: Double?, boxConfidence: Double?,
+        among snapshot: AccessibilitySnapshot?
     ) -> Point? {
         guard let visible, visible.isFinite, visible >= minimumVisible else { return nil }
         if let boxConfidence, !(boxConfidence >= minimumBoxConfidence) { return nil }
@@ -147,7 +182,7 @@ public struct TargetClickCheck: Hashable, Sendable {
     /// People say more than the name ("a conversa da oficina" for "Oficina do Zé"): what is said around it does not count,
     /// and neither do words that fit many things (`genericWords`). Nil when two elements tie.
     static func elementPartlyNamed(in requestText: String, on snapshot: AccessibilitySnapshot?) -> (frame: Rect, words: Int)? {
-        let asked = Set(namingWords(of: requestText)).filter { !isGeneric($0) && !$0.hasPrefix(refusedMark) }
+        let asked = decidingWords(of: requestText)
         guard let snapshot, !asked.isEmpty else { return nil }
         let carriers = snapshot.elements.compactMap { element -> (frame: Rect, words: Set<String>)? in
             guard let frame = element.frame, element.isEnabled else { return nil }
@@ -165,9 +200,14 @@ public struct TargetClickCheck: Hashable, Sendable {
         return (smallest.frame, most)
     }
 
+    /// The words of the request that can tell one element from another.
+    private static func decidingWords(of requestText: String) -> Set<String> {
+        Set(namingWords(of: requestText)).filter { !isGeneric($0) && !$0.hasPrefix(refusedMark) }
+    }
+
     /// How many of the request's deciding words the known elements under the point carry.
     private static func decidingWords(of requestText: String, at point: Point, on snapshot: AccessibilitySnapshot?) -> Int {
-        let asked = Set(namingWords(of: requestText)).filter { !isGeneric($0) && !$0.hasPrefix(refusedMark) }
+        let asked = decidingWords(of: requestText)
         let under = (snapshot?.elements ?? []).filter { $0.frame?.contains(point) == true }.flatMap(nameWords(of:))
         return asked.count { isSaid($0, in: under) }
     }

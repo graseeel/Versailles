@@ -12,6 +12,8 @@ import VersaillesRuntime
 //   scripts/with-keys.sh target-visible-bench --closer OUT.jsonl --ids a,b,… [--first SAVED.jsonl,…] [--sizes 0.33,0.5]
 //                                                             a second look at an enlarged part; saved first answers are reused
 //   target-visible-bench --closer-grade OUT.jsonl             the ways compared over saved answers; no call
+//   scripts/with-keys.sh target-visible-bench --whole OUT.jsonl --ids a,b,…
+//                                                             the whole way of the request, both models, with times
 //   target-visible-bench --grade OUT.jsonl                    the app's rule over saved answers; no call
 //
 // One call per pair, never retried. `--without-question` sends the request without `target_visible`, as before.
@@ -148,6 +150,8 @@ if let folder = value(after: "--pictures") {
     print(String(decoding: try JSONEncoder().encode(Dictionary(uniqueKeysWithValues: targets)), as: UTF8.self))
 } else if let file = value(after: "--closer") {
     try await lookCloser(file)
+} else if let file = value(after: "--whole") {
+    try await runWhole(file, ids: (value(after: "--ids") ?? "").split(separator: ",").map(String.init))
 } else if let file = value(after: "--closer-grade") {
     try gradeCloser(file)
 } else if let file = value(after: "--grade") {

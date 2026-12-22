@@ -317,6 +317,19 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
                 metrics.totalDuration = started.duration(to: clock.now)
                 return .steps(local, metrics: metrics, route: .local)
             }
+            // Nothing known here has the asked name: the target is only in the picture, or not on the screen. The
+            // decision model would not be allowed to click, so its answer is not waited for. It is still asked about
+            // words from an open microphone with no clear action in them, which may be nobody's request.
+            if plannerSeesPictures, transcript.origin.isDeliberate || fast.reason == .unresolvedTarget,
+               !TargetClickCheck.mayBeKnown(transcript.text, on: snapshot) {
+                metrics.usedPlannerFallback = true
+                return try await plannerDecision(
+                    transcript: transcript, snapshot: snapshot, screenImage: screenImage,
+                    screenImageFrameInPoints: screenImageFrameInPoints ?? context.screenImageFrameInPoints,
+                    context: context, prefetched: nil, draft: draft,
+                    metrics: &metrics, started: started, clock: clock
+                )
+            }
             let prefetchedDecision: DecisionRequest?
             if let speculated,
                Self.isCompatible(
@@ -342,6 +355,8 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
                 context: context,
                 prefetched: prefetchedDecision,
                 draft: draft,
+                // Without a text model that sees there is nobody else to find it, so the decision model still may.
+                onlyKnown: plannerSeesPictures,
                 metrics: &metrics,
                 started: started,
                 clock: clock
@@ -486,6 +501,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         context: RouterSessionContext,
         prefetched: DecisionRequest?,
         draft: SpeculativePlannerStream? = nil,
+        onlyKnown: Bool = false,
         metrics: inout RoutingMetrics,
         started: ContinuousClock.Instant,
         clock: ContinuousClock
@@ -578,7 +594,8 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
             snapshot: snapshot,
             screenImageFrameInPoints: screenImageFrameInPoints,
             snapshotGeneration: context.snapshotGeneration,
-            addressedProbabilityThreshold: configuration.addressedProbabilityThreshold
+            addressedProbabilityThreshold: configuration.addressedProbabilityThreshold,
+            onlyKnown: onlyKnown
         )
         switch outcome {
         case let .local(steps):
@@ -826,6 +843,9 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
     private var decisionProviderSupportsBox: Bool {
         decisionProvider?.capabilities.contains(.decisionBox) ?? false
     }
+
+    /// Whether the text model can look for a target that is only in the picture.
+    private var plannerSeesPictures: Bool { generator?.capabilities.contains(.imageInput) ?? false }
 
     private func requestHasImage(_ request: GenerationRequest) -> Bool {
         !Self.images(in: request).isEmpty

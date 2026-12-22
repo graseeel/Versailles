@@ -141,7 +141,7 @@ struct PictureInFrontTests {
             capabilities: [.decisionNoul, .decisionChoice, .decisionBox, .imageInput])
         let generator = Self.generator()
         let engine = TurnRouterEngine(decisionProvider: provider, generator: generator, plannerSpeculationEnabled: false)
-        _ = try await engine.route(transcript: LoopTestFixtures.transcript("Versailles, acha o botão de enviar"),
+        _ = try await engine.route(transcript: LoopTestFixtures.transcript("Versailles, acha o botão de organizar"),
                                    context: Self.context(allowed))
         let sent = await provider.recordedRequests()
         #expect(sent.count == 1)

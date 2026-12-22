@@ -152,9 +152,8 @@ extension ScreenIntentResolver {
         if case let .named(name, site) = target {
             let matches = TabStrip.tabs(named: name, in: strips)
             if let chosen = Self.onlyOne(matches) { return .actions([Self.pressTab(chosen)]) }
-            // A reading cut before the window's strip does not prove there is no such tab: nothing is opened.
-            let isRead = !snapshot.truncated || strips.contains { !$0.isInPage }
-            if matches.isEmpty, isRead, let site { return .actions([.openURL(site)]) }
+            // Tabs that were not read do not prove there is no such tab: nothing is opened.
+            if matches.isEmpty, let site, Self.readsEveryTab(strips, in: snapshot) { return .actions([.openURL(site)]) }
             return .needsPlanner
         }
         let isBrowser = KnownApplications.isBrowser(snapshot.app.bundleID)
@@ -193,6 +192,15 @@ extension ScreenIntentResolver {
         let matches = TabStrip.tabs(named: name, in: strips)
         guard matches.count == 1, let close = try? KeyCombo(key: "w", modifiers: [.command]) else { return .needsPlanner }
         return .actions([Self.pressTab(matches[0]), .press(close)])
+    }
+
+    /// Whether the window has no tab besides those in `strips`. A browser's own strip is all there is to read, and one that
+    /// shows none was not read. Elsewhere the tabs may be inside a page, and what was left out of it may hold some.
+    private static func readsEveryTab(_ strips: [TabStrip], in snapshot: AccessibilitySnapshot) -> Bool {
+        let hasOwnStrip = strips.contains { !$0.isInPage }
+        if KnownApplications.isBrowser(snapshot.app.bundleID) { return hasOwnStrip }
+        if !snapshot.truncated, snapshot.offscreenLeftOut != true { return true }
+        return hasOwnStrip && !snapshot.elements.contains { $0.rawRole == "AXWebArea" }
     }
 
     /// The only tab, or the only one that is not in front already.

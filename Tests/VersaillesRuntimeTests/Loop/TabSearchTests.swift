@@ -382,13 +382,14 @@ struct TabSearchTests {
         #expect(lines(decision) == ["press cmd+w"])
     }
 
-    @Test func withoutTheMenuItemTheRequestGoesTheWayItWent() async throws {
+    /// The tabs were seen neither in the window nor by the search: the site may well be in one of them.
+    @Test func withoutTheMenuItemTheRequestIsTheModelsAndNoSiteOpens() async throws {
         let app = SearchBrowser(wikipedia) { $0.menu = .missing }
 
         let decision = try await route("vai para a aba do youtube", on: app)
 
         #expect(app.sent.isEmpty)
-        #expect(lines(decision)?.first?.hasPrefix("open-url") == true)
+        #expect(lines(decision)?.contains { $0.hasPrefix("open-url") } != true)
     }
 
     @Test func aFieldThatNeverAppearsGetsNoKeyAtAll() async throws {

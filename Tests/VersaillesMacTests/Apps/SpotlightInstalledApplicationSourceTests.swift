@@ -6,7 +6,7 @@ import VersaillesRuntime
 
 @Suite("SpotlightInstalledApplicationSource", .timeLimit(.minutes(2)))
 struct SpotlightInstalledApplicationSourceTests {
-    @Test(.timeLimit(.minutes(1))) func transientStartFailureCanBeRetried() async throws {
+    @Test(.timeLimit(.minutes(2))) func transientStartFailureCanBeRetried() async throws {
         try await withTemporarySpotlightDirectory { root in
             let applications = root.appendingPathComponent("Applications", isDirectory: true)
             try FileManager.default.createDirectory(at: applications, withIntermediateDirectories: true)
@@ -40,7 +40,7 @@ struct SpotlightInstalledApplicationSourceTests {
         let attempts = LockedAttempts()
         let source = SpotlightInstalledApplicationSource(
             scanner: InstalledApplicationScanner(), roots: [],
-            startQuery: { query in attempts.increment(); return query.start() })
+            startQuery: { query in attempts.increment(); return finishGatheringAtOnce(query) })
         defer { source.stop() }
         var updates = source.updates().makeAsyncIterator()
         _ = try await source.scan()
@@ -146,7 +146,7 @@ struct SpotlightInstalledApplicationSourceTests {
         #expect(events.values == ["second-ran"])
     }
 
-    @Test(.timeLimit(.minutes(1))) func cancellingOneStartDoesNotPoisonAnother() async throws {
+    @Test(.timeLimit(.minutes(2))) func cancellingOneStartDoesNotPoisonAnother() async throws {
         let attempts = LockedAttempts()
         let source = SpotlightInstalledApplicationSource(
             scanner: InstalledApplicationScanner(),
@@ -266,7 +266,7 @@ struct SpotlightInstalledApplicationSourceTests {
                     readURLs.append(url.standardizedFileURL)
                     return scanner.candidate(at: url, sourceRank: rank)
                 },
-                startQuery: { $0.start() }
+                startQuery: finishGatheringAtOnce
             )
             defer { source.stop() }
 
@@ -440,7 +440,7 @@ struct SpotlightInstalledApplicationSourceTests {
                 sleep: clock.sleep,
                 startQuery: { query in
                     attempts.increment()
-                    return query.start()
+                    return finishGatheringAtOnce(query)
                 }
             )
             defer { source.stop() }
@@ -458,6 +458,13 @@ struct SpotlightInstalledApplicationSourceTests {
             #expect(Set(refreshed.map(\.bundleID)).isSuperset(of: ["test.initial", "test.rescanned"]))
         }
     }
+}
+
+/// Tells the source at once that gathering finished, by the query's own notification, so the test does not wait for
+/// the Mac's Spotlight. The query is never started and finds nothing: the temporary apps come from the folder scan.
+private func finishGatheringAtOnce(_ query: NSMetadataQuery) -> Bool {
+    NotificationCenter.default.post(name: .NSMetadataQueryDidFinishGathering, object: query)
+    return true
 }
 
 private final class LockedEvents: @unchecked Sendable {

@@ -10,6 +10,8 @@ public enum RequestOrigin: String, Hashable, Codable, Sendable, CaseIterable {
     case typed
     /// Spoken after pressing the shortcut, held or tapped.
     case shortcut
+    /// Spoken after calling the assistant by its name.
+    case wakePhrase
     /// Heard by a microphone nobody opened for this sentence: one left open after a request. The default, so
     /// that words with no stated origin still go through the side-conversation filter.
     case openMicrophone

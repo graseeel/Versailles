@@ -1,4 +1,5 @@
 import Foundation
+import VersaillesCore
 
 /// Monotonic time for the wake machine, injectable for tests.
 public protocol WakeClock: Sendable {
@@ -59,6 +60,10 @@ public struct WakeActivation: Hashable, Sendable {
         self.phrase = phrase
         self.request = request
     }
+
+    /// How the router should take the words: a call by name is a request; words heard in the open window
+    /// without the name still go through the side-conversation filter.
+    public var origin: RequestOrigin { phrase == nil ? .openMicrophone : .wakePhrase }
 }
 
 /// Inputs to ``WakeListeningMachine``.
@@ -77,6 +82,9 @@ public enum WakeEvent: Hashable, Sendable {
     case requestStarted
     /// The app finished the request; the open window starts, if it is on.
     case requestFinished
+    /// The app closed without a request (a tap that typed nothing, words that were not for the assistant).
+    /// No new window opens; one that was open keeps its own deadline.
+    case requestDismissed
     /// The person closed the open window (clicked the microphone indicator).
     case endFollowUp
     /// Time passed; checks the limits.
@@ -163,6 +171,8 @@ public struct WakeListeningMachine: Sendable {
     private let lexicon: WakeLexicon
     private var phase: Phase = .disabled
     private var rest: Rest = .dormant
+    /// The open window the app's opening interrupted, for ``WakeEvent/requestDismissed``.
+    private var interruptedWindow: ContinuousClock.Instant?
     private var voiceActive = false
     private var appBusy = false
 
@@ -241,6 +251,8 @@ public struct WakeListeningMachine: Sendable {
             return requestStarted()
         case .requestFinished:
             return requestFinished()
+        case .requestDismissed:
+            return requestDismissed()
         case .endFollowUp:
             return endFollowUp()
         case .tick:
@@ -299,6 +311,7 @@ public struct WakeListeningMachine: Sendable {
         }
         phase = .disabled
         rest = .dormant
+        interruptedWindow = nil
         voiceActive = false
         return effects
     }
@@ -384,6 +397,7 @@ public struct WakeListeningMachine: Sendable {
     private mutating func openApp(_ activation: WakeActivation) -> [WakeEffect] {
         // The wake microphone closes first, so the voice pipeline finds it free.
         var effects: [WakeEffect] = [.cancelRecognizer]
+        rememberWindow()
         if case .followUp = rest { effects.append(.followUpClosed) }
         effects += [.stopListening, .openVoiceMode(activation)]
         phase = .busy
@@ -419,6 +433,7 @@ public struct WakeListeningMachine: Sendable {
         case .disabled, .busy:
             return []
         case .recognizing(let recognition):
+            rememberWindow()
             var effects: [WakeEffect] = [.cancelRecognizer]
             if recognition.prepared { effects.append(.dismissPreparedVoiceMode) }
             if case .followUp = rest { effects.append(.followUpClosed) }
@@ -428,6 +443,7 @@ public struct WakeListeningMachine: Sendable {
             voiceActive = false
             return effects
         case .resting, .ignoring:
+            rememberWindow()
             var effects: [WakeEffect] = []
             if case .followUp = rest { effects.append(.followUpClosed) }
             effects.append(.stopListening)
@@ -446,6 +462,7 @@ public struct WakeListeningMachine: Sendable {
             return []
         }
         phase = .resting
+        interruptedWindow = nil
         var effects: [WakeEffect] = [.startListening]
         if let window = settings.followUpDuration {
             let until = clock.now + window
@@ -455,6 +472,26 @@ public struct WakeListeningMachine: Sendable {
             rest = .dormant
         }
         return effects
+    }
+
+    private mutating func rememberWindow() {
+        if case .followUp(let until) = rest { interruptedWindow = until } else { interruptedWindow = nil }
+    }
+
+    private mutating func requestDismissed() -> [WakeEffect] {
+        appBusy = false
+        let window = interruptedWindow
+        interruptedWindow = nil
+        guard case .busy = phase else { return [] }
+        guard settings.isActive else {
+            phase = .disabled
+            return []
+        }
+        phase = .resting
+        rest = .dormant
+        guard let window, settings.followUpDuration != nil, clock.now < window else { return [.startListening] }
+        rest = .followUp(until: window)
+        return [.startListening, .followUpOpened(until: window)]
     }
 
     private mutating func endFollowUp() -> [WakeEffect] {

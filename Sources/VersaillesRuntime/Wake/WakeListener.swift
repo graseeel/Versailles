@@ -59,6 +59,7 @@ public actor WakeListener {
     private let clock: any WakeClock
     private let configuration: WakeListenerConfiguration
     private let locale: String
+    private let onReport: @Sendable (WakeListenerReport) -> Void
 
     private var machine: WakeListeningMachine
     private var gate: WakeVoiceGate
@@ -72,6 +73,9 @@ public actor WakeListener {
     private var recognition: Recognition?
     private var tickTask: Task<Void, Never>?
     private var started = false
+    private var reportedState = WakeListeningState.disabled
+    /// Returns when the request's microphone is open; the wake microphone closes only then.
+    private var handover: (@Sendable () async -> Void)?
 
     public init(
         settings: WakeSettings,
@@ -80,8 +84,10 @@ public actor WakeListener {
         handler: any WakeActivationHandler,
         locale: String = WakeSettings.recognizerLocale(),
         configuration: WakeListenerConfiguration = WakeListenerConfiguration(),
-        clock: any WakeClock = ContinuousWakeClock()
+        clock: any WakeClock = ContinuousWakeClock(),
+        onReport: @escaping @Sendable (WakeListenerReport) -> Void = { _ in }
     ) {
+        self.onReport = onReport
         self.audio = audio
         self.recognizer = recognizer
         self.handler = handler
@@ -115,9 +121,18 @@ public actor WakeListener {
     }
 
     /// The app started a request (by shortcut, by typing, or after ``WakeActivationHandler/openVoiceMode(_:)``).
-    public func requestStarted() async { await send(.requestStarted) }
+    ///
+    /// `opened`: the listening stops now, but its microphone stays open (its audio is dropped) until this returns,
+    /// so closing it never delays the request's own microphone. It must return within a bounded time.
+    public func requestStarted(closingAfter opened: (@Sendable () async -> Void)? = nil) async {
+        handover = opened
+        await send(.requestStarted)
+        handover = nil
+    }
     /// The app finished the request; the open window starts if it is on.
     public func requestFinished() async { await send(.requestFinished) }
+    /// The app closed without a request: back to rest, or to what was left of an open window.
+    public func requestDismissed() async { await send(.requestDismissed) }
     /// The person closed the open window.
     public func endFollowUp() async { await send(.endFollowUp) }
     /// Checks time limits now (the internal timer does this when ``WakeListenerConfiguration/tickInterval`` is set).
@@ -145,6 +160,10 @@ public actor WakeListener {
     }
 
     private func perform(_ effects: [WakeEffect]) async {
+        if machine.state != reportedState {
+            reportedState = machine.state
+            onReport(.state(reportedState))
+        }
         for effect in effects {
             switch effect {
             case .startListening:
@@ -206,7 +225,13 @@ public actor WakeListener {
         gate.reset()
         preRoll.removeAll()
         let audio = self.audio
-        enqueueAudio { await audio.stopWakeListening() }
+        let opened = handover
+        handover = nil
+        if opened != nil { audio.yieldWakeMicrophone() }
+        enqueueAudio {
+            await opened?()
+            await audio.stopWakeListening()
+        }
     }
 
     private func isCurrentListening(_ generation: Int) -> Bool {
@@ -215,19 +240,23 @@ public actor WakeListener {
 
     private func consume(_ stream: AsyncStream<WakeAudioFrame>, generation: Int) {
         guard generation == listeningGeneration else { return }
+        onReport(.microphoneOpened)
         consumeTask = Task { [weak self] in
             for await frame in stream {
                 guard let self, !Task.isCancelled else { return }
                 await self.receive(frame, generation: generation)
             }
+            guard !Task.isCancelled else { return }
+            await self?.microphoneFailed(generation: generation)
         }
     }
 
     private func microphoneFailed(generation: Int) async {
-        // The microphone could not open: nothing to listen to. The next settings change or
-        // request retries.
+        // The microphone could not open, or its stream ended: nothing to listen to. Whoever owns the
+        // listener decides when to try again.
         guard generation == listeningGeneration else { return }
         gate.reset()
+        onReport(.microphoneFailed)
     }
 
     private func receive(_ frame: WakeAudioFrame, generation: Int) async {

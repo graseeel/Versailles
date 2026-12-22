@@ -107,11 +107,13 @@ final class MenuController: NSObject, NSApplicationDelegate {
                 NSApp.terminate(nil)
             }
         } else {
+            app.acceptsVoiceCalls = { [weak self] in self?.demo == nil }
             Task {
                 ShortcutTrace.log("launch: loading settings")
                 await app.model.load()
                 ShortcutTrace.log("launch: configured=\(configured) registered=\(app.shortcut.value != nil) "
                     + "modifiers=\(app.shortcut.isObservingModifiers)")
+                app.startWake()
                 let replay = ProcessInfo.processInfo.environment["VERSAILLES_REPLAY_ONBOARDING"] == "1"
                 if !configured || replay {
                     app.setup.show(animate: replay || (app.model.ready && app.model.state.currentStep == .welcome))
@@ -138,12 +140,14 @@ final class MenuController: NSObject, NSApplicationDelegate {
     func applicationDidBecomeActive(_ notification: Notification) {
         guard !automatic, app.model.ready else { return }
         app.shortcut.revalidate()
+        app.refreshWake()
         Task { await app.model.refreshPermissions() }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         app.shortcut.unregister()
         demo?.cancel()
+        app.stopWake()
         app.stop()
     }
 

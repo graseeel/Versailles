@@ -46,6 +46,8 @@ public struct ActionExecutionResult: Hashable, Sendable {
     /// was not seen there, or was not looked for.
     public var writtenField: ScreenElement?
     public var openedApplication: AppRef?
+    /// Whether that application was already running; nil when unknown.
+    public var openedApplicationWasRunning: Bool? = nil
     /// Whether the action's side effect had already been applied (including partial `typeText`).
     public var effectApplied: Bool
     /// Whether the step was refused because its target is no longer the element the safety check approved.
@@ -168,6 +170,7 @@ private struct StepExecutionMetadata: Sendable {
     var usedAccessibilityAction: String?
     var writtenField: ScreenElement?
     var openedApplication: AppRef?
+    var openedApplicationWasRunning: Bool?
     var effectApplied = false
     var targetChanged = false
     var inputLevel: InputLevel?
@@ -189,8 +192,9 @@ private actor StepMetadataTracker {
         metadata.usedAccessibilityAction = name
     }
 
-    func setOpenedApplication(_ app: AppRef?) {
+    func setOpenedApplication(_ app: AppRef?, wasRunning: Bool?) {
         metadata.openedApplication = app
+        metadata.openedApplicationWasRunning = wasRunning
     }
 
     func markEffectApplied() {
@@ -364,6 +368,7 @@ public struct ActionExecutor: Sendable {
     private let typingPacing: TypingPacing
     private let style: @Sendable () -> ActionStyle
     private let interruptSession: InterruptSession
+    private let trail = PointerTrail()
     private let logSink: (any LogSink)?
 
     /// - Parameters:
@@ -485,6 +490,38 @@ public struct ActionExecutor: Sendable {
         openURLWith: AppRef?,
         scrollPoint: Point?
     ) async -> ActionExecutionResult {
+        await run(
+            step, approvedTarget: approvedTarget, approvedDropTarget: approvedDropTarget,
+            approvedApplication: approvedApplication, openURLWith: openURLWith, scrollPoint: scrollPoint, isLast: false
+        )
+    }
+
+    public func executeLastStep(
+        _ step: ActionStep,
+        approvedTarget: ScreenElement?,
+        approvedDropTarget: ScreenElement?,
+        approvedApplication: AppRef?,
+        openURLWith: AppRef?,
+        scrollPoint: Point?
+    ) async -> ActionExecutionResult {
+        await run(
+            step, approvedTarget: approvedTarget, approvedDropTarget: approvedDropTarget,
+            approvedApplication: approvedApplication, openURLWith: openURLWith, scrollPoint: scrollPoint, isLast: true
+        )
+    }
+
+    public func pointerGone() async { await trail.end() }
+
+    private func run(
+        _ step: ActionStep,
+        approvedTarget: ScreenElement?,
+        approvedDropTarget: ScreenElement?,
+        approvedApplication: AppRef?,
+        openURLWith: AppRef?,
+        scrollPoint: Point?,
+        isLast: Bool
+    ) async -> ActionExecutionResult {
+        await trail.end()
         let clock = ContinuousClock()
         let start = clock.now
 
@@ -606,13 +643,18 @@ public struct ActionExecutor: Sendable {
         // The action went out without waiting for the drawn cursor; the cursor still ends its trip, so the
         // person sees it reach the target. A step that did not succeed cuts it short, and so does an interruption.
         if outcome != .success { pointer.cancel() }
-        await withTaskCancellationHandler {
-            await pointer.settle()
-        } onCancel: {
-            pointer.cancel()
+        if isLast, outcome == .success {
+            // Nothing waits for the drawing here: the same trip ends behind, and whoever checks a step next waits for it.
+            trail.follow(pointer, guide: pointerGuide)
+        } else {
+            await withTaskCancellationHandler {
+                await pointer.settle()
+            } onCancel: {
+                pointer.cancel()
+            }
+            // Whatever happened, the cursor drawing goes away before the next safety check looks at the screen.
+            await pointerGuide?.finish()
         }
-        // Whatever happened, the cursor drawing goes away before the next safety check looks at the screen.
-        await pointerGuide?.finish()
 
         let interruptSource = await interruptSession.state.endStep(id: stepID)
         if interruptSource != nil {
@@ -656,6 +698,7 @@ public struct ActionExecutor: Sendable {
             writtenField: outcome == .success ? metadata.writtenField : nil
         )
         result.hiddenBehind = metadata.hiddenBehind
+        result.openedApplicationWasRunning = metadata.openedApplicationWasRunning
         return result
     }
 
@@ -866,12 +909,12 @@ public struct ActionExecutor: Sendable {
             let identifier = try await applicationIdentifier(for: name)
             let running = try? await applications.runningApplications()
             let opened = try await applications.open(application: identifier)
-            await tracker.setOpenedApplication(opened)
-            await tracker.markEffectApplied()
             let wasRunning = running?.contains {
                 $0.pid == opened.pid || ($0.bundleID != nil && $0.bundleID == opened.bundleID)
-            } ?? true
-            if !wasRunning { try await awaitWindow(of: opened) }
+            }
+            await tracker.setOpenedApplication(opened, wasRunning: wasRunning)
+            await tracker.markEffectApplied()
+            if wasRunning == false { try await awaitWindow(of: opened) }
 
         case let .openURL(url):
             if let openURLWith {
@@ -2326,5 +2369,27 @@ final class StepPointer: @unchecked Sendable {
 
     func cancel() {
         lock.withLock { trips }.forEach { $0.cancel() }
+    }
+}
+
+/// The drawn cursor of a request's last step, ending its trip after the step came back.
+final class PointerTrail: @unchecked Sendable {
+    private let lock = NSLock()
+    private var ending: Task<Void, Never>?
+
+    func follow(_ pointer: StepPointer, guide: (any PointerGuide)?) {
+        guard let guide else { return }
+        let task = Task {
+            await pointer.settle()
+            await guide.finish()
+        }
+        lock.withLock { ending = task }
+    }
+
+    /// Returns once the cursor is off the screen; at once when there is none.
+    func end() async {
+        guard let task = lock.withLock({ ending }) else { return }
+        await task.value
+        lock.withLock { if ending == task { ending = nil } }
     }
 }

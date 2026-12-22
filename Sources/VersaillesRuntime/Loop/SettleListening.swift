@@ -37,6 +37,7 @@ enum SettleListening {
         case let .accessibilityChange(kind)?: "notification:\(kind.rawValue)"
         case .quietAfterChange?: "quiet"
         case .sameTwice?: "sameTwice"
+        case .ready?: "ready"
         case .timeout?: "ceiling"
         case .cancelled?: "cancelled"
         case nil: "none"
@@ -51,6 +52,11 @@ enum SettleListening {
             + " installMs=\(seen.installMs.map(String.init) ?? "-") since=\(seen.since.map(String.init) ?? "-")"
             + " first=\(seen.firstMs.map(String.init) ?? "-") last=\(seen.lastMs.map(String.init) ?? "-")"
             + " kinds=\(seen.kinds.isEmpty ? "-" : seen.kinds.joined(separator: ","))"
+    }
+
+    /// The same for the last step of a request, which ends at the first sign of a change.
+    static func changeLine(_ action: Action, _ sign: ScreenChangeSign, after waited: Duration) -> String {
+        "settle action=\(LoopDiagnostics.verb(of: action)) end=changed settleMs=\(milliseconds(waited)) sign=\(sign.rawValue)"
     }
 
     private static func yesNo(_ value: Bool?) -> String {

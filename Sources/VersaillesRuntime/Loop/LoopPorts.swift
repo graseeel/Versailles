@@ -69,6 +69,10 @@ public protocol Observer: Sendable {
     /// window and, to type, that a text field that is not a password has the focus. No tree is read. Nil when the
     /// observer cannot tell, and the screen is re-observed as usual.
     func readiness(of app: AppRef, forTyping: Bool) async -> StepReadiness?
+    /// How the screen is right before the last action of a request. Nil when the observer cannot tell.
+    func watchBeforeAction(on target: ElementID?) async -> ScreenWatch?
+    /// Waits for the first sign that something changed since then, at most the usual ceiling. Nil when nothing did.
+    func firstChange(since watch: ScreenWatch) async -> ScreenChangeSign?
     /// The application in front, its window and the focus, read once and without the tree. Nil for whatever a decision
     /// may hang on (a system dialog, a password field in focus, no window): the screen is then read in full.
     func glance() async -> ObservationUpdate?
@@ -99,6 +103,8 @@ public enum StepReadiness: Sendable {
 
 public extension Observer {
     func readiness(of app: AppRef, forTyping: Bool) async -> StepReadiness? { nil }
+    func watchBeforeAction(on target: ElementID?) async -> ScreenWatch? { nil }
+    func firstChange(since watch: ScreenWatch) async -> ScreenChangeSign? { nil }
     func glance() async -> ObservationUpdate? { nil }
     func controls() async -> ObservationUpdate? { nil }
     func controlsNow() async -> ObservationUpdate? { nil }
@@ -507,6 +513,18 @@ public protocol StepExecutor: Sendable {
         openURLWith: AppRef?,
         scrollPoint: Point?
     ) async -> ActionExecutionResult
+    /// The same, for a step with none after it: comes back once the action went out, and the drawn cursor ends its trip
+    /// behind. `pointerGone` says when it is off the screen.
+    func executeLastStep(
+        _ step: ActionStep,
+        approvedTarget: ScreenElement?,
+        approvedDropTarget: ScreenElement?,
+        approvedApplication: AppRef?,
+        openURLWith: AppRef?,
+        scrollPoint: Point?
+    ) async -> ActionExecutionResult
+    /// Returns once no drawn cursor is left from an earlier step: asked before the safety check of the next one.
+    func pointerGone() async
     /// Where the pointer is and what the screens show, to choose where a scroll goes.
     func pointerSurroundings() async -> PointerSurroundings
     func resetInterruptState() async
@@ -552,6 +570,23 @@ public extension StepExecutor {
             approvedApplication: approvedApplication, openURLWith: openURLWith
         )
     }
+
+    /// Default for executors that draw no cursor.
+    func executeLastStep(
+        _ step: ActionStep,
+        approvedTarget: ScreenElement?,
+        approvedDropTarget: ScreenElement?,
+        approvedApplication: AppRef?,
+        openURLWith: AppRef?,
+        scrollPoint: Point?
+    ) async -> ActionExecutionResult {
+        await executeStep(
+            step, approvedTarget: approvedTarget, approvedDropTarget: approvedDropTarget,
+            approvedApplication: approvedApplication, openURLWith: openURLWith, scrollPoint: scrollPoint
+        )
+    }
+
+    func pointerGone() async {}
 
     func pointerSurroundings() async -> PointerSurroundings { PointerSurroundings() }
 }

@@ -718,6 +718,15 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         }
     }
 
+    /// The handles are taken now, so that a reading that numbers the screen again changes nothing here.
+    public func signs(of elements: [ElementID]) async -> (@Sendable () async -> [ElementSigns?])? {
+        guard environment.isProcessTrusted() else { return nil }
+        let handles = state.read { value in elements.map { value.handles[$0].map(WatchedElement.init) } }
+        guard handles.contains(where: { $0 != nil }) else { return nil }
+        let (requests, timeout) = (requests, axMessagingTimeout)
+        return { handles.map { $0?.signs(requests: requests, messagingTimeout: timeout) } }
+    }
+
     public func focusedElementBeside(_ approved: ScreenElement) async throws -> ScreenElement? {
         guard let app = approved.app, app.pid != ownProcessID, environment.isProcessTrusted() else { return nil }
         let handle = state.read { value -> AXUIElement? in

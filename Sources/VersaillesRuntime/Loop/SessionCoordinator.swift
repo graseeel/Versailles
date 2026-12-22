@@ -1580,13 +1580,54 @@ public actor SessionCoordinator {
         verification?.cancel()
         // The screen read before the action is not the screen any more.
         currentObservation = nil
-        verification = Task { [weak self] in await self?.verify(action, generation: generation) }
+        verification = Task { [weak self] in
+            // Read for a request that ended: a picture of it is for nobody yet.
+            await self?.verify(generation: generation) { try await self?.reobserveForLoop(after: action, picture: false) }
+        }
     }
 
-    private func verify(_ action: Action, generation: UInt64) async -> ObservationUpdate? {
+    /// The last step was a click. Ends the request at the first sign that it did something, and leaves the reading of the
+    /// screen, already waiting with the usual ceiling, behind it (`verifyBehind`). With no sign until that reading comes,
+    /// it is what the step ends with, as for any other. Nil when the request ends on the sign.
+    private func changeOrReading(
+        after action: Action, since watch: ScreenWatch, picture: Bool, generation: UInt64
+    ) async throws -> ObservationUpdate? {
+        let started = timeSource.now()
+        let reading = Task { try await self.reobserveForLoop(after: action, picture: picture) }
+        let first = ObserverValueWaiter<ScreenChangeSign?>()
+        let watching = Task { [observer = dependencies.observer] in
+            if let sign = await observer.firstChange(since: watch) { first.complete(sign) }
+        }
+        let read = Task {
+            _ = await reading.result
+            first.complete(nil)
+        }
+        let sign = await withTaskCancellationHandler { await first.wait() } onCancel: {
+            reading.cancel()
+            first.complete(nil)
+        }
+        watching.cancel()
+        read.cancel()
+        guard let sign, !Task.isCancelled, activeTurnGeneration == generation else {
+            if Task.isCancelled || activeTurnGeneration != generation { reading.cancel() }
+            return try await reading.value
+        }
+        diagnose(SettleListening.changeLine(action, sign, after: started.duration(to: timeSource.now())))
+        verification?.cancel()
+        currentObservation = nil
+        verification = Task { [weak self] in
+            await withTaskCancellationHandler {
+                await self?.verify(generation: generation) { try await reading.value }
+            } onCancel: { reading.cancel() }
+        }
+        return nil
+    }
+
+    private func verify(
+        generation: UInt64, _ read: () async throws -> ObservationUpdate?
+    ) async -> ObservationUpdate? {
         do {
-            // Read for a request that ended: a picture of it is for nobody yet.
-            let updated = try await reobserveForLoop(after: action, picture: false)
+            guard let updated = try await read() else { return nil }
             guard !Task.isCancelled else { return nil }
             // A new request took this reading over, and takes the screen from here.
             guard activeTurnGeneration == generation else { return updated }
@@ -1712,7 +1753,7 @@ public actor SessionCoordinator {
     }
 
     private func reobserveForLoop(
-        after action: Action, asking next: NextRoundAhead? = nil, picture: Bool = true
+        after action: Action, asking next: NextRoundAhead? = nil, picture: Bool = true, bringing app: AppRef? = nil
     ) async throws -> ObservationUpdate {
         if let next, let observer = dependencies.observer as? any EarlyReadingObserver {
             let (readings, handOut) = AsyncStream<EarlyReading>.makeStream()
@@ -1725,7 +1766,11 @@ public actor SessionCoordinator {
             return portableUpdate(from: observation)
         }
         if let detailed = dependencies.observer as? any DetailedObserver {
-            let observation = try await detailed.reobserveDetailed(after: action, picture: picture)
+            let observation = if let app {
+                try await detailed.reobserveDetailed(after: action, picture: picture, bringing: app)
+            } else {
+                try await detailed.reobserveDetailed(after: action, picture: picture)
+            }
             diagnose(SettleListening.logLine(action, observation.measurement))
             return portableUpdate(from: observation)
         }
@@ -2477,15 +2522,20 @@ public actor SessionCoordinator {
                 await transition(to: .idle, detail: nil, expectedGeneration: generation)
                 return nil
             }
-            let result = await runSingleStep(
-                step,
-                turnDeadline: turnDeadline,
-                executedSteps: &executedSteps,
-                generation: generation,
-                screenTextInPrompt: screenTextInPrompt,
-                picture: false,
-                afterwards: AfterStep(after: step, next: index + 1 < steps.count ? steps[index + 1] : nil)
+            let afterwards = AfterStep(after: step, next: index + 1 < steps.count ? steps[index + 1] : nil)
+            var result = await runSingleStep(
+                step, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation,
+                screenTextInPrompt: screenTextInPrompt, picture: false, afterwards: afterwards
             )
+            // The application changed its window or focus after it looked ready: the executor saw it and sent nothing, and
+            // the screen was read again after the whole wait. The step is judged and tried on that one, once.
+            if case .failure(_, _, true, _) = result, index > 0, case .readOnceReady = AfterStep(after: steps[index - 1], next: step) {
+                diagnose("step again action=\(LoopDiagnostics.verb(of: step.action)) reason=changedAfterReady")
+                result = await runSingleStep(
+                    step, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation,
+                    screenTextInPrompt: screenTextInPrompt, picture: false, afterwards: afterwards
+                )
+            }
             switch result {
             case .continueTurn:
                 continue
@@ -3863,6 +3913,12 @@ public actor SessionCoordinator {
             return .stopTurnLimitReached
         }
 
+        // The drawn cursor of the request before is a window of ours: the check below must not find it over the target.
+        await dependencies.executor.pointerGone()
+        guard !Task.isCancelled, activeTurnGeneration == generation else {
+            return .stopTurnInterrupted
+        }
+
         // 0. The turn's own shortcut right after the turn's own opening goes only to the app it opened, once
         // that app is in front (waited for by event, never a fixed sleep).
         if let refusal = await ensureOpenedApplicationInFront(before: step, generation: generation) {
@@ -4144,6 +4200,12 @@ public actor SessionCoordinator {
             await dependencies.overlay.showPointerIntent(at: point)
         }
 
+        // What a change after the last click is told by.
+        var watch: ScreenWatch?
+        if reobserveAfter, case .untilChange = afterwards {
+            watch = await dependencies.observer.watchBeforeAction(on: resolvedElement?.id)
+        }
+
         // The overlay highlight can yield the actor; recheck cancellation immediately before
         // crossing into the executor, then once more after timing emission.
         guard !Task.isCancelled, activeTurnGeneration == generation else {
@@ -4159,20 +4221,29 @@ public actor SessionCoordinator {
             await dependencies.observer.listenBeforeAction()
         }
         // Hand over the very element the gate evaluated; the executor acts on it or refuses.
-        var executionResult = await dependencies.executor.executeStep(
-            ExistingTextProtection.marked(step, request: currentRequestText),
-            approvedTarget: scroll != nil && observationIsUnanswered ? nil : approvedTarget,
-            approvedDropTarget: approvedDropTarget,
-            approvedApplication: gateContext.focusedApp,
-            openURLWith: urlApplication(for: step),
-            scrollPoint: scroll?.point
-        )
+        let marked = ExistingTextProtection.marked(step, request: currentRequestText)
+        let target = scroll != nil && observationIsUnanswered ? nil : approvedTarget
+        var executionResult = if reobserveAfter, afterwards.endsTheRequest, AfterStep.isClick(step.action) {
+            await dependencies.executor.executeLastStep(
+                marked, approvedTarget: target, approvedDropTarget: approvedDropTarget,
+                approvedApplication: gateContext.focusedApp, openURLWith: urlApplication(for: step),
+                scrollPoint: scroll?.point
+            )
+        } else {
+            await dependencies.executor.executeStep(
+                marked, approvedTarget: target, approvedDropTarget: approvedDropTarget,
+                approvedApplication: gateContext.focusedApp, openURLWith: urlApplication(for: step),
+                scrollPoint: scroll?.point
+            )
+        }
         isExecutingStep = false
         if !executionResult.hiddenBehind.isEmpty, case .click(.element, _, _) = step.action, let hidden = approvedTarget {
             if let clicked = await clickFromUnder(
                 executionResult.hiddenBehind, step: step, target: hidden, application: gateContext.focusedApp,
                 turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation) {
                 executionResult = clicked
+                // The page was scrolled since: that is no sign that the click did something.
+                watch = nil
             }
             guard !Task.isCancelled, activeTurnGeneration == generation else { return .stopTurnInterrupted }
         }
@@ -4218,10 +4289,15 @@ public actor SessionCoordinator {
             }
             return .continueTurn
         }
+        // An application the request started is still making its windows: only one that was running may end the wait.
+        var brought: AppRef?
         if executionResult.outcome == .success {
             switch afterwards {
-            case .reobserve:
+            case .reobserve, .untilChange:
                 break
+            case .readOnceReady:
+                if case let .activate(app) = step.action { brought = app }
+                if executionResult.openedApplicationWasRunning == true { brought = executionResult.openedApplication }
             case .goOn:
                 return .continueTurn
             case let .awaitReady(next):
@@ -4253,11 +4329,20 @@ public actor SessionCoordinator {
             return .failure(reason: reason, userMessage: SpokenMessages.targetChanged(), targetChanged: true)
         }
         do {
-            // Refused before it acted: nothing is on its way, so the screen is read at once.
-            let updated = try await reobserveForLoop(
-                after: executionResult.wasRefusedUntouched ? .wait(milliseconds: 0) : step.action,
-                asking: executionResult.outcome == .success ? next : nil, picture: picture
-            )
+            let updated: ObservationUpdate
+            if let watch, executionResult.outcome == .success {
+                guard let read = try await changeOrReading(
+                    after: step.action, since: watch, picture: picture, generation: generation
+                ) else { return .continueTurn }
+                updated = read
+            } else {
+                // Refused before it acted: nothing is on its way, so the screen is read at once.
+                updated = try await reobserveForLoop(
+                    after: executionResult.wasRefusedUntouched ? .wait(milliseconds: 0) : step.action,
+                    asking: executionResult.outcome == .success ? next : nil, picture: picture,
+                    bringing: brought
+                )
+            }
             currentObservation = updated
             observationLacksPicture = !picture
             if executionResult.outcome == .success {

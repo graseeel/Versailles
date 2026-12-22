@@ -21,3 +21,13 @@ public enum ScreenIntent: Hashable, Sendable, Codable {
         }
     }
 }
+
+extension ScreenIntent {
+    /// Whether `text` is a scroll that goes on until told to stop ("continua rolando até eu falar pare").
+    public static func isContinuousScroll(_ text: String) -> Bool {
+        guard case .scrollContinuously? = MediaCommands.intent(words: TextNormalizer.words(TextNormalizer.normalize(text))) else {
+            return false
+        }
+        return true
+    }
+}

@@ -257,7 +257,12 @@ public final class InvocationPanelController {
         let window: Duration
         let soundPlaying: () -> Bool?
         let isRequest: (_ words: String, _ soundPlaying: Bool) -> Bool
+        let hintOverSound: (_ words: String) -> String?
     }
+    /// The pill said, in this conversation, how to be heard over sound. Once is enough: a video keeps talking.
+    private var gaveSoundHint = false
+    private var soundHint: Task<Void, Never>?
+    nonisolated static let soundHintDuration: Duration = .seconds(2)
     /// Another process was playing at some moment of the utterance being said. It holds until the utterance ends: a
     /// video that stops right after its sentence was still what the microphone heard.
     private var utteranceHeardSound = false
@@ -407,11 +412,14 @@ public final class InvocationPanelController {
     /// `soundPlaying`: whether another process of this Mac is playing sound, nil when it cannot tell, which is read as
     /// playing. Read while words are being said, so it must return at once.
     /// `isRequest` is the rule of the open window after a call by name. Needs `configureLiveSpeech`.
+    /// `hintOverSound`: the line the pill shows for a moment when words were ignored only because something plays; nil for
+    /// words that ask for nothing.
     public func configureConversation(
         window: Duration, soundPlaying: @escaping () -> Bool?,
-        isRequest: @escaping (_ words: String, _ soundPlaying: Bool) -> Bool
+        isRequest: @escaping (_ words: String, _ soundPlaying: Bool) -> Bool,
+        hintOverSound: @escaping (_ words: String) -> String? = { _ in nil }
     ) {
-        conversation = Conversation(window: window, soundPlaying: soundPlaying, isRequest: isRequest)
+        conversation = Conversation(window: window, soundPlaying: soundPlaying, isRequest: isRequest, hintOverSound: hintOverSound)
     }
 
     /// `hold`: opened by pressing the shortcut, which is still down. The microphone opens now and listens until
@@ -442,6 +450,7 @@ public final class InvocationPanelController {
         conversationHadRequest = false
         utteranceHeardSound = false
         utteranceHasWords = false
+        gaveSoundHint = false
         utteranceEnded = false
         closedConversation = false
         sessionStoppedBehindFailure = false
@@ -915,6 +924,21 @@ public final class InvocationPanelController {
 
     // MARK: Open conversation
 
+    /// Only the pill's line of text changes, and it changes back: no request, no turn, and the window goes on running out.
+    private func showSoundHint(for words: String) {
+        // With a request running, the line says what is being done.
+        guard !gaveSoundHint, model.phase == .listening || model.phase == .ready, liveSpeechQueueTask == nil,
+              let hint = conversation?.hintOverSound(words) else { return }
+        gaveSoundHint = true
+        let before = model.announcement
+        model.update(phase: model.phase, mode: model.mode, announcement: hint, audioLevel: model.audioLevel)
+        soundHint = Task { [weak self, watchdogSleep] in
+            try? await watchdogSleep(Self.soundHintDuration)
+            guard !Task.isCancelled, let self, isOpen, model.announcement == hint else { return }
+            model.update(phase: model.phase, mode: model.mode, announcement: before, audioLevel: model.audioLevel)
+        }
+    }
+
     private func noticeSound() {
         if !utteranceHeardSound { utteranceHeardSound = conversation?.soundPlaying() != false }
     }
@@ -984,6 +1008,8 @@ public final class InvocationPanelController {
         let isRequest = conversation?.isRequest(transcript.text, overSound) != false
         if !acted, conversationHadRequest || overSound, !isRequest {
             ShortcutTrace.log("conversation: not a request, ignored chars=\(transcript.text.count) sound=\(overSound)")
+            model.forgetHeard()
+            if overSound { showSoundHint(for: transcript.text) }
             startNextUtterance()
             return
         }
@@ -1401,6 +1427,8 @@ public final class InvocationPanelController {
     }
 
     private func resetLiveSpeech() {
+        soundHint?.cancel()
+        soundHint = nil
         stopSpeculationFeed()
         liveSpeech = nil
         liveSpeechStabilityTask?.cancel()

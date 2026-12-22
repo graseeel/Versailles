@@ -7,7 +7,7 @@ import VersaillesPlatform
 /// permission prompt and no sound.
 ///
 /// Two questions, with two answers. `isAudioPlaying`: is there something to pause? Calls and games are left out.
-/// `anotherProcessIsAudible`: could a voice in the microphone have come out of this Mac? Any process counts: whoever is
+/// `isAnySoundPlaying`: could a voice in the microphone have come out of this Mac? Any process counts: whoever is
 /// on the other side of a call is not the person either.
 ///
 /// A call is a known call app, or any process that also has the microphone open (a meeting in a browser). A game
@@ -21,6 +21,8 @@ public struct CoreAudioPlaybackProbe: MediaPlaybackProbing {
         guard #available(macOS 14.2, *) else { return nil }
         return Self.processObjects()?.contains { Self.counts(Self.output(of: $0), as: .media) { Self.isMedia($0) } }
     }
+
+    public func isAnySoundPlaying() async -> Bool? { Self.anotherProcessIsAudible() }
 
     /// Whether any process but this one is sending sound out, calls and games included; nil when the system cannot say.
     /// Synchronous: about a millisecond, once the first reading of the process connected to the audio server.

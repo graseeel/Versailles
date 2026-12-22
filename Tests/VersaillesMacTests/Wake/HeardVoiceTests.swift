@@ -44,11 +44,12 @@ struct HeardVoiceTests {
         }
         // The Mac plays sound, or cannot tell: only what moves the screen or the sound passes.
         for playing in [true, nil] as [Bool?] {
-            for request in ["pausa", "aumenta o volume", "rola a página para baixo", "volta", "nova aba", "fecha a aba",
+            for request in ["pausa", "aumenta o volume", "rola a página para baixo", "volta", "nova aba",
                             "abre uma nova janela", "minimiza a janela", "tela cheia", "para", "vai para o fim da página"] {
                 #expect(HeardVoice.isForTheAssistant(request, fastPath: fast, locale: "pt-BR", soundPlaying: playing), "\(request)")
             }
-            for request in ["abre as Notas", "cria uma nova nota", "fecha as Notas", "aperta enter", "digita oi", "copia isso",
+            for request in ["fecha a aba", "fecha a janela", "fecha essa aba", "close the tab", "aperta command w", "abre as Notas",
+                            "cria uma nova nota", "fecha as Notas", "aperta enter", "digita oi", "copia isso",
                             "pesquisa receitas de bolo", "abre as Notas e escreve oi", "qual a previsão do tempo"] {
                 #expect(!HeardVoice.isForTheAssistant(request, fastPath: fast, locale: "pt-BR", soundPlaying: playing), "\(request)")
             }

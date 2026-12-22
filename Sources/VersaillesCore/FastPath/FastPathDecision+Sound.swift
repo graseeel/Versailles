@@ -2,8 +2,9 @@ import Foundation
 
 extension FastPathDecision {
     /// Whether the whole request is one the open microphone obeys even when this Mac is playing sound: media, volume,
-    /// scrolling, stopping, going back or forward, tabs and windows. Closed here, by the grammar: nothing of it reads
-    /// the screen's content, reaches a model, opens an app or types.
+    /// scrolling, stopping, going back or forward, a new tab or window. Closed here, by the grammar: nothing of it reads
+    /// the screen's content, reaches a model, opens an app or types. Closing a tab or a window is left out: a page that
+    /// goes takes what was written in it.
     ///
     /// `request` tells Command-N for a window from Command-N for a note.
     public func onlyMovesTheScreen(saying request: String) -> Bool {
@@ -27,7 +28,7 @@ extension FastPathDecision {
         }
         if combo.key == "tab" { return combo.modifiers == [.control] || combo.modifiers == [.control, .shift] }
         switch combo.key {
-        case "left-bracket", "right-bracket", "t", "w", "m", "left", "right": return combo.modifiers == [.command]
+        case "left-bracket", "right-bracket", "t", "m", "left", "right": return combo.modifiers == [.command]
         case "n":
             let words = Set(TextNormalizer.words(TextNormalizer.normalize(request)))
             return combo.modifiers == [.command] && !words.isDisjoint(with: ["janela", "window"])

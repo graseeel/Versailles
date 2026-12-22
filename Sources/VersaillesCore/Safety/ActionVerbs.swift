@@ -62,7 +62,7 @@ enum ActionVerbs {
 
     /// The kinds of verb a label can open with.
     enum LabelKind {
-        case send, pay, delete, close, install, copy, confirm, download
+        case send, pay, delete, close, install, copy, confirm, download, commit
 
         fileprivate var words: Set<String> {
             switch self {
@@ -75,6 +75,7 @@ enum ActionVerbs {
             case .copy: return ActionVerbs.copy
             case .confirm: return ActionVerbs.labelConfirm
             case .download: return ActionVerbs.labelDownload
+            case .commit: return ActionVerbs.labelCommit
             }
         }
     }
@@ -87,6 +88,9 @@ enum ActionVerbs {
     private static let labelInstall = forms(["instalar"])
     private static let labelConfirm = forms(["confirmar"])
     private static let labelDownload = forms(["baixar"])
+    /// Takes an offer or a call, starts one, enters a meeting, cuts somebody off, or writes over what was there.
+    private static let labelCommit = forms(["aceitar", "atender", "ligar", "participar", "ingressar", "bloquear", "substituir"])
+        .union(["accept", "answer", "call", "join", "block", "replace", "overwrite"])
 
     /// Longest text of a link or a list item still read as a command; past it, it is a headline or a content.
     private static let commandWordLimit = 6

@@ -26,11 +26,11 @@ struct RefusalAnswerTests {
                 observer: FakeObserver(), voice: FakeVoiceIO(), overlay: overlay, journal: ActionJournal(), eventBus: EventBus(),
                 userActivity: activity),
             configuration: SessionCoordinatorConfiguration(interruptedDisplayDuration: .milliseconds(20), reopenListeningOnAsk: false))
-        await coordinator.runTurn(transcript: LoopTestFixtures.transcript("manda oi pra Ana"))
+        await coordinator.runTurn(transcript: LoopTestFixtures.asked("manda oi pra Ana"))
         _ = await waitUntil { await coordinator.state == .idle }
         let finished = Counter()
         let second = Task {
-            await coordinator.runTurn(transcript: LoopTestFixtures.transcript(answer))
+            await coordinator.runTurn(transcript: LoopTestFixtures.asked(answer))
             finished.bump()
         }
         await Self.questionOrEnd(overlay, finished)
@@ -56,10 +56,10 @@ struct RefusalAnswerTests {
                 observer: FakeObserver(), voice: FakeVoiceIO(), overlay: overlay, journal: ActionJournal(), eventBus: EventBus(),
                 userActivity: activity),
             configuration: SessionCoordinatorConfiguration(interruptedDisplayDuration: .milliseconds(20), reopenListeningOnAsk: false))
-        await coordinator.runTurn(transcript: LoopTestFixtures.transcript("manda oi pra Ana"))
+        await coordinator.runTurn(transcript: LoopTestFixtures.asked("manda oi pra Ana"))
         let finished = Counter()
         let rest = Task {
-            for answer in answers { await coordinator.runTurn(transcript: LoopTestFixtures.transcript(answer)) }
+            for answer in answers { await coordinator.runTurn(transcript: LoopTestFixtures.asked(answer)) }
             finished.bump()
         }
         await Self.questionOrEnd(overlay, finished)

@@ -287,7 +287,7 @@ public struct StepGateContext: Sendable {
     /// The turn those words belong to: one request releases one action of its kind (`RequestLedger`). Without it
     /// nothing is counted.
     public var turnID: UUID?
-    /// Who may have said those words: the person, or possibly a video (`Transcript.speaker`).
+    /// Who may have said those words: the person, or possibly a video (`Transcript.speaker(soundPlaying:)`).
     public var speaker: RequestSpeaker
     /// The enrichment's web-page signal (`StepGateContextEnrichment.isWebPage`).
     public var isWebPage: Bool
@@ -532,10 +532,26 @@ public protocol StopOnlyListening: Sendable {
     /// ends: at `close()`, or because it was lost and could not come back. Never throws: when the microphone cannot
     /// open, the stream is already finished.
     func open(locale: String) async -> AsyncStream<ContinuousVoiceCommand>
+    /// The same, saying what runs meanwhile. By default nothing changes.
+    func open(locale: String, during activity: StopListeningActivity) async -> AsyncStream<ContinuousVoiceCommand>
     /// Whether it really hears now. False when the microphone or the recognizer could not open.
     var isListening: Bool { get async }
     /// Closes the microphone and ends the stream. Idempotent, also while `open` is still under way.
     func close() async
+}
+
+/// What runs while the stop-only microphone is open.
+public enum StopListeningActivity: Hashable, Sendable {
+    /// A continuous scroll: a stop or a direction, and in doubt a stop.
+    case scroll
+    /// A request: only a stop, and only when it is one, because giving up a request in the middle costs more.
+    case request
+}
+
+extension StopOnlyListening {
+    public func open(locale: String, during activity: StopListeningActivity) async -> AsyncStream<ContinuousVoiceCommand> {
+        await open(locale: locale)
+    }
 }
 
 /// Voice I/O port consumed by `SessionCoordinator`.

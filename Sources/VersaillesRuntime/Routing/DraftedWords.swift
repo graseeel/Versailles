@@ -4,8 +4,9 @@ import VersaillesCore
 /// Whether a final says what a partial said: the same words, accents included. Capitals, spaces and punctuation do not
 /// count, because the recognizer only settles them at the end ("rola até o fim" / "Rola. Até o fim."), except where they
 /// turn what is asked: a question mark; any mark where the words deny, take back or except something ("não, arquiva" is
-/// the opposite of "não arquiva"); a comma that separates names ("ana maria e joão" is not "Ana, Maria e João"). The
-/// mark that ends the request, and the one after the words that call the assistant ("Versailles, …"), change nothing.
+/// the opposite of "não arquiva"); a comma that comes or goes inside the request ("ana maria" is one person and "Ana,
+/// Maria" two; "salva antes, fecha" is another order than "salva, antes fecha"). The mark that ends the request, and the
+/// one after the words that call the assistant ("Versailles, …"), change nothing.
 enum SpokenWords {
     private static let edges = CharacterSet(charactersIn: ".,;:!…\"“”'‘’()")
     private static let marks: Set<Character> = [".", ",", ";", ":", "!", "…"]
@@ -16,7 +17,6 @@ enum SpokenWords {
         "cancela", "cancele", "esquece", "mentira", "pera", "perai",
         "t", "dont", "not", "never", "except", "but", "without", "keep", "wait", "cancel", "forget", "nope",
     ]
-    private static let joining: Set<String> = ["e", "ou", "and", "or"]
 
     /// One word as it was written, with what is stuck to it, and as it is compared.
     struct Word: Equatable {
@@ -32,7 +32,7 @@ enum SpokenWords {
         let moved = left.indices.dropFirst(call).dropLast().filter { left[$0].marksAfter != right[$0].marksAfter }
         guard !moved.isEmpty else { return true }
         return !deniesOrTakesBack(left) && !deniesOrTakesBack(right)
-            && !moved.contains { separatesNames(at: $0, left) || separatesNames(at: $0, right) }
+            && !moved.contains { hasComma(left[$0]) != hasComma(right[$0]) }
     }
 
     private static func deniesOrTakesBack(_ words: [Word]) -> Bool {
@@ -56,14 +56,7 @@ enum SpokenWords {
         return current.isEmpty ? pieces : pieces + [current.joined(separator: " ")]
     }
 
-    /// A comma between two items of a list: the request joins things ("e", "ou") or has several commas, and this one
-    /// does not merely stand beside the joining word.
-    private static func separatesNames(at index: Int, _ words: [Word]) -> Bool {
-        let comma = { (word: Word) in word.marksAfter.contains(where: ",;".contains) }
-        guard comma(words[index]), index + 1 < words.count else { return false }
-        if joining.contains(words[index].bare) || joining.contains(words[index + 1].bare) { return false }
-        return words.contains { joining.contains($0.bare) } || words.filter(comma).count > 1
-    }
+    private static func hasComma(_ word: Word) -> Bool { word.marksAfter.contains(where: ",;".contains) }
 
     static func words(_ text: String) -> [Word] {
         var words: [Word] = []

@@ -38,6 +38,9 @@ public final class WakeController {
         /// Returns once the request's own microphone delivered audio. Cancelled when that is no longer awaited.
         public var requestMicrophoneOpened: @Sendable () async -> Void
         public var assistantIsSpeaking: @Sendable () async -> Bool
+        /// Whether another process of this Mac is playing sound, calls and games included; nil when it cannot tell. Read
+        /// only when a request without the name arrives.
+        public var soundPlaying: @Sendable () async -> Bool?
         public var clock: any WakeClock
         /// The wake microphone waits at most this for the request's.
         public var handoverLimit: Duration
@@ -56,6 +59,7 @@ public final class WakeController {
             },
             requestMicrophoneOpened: @escaping @Sendable () async -> Void,
             assistantIsSpeaking: @escaping @Sendable () async -> Bool,
+            soundPlaying: @escaping @Sendable () async -> Bool?,
             clock: any WakeClock = ContinuousWakeClock(),
             handoverLimit: Duration = .seconds(3),
             afterSpeech: Duration = .milliseconds(400),
@@ -67,6 +71,7 @@ public final class WakeController {
             self.unavailability = unavailability
             self.requestMicrophoneOpened = requestMicrophoneOpened
             self.assistantIsSpeaking = assistantIsSpeaking
+            self.soundPlaying = soundPlaying
             self.clock = clock
             self.handoverLimit = handoverLimit
             self.afterSpeech = afterSpeech
@@ -84,8 +89,9 @@ public final class WakeController {
     public var windowChanged: (ContinuousClock.Instant?) -> Void = { _ in }
     /// The person is no longer at the Mac.
     public var personLeft: () -> Void = {}
-    /// Whether words heard in the open window, without the name, are for the assistant.
-    public var isForTheAssistant: (String) -> Bool = { _ in true }
+    /// Whether words heard in the open window, without the name, are for the assistant, given whether this Mac plays
+    /// sound (nil: unknown).
+    public var isForTheAssistant: (_ request: String, _ soundPlaying: Bool?) -> Bool = { _, _ in true }
 
     private let status: WakeStatusModel
     private let environment: Environment
@@ -95,6 +101,8 @@ public final class WakeController {
     /// Tells a report of the current listener from one of a listener already released.
     private var listenerID = 0
     private var requestRunning = false
+    /// Counts the requests started, to tell one that began while a call was being judged.
+    private var requestsStarted = 0
     private var handover: WakeHandover?
     /// Waits for the assistant's voice to end after a request.
     private var ending: Task<Void, Never>?
@@ -250,6 +258,7 @@ public final class WakeController {
     /// A request is starting, however it was asked for. Called on the shortcut's way: it only hands a command over.
     public func requestStarted(opensMicrophone: Bool) {
         requestRunning = true
+        requestsStarted += 1
         ending?.cancel()
         ending = nil
         guard let listener else { return }
@@ -311,15 +320,32 @@ public final class WakeController {
         enqueue { await listener.endFollowUp() }
     }
 
-    func called(_ activation: WakeActivation) {
+    func called(_ activation: WakeActivation) async {
+        // Turned off while the call was on its way. The listener is being released; one that stays (off and on again)
+        // goes back to waiting.
+        guard settings.isActive else {
+            ShortcutTrace.log("call refused: turned off", category: "wake")
+            if let listener, !requestRunning { enqueue { await listener.requestDismissed() } }
+            return
+        }
         let words = activation.request?.split(separator: " ").count ?? 0
         ShortcutTrace.log("called source=\(activation.source.rawValue) byName=\(activation.phrase != nil) words=\(words)",
                           category: "wake")
         requestRunning = true
-        if activation.origin == .openMicrophone, let request = activation.request, !isForTheAssistant(request) {
-            ShortcutTrace.log("not for the assistant; the window goes on", category: "wake")
-            finishRequest(madeRequest: false)
-            return
+        if activation.origin == .openMicrophone, let request = activation.request {
+            let started = requestsStarted
+            let playing = await environment.soundPlaying()
+            // The shortcut was pressed meanwhile: its request goes first, and ends as its own.
+            guard started == requestsStarted else { return }
+            guard settings.isActive else {
+                requestRunning = false
+                return
+            }
+            guard isForTheAssistant(request, playing) else {
+                ShortcutTrace.log("not for the assistant; the window goes on", category: "wake")
+                finishRequest(madeRequest: false)
+                return
+            }
         }
         guard presence.confirmPresent() else {
             ShortcutTrace.log("call refused: nobody at the Mac", level: .warning, category: "wake")

@@ -71,8 +71,15 @@ public struct Transcript: Hashable, Codable, Sendable {
     /// origin, or a conversation the person opened, with nothing else on this Mac to be heard.
     public var isDeliberate: Bool { origin.isDeliberate || conversation == .silence }
 
-    /// Who may have said the words, for the safety gate.
-    public var speaker: RequestSpeaker { conversation == .playing ? .anyone : .person }
+    /// Who may have said the words, for the safety gate. A conversation the person opened knows what it heard them
+    /// over; for the rest, `soundPlaying` as in `RequestOrigin.speaker(soundPlaying:)`.
+    public func speaker(soundPlaying: Bool?) -> RequestSpeaker {
+        switch conversation {
+        case .silence: .person
+        case .playing: .anyone
+        case nil: origin.speaker(soundPlaying: soundPlaying)
+        }
+    }
 
     private static func defaultOrigin(providerID: String) -> RequestOrigin {
         providerID == FastPathEngine.typedProviderID ? .typed : .openMicrophone

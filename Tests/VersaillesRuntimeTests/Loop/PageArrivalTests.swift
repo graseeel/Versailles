@@ -9,6 +9,7 @@ private actor ScriptedSound: MediaPlaybackProbing {
     private var answers: [Bool?]
     init(_ answers: [Bool?]) { self.answers = answers }
     func isAudioPlaying() async -> Bool? { answers.count > 1 ? answers.removeFirst() : answers[0] }
+    func isAnySoundPlaying() async -> Bool? { await isAudioPlaying() }
 }
 
 /// The app's log of 21/12/2026, 23h30: after `open-url` the loop never read the screen again. The query was already

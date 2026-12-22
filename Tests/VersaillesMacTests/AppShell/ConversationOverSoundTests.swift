@@ -33,27 +33,42 @@ struct ConversationOverSoundTests {
 
     @MainActor private final class Mac { var plays: Bool?; init(_ plays: Bool?) { self.plays = plays } }
 
+    /// The two seconds of the hint end when the test says so; the other timers never do.
+    private actor HintTime {
+        private let end = AsyncStream<Void>.makeStream()
+        func sleep(_ duration: Duration) async throws {
+            guard duration == InvocationPanelController.soundHintDuration else { return try await UnexercisedClocks.watchdogSleep(duration) }
+            for await _ in end.stream { return }
+        }
+        nonisolated func elapse() { end.continuation.yield() }
+    }
+
     private struct Fixture {
-        let voice = Voice(), coordinator = Coordinator()
+        let voice = Voice(), coordinator = Coordinator(), hintTime = HintTime()
+        let model: InvocationPanelModel
         let controller: InvocationPanelController
         let mac: Mac
 
         @MainActor init(plays: Bool?) {
             let mac = Mac(plays)
             self.mac = mac
+            let model = InvocationPanelModel()
+            self.model = model
             controller = InvocationPanelController(
-                model: InvocationPanelModel(), voice: CalledVoice(voice, origin: .shortcut), coordinator: coordinator,
+                model: model, voice: CalledVoice(voice, origin: .shortcut), coordinator: coordinator,
                 idleTimeout: UnexercisedClocks.idleTimeout, audioLimit: .seconds(7_000),
-                watchdogSleep: UnexercisedClocks.watchdogSleep,
+                watchdogSleep: { [hintTime] in try await hintTime.sleep($0) },
                 present: {}, dismiss: {}, announce: { _ in }, frontmostApplication: { "com.apple.Safari" })
             let fast = RoutingServices(registry: ProviderRegistry(), applications: InstalledAppsCatalog(initialApps: [
                 InstalledApp(displayName: "Notas", bundleID: "com.apple.Notes", path: "/System/Applications/Notes.app")
             ])).fastPath
             let names = WakePhraseDetector(phrases: ["Versailles"])
             controller.configureLiveSpeech(fastPath: fast, applicationNames: { ["Notas"] })
-            controller.configureConversation(window: .seconds(60), soundPlaying: { mac.plays }) {
+            controller.configureConversation(window: .seconds(60), soundPlaying: { mac.plays }, isRequest: {
                 HeardVoice.isForTheConversation($0, fastPath: fast, locale: "pt-BR", soundPlaying: $1, names: names)
-            }
+            }, hintOverSound: {
+                HeardVoice.hintOverSound(for: $0, fastPath: fast, locale: "pt-BR", phrases: ["Versailles"], preferredLanguages: ["pt-BR"])
+            })
         }
 
         func hear(_ text: String, final: Bool = true, pause: Bool = false) {
@@ -147,9 +162,62 @@ struct ConversationOverSoundTests {
             let turn = try #require(await f.turns().first, "called by name, it passes over sound")
             #expect(turn.origin == .openMicrophone)
             #expect(turn.conversation == (plays ? .playing : .silence))
-            #expect(turn.speaker == (plays ? .anyone : .person))
+            #expect(turn.speaker(soundPlaying: nil) == (plays ? .anyone : .person))
             #expect(turn.isDeliberate == !plays, "in silence it is read as it always was")
             await f.controller.shutdown()
+        }
+    }
+
+    private static let hint = "Com som tocando, diga Versailles antes"
+
+    @Test("a clear request ignored over sound is answered with one line, once, and runs nothing")
+    func theHint() async {
+        let f = Fixture(plays: true)
+        f.controller.open()
+        f.say("hoje eu vou mostrar três receitas")
+        await pollWhile { f.model.phase != .listening }
+        let before = f.model.announcement
+        #expect(before != Self.hint)
+        f.say("abre as Notas")
+        await pollWhile { f.model.announcement != Self.hint }
+        #expect(f.model.phase == .listening, "it goes on listening")
+        f.hintTime.elapse()
+        await pollWhile { f.model.announcement == Self.hint }
+        #expect(f.model.announcement == before)
+        f.say("abre as Notas")
+        try? await Task.sleep(for: .milliseconds(120))
+        #expect(f.model.announcement == before, "once in a conversation")
+        #expect(await f.coordinator.turns.isEmpty)
+        await f.controller.shutdown()
+    }
+
+    @Test func noHintForTalkNorInSilence() async {
+        let f = Fixture(plays: true)
+        f.controller.open()
+        f.say("olha só que legal")
+        f.say("o jogo de ontem foi bom demais")
+        try? await Task.sleep(for: .milliseconds(120))
+        #expect(f.model.announcement != Self.hint)
+        f.mac.plays = false
+        f.say("abre as Notas")
+        await pollWhile { await f.coordinator.turns.isEmpty }
+        #expect(f.model.announcement != Self.hint)
+        await f.controller.shutdown()
+    }
+
+    @Test func whatEarnsTheHint() {
+        let fast = RoutingServices(registry: ProviderRegistry(), applications: InstalledAppsCatalog(initialApps: [])).fastPath
+        func hint(_ words: String, _ phrases: [String] = ["Oi Versailles", "Versailles"], _ language: String = "pt-BR") -> String? {
+            HeardVoice.hintOverSound(for: words, fastPath: fast, locale: language, phrases: phrases, preferredLanguages: [language])
+        }
+        for request in ["fecha a aba", "manda um oi pra Ana", "resume esse artigo", "aperta enter", "cria uma nova nota"] {
+            #expect(hint(request) == "Com som tocando, diga Oi Versailles antes", "\(request)")
+        }
+        #expect(hint("send a message to Ana", ["Versailles"], "en-US") == "While sound is playing, say Versailles first")
+        #expect(hint("manda um oi pra Ana", []) == nil, "no name to say")
+        for talk in ["abre às nove da manhã", "vai receber uma exposição", "olha só que legal", "hoje eu vou mostrar três receitas",
+                     "deixa o seu like", "é uma das maiores do mundo", "recebeu dez milhões de visitantes", "obrigado", "sim"] {
+            #expect(hint(talk) == nil, "\(talk)")
         }
     }
 
@@ -164,7 +232,7 @@ struct ConversationOverSoundTests {
         let turn = try #require(await f.coordinator.turns.first)
         #expect(turn.origin == .shortcut)
         #expect(turn.conversation == nil)
-        #expect(turn.speaker == .person)
+        #expect(turn.speaker(soundPlaying: nil) == .person)
         await f.controller.shutdown()
     }
 }

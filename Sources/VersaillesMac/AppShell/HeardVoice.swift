@@ -33,7 +33,7 @@ public struct HeardVoice: InvocationVoiceControlling {
     ///
     /// `soundPlaying`: another process of this Mac is playing sound (nil: it cannot tell, read as playing). The words may
     /// then come from the loudspeaker, and only what does no harm passes: media, volume, scrolling, stopping, going
-    /// back, tabs and windows. The rest needs the name or the shortcut.
+    /// back, a new tab or window. The rest needs the name or the shortcut.
     public static func isForTheAssistant(
         _ request: String, fastPath: FastPathEngine, locale: String, soundPlaying: Bool?
     ) -> Bool {
@@ -52,6 +52,24 @@ public struct HeardVoice: InvocationVoiceControlling {
         if isForTheAssistant(request, fastPath: fastPath, locale: locale, soundPlaying: soundPlaying) { return true }
         guard soundPlaying != false, case .match(_, _?) = names.evaluate(request, isFinal: true) else { return false }
         return true
+    }
+
+    /// What to say when words of an open conversation were ignored only because something plays: how to be heard. Nil
+    /// when they are not a clear request, a whole local command or an order for something to be done, or when there is
+    /// no name to say. It runs nothing.
+    public static func hintOverSound(
+        for request: String, fastPath: FastPathEngine, locale: String, phrases: [String],
+        preferredLanguages: [String] = Locale.preferredLanguages
+    ) -> String? {
+        guard let name = phrases.first else { return nil }
+        let now = Date()
+        let heard = Transcript(id: UUID(), text: request, isFinal: true, locale: locale,
+                               startedAt: now, updatedAt: now, providerID: "apple-speech", origin: .openMicrophone)
+        let decision = fastPath.evaluate(transcript: heard, sessionOpen: true, snapshot: nil, lastActionLine: nil)
+        let isWholeCommand = decision.route == .local && !decision.stop && decision.clarification == nil && decision.remainder == nil
+        guard isWholeCommand || CalledByName.opensWithAnOrder(request) else { return nil }
+        return SpokenMessages.isPortuguese(preferredLanguages)
+            ? "Com som tocando, diga \(name) antes" : "While sound is playing, say \(name) first"
     }
 
     public func stopListening() async {

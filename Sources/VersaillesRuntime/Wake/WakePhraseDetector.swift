@@ -1,4 +1,5 @@
 import Foundation
+import VersaillesCore
 
 /// One word of a transcript: its place in the original text and its comparison form.
 struct WakeToken: Hashable, Sendable {
@@ -128,15 +129,11 @@ enum WakeText {
 public struct WakeLexicon: Hashable, Sendable {
     /// Words that may come before the name without making it a mention ("ok", "um", "então").
     public var leadIns: Set<String>
-    /// Words that, right after the name and with no pause mark between, make it a mention
-    /// ("Versailles é lindo", "Versailles was built…").
-    public var mentionFollowers: Set<String>
     /// How many filler words may come before the phrase.
     public var maximumLeadIns: Int
 
-    public init(leadIns: Set<String>, mentionFollowers: Set<String>, maximumLeadIns: Int = 2) {
+    public init(leadIns: Set<String>, maximumLeadIns: Int = 2) {
         self.leadIns = Set(leadIns.map(WakeText.normalize))
-        self.mentionFollowers = Set(mentionFollowers.map(WakeText.normalize))
         self.maximumLeadIns = maximumLeadIns
     }
 
@@ -150,14 +147,6 @@ public struct WakeLexicon: Hashable, Sendable {
             // en
             "hey", "hi", "hello", "ok", "okay", "um", "uh", "so", "well", "oh", "yo", "alright",
             "and", "please",
-        ],
-        mentionFollowers: [
-            // pt
-            "é", "foi", "era", "fica", "ficou", "tem", "teve", "está", "estava", "de", "do", "da",
-            "dos", "das", "no", "na", "em", "que", "e", "ou", "também",
-            // en
-            "is", "was", "has", "had", "isn't", "wasn't", "of", "in", "that", "which", "who",
-            "and", "or", "too",
         ]
     )
 }
@@ -179,8 +168,8 @@ public enum WakeDetection: Hashable, Sendable {
 /// Rules:
 /// - **Direct call only.** The phrase must open the utterance, after at most
 ///   ``WakeLexicon/maximumLeadIns`` fillers. A name in the middle ("o time do Versailles")
-///   never wakes, and neither does the name followed by a word that makes it the subject or
-///   an object ("Versailles é lindo") unless a pause mark (comma, colon, period) comes first.
+///   never wakes, and neither does the name as the subject of a sentence ("Versailles é lindo", "Versailles
+///   recebeu…", "Versailles, a antiga residência…"): what follows it must open a request (`CalledByName`).
 /// - **Recognizer mistakes.** Words of at least ``WakeSettings/minimumNameLetters`` letters
 ///   match by sound and spelling distance, bounded by ``WakeSensitivity``, and a name the
 ///   recognizer split in two ("Ver sailles") is tried joined. Short words ("oi", "hey") must
@@ -224,10 +213,16 @@ public struct WakePhraseDetector: Sendable {
             for phrase in phrases {
                 switch matchPhrase(phrase, in: tokens, at: start, isFinal: isFinal) {
                 case .matched(let end):
-                    if isMention(tokens: tokens, phraseEnd: end, text: text) {
-                        continue
+                    let request = request(after: end, in: tokens, text: text)
+                    switch reading(of: request, tokens: tokens, phraseEnd: end, text: text) {
+                    case .request:
+                        return .match(phrase: phrase.original, request: request)
+                    case .about:
+                        // The last word of a partial may still grow, and the one after it may turn it into a question.
+                        if !isFinal, tokens.count - end < 2 { couldStillMatch = true }
+                    case .unclear:
+                        couldStillMatch = true
                     }
-                    return .match(phrase: phrase.original, request: request(after: end, in: tokens, text: text))
                 case .incomplete:
                     couldStillMatch = true
                 case .failed:
@@ -332,14 +327,25 @@ public struct WakePhraseDetector: Sendable {
 
     // MARK: Mention and request
 
-    /// The name followed straight away (no pause mark) by a word that makes it a mention.
-    private func isMention(tokens: [WakeToken], phraseEnd: Int, text: String) -> Bool {
-        guard phraseEnd < tokens.count else { return false }
+    /// Whether what follows the name is said to the app or about the name. The name alone calls.
+    private func reading(of request: String?, tokens: [WakeToken], phraseEnd: Int, text: String) -> CalledByName.Reading {
+        guard let request, phraseEnd < tokens.count else { return .request }
         let previous = tokens[phraseEnd - 1].range.upperBound
         let next = tokens[phraseEnd]
         let gap = text[previous..<next.range.lowerBound]
-        if gap.contains(where: { ",:;.!?—–-".contains($0) }) { return false }
-        return lexicon.mentionFollowers.contains(next.normalized)
+        let paused = gap.contains { ",:;.!?—–-".contains($0) }
+        return CalledByName.reading(of: request, paused: paused)
+    }
+
+    /// Whether `text` opens with the name and only talks about it ("Versailles é lindo"). For the open window, where a
+    /// request needs no name but a sentence about it is still none.
+    public func onlyMentionsTheName(_ text: String) -> Bool {
+        let tokens = WakeText.tokens(in: text)
+        guard evaluate(text, isFinal: true) == .noMatch else { return false }
+        return phrases.contains { phrase in
+            if case .matched = matchPhrase(phrase, in: tokens, at: 0, isFinal: true) { return true }
+            return false
+        }
     }
 
     private func request(after end: Int, in tokens: [WakeToken], text: String) -> String? {

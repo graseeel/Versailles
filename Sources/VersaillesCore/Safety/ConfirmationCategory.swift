@@ -171,17 +171,38 @@ public enum ConfirmationCategoryPolicy {
         return askedByPerson ? (.allow, true) : (verdict, false)
     }
 
+    /// What a request called by name, with nothing playing on this Mac, asks about before it runs. A TV or somebody else
+    /// in the room can say the name too. Empty: such a call counts as the person, like the shortcut. This is the only
+    /// place that decides it: `sendingAndPaying` here makes both ask.
+    static let asksWhenCalledInSilence: Set<SafetyReason> = []
+    static let sendingAndPaying: Set<SafetyReason> = [.send, .submit, .sharing, .payment, .purchase]
+
+    /// Whether a step that would run waits for a question because of who may have asked for it.
+    static func asks(
+        _ step: ActionStep, askedBy speaker: RequestSpeaker, reasons: [SafetyReason], context: SafetyContext,
+        calledInSilence: Set<SafetyReason> = asksWhenCalledInSilence
+    ) -> Bool {
+        switch speaker {
+        case .person: false
+        case .caller: !calledInSilence.isDisjoint(with: reasons)
+        case .anyone: asksWhenAnyoneMayHaveSpoken(step, reasons: reasons, context: context)
+        }
+    }
+
     /// Whether a step waits for a question when its request may have come from a loudspeaker: it sends, publishes,
-    /// pays, buys, approves, deletes, quits, signs out, leaves without saving, copies, cuts or pastes. Clicking,
+    /// pays, buys, approves, deletes, quits, signs out, leaves without saving, copies, cuts or pastes; it accepts,
+    /// calls, joins, blocks or replaces; or it hands an address to an app that is no browser (`tel:`). Clicking,
     /// typing, opening, scrolling, playing, searching and closing a window or a tab do not.
     ///
     /// Judged by what the step does, not by its category: a step of the local grammar runs with reasons that fit no
     /// category, and those are asked too.
-    static func asksWhenAnyoneMayHaveSpoken(_ step: ActionStep, reasons: [SafetyReason], context: SafetyContext) -> Bool {
+    private static func asksWhenAnyoneMayHaveSpoken(_ step: ActionStep, reasons: [SafetyReason], context: SafetyContext) -> Bool {
         let own = Set(reasons).subtracting(contextReasons)
         if !own.isDisjoint(with: lastingReasons) { return true }
         if own.contains(.possibleDataLoss) { return !closesOnlyASurface(step.action, target: context.target) }
         if SafetyTextAnalysis.isPasteInvocation(step.action, element: context.target.element) { return true }
+        if case let .openURL(url) = step.action { return !SafetyTextAnalysis.isOrdinaryWebURL(url) }
+        if isClickLike(step.action), ActionVerbs.opens(context.target.element, with: .commit) { return true }
         if case let .press(combo) = step.action {
             return combo.modifiers == [.command] && ["c", "x", "q"].contains(combo.key)
         }

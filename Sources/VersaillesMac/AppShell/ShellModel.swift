@@ -37,6 +37,8 @@ public final class ShellModel {
     private(set) var speechLanguage: SpeechLanguage
     /// Permissions the person asked for, or went to System Settings for, since the app opened.
     private(set) var askedPermissions: Set<Permission> = []
+    @ObservationIgnored var systemAudio = SystemAudioTapPermission.shared
+    private var isAskingSystemAudio = false
     /// Called once, when the setup is over: at launch if it already was.
     @ObservationIgnored public var setupFinished: (@MainActor () -> Void)?
     @ObservationIgnored private let reopen: @MainActor () -> Bool
@@ -199,6 +201,23 @@ public final class ShellModel {
     func openSettings(for permission: Permission) async {
         askedPermissions.insert(permission)
         await flow.openSystemSettings(for: permission)
+    }
+
+    /// What to offer about the sound of the Mac alone; nil when Screen Recording already gives it, or before macOS 14.2.
+    var systemAudioOffer: SystemAudioOffer? {
+        guard systemAudio.isSupported, state.permissionStatuses[.screenRecording] != .granted else { return nil }
+        if isAskingSystemAudio { return .asking }
+        return systemAudio.wasAsked ? .asked : .offered
+    }
+
+    /// The person clicked "Permitir": the only place that makes macOS ask for the sound of the Mac. Not under `busy`:
+    /// it lasts as long as the question may.
+    func allowSystemAudio() async {
+        guard systemAudioOffer == .offered else { return }
+        isAskingSystemAudio = true
+        defer { isAskingSystemAudio = false }
+        guard await !systemAudio.ask() else { return }
+        notice = appText("Não foi possível pedir agora. Tente de novo.", "Couldn't ask right now. Try again.")
     }
 
     func request(_ permission: Permission) async {

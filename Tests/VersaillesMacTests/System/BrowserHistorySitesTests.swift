@@ -99,11 +99,12 @@ struct BrowserHistorySitesTests {
         #expect(quick.site(named: "x") == URL(string: "https://x.com"))
         #expect(await !quick.firstIndexArrived(), "it is there already")
 
-        let slow = BrowserHistorySites(sources: { Thread.sleep(forTimeInterval: 2); return [file] }, isAllowed: { true })
+        // This one is not over until the test says so: the answer comes because the limit holds, however slow the machine.
+        let building = DispatchSemaphore(value: 0)
+        let slow = BrowserHistorySites(sources: { building.wait(); return [file] }, isAllowed: { true })
         slow.refreshIfStale()
-        let started = ContinuousClock.now
         #expect(await !slow.firstIndexArrived(within: .milliseconds(100)))
-        #expect(started.duration(to: .now) < .milliseconds(1_900), "the limit holds")
+        building.signal()
     }
 
     /// The person's choice (`PrivacySettings.useBrowserHistory`) is read at every call: off, no file is opened and

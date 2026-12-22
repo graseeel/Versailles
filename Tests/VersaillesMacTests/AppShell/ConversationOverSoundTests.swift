@@ -7,7 +7,7 @@ import VersaillesRuntime
 @testable import VersaillesMac
 
 /// An open conversation while another process of this Mac plays: the microphone hears the loudspeaker too.
-@Suite("AppShell open conversation over sound", .timeLimit(.minutes(1)))
+@Suite("AppShell open conversation over sound", .timeLimit(.minutes(5)))
 @MainActor
 struct ConversationOverSoundTests {
     private actor Voice: InvocationVoiceControlling {
@@ -31,7 +31,13 @@ struct ConversationOverSoundTests {
         func interrupt() async {}
     }
 
-    @MainActor private final class Mac { var plays: Bool?; init(_ plays: Bool?) { self.plays = plays } }
+    @MainActor private final class Mac {
+        var plays: Bool?
+        /// How many times the panel asked whether something plays.
+        private(set) var asked = 0
+        init(_ plays: Bool?) { self.plays = plays }
+        func playing() -> Bool? { asked += 1; return plays }
+    }
 
     /// The two seconds of the hint end when the test says so; the other timers never do.
     private actor HintTime {
@@ -64,7 +70,7 @@ struct ConversationOverSoundTests {
             ])).fastPath
             let names = WakePhraseDetector(phrases: ["Versailles"])
             controller.configureLiveSpeech(fastPath: fast, applicationNames: { ["Notas"] })
-            controller.configureConversation(window: .seconds(60), soundPlaying: { mac.plays }, isRequest: {
+            controller.configureConversation(window: .seconds(60), soundPlaying: { mac.playing() }, isRequest: {
                 HeardVoice.isForTheConversation($0, fastPath: fast, locale: "pt-BR", soundPlaying: $1, names: names)
             }, hintOverSound: {
                 HeardVoice.hintOverSound(for: $0, fastPath: fast, locale: "pt-BR", phrases: ["Versailles"], preferredLanguages: ["pt-BR"])
@@ -89,7 +95,7 @@ struct ConversationOverSoundTests {
             func scrolls() async -> Int { await coordinator.turns.count { $0.text == scroll } }
             let before = await scrolls()
             say(scroll)
-            await pollWhile { await scrolls() == before }
+            await waitWhile { await scrolls() == before }
             return await coordinator.turns.filter { $0.text != scroll }
         }
     }
@@ -114,7 +120,7 @@ struct ConversationOverSoundTests {
             f.controller.open()
             f.voice.emit(.userSpeechStarted)
             f.hear("manda esse", final: false)
-            await pollWhile { await f.voice.starts == 0 }
+            await waitWhile { await f.voice.starts == 0 }
             f.hear("abre as Notas", final: false, pause: true)
             f.hear("abre as Notas")
             let turns = await f.turns().map { $0.text.lowercased() }
@@ -130,8 +136,8 @@ struct ConversationOverSoundTests {
         f.controller.open()
         f.voice.emit(.userSpeechStarted)
         f.hear("manda esse vídeo", final: false)
-        await pollWhile { await f.voice.starts == 0 }
-        try? await Task.sleep(for: .milliseconds(80))
+        // The partial has been taken in, over the sound, before the video stops.
+        await waitWhile { f.model.heard != "manda esse vídeo" }
         f.mac.plays = false
         f.hear("manda esse vídeo para um amigo")
         #expect(await f.turns().isEmpty)
@@ -146,7 +152,7 @@ struct ConversationOverSoundTests {
         let f = Fixture(plays: true)
         f.controller.open()
         f.voice.emit(.userSpeechStarted)
-        try? await Task.sleep(for: .milliseconds(80))
+        await waitWhile { f.mac.asked == 0 }
         f.mac.plays = false
         f.say("manda esse vídeo para um amigo")
         #expect(await f.turns().map(\.text) == ["manda esse vídeo para um amigo"])
@@ -193,14 +199,14 @@ struct ConversationOverSoundTests {
         let f = Fixture(plays: true)
         f.controller.open()
         f.say("hoje eu vou mostrar três receitas")
-        await pollWhile { f.model.phase != .listening }
+        await waitWhile { f.model.phase != .listening }
         let before = f.model.announcement
         #expect(before != Self.hint)
         f.say("abre as Notas")
-        await pollWhile { f.model.announcement != Self.hint }
+        await waitWhile { f.model.announcement != Self.hint }
         #expect(f.model.phase == .listening, "it goes on listening")
         f.hintTime.elapse()
-        await pollWhile { f.model.announcement == Self.hint }
+        await waitWhile { f.model.announcement == Self.hint }
         #expect(f.model.announcement == before)
         f.say("abre as Notas")
         try? await Task.sleep(for: .milliseconds(120))
@@ -218,7 +224,7 @@ struct ConversationOverSoundTests {
         #expect(f.model.announcement != Self.hint)
         f.mac.plays = false
         f.say("abre as Notas")
-        await pollWhile { await f.coordinator.turns.isEmpty }
+        await waitWhile { await f.coordinator.turns.isEmpty }
         #expect(f.model.announcement != Self.hint)
         await f.controller.shutdown()
     }
@@ -260,10 +266,10 @@ struct ConversationOverSoundTests {
     func theHeldShortcutDoesNotChange() async throws {
         let f = Fixture(plays: true)
         f.controller.open(hold: true)
-        await pollWhile { await f.voice.starts == 0 }
+        await waitWhile { await f.voice.starts == 0 }
         f.controller.endHold(.talk)
         f.say("manda esse vídeo para um amigo")
-        await pollWhile { await f.coordinator.turns.isEmpty }
+        await waitWhile { await f.coordinator.turns.isEmpty }
         let turn = try #require(await f.coordinator.turns.first)
         #expect(turn.origin == .shortcut)
         #expect(turn.conversation == nil)

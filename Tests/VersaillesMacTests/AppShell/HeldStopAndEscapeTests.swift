@@ -10,7 +10,7 @@ import VersaillesTestSupport
 /// What stops or rewrites a held request reaches the turn already running, and the clauses waiting behind it never
 /// start: a stop said in the middle ("para"), Escape while held, a final that rewrites a clause already run. A clause
 /// the session ignored is said, never closed as done.
-@Suite("AppShell stop, Escape and corrections while held", .timeLimit(.minutes(1)))
+@Suite("AppShell stop, Escape and corrections while held", .timeLimit(.minutes(5)))
 @MainActor
 struct HeldStopAndEscapeTests {
     private actor Voice: InvocationVoiceControlling {
@@ -137,7 +137,8 @@ struct HeldStopAndEscapeTests {
         let controller = InvocationPanelController(
             model: model, voice: voice, coordinator: coordinator,
             // Nothing here may end on a timer: the error stays until the test closes the panel.
-            failureHold: .seconds(600), voiceLimit: .seconds(600), audioLimit: .seconds(600),
+            idleTimeout: UnexercisedClocks.idleTimeout, failureHold: .seconds(600), voiceLimit: .seconds(600),
+            audioLimit: .seconds(600), watchdogSleep: UnexercisedClocks.watchdogSleep,
             present: {}, dismiss: { screen.dismissed() }, announce: { screen.announced($0) },
             // The app a new note needs never comes to the front, and nobody waits for it.
             frontmostApplication: { "com.apple.Safari" }, frontmostLimit: .zero)

@@ -642,7 +642,8 @@ struct SessionCoordinatorTests {
         _ = await collector.waitFor { $0.contains(.interrupted(.voice)) }
         #expect(await waitUntil { await collector.interrupts() == [.voice] })
         #expect(await harness.executor.executedSteps.isEmpty)
-        #expect(!(await harness.coordinator.hasPendingConfirmation))
+        // The question is cleared by the turn that was cancelled, which may come after the event.
+        #expect(await waitUntil { await !harness.coordinator.hasPendingConfirmation })
 
         let idle = await harness.time.advanceUntil { await harness.coordinator.state == .idle }
         #expect(idle)
@@ -801,7 +802,9 @@ struct SessionCoordinatorTests {
 
         #expect(await harness.executor.executedSteps.map(\.id) == [safe.id])
         #expect(await waitUntil { await collector.interrupts().contains(.voice) })
-        #expect(!(await harness.coordinator.hasPendingConfirmation))
+        // Nothing can approve it since the barge-in; the turn that asked still has to end to take it away.
+        #expect(await waitUntil { await !harness.coordinator.hasPendingConfirmation })
+        #expect(await harness.executor.executedSteps.map(\.id) == [safe.id])
         #expect(await harness.coordinator.state == .idle)
 
         await collector.stop()

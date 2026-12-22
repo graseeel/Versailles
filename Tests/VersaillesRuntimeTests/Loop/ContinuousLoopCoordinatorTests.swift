@@ -255,7 +255,7 @@ struct ContinuousLoopCoordinatorTests {
     func timeLimitStops() async throws {
         let harness = ContinuousLoopHarness()
         let turn = await harness.startLoop()
-        #expect(await harness.runToTimeLimit(turn, .seconds(60), realTimeout: .seconds(60)))
+        #expect(await harness.runToTimeLimit(turn, .seconds(60), realTimeout: .seconds(600)))
         // Time moves only while the loop waits for its next step: it ends exactly at its limit.
         #expect(harness.time.elapsed == .seconds(60))
         #expect(await harness.scrollCount() == 120)

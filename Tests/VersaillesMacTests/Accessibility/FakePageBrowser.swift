@@ -41,6 +41,7 @@ final class FakePageBrowser: @unchecked Sendable {
     var focused: Node?
     private(set) var window: Node!
     private(set) var requests = 0
+    private(set) var actionsAsked = 0
     private(set) var searches: [WebPageSearch] = []
     private(set) var log: [String] = []
     private var now: UInt64 = 1_000_000_000
@@ -97,7 +98,12 @@ final class FakePageBrowser: @unchecked Sendable {
                     return (nil, failure.error)
                 }
             },
-            actionNames: { element in self.answer { self.nodes[AccessibilityHandle(element)]?.actions } },
+            actionNames: { element in
+                self.answer {
+                    self.actionsAsked += 1
+                    return self.nodes[AccessibilityHandle(element)]?.actions
+                }
+            },
             search: { page, search in self.answer { self.find(search, in: page) } }
         )
     }
@@ -155,6 +161,7 @@ final class FakePageBrowser: @unchecked Sendable {
                 case .everything: true
                 case .controls: Self.controls.contains(child.role)
                 case .links: child.role == "AXLink"
+                case .texts: child.role == "AXStaticText"
                 }
                 if isWanted, !child.isLeftOut, child.isVisible || !asked.visibleOnly { found.append(child.handle) }
                 visit(child)

@@ -58,7 +58,8 @@ public struct ScreenObserverConfiguration: Hashable, Sendable {
             maxElements: 500,
             maxDepth: 32,
             interactiveOnly: false,
-            includeOffscreen: false
+            includeOffscreen: false,
+            maxShownInPage: 1_500
         ),
         captureConfiguration: CaptureConfiguration = CaptureConfiguration(
             display: nil,

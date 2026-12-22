@@ -187,7 +187,7 @@ enum AccessibilityTreePruner {
         app: AppRef,
         focusedID: ElementID? = nil
     ) -> AccessibilityPruneResult {
-        let elementCap = max(0, query.maxElements)
+        let elementCap = max(0, query.maxElements, query.maxShownInPage ?? 0)
         var selected: [AccessibilityDraftElement] = []
         var truncated = false
 

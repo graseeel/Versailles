@@ -637,6 +637,7 @@ struct SessionCoordinatorTests {
 
         let interrupted = await waitUntil { await harness.coordinator.state == .interrupted }
         #expect(interrupted)
+        _ = await collector.waitFor { $0.contains(.interrupted(.voice)) }
         #expect(await collector.interrupts() == [.voice])
         #expect(await harness.executor.executedSteps.isEmpty)
         #expect(!(await harness.coordinator.hasPendingConfirmation))

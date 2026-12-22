@@ -283,7 +283,9 @@ struct ClaudeCodeTestExecutableTests {
             environment: ["PATH": "/usr/bin:/bin"], workingDirectory: FileManager.default.temporaryDirectory
         ))
         for await _ in handle.lines {}
-        for _ in 0..<200 where handle.isRunning { try await Task.sleep(for: .milliseconds(10)) }
+        // Ends as soon as the process is gone; the minute is only a ceiling for a machine that is busy.
+        let deadline = ContinuousClock.now.advanced(by: .seconds(60))
+        while handle.isRunning, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
         #expect(throws: ClaudeCodeError.processEnded) {
             for _ in 0..<20 { try handle.send(String(repeating: "x", count: 70_000)) }
         }

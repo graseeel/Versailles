@@ -233,7 +233,8 @@ struct HoldToTalkTests {
     @Test func releasingWithoutSpeakingSaysSoInsteadOfSendingNothing() async {
         let model = InvocationPanelModel()
         let voice = HoldVoiceFake(finalText: "  ")
-        let controller = makeController(model: model, voice: voice)
+        // The error must still be there when the test looks: its hold does not run out here.
+        let controller = makeController(model: model, voice: voice, failureHold: UnexercisedClocks.idleTimeout)
         controller.open(hold: true)
         await waitUntil { await voice.isListening }
         controller.endHold(.talk)
@@ -295,10 +296,11 @@ struct HoldToTalkTests {
 
     private func makeController(model: InvocationPanelModel, voice: HoldVoiceFake,
                                 dismiss: @escaping () -> Void = {},
-                                shown: PresentLog? = nil) -> InvocationPanelController {
+                                shown: PresentLog? = nil,
+                                failureHold: Duration = .milliseconds(10)) -> InvocationPanelController {
         InvocationPanelController(
             model: model, voice: voice, coordinator: coordinator,
-            idleTimeout: UnexercisedClocks.idleTimeout, failureHold: .milliseconds(10),
+            idleTimeout: UnexercisedClocks.idleTimeout, failureHold: failureHold,
             microphoneLimit: .seconds(5), audioLimit: .seconds(5), watchdogSleep: UnexercisedClocks.watchdogSleep,
             present: { shown?.entries.append("present") }, dismiss: dismiss, announce: { _ in },
             presentForVoice: { shown?.entries.append("voice") },

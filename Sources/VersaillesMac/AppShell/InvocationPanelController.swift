@@ -174,6 +174,7 @@ public final class InvocationPanelController {
     private let coordinator: any InvocationTurnCoordinating
     private let idleTimeout: Duration
     private let failureHold: Duration
+    private let failureSleep: @Sendable (Duration) async throws -> Void
     private let present: () -> Void
     private let dismiss: () -> Void
     private let announce: (String) -> Void
@@ -285,6 +286,7 @@ public final class InvocationPanelController {
         coordinator: any InvocationTurnCoordinating,
         idleTimeout: Duration = InvocationConfiguration.defaultIdleTimeout,
         failureHold: Duration = .seconds(3),
+        failureSleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         voiceLimit: Duration = .seconds(45),
         microphoneLimit: Duration = .seconds(6),
         audioLimit: Duration = .seconds(3),
@@ -309,6 +311,7 @@ public final class InvocationPanelController {
         self.coordinator = coordinator
         self.idleTimeout = idleTimeout
         self.failureHold = failureHold
+        self.failureSleep = failureSleep
         self.voiceLimit = voiceLimit
         self.microphoneLimit = microphoneLimit
         self.audioLimit = audioLimit
@@ -1315,8 +1318,8 @@ public final class InvocationPanelController {
         model.update(phase: .failed, mode: model.mode, announcement: message, audioLevel: 0)
         announce(message)
         onFailure(message)
-        failureTask = Task { [weak self, failureHold] in
-            try? await Task.sleep(for: failureHold)
+        failureTask = Task { [weak self, failureHold, failureSleep] in
+            try? await failureSleep(failureHold)
             guard !Task.isCancelled else { return }
             self?.close()
         }

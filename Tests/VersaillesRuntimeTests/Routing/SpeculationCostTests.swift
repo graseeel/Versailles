@@ -33,12 +33,16 @@ struct SpeculationCostTests {
     @Test func aDraftStartsOnlyOnceThePartialStayedTheSameForAbout300Milliseconds() async throws {
         #expect(SpeculativePlannerCoordinator.debounce == .milliseconds(300))
         let generator = CountingGenerator()
-        let router = router(generator)
+        let clock = ManualSpeculationClock()
+        var router = router(generator)
+        router.speculationClock = clock.speculationClock
         _ = await router.speculate(transcript: partial(Self.request), context: context())
 
-        // 250 ms: past the old 190 ms debounce, short of the new 300 ms one (a sleep never ends early).
-        try await Task.sleep(for: .milliseconds(250))
+        // The wait asked for is the debounce, and until it ends nothing is sent.
+        #expect(await SignalWait.poll { clock.sleepingCount == 1 })
+        #expect(clock.lastRequestedDuration == SpeculativePlannerCoordinator.debounce)
         #expect(generator.starts == 0, "nothing is paid for before the words held still for the debounce")
+        clock.fire()
         #expect(await generator.waitForStarts(1))
     }
 
@@ -68,21 +72,29 @@ struct SpeculationCostTests {
     @Test func atMostTwoDraftsPerTurnEvenWhenTheRequestStopsBeingDraftableInBetween() async throws {
         #expect(SpeculativePlannerCoordinator.maximumDraftsPerUtterance == 2)
         let generator = CountingGenerator()
-        let router = router(generator)
-        let settle = SpeculativePlannerCoordinator.debounce + .milliseconds(60)
-        for word in ["agenda", "reunião", "semana", "projeto"] {
+        let clock = ManualSpeculationClock()
+        var router = router(generator)
+        router.speculationClock = clock.speculationClock
+        for (index, word) in ["agenda", "reunião", "semana", "projeto"].enumerated() {
             _ = await router.speculate(transcript: partial(Self.request + " " + word), context: context())
-            try await Task.sleep(for: settle)
+            // Past the maximum no wait is even armed.
+            if index < SpeculativePlannerCoordinator.maximumDraftsPerUtterance {
+                #expect(await SignalWait.poll { clock.sleepingCount == 1 })
+                clock.fire()
+                #expect(await generator.waitForStarts(index + 1))
+            }
             // Not draftable for a moment: the draft goes, but the turn's count stays.
             _ = await router.speculate(transcript: compound, context: RoutingContext(snapshot: snapshot, sessionOpen: true, snapshotGeneration: 7))
         }
-        try await Task.sleep(for: settle)
+        #expect(clock.armedCount == 2)
         #expect(generator.starts == 2)
 
         // The final routing ends the turn; the next request may draft again.
         _ = try await router.route(transcript: RoutingFixtures.transcript(Self.request + " fim"), context: context(), preparedRoute: nil)
         let startsBefore = generator.starts
         _ = await router.speculate(transcript: partial("Versailles, resume o e-mail aberto"), context: context())
+        #expect(await SignalWait.poll { clock.sleepingCount == 1 })
+        clock.fire()
         #expect(await generator.waitForStarts(startsBefore + 1))
     }
 

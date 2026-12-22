@@ -98,10 +98,13 @@ struct ShortcutRecoveryTests {
     @Test func aMicrophoneFailureIsWrittenInThePillThenCloses() async {
         let model = InvocationPanelModel()
         var dismissed = 0
+        // The error stays until the test ends its hold, however slow the machine is.
+        let hold = WatchdogClock()
         var reported: String?
         let controller = InvocationPanelController(
             model: model, voice: RecoveryFailingVoice(), coordinator: RecoveryCoordinatorFake(),
             idleTimeout: UnexercisedClocks.idleTimeout, failureHold: .milliseconds(80),
+            failureSleep: { _ in try await hold.wait() },
             watchdogSleep: UnexercisedClocks.watchdogSleep,
             present: {}, dismiss: { dismissed += 1 }, announce: { _ in }, onFailure: { reported = $0 })
         controller.open()
@@ -112,6 +115,7 @@ struct ShortcutRecoveryTests {
         #expect(controller.isActive)
         #expect(controller.isShowingFailure)
         #expect(!controller.hasIdleTimer)
+        await hold.expireAll()
         await waitUntil { model.phase == .hidden }
         #expect(model.phase == .hidden)
         #expect(!controller.isActive)
@@ -121,10 +125,13 @@ struct ShortcutRecoveryTests {
     @Test func theShortcutTurnsAShownErrorIntoTheTypingField() async {
         let model = InvocationPanelModel()
         var dismissed = 0
+        // The error stays until the test ends its hold, however slow the machine is.
+        let hold = WatchdogClock()
         var focused = 0
         let controller = InvocationPanelController(
             model: model, voice: RecoveryFailingVoice(), coordinator: RecoveryCoordinatorFake(),
             idleTimeout: UnexercisedClocks.idleTimeout, failureHold: .milliseconds(80),
+            failureSleep: { _ in try await hold.wait() },
             watchdogSleep: UnexercisedClocks.watchdogSleep,
             present: {}, dismiss: { dismissed += 1 }, announce: { _ in },
             focusForTyping: { focused += 1 })
@@ -139,7 +146,8 @@ struct ShortcutRecoveryTests {
         #expect(!controller.isShowingFailure)
         #expect(focused == 1)
         // The error's own close (after `failureHold`) does not come later.
-        try? await Task.sleep(for: .milliseconds(200))
+        await hold.expireAll()
+        for _ in 0..<200 { await Task.yield() }
         #expect(model.phase == .typing)
         #expect(dismissed == 0)
         controller.cancel()
@@ -201,14 +209,17 @@ struct ShortcutRecoveryTests {
     @Test func aTimeoutWithoutSpeechIsWrittenInThePill() async {
         let model = InvocationPanelModel()
         var dismissed = 0
+        let hold = WatchdogClock()
         let controller = InvocationPanelController(
             model: model, voice: RecoveryVoiceFake(), coordinator: RecoveryCoordinatorFake(),
             idleTimeout: .milliseconds(5), failureHold: .milliseconds(60),
+            failureSleep: { _ in try await hold.wait() },
             watchdogSleep: UnexercisedClocks.watchdogSleep,
             present: {}, dismiss: { dismissed += 1 }, announce: { _ in })
         controller.open()
         await waitUntil { model.phase == .failed }
         #expect(model.announcement == "Não ouvi nenhum pedido. Segure o atalho e fale de novo.")
+        await hold.expireAll()
         await waitUntil { model.phase == .hidden }
         #expect(model.phase == .hidden)
         #expect(dismissed == 1)

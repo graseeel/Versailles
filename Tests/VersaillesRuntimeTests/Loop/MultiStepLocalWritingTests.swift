@@ -292,6 +292,7 @@ struct MultiStepLocalWritingTests {
     @Test func aRealSecureFieldInFocusMakesTheGateBlockThePlannersFirstKeyAndTheTurnIsInterrupted() async throws {
         let h = try await reproduce(bodyLabel: nil, secureBody: true)
         #expect(await h.events.interruptionArrived(.safety))
+        _ = await h.events.waitFor { $0.contains(.interrupted(.safety)) }
         let states = await h.events.stateChanges()
         // Exactly the log: acting for the opening, thinking for the planner, then interrupted, no acting.
         let tail = Array(states.drop(while: { $0 != .thinking }))
@@ -353,6 +354,7 @@ struct MultiStepLocalWritingTests {
         )
         await h.coordinator.runTurn(transcript: typed("abre o Notas e escreve uma lista de compras"))
         #expect(await h.events.interruptionArrived(.safety))
+        _ = await h.events.waitFor { $0.contains(.interrupted(.safety)) }
         #expect(await h.events.interrupts() == [.safety])
         #expect(h.diagnostics.all.contains("step blocked action=press origin=planner reason=selfApproval"))
     }
@@ -438,6 +440,7 @@ struct MultiStepLocalWritingTests {
         #expect(texts.last == "escreve uma lista de compras com o título Compras do mês")
         #expect(texts.first?.contains("O título pedido já está escrito na primeira linha") == true)
         #expect(h.diagnostics.all.contains("direct write start app=com.apple.Notes title=first"), "\(h.diagnostics.all)")
+        _ = await h.events.waitFor { $0.last == .stateChanged(.idle) }
         #expect(await h.events.stateChanges().last == .idle)
     }
 
@@ -446,6 +449,7 @@ struct MultiStepLocalWritingTests {
         #expect(typedText(await h.executor.executedSteps) == "Ideias")
         #expect(generator.recordedRequests().isEmpty)
         #expect(h.diagnostics.all.contains("direct write start app=com.apple.Notes title=only"), "\(h.diagnostics.all)")
+        _ = await h.events.waitFor { $0.last == .stateChanged(.idle) }
         #expect(await h.events.stateChanges().last == .idle)
         #expect(await h.events.interrupts().isEmpty)
     }
@@ -471,6 +475,7 @@ struct MultiStepLocalWritingTests {
         #expect(typedText(executed) == "Tarefas para mim")
         #expect(generator.recordedRequests().isEmpty)
         #expect(h.diagnostics.all.contains("direct write start app=com.apple.Notes title=only"), "\(h.diagnostics.all)")
+        _ = await h.events.waitFor { $0.last == .stateChanged(.idle) }
         #expect(await h.events.stateChanges().last == .idle)
         #expect(await h.events.interrupts().isEmpty)
     }
@@ -707,6 +712,7 @@ struct MultiStepLocalWritingTests {
         #expect(!parts.contains { if case .image = $0 { true } else { false } })
         #expect(parts.contains(.text("escreve uma lista de compras")))
         #expect(await h.events.endedIdle())
+        _ = await h.events.waitFor { $0.last == .stateChanged(.idle) }
         #expect(await h.events.stateChanges().last == .idle)
         #expect(await h.events.interrupts().isEmpty)
         // Milestones for the note: in front, new note, first character, written; in this order.
@@ -760,6 +766,7 @@ struct MultiStepLocalWritingTests {
         #expect(executed.count == 2, "\(executed)")
         #expect(h.diagnostics.all.contains("step blocked action=type origin=directWrite reason=secureField"), "\(h.diagnostics.all)")
         #expect(await h.events.interruptionArrived(.safety))
+        _ = await h.events.waitFor { $0.contains(.interrupted(.safety)) }
         #expect(await h.events.interrupts() == [.safety])
     }
 

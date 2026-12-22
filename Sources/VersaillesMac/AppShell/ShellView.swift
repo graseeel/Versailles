@@ -249,6 +249,7 @@ struct ShellView: View {
                     VoiceChoices(model: model, active: active && scene.key && onboarding, onboarding: onboarding)
                     if !onboarding {
                         SpeechLanguageRow(model: model)
+                        PersonalWordsView(editor: PersonalWordsEditor(store: model.defaults), scene: scene).padding(.top, 8)
                         WakeSettingsView(status: model.wake).padding(.top, 8)
                     }
                 case .providers: ProviderList(model: model, selection: scene.providers, onboarding: onboarding)

@@ -39,7 +39,7 @@ public final class ShellWindow: NSObject, NSWindowDelegate {
     public let window: NSWindow
     private let model: ShellModel
     private let onboarding: Bool
-    private let scene = SetupPresentation()
+    let scene = SetupPresentation()
     private var transition: Task<Void, Never>?
 
     public init(model: ShellModel, onboarding: Bool) {
@@ -70,6 +70,8 @@ public final class ShellWindow: NSObject, NSWindowDelegate {
             if scene.providers.isEditing {
                 scene.providers.custom = nil
                 scene.providers.editing = nil
+            } else if let clear = scene.clearDraft {
+                clear()
             } else { dismiss() }
         }
         (window as? SetupWindow)?.optionChanged = { [weak scene] in scene?.optionDown = $0 }

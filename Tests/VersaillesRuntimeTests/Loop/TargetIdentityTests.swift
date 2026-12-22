@@ -123,7 +123,7 @@ struct TargetIdentityTests {
         #expect(Self.carried("b", from: page("Rascunho"), to: page("Salvo às 18:40")) != nil)
     }
 
-    /// Two "+" in a form: the second is told by its line, and the first one's number says nothing about it.
+    /// Two "+" in a form: each is told by the name on its line, whatever its number says.
     @Test func aRepeatedButtonKeepsItsLineWhenAnotherLineChanges() {
         func form(_ adults: String, _ children: String) -> AccessibilitySnapshot {
             Self.screen([("Adultos", adults, 100.0), ("Crianças", children, 200.0)].enumerated().flatMap { index, line in
@@ -133,7 +133,7 @@ struct TargetIdentityTests {
             })
         }
         #expect(Self.carried("b1", from: form("1", "0"), to: form("2", "0")) != nil)
-        #expect(Self.carried("b0", from: form("1", "0"), to: form("2", "0")) == nil, "in doubt, planned again")
+        #expect(Self.carried("b0", from: form("1", "0"), to: form("2", "0")) != nil, "its own number does not count")
     }
 
     @Test func aTextALinkAndACellWithoutANameAreTheirValue() {
@@ -174,6 +174,139 @@ struct TargetIdentityTests {
         #expect(PlannerRoundPolicy.carriedOver(point, plannedOn: before, now: Self.inbox(["Contrato"], .namedRows), nowGeneration: 2) == nil)
         #expect(PlannerRoundPolicy.carriedOver(point, plannedOn: before, now: Self.inbox(["Fatura"], .namedRows), nowGeneration: 2) != nil)
     }
+
+    // MARK: What tells an item
+
+    private static func rows(_ lines: [[String]], button: String = "Remover") -> AccessibilitySnapshot {
+        screen(lines.enumerated().flatMap { index, texts -> [ScreenElement] in
+            let y = 100 + Double(index) * 60
+            return [element("r\(index)", .row, "AXRow", y: y, width: 600, height: 50)]
+                + texts.enumerated().map { element("t\(index)-\($0.offset)", .staticText, "AXStaticText", value: $0.element,
+                                                   x: Double($0.offset) * 100, y: y + 10, parent: "r\(index)", depth: 2) }
+                + [element("b\(index)", .button, "AXButton", label: button, x: 500, y: y + 10, parent: "r\(index)", depth: 2)]
+        })
+    }
+
+    @Test(arguments: [
+        // The name stays, everything else may change.
+        ([["Ana", "há 2 min", "digitando…"], ["Bruno", "há 5 min", "online"]], [["Ana", "há 3 min", "online"], ["Bruno", "há 6 min", "online"]], true),
+        // The same name twice: nobody can say which one is left.
+        ([["Sem título", "10:01"], ["Sem título", "10:02"]], [["Sem título", "10:01"], ["Sem título", "10:03"]], false),
+        // A word of the place, not of the item: the row below moved up and is now the selected one.
+        ([["Fatura", "Selecionada"], ["Contrato"], ["Convite"]], [["Contrato", "Selecionada"], ["Convite"]], false),
+        // Names with a number: the list is as it was, only a time changed.
+        ([["Pedido 1001", "1 min"], ["Pedido 1002", "2 min"]], [["Pedido 1001", "2 min"], ["Pedido 1002", "3 min"]], true),
+        // Numbered again after one left: the number is of the place.
+        ([["Passageiro 1"], ["Passageiro 2"], ["Passageiro 3"]], [["Passageiro 1"], ["Passageiro 2"]], false),
+        ([["Pedido 1001"], ["Pedido 1002"]], [["Pedido 1002"], ["Pedido 1003"]], false),
+    ] as [([[String]], [[String]], Bool)])
+    func aRowIsKnownByATextOnlyItHas(before: [[String]], after: [[String]], same: Bool) {
+        #expect((Self.carried("b0", from: Self.rows(before), to: Self.rows(after)) != nil) == same)
+    }
+
+    /// One item at a time in a group, with a button of its own: the texts of the group tell, by the same rule.
+    @Test func aLoneButtonInAGroupFollowsTheTextsOfTheGroup() {
+        func card(_ name: String, _ time: String) -> AccessibilitySnapshot {
+            Self.screen([Self.element("h", .staticText, "AXStaticText", value: "Pedidos", y: 0),
+                         Self.element("g", .group, "AXGroup", y: 100, width: 600, height: 200),
+                         Self.element("n", .staticText, "AXStaticText", value: name, y: 110, parent: "g", depth: 2),
+                         Self.element("t", .staticText, "AXStaticText", value: time, y: 150, parent: "g", depth: 2),
+                         Self.element("b", .button, "AXButton", label: "Entregar", y: 200, parent: "g", depth: 2)])
+        }
+        #expect(Self.carried("b", from: card("Ana", "há 1 min"), to: card("Ana", "há 2 min")) != nil)
+        #expect(Self.carried("b", from: card("Ana", "há 1 min"), to: card("Bruno", "há 1 min")) == nil)
+    }
+
+    /// Rows that hold only a control with a name of its own, as in the settings: the name is enough.
+    @Test func aControlWithItsOwnNameInAnEmptyRowStays() {
+        func settings(_ status: String) -> AccessibilitySnapshot {
+            Self.screen(["Wi-Fi", "Bluetooth"].enumerated().flatMap { index, name in
+                [Self.element("r\(index)", .row, "AXRow", y: 100 + Double(index) * 60, width: 600, height: 50),
+                 Self.element("c\(index)", .checkbox, "AXCheckBox", label: name, y: 110 + Double(index) * 60, parent: "r\(index)", depth: 2)]
+            } + [Self.element("s", .staticText, "AXStaticText", value: status, y: 0)])
+        }
+        #expect(Self.carried("c1", from: settings("Ligado"), to: settings("Desligado")) != nil)
+    }
+
+    // MARK: Rows without a name, and what this answer wrote
+
+    private static func boxes(_ counts: [String], _ values: [String?] = [nil, nil]) -> AccessibilitySnapshot {
+        screen(counts.enumerated().flatMap { index, count -> [ScreenElement] in
+            let y = 100 + Double(index) * 100
+            return [element("g\(index)", .group, "AXGroup", y: y, width: 600, height: 90),
+                    element("f\(index)", .textField, "AXTextField", label: "Comentário", value: values[index], y: y, width: 400, parent: "g\(index)", depth: 2),
+                    element("n\(index)", .staticText, "AXStaticText", value: count, y: y + 50, parent: "g\(index)", depth: 2),
+                    element("b\(index)", .button, "AXButton", label: "Enviar", x: 300, y: y + 50, parent: "g\(index)", depth: 2)]
+        })
+    }
+
+    @Test func theItemThisAnswerJustTypedIntoIsKnownByThat() {
+        let before = Self.boxes(["0/280", "0/280"]), after = Self.boxes(["3/280", "0/280"], ["Olá", nil])
+        func kept(_ id: String, _ field: String?) -> Bool {
+            PlannerRoundPolicy.carriedOver(
+                Self.click(id), plannedOn: before, now: after, nowGeneration: 2,
+                written: before.elements.filter { $0.id.rawValue == field }) != nil
+        }
+        #expect(kept("b0", "f0"))
+        #expect(!kept("b1", "f0"), "nothing tells the other one")
+        #expect(!kept("b0", nil))
+    }
+
+    /// Only the text of the last typing counts: a click in between may have taken an item out of the list.
+    @Test(arguments: [true, false])
+    func aClickAfterTheTypingMakesTheItemDoubtfulAgain(clickBetween: Bool) async {
+        let field = ElementID(rawValue: "f0")
+        let typing = ActionStep(id: UUID(), action: .typeText(text: "Olá", into: .element(field)), origin: .planner,
+                                provenance: StepProvenance(referencedElementIDs: [field], snapshotGeneration: 1))
+        let steps = [typing] + (clickBetween ? [Self.click("b0")] : []) + [Self.click("b0")]
+        let rounds = RoundCounter()
+        let router = FakeTurnRouter(routeHandler: { _, _ in
+            .planner(stream: Self.plan(steps.map(PlannedStep.action) + [.control(.done)]))
+        }, continueHandler: { _, _ in
+            rounds.add()
+            return Self.plan([.control(.done)])
+        })
+        let harness = LoopTestHarness(
+            observer: FakeObserver(snapshot: Self.boxes(["0/280", "0/280"]), reobserveHandler: { _, index in
+                ObservationUpdate(snapshot: Self.boxes(["\(index + 3)/280", "0/280"], ["Olá", nil]), elementsInvalidated: true,
+                                  generation: UInt64(index + 2))
+            }), router: router)
+        await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("comenta olá"))
+        #expect(await harness.executor.executedSteps.count == 2)
+        #expect(rounds.count == (clickBetween ? 1 : 0))
+    }
+
+    // MARK: What the next round is told
+
+    /// Through the real router and prompt: the text already written is in the history, and the model is told not to
+    /// write it again.
+    @Test(arguments: [false, true])
+    func anAnswerCutAfterWritingTellsTheNextRoundThatTheTextIsThere(writesNothing: Bool) async {
+        let text = "Amanhã às dez, na sala de reunião do segundo andar."
+        let first = writesNothing ? "wait 100\nclick @b0\ndone\n" : "type \"\(text)\" @f0\nclick @b0\ndone\n"
+        let generator = AnswersInTurn([first, "done\n"])
+        let gone = Self.boxes(["9/280", "0/280"]).elements.map { element -> ScreenElement in
+            var element = element
+            if element.id.rawValue == "b0" { element.frame = Rect(x: 300, y: 900, width: 80, height: 30) }
+            return element
+        }
+        let harness = SessionCoordinator(dependencies: SessionCoordinator.Dependencies(
+            router: TurnRouterEngine(generator: generator, plannerSpeculationEnabled: false), gate: FakeStepGate(),
+            executor: FakeStepExecutor(),
+            observer: FakeObserver(snapshot: Self.boxes(["0/280", "0/280"]), reobserveHandler: { _, _ in
+                ObservationUpdate(snapshot: Self.screen(gone), elementsInvalidated: true, generation: 2)
+            }),
+            voice: FakeVoiceIO(), overlay: LoopFakeOverlay(), journal: ActionJournal(), eventBus: EventBus()))
+        await harness.runTurn(transcript: LoopTestFixtures.transcript("Versailles, organiza os comentários"))
+
+        #expect(generator.prompts.count == 2)
+        let next = generator.prompts.last ?? ""
+        let history = next.components(separatedBy: "<history>").last?.components(separatedBy: "</history>").first ?? ""
+        #expect(history.contains(writesNothing ? "wait 100" : "type "), "\(history)")
+        #expect(next.contains("already on the screen (\(text.count) characters)") == !writesNothing)
+        #expect(next.contains("Do not wait again") == writesNothing)
+        #expect(generator.prompts.first?.contains("already on the screen") == false)
+    }
 }
 
 private final class RoundCounter: @unchecked Sendable {
@@ -181,4 +314,30 @@ private final class RoundCounter: @unchecked Sendable {
     private var rounds = 0
     var count: Int { lock.withLock { rounds } }
     func add() { lock.withLock { rounds += 1 } }
+}
+
+/// Writes one answer per call, and keeps what it was asked.
+private final class AnswersInTurn: GeneratorProvider, @unchecked Sendable {
+    let id = ProviderID(rawValue: "answers-in-turn")
+    let kind = ProviderKind.generator
+    let displayName = "Scripted"
+    let capabilities: Set<Capability> = [.textInput, .textGeneration, .streamingOutput]
+    private let answers: [String]
+    private let lock = NSLock()
+    private var asked: [String] = []
+
+    init(_ answers: [String]) { self.answers = answers }
+
+    var prompts: [String] { lock.withLock { asked } }
+
+    func generate(_ request: GenerationRequest) -> AsyncThrowingStream<GenerationEvent, Error> {
+        let text = request.messages.filter { $0.role == .user }.flatMap(\.content)
+            .compactMap { if case let .text(text) = $0 { text } else { nil } }.joined(separator: "\n")
+        let index = lock.withLock { asked.append(text); return asked.count - 1 }
+        return AsyncThrowingStream { continuation in
+            continuation.yield(.textDelta(answers[min(index, answers.count - 1)]))
+            continuation.yield(.finished(GenerationUsage(model: "scripted", total: .zero)))
+            continuation.finish()
+        }
+    }
 }

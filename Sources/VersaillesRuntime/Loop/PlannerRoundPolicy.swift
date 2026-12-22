@@ -57,7 +57,7 @@ enum PlannerRoundPolicy {
     ///
     /// Every element the step names, or the element under the point it clicks, must still be on `now`: same
     /// role, same name (title, label, placeholder), same place, still enabled, in the same app and in the same item:
-    /// one "Archive" per row is told apart by the row's texts (`TargetIdentity`). The value of a control with a
+    /// one "Archive" per row is told apart by a text only that row has (`TargetIdentity`). The value of a control with a
     /// name does not count: a calculator's display, a counter or a field the step before typed into changes value,
     /// not role or place. A text, a link or a cell without a name is its value. The element is found again by those traits, never by its `@eN` (the reader numbers
     /// elements in order, so one element more or less shifts every number after it). Two candidates are as bad
@@ -67,14 +67,15 @@ enum PlannerRoundPolicy {
         _ step: ActionStep,
         plannedOn earlier: AccessibilitySnapshot,
         now: AccessibilitySnapshot,
-        nowGeneration: UInt64
+        nowGeneration: UInt64,
+        written: [ScreenElement] = []
     ) -> ActionStep? {
         guard nowGeneration > 0, earlier.app.pid == now.app.pid else { return nil }
         var mapped: [ElementID: ElementID] = [:]
         func element(_ id: ElementID) -> ElementID? {
             if let known = mapped[id] { return known }
             guard let before = earlier.elements.first(where: { $0.id == id }),
-                  let after = sameElement(as: before, on: earlier, in: now) else { return nil }
+                  let after = sameElement(as: before, on: earlier, in: now, written: written) else { return nil }
             mapped[id] = after.id
             return after.id
         }
@@ -85,7 +86,7 @@ enum PlannerRoundPolicy {
             case let .element(id):
                 return element(id).map(ActionTarget.element)
             case let .point(point):
-                return pointStillHits(point, earlier: earlier, now: now) ? .point(point) : nil
+                return pointStillHits(point, earlier: earlier, now: now, written: written) ? .point(point) : nil
             }
         }
 
@@ -124,9 +125,10 @@ enum PlannerRoundPolicy {
     }
 
     /// The one element of `snapshot` with the role, name and place of `element`, still enabled, and still of the same
-    /// item: the row that holds it says the same things (`TargetIdentity`).
+    /// item: the row that holds it keeps a text of its own (`TargetIdentity`, also for `written`).
     static func sameElement(
-        as element: ScreenElement, on earlier: AccessibilitySnapshot, in snapshot: AccessibilitySnapshot
+        as element: ScreenElement, on earlier: AccessibilitySnapshot, in snapshot: AccessibilitySnapshot,
+        written: [ScreenElement] = []
     ) -> ScreenElement? {
         guard let frame = element.frame else { return nil }
         let matches = snapshot.elements.filter { candidate in
@@ -139,17 +141,20 @@ enum PlannerRoundPolicy {
                 && candidate.placeholder == element.placeholder
                 && candidate.frame.map { samePlace($0, frame) } == true
         }
-        guard matches.count == 1, TargetIdentity.isSameItem(element, on: earlier, matches[0], on: snapshot) else {
+        guard matches.count == 1,
+              TargetIdentity.isSameItem(element, on: earlier, matches[0], on: snapshot, written: written) else {
             return nil
         }
         return matches[0]
     }
 
     /// Whether the element under `point` is the same before and after: found again, and still the one on top.
-    private static func pointStillHits(_ point: Point, earlier: AccessibilitySnapshot, now: AccessibilitySnapshot) -> Bool {
+    private static func pointStillHits(
+        _ point: Point, earlier: AccessibilitySnapshot, now: AccessibilitySnapshot, written: [ScreenElement]
+    ) -> Bool {
         guard let before = topElement(at: point, in: earlier),
               let after = topElement(at: point, in: now),
-              let again = sameElement(as: before, on: earlier, in: now) else { return false }
+              let again = sameElement(as: before, on: earlier, in: now, written: written) else { return false }
         return again.id == after.id
     }
 
@@ -167,11 +172,42 @@ enum PlannerRoundPolicy {
         return first
     }
 
+    static func isSamePlace(_ lhs: Rect?, _ rhs: Rect?) -> Bool {
+        guard let lhs, let rhs else { return false }
+        return samePlace(lhs, rhs)
+    }
+
     private static func samePlace(_ lhs: Rect, _ rhs: Rect) -> Bool {
         abs(lhs.origin.x - rhs.origin.x) <= samePlaceTolerance
             && abs(lhs.origin.y - rhs.origin.y) <= samePlaceTolerance
             && abs(lhs.size.width - rhs.size.width) <= samePlaceTolerance
             && abs(lhs.size.height - rhs.size.height) <= samePlaceTolerance
+    }
+
+    // MARK: - An answer cut after some of its steps ran
+
+    /// What the next round is told when an answer was cut after it wrote something: the history lists those steps, but a
+    /// request read from the start asks for the text again, and it would be written twice. Only sizes, never the text.
+    /// An answer of which only waits ran is told not to open with another one: only the wait would run again.
+    /// Nil when there is nothing to say.
+    static func cutAnswerNote(ran: [Action]) -> String? {
+        let waits = ran.filter { if case .wait = $0 { true } else { false } }
+        if !ran.isEmpty, waits.count == ran.count {
+            return "Your previous answer already waited, and the screen went on changing. Do not wait again: start with "
+                + "the step itself, from this screen."
+        }
+        let sizes = ran.compactMap { action -> Int? in
+            switch action {
+            case let .typeText(text, _): text.count
+            case let .setValue(_, value): value.count
+            default: nil
+            }
+        }
+        guard !sizes.isEmpty else { return nil }
+        let written = sizes.map { "\($0) characters" }.joined(separator: ", then ")
+        return "Your previous answer stopped halfway because the screen changed, not because a step failed. What it had "
+            + "written so far is already on the screen (\(written)). Never write it again, even if the request asks for "
+            + "it. Write only the steps that are left."
     }
 
     // MARK: - An unreadable step in the middle of a plan (M8)

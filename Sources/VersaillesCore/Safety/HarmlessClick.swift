@@ -5,8 +5,8 @@ import Foundation
 /// A video that says the name can name any button. What a button does is only known for a few kinds, so those are listed
 /// and every other one waits: going somewhere, playing, scrolling, showing more, closing a notice, a tab, full screen. A
 /// harmless verb counts only with a thing known too: "Abrir menu", not "Abrir portão".
-/// Content (a row, a song, a headline, a field) opens or takes the cursor, unless its text is a command or somebody's own
-/// word ("Eu aceito").
+/// Content (a row, a song, a headline, a field) opens or takes the cursor, unless it has no name (the icon that sends often
+/// is an image or a group with none), or its text is a command, an answer ("OK") or somebody's own word ("Eu aceito").
 enum HarmlessClick {
     /// `isInsidePage`: the element belongs to a page, whose tabs are read as buttons.
     static func isHarmless(_ element: ScreenElement?, isInsidePage: Bool = false) -> Bool {
@@ -17,7 +17,7 @@ enum HarmlessClick {
             return !isInsidePage || saysHarmless(element) || onlyNamesThings(element)
         case .textField, .textArea, .comboBox, .window, .scrollArea, .menuBar, .list: return true
         case .link, .staticText, .row, .cell, .image, .group, .toolbar:
-            return !opensWithACommand(element) || saysHarmless(element)
+            return saysHarmless(element) || namesContent(element) && !opensWithACommand(element)
         case .button, .menuItem, .menu, .popUpButton, .checkbox, .radio, .slider, .other:
             if let subrole = element.subrole, harmlessSubroles.contains(subrole) { return true }
             return element.rawRole == "AXDisclosureTriangle" || saysHarmless(element)
@@ -45,7 +45,8 @@ enum HarmlessClick {
     ]
 
     private static func labels(_ element: ScreenElement) -> [[String]] {
-        [element.title, element.label].compactMap { $0 }.map { RequestIntent.words(SafetyTextAnalysis.normalized($0)) }.filter { !$0.isEmpty }
+        // A text says itself in its value.
+        [element.title, element.label, element.role == .staticText ? element.value : nil].compactMap { $0 }.map { RequestIntent.words(SafetyTextAnalysis.normalized($0)) }.filter { !$0.isEmpty }
     }
 
     /// Every label it has says something harmless; one with none says nothing.
@@ -70,16 +71,35 @@ enum HarmlessClick {
         return !labels.isEmpty && labels.allSatisfy { $0.allSatisfy { things.contains($0) || joining.contains($0) } }
     }
 
+    /// It has a name, and no name it has only answers, says what kind of thing it is, or gives a short order.
+    private static func namesContent(_ element: ScreenElement) -> Bool {
+        let labels = labels(element)
+        return !labels.isEmpty && !labels.contains { words in
+            noContent.contains(words.joined(separator: " ")) || givesAShortOrder(words)
+        }
+    }
+
+    /// "Adicionar ao carrinho", "Abrir portão", "Mais 1 no carrinho". A title may open with the same verbs, but is longer; the
+    /// words that only say where ("Back to Black", "Mais que a mim") need a number to be an order.
+    private static func givesAShortOrder(_ words: [String]) -> Bool {
+        guard let first = words.first, words.count <= 4, !isHarmless(words) else { return false }
+        if commands.contains(first) { return true }
+        return verbs.contains(first) && (!directions.contains(first) || words.contains { $0.allSatisfy(\.isNumber) })
+    }
+
     /// "Eu aceito", "Quero participar": whoever clicks says it. A headline may open the same way ("Eu e meu cachorro na
     /// praia…"), so a long one counts only when a command follows.
-    private static func speaksForThePerson(_ words: [String]) -> Bool {
+    /// `shortest`: up to how many words it counts whatever follows.
+    private static func speaksForThePerson(_ words: [String], shortest: Int = 4) -> Bool {
         let rest = words.drop { ownWords.contains($0) }
         guard rest.count < words.count else { return false }
-        return words.count <= 4 || rest.first.map(commands.contains) ?? true
+        return words.count <= shortest || rest.first.map(commands.contains) ?? true
     }
 
     private static func opensWithACommand(_ element: ScreenElement) -> Bool {
-        if [.link, .staticText].contains(element.role), labels(element).contains(where: speaksForThePerson) { return true }
+        // A row is often a song or a subject ("Eu te amo"): there only the order counts.
+        let shortest = [.row, .cell].contains(element.role) ? 1 : 4
+        if labels(element).contains(where: { speaksForThePerson($0, shortest: shortest) }) { return true }
         if ItemName.isName(element) { return false }
         return labels(element).contains { words in
             // A headline may open with a verb; a command is short.
@@ -97,6 +117,15 @@ enum HarmlessClick {
         "reload", "refresh", "play", "pause", "skip", "replay", "scroll", "expand", "collapse", "close", "dismiss", "hide", "browse",
         "explore", "back", "next", "previous", "proximo", "proxima", "anterior", "mais", "more", "zoom", "aba", "tab", "tabs", "abas",
     ])
+
+    private static let directions: Set<String> = [
+        "back", "next", "previous", "proximo", "proxima", "anterior", "mais", "more", "zoom", "aba", "tab", "tabs", "abas",
+    ]
+
+    /// Names that say nothing of what a click does.
+    private static let noContent: Set<String> = [
+        "ok", "okay", "sim", "yes", "pronto", "done", "feito", "certo", "image", "imagem", "icon", "icone", "button", "botao", "link", "group", "grupo",
+    ]
 
     private static let wholeLabels: Set<String> = [
         "ok entendi", "entendi", "got it", "agora nao", "not now", "depois", "later", "maybe later", "cancelar", "cancel", "x", "×", "tela cheia",
@@ -150,12 +179,12 @@ enum HarmlessClick {
         "concluir", "autorizar", "permitir", "assinar", "cadastrar", "participar", "ingressar", "atender", "bloquear", "desfazer", "restaurar",
         "resgatar", "sacar", "depositar", "criar", "gravar", "encerrar", "iniciar", "arquivar", "curtir", "inscrever", "conectar", "vincular",
         "aplicar", "continuar", "prosseguir", "aprovar", "rejeitar", "recusar", "substituir", "baixar", "instalar", "formatar", "liberar",
-        "descadastrar", "desinscrever", "desassinar",
+        "descadastrar", "desinscrever", "desassinar", "adicionar", "destravar", "destrancar", "travar", "trancar", "ligar", "desligar",
     ])).union([
         "unsubscribe", "opt", "desinscreva", "desinscrevo",
         "aceito", "concordo", "accept", "agree", "follow", "unfollow", "report", "reset", "bet", "vote", "connect", "merge", "deploy", "enable",
         "disable", "join", "leave", "end", "start", "approve", "reject", "decline", "claim", "withdraw", "deposit", "confirm", "submit",
-        "register", "sign", "apply", "like", "subscribe", "unfriend", "block", "restore", "grant", "allow", "continue", "proceed", "dar", "fazer",
+        "register", "sign", "apply", "like", "subscribe", "unfriend", "block", "restore", "grant", "allow", "continue", "proceed", "add", "lock", "unlock", "dar", "fazer",
         "make", "place", "go",
     ]).subtracting(verbs)
 }

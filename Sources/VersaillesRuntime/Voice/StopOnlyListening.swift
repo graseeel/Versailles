@@ -305,6 +305,9 @@ public actor StopOnlyListener: StopOnlyListening {
     /// The words of the current text, when the last of them came, and after how many of them there was a silence.
     private var words: [String] = []
     private var lastWordAt: ContinuousClock.Instant?
+    /// When each of `words` was first there.
+    private var arrivals: [ContinuousClock.Instant] = []
+    public private(set) var answerBegan: ContinuousClock.Instant?
     private var pauses: Set<Int> = []
     /// Runs out when the word after "role para" does not come.
     private var unfinishedTask: Task<Void, Never>?
@@ -429,6 +432,7 @@ public actor StopOnlyListener: StopOnlyListening {
         }
         microphoneOpen = true
         words = []
+        arrivals = []
         pauses = []
         connection &+= 1
         let current = connection
@@ -567,10 +571,22 @@ public actor StopOnlyListener: StopOnlyListening {
         let now = clock.now(), heard = WakeText.tokens(in: text).map(\.normalized)
         guard heard != words else { return pauses }
         if heard.count > words.count, !words.isEmpty, let lastWordAt, now - lastWordAt >= Self.speechPause { pauses.insert(words.count) }
-        if heard.count < words.count { pauses = pauses.filter { $0 < heard.count } }
+        if heard.count < words.count {
+            pauses = pauses.filter { $0 < heard.count }
+            // Fewer words: the text began again, and only what it still opens with was there before.
+            arrivals = Array(arrivals.prefix(zip(heard, words).prefix { $0 == $1 }.count))
+        }
+        arrivals += Array(repeating: now, count: heard.count - arrivals.count)
         words = heard
         lastWordAt = now
         return pauses
+    }
+
+    private func arrival(ofTheNameBefore answer: String) -> ContinuousClock.Instant? {
+        let said = WakeText.tokens(in: answer).map(\.normalized)
+        guard !said.isEmpty, words.count >= said.count, arrivals.count == words.count else { return nil }
+        let start = (0...(words.count - said.count)).last { Array(words[$0..<$0 + said.count]) == said }
+        return start.map { arrivals[max(0, $0 - 1)] }
     }
 
     private func heard(_ reading: ContinuousCommandSpotter.Reading, in opening: UInt64) {
@@ -592,6 +608,7 @@ public actor StopOnlyListener: StopOnlyListening {
         if case let .answer(words) = command {
             if words == lastAnswer { return }
             lastAnswer = words
+            answerBegan = arrival(ofTheNameBefore: words)
         }
         lastCommand = command
         switch command {

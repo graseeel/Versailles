@@ -831,7 +831,10 @@ public final class InvocationPanelController {
                 }
                 self?.handleVoiceEvent(event)
                 if let concrete = self?.coordinator as? InvocationCoordinatorAdapter {
-                    if case let .transcript(transcript) = event, transcript.isFinal { continue }
+                    if case let .transcript(transcript) = event, transcript.isFinal {
+                        await concrete.session.endUtterance()
+                        continue
+                    }
                     await concrete.session.handleVoiceEvent(event)
                 }
             }

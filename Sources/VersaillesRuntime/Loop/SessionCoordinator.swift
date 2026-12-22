@@ -192,6 +192,8 @@ public actor SessionCoordinator {
         var continuation: AsyncStream<ConfirmationOutcome>.Continuation?
         /// Nil when nobody can tell whether this Mac plays sound.
         var quiet: QuietWatch?
+        /// When it was asked.
+        var since: ContinuousClock.Instant
         /// The pill already said how to answer.
         var gaveHint = false
     }
@@ -399,6 +401,8 @@ public actor SessionCoordinator {
     private var pendingPreparedRoute: PendingPreparedRoute?
     /// The application the current turn opened locally, for the turn's own shortcuts that follow it.
     private var turnOpenedApplication: AppRef?
+    /// When the words being heard now began.
+    private var speechStart = SpeechStart()
     /// The item this turn's last step chose (clicked, typed into, filled, pressed by accessibility): the only one a
     /// deleting key may land on (`DeletingKeyGuard`).
     /// Where the person's own words ask to go in this turn, when the local grammar alone reads it (`PersonNavigation`).
@@ -760,8 +764,13 @@ public actor SessionCoordinator {
     /// - Finals during a pending confirmation are checked for yes/no before barge-in.
     /// - Finals during an active turn (without yes/no confirmation) barge in by cancelling the previous turn.
     public func handleTranscript(_ transcript: Transcript) async {
-        await processIncomingTranscript(transcript, awaitCompletion: false)
+        if !transcript.isFinal, transcript.text.contains(where: \.isLetter) { speechStart.heardWords(at: timeSource.now()) }
+        let saidSince = transcript.isFinal ? speechStart.end() : nil
+        await processIncomingTranscript(transcript, awaitCompletion: false, saidSince: saidSince)
     }
+
+    /// The words heard so far ended in a request that came here by another way (`runTurn`).
+    public func endUtterance() { _ = speechStart.end() }
 
     /// Runs a finalized transcript to completion as a managed root turn task.
     ///
@@ -916,7 +925,9 @@ public actor SessionCoordinator {
             } else {
                 await dependencies.voice.stopSpeaking()
             }
-        case .speechStarted, .speechFinished, .userSpeechStarted:
+        case .userSpeechStarted:
+            speechStart.heardVoice(at: timeSource.now())
+        case .speechStarted, .speechFinished:
             break
         }
     }
@@ -1052,7 +1063,8 @@ public actor SessionCoordinator {
     }
 
     private func processIncomingTranscript(
-        _ transcript: Transcript, awaitCompletion: Bool, createdItemApplication: AppRef? = nil
+        _ transcript: Transcript, awaitCompletion: Bool, createdItemApplication: AppRef? = nil,
+        saidSince: ContinuousClock.Instant? = nil
     ) async {
         if !transcript.isFinal {
             await handlePartialTranscript(transcript)
@@ -1136,6 +1148,12 @@ public actor SessionCoordinator {
             // A request that a video may have made does not take the place of the question.
             if classification == .bargeIn, await mayBeThisMacsOwnSound(transcript) {
                 diagnose("confirmation answer ignored reason=soundPlaying")
+                return
+            }
+            // With the shortcut held, the question is the one there was when it went down (`answer(_:to:)`).
+            if classification == .approve, transcript.origin != .shortcut, transcript.origin != .typed,
+               let saidSince, saidSince < pending.since {
+                await sayHowToAnswer(pending.id, reason: "saidBeforeTheQuestion")
                 return
             }
             if classification == .approve, await !mayApprove(transcript, pending) {
@@ -4101,7 +4119,9 @@ public actor SessionCoordinator {
                 return
             }
             for await command in commands {
-                if case let .answer(words) = command { await self?.answerPendingConfirmation(words, of: generation) }
+                if case let .answer(words) = command {
+                    await self?.answerPendingConfirmation(words, heardSince: await listener.answerBegan, of: generation)
+                }
                 guard command == .stop, let self, await self.obeysStop(of: generation) else { continue }
                 // A task of its own: interrupting ends this one.
                 Task { await self.interrupt(source: .voice) }
@@ -4111,13 +4131,19 @@ public actor SessionCoordinator {
         requestStop = (generation, transcript, task)
     }
 
+    /// The recognizer writes a name up to this long after it is said, and nobody reads a question and says it sooner.
+    private static let nameDelay: Duration = .seconds(1)
+
     /// The name was said with the words. What voice may not approve still waits for the button, and an answer to nothing
-    /// is nothing.
-    private func answerPendingConfirmation(_ words: String, of generation: UInt64) async {
+    /// is nothing. `heardSince`: when the name was first heard.
+    private func answerPendingConfirmation(_ words: String, heardSince: ContinuousClock.Instant?, of generation: UInt64) async {
         guard activeTurnGeneration == generation, let pending = pendingConfirmation else { return }
         switch ConfirmationMatcher.classify(words, evaluation: pending.evaluation, voiceAllowed: pending.voiceAllowed,
                                             expectedTerms: pending.expectedTerms) {
         case .approve:
+            if let heardSince, heardSince < pending.since + Self.nameDelay {
+                return await sayHowToAnswer(pending.id, reason: "saidBeforeTheQuestion")
+            }
             let quiet = await pending.quiet?.wasQuiet() ?? false
             guard activeTurnGeneration == generation, pendingConfirmation?.id == pending.id else { return }
             guard SpokenApproval.counts(.wakePhrase, inSilence: quiet, requestedBy: currentSpeaker, evaluation: pending.evaluation) else {
@@ -4721,7 +4747,8 @@ public actor SessionCoordinator {
             voiceAllowed: voiceAllowed,
             expectedTerms: expectedTerms,
             continuation: continuation,
-            quiet: dependencies.mediaPlayback.map(QuietWatch.init)
+            quiet: dependencies.mediaPlayback.map(QuietWatch.init),
+            since: timeSource.now()
         )
         if let quiet = pendingConfirmation?.quiet { Task { await quiet.start() } }
     }

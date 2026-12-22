@@ -559,6 +559,8 @@ public protocol StopOnlyListening: Sendable {
     func open(locale: String, during activity: StopListeningActivity) async -> AsyncStream<ContinuousVoiceCommand>
     /// Whether it really hears now. False when the microphone or the recognizer could not open.
     var isListening: Bool { get async }
+    /// When the name before the last answer was first heard; nil when it is not known.
+    var answerBegan: ContinuousClock.Instant? { get async }
     /// Closes the microphone and ends the stream. Idempotent, also while `open` is still under way.
     func close() async
 }
@@ -572,6 +574,8 @@ public enum StopListeningActivity: Hashable, Sendable {
 }
 
 extension StopOnlyListening {
+    public var answerBegan: ContinuousClock.Instant? { get async { nil } }
+
     public func open(locale: String, during activity: StopListeningActivity) async -> AsyncStream<ContinuousVoiceCommand> {
         await open(locale: locale)
     }

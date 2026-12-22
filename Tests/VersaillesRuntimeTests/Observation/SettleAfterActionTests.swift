@@ -22,28 +22,42 @@ private func changedFrame() -> ScreenFrame {
                 changeRatio: 0.004)
 }
 
-/// The observer with a screen that can be changed at a chosen moment.
+/// The observer with a screen that can be changed at a chosen moment. Its time is the test's (`SteppedObservationClock`):
+/// a change comes at its instant on any machine, and a ceiling that is waited out costs nothing.
 private struct Stage {
     let reader: FakeAccessibilityReader
     let screenSource: FakeScreenSource
     let observer: ScreenObserver
+    let time: SteppedObservationClock
+    let ceiling: Duration
 
-    /// `ceiling` is far above the real 450 ms where a test must not depend on the machine's load.
-    static func make(ceiling: Duration = .seconds(3), listeningAge: Duration = .seconds(60)) async throws -> Stage {
+    /// Below the clock's `guardsFrom`, so that it is time the test moves.
+    static let patientCeiling = Duration.seconds(3)
+
+    /// `ceiling` is far above the real 450 ms where a test is about what ends the wait before it.
+    static func make(ceiling: Duration = Stage.patientCeiling, listeningAge: Duration = .seconds(60)) async throws -> Stage {
         let reader = FakeAccessibilityReader(snapshots: [screen("0")], frontmost: calc)
         let source = FakeScreenSource()
-        var configuration = ScreenObserverConfiguration(settleTimeout: ceiling, ownProcessID: -1)
+        var configuration = ScreenObserverConfiguration(settleTimeout: ceiling, ownProcessID: -1, frontmostLookupTimeout: .seconds(60))
         configuration.streamsFrames = true
-        // A loaded machine may take seconds between the first reading and the action.
         configuration.listeningSnapshotAge = listeningAge
-        let observer = ScreenObserver(accessibilityReader: reader, screenSource: source, configuration: configuration)
+        let time = SteppedObservationClock()
+        let observer = ScreenObserver(accessibilityReader: reader, screenSource: source, configuration: configuration, observationClock: time)
         await observer.beginActiveObservation()
-        _ = try await observer.currentDetailedObservation()
-        return Stage(reader: reader, screenSource: source, observer: observer)
+        let stage = Stage(reader: reader, screenSource: source, observer: observer, time: time, ceiling: ceiling)
+        try await stage.look()
+        return stage
     }
 
-    /// For a wait that a signal ends: the ceiling is there only for when the signal never comes.
-    static func patient() async throws -> Stage { try await make(ceiling: SignalWait.limit) }
+    /// Time with nothing happening.
+    func letPass(_ duration: Duration) async throws {
+        try await time.run { try await time.sleep(for: duration) }
+    }
+
+    /// A reading of the screen, outside of any wait.
+    func look() async throws {
+        _ = try await time.run { try await observer.currentDetailedObservation() }
+    }
 
     /// Something that announces itself, waited for until the observer has it.
     func untilHeard(_ announce: () -> Void) async {
@@ -64,17 +78,17 @@ private struct Stage {
     }
 
     /// The observation the next step is judged against, with `change` happening `delay` after the action ended.
-    func reobserve(after delay: Int? = nil, _ change: @escaping @Sendable (Stage) -> Void = { _ in })
+    func reobserve(after delay: Int? = nil, _ change: @escaping @Sendable (Stage) async -> Void = { _ in })
         async throws -> ScreenObservation {
-        let later = delay.map { delay in
-            Task {
-                try? await Task.sleep(for: .milliseconds(delay))
-                change(self)
-            }
-        }
-        let observation = try await observer.reobserveDetailed(after: .wait(milliseconds: 0))
-        await later?.value
-        return observation
+        if let delay { time.after(.milliseconds(delay)) { await change(self) } }
+        return try await time.run { try await observer.reobserveDetailed(after: .wait(milliseconds: 0)) }
+    }
+
+    /// The wait was ended by what was heard or seen, not by running out.
+    func endedEarly(_ observation: ScreenObservation) throws {
+        #expect(observation.measurement.settleEvidence != .timeout)
+        let settle = try #require(observation.measurement.settleDuration)
+        #expect(settle < ceiling, "\(settle), the ceiling")
     }
 
     static func shown(_ observation: ScreenObservation) -> String? { observation.update.snapshot.elements.first?.value }
@@ -86,7 +100,7 @@ private struct Stage {
 struct SettleAfterActionTests {
     @Test("a change that happened during the action is read without waiting out the ceiling")
     func heardDuringAction() async throws {
-        let stage = try await Stage.patient()
+        let stage = try await Stage.make()
         await stage.observer.listenBeforeAction()
         stage.show(screen("7"))
         try await stage.signalDuringAction()
@@ -94,13 +108,13 @@ struct SettleAfterActionTests {
         #expect(Stage.shown(observation) == "7")
         #expect(observation.measurement.settleEvidence == .heardDuringAction)
         let settle = try #require(observation.measurement.settleDuration)
-        #expect(settle < SignalWait.limit, "\(settle), the ceiling")
+        #expect(settle < stage.ceiling, "\(settle), the ceiling")
         await stage.observer.stop()
     }
 
     @Test("a frame during the action counts too, and its picture goes with the tree")
     func heardFrame() async throws {
-        let stage = try await Stage.patient()
+        let stage = try await Stage.make()
         await stage.observer.listenBeforeAction()
         stage.show(screen("7"))
         await stage.untilHeard { stage.screenSource.enqueueFrame(changedFrame()) }
@@ -112,43 +126,45 @@ struct SettleAfterActionTests {
 
     @Test("something else heard during the action never hides a change that comes later", arguments: [50, 200, 400])
     func lateChangeAfterAnUnrelatedSignal(delay: Int) async throws {
-        let stage = try await Stage.patient()
+        let stage = try await Stage.make()
         await stage.observer.listenBeforeAction()
         // A pressed button takes the focus: heard, but the tree still says the same.
         stage.show(screen("0", focused: true))
         try await stage.signalDuringAction(.focusChanged)
         let observation = try await stage.reobserve(after: delay) { stage in
             stage.show(screen("7"))
-            stage.notify()
+            await stage.untilHeard { stage.notify() }
         }
         #expect(Stage.shown(observation) == "7", "change at \(delay) ms")
+        try stage.endedEarly(observation)
         await stage.observer.stop()
     }
 
     @Test("with nothing heard during the action, the first signal after it is waited for", arguments: [50, 200, 400])
     func lateChangeInSilence(delay: Int) async throws {
-        let stage = try await Stage.patient()
+        let stage = try await Stage.make()
         await stage.observer.listenBeforeAction()
         let observation = try await stage.reobserve(after: delay) { stage in
             stage.show(screen("7"))
-            stage.notify()
+            await stage.untilHeard { stage.notify() }
         }
         #expect(Stage.shown(observation) == "7", "change at \(delay) ms")
+        try stage.endedEarly(observation)
         await stage.observer.stop()
     }
 
     @Test("a late change that only the picture announces is waited for as well", arguments: [50, 200, 400])
     func lateFrame(delay: Int) async throws {
-        let stage = try await Stage.patient()
+        let stage = try await Stage.make()
         await stage.observer.listenBeforeAction()
         stage.show(screen("0", focused: true))
         try await stage.signalDuringAction(.focusChanged)
         let observation = try await stage.reobserve(after: delay) { stage in
             stage.show(screen("7"))
-            // Two frames: the first still moving, then still.
-            stage.screenSource.enqueueFrame(changedFrame())
+            await stage.untilHeard { stage.screenSource.enqueueFrame(changedFrame()) }
         }
         #expect(Stage.shown(observation) == "7", "change at \(delay) ms")
+        try stage.endedEarly(observation)
         await stage.observer.stop()
     }
 
@@ -156,15 +172,18 @@ struct SettleAfterActionTests {
     func twoStages(delay: Int) async throws {
         let spinner = ScreenElement(id: ElementID(rawValue: "e3"), role: .other, rawRole: "AXProgressIndicator",
                                     frame: Rect(x: 0, y: 100, width: 20, height: 20), app: calc)
-        let stage = try await Stage.patient()
+        let stage = try await Stage.make()
         await stage.observer.listenBeforeAction()
         stage.show(screen("0", extra: [spinner]))
         try await stage.signalDuringAction(.treeChanged)
         let observation = try await stage.reobserve(after: delay) { stage in
             stage.show(screen("done"))
-            stage.notify(.treeChanged)
+            await stage.untilHeard { stage.notify(.treeChanged) }
         }
         #expect(Stage.shown(observation) == "done", "second stage at \(delay) ms")
+        // At 50 ms the second stage is in the reading made for what was heard during the action. A word is not the whole
+        // effect, so the ordinary wait runs out; later, the second stage's own signal ends it.
+        if delay > 150 { try stage.endedEarly(observation) }
         await stage.observer.stop()
     }
 
@@ -252,7 +271,7 @@ struct SettleAfterActionTests {
 
     @Test("the log says what the wait heard and found, with fixed values only")
     func logOfTheWait() async throws {
-        let stage = try await Stage.patient()
+        let stage = try await Stage.make()
         await stage.observer.listenBeforeAction()
         stage.show(screen("7"))
         try await stage.signalDuringAction()
@@ -266,7 +285,7 @@ struct SettleAfterActionTests {
     @Test("an action planned on an old screen keeps the ordinary wait")
     func oldScreen() async throws {
         let stage = try await Stage.make(listeningAge: .seconds(1))
-        try await Task.sleep(for: .milliseconds(1_100))
+        try await stage.letPass(.milliseconds(1_100))
         await stage.observer.listenBeforeAction()
         stage.show(screen("7"))
         try await stage.signalDuringAction()
@@ -279,36 +298,34 @@ struct SettleAfterActionTests {
         50, 200, 400,
     ])
     func newSurface(delay: Int) async throws {
-        let stage = try await Stage.patient()
+        let stage = try await Stage.make()
         await stage.observer.listenBeforeAction()
         stage.show(screen("half"))
         try await stage.signalDuringAction(.windowCreated)
         let observation = try await stage.reobserve(after: delay) { stage in
             stage.show(screen("whole"))
-            stage.notify(.treeChanged)
+            await stage.untilHeard { stage.notify(.treeChanged) }
         }
         #expect(Stage.shown(observation) == "whole", "change at \(delay) ms")
+        try stage.endedEarly(observation)
         #expect(observation.measurement.settleEvidence != .heardDuringAction)
         await stage.observer.stop()
     }
 
     @Test("a screen that keeps signalling may still be changing: it keeps the ordinary wait")
     func continuousSignals() async throws {
-        let stage = try await Stage.patient()
+        let stage = try await Stage.make()
         await stage.observer.listenBeforeAction()
         stage.show(screen("7"))
         try await stage.signalDuringAction()
-        let noise = Task {
-            while !Task.isCancelled {
-                stage.notify(.treeChanged)
-                try? await Task.sleep(for: .milliseconds(20))
-            }
+        // A signal every 20 ms, for longer than the ceiling.
+        for tick in 1 ... 200 {
+            stage.time.after(.milliseconds(20 * tick)) { await stage.untilHeard { stage.notify(.treeChanged) } }
         }
         let observation = try await stage.reobserve()
-        noise.cancel()
         #expect(observation.measurement.settleEvidence != .heardDuringAction)
         let settle = try #require(observation.measurement.settleDuration)
-        #expect(settle < SignalWait.limit, "\(settle), the ceiling")
+        #expect(settle < stage.ceiling, "\(settle), the ceiling")
         await stage.observer.stop()
     }
 
@@ -329,8 +346,8 @@ struct SettleAfterActionTests {
         stage.show(screen("7"))
         try await stage.signalDuringAction()
         // The action was cancelled; the screen is observed again before the next one runs.
-        try await Task.sleep(for: .milliseconds(600))
-        _ = try await stage.observer.currentDetailedObservation()
+        try await stage.letPass(.milliseconds(600))
+        try await stage.look()
         stage.show(screen("8"))
         let observation = try await stage.reobserve()
         #expect(observation.measurement.settleEvidence != .heardDuringAction)
@@ -361,7 +378,7 @@ struct SettleAfterActionTests {
 
     @Test("the log line says why the wait ended and how long it took, with no screen text")
     func logLine() async throws {
-        let stage = try await Stage.patient()
+        let stage = try await Stage.make()
         await stage.observer.listenBeforeAction()
         stage.show(screen("987654321"))
         try await stage.signalDuringAction()

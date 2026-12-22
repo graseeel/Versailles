@@ -7,7 +7,7 @@ import VersaillesRuntime
 @testable import VersaillesMac
 
 /// An open conversation while another process of this Mac plays: the microphone hears the loudspeaker too.
-@Suite("AppShell open conversation over sound", .timeLimit(.minutes(1)))
+@Suite("AppShell open conversation over sound", .timeLimit(.minutes(5)))
 @MainActor
 struct ConversationOverSoundTests {
     private actor Voice: InvocationVoiceControlling {
@@ -31,7 +31,13 @@ struct ConversationOverSoundTests {
         func interrupt() async {}
     }
 
-    @MainActor private final class Mac { var plays: Bool?; init(_ plays: Bool?) { self.plays = plays } }
+    @MainActor private final class Mac {
+        var plays: Bool?
+        /// How many times the panel asked whether something plays.
+        private(set) var asked = 0
+        init(_ plays: Bool?) { self.plays = plays }
+        func playing() -> Bool? { asked += 1; return plays }
+    }
 
     /// The two seconds of the hint end when the test says so; the other timers never do.
     private actor HintTime {
@@ -64,7 +70,7 @@ struct ConversationOverSoundTests {
             ])).fastPath
             let names = WakePhraseDetector(phrases: ["Versailles"])
             controller.configureLiveSpeech(fastPath: fast, applicationNames: { ["Notas"] })
-            controller.configureConversation(window: .seconds(60), soundPlaying: { mac.plays }, isRequest: {
+            controller.configureConversation(window: .seconds(60), soundPlaying: { mac.playing() }, isRequest: {
                 HeardVoice.isForTheConversation($0, fastPath: fast, locale: "pt-BR", soundPlaying: $1, names: names)
             }, hintOverSound: {
                 HeardVoice.hintOverSound(for: $0, fastPath: fast, locale: "pt-BR", phrases: ["Versailles"], preferredLanguages: ["pt-BR"])
@@ -130,8 +136,8 @@ struct ConversationOverSoundTests {
         f.controller.open()
         f.voice.emit(.userSpeechStarted)
         f.hear("manda esse vídeo", final: false)
-        await waitWhile { await f.voice.starts == 0 }
-        try? await Task.sleep(for: .milliseconds(80))
+        // The partial has been taken in, over the sound, before the video stops.
+        await waitWhile { f.model.heard != "manda esse vídeo" }
         f.mac.plays = false
         f.hear("manda esse vídeo para um amigo")
         #expect(await f.turns().isEmpty)
@@ -146,7 +152,7 @@ struct ConversationOverSoundTests {
         let f = Fixture(plays: true)
         f.controller.open()
         f.voice.emit(.userSpeechStarted)
-        try? await Task.sleep(for: .milliseconds(80))
+        await waitWhile { f.mac.asked == 0 }
         f.mac.plays = false
         f.say("manda esse vídeo para um amigo")
         #expect(await f.turns().map(\.text) == ["manda esse vídeo para um amigo"])

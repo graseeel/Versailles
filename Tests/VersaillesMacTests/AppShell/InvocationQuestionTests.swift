@@ -62,7 +62,7 @@ private struct FinderObserver: Observer {
     var pillYields = 0
 }
 
-@Suite(.serialized) @MainActor
+@Suite(.serialized, .timeLimit(.minutes(5))) @MainActor
 struct InvocationQuestionTests {
     private struct Fixture {
         let controller: InvocationPanelController
@@ -187,9 +187,8 @@ struct InvocationQuestionTests {
         await f.session.stop()
     }
 
+    /// Ends when the condition holds; only the suite's time limit ends a wait for what never comes.
     private func waitUntil(_ condition: () -> Bool) async {
-        for _ in 0..<2_500 where !condition() {
-            try? await Task.sleep(for: .milliseconds(2))
-        }
+        await waitWhile(every: .milliseconds(2)) { !condition() }
     }
 }

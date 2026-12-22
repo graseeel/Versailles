@@ -127,3 +127,23 @@ private let numberedTarget = Window(
     #expect(flipped.x == 100)
     #expect(flipped.y == 949)
 }
+
+/// Where the wheel may go when the application itself does not answer: only the system's list is asked.
+@Test func theWindowInFrontIsKnownWithoutAskingTheApplication() async {
+    let app = AppRef(bundleID: "dev.test.app", name: "App", pid: target)
+    let menuBar = Window(ownerPID: 300, frame: Rect(x: 0, y: 0, width: 1_440, height: 24), alpha: 1, layer: 24, ownerName: "Window Server")
+    let panel = Window(ownerPID: 77, frame: Rect(x: 250, y: 250, width: 200, height: 120), alpha: 1, layer: 3, ownerName: "Atualizador")
+    let other = Window(ownerPID: 77, frame: screen, alpha: 1)
+    func place(_ windows: [Window]?, at point: Point?) async -> Rect? {
+        await AXAccessibilityReader(nowNanoseconds: { 0 }, environment: AccessibilityProcessEnvironment(
+            isProcessTrusted: { Issue.record("asked of the application"); return false }, frontmostApplication: { app },
+            isOwnProcessActive: { false }, windows: { [] }, windowsFrontToBack: { windows }, displayFrames: { [screen] }
+        )).windowInFront(of: app, at: point)
+    }
+    #expect(await place([menuBar, targetWindow, other], at: point) == targetWindow.frame)
+    #expect(await place([other, targetWindow], at: nil) == nil)
+    #expect(await place([panel, targetWindow], at: nil) == targetWindow.frame)
+    #expect(await place([panel, targetWindow], at: point) == nil)
+    #expect(await place([targetWindow], at: Point(x: 5, y: 5)) == nil)
+    #expect(await place(nil, at: nil) == nil)
+}

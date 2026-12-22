@@ -743,6 +743,20 @@ public struct ActionExecutor: Sendable {
         case let .drag(from, to):
             try await performDrag(from: from, to: to, context: context)
 
+        case let .scroll(.focused, dx, dy) where scrollPoint != nil && approvedTarget == nil && approvedApplication != nil:
+            // The application did not answer in time: the wheel goes to its window, in front of all others by the
+            // system's own list, and nothing is asked of it here either.
+            guard let point = scrollPoint, let app = approvedApplication else { return }
+            guard await isFrontmost(app) else { throw TargetResolutionError.appLeftFront(app.name) }
+            await awaitPointer(at: point, pulse: false, context: context)
+            try Task.checkCancellation()
+            guard await accessibility.windowInFront(of: app, at: point) != nil else {
+                throw TargetResolutionError.appLeftFront(app.name)
+            }
+            await tracker.use(.mouse)
+            try await input.execute(.scroll(at: point, dx: dx, dy: dy))
+            await tracker.markEffectApplied()
+
         case let .scroll(target, dx, dy):
             let (point, element): (Point, ScreenElement?) = if target == .focused, let scrollPoint,
                 let approvedTarget {
@@ -1474,6 +1488,10 @@ public struct ActionExecutor: Sendable {
     /// Why a step that wrote text failed when the text was not in the field right after (N3).
     static let textNotKeptReason = "The text did not stay in the field: it was empty or unchanged right after writing"
 
+    /// The click was not sent because something else is drawn where it would land.
+    static func isCovered(_ reason: String) -> Bool { reason.hasPrefix(coveredReason) }
+    private static let coveredReason = "Approved element is covered at the click position"
+
     /// Whether `reason` is the failure of `confirmWritten`.
     static func isTextNotKept(_ reason: String) -> Bool {
         reason.hasPrefix(textNotKeptReason)
@@ -1656,7 +1674,7 @@ public struct ActionExecutor: Sendable {
             case let .changed(id, attribute):
                 return "Approved element changed before the action: \(id.rawValue) (\(attribute))"
             case let .covered(id):
-                return "Approved element is covered at the click position: \(id.rawValue)"
+                return "\(coveredReason): \(id.rawValue)"
             }
         }
         if let resolutionError = error as? TargetResolutionError {

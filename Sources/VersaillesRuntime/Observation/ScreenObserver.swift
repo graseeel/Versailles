@@ -672,6 +672,25 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
         return await withoutPicture(query)
     }
 
+    public func controlsNow() async -> ObservationUpdate? {
+        guard !stopped, inflightObservation == nil else { return nil }
+        invalidateLatestGeneration()
+        return await controls()
+    }
+
+    /// Nothing here is asked of the application, which may be too busy to answer: the system says which one is in front
+    /// and where its window is.
+    public func frontNow() async -> ObservationUpdate? {
+        guard !stopped, let front = try? await accessibilityReader.frontmostApplication(),
+              front.pid != configuration.ownProcessID else { return nil }
+        let window = await accessibilityReader.windowInFront(of: front, at: nil).map {
+            ScreenElement(id: ElementID(rawValue: "front-window"), role: .window, rawRole: "AXWindow", frame: $0, app: front)
+        }
+        return ObservationUpdate(
+            snapshot: AccessibilitySnapshot(app: front, elements: window.map { [$0] } ?? [], capturedAt: Date()),
+            metadata: ObservationMetadata(focusedApp: front))
+    }
+
     public func tree() async -> ObservationUpdate? { await withoutPicture(configuration.snapshotQuery) }
 
     private func withoutPicture(_ query: AccessibilityQuery) async -> ObservationUpdate? {

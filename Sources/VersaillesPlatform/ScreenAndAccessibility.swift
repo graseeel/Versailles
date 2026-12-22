@@ -187,6 +187,10 @@ public protocol AccessibilityReader: Sendable {
     func frontmostApplication() async throws -> AppRef?
     /// Returns the frontmost application, telling Versailles itself apart from an unknown answer.
     func frontmostResolution() async throws -> FrontmostResolution
+    /// Where the window of `app` in front of all others is, from the system alone: nothing is asked of `app`. Nil when
+    /// another application's window is in front of it, or the system does not say; with `point`, also when the mouse would
+    /// reach something else there.
+    func windowInFront(of app: AppRef, at point: Point?) async -> Rect?
     /// Captures an accessibility snapshot matching a query.
     func snapshot(_ query: AccessibilityQuery) async throws -> AccessibilitySnapshot
     /// Returns the deepest known element at a global screen point.
@@ -240,6 +244,7 @@ public protocol AccessibilityReader: Sendable {
 
 extension AccessibilityReader {
     public func observesChanges(of app: AppRef) -> Bool? { nil }
+    public func windowInFront(of app: AppRef, at point: Point?) async -> Rect? { nil }
     public func observationInstallMilliseconds(of app: AppRef) -> Int? { nil }
 
     /// Default for readers that cannot recognize their own process: nil from `frontmostApplication()`

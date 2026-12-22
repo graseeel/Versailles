@@ -308,6 +308,7 @@ public actor SessionCoordinator {
             observationIsPartial = false
             noteSensitiveApplication(currentObservation)
             observationIsGlance = false
+            observationIsUnanswered = false
             observationIsControls = false
             observationLacksPicture = false
             rememberPlannedScreen(currentObservation)
@@ -325,6 +326,11 @@ public actor SessionCoordinator {
     /// `currentObservation` was read after a step of a request no model takes part in: whoever asks one of it takes the
     /// picture first (`takePictureIfMissing`).
     private var observationLacksPicture = false
+    /// `currentObservation` is what the system knows of a browser that did not answer the glance: no element of it can be
+    /// found again.
+    private var observationIsUnanswered = false
+    /// What the person would be told of the step that failed and had the request decided again, until something says it.
+    private var turnUntoldFailure: String?
     /// The page in front found carrying instructions aimed at the agent (`SuspiciousPagePolicy`): read from
     /// every observation, kept while that document is in front, across turns.
     private var suspiciousPage = SuspiciousPageGuard()
@@ -1606,11 +1612,38 @@ public actor SessionCoordinator {
         currentObservation = whole
     }
 
+    /// The glance; for a request that loses nothing by it, what the system knows when the browser takes too long to answer.
+    private func glance(for need: ScreenNeed) async -> (update: ObservationUpdate, isUnanswered: Bool)? {
+        guard need.goesOnUnanswered else { return await dependencies.observer.glance().map { ($0, false) } }
+        enum Answer: Sendable { case came(ObservationUpdate?), late }
+        let first = ObserverValueWaiter<Answer>()
+        let asking = Task { [observer = dependencies.observer] in
+            let update = await observer.glance()
+            first.complete(.came(update))
+            return update
+        }
+        let limit = Task { [timeSource] in
+            guard (try? await timeSource.sleep(timeSource.now().advanced(by: ScreenNeed.patience))) != nil else { return }
+            first.complete(.late)
+        }
+        defer { limit.cancel() }
+        let answer = await withTaskCancellationHandler { await first.wait() } onCancel: { first.complete(.came(nil)) }
+        if case let .came(update) = answer { return update.map { ($0, false) } }
+        // Nobody waits for it any more, and it holds nothing the next reading needs.
+        if let front = await dependencies.observer.frontNow(), ScreenlessRequest.isEnoughUnanswered(front.snapshot, for: need) {
+            asking.cancel()
+            return (front, true)
+        }
+        // The system does not know enough: the application's answer is waited for after all.
+        let update = await withTaskCancellationHandler { await asking.value } onCancel: { asking.cancel() }
+        return update.map { ($0, false) }
+    }
+
     /// Opening an application or an address, alone or as the first of two parts, the system's volume and media keys, a
     /// browser's own new tab and close tab, and going to another tab or part of the page: the application in front, its
     /// window and the focus are enough to judge them, and the tree is read only behind the step. Nil: the screen is read
     /// as usual.
-    private func glanceForNewRequest(_ transcript: Transcript) async -> ObservationUpdate? {
+    private func glanceForNewRequest(_ transcript: Transcript) async -> (update: ObservationUpdate, isUnanswered: Bool)? {
         guard let router = dependencies.router as? any ScreenlessRouting else { return nil }
         var context = RoutingContext(history: await currentTurnHistory(), sessionOpen: true)
         if PlayerControls.playsOrPauses(transcript) {
@@ -1620,18 +1653,18 @@ public actor SessionCoordinator {
         if case let .navigation(navigation) = need { turnNavigation = navigation }
         guard ![.wholeScreen, .controls, .tree].contains(need) else { return nil }
         let started = timeSource.now()
-        guard let glance = await dependencies.observer.glance(),
-              ScreenlessRequest.isEnough(glance.snapshot, for: need),
+        guard let glance = await glance(for: need),
+              glance.isUnanswered || ScreenlessRequest.isEnough(glance.update.snapshot, for: need),
               // A player in front is where the person listens: the screen is read, as for any other request.
               PlayByName.read(transcript, front: nil) == nil
-              || PlayByName.read(transcript, front: glance.snapshot.app, windowTitle: glance.snapshot.windowTitle) != nil
+              || PlayByName.read(transcript, front: glance.update.snapshot.app, windowTitle: glance.update.snapshot.windowTitle) != nil
         else {
             diagnose("glance used=no")
             return nil
         }
         // Where the request before this one leaves the screen changes nothing for this one.
         endVerification()
-        diagnose("glance used=yes ms=\(Int(started.duration(to: timeSource.now()) / .milliseconds(1)))")
+        diagnose("glance used=\(glance.isUnanswered ? "system" : "yes") ms=\(Int(started.duration(to: timeSource.now()) / .milliseconds(1)))")
         return glance
     }
 
@@ -1938,6 +1971,7 @@ public actor SessionCoordinator {
         turnOpenedApplication = nil
         turnSubject = nil
         turnNavigation = nil
+        turnUntoldFailure = nil
         turnCreatedItemApplication = createdItemApplication
         // M17: the request this turn serves is the one the question was about, answered now.
         let requestText = continuedQuestion?.request ?? transcript.text
@@ -1997,10 +2031,11 @@ public actor SessionCoordinator {
             if createdItemApplication == nil, turnConversation == nil,
                let glance = await glanceForNewRequest(transcript) {
                 try Task.checkCancellation()
-                initialObservation = glance
-                currentObservation = glance
+                initialObservation = glance.update
+                currentObservation = glance.update
                 observationIsPartial = true
                 observationIsGlance = true
+                observationIsUnanswered = glance.isUnanswered
                 await emitTiming(stage: .snapshotUpdated, detail: "glance")
             } else if createdItemApplication == nil, turnConversation == nil,
                       let read = await screenWithoutPicture(transcript) {
@@ -2126,9 +2161,17 @@ public actor SessionCoordinator {
                 executedSteps: &executedSteps,
                 generation: generation
             )
-            if let redecisionReason, let newObservation = currentObservation {
+            if let redecisionReason {
                 await transition(to: .thinking, detail: nil, expectedGeneration: generation)
-                _ = try await routeAndExecute(
+                if ActionExecutor.isCovered(redecisionReason), PlayerControls.need(of: transcript) != nil {
+                    try await uncoverPlayer(for: transcript, turnDeadline: turnDeadline, executedSteps: &executedSteps,
+                                            generation: generation)
+                }
+                guard let newObservation = currentObservation else {
+                    guard canContinueGeneration(generation) else { return }
+                    return await endWithUntoldFailure(generation: generation)
+                }
+                let stillRefused = try await routeAndExecute(
                     transcript: transcript,
                     turnID: turnID,
                     observation: newObservation,
@@ -2138,6 +2181,12 @@ public actor SessionCoordinator {
                     executedSteps: &executedSteps,
                     generation: generation
                 )
+                if stillRefused != nil {
+                    diagnose("player control still covered; asking the text model")
+                    await handOffToPlanner(
+                        transcript: transcript, turnDeadline: turnDeadline, executedSteps: &executedSteps,
+                        generation: generation, note: PlayerControls.coveredNote)
+                }
             }
         } catch is CancellationError {
             launchDetachedTeardownIfActive(generation: generation)
@@ -2220,6 +2269,10 @@ public actor SessionCoordinator {
             await emitTiming(stage: .routeDecided, detail: "ignore")
             // L-R7-2: recheck generation/expiry after the await before any effect.
             guard canContinueGeneration(generation) else { return nil }
+            if turnUntoldFailure != nil {
+                await endWithUntoldFailure(generation: generation)
+                return nil
+            }
             launchDetachedTeardownIfActive(generation: generation)
             await emitTiming(stage: .turnFinished, turnID: turnID, detail: "ignored")
             await transition(to: .idle, detail: nil, expectedGeneration: generation)
@@ -2233,6 +2286,7 @@ public actor SessionCoordinator {
                 turnDeadline: turnDeadline,
                 executedSteps: &executedSteps,
                 mayRedecide: redecisionReason == nil,
+                handsOff: redecisionReason != nil && PlayerControls.need(of: transcript) != nil,
                 generation: generation
             )
 
@@ -2245,6 +2299,7 @@ public actor SessionCoordinator {
                 turnDeadline: turnDeadline,
                 executedSteps: &executedSteps,
                 mayRedecide: redecisionReason == nil,
+                handsOff: redecisionReason != nil && PlayerControls.need(of: transcript) != nil,
                 generation: generation,
                 // Decision batch: the model chose the target from screen content, so the
                 // gate must see screen text/image in the prompt exactly like planner steps.
@@ -2272,7 +2327,48 @@ public actor SessionCoordinator {
         return nil
     }
 
-    /// Returns a reason when the request should be decided again (see `routeAndExecute`).
+    /// The request was to be decided again and cannot be: what failed is said, and the turn ends.
+    private func endWithUntoldFailure(generation: UInt64) async {
+        launchDetachedTeardownIfActive(generation: generation)
+        await presentFailure(turnUntoldFailure ?? SpokenMessages.targetChanged(), generation: generation)
+        guard canContinueGeneration(generation) else { return }
+        await emitTiming(stage: .turnFinished, detail: "failed")
+        await transition(to: .idle, detail: nil, expectedGeneration: generation)
+    }
+
+    /// Something was drawn over the control of the player (its video, a cover of hidden controls): the pointer goes over the
+    /// player and down to its bar, and the controls alone are read again.
+    private func uncoverPlayer(
+        for transcript: Transcript, turnDeadline: ContinuousClock.Instant, executedSteps: inout Int, generation: UInt64
+    ) async throws {
+        guard let covered = currentObservation, let player = PlayerControls.player(around: covered.snapshot) else { return }
+        for action in PlayerControls.reveal(over: player, in: covered.snapshot) {
+            guard case .continueTurn = await runSingleStep(
+                ActionStep(id: UUID(), action: action, origin: .fastPath,
+                           provenance: TurnRouterEngine.provenance(
+                               for: action, snapshot: covered.snapshot, snapshotGeneration: covered.generation)),
+                turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation, reobserveAfter: false)
+            else { return }
+        }
+        try Task.checkCancellation()
+        if let router = dependencies.router as? any ScreenlessRouting, let controls = await dependencies.observer.controlsNow(),
+           activeTurnGeneration == generation,
+           router.settles(transcript, on: controls.snapshot, context: RoutingContext(sessionOpen: true)) {
+            currentObservation = controls
+            observationIsPartial = true
+            observationIsControls = true
+            diagnose("player uncovered reading=controls")
+            return
+        }
+        let screen = try await reobserveForLoop(after: .wait(milliseconds: 0), picture: false)
+        guard activeTurnGeneration == generation else { return }
+        currentObservation = screen
+        observationLacksPicture = true
+        diagnose("player uncovered reading=tree")
+    }
+
+    /// Returns a reason when the request should be decided again (see `routeAndExecute`). `handsOff`: it already was, and
+    /// what is refused once more goes to the text model instead of ending here.
     private func executeBatchRoute(
         transcript: Transcript,
         steps: [ActionStep],
@@ -2280,6 +2376,7 @@ public actor SessionCoordinator {
         turnDeadline: ContinuousClock.Instant,
         executedSteps: inout Int,
         mayRedecide: Bool,
+        handsOff: Bool = false,
         generation: UInt64,
         screenTextInPrompt: Bool = false
     ) async -> String? {
@@ -2363,6 +2460,7 @@ public actor SessionCoordinator {
                 executedSteps: &executedSteps,
                 generation: generation,
                 screenTextInPrompt: screenTextInPrompt,
+                picture: false,
                 afterwards: AfterStep(after: step, next: index + 1 < steps.count ? steps[index + 1] : nil)
             )
             switch result {
@@ -2376,7 +2474,8 @@ public actor SessionCoordinator {
             case .stopTurnInterrupted:
                 launchDetachedTeardownIfActive(generation: generation)
                 return nil
-            case let .failure(reason, _, true, _) where mayRedecide && index == 0:
+            case let .failure(reason, userMessage, true, _) where (mayRedecide || handsOff) && index == 0:
+                turnUntoldFailure = userMessage
                 return reason
             case let .failure(_, userMessage, _, _):
                 launchDetachedTeardownIfActive(generation: generation)
@@ -2689,7 +2788,8 @@ public actor SessionCoordinator {
         // M8: a step was kept from writing into the item already open; the one new round for it is spent.
         var newItemRepairUsed = false
         // M13: what the person was told a failed step meant, while no step after it has worked.
-        var unrecoveredFailure: String?
+        // A step the request was decided again for already failed: `done` with nothing after it is no answer.
+        var unrecoveredFailure = turnUntoldFailure
         // The first answer may be a plan drafted while the person spoke, on a screen read before this one. Its
         // steps carry that screen's generation, and none runs before it holds on the screen in front.
         let routedGeneration = currentObservation?.generation
@@ -3504,6 +3604,10 @@ public actor SessionCoordinator {
         }
 
         guard !Task.isCancelled, activeTurnGeneration == generation else { return }
+        if let unrecoveredFailure {
+            turnUntoldFailure = unrecoveredFailure
+            return await endWithUntoldFailure(generation: generation)
+        }
         launchDetachedTeardownIfActive(generation: generation)
         await emitTiming(stage: .turnFinished, detail: "done")
         await transition(to: .idle, detail: nil, expectedGeneration: generation)
@@ -4004,7 +4108,7 @@ public actor SessionCoordinator {
         // Hand over the very element the gate evaluated; the executor acts on it or refuses.
         let executionResult = await dependencies.executor.executeStep(
             ExistingTextProtection.marked(step, request: currentRequestText),
-            approvedTarget: approvedTarget,
+            approvedTarget: scroll != nil && observationIsUnanswered ? nil : approvedTarget,
             approvedDropTarget: approvedDropTarget,
             approvedApplication: gateContext.focusedApp,
             openURLWith: urlApplication(for: step),

@@ -17,6 +17,7 @@ keys or subscriptions. It is written in Swift 6.
   microphone. When it is not, it turns the sound down instead while you hold the
   shortcut, or speak after calling its name (not with headphones). Settings ›
   Voice has a switch for turning it down, and your choice there always wins.
+  Names it keeps mishearing go in Settings › Voice › Words you use.
 - **Acts on the screen.** Opens and closes apps, clicks, types, scrolls and
   works through requests with several steps.
 - **Browser.** Opens sites by name, switches tabs, and searches YouTube, Google,

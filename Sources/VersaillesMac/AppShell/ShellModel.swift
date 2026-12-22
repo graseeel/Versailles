@@ -25,7 +25,7 @@ public final class ShellModel {
         consent: ClaudeCodeRiskConsent(defaults: defaults)
     )
     var claudeState: ClaudeCodeSubscriptionModel.State?
-    private let defaults: UserDefaults
+    let defaults: UserDefaults
     private let shortcut: GlobalShortcut
     private let runDemo: @MainActor (String) async -> CalculatorDemoResult
     private let onMute: @MainActor (Bool) -> Void

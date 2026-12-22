@@ -18,12 +18,28 @@ public struct PersonalWords: Equatable, Sendable, CustomStringConvertible, Custo
     public init(_ entries: [String] = []) {
         var seen: Set<String> = [], kept: [String] = []
         for entry in entries where kept.count < Self.maximumCount {
-            let word = entry.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-            guard word.contains(where: { $0.isLetter || $0.isNumber }), word.count <= Self.maximumLength else { continue }
-            let same = word.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: Locale(identifier: "en_US_POSIX"))
-            if seen.insert(same).inserted { kept.append(word) }
+            let word = Self.cleaned(entry)
+            guard Self.problem(with: word) == nil else { continue }
+            if seen.insert(Self.key(word)).inserted { kept.append(word) }
         }
         words = kept
+    }
+
+    enum Problem: Equatable, Sendable { case tooLong, noLetter }
+
+    static func cleaned(_ entry: String) -> String {
+        entry.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    /// Why a cleaned word cannot be in the list, if it cannot.
+    static func problem(with word: String) -> Problem? {
+        if !word.contains(where: { $0.isLetter || $0.isNumber }) { return .noLetter }
+        return word.count > maximumLength ? .tooLong : nil
+    }
+
+    /// Equal for two ways of writing the same word.
+    static func key(_ word: String) -> String {
+        word.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: Locale(identifier: "en_US_POSIX"))
     }
 
     public static func load(from defaults: UserDefaults = .standard) -> PersonalWords {

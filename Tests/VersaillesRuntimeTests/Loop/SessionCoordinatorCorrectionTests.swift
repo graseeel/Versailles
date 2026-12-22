@@ -167,6 +167,28 @@ struct SessionCoordinatorCorrectionTests {
         #expect(await harness.journal.entries().isEmpty)
     }
 
+    @Test("Typing does not wait for the highlight, and an interruption ends the drawing too")
+    func typingDoesNotWaitForTheHighlight() async {
+        let step = LoopTestFixtures.step(.typeText(text: "bolo", into: .element(ElementID(rawValue: "e1"))))
+        let router = FakeTurnRouter { _, _ in .local(steps: [step]) }
+        let latch = LoopLatch()
+        let executor = FakeStepExecutor { step in
+            await latch.enterAndWait()
+            return ActionExecutionResult(step: step, outcome: .success, duration: .zero)
+        }
+        let overlay = SlowHighlightOverlay()
+        let harness = makeCorrectionCoordinator(router: router, executor: executor, overlay: overlay)
+
+        let turn = Task { await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("digita bolo")) }
+        await overlay.waitUntilHighlightStarted()
+        // The highlight is still open: before, nothing got past it.
+        #expect(await waitUntil { await !executor.executedSteps.isEmpty })
+        await harness.coordinator.interrupt(source: .ui)
+        await latch.open()
+        await turn.value
+        #expect(await harness.coordinator.state != .acting)
+    }
+
     // MARK: F3/L2 — coordinator-owned confirmation expiry
 
     @Test("Non-cooperative overlay cannot delay confirmation expiration")

@@ -241,6 +241,10 @@ public protocol AccessibilityReader: Sendable {
     /// `approved`, an element this reader pinned (a sheet or a dialog is another window). Nil otherwise, and from
     /// readers that cannot tell (the default).
     func focusedElementBeside(_ approved: ScreenElement) async throws -> ScreenElement?
+    /// The element that has the keyboard focus now, pinned under an id of its own, when it is in the window `approved` was
+    /// read in. `approved` itself may be gone: this is for a page that puts another field in its place. Nil for a secure
+    /// or masked field, for a focus somewhere else, and from readers that cannot tell (the default).
+    func pinFocused(inWindowOf approved: ScreenElement) async throws -> ScreenElement?
     /// Whether `readWrittenField` can read at all; without it, nothing waits to read a field after writing.
     var readsWrittenFields: Bool { get }
 
@@ -272,6 +276,7 @@ extension AccessibilityReader {
     /// Default for readers that cannot read the focus alone.
     public func focusedElementNow(in app: AppRef) async throws -> ScreenElement? { nil }
     public func focusedElementBeside(_ approved: ScreenElement) async throws -> ScreenElement? { nil }
+    public func pinFocused(inWindowOf approved: ScreenElement) async throws -> ScreenElement? { nil }
 
     /// Default for readers that cannot read one element again.
     public var readsWrittenFields: Bool { false }

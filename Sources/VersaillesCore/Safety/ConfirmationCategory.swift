@@ -223,7 +223,8 @@ public enum ConfirmationCategoryPolicy {
         case .typeText, .setValue: break
         default: return false
         }
-        if step.replacesFieldText, field.value?.isEmpty == false { return true }
+        // A value that was not read may be there.
+        if step.replacesFieldText, field.value?.isEmpty != true { return true }
         let names = SafetyTextAnalysis.normalized([field.title, field.label, field.placeholder].compactMap { $0 }.joined(separator: " "))
         return SafetyTextAnalysis.containsAnyTerm(names, paymentFields)
     }

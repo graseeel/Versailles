@@ -637,7 +637,8 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
             messagingTimeout: axMessagingTimeout,
             timeBudget: AccessibilityTimeBudget(
                 limitNanoseconds: Self.writtenFieldReadNanoseconds, nowNanoseconds: nowNanoseconds
-            )
+            ),
+            requests: requests
         )
         let read = attributes.draftRead(element: entry.handle, id: element.id, parent: nil, depth: entry.recorded.depth)
         guard !read.incomplete else { throw VersaillesError.timeout }
@@ -681,21 +682,71 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
                 limitNanoseconds: Self.writtenFieldReadNanoseconds, nowNanoseconds: nowNanoseconds
             )
         )
-        // A sheet, a dialog, a popover or a menu over the window is somewhere else.
-        func window(of element: AXUIElement) -> AXUIElement? {
-            var current: AXUIElement? = element
-            for _ in 0..<60 {
-                guard let found = current else { return nil }
-                if let role = attributes.string(found, "AXRole"),
-                   ["AXWindow", "AXSheet", "AXDrawer", "AXPopover", "AXMenu"].contains(role) { return found }
-                current = attributes.element(found, "AXParent")
-            }
-            return nil
-        }
         guard let focused = readFocusedElement(applicationElement: application, attributes: attributes),
-              let mine = window(of: handle), let theirs = window(of: focused.handle), CFEqual(mine, theirs)
-        else { return nil }
+              let mine = Self.window(of: handle, attributes), let theirs = Self.window(of: focused.handle, attributes),
+              CFEqual(mine, theirs) else { return nil }
         return ScreenElement(draft: focused.draft, app: app)
+    }
+
+    /// What `element` is in. A sheet, a dialog, a popover or a menu over the window is somewhere else.
+    private static func window(of element: AXUIElement, _ attributes: AXAttributeReader) -> AXUIElement? {
+        var current: AXUIElement? = element
+        for _ in 0..<60 {
+            guard let found = current else { return nil }
+            if let role = attributes.string(found, "AXRole"),
+               ["AXWindow", "AXSheet", "AXDrawer", "AXPopover", "AXMenu"].contains(role) { return found }
+            current = attributes.element(found, "AXParent")
+        }
+        return nil
+    }
+
+    public func pinFocused(inWindowOf approved: ScreenElement) async throws -> ScreenElement? {
+        guard let app = approved.app, app.pid != ownProcessID, environment.isProcessTrusted() else { return nil }
+        typealias Entry = (handle: AXUIElement, window: AXUIElement?, screen: [ScreenElement], origin: ElementID)
+        let entry = state.read { value -> Entry? in
+            if let pinned = value.pinned.first(where: { $0.recorded.id == approved.id }) {
+                return (pinned.handle, pinned.window, pinned.screen, pinned.origin)
+            }
+            let isBeside = value.beside?.handles[approved.id] != nil
+            let handles = isBeside ? value.beside?.handles ?? [:] : value.handles
+            guard let screen = isBeside ? value.beside?.snapshot.elements : value.latestSnapshot?.elements,
+                  let handle = handles[approved.id] else { return nil }
+            let isWindow = ["AXWindow", "AXSheet"].contains(screen.first?.rawRole)
+            return (handle, isWindow ? screen.first.flatMap { handles[$0.id] } : nil, screen, approved.id)
+        }
+        guard let entry else { return nil }
+        let application = AXUIElementCreateApplication(app.pid)
+        applyMessagingTimeout(to: application)
+        let attributes = AXAttributeReader(
+            messagingTimeout: axMessagingTimeout,
+            timeBudget: AccessibilityTimeBudget(
+                limitNanoseconds: Self.writtenFieldReadNanoseconds, nowNanoseconds: nowNanoseconds
+            ),
+            requests: requests
+        )
+        // The window as it was read: a field that is gone has no parents to ask.
+        guard let focused = readFocusedElement(applicationElement: application, attributes: attributes),
+              !WrittenFieldReading.isSecure(rawRole: focused.draft.rawRole, subrole: focused.draft.subrole),
+              !WrittenFieldReading.isMasked(focused.draft.value),
+              let mine = entry.window ?? Self.window(of: entry.handle, attributes),
+              let theirs = Self.window(of: focused.handle, attributes), CFEqual(mine, theirs) else { return nil }
+        return state.withValue { value -> ScreenElement in
+            var pinned = ScreenElement(draft: focused.draft, app: app)
+            pinned.isFocused = true
+            // Asked again and again while a page moves its focus: the same field keeps its id, and pushes no other one out.
+            if let index = value.pinned.firstIndex(where: {
+                CFEqual($0.handle, focused.handle) && ElementIdentity.mismatch(approved: $0.recorded, live: pinned) == nil
+            }) {
+                pinned.id = value.pinned[index].recorded.id
+                value.pinned[index].recorded = pinned
+                return pinned
+            }
+            value.nextPinIndex += 1
+            pinned.id = ElementID(rawValue: "pin-\(value.nextPinIndex)")
+            value.pinned.append((pinned, focused.handle, entry.window, entry.screen, entry.origin))
+            if value.pinned.count > Self.maximumPinnedHandles { value.pinned.removeFirst() }
+            return pinned
+        }
     }
 
     /// This reader reads a field again after writing (N3).

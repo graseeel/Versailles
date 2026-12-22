@@ -310,6 +310,7 @@ public actor SessionCoordinator {
             observationIsGlance = false
             observationIsUnanswered = false
             observationIsControls = false
+            observationIsAfterTyping = nil
             observationLacksPicture = false
             rememberPlannedScreen(currentObservation)
             readForSuspiciousPage(currentObservation)
@@ -323,6 +324,9 @@ public actor SessionCoordinator {
     /// `currentObservation` is the controls alone (`screenWithoutPicture`): a step the gate does not allow on it is
     /// decided again on the whole screen.
     private var observationIsControls = false
+    /// `currentObservation` is the one the text was typed on, with the field as it was read back (`goOnInField`), after
+    /// this action: a step the gate does not allow on it is judged again on the whole screen.
+    private var observationIsAfterTyping: Action?
     /// `currentObservation` was read after a step of a request no model takes part in: whoever asks one of it takes the
     /// picture first (`takePictureIfMissing`).
     private var observationLacksPicture = false
@@ -348,6 +352,8 @@ public actor SessionCoordinator {
     /// The listening for "pare" that an answer with the shortcut held closed, to open again after it.
     private var stopListeningPaused: (transcript: Transcript, generation: UInt64)?
     private var isExecutingStep = false
+    /// The last of what is drawn for a step while it already runs (`drawBehind`).
+    private var drawing: Task<Void, Never>?
     private var finishedTurnIDs: Set<UUID> = []
     private var expiredTurnGenerations: Set<UInt64> = []
     /// Generation already interrupted by `interrupt(source:)`. Set synchronously in the same
@@ -963,6 +969,7 @@ public actor SessionCoordinator {
     /// The first Esc while a request runs (thinking or acting): the pill says, for the Esc×2 window, that a second
     /// Esc stops it, then gets its own words back unless the state moved on meanwhile.
     private func showEscapeAgainHint() async {
+        await drawing?.value
         guard activeTurnTask != nil, state == .thinking || state == .acting else { return }
         let hintState = state
         let sequence = stateSequence
@@ -980,6 +987,7 @@ public actor SessionCoordinator {
     }
 
     private func endEscapeAgainHint(state hintState: AgentState, sequence: UInt64, previous: String?) async {
+        await drawing?.value
         guard state == hintState, stateSequence == sequence else { return }
         await dependencies.overlay.show(state: hintState, detail: previous)
     }
@@ -3995,6 +4003,21 @@ public actor SessionCoordinator {
                 screenTextInPrompt: screenTextInPrompt, reobserveAfter: reobserveAfter, picture: picture, afterwards: afterwards, next: next)
         }
 
+        // So may the screen from before the typing: Return names no element, so it is judged again on what is there now.
+        if let typed = observationIsAfterTyping, !Self.isAllow(decision) {
+            diagnose("return held; reading the screen")
+            guard let whole = try? await reobserveForLoop(after: typed, picture: false) else {
+                guard !Task.isCancelled, activeTurnGeneration == generation else { return .stopTurnInterrupted }
+                return .failure(reason: "screen not read", userMessage: "Não consegui observar a tela.")
+            }
+            guard !Task.isCancelled, activeTurnGeneration == generation else { return .stopTurnInterrupted }
+            currentObservation = whole
+            observationLacksPicture = true
+            return await runSingleStep(
+                step, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation,
+                screenTextInPrompt: screenTextInPrompt, reobserveAfter: reobserveAfter, picture: picture, afterwards: afterwards, next: next)
+        }
+
         // The controls alone may only let a step go, too. Another reading numbers its elements anew, so the request is
         // decided again on it.
         if observationIsControls, !Self.isAllow(decision) {
@@ -4083,10 +4106,17 @@ public actor SessionCoordinator {
         } else {
             detail = ActionJournal.sanitizedActionLine(for: step.action)
         }
-        await transition(to: .acting, detail: detail, expectedGeneration: generation)
+        // Typing does not wait for what is drawn, which protects nothing: the field is checked again before every key.
+        let drawsBehind = if case .typeText = step.action { true } else { false }
+        await transition(to: .acting, detail: detail, expectedGeneration: generation, drawsBehind: drawsBehind)
 
         if let frame = scroll?.visible ?? resolvedElement?.frame {
-            await dependencies.overlay.highlight(frame, style: configuration.highlightStyle)
+            let (overlay, style) = (dependencies.overlay, configuration.highlightStyle)
+            if drawsBehind {
+                drawBehind { await overlay.highlight(frame, style: style) }
+            } else {
+                await overlay.highlight(frame, style: style)
+            }
         } else if let point = Self.directPoint(for: step.action) {
             await dependencies.overlay.showPointerIntent(at: point)
         }
@@ -4168,6 +4198,18 @@ public actor SessionCoordinator {
                                                generation: generation) {
                     return flow
                 }
+            case .goOnInField:
+                if let field = executionResult.writtenField, let typedOn = currentObservation {
+                    currentObservation = typedOn.typed(into: field, insteadOf: resolvedElement?.id)
+                    observationIsPartial = true
+                    observationIsAfterTyping = step.action
+                    return .continueTurn
+                }
+            case .verifyBehind where executionResult.writtenField != nil && observationIsControls:
+                // The text read back is the proof. The next request reads the screen for itself.
+                endVerification()
+                currentObservation = nil
+                return .continueTurn
             case .verifyBehind:
                 verifyBehind(step.action, generation: generation)
                 return .continueTurn
@@ -4480,6 +4522,8 @@ public actor SessionCoordinator {
         if let document = suspiciousPage.needsFullReading,
            let scanner = dependencies.observer as? any PageInstructionScanning,
            let snapshot = currentObservation?.snapshot {
+            let started = timeSource.now()
+            defer { diagnose("page sweep waited ms=\(Int(started.duration(to: timeSource.now()) / .milliseconds(1)))") }
             switch await Self.boundedFullReading(scanner, snapshot: snapshot, limit: Self.fullPageReadingWait) {
             case .late:
                 // The next step on this document asks again (the reading goes on in the observer).
@@ -5519,7 +5563,8 @@ public actor SessionCoordinator {
     private func transition(
         to newState: AgentState,
         detail: String?,
-        expectedGeneration: UInt64? = nil
+        expectedGeneration: UInt64? = nil,
+        drawsBehind: Bool = false
     ) async {
         if let expectedGeneration, activeTurnGeneration != expectedGeneration {
             return
@@ -5533,10 +5578,27 @@ public actor SessionCoordinator {
         stateSequence &+= 1
         let sequence = stateSequence
         await dependencies.eventBus.publish(.stateChanged(newState))
+        if newState == .interrupted { drawing?.cancel() }
+        if !drawsBehind { await drawing?.value }
         // Only push overlay update if a newer state transition did not supersede this one.
         if stateSequence == sequence {
             lastOverlayDetail = detail
-            await dependencies.overlay.show(state: newState, detail: detail)
+            let overlay = dependencies.overlay
+            if drawsBehind {
+                drawBehind { await overlay.show(state: newState, detail: detail) }
+            } else {
+                await overlay.show(state: newState, detail: detail)
+            }
+        }
+    }
+
+    /// Draws after everything already being drawn, without anybody waiting. Whatever goes on the pill later waits for
+    /// `drawing` first, so nothing old is ever put over it.
+    private func drawBehind(_ draw: @escaping @Sendable () async -> Void) {
+        let before = drawing
+        drawing = Task {
+            await withTaskCancellationHandler { await before?.value } onCancel: { before?.cancel() }
+            await draw()
         }
     }
 
@@ -5545,6 +5607,7 @@ public actor SessionCoordinator {
     /// Thinking, with `detail` in the pill (the new try after a late answer). Same reason as `showActing`: while the
     /// turn already thinks, `transition` would not reach the pill.
     private func showThinking(detail: String, expectedGeneration: UInt64) async {
+        await drawing?.value
         guard activeTurnGeneration == expectedGeneration else { return }
         guard state == .thinking else {
             await transition(to: .thinking, detail: detail, expectedGeneration: expectedGeneration)
@@ -5556,6 +5619,7 @@ public actor SessionCoordinator {
     }
 
     private func showActing(detail: String, expectedGeneration: UInt64) async {
+        await drawing?.value
         guard activeTurnGeneration == expectedGeneration else { return }
         guard state == .acting else {
             await transition(to: .acting, detail: detail, expectedGeneration: expectedGeneration)
@@ -5608,6 +5672,7 @@ public actor SessionCoordinator {
         activeTurnTask = nil
         resolvePendingConfirmation(.cancelled)
         task?.cancel()
+        drawing?.cancel()
         if let task {
             await task.value
         }
@@ -5617,12 +5682,14 @@ public actor SessionCoordinator {
     @discardableResult
     private func showAnswer(_ answer: PlannerAnswer, isComplete: Bool, generation: UInt64) async -> String? {
         let text = AnswerText.visible(answer.text, isComplete: isComplete)
+        await drawing?.value
         guard !text.isEmpty, canContinueGeneration(generation) else { return nil }
         await dependencies.overlay.showAnswer(text, isComplete: isComplete)
         return text
     }
 
     private func presentFailure(_ message: String, generation: UInt64) async {
+        await drawing?.value
         guard canContinueGeneration(generation) else { return }
         await dependencies.overlay.show(state: .error, detail: message)
         await speakReply(message, generation: generation)
@@ -5633,6 +5700,7 @@ public actor SessionCoordinator {
     private func presentNotice(
         _ message: String, generation: UInt64, state shown: AgentState = .interrupted, speak: Bool = true
     ) async {
+        await drawing?.value
         guard canContinueGeneration(generation) else { return }
         await dependencies.overlay.show(state: shown, detail: message)
         if speak { await speakReply(message, generation: generation) }

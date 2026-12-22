@@ -151,7 +151,7 @@ struct FieldTypingLoopTests {
 
     /// A video may say it: what the person filled in, and whom and how much they pay, do not change without a question.
     @Test(arguments: [("Valor", "10,00", true), ("Valor", "", true), ("Chave Pix", "", true), ("Seu lance", nil, true),
-                      ("Assunto", "Contrato de aluguel", true), ("Assunto", "", false), ("Pesquisar", "receita velha", false)] as [(String, String?, Bool)])
+                      ("Assunto", "Contrato de aluguel", true), ("Assunto", nil, true), ("Assunto", "", false), ("Pesquisar", "receita velha", false)] as [(String, String?, Bool)])
     func overSoundWhatWasFilledInWaits(label: String, held: String?, waits: Bool) async {
         let field = Self.field("f", label, value: held)
         var step = LoopTestFixtures.step(Self.type("500", "f"), origin: .fastPath)

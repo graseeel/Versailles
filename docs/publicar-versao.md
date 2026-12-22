@@ -56,6 +56,13 @@ segurança. O `scripts/release.sh` não publica nada: a publicação é o últim
    scripts/release.sh --version 0.1.0
    ```
 
+   Para o app oferecer "Enviar" em "Relatar falha", passe também o endereço do serviço que
+   recebe os relatos (veja `relay/PUBLICAR.md`). Sem ele, o app só copia ou salva o relatório:
+
+   ```sh
+   VERSAILLES_REPORT_URL="https://<endereço>" scripts/release.sh --version 0.1.1
+   ```
+
    Os arquivos ficam em `~/.versailles-build/release/dist/` (`.dmg` e `.dmg.sha256`).
    Outra pasta: `VERSAILLES_RELEASE_DIR`.
 5. **Teste como quem baixou**, de preferência em outro Mac ou em um usuário novo. Baixe o

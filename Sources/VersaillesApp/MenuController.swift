@@ -8,7 +8,7 @@ import VersaillesRuntime
 
 @MainActor
 final class MenuController: NSObject, NSApplicationDelegate {
-    private let reports = FailureReportWindow(endpoint: nil)
+    private let reports = FailureReportWindow(endpoint: FailureReportWindow.configuredEndpoint())
     private let idleDemo = CommandLine.arguments.contains("--demo-idle")
     private var once: Bool { idleDemo || CommandLine.arguments.contains("--demo") }
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)

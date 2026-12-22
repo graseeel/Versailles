@@ -44,6 +44,21 @@ struct FailureReportingModelTests {
         #expect(await model.store.existingLogFileURLs().isEmpty)
     }
 
+    @Test func packagedAddressDecidesWhetherSendingExists() {
+        func endpoint(_ value: Any?) -> URL? {
+            FailureReportWindow.configuredEndpoint(in: value.map { ["VersaillesReportURL": $0] } ?? [:])
+        }
+        #expect(endpoint("https://reports.example.com/") == URL(string: "https://reports.example.com/"))
+        #expect(endpoint(nil) == nil)
+        #expect(FailureReportWindow.configuredEndpoint(in: nil) == nil)
+        let invalid: [Any] = [
+            "", " ", "reports.example.com", "https://", "http://reports.example.com", "http://localhost:3000",
+            "https://user:password@reports.example.com", "https://reports.example.com/?key=1",
+            "https://reports.example.com/#top", "https://reports example.com", "file:///tmp/report", 42,
+        ]
+        for value in invalid { #expect(endpoint(value) == nil, "\(value)") }
+    }
+
     @Test func onlyConfiguredHTTPSAllowsSending() {
         #expect(FailureDraft.sender(endpoint: nil) == nil)
         #expect(FailureDraft.sender(endpoint: URL(string: "http://example.com")) == nil)

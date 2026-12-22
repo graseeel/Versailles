@@ -77,7 +77,7 @@ struct PauseDraftSecondTests {
         await session.observer.setObservation(update([button], 1))
         await session.coordinator.beginPanelSpeech(handsOverPartials: true)
         await session.coordinator.speculate(partial: first.spoken("arquiva a nota da ana"))
-        #expect(await waitUntil(timeout: .seconds(3)) { session.generator.starts == 1 })
+        #expect(await waitUntil { session.generator.starts == 1 })
         await session.coordinator.runTurn(transcript: first.spoken("Arquiva a nota da Ana\(joint)\(ending).", final: true))
         #expect(await session.verbs.isEmpty, "\(session.log.events.map(\.logLine))")
     }
@@ -100,7 +100,7 @@ struct PauseDraftSecondTests {
         for (index, words) in ["organiza os compromissos", "organiza os compromissos de amanhã", "organiza os compromissos de amanhã cedo"].enumerated() {
             await session.coordinator.speculate(partial: first.spoken(words))
             // At most two drafts per speech.
-            #expect(await waitUntil(timeout: .seconds(3)) { session.generator.starts == min(index + 1, 2) })
+            #expect(await waitUntil { session.generator.starts == min(index + 1, 2) })
         }
         await session.observer.setObservation(update([S.element("n", .staticText, "AXStaticText", value: "1", y: 0), button], 2))
         await session.coordinator.runTurn(transcript: first.spoken("Organiza os compromissos de amanhã cedo.", final: true))
@@ -124,6 +124,7 @@ struct PauseDraftSecondTests {
             await session.coordinator.speculate(partial: partial)
             try? await Task.sleep(for: .seconds(1))
         }
+        #expect(await waitUntil { session.generator.starts >= 1 }, "the draft started")
         await session.coordinator.runTurn(transcript: first.spoken("Arquiva a fatura de dezembro que chegou hoje.", final: true))
         print("REALTIME pause=\(pause) calls=\(session.generator.starts) \(session.log.events.map(\.logLine))")
         #expect(session.log.events.contains { if case .reused = $0 { true } else { false } })

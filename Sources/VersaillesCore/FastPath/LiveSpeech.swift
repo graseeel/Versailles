@@ -223,6 +223,11 @@ public struct LiveSpeechSegmenter: Sendable {
                !Self.isObject(words, at: index, clauseStart: clauseStart) {
                 return (index, index)
             }
+            // "abre o Safari e não rola pra baixo": after a "não" the verb starts nothing of its own.
+            if DeniedOrder.opens(transcript.tokens, at: index - 1) {
+                index += 1
+                continue
+            }
             // "vai pro x.com rola…": the "com" of an address is no preposition.
             if bareAllowed, index - clauseStart >= minimumLength,
                !Self.nounMarkers.contains(words[index - 1]) || transcript.continuesAddress(index - 1),

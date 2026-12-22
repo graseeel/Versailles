@@ -1986,6 +1986,8 @@ public actor SessionCoordinator {
         var lastFailureMessage: String?
         // Why the planner said the request cannot be done; shown on the pill.
         var cannotReason: String?
+        // The whole answer to a question, once its line closed.
+        var finalAnswer: PlannerAnswer?
         // Hard ceiling on `continuePlanner` calls per turn (brief R4): at most `maxSteps + 1`.
         // The clock alone is not a bound — an empty immediate stream spins the loop until the
         // deadline (probe S5: 277,826 calls in ~700 ms).
@@ -2113,11 +2115,22 @@ public actor SessionCoordinator {
                     case .control(.cannot):
                         replyFromModel = true
                         replyVerbs.append("cannot")
+                    case let .control(.answer(answer)):
+                        replyFromModel = true
+                        replyVerbs.append("answer")
+                        replyCharacters += answer.text.count
                     case .lineError:
                         replyFromModel = true
                         replyVerbs.append("invalid")
-                    case .action:
+                    case .action, .answering:
                         break
+                    }
+
+                    if case let .answering(answer) = plannedStep {
+                        // A step refused on the way is what the person will be told: no answer is begun over it.
+                        guard untoldRefusal == nil, unreadableLines.isEmpty else { continue }
+                        await showAnswer(answer, isComplete: false, generation: generation)
+                        continue
                     }
 
                     if case let .lineError(lineError) = plannedStep {
@@ -2146,8 +2159,8 @@ public actor SessionCoordinator {
                         case .control(.done):
                             heldAfterUnreadable.append(plannedStep)
                             break reading
-                        case .control, .lineError:
-                            // `ask` and `cannot` end the turn with words of their own, as before.
+                        case .control, .lineError, .answering:
+                            // `ask`, `answer` and `cannot` end the turn with words of their own, as before.
                             heldAfterUnreadable.removeAll()
                             unreadableLines.removeAll()
                         }
@@ -2180,7 +2193,12 @@ public actor SessionCoordinator {
                         cannotReason = Self.visiblePlannerReason(reason)
                         break
 
-                    case .lineError:
+                    case let .control(.answer(answer)):
+                        sawTerminal = true
+                        finalAnswer = answer
+                        break
+
+                    case .lineError, .answering:
                         // Handled above (M8); never reached.
                         continue
 
@@ -2561,6 +2579,22 @@ public actor SessionCoordinator {
                 await presentFailure(untoldRefusal ?? cannotReason, generation: generation)
                 guard canContinueGeneration(generation) else { return }
                 await emitTiming(stage: .turnFinished, detail: "cannot")
+                await transition(to: .idle, detail: nil, expectedGeneration: generation)
+                return
+            }
+
+            if sawTerminal, let finalAnswer {
+                launchDetachedTeardownIfActive(generation: generation)
+                if let untoldRefusal {
+                    await presentFailure(untoldRefusal, generation: generation)
+                } else if let shown = await showAnswer(finalAnswer, isComplete: true, generation: generation) {
+                    await speakReply(shown, generation: generation)
+                } else {
+                    // Nothing in it could be shown.
+                    await presentFailure(SpokenMessages.plannerGaveNoAction(), generation: generation)
+                }
+                guard canContinueGeneration(generation) else { return }
+                await emitTiming(stage: .turnFinished, detail: untoldRefusal == nil ? "answered" : "failed")
                 await transition(to: .idle, detail: nil, expectedGeneration: generation)
                 return
             }
@@ -4585,6 +4619,15 @@ public actor SessionCoordinator {
         if let task {
             await task.value
         }
+    }
+
+    /// Writes the answer on the pill; returns what was shown, nil when there was nothing to show (yet).
+    @discardableResult
+    private func showAnswer(_ answer: PlannerAnswer, isComplete: Bool, generation: UInt64) async -> String? {
+        let text = AnswerText.visible(answer.text, isComplete: isComplete)
+        guard !text.isEmpty, canContinueGeneration(generation) else { return nil }
+        await dependencies.overlay.showAnswer(text, isComplete: isComplete)
+        return text
     }
 
     private func presentFailure(_ message: String, generation: UInt64) async {

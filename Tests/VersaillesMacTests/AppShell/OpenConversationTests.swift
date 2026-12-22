@@ -87,6 +87,10 @@ struct OpenConversationTests {
         var taken = 0
         var released = 0
         var front = "com.apple.Safari"
+        /// The pill shown again, the session's pill sent away, and the listening pill hidden for an answer.
+        var shown = 0
+        var yielded = 0
+        var hidden = 0
     }
 
     private struct Fixture {
@@ -107,7 +111,8 @@ struct OpenConversationTests {
                 watchdogSleep: { try await clock.sleep($0) },
                 present: {}, dismiss: {}, announce: { _ in },
                 releaseFocus: { [keyboard] in keyboard.released += 1 },
-                presentForVoice: {}, focusForTyping: { [keyboard] in keyboard.taken += 1 },
+                presentForVoice: { [keyboard] in keyboard.shown += 1 }, focusForTyping: { [keyboard] in keyboard.taken += 1 },
+                sessionPillYields: { [keyboard] in keyboard.yielded += 1 }, hideForAnswer: { [keyboard] in keyboard.hidden += 1 },
                 frontmostApplication: { [keyboard] in keyboard.front })
             let fastPath = RoutingServices(registry: ProviderRegistry(),
                                            applications: InstalledAppsCatalog(initialApps: [])).fastPath
@@ -352,6 +357,48 @@ struct OpenConversationTests {
         await settle()
         #expect(f.model.phase == .typing)
         #expect(await f.coordinator.turns.isEmpty)
+        await f.controller.shutdown()
+    }
+
+    /// The answer has the listening pill's place until it was read; the conversation goes on meanwhile.
+    @Test func anAnswerTakesThePlaceAndTheNextWordsTakeItBack() async {
+        let f = Fixture()
+        f.controller.open()
+        await wait { await f.voice.starts == 1 }
+        await f.coordinator.hold()
+        f.say("Qual é a capital da Austrália?")
+        await wait { await f.coordinator.turns.count == 1 }
+        #expect(f.controller.answerTakesThePlace() && f.controller.answerTakesThePlace())
+        #expect(f.keyboard.hidden == 1)
+        let (shown, yielded) = (f.keyboard.shown, f.keyboard.yielded)
+        await f.coordinator.interrupt()
+        await settle()
+        #expect(f.keyboard.shown == shown && f.keyboard.yielded == yielded, "the end of the request leaves the answer there")
+        #expect(f.model.liveNote == MentionPanelStrings.speakNow() && f.model.heard.isEmpty)
+
+        f.say("E da", final: false)
+        await wait { f.keyboard.shown == shown + 1 }
+        #expect(f.keyboard.yielded == yielded + 1 && f.model.heard == "E da")
+        f.controller.answerLeft()
+        #expect(f.keyboard.shown == shown + 1)
+        await f.controller.shutdown()
+    }
+
+    @Test func anAnswerReadToTheEndBringsTheListeningPillBack() async {
+        let f = Fixture()
+        f.controller.open()
+        await wait { await f.voice.starts == 1 }
+        #expect(f.controller.answerTakesThePlace())
+        let shown = f.keyboard.shown
+        f.controller.answerLeft()
+        #expect(f.keyboard.shown == shown + 1)
+        await f.controller.shutdown()
+    }
+
+    @Test func heldTheListeningPillKeepsThePlace() async {
+        let f = Fixture(conversation: false)
+        f.controller.open(hold: true)
+        #expect(!f.controller.answerTakesThePlace() && f.keyboard.hidden == 0)
         await f.controller.shutdown()
     }
 }

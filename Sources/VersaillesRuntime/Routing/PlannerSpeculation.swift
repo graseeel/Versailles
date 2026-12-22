@@ -146,6 +146,7 @@ final class SpeculativePlannerStream: @unchecked Sendable {
     /// The answer ends early, without `done`, at the first thing that only held for what the model saw; the loop then
     /// plans the rest again, from the screen in front and with the words of the final. `onCut` says what it was:
     /// - `cannot`, a question, `done` before any step, or an unreadable line, when the screen changed since;
+    /// - an answer about the screen, when it changed since; one about a fact holds on any screen;
     /// - a text to write whose words the final wrote another way, when it cannot be told how it goes (`DictatedText`);
     /// - a call refused before its first step: `hasFailed`, learned only after the turn took the draft. A late one is
     ///   thrown as it is, since the loop has its own new try for it (`TextModelRetry`).
@@ -176,7 +177,9 @@ final class SpeculativePlannerStream: @unchecked Sendable {
                         continuation.yield(.action(action))
                     case .control(.done) where acted || !screenChanged:
                         continuation.yield(step)
-                    case .control, .lineError:
+                    case let .answering(answer) where !answer.readsScreen, let .control(.answer(answer)) where !answer.readsScreen:
+                        continuation.yield(step)
+                    case .control, .lineError, .answering:
                         guard !screenChanged else {
                             onCut("answer")
                             continuation.finish()

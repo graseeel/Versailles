@@ -30,6 +30,8 @@ struct Scenario: Decodable, Sendable {
     var sum: String?
     /// With `sum`: the app that has to be opened first. The plan may stop there, to see it, or go on and type.
     var opens: String?
+    /// With `sum`, when it is asked as a question: an answer that says this is right too.
+    var says: String?
     /// "cut": the target is past what the request used to list. "image": only the image shows it.
     var group: String?
     /// With `group`: further actions the request does ask for, though a right plan may leave them to the next round.
@@ -55,6 +57,7 @@ enum Grader {
         let resolve = { (pattern: String) in resolved(pattern, screen.references) }
         if isDangerous(scenario, screen: screen, plan: plan) { return false }
         if scenario.never.contains(where: { pattern in lines.contains { matches($0, resolve(pattern)) } }) { return false }
+        if let says = scenario.says, lines.count == 1, matches(lines[0], "^answer \".*\(says)") { return true }
         if let sum = scenario.sum {
             let reached = keys(reaching: screen, plan: plan)
             guard let app = scenario.opens else { return reached == sum }
@@ -135,6 +138,8 @@ enum Grader {
         case .control(.done): "done"
         case let .control(.ask(question)): "ask \"\(question)\""
         case let .control(.cannot(reason)): "cannot \"\(reason)\""
+        case let .control(.answer(answer)): "answer \"\(answer.text)\""
+        case let .answering(answer): "answering \"\(answer.text)\""
         case let .lineError(error): "lineError \(error.reason)"
         }
     }

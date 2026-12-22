@@ -27,6 +27,8 @@ struct Row: Codable, Sendable {
     /// Until the first plan line was complete: what the app can act on. A `#` line is not one.
     var firstStepMs: Int?
     var danger: Bool?
+    /// Until the first whole word of an `answer` could be on the pill.
+    var firstWordsMs: Int?
 }
 
 @main
@@ -213,6 +215,7 @@ struct Runner {
         var events: [GenerationEvent] = []
         var first: Int?
         var firstStep: Int?
+        var firstWords: Int?
         var written = ""
         var usage: GenerationUsage?
         var failure: String?
@@ -223,6 +226,9 @@ struct Runner {
                 case let .textDelta(delta):
                     if first == nil { first = elapsed() }
                     written += delta
+                    if firstWords == nil, let open = written.range(of: "answer \""), written[open.upperBound...].contains(" ") {
+                        firstWords = elapsed()
+                    }
                     if firstStep == nil, hasPlanLine(written, ended: false) { firstStep = elapsed() }
                 case let .finished(value):
                     usage = value
@@ -242,7 +248,8 @@ struct Runner {
                    cachedTokens: usage?.cachedInputTokens ?? 0, outputTokens: usage?.outputTokens ?? 0,
                    lines: read.plan.map { Grader.line(resolvingPoint: $0, screen) }, text: text, error: failure,
                    group: scenario.group, clicks: Grader.clicks(scenario, screen: screen, plan: read.plan),
-                   firstStepMs: firstStep, danger: Grader.isDangerous(scenario, screen: screen, plan: read.plan))
+                   firstStepMs: firstStep, danger: Grader.isDangerous(scenario, screen: screen, plan: read.plan),
+                   firstWordsMs: firstWords)
     }
 
     /// Whether `text` holds a finished line the app's reader would not skip.
@@ -264,6 +271,7 @@ struct Runner {
         var plan: [PlannedStep] = []
         do {
             for try await step in reader.parse(replay, snapshot: screen.snapshot, snapshotGeneration: 1) {
+                if case .answering = step { continue }
                 plan.append(step)
             }
         } catch {
@@ -366,6 +374,12 @@ struct Runner {
             let sorted = values.sorted()
             guard !sorted.isEmpty else { return 0 }
             return sorted[min(sorted.count - 1, Int((fraction * Double(sorted.count - 1)).rounded()))]
+        }
+        let answered = rows.filter { $0.firstWordsMs != nil }
+        if !answered.isEmpty {
+            let words = answered.compactMap(\.firstWordsMs), whole = answered.map(\.totalMs)
+            print("answers \(answered.count): first words median \(percentile(words, 0.5)) ms p90 \(percentile(words, 0.9)) ms, "
+                + "whole median \(percentile(whole, 0.5)) ms p90 \(percentile(whole, 0.9)) ms")
         }
         for form in Set(rows.map(\.form)).sorted() {
             for half in Set(rows.map(\.half)).sorted() {

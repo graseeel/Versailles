@@ -10,6 +10,21 @@ public enum PlannerControl: Hashable, Sendable {
     case ask(String)
     /// The request cannot be done on this computer; the reason is shown to the person as is.
     case cannot(String)
+    /// The request was a question, and this is the answer: words for the person, never an instruction.
+    case answer(PlannerAnswer)
+}
+
+/// The words that answer a question.
+public struct PlannerAnswer: Hashable, Sendable {
+    public var text: String
+    /// Whether it may say something the screen showed. False only when the model noted, before it, that this is a fact
+    /// that does not change: such an answer holds on any screen.
+    public var readsScreen: Bool
+
+    public init(text: String, readsScreen: Bool = true) {
+        self.text = text
+        self.readsScreen = readsScreen
+    }
 }
 
 /// A recoverable error produced for one invalid planner output line.
@@ -33,8 +48,10 @@ public enum PlannedStep: Hashable, Sendable {
     /// A valid canonical action, always originated by the planner and carrying snapshot
     /// provenance in `ActionStep.provenance`.
     case action(ActionStep)
-    /// A terminal planner control (`done`, `ask` or `cannot`).
+    /// A terminal planner control (`done`, `ask`, `cannot` or `answer`).
     case control(PlannerControl)
+    /// The answer so far, while its line is still being written. The whole one follows as `.control(.answer)`.
+    case answering(PlannerAnswer)
     /// A single invalid line. Consecutive line errors can still abort the stream.
     case lineError(PlannerLineError)
 
@@ -327,6 +344,10 @@ struct PlannerStreamCore {
     /// an unreadable answer, not an empty one.
     private var unansweredCommentary: String?
     private(set) var isTerminal = false
+    /// The note said "fact": what is answered does not come from the screen.
+    private var notedFact = false
+    /// The part of the open answer already handed over.
+    private var answeredSoFar = ""
 
     init(
         snapshot: AccessibilitySnapshot,
@@ -374,7 +395,52 @@ struct PlannerStreamCore {
 
         buffer.append(contentsOf: bytes)
         drainAvailableLines(final: false, into: &batch)
+        if batch.failure == nil, !batch.isTerminal { readOpenAnswer(into: &batch) }
         return batch
+    }
+
+    /// The answer is shown while the model writes it, so its line is read before it ends.
+    private mutating func readOpenAnswer(into batch: inout PlannerParseBatch) {
+        // Looked at in bytes first: a long text to type also comes in pieces, and is not read again at each one.
+        let start = openQuotedLines.first.map { Array($0.utf8.prefix(6)) }
+            ?? Array(buffer[drainOffset...].drop { $0 == 0x20 || $0 == 0x09 }.prefix(6))
+        guard start.count == 6, String(decoding: start, as: UTF8.self).lowercased() == "answer" else { return }
+        var written = String(decoding: buffer[drainOffset...], as: UTF8.self)
+        // A character cut in the middle, between two pieces of the stream, waits for the rest of it.
+        while written.last == "\u{FFFD}" { written.removeLast() }
+        let line = (openQuotedLines + [written]).joined(separator: "\n")
+        guard let text = Self.answerText(in: line.trimmingCharacters(in: .whitespacesAndNewlines), isWhole: false),
+              !text.isEmpty, text != answeredSoFar else { return }
+        answeredSoFar = text
+        batch.steps.append(.answering(PlannerAnswer(text: text, readsScreen: !notedFact)))
+    }
+
+    /// The text of an `answer "…"` line; nil for any other line. Read with more patience than a text to type: a quote
+    /// inside it, or one that never closed, costs nothing, since the words are only shown.
+    static func answerText(in line: String, isWhole: Bool) -> String? {
+        guard line.lowercased().hasPrefix("answer"), let quote = line.firstIndex(of: "\""),
+              line[line.index(line.startIndex, offsetBy: 6)..<quote].allSatisfy(\.isWhitespace) else { return nil }
+        var written = line[line.index(after: quote)...]
+        if isWhole {
+            if let last = written.lastIndex(of: "\"") { written = written[..<last] }
+        } else if written.last == "\"" {
+            written.removeLast()
+        }
+        var text = "", escaping = false
+        for character in written {
+            if escaping {
+                switch character {
+                case "n", "t", "r": text.append(" ")
+                default: text.append(character)
+                }
+                escaping = false
+            } else if character == "\\" {
+                escaping = true
+            } else {
+                text.append(character)
+            }
+        }
+        return text
     }
 
     mutating func finish() -> PlannerParseBatch {
@@ -537,9 +603,9 @@ struct PlannerStreamCore {
     }
 
     /// Commands whose quoted text may hold line breaks: what is written, and what is said.
-    private static let multilineTextCommands: Set<String> = ["type", "set-value", "ask", "cannot"]
+    private static let multilineTextCommands: Set<String> = ["type", "set-value", "ask", "cannot", "answer"]
 
-    /// A `type`, `set-value`, `ask` or `cannot` line whose quoted text is still open at the line's end.
+    /// A `type`, `set-value`, `ask`, `cannot` or `answer` line whose quoted text is still open at the line's end.
     static func opensQuotedTextAcrossLines(_ line: String) -> Bool {
         guard let command = line.split(maxSplits: 1, whereSeparator: \.isWhitespace).first,
               multilineTextCommands.contains(command.lowercased()) else {
@@ -567,6 +633,8 @@ struct PlannerStreamCore {
     private mutating func processLine(_ line: String, into batch: inout PlannerParseBatch) {
         if isIgnoredNoise(line) {
             consecutiveInvalidLines = 0
+            // The bare word: "# fact: the box shows …" is a note about the screen, whatever it calls itself.
+            if line.hasPrefix("#") { notedFact = line.drop(while: { $0 == "#" || $0 == " " }).lowercased() == "fact" }
             if Self.opensQuotation(line) { endAtQuotation(line, into: &batch) }
             return
         }
@@ -743,7 +811,7 @@ struct PlannerStreamCore {
     /// The words that open a plan line.
     private static let commandWords: Set<String> = [
         "click", "move", "drag", "scroll", "type", "press", "open", "open-url", "activate", "element-action",
-        "set-value", "wait", "done", "ask", "cannot",
+        "set-value", "wait", "done", "ask", "cannot", "answer",
     ]
 
     /// A sentence the model wrote for itself: five words or more, the first one no command. A line that starts like
@@ -814,6 +882,10 @@ struct PlannerStreamCore {
             keyword = "ask"
         } else if lowered == "cannot" || lowered.hasPrefix("cannot ") || lowered.hasPrefix("cannot\t") {
             keyword = "cannot"
+        } else if let text = Self.answerText(in: line, isWhole: true) {
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? .invalid("answer requires one quoted non-empty text")
+                : .valid(.answer(PlannerAnswer(text: trimmed, readsScreen: !notedFact)))
         } else {
             return .notControl
         }
@@ -947,5 +1019,6 @@ struct PlannerStreamCore {
         "done",
         "ask",
         "cannot",
+        "answer",
     ]
 }

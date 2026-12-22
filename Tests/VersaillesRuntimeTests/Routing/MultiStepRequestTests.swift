@@ -203,7 +203,7 @@ struct MultiStepRequestTests {
         #expect(system.contains("search_query="))
         #expect(system.contains("cmd+l"))
         #expect(system.contains("stop without done"))
-        // Measured the prompt cost: the hints add under 600 bytes to the default prompt…
+        // Measured the prompt cost: the hints and the rule for questions add under 1,650 bytes to the default prompt…
         let tight = PlannerPromptBuilder(configuration: PlannerPromptConfiguration(promptTokenBudget: 1_500))
             .makeRequest(transcript: typed(Self.request), snapshot: browserSnapshot())
         guard case let .text(tightSystem)? = tight.messages.first?.content.first else {
@@ -211,9 +211,9 @@ struct MultiStepRequestTests {
             return
         }
         // The search pages are generated from `SearchSites.standard`, so
-        // they grow with the table: the hints' own text stays under 600 bytes, and each site costs a bounded line.
+        // they grow with the table: the hints' own text and the rule for questions stay under 1,650 bytes, and each site costs a bounded line.
         let pages = builder.searchPages
-        #expect(system.utf8.count - tightSystem.utf8.count - pages.utf8.count < 600)
+        #expect(system.utf8.count - tightSystem.utf8.count - pages.utf8.count < 1_650)
         #expect(pages.utf8.count <= 20 + 80 * SearchSites.standard.count)
         // …and a tight budget keeps the prompt exactly as it was, without them.
         #expect(!tightSystem.contains("multi-step"))

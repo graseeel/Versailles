@@ -773,6 +773,7 @@ struct TurnRouterDecisionTests {
             case .action: kinds.append("action")
             case let .control(control):
                 if case .done = control { kinds.append("done") } else { kinds.append("ask") }
+            case .answering: break
             case .lineError: kinds.append("error")
             }
         }
@@ -1050,6 +1051,7 @@ struct TurnRouterDecisionTests {
                 #expect(step.origin == .planner)
             case let .control(control):
                 if case .done = control { sawDone = true }
+            case .answering: break
             case .lineError(let error):
                 Issue.record("linha inválida: \(error.reason)")
             }

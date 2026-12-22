@@ -67,6 +67,8 @@ struct DobraMotion {
     let opening: Bool
     let closing: Bool
     let reduced: Bool
+    /// The height the pill comes from: an answer of several lines is taller than the other states.
+    var fromHeight: CGFloat = 56
     var duration: TimeInterval { reduced ? 0.16 : closing ? 0.657 : opening ? 0.85 : 0.38 }
 
     /// Seconds from `start` until the pill's text reaches full readability.
@@ -96,6 +98,13 @@ struct DobraMotion {
         var dropTime: Double?
         var opacity: Double
         var contentOpacity: Double
+    }
+
+    /// The height goes back to the capsule's together with the width, before the drop goes up.
+    func height(at now: TimeInterval) -> CGFloat {
+        guard fromHeight != 56, !(reduced && closing) else { return fromHeight }
+        guard !reduced else { return 56 }
+        return 56 + (fromHeight - 56) * (1 - Self.ease((now - start) / 0.24))
     }
 
     static func ease(_ value: Double) -> Double {

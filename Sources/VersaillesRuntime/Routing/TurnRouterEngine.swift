@@ -204,6 +204,16 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
             return .continuous(request, metrics: metrics)
         }
 
+        // A sum is worked out here: exact, and before any model could answer. With the calculator in front, one that is
+        // only said ("47 vezes 12") is meant for it, as before.
+        if fast.route != .ignore, fast.actions.isEmpty, fast.intent == nil, !fast.stop,
+           let sum = SpokenArithmetic.answer(transcript.text, locale: transcript.locale),
+           sum.isQuestion || !Self.isCalculator(snapshot?.app) {
+            metrics.totalDuration = started.duration(to: clock.now)
+            return .planned(
+                Self.stream(of: [.control(.answer(PlannerAnswer(text: sum.text, readsScreen: false)))]), metrics: metrics)
+        }
+
         let hasScreenImage = screenImage != nil
         switch fast.route {
         case .ignore:
@@ -360,6 +370,10 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
                 clock: clock
             )
         }
+    }
+
+    private static func isCalculator(_ app: AppRef?) -> Bool {
+        app?.bundleID?.lowercased().contains("calculator") == true
     }
 
     /// The steps of a request that needs no model: an ordinal the screen settles, or a search that names no site.
@@ -732,7 +746,8 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
             metrics.reusedSpeculation = true
             recordPlannerText(transcript)
             metrics.totalDuration = started.duration(to: clock.now)
-            return .planned(stream, metrics: metrics)
+            return .planned(UncertainAnswer.searched(stream, page: UncertainAnswer.searchPage(for: transcript.text),
+                                                     generation: context.snapshotGeneration ?? 0), metrics: metrics)
         }
         recordPlannerText(transcript)
         let generationRequest: GenerationRequest
@@ -756,6 +771,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
             metrics.plannerPromptDuration = promptStarted.duration(to: clock.now)
         }
         return makePlanned(
+            transcript: transcript,
             generationRequest: generationRequest,
             screenImageFrameInPoints: screenImageFrameInPoints,
             snapshot: snapshot,
@@ -873,6 +889,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
     }
 
     private func makePlanned(
+        transcript: Transcript,
         generationRequest: GenerationRequest,
         screenImageFrameInPoints: Rect?,
         snapshot: AccessibilitySnapshot,
@@ -901,7 +918,8 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
             snapshotGeneration: snapshotGeneration ?? 0
         )
         metrics.totalDuration = started.duration(to: clock.now)
-        return .planned(stream, metrics: metrics)
+        return .planned(UncertainAnswer.searched(stream, page: UncertainAnswer.searchPage(for: transcript.text),
+                                                 generation: snapshotGeneration ?? 0), metrics: metrics)
     }
 
     /// The text model's answer with `textModelWait` on it: a model that does not write in time ends the

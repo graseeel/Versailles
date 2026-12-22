@@ -580,8 +580,9 @@ public enum RiskClassifier {
             "send", "enviar", "publish", "publicar", "post", "postar", "reply all", "responder a todos",
             "transmitir", "despachar", "reply", "responder", "comentar", "comment", "tweet", "tuitar",
             // Review item E5.
-            "encaminhar", "forward", "repassar",
-        ]) || ActionVerbs.opens(context.target.element, with: .send) {
+            "encaminhar", "repassar",
+        ]) || containsAny(text, ["forward"]) && !HarmlessClick.onlyMovesForward(context.target.element)
+            || ActionVerbs.opens(context.target.element, with: .send) {
             return (.high, [.send])
         }
 

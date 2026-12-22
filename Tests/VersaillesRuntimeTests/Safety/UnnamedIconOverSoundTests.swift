@@ -98,7 +98,7 @@ struct UnnamedIconOverSoundTests {
 
     @Test("what is seen or heard, and a title that opens with no verb", arguments: each([
         "Assistir ao show completo da Ana Vilela", "Ver as fotos da viagem para a praia", "Ouvir Trem Bala", "Tocar Trem Bala", "Ler a matéria completa sobre o trânsito",
-        "Play Bohemian Rhapsody", "Watch the full concert in Rio", "Listen to Back to Black", "Read the whole story of the band",
+        "Play Bohemian Rhapsody", "Seek and Destroy", "Rewind the Tape", "Watch the full concert in Rio", "Listen to Back to Black", "Read the whole story of the band",
         "Para onde vai o dólar depois da eleição de outubro", "Trem Bala", "Back to Black",
         "USA vence o Brasil no vôlei", "Entrega de prêmios do festival", "Já sei namorar", "Topo do mundo", "18 músicas para dirigir", "Use Somebody",
         "Escolha de Sofia", "Receba as flores que lhe dou", "Seja você mesmo",

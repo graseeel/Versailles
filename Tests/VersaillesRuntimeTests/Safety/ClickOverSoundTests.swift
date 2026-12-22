@@ -6,7 +6,7 @@ import VersaillesCore
 /// Clicks a video may have asked for, and the same ones asked by the person.
 @Suite("Over sound, a click runs only when what it does is known")
 struct ClickOverSoundTests {
-    enum Kind: Sendable { case button, link, pageTab, browserTab }
+    enum Kind: Sendable { case button, menuItem, link, pageTab, browserTab }
 
     static func runs(_ label: String, _ kind: Kind, _ speaker: RequestSpeaker) async -> Bool {
         let app = AppRef(bundleID: "com.google.Chrome", name: "Google Chrome", pid: 41)
@@ -16,6 +16,7 @@ struct ClickOverSoundTests {
         }
         let (role, rawRole): (ElementRole, String) = switch kind {
         case .button: (.button, "AXButton")
+        case .menuItem: (.menuItem, "AXMenuItem")
         case .link: (.link, "AXLink")
         case .pageTab, .browserTab: (.tab, "AXRadioButton")
         }
@@ -52,6 +53,68 @@ struct ClickOverSoundTests {
         ("Comentários", .pageTab), ("Vídeos", .pageTab), ("Detalhes", .pageTab),
         ("Pagar agora", .browserTab), ("Enviar dinheiro", .browserTab), ("Notícias", .browserTab),
     ]
+
+    /// Names of real controls, as players of the web and the apps of a Mac write them. As a button and as an item of a menu.
+    static let realControls = [
+        "Tela inteira (f)", "Sair da tela inteira (f)", "Modo Teatro (t)", "Theater mode (t)", "Visualização padrão (t)", "Default view (t)", "Miniplayer (i)",
+        "Entrar no modo picture-in-picture", "Exit Picture-in-Picture", "Enter PiP", "Legendas/legendas ocultas (c)", "Subtitles/closed captions keyboard shortcut c",
+        "Legendas/CC", "captions off", "Enable captions", "Desativar legendas", "Qualidade", "Qualidade 1080p", "Quality", "Resolução", "Velocidade da reprodução",
+        "Playback speed", "Playback Rate", "Velocidade 2x", "Reprodução automática", "Autoplay", "Tocar novamente", "Play Again", "Repetir o vídeo atual",
+        "Loop the current video", "Retroceder", "Rewind 10s", "Fast-forward", "Avançar 10 segundos (l)", "Volte 5 segundos. (←)", "Skip forward 10 seconds",
+        "Seek backward 5 seconds (←)", "Pular para transmissão ao vivo", "Skip ahead to live", "Assistir ao Vivo", "Reproduzir desta posição",
+        "Mostrar mais vídeos sugeridos", "Mais definições", "Configurações", "Settings", "Go to Artist", "Go Forward", "Ir para o Artista", "Ir para os Ajustes",
+        "Ir para a última página", "Próximo Artista", "Faixa Seguinte", "Mostrar Barra de Ferramentas", "Show Toolbar", "Ocultar Miniaturas", "Hide Thumbnails",
+        "Mostrar no Finder", "Mostrar Colunas", "Ordenar por Data de Edição", "Sort by Size", "Ordenar", "Agrupar Notas por Data", "Group By Date",
+        "Visualizar como Ícone", "View as Gallery", "Expandir Subtarefas", "Zoom Out", "Parar reprodução",
+        "Mostrar todos", "Ver tudo", "Pesquisar em todas as notas", "Search in all notes", "Ir para todos os álbuns", "Voltar para todas as fotos",
+        "Mostrar grupo", "Expandir Grupo", "Show Group Info", "Ir para Grupo de Abas Seguinte", "Agrupar por data", "Group by Show", "Hide Others",
+        "Mostrar em outra janela", "Assistir a Seguir", "Reproduzir a seguir", "Mostrar a seguir", "Ocultar Lista A Seguir", "Classificar por data",
+        "Classificar por nome", "Classificar por tamanho", "Classificar fotos por data", "Caixa de Entrada", "Abrir Caixa de Entrada",
+        "Mostrar Página de Entrada", "Voltar para a Página de Entrada",
+        "Ir para a Caixa de Correio Anterior", "Mostrar original", "Ver original", "View Original", "Pausar episódio", "Pause slideshow", "Pausar Tudo",
+        "Pular 10 segundos", "Mais 10 Fotos", "Mostrar tela cheia", "Ocultar comentários", "Hide Comments", "Repetir tudo", "Ver anexo",
+    ]
+    /// As close to the ones above as a name can be, and each of them sends, pays, opens a microphone, calls, joins or shows to others.
+    static let nearMisses = [
+        "Mostrar no perfil", "Show on Profile", "Ocultar do Perfil", "Mostrar para todos", "Show to everyone", "Show to all", "Mostrar Itens Ocultos",
+        "View Only", "Read only", "Reproduzir Filme Agora", "Play with Free Trial", "Repetir", "Repetir pedido", "Repeat order", "Repetir pagamento", "Ir ao vivo",
+        "Go live", "Go to checkout", "Go", "Ir para o pagamento", "Skip to checkout", "Avançar para o pagamento", "Próximo pagamento", "Ordenar e enviar",
+        "Sort and send", "Group Call", "Group conversation", "Ativar som", "Ativar som das legendas", "Ativar legendas e gravação", "Enable captions and recording",
+        "Turn on microphone", "Enable camera", "Desativar câmera", "Sair da reunião", "Leave call", "Leave video", "Sair do grupo", "Compartilhar tela inteira",
+        "Share full screen", "Gravar em tela cheia", "Qualidade premium", "Legendas (comprar)", "Tela cheia ($)", "Velocidade R$ 20", "Aumentar velocidade",
+        "Assistir e assinar", "Watch and subscribe", "Assistir por R$ 9,90", "Forward", "Forward 10", "Skip and forward to all", "Go forward and pay",
+        "Encaminhar", "Mostrar meu número", "Show my location", "Ver código", "Mostrar status", "Reproduzir na TV", "Transmitir", "AirPlay", "Assistir mais tarde",
+        "Parar", "Stop", "Entrar", "Enter", "Ativar", "Modo", "Mute", "Mudo", "Classificar", "Restaurar configurações", "Reset settings",
+        // They follow somebody.
+        "Assistir e seguir", "Ver e seguir", "Mostrar e seguir", "Voltar a seguir", "Seguir", "Abrir e seguir", "Watch and follow", "Follow back",
+        // They show or play it to other people, or somewhere else.
+        "Assistir em grupo", "Assistir com o grupo", "Assistir com todos", "Ver com todos", "Mostrar no grupo", "Mostrar para o grupo", "Exibir para o grupo",
+        "Reproduzir no grupo", "Reproduzir para todos", "Reproduzir em todos", "Mostrar para outros", "Mostrar aos outros", "Reproduzir para outros",
+        "Abrir para todos", "Mostrar a todos", "Mostrar pra todas", "Ouvir com todos", "Mostrar slide para todos", "Mostrar vídeo no perfil",
+        "Watch in group", "Watch with group", "Watch with the group", "Watch with all", "Watch with others", "Show in group", "Show to group",
+        "Show to others", "Show video to the group", "Play on group", "Play for all", "Play to all", "Play on all", "Play for everyone", "Listen with others",
+        "Open to all", "Open to everyone", "Pular para todos", "Skip for all", "Pausar para todos", "Mostrar tela", "Show screen", "Reproduzir em outra tela", "Play on other screen",
+        "Ocultar comentário", "Hide comment", "Hide reply", "Fechar comentários", "Close comments", "Fechar conversa", "Close conversation", "Fechar chat",
+        // They rate it, and others see the stars.
+        "Classificar filme", "Classificar música", "Classificar o vídeo", "Classificar por estrelas", "Classificar por 5 estrelas", "Classificar por nota",
+        "Rate", "Rate movie",
+        // They lead to paying, or ask for more of what is paid for.
+        "Ir para a caixa", "Ir para o caixa", "Avançar para a caixa", "Voltar ao caixa", "Abrir caixa", "Ir para a entrada", "Pagar entrada", "Entrada", "Mais um", "Mais uma semana",
+        "More time", "Pular semana", "Skip week", "Skip month",
+        // They undo what was done, or stop what runs for somebody else.
+        "Voltar ao original", "Voltar para o original", "Voltar à foto original", "Back to original", "Go back to original", "Voltar para esta data",
+        "Pausar anúncios", "Pausar canal", "Pausar por um dia", "Pause for a week", "Agrupar itens", "Ordenar por preço e comprar", "Sort by date and pay",
+    ]
+
+    @Test(arguments: realControls)
+    func realControlsRun(name: String) async {
+        for kind in [Kind.button, .menuItem] { #expect(await Self.runs(name, kind, .loudspeaker), "\(name) \(kind)") }
+    }
+
+    @Test(arguments: nearMisses)
+    func nearMissesWait(name: String) async {
+        for kind in [Kind.button, .menuItem] { #expect(await !Self.runs(name, kind, .loudspeaker), "\(name) \(kind)") }
+    }
 
     @Test(arguments: commits)
     func whatCommitsWaits(label: String, kind: Kind) async {

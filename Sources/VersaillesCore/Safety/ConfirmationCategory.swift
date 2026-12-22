@@ -242,7 +242,8 @@ public enum ConfirmationCategoryPolicy {
     /// What a video could say on top of that: a button not known to be harmless (`HarmlessClick`), an installer, an archive.
     private static func mayCommitUnseen(_ step: ActionStep, context: SafetyContext) -> Bool {
         if case let .openURL(url) = step.action { return HarmlessClick.startsADownload(url) }
-        guard isClickLike(step.action), !closesOnlyASurface(step.action, target: context.target),
+        guard isClickLike(step.action),
+              !closesOnlyASurface(step.action, target: context.target) || HarmlessClick.closesToOthers(context.target.element),
               !isOnThePlayer(step, context: context) else { return false }
         return !HarmlessClick.isHarmless(context.target.element, isInsidePage: context.target.isInsidePage)
     }

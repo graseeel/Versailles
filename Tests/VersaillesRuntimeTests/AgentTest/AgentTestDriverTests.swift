@@ -97,6 +97,9 @@ private actor FakeAgentTestHost: AgentTestHost {
         logs.append(message)
     }
 
+    var declineCalls = 0
+    func declineConfirmation() async { declineCalls += 1 }
+
     func loadConfigured() async {
         loadConfiguredCalls += 1
     }
@@ -334,6 +337,23 @@ struct AgentTestDriverTests {
         #expect(AgentTestDecisionPolicy.action(for: .interrupted(.ui)) == .ignore)
         #expect(AgentTestDecisionPolicy.action(for: .failure(.network("offline"))) == .ignore)
         #expect(AgentTestDecisionPolicy.action(for: .assistantSpeech("oi")) == .ignore)
+    }
+
+    @Test func calledByNameAConfirmationIsDeclinedAndTheRunGoesOn() async {
+        let host = FakeAgentTestHost()
+        let step = ActionStep(id: UUID(), action: .openApplication(name: "com.apple.calculator"), origin: .planner)
+        let request = ConfirmationRequest(id: UUID(), summary: "Confirmar ação", risk: .medium,
+                                          step: step, expiresAt: Date().addingTimeInterval(30))
+        await host.setTurn(events: [.confirmationRequested(request), .stateChanged(.idle), .confirmationRequested(request)])
+        var called = options()
+        called.audio = .init(file: URL(fileURLWithPath: "/tmp/a.wav"), mode: .wake)
+        let result = await AgentTestDriver(options: called, host: host, clock: FixedAgentTestClock(),
+                                           config: .init(confirmationDisplayDelay: .zero)).run()
+        #expect(result.report.confirmation?.approved == false)
+        #expect(await host.declineCalls == 2)
+        #expect(await host.stopCalls == 0)
+        #expect(await host.eventsOrder.prefix(4) == ["capture:before.png", "turn:start", "turn:end", "capture:after.png"],
+                "the last picture is taken once the recording ended")
     }
 
     @Test func driverCapturesAfterAndStopsOnConfirmation() async {

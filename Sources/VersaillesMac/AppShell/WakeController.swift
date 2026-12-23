@@ -147,7 +147,7 @@ public final class WakeController {
     /// The open window after a request started (until when) or ended (nil).
     public var windowChanged: (ContinuousClock.Instant?) -> Void = { _ in }
     /// The words set aside, written only when the owner of this Mac asked for it (`TranscriptDebugLog`).
-    var transcripts = ShortcutTrace.transcripts
+    public var transcripts = ShortcutTrace.transcripts
     /// The name was heard and the person still speaks: shows it, with the request so far. Only to be seen; ``open`` or
     /// ``callEnded`` follows.
     public var callHeard: (_ request: String?) -> Void = { _ in }
@@ -653,7 +653,7 @@ public final class WakeController {
 
     /// Set aside as talk about the name: heard again beside the listening, which goes on.
     func mentioned(_ mention: WakeActivation) {
-        guard settings.isActive, !requestRunning, hearsSentencesAgain, let secondReader else { return }
+        guard settings.isActive, !requestRunning, !isOfTheTest(mention), hearsSentencesAgain, let secondReader else { return }
         let started = requestsStarted, closed = environment.clock.now
         Task {
             var mention = mention

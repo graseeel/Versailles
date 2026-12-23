@@ -172,8 +172,17 @@ public final class ShellModel {
         }
     }
 
+    /// The voice of an agent test run, in place of the chosen one. Only here: the flow, which is what gets saved, keeps
+    /// the person's.
+    @ObservationIgnored public var voiceForThisRun: SpeechEngineOption?
+
     private func update() async {
-        state = await flow.currentState()
+        var current = await flow.currentState()
+        if let voiceForThisRun {
+            current.selectedSpeechEngine = voiceForThisRun
+            current.skippedSteps.remove(.voice)
+        }
+        state = current
         descriptor = await flow.currentDescriptor()
         checkSeparation()
         followSpokenTest()

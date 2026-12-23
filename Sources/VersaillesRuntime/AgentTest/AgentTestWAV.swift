@@ -7,6 +7,9 @@ public enum AgentTestAudioMode: String, Hashable, Codable, Sendable {
     case hold
     /// Like the microphone opened by itself: silence ends each request, and the file may hold several.
     case open
+    /// The room of an ordinary day: the app waits for its name, and the file may call it, go on without the name in the
+    /// window that stays open, or say what is not for it.
+    case wake
 }
 
 public struct AgentTestAudioOptions: Hashable, Sendable {
@@ -14,8 +17,11 @@ public struct AgentTestAudioOptions: Hashable, Sendable {
     public var mode: AgentTestAudioMode
     /// Hold only: how long after the end of the file the shortcut is released.
     public var releaseAfter: Duration
+    /// The voice that writes the requests, for this run; nil is the one chosen in the settings.
+    public var voice: SpeechEngineOption?
 
-    public init(file: URL, mode: AgentTestAudioMode, releaseAfter: Duration = .zero) {
+    public init(file: URL, mode: AgentTestAudioMode, releaseAfter: Duration = .zero, voice: SpeechEngineOption? = nil) {
+        self.voice = voice
         self.file = file
         self.mode = mode
         self.releaseAfter = releaseAfter

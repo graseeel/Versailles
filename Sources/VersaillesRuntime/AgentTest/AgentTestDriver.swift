@@ -99,7 +99,7 @@ public struct AgentTestHostConfig: Hashable, Sendable {
 }
 
 /// Platform boundary for `AgentTestDriver`.
-/// Deliberately exposes no confirmation approval method: test mode can only interrupt via `stop()`.
+/// Deliberately exposes no confirmation approval method: test mode can only interrupt (`stop()`) or say no.
 public protocol AgentTestHost: Sendable {
     func log(_ message: String) async
     func loadConfigured() async
@@ -109,6 +109,8 @@ public protocol AgentTestHost: Sendable {
                  onEvent: @escaping @Sendable (AgentEvent) async -> Void,
                  onTiming: @escaping @Sendable (LoopTimingEvent) async -> Void) async -> AgentTestTurnOutcome
     func stop() async
+    /// Says no to the confirmation on the screen, in a run that goes on with the next utterance.
+    func declineConfirmation() async
     func journalEntries() async -> [JournalEntry]
     func paidCallUsage() async -> AgentTestPaidCallUsage
     func providerConfigSource() async -> AgentTestProviderConfigSource?
@@ -121,6 +123,10 @@ public protocol AgentTestHost: Sendable {
 }
 
 public extension AgentTestHost {
+    func declineConfirmation() async {
+        await stop()
+    }
+
     func paidCallUsage() async -> AgentTestPaidCallUsage {
         AgentTestPaidCallUsage()
     }
@@ -213,6 +219,11 @@ public actor AgentTestDriver {
     private func observe(_ event: AgentEvent) async {
         await recorder.record(event, at: clock.now)
         guard AgentTestDecisionPolicy.action(for: event) == .captureAfterAndStop else { return }
+        if options.audio?.mode == .wake {
+            await host.log("Versailles agent test: confirmation requested, declining it and going on")
+            try? await clock.sleep(for: config.confirmationDisplayDelay)
+            return await host.declineConfirmation()
+        }
         await host.log("Versailles agent test: confirmation requested, stopping without approval")
         try? await clock.sleep(for: config.confirmationDisplayDelay)
         await captureAfterOnce()

@@ -392,9 +392,12 @@ public struct PlannerPromptBuilder: Sendable {
         // masks it inserts (<redacted:...>) match no pattern on a second pass, and with
         // custom terms configured the second pass is kept exactly as before.
         let skipLabelRedact = privacyRedactor.configuration.additionalSensitiveTerms.isEmpty
+        // Ten «Curtir» read the same: each line says how the item of its button starts. Nothing is added to a screen with one.
+        let owners = ItemButtonFinder(redactedSnapshot).owners()
         let serializedElements: [SerializedElement] = redactedSnapshot.elements.enumerated().map { index, element in
             let line = elementLine(
                 element,
+                owner: owners[element.id],
                 isSecureWithValue: secureElementIDs.contains(element.id),
                 isSecureClassified: secureClassifiedIDs.contains(element.id),
                 skipLabelRedact: skipLabelRedact,
@@ -752,6 +755,7 @@ public struct PlannerPromptBuilder: Sendable {
 
     private func elementLine(
         _ element: ScreenElement,
+        owner: String?,
         isSecureWithValue: Bool,
         isSecureClassified: Bool,
         skipLabelRedact: Bool,
@@ -782,6 +786,8 @@ public struct PlannerPromptBuilder: Sendable {
             parts.append("rawRole=\(quoted(shortened(cachedRedactedText(rawRole, cache: &redactCache), maxCharacters: configuration.maxElementTextLength)))")
         }
 
+        if let owner { parts.append("of=\(quoted(shortened(owner, maxCharacters: Self.ownerLimit)))") }
+
         var state: [String] = []
         if !element.isEnabled { state.append("disabled") }
         if element.isFocused { state.append("focused") }
@@ -796,6 +802,9 @@ public struct PlannerPromptBuilder: Sendable {
         }
         return parts.joined(separator: " ")
     }
+
+    /// Enough to tell one item from another.
+    private static let ownerLimit = 40
 
     private static func asksForUnlabeledControl(_ normalized: String) -> Bool {
         let words = normalized.split { !$0.isLetter && !$0.isNumber }

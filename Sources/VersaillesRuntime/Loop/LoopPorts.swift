@@ -169,6 +169,8 @@ public struct RoutingContext: Sendable {
     public var recentRequestLine: String? = nil
     /// Where the media is, in seconds, when that is better known than by the bar in `snapshot` (`RecentRequest`).
     public var mediaPosition: Int? = nil
+    /// Where the mouse is, in global points, read only for a request about "esse" item of the screen; nil otherwise.
+    public var pointer: Point? = nil
     /// Whether another process is sending sound out, read for a play or pause only; nil when not asked or unknown.
     public var audioPlaying: Bool? = nil
     /// The speech a partial belongs to, however many requests are said in it: paid drafts are counted by it. Nil when

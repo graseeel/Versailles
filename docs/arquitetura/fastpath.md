@@ -217,6 +217,21 @@ O campo `context.snapshot` das linhas do corpus (§1.2) nomeia o snapshot que o 
 
 Mapeamento dos cliques locais do corpus: nas fixtures pt, `Enviar=e12`, `Salvar=e7`, `Cancelar=e3`, `Voltar=e5`, `Fechar=e2`; nas en, `Send=e12`, `Save=e7` — o mesmo `expected` (`click @e12`, `click @e7`, `click @e3`, `click @e5`, `click @e2`) vale nas duas línguas porque as fixtures foram desenhadas com os mesmos ids. Nos testes, cada nome vira um `AccessibilitySnapshot` sintético construído em teste (`Tests/Fixtures/FastPath/<nome>.json` ou função Swift equivalente o corpus não muda).
 
+### 3.8 Um item da tela e os botões dele
+
+"Curte esse post", "salva o vídeo da Ana", "dá RT no segundo post", "comenta nesse post, que lindo", "segue a Ana Luz". O `ItemRequest` lê a frase inteira: a ação (`like`, `save`, `repost`, `comment`, `follow`), se é para desfazer, qual item (`this`, `of`, `about`, `position`) e o texto ditado. Sobrou uma palavra, não é isso: "curte o show" e "segue em frente" seguem como antes. A decisão é `local` com `intent: .item(…)`, e quem tem a tela acha o botão.
+
+- **Sem nome de site.** O `ItemButtonFinder` (Runtime) junta cada botão ao item em que ele está: o artigo, a linha ou o item de lista mais próximo, ou o menor grupo que se repete ao lado de outros com o mesmo botão.
+- **"Esse"**, nesta ordem: o item de que a página trata, o único inteiro à vista, o que está sob o mouse, o que está no meio. O meio não vale para repostar nem comentar.
+- **Dúvida** vira pergunta ("Qual: o de Ana Luz ou o de Bento Reis?"). Sem botão, o pedido vai ao modelo.
+- **Já feito** não é clicado de novo, porque desfaria.
+- **Texto do comentário:** só o que foi ditado: o que vem depois do item ("comenta nesse post, que lindo"), depois de dois-pontos, entre aspas ou depois de "dizendo", "escrevendo", "com", "saying". "Comenta que eu adorei", "comenta elogiando a foto" e "comenta uma piada" pedem um texto novo e vão ao modelo.
+- **"Comenta nesse post" e uma pausa:** `SpokenSentence.isComplete` é falso, e a escuta espera o resto. Se nada vier, a resposta é uma dica de como pedir.
+- **Nome do app no comentário:** `SpokenName.written(in:)` corrige "usando Versalhes" e deixa "fui a Versalhes".
+- **Palavras trocadas pelo reconhecedor:** "o posto do Davi", "curtiu o primeiro post", "retweita". "Discute esse post" só é descurtir se o item já está curtido (`isGuess`).
+- **"Salva", "salva isso" e "salva o arquivo"** não são de item.
+- **Microfone aberto com som no Mac:** `onlyMovesTheScreen` é falso para item. Vídeo pede curtida o tempo todo.
+
 ## 4. Normalização
 
 Toda comparação do FastPath roda sobre a **forma normalizada** do enunciado. A normalização é local, determinística e sem rede; o texto original é preservado para `type` (§3.4) e para o log.

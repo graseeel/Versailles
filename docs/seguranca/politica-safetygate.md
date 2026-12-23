@@ -115,6 +115,8 @@ O resultado da avaliação é imutável para aquele passo. Se o contexto muda �
 | clicar botão/link de rótulo neutro dentro de fluxo sensível conhecido — checkout, banco, envio, exclusão, instalação ou concessão de acesso | pelo menos `medium`; `high` se avançar/confirmar o fluxo | rótulo benigno não rebaixa o risco quando o contexto já é sensível |
 | executar ação AX (`performElementAction`) | o mesmo risco do efeito equivalente | `AXPress` segue o rótulo/contexto do alvo como um clique; ação customizada ou desconhecida não vira `low` só por ser indireta e segue a regra de incerteza |
 | clicar “enviar”, “send”, “publicar”, “postar”, “responder a todos” ou equivalente | `high` | comunicação externa é irreversível na prática |
+| clicar “salvar post”, “like comment”, “traduzir post”, “ocultar tweet” | `low` | o post é a coisa, não o ato: o verbo não publica nada (`HarmlessClick.isDoneToAPost`). “Post reply”, “Save and post” e “Save comment” seguem na linha de cima |
+| clicar em “responder” só para abrir o comentário que a pessoa pediu | `high`, sem pergunta | nada sai nesse clique; a pergunta vem ao publicar, com o autor e o texto. Com diálogo aberto ou texto em algum campo, pergunta como antes |
 | submeter formulário comum sem pagamento/credencial/exclusão | `medium` | pode criar ou alterar dados, mas não é necessariamente irreversível |
 | submeter formulário com documentos, dados financeiros, saúde, credenciais ou efeito legal | `high` | sensibilidade do payload ou do destino eleva o risco |
 | pagar, comprar, assinar, transferir, negociar ativo, confirmar checkout | `high` | perda financeira direta ou compromisso duradouro |

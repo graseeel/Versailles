@@ -17,6 +17,7 @@ struct RouterSessionContextTests {
         full.pictureCheck = ScreenPictureCheck { true }
         full.audioPlaying = true
         full.mediaPosition = 70
+        full.pointer = Point(x: 3, y: 4)
 
         let blank = Mirror(reflecting: RouterSessionContext(RoutingContext())).children
         let filled = Mirror(reflecting: RouterSessionContext(full)).children

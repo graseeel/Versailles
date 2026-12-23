@@ -2568,6 +2568,7 @@ public actor SessionCoordinator {
             if PlayerControls.playsOrPauses(transcript) {
                 words.audioPlaying = await dependencies.mediaPlayback?.isAudioPlaying()
             }
+            words.pointer = await pointerForItem()
             let needsNoModel = (dependencies.router as? any ScreenlessRouting)?
                 .needsNoModel(transcript, on: observation.snapshot, context: words) == true
             if !needsNoModel {
@@ -2596,6 +2597,7 @@ public actor SessionCoordinator {
         if PlayerControls.playsOrPauses(transcript) {
             routingContext.audioPlaying = await dependencies.mediaPlayback?.isAudioPlaying()
         }
+        routingContext.pointer = await pointerForItem()
         // "mais" right after a scroll of an earlier turn scrolls again, for `RecentRequest.window` only.
         routingContext.recentRequestLine = dependencies.recentRequest.line(now: timeSource.now())
         turnMediaPosition = await mediaPosition(on: observation.snapshot)
@@ -2746,6 +2748,10 @@ public actor SessionCoordinator {
             await searchThenOrder(chain, opening: step, transcript: transcript, turnDeadline: turnDeadline,
                                   executedSteps: &executedSteps, generation: generation)
             return nil
+        }
+        if case let .item(request)? = turnIntent, let step = steps.first, step.rationale == ItemFlow.rationale {
+            return await actOnItem(request, opening: step, turnDeadline: turnDeadline, executedSteps: &executedSteps,
+                                   mayRedecide: mayRedecide, generation: generation)
         }
         // The tab a close by name is about, as it was on the screen the request was routed from.
         let tabToClose = steps.contains { $0.rationale == TabCommands.closeRationale }
@@ -2957,6 +2963,76 @@ public actor SessionCoordinator {
         launchDetachedTeardownIfActive(generation: generation)
         await emitTiming(stage: .turnFinished, detail: "done")
         await transition(to: .idle, detail: nil, expectedGeneration: generation)
+    }
+
+    // MARK: - One item of the screen
+
+    /// The step the person last said yes to.
+    private var lastApprovedStep: UUID?
+
+    /// Where the person points, for "esse": asked only for a request about an item.
+    private func pointerForItem() async -> Point? {
+        guard case .item? = turnIntent else { return nil }
+        return await dependencies.executor.pointerSurroundings().pointer
+    }
+
+    /// Presses the button of an item and goes on with what it opens (`ItemFlow`), with no model. Each step has its own
+    /// verdict, and those after the first are held to what the person asked, as the model's are. What does not show up
+    /// ends the turn with words that say how far it went. Returns a reason when the request should be decided again.
+    private func actOnItem(
+        _ request: ItemRequest, opening: ActionStep, turnDeadline: ContinuousClock.Instant,
+        executedSteps: inout Int, mayRedecide: Bool, generation: UInt64
+    ) async -> String? {
+        guard let before = currentObservation?.snapshot, let button = elementPressed(by: opening.action),
+              var flow = ItemFlow(request, button: button.id, on: before) else {
+            turnUntoldFailure = SpokenMessages.targetChanged()
+            await endWithUntoldFailure(generation: generation)
+            return nil
+        }
+        var next: ActionStep? = opening
+        // A quick reading may leave a draft out: held on it, the press is decided again on the whole screen.
+        if observationIsControls { next?.opensAReply = false }
+        while let step = next {
+            next = nil
+            let result = await runSingleStep(
+                step, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation,
+                reobserveAfter: false, asking: flow.question())
+            if step.id == opening.id, mayRedecide, case let .failure(reason, userMessage, true, _) = result {
+                turnUntoldFailure = userMessage
+                return reason
+            }
+            guard await goesOn(after: result, generation: generation) else { return nil }
+            let ceiling = min(turnDeadline, timeSource.now().advanced(by: ItemFlow.wait))
+            var end: ItemFlow.Move = .wait
+            while canContinueGeneration(generation) {
+                if let update = try? await dependencies.observer.readNow(), canContinueGeneration(generation) {
+                    currentObservation = update
+                    end = flow.read(update.snapshot)
+                    guard end == .wait else { break }
+                }
+                guard timeSource.now() < ceiling,
+                      (try? await timeSource.sleep(timeSource.now().advanced(by: ItemFlow.pollInterval))) != nil else { break }
+            }
+            guard canContinueGeneration(generation) else { return nil }
+            diagnose("item action=\(request.action.rawValue) stage=\(flow.stage.rawValue) move=\(end.name)")
+            switch end {
+            case let .run(action):
+                var following = self.step(on: action, origin: .planner)
+                // The menu's "Repostar" is the act the person has just said yes to.
+                following.finishesWhatWasApproved = flow.stage == .choosing && lastApprovedStep == opening.id
+                next = following
+            case .done:
+                await presentNotice(flow.doneMessage(), generation: generation, state: .acting)
+                guard canContinueGeneration(generation) else { return nil }
+                launchDetachedTeardownIfActive(generation: generation)
+                await emitTiming(stage: .turnFinished, detail: "done")
+                await transition(to: .idle, detail: nil, expectedGeneration: generation)
+            case .wait, .stop:
+                turnUntoldFailure = flow.unfinishedMessage()
+                await endWithUntoldFailure(generation: generation)
+            }
+        }
+        return nil
     }
 
     /// Opens the search, presses the result asked by position and hands the model only what has no local way.
@@ -4301,7 +4377,8 @@ public actor SessionCoordinator {
         reobserveAfter: Bool = true,
         picture: Bool = true,
         afterwards: AfterStep = .reobserve,
-        next: NextRoundAhead? = nil
+        next: NextRoundAhead? = nil,
+        asking question: String? = nil
     ) async -> StepFlowResult {
         guard !Task.isCancelled, activeTurnGeneration == generation else {
             return .stopTurnInterrupted
@@ -4483,7 +4560,7 @@ public actor SessionCoordinator {
             currentObservation = whole
             return await runSingleStep(
                 step, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation,
-                screenTextInPrompt: screenTextInPrompt, reobserveAfter: reobserveAfter, picture: picture, afterwards: afterwards, next: next)
+                screenTextInPrompt: screenTextInPrompt, reobserveAfter: reobserveAfter, picture: picture, afterwards: afterwards, next: next, asking: question)
         }
 
         // So may the screen from before the typing: Return names no element, so it is judged again on what is there now.
@@ -4498,7 +4575,7 @@ public actor SessionCoordinator {
             observationLacksPicture = true
             return await runSingleStep(
                 step, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation,
-                screenTextInPrompt: screenTextInPrompt, reobserveAfter: reobserveAfter, picture: picture, afterwards: afterwards, next: next)
+                screenTextInPrompt: screenTextInPrompt, reobserveAfter: reobserveAfter, picture: picture, afterwards: afterwards, next: next, asking: question)
         }
 
         // The controls alone may only let a step go, too. Another reading numbers its elements anew, so the request is
@@ -4533,8 +4610,11 @@ public actor SessionCoordinator {
             break
 
         case let .confirm(request, evaluation, voiceAllowed, expectedTerms):
+            var asked = request
+            // Only the words of the question: whether to ask, and what a yes allows, are the gate's.
+            if let question { asked.summary = question }
             let outcome = await runConfirmation(
-                request: request,
+                request: asked,
                 evaluation: evaluation,
                 voiceAllowed: voiceAllowed,
                 expectedTerms: expectedTerms,
@@ -4545,7 +4625,7 @@ public actor SessionCoordinator {
             }
             switch outcome {
             case .approved:
-                break
+                lastApprovedStep = step.id
             case .declined:
                 let skipped: ActionOutcome = .skipped(reason: "confirmation declined")
                 await dependencies.journal.record(

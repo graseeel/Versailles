@@ -265,6 +265,13 @@ public enum ConfirmationCategoryPolicy {
             && (speaker != .loudspeaker || !context.target.isInsidePage || !mayCommitUnseen(step, context: context))
     }
 
+    /// Whether a press whose button says that it publishes only opens where to write, or finishes what the person has just approved:
+    /// one act asks once, and for a comment that is when it is sent, with its whole text. Any other reason to ask still asks.
+    static func publishesNothingNew(_ step: ActionStep, reasons: [SafetyReason]) -> Bool {
+        guard step.origin == .fastPath && step.opensAReply || step.origin != .untrusted && step.finishesWhatWasApproved else { return false }
+        return isClickLike(step.action) && Set(reasons).isSubset(of: [.send, .contaminatedSession])
+    }
+
     /// Reasons of a step that reaches other people, spends, or cannot be taken back.
     private static let lastingReasons: Set<SafetyReason> = [
         .send, .submit, .sharing, .payment, .purchase, .grantOrApprove, .permanentDelete, .massDelete, .install,

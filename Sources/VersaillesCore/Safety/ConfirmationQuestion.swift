@@ -21,6 +21,41 @@ public enum ConfirmationQuestion {
         return PrivacyRedactor().redactText(question).text
     }
 
+    /// The question about an item of the screen: whose it is, and all that would be published in it.
+    ///
+    /// - Parameters:
+    ///   - name: how the page calls the item, or who wrote it. Only shown.
+    ///   - opens: the press only opens the place to write or to choose; nothing is sent by it.
+    public static func text(
+        for request: ItemRequest, named name: String, isPerson: Bool, opens: Bool,
+        preferredLanguages languages: [String] = Locale.preferredLanguages
+    ) -> String {
+        let isPortuguese = localizedText("pt", "en", languages) == "pt"
+        let name = cut(name, limit: nameLimit) ?? ""
+        let item = request.item(named: name, isPerson: isPerson, portuguese: isPortuguese)
+        let written = quoted(cut(request.text, limit: publishedLimit)) ?? ""
+        /// "De" and "a" joined to the article of the item.
+        func of(_ item: String) -> String { item.hasPrefix("o ") ? "d" + item : item.hasPrefix("a ") ? "d" + item : "de " + item }
+        func to(_ item: String) -> String { item.hasPrefix("o ") ? "a" + item : item.hasPrefix("a ") ? "à" + item.dropFirst() : "a " + item }
+        let question = switch (request.action, request.undoes) {
+        case (.comment, _) where opens: isPortuguese ? "Abrir a resposta \(to(item))?" : "Open the reply to \(item)?"
+        case (.comment, _):
+            isPortuguese ? "Responder \(to(isPerson && !name.isEmpty ? name : item)) com \(written)?"
+                : "Reply to \(isPerson && !name.isEmpty ? name : item) with \(written)?"
+        case (.like, false): isPortuguese ? "Curtir \(item)?" : "Like \(item)?"
+        case (.like, true): isPortuguese ? "Tirar a curtida \(of(item))?" : "Unlike \(item)?"
+        case (.save, false): isPortuguese ? "Salvar \(item)?" : "Save \(item)?"
+        case (.save, true): isPortuguese ? "Tirar \(item) dos itens salvos?" : "Remove \(item) from saved items?"
+        case (.repost, false): isPortuguese ? "Repostar \(item)?" : "Repost \(item)?"
+        case (.repost, true): isPortuguese ? "Desfazer o repost \(of(item))?" : "Undo the repost of \(item)?"
+        case (.follow, false): isPortuguese ? "Seguir \(item)?" : "Follow \(item)?"
+        case (.follow, true): isPortuguese ? "Deixar de seguir \(item)?" : "Unfollow \(item)?"
+        }
+        return PrivacyRedactor().redactText(question).text
+    }
+    /// What other people will read is shown whole, but for a text no question can hold.
+    private static let publishedLimit = 280
+
     private static func portuguese(_ action: Action, context: SafetyContext) -> String {
         let target = context.target
         var item = Item(target: target)

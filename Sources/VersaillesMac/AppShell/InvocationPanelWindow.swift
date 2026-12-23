@@ -46,6 +46,7 @@ public final class InvocationPanelWindow {
         let host = NSHostingView(rootView: InvocationPanel(model: model))
         host.sizingOptions = []
         panel.contentView = host
+        panel.keyboardMoved = { [weak self] in self?.keyboardMoved() }
         model.mentionPickerChanged = { [weak self] open in
             self?.updatePanelHeight(expanded: open)
         }
@@ -58,6 +59,9 @@ public final class InvocationPanelWindow {
     public var isConversing: @MainActor () -> Bool = { false }
     /// The words said with the shortcut become text: the pill has no keyboard then either, and says that Escape cancels.
     public var isWaitingForWords: @MainActor () -> Bool = { false }
+    /// The pill got the keyboard or lost it (`hasKeyboard`).
+    public var keyboardMoved: @MainActor () -> Void = {}
+    public var hasKeyboard: Bool { panel.hasKeyboard }
     private var globalKeyMonitor: Any?
 
     /// Already on screen, the pill stays as it is and answers to whoever shows it now.
@@ -331,6 +335,7 @@ public final class InvocationPanelWindow {
     }
 
     var isKeyForTesting: Bool { panel.isKeyWindow }
+    var panelForTesting: NSPanel { panel }
     var hasMonitorsForTesting: Bool { localMonitor != nil || globalMonitor != nil }
 
     private func handle(_ event: NSEvent) -> Bool {
@@ -351,4 +356,18 @@ public final class InvocationPanelWindow {
 private final class InvocationKeyPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+    private(set) var hasKeyboard = false
+    var keyboardMoved: () -> Void = {}
+
+    override func becomeKey() {
+        super.becomeKey()
+        hasKeyboard = true
+        keyboardMoved()
+    }
+
+    override func resignKey() {
+        super.resignKey()
+        hasKeyboard = false
+        keyboardMoved()
+    }
 }

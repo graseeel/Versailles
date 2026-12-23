@@ -107,3 +107,132 @@ struct InvocationFocusReleaseTests {
         #expect(!window.isKeyForTesting)
     }
 }
+
+private struct NoMicrophone: InvocationVoiceControlling {
+    let events = AsyncStream<VoiceEvent> { _ in }
+    let errors = AsyncStream<VersaillesError> { _ in }
+    let level = AsyncStream<Float> { _ in }
+    func startListening(locale: String, format: AudioFormat) async throws {
+        throw VersaillesError.providerUnavailable("microphone")
+    }
+    func stopListening() async {}
+}
+
+/// Whoever dictates with another app talks for longer than 10 s before the words are pasted: the empty typing field
+/// waits 2 minutes while its window has the keyboard, and 10 s from when it loses it.
+@Suite(.timeLimit(.minutes(2))) @MainActor
+struct EmptyFieldWaitTests {
+    /// The app's own window and controller, joined as the app joins them. The window is never shown: AppKit's
+    /// `becomeKey` and `resignKey` are called on it, so nothing depends on what is in front on this Mac.
+    @MainActor private final class Bench {
+        let model = InvocationPanelModel()
+        let window: InvocationPanelWindow
+        let controller: InvocationPanelController
+
+        init(voice: any InvocationVoiceControlling = SilentVoice(),
+             idleTimeout: Duration = InvocationConfiguration.defaultIdleTimeout,
+             typingTimeout: Duration = InvocationConfiguration.defaultTypingTimeout) {
+            let window = InvocationPanelWindow(model: model)
+            self.window = window
+            controller = InvocationPanelController(
+                model: model, voice: voice, coordinator: LoggingCoordinator(log: OrderLog()),
+                idleTimeout: idleTimeout, typingTimeout: typingTimeout,
+                failureSleep: { _ in try await Task.sleep(for: .seconds(86_400)) },
+                watchdogSleep: UnexercisedClocks.watchdogSleep,
+                present: {}, dismiss: {}, announce: { _ in },
+                focusForTyping: { window.panelForTesting.becomeKey() },
+                hasKeyboardFocus: { window.hasKeyboard })
+            window.keyboardMoved = { [weak controller] in controller?.keyboardMoved() }
+        }
+
+        /// The timer runs on the real clock: how much is left says which of the two waits is armed.
+        var wait: String {
+            guard controller.hasIdleTimer, let left = controller.remainingTimeoutForTesting else { return "none" }
+            return left > .seconds(10) ? "long" : "short"
+        }
+    }
+
+    enum Way: CaseIterable { case menu, tap, shownError }
+
+    @Test("every way into the typing field has the same wait", arguments: Way.allCases)
+    func theWindowMovesTheWait(way: Way) async {
+        let bench = Bench(voice: way == .shownError ? NoMicrophone() : SilentVoice())
+        switch way {
+        case .menu:
+            bench.controller.open(voiceSkippedInOnboarding: true)
+            #expect(bench.wait == "short", "it does not have the keyboard yet")
+            bench.window.panelForTesting.becomeKey()
+        case .tap:
+            bench.controller.open(hold: true)
+            bench.controller.endHold(.tap)
+        case .shownError:
+            bench.controller.open(hold: true)
+            await waitWhile { !bench.controller.isShowingFailure }
+            bench.controller.shortcutPressed()
+        }
+        #expect(bench.model.phase == .typing)
+        #expect(bench.wait == "long")
+        bench.window.panelForTesting.resignKey()
+        #expect(bench.wait == "short")
+        #expect(bench.model.phase == .typing, "another app for a moment closes nothing")
+        bench.window.panelForTesting.becomeKey()
+        #expect(bench.wait == "long")
+        bench.model.draft = "abre o Finder"
+        #expect(bench.wait == "none")
+        bench.window.panelForTesting.resignKey()
+        #expect(bench.wait == "none")
+        bench.controller.cancel()
+        #expect(bench.model.phase == .hidden)
+    }
+
+    @Test("a window that already has the keyboard gives the long wait from the start")
+    func aWindowAlreadyWithTheKeyboard() {
+        let bench = Bench()
+        bench.window.panelForTesting.becomeKey()
+        bench.controller.open(voiceSkippedInOnboarding: true)
+        #expect(bench.wait == "long")
+        bench.controller.cancel()
+    }
+
+    @Test("losing the keyboard arms the timer again, and that timer closes the field")
+    func theTimerOfTheLossCloses() async {
+        let bench = Bench(idleTimeout: .milliseconds(1), typingTimeout: .seconds(86_400))
+        bench.window.panelForTesting.becomeKey()
+        bench.controller.open(voiceSkippedInOnboarding: true)
+        #expect(bench.model.phase == .typing)
+        bench.window.panelForTesting.resignKey()
+        await waitWhile { bench.model.phase != .hidden }
+        #expect(bench.model.phase == .hidden && !bench.controller.hasIdleTimer)
+    }
+
+    @Test("the open microphone keeps the short wait, with the keyboard too")
+    func theOpenMicrophoneKeepsTheShortWait() {
+        let bench = Bench()
+        bench.controller.open()
+        bench.window.panelForTesting.becomeKey()
+        #expect(bench.model.phase == .ready && bench.wait == "short")
+        bench.controller.cancel()
+    }
+
+    /// Shows the real panel, and another window that takes the keyboard from it.
+    @Test(.enabled(if: TestEnvironment.realDesktop, TestEnvironment.realDesktopOnly))
+    func theShownWindowSaysWhenTheKeyboardMoves() throws {
+        let window = InvocationPanelWindow(model: InvocationPanelModel())
+        var moves: [Bool] = []
+        window.keyboardMoved = { moves.append(window.hasKeyboard) }
+        window.show(onKey: {}, onCancel: {})
+        try #require(window.isKeyForTesting)
+        #expect(moves.last == true)
+        let other = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 40, height: 40),
+                            styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: true)
+        other.isReleasedWhenClosed = false
+        other.makeKeyAndOrderFront(nil)
+        #expect(!window.isKeyForTesting && moves.last == false)
+        window.panelForTesting.makeKey()
+        #expect(window.isKeyForTesting && moves.last == true)
+        other.orderOut(nil)
+        window.hide()
+        #expect(moves.last == false)
+        window.keyboardMoved = {}
+    }
+}

@@ -543,6 +543,7 @@ final class AppComposition {
         invocationModel.offerTalk(hint: TalkHint.line(shortcut: answerShortcut), learned: { TalkHint.learned() },
                                   talk: usesVoice ? { [weak self] in self?.listenInsteadOfTyping() } : nil)
         invocationWindow.isWaitingForWords = { [weak self] in self?.invocation?.isWaitingForWords == true }
+        invocationWindow.keyboardMoved = { [weak self] in self?.invocation?.keyboardMoved() }
         dismissFailure()
         Task { [applicationsMonitor] in await applicationsMonitor.refresh() }
         ShortcutTrace.log("invocation preparing voice=\(!voiceSkipped) hold=\(holdToTalk) wake=\(activation != nil)")
@@ -678,6 +679,7 @@ final class AppComposition {
                     },
                     presentForVoice: { [weak self] in self?.showPill(focus: false) },
                     focusForTyping: { [weak self] in self?.invocationWindow.focusForTyping() },
+                    hasKeyboardFocus: { [weak self] in self?.invocationWindow.hasKeyboard == true },
                     sessionPillYields: { [weak self] in self?.overlay.yieldToTypingField() },
                     hideForAnswer: { [weak self] in self?.invocationWindow.hide() },
                     voiceNotNeeded: { [weak self] reason in self?.voiceNotNeeded(reason) },

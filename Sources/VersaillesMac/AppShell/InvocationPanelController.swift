@@ -216,6 +216,7 @@ public final class InvocationPanelController {
     private let voice: any InvocationVoiceControlling
     private let coordinator: any InvocationTurnCoordinating
     private let idleTimeout: Duration
+    private let typingTimeout: Duration
     private let failureHold: Duration
     private let failureSleep: @Sendable (Duration) async throws -> Void
     private let present: () -> Void
@@ -229,6 +230,8 @@ public final class InvocationPanelController {
     private let presentForVoice: (() -> Void)?
     /// The pill became the typing field: it takes the keyboard, with the caret in the field.
     private let focusForTyping: () -> Void
+    /// Whether the pill's window has the keyboard now. Read when a session starts and at each `keyboardMoved()`.
+    private let hasKeyboardFocus: () -> Bool
     /// The session's own pill steps aside when the typing field takes its words over (a question asked back).
     private let sessionPillYields: () -> Void
     /// Takes the listening pill off the screen, without closing it, while an answer has its place.
@@ -390,6 +393,8 @@ public final class InvocationPanelController {
     /// The pill shows an error and closes by itself shortly.
     public var isShowingFailure: Bool { failureTask != nil }
     var hasIdleTimer: Bool { idleTimer != nil }
+    /// What the idle timer still waits for (read by tests).
+    var remainingTimeoutForTesting: Duration? { session?.remainingTimeout }
     /// The first audio level reached the panel (read by tests to know the level stream was consumed).
     var heardAudioForTesting: Bool { heardAudio }
     /// `startListening` returned and the audio watchdog is armed (read by tests).
@@ -404,6 +409,7 @@ public final class InvocationPanelController {
         voice: any InvocationVoiceControlling,
         coordinator: any InvocationTurnCoordinating,
         idleTimeout: Duration = InvocationConfiguration.defaultIdleTimeout,
+        typingTimeout: Duration = InvocationConfiguration.defaultTypingTimeout,
         failureHold: Duration = .seconds(3),
         failureSleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         voiceLimit: Duration = .seconds(45),
@@ -418,6 +424,7 @@ public final class InvocationPanelController {
         releaseFocus: @escaping @MainActor () async -> Void = {},
         presentForVoice: (() -> Void)? = nil,
         focusForTyping: @escaping () -> Void = {},
+        hasKeyboardFocus: @escaping () -> Bool = { false },
         sessionPillYields: @escaping () -> Void = {},
         hideForAnswer: @escaping () -> Void = {},
         voiceNotNeeded: @escaping (String) -> Void = { _ in },
@@ -431,6 +438,7 @@ public final class InvocationPanelController {
         self.voice = voice
         self.coordinator = coordinator
         self.idleTimeout = idleTimeout
+        self.typingTimeout = typingTimeout
         self.failureHold = failureHold
         self.failureSleep = failureSleep
         self.voiceLimit = voiceLimit
@@ -445,6 +453,7 @@ public final class InvocationPanelController {
         self.releaseFocus = releaseFocus
         self.presentForVoice = presentForVoice
         self.focusForTyping = focusForTyping
+        self.hasKeyboardFocus = hasKeyboardFocus
         self.sessionPillYields = sessionPillYields
         self.hideForAnswer = hideForAnswer
         self.voiceNotNeeded = voiceNotNeeded
@@ -546,8 +555,9 @@ public final class InvocationPanelController {
         model.update(phase: .ready, mode: mode, announcement: nil, audioLevel: 0)
         var invocation = InvocationSession(configuration: .init(
             mode: mode, voiceSkippedInOnboarding: voiceSkippedInOnboarding,
-            idleTimeout: idleTimeout))
+            idleTimeout: idleTimeout, typingTimeout: typingTimeout))
         let effects = invocation.start()
+        _ = invocation.handle(.keyboardFocusChanged(hasKeyboardFocus()))
         // Keys down means talking: listening from the first instant, with no idle timeout while held.
         if holding { _ = invocation.handle(.userSpeechStarted) }
         execute(effects, synchronizeState: false)
@@ -609,10 +619,7 @@ public final class InvocationPanelController {
             resetLiveSpeech()
             stopMicrophone()
             releaseVoice("tap")
-            var typing = InvocationSession(configuration: .init(mode: .textOnly, idleTimeout: idleTimeout))
-            let effects = typing.start()
-            session = typing
-            execute(effects)
+            execute(startTypingSession())
             // 20/12/2026: the field showed but the keys went elsewhere (a beep) until a click.
             focusForTyping()
         case .talk:
@@ -673,11 +680,26 @@ public final class InvocationPanelController {
         finishWhenListening = false
         ShortcutTrace.log("shortcut on a shown error: typing")
         model.update(phase: model.phase, mode: model.mode, announcement: nil, audioLevel: 0)
-        var typing = InvocationSession(configuration: .init(mode: .textOnly, idleTimeout: idleTimeout))
-        let effects = typing.start()
-        session = typing
-        execute(effects)
+        execute(startTypingSession())
         focusForTyping()
+    }
+
+    /// The session of a pill that became the typing field, whichever way it did.
+    private func startTypingSession() -> [InvocationEffect] {
+        var typing = InvocationSession(configuration: .init(
+            mode: .textOnly, idleTimeout: idleTimeout, typingTimeout: typingTimeout))
+        let effects = typing.start()
+        _ = typing.handle(.keyboardFocusChanged(hasKeyboardFocus()))
+        session = typing
+        return effects
+    }
+
+    /// The pill's window got the keyboard or lost it: the empty typing field waits longer while it has it.
+    public func keyboardMoved() {
+        guard isOpen, failureTask == nil, var invocation = session else { return }
+        _ = invocation.handle(.keyboardFocusChanged(hasKeyboardFocus()))
+        session = invocation
+        if invocation.state == .text { rescheduleTimer() }
     }
 
     public func prepareVoice() async {
@@ -1830,9 +1852,7 @@ public final class InvocationPanelController {
         model.listening = nil
         model.resetComposer()
         model.showQuestion(question)
-        var typing = InvocationSession(configuration: .init(mode: .textOnly, idleTimeout: idleTimeout))
-        _ = typing.start()
-        session = typing
+        _ = startTypingSession()
         present()
         synchronize()
         focusForTyping()

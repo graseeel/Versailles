@@ -107,12 +107,22 @@ public enum KeyName: String, CaseIterable, Hashable, Codable, Sendable {
     case volumeUp = "volume-up"
     case volumeDown = "volume-down"
     case volumeMute = "volume-mute"
+    #if os(Windows)
+    /// What only the Windows key does, by what it does: the whole screen saved to a file, the desktop, the Start menu.
+    /// Nothing else of that key can be written (Win+R runs a command, Win+L locks the person out).
+    case printScreen = "print-screen"
+    case showDesktop = "show-desktop"
+    case startMenu = "start-menu"
+    #endif
 
     /// A key of the system's own, not of the keyboard's layout: no virtual key code, no modifiers, and it types
     /// nothing anywhere.
     public var isSystemKey: Bool {
         switch self {
         case .mediaPlayPause, .mediaNext, .mediaPrevious, .volumeUp, .volumeDown, .volumeMute: true
+        #if os(Windows)
+        case .printScreen, .showDesktop, .startMenu: true
+        #endif
         default: false
         }
     }

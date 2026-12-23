@@ -105,7 +105,8 @@ public struct CoreAudioPlaybackProbe: MediaPlaybackProbing {
 
     public func isAnySoundPlaying() async -> Bool? { Self.anotherProcessIsAudible() }
 
-    public static func anotherProcessIsAudible() -> Bool? { processes(capturing: false).map { !$0.isEmpty } }
+    /// Discord and live wallpapers keep a stream open that sends nothing anyone can hear: that is no sound.
+    public static func anotherProcessIsAudible() -> Bool? { processes(capturing: false, audibleOnly: true).map { !$0.isEmpty } }
 
     private static let callApps: Set<String> = [
         "zoom", "teams", "ms-teams", "discord", "slack", "whatsapp", "whatsapp.root", "skype", "ciscocollabhost", "webex", "signal",
@@ -117,9 +118,9 @@ public struct CoreAudioPlaybackProbe: MediaPlaybackProbing {
         return !callApps.contains(executableStem(ofPath: path)) && !path.contains("\\steamapps\\")
     }
 
-    private static func processes(capturing: Bool) -> Set<Int32>? {
+    private static func processes(capturing: Bool, audibleOnly: Bool = false) -> Set<Int32>? {
         var pids = [UInt32](repeating: 0, count: 64)
-        let count = versailles_win_audio_processes(capturing ? 1 : 0, &pids, Int32(pids.count))
+        let count = versailles_win_audio_processes(capturing ? 1 : 0, audibleOnly ? 1 : 0, &pids, Int32(pids.count))
         guard count >= 0 else { return nil }
         return Set(pids.prefix(Int(count)).map { Int32(bitPattern: $0) }).subtracting([ProcessInfo.processInfo.processIdentifier])
     }

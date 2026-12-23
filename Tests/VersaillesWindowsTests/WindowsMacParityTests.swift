@@ -1,9 +1,9 @@
 import CWinNative
 import Foundation
 import Testing
-import VersaillesCore
+@testable import VersaillesCore
 import VersaillesPlatform
-import VersaillesRuntime
+@testable import VersaillesRuntime
 @testable import VersaillesWindows
 
 @Suite struct WindowsMacParityTests {
@@ -39,8 +39,47 @@ import VersaillesRuntime
         #expect(chord.modifiers == Set(with))
     }
 
+    /// What the model writes in Windows' own words is typed as written, though the safety gate reads the Mac's name for it.
+    @Test func aWindowsShortcutIsTypedAsTheModelWroteIt() throws {
+        func typed(_ key: String, _ modifiers: Set<Modifier>) -> String {
+            "\(key) \(Set(modifiers.map { $0 == .command ? Modifier.control : $0 }).map(\.rawValue).sorted())"
+        }
+        for key in KeyName.allCases where !key.isSystemKey {
+            for modifiers in [[], [.control], [.control, .shift], [.shift], [.option], [.control, .option]] as [Set<Modifier>] {
+                if modifiers == [.control], ["q", "f4"].contains(key.rawValue) { continue }
+                let chord = WindowsInputDriver.windowsChord(for: try KeyCombo(key: key.rawValue, modifiers: modifiers).fromWindows)
+                #expect(typed(chord.key, chord.modifiers) == typed(key.rawValue, modifiers))
+            }
+        }
+    }
+
     @Test func everyCanonicalKeyHasAVirtualKey() {
         for key in KeyName.allCases.map(\.rawValue) { #expect(throws: Never.self) { try WindowsInputDriver.virtualKey(for: key) } }
+    }
+
+    /// Windows, D: down in that order and up in the other, so that the Start menu does not open.
+    @Test(arguments: [("show-desktop", [0x5B, 0x44, 0x44, 0x5B]), ("print-screen", [0x5B, 0x2C, 0x2C, 0x5B]), ("start-menu", [0x5B, 0x5B])]
+          as [(String, [WORD])])
+    func theWindowsKeyIsHeldAndLetGo(_ key: String, _ expected: [WORD]) throws {
+        let inputs = try WindowsInputDriver.pressInputs(try KeyCombo(key: key), agentTag: 0)
+        #expect(inputs.map(\.ki.wVk) == expected)
+        #expect(inputs.map { $0.ki.dwFlags & DWORD(KEYEVENTF_KEYUP) == 0 } == expected.indices.map { $0 < expected.count / 2 })
+    }
+
+    @Test func settingsIsAnAppThatAsksFirst() throws {
+        let catalog = InstalledAppsCatalog(initialApps: WindowsApplicationController().installedApplications())
+        for name in ["Settings", "Definições", "configurações"] {
+            let app = try #require(catalog.resolveExact(name: name))
+            #expect(app.bundleID.hasSuffix("systemsettings.exe"))
+            let step = ActionStep(id: UUID(), action: .openApplication(name: name), origin: .planner)
+            #expect(RiskClassifier.openApplicationNeedsConfirmation(
+                step: step, bundleIdentifier: app.bundleID, applicationNameFromUserRequest: true))
+        }
+    }
+
+    /// What is typed in the Start menu runs, as in a terminal.
+    @Test(arguments: ["SearchHost", "StartMenuExperienceHost"]) func theStartMenuIsATerminal(_ name: String) {
+        #expect(SurfaceClassifier.isShellSurface(app: AppRef(bundleID: nil, name: name, pid: 1)))
     }
 
     @Test func foldersOpenByTheShellsOwnNames() {
@@ -146,7 +185,7 @@ import VersaillesRuntime
         let apps = WindowsApplicationController().installedApplications()
         #expect(apps.contains { $0.bundleID.hasSuffix(".exe") })
         #expect(!apps.contains { $0.bundleID.contains("\\windows\\installer\\") })
-        #expect(await CoreAudioPlaybackProbe().isAnySoundPlaying() != nil || versailles_win_audio_processes(0, nil, 0) < 0)
+        #expect(await CoreAudioPlaybackProbe().isAnySoundPlaying() != nil || versailles_win_audio_processes(0, 0, nil, 0) < 0)
         #expect(!(await WindowsInputDriver().pointerSurroundings().screens.isEmpty))
         let output = SystemSoundOutput()
         if let name = output.outputToLower() { #expect((0...1).contains(output.volume(of: name) ?? -1)) }

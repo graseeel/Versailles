@@ -74,8 +74,10 @@ public final class WindowsApplicationController: ApplicationController, @uncheck
         guard let resolved = resolveApplication(application) else {
             throw VersaillesError.invalidInput("Application is not a plain catalogued name: \(application)")
         }
-        if resolved.isShortcut {
-            try shellExecute(resolved.path)
+        // Settings opens only by its address, not by its program.
+        let isSettings = executableStem(ofPath: resolved.path).lowercased() == "systemsettings"
+        if resolved.isShortcut || isSettings {
+            try shellExecute(isSettings ? "ms-settings:" : resolved.path)
             let pid = try await Self.awaitNewPID()
             return AppRef(bundleID: applicationIdentity(ofPath: resolved.path), name: resolved.displayName, pid: pid)
         }
@@ -203,6 +205,7 @@ public final class WindowsApplicationController: ApplicationController, @uncheck
         "pwsh": ("PowerShell", []),
         "regedit": ("Registry Editor", ["Editor do Registro"]),
         "taskmgr": ("Task Manager", ["Gerenciador de Tarefas"]),
+        "systemsettings": ("Settings", ["Definições", "Configurações", "Definições do Windows", "Configurações do Windows"]),
         "msedge": ("Microsoft Edge", ["Edge"]),
         "chrome": ("Google Chrome", ["Chrome"]),
         "firefox": ("Mozilla Firefox", ["Firefox"]),
@@ -408,6 +411,7 @@ public final class WindowsApplicationController: ApplicationController, @uncheck
                   candidates: ["WindowsPowerShell\\v1.0\\powershell.exe", "powershell.exe"]),
             Entry(aliases: ["regedit", "regedit.exe"], displayName: "Registry Editor", candidates: ["regedit.exe"]),
             Entry(aliases: ["taskmgr", "taskmgr.exe"], displayName: "Task Manager", candidates: ["taskmgr.exe"]),
+            Entry(aliases: ["settings"], displayName: "Settings", candidates: ["ImmersiveControlPanel\\SystemSettings.exe"]),
         ]
         var catalog: [String: ResolvedApplication] = [:]
         for entry in entries {

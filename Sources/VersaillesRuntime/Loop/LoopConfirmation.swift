@@ -28,7 +28,7 @@ public enum ConfirmationMatcher: Sendable {
     /// would press. Nobody says it by chance, as they do "sim" and "pode", and the recognizer does not make it up.
     private static let buttonPhrases: Set<String> = [
         "confirmar", "confirma", "confirmo", "pode confirmar", "sim confirmar", "sim confirma", "sim confirmo",
-        "confirm", "yes confirm",
+        "confirmo sim", "eu confirmo", "sim eu confirmo", "confirm", "yes confirm",
     ]
 
     private static let genericRejectionPhrases: Set<String> = [
@@ -133,8 +133,10 @@ public enum ConfirmationMatcher: Sendable {
             }
             return " "
         }
+        // "Confirmo, confirmo": said again by who was not heard.
         return String(cleaned)
             .split(whereSeparator: \.isWhitespace)
+            .reduce(into: [Substring]()) { words, word in if words.last != word { words.append(word) } }
             .joined(separator: " ")
     }
 }

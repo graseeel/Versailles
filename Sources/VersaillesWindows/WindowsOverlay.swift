@@ -28,6 +28,8 @@ public enum WindowsUIAction: Sendable, Equatable {
     case settingsTestConnection(json: String)
     /// Invocation bar cancelled with Esc.
     case invocationCancelled
+    /// The bar that was listening is typed into or closed.
+    case invocationListeningStopped
 }
 
 /// Owns the native Win32 UI thread created by `versailles_win_ui_start`.
@@ -86,6 +88,7 @@ public final class WindowsUIHost: @unchecked Sendable {
         case 10: action = .settingsSaved(json: text)
         case 11: action = .settingsTestConnection(json: text)
         case 12: action = .invocationCancelled
+        case 13: action = .invocationListeningStopped
         default: return
         }
         lock.lock()
@@ -187,6 +190,13 @@ public final class WindowsUIHost: @unchecked Sendable {
         withHandle { versailles_win_ui_show_invocation($0, focusVoice ? 1 : 0) }
     }
 
+    /// Words were heard: the bar leaves, so the request finds the person's app in front. False when the person is typing.
+    func invocationGivesWay() -> Bool {
+        var free = true
+        withHandle { free = versailles_win_ui_invocation_give_way($0) != 0 }
+        return free
+    }
+
     public func hideInvocation() {
         withHandle { versailles_win_ui_hide_invocation($0) }
     }
@@ -198,7 +208,7 @@ public final class WindowsUIHost: @unchecked Sendable {
     /// `initialStateJSON`: flat JSON object with the keys the settings window
     /// understands (`providerType`, `baseURL`, `model`, `hasApiKey`,
     /// `sttEnabled`, `sttModel`, `silentMode`, `useBrowserHistory`,
-    /// `lowersSound`, `hardwareSummary`, `permissionsSummary`).
+    /// `lowersSound`, `hearsHere`, `hardwareSummary`, `permissionsSummary`).
     public func showSettings(initialStateJSON: String, onboarding: Bool) {
         withHandle { versailles_win_ui_show_settings($0, initialStateJSON, onboarding ? 1 : 0) }
     }

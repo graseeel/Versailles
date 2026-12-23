@@ -453,6 +453,12 @@ public struct CommandGrammar: Sendable {
         ["on", "my", "mac"], ["on", "the", "mac"], ["on", "this", "mac"], ["on", "my", "computer"],
     ]
 
+    /// Endings that ask for the site, not for an app of that name: "abre o Gmail no navegador".
+    private static let inBrowserTails: [[String]] = [
+        ["no", "navegador"], ["no", "meu", "navegador"], ["pelo", "navegador"], ["no", "browser"],
+        ["in", "the", "browser"], ["in", "my", "browser"],
+    ]
+
     static func strippingThisComputer(_ rest: [String]) -> [String] {
         for tail in thisComputerTails where rest.count > tail.count && Array(rest.suffix(tail.count)) == tail {
             return Array(rest.dropLast(tail.count))
@@ -606,11 +612,15 @@ public struct CommandGrammar: Sendable {
         return .decision(.unresolvedTarget)
     }
 
-    /// The site asked for as a site ("o site da X", "a página de X", "X website", "X's site"): the table's or the
+    /// The site asked for as a site ("o site da X", "a página de X", "X website", "X's site", "X no navegador"): the table's or the
     /// history's home page, and with neither the request is the planner's, which sees the screen. It is never
     /// taken for an installed app, nor for an item on the screen. Nil when no site was asked for.
     private func siteNamed(rest: [String], object: String) -> CommandMatch? {
         guard rest.count >= 2, let first = rest.first, let last = rest.last else { return nil }
+        if let tail = Self.inBrowserTails.first(where: { rest.count > $0.count && Array(rest.suffix($0.count)) == $0 }) {
+            let name = Array(rest.dropLast(tail.count))
+            return siteNamed(rest: name, object: name.joined(separator: " ")) ?? siteOrPlanner(name)
+        }
         var name: [String]
         if ["site", "website", "pagina"].contains(first), Self.ofWords.contains(rest[1]) {
             name = Array(rest.dropFirst(2))
@@ -625,6 +635,10 @@ public struct CommandGrammar: Sendable {
         } else {
             return nil
         }
+        return siteOrPlanner(name)
+    }
+
+    private func siteOrPlanner(_ name: [String]) -> CommandMatch {
         if let site = SearchSites.site(named: name) { return .local([.openURL(site.home)]) }
         if let site = historySite(named: name) { return .local([.openURL(site)]) }
         return .noMatch(.openEndedTask)

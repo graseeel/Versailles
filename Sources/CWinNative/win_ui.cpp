@@ -12,6 +12,7 @@
 // (WDA_EXCLUDEFROMCAPTURE) so they never appear in screenshots.
 
 #include "versailles_win_native.h"
+#include "dobra.h"
 
 #include <windows.h>
 #include <windowsx.h>
@@ -26,6 +27,7 @@
 #include <cstring>
 #include <cwctype>
 #include <functional>
+#include <future>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -46,62 +48,57 @@ constexpr UINT_PTR IDT_POINTER_PULSE = 3;
 constexpr UINT_PTR IDT_ANSWER_READ = 4;
 constexpr UINT_PTR IDT_PILL_READ = 5;
 constexpr UINT_PTR IDT_INPUT_BACK = 6;
+constexpr UINT_PTR IDT_ANSWER_GLASS = 7;
+constexpr UINT_PTR IDT_INVOCATION_VOICE = 8;
 constexpr int HOTKEY_ID = 0x565349; // "VSI"
 
 // ---------------------------------------------------------------------------
-// coss ui design tokens (.dark)
+// coss ui design tokens, in the Mac's navy and ice (dobra.h)
 // ---------------------------------------------------------------------------
 namespace coss {
 
-constexpr COLORREF kBg = RGB(19, 19, 21);              // #131315 --background
-constexpr COLORREF kFrameBg = RGB(16, 16, 18);         // #101012 outer Frame
-constexpr COLORREF kCardBg = RGB(24, 24, 27);          // #18181B card/FramePanel
-constexpr COLORREF kPopoverBg = RGB(28, 28, 32);       // #1C1C20 --popover
-constexpr COLORREF kInputBg = RGB(19, 19, 22);         // #131316 input fill
-constexpr COLORREF kFg = RGB(244, 244, 245);           // #F4F4F5 --foreground
-constexpr COLORREF kFgSecondary = RGB(212, 212, 216);  // #D4D4D8
-constexpr COLORREF kMutedFg = RGB(161, 161, 170);      // #A1A1AA --muted-foreground
-constexpr COLORREF kSubtleFg = RGB(113, 113, 122);     // #71717A captions
+constexpr COLORREF kBg = RGB(10, 16, 38);              // #0A1026 --background
+constexpr COLORREF kFrameBg = RGB(8, 13, 32);         // #080D20 outer Frame
+constexpr COLORREF kCardBg = RGB(17, 26, 56);          // #111A38 card/FramePanel
+constexpr COLORREF kPopoverBg = RGB(21, 32, 74);       // #15204A --popover
+constexpr COLORREF kInputBg = RGB(12, 20, 48);         // #0C1430 input fill
+constexpr COLORREF kFg = RGB(255, 255, 255);           // #FFFFFF --foreground
+constexpr COLORREF kFgSecondary = RGB(213, 220, 240);  // #D5DCF0
+constexpr COLORREF kMutedFg = RGB(163, 177, 212);      // #A3B1D4 --muted-foreground
+constexpr COLORREF kSubtleFg = RGB(135, 148, 186);     // #8794BA captions
 
-constexpr COLORREF kPrimary = RGB(244, 244, 245);
-constexpr COLORREF kPrimaryHover = RGB(228, 228, 231);
-constexpr COLORREF kPrimaryPressed = RGB(212, 212, 216);
-constexpr COLORREF kPrimaryFg = RGB(24, 24, 27);       // #18181B on white buttons
+constexpr COLORREF kPrimary = RGB(169, 237, 255);
+constexpr COLORREF kPrimaryHover = RGB(255, 255, 255);
+constexpr COLORREF kPrimaryPressed = RGB(143, 214, 236);
+constexpr COLORREF kPrimaryFg = RGB(6, 20, 50);       // #061432 on white buttons
 
-constexpr COLORREF kOutlineBg = RGB(29, 29, 33);       // #1D1D21
-constexpr COLORREF kOutlineHover = RGB(39, 39, 44);    // #27272C hover
-constexpr COLORREF kOutlinePressed = RGB(48, 48, 54);  // #303036
+constexpr COLORREF kOutlineBg = RGB(26, 38, 80);       // #1A2650
+constexpr COLORREF kOutlineHover = RGB(37, 52, 106);    // #25346A hover
+constexpr COLORREF kOutlinePressed = RGB(46, 63, 124);  // #2E3F7C
 
-constexpr COLORREF kBorderColor = RGB(46, 46, 54);     // #2E2E36 window border
-constexpr COLORREF kSeparator = RGB(36, 36, 43);       // #24242B hairlines
-constexpr COLORREF kFrameBorder = RGB(35, 35, 41);     // #232329 frame edge
-constexpr COLORREF kPanelBorder = RGB(42, 42, 50);     // #2A2A32 panel edge
-constexpr COLORREF kInputBorderColor = RGB(48, 48, 56);   // #303038
-constexpr COLORREF kInputBorderHoverColor = RGB(68, 68, 78); // #44444E
-constexpr COLORREF kGhostHover = RGB(35, 35, 41);         // #232329 ghost hover
-constexpr COLORREF kTrackOff = RGB(39, 39, 46);        // #27272E switch track
-constexpr COLORREF kThumbOff = RGB(161, 161, 170);     // #A1A1AA
-constexpr COLORREF kThumbOn = RGB(24, 24, 27);         // #18181B
-constexpr COLORREF kMenuItemHover = RGB(40, 40, 47);   // #28282F
-constexpr COLORREF kKbdBg = RGB(29, 29, 34);           // #1D1D22 keycap
-constexpr COLORREF kKbdBorder = RGB(50, 50, 59);       // #32323B
-constexpr COLORREF kPillBg = RGB(22, 22, 26);          // #16161A floating surface
-constexpr COLORREF kPillBorder = RGB(50, 50, 60);      // #32323C
-constexpr COLORREF kInvocationFooter = RGB(17, 17, 20); // #111114
-constexpr COLORREF kInvocationInput = RGB(22, 22, 26); // #16161A
+constexpr COLORREF kBorderColor = RGB(37, 49, 92);     // #25315C window border
+constexpr COLORREF kSeparator = RGB(28, 38, 80);       // #1C2650 hairlines
+constexpr COLORREF kFrameBorder = RGB(26, 36, 72);     // #1A2448 frame edge
+constexpr COLORREF kPanelBorder = RGB(34, 48, 95);     // #22305F panel edge
+constexpr COLORREF kInputBorderColor = RGB(43, 58, 112);   // #2B3A70
+constexpr COLORREF kInputBorderHoverColor = RGB(74, 95, 158); // #4A5F9E
+constexpr COLORREF kGhostHover = RGB(26, 38, 80);         // #1A2650 ghost hover
+constexpr COLORREF kTrackOff = RGB(37, 49, 92);        // #25315C switch track
+constexpr COLORREF kThumbOff = RGB(163, 177, 212);     // #A3B1D4
+constexpr COLORREF kThumbOn = RGB(6, 20, 50);         // #061432
+constexpr COLORREF kMenuItemHover = RGB(34, 48, 99);   // #223063
 
 // GDI+ Color versions (with alpha) for translucent fills/borders.
-const Gdiplus::Color kBorder = Gdiplus::Color(255, 42, 42, 48);          // #2A2A30
-const Gdiplus::Color kBorderSubtle = Gdiplus::Color(255, 34, 34, 40);    // #222228
-const Gdiplus::Color kInputBorder = Gdiplus::Color(255, 48, 48, 56);
-const Gdiplus::Color kInputBorderHover = Gdiplus::Color(255, 68, 68, 78);
-const Gdiplus::Color kFocusBorder = Gdiplus::Color(255, 130, 130, 142);
-const Gdiplus::Color kFocusRing = Gdiplus::Color(58, 161, 161, 170);
+const Gdiplus::Color kBorder = Gdiplus::Color(255, 34, 48, 95);          // #22305F
+const Gdiplus::Color kBorderSubtle = Gdiplus::Color(255, 28, 38, 80);    // #1C2650
+const Gdiplus::Color kInputBorder = Gdiplus::Color(255, 43, 58, 112);
+const Gdiplus::Color kInputBorderHover = Gdiplus::Color(255, 74, 95, 158);
+const Gdiplus::Color kFocusBorder = Gdiplus::Color(255, 169, 237, 255);
+const Gdiplus::Color kFocusRing = Gdiplus::Color(58, 169, 237, 255);
 const Gdiplus::Color kDestructiveFill = Gdiplus::Color(26, 239, 68, 68);   // rgba(239,68,68,.10)
 const Gdiplus::Color kDestructiveBorder = Gdiplus::Color(87, 239, 68, 68); // rgba(239,68,68,.34)
 const Gdiplus::Color kDestructiveHoverFill = Gdiplus::Color(38, 239, 68, 68);
 const Gdiplus::Color kDestructiveHoverBorder = Gdiplus::Color(120, 239, 68, 68);
-const Gdiplus::Color kSheen = Gdiplus::Color(18, 255, 255, 255);
 
 // Semantic colors.
 constexpr COLORREF kSuccessDot = RGB(16, 185, 129);    // #10B981
@@ -110,9 +107,6 @@ constexpr COLORREF kWarningDot = RGB(245, 158, 11);    // #F59E0B
 constexpr COLORREF kWarningText = RGB(251, 191, 36);   // #FBBF24
 constexpr COLORREF kDestructiveDot = RGB(239, 68, 68); // #EF4444
 constexpr COLORREF kDestructiveText = RGB(248, 113, 113); // #F87171
-constexpr COLORREF kInfoDot = RGB(59, 130, 246);       // #3B82F6
-constexpr COLORREF kInfoText = RGB(96, 165, 250);      // #60A5FA
-constexpr COLORREF kSpeaking = RGB(167, 139, 250);     // violet-400
 
 const Gdiplus::Color kSuccessBadgeFill = Gdiplus::Color(34, 16, 185, 129);
 const Gdiplus::Color kSuccessBadgeBorder = Gdiplus::Color(72, 16, 185, 129);
@@ -156,7 +150,7 @@ struct UiEngine {
     std::string confirmRisk;
     std::string confirmHint;
     std::string confirmInvitation;
-    int confirmRemaining = 0;
+    double confirmDeadline = 0; // dobra::seconds()
     std::atomic<float> audioLevel{0.0f};
     std::mutex pillRectMutex;
     RECT pillScreenRect{};
@@ -166,11 +160,15 @@ struct UiEngine {
     RECT pillStopRectLocal{};
     int pillHoverButton = 0; // 0=none, 1=stop, 2=approve, 3=deny
     std::atomic<bool> pillVisible{false};
-    int pillAnimPhase = 0;
+    bool pillOnScreen = false;  // also while it leaves
+    int pillDrawnState = 0;
+    dobra::Motion pillMotion;
+    dobra::Glass pillGlass;
     bool pillHolding = false; // a failure or a notice still being read
 
     // Streaming answer panel (same layered surface and placement as the pill).
     HWND answerHwnd = nullptr;
+    dobra::Glass answerGlass;
     std::string answerText;
     bool answerComplete = false;
     bool answerVisible = false;
@@ -186,13 +184,13 @@ struct UiEngine {
     HWND highlightHwnd = nullptr;
     double hlX = 0, hlY = 0, hlW = 0, hlH = 0;
     int hlStyle = 0;
-    int hlPhase = 0;
+    double hlStart = 0;
     bool hlVisible = false;
 
     HWND pointerHwnd = nullptr;
     double ptrX = 0, ptrY = 0;
     int ptrMode = 0;
-    int ptrPhase = 0;
+    double ptrStart = 0;
 
     // Shell state
     HICON trayIconHandle = nullptr;
@@ -202,12 +200,15 @@ struct UiEngine {
 
     // Invocation bar
     HWND invocationHwnd = nullptr;
+    HWND invocationGlass = nullptr; // behind it: the edge and the shadow
+    dobra::Glass invocationBehind;
+    COLORREF invocationField = 0;   // the field's color over that glass
     HWND invocationEdit = nullptr;
-    HWND invocationVoiceBtn = nullptr;
     std::string invocationStatusText;
     bool invocationShown = false;
+    bool invocationHears = false;     // opened to speak or type: it shows the listening, not the pill
+    bool invocationListening = false; // the microphone is open for it
     HFONT invocationFont = nullptr;
-    HFONT invocationMonoFont = nullptr;
 
     // Settings window
     HWND settingsHwnd = nullptr;
@@ -222,6 +223,7 @@ struct UiEngine {
     HWND settingsSilent = nullptr;     // coss::Switch
     HWND settingsBrowserHistory = nullptr; // coss::Switch
     HWND settingsLowersSound = nullptr;    // coss::Switch
+    HWND settingsHearsHere = nullptr;      // coss::Switch
     std::string settingsStatusText;
     int settingsStatusOk = -1;
     std::string settingsHardwareText;
@@ -272,6 +274,7 @@ struct UiEngine {
         RECT rowSilent{}, swSilent{};
         RECT rowBrowserHistory{}, swBrowserHistory{};
         RECT rowLowersSound{}, swLowersSound{};
+        RECT rowHearsHere{}, swHearsHere{};
         RECT btnTest{}, btnClose{}, btnSave{};
     };
     SettingsLayout settingsLayout;
@@ -470,6 +473,10 @@ struct LayeredSurface {
     int width = 0;
     int height = 0;
 
+    LayeredSurface() = default;
+    LayeredSurface(const LayeredSurface&) = delete;
+    ~LayeredSurface() { destroy(); }
+
     bool create(int w, int h) {
         destroy();
         width = w;
@@ -501,10 +508,10 @@ struct LayeredSurface {
     }
 
     void destroy() {
+        // The DC first: Windows does not delete a bitmap still selected in one.
+        cleanupDC();
         if (dib) { DeleteObject(dib); dib = nullptr; }
         bits = nullptr;
-        if (memDC) { DeleteDC(memDC); memDC = nullptr; }
-        releaseDC();
         width = height = 0;
     }
     void releaseDC() { if (screenDC) { ReleaseDC(nullptr, screenDC); screenDC = nullptr; } }
@@ -618,9 +625,11 @@ enum CossVariant {
     kBtnOutline = 2,
     kBtnGhost = 3,
     kBtnDestructive = 4,
-    kBtnIconMic = 5,
     kBtnSelect = 6,   // select trigger (same visuals as an input)
     kBtnSwitch = 7,   // toggle switch (state in ControlState::on)
+    kBtnGlassMic = 8, // the invocation bar's
+    kBtnGlassSend = 9,
+    kBtnGlassClose = 10,
 };
 
 void invalidateControl(UiEngine* e, HWND control) {
@@ -692,7 +701,7 @@ LRESULT CALLBACK cossControlProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
 // Paints one coss button variant into a rect. `state` supplies hover/press/on.
 void paintCossButton(Graphics& g, const RectF& rc, int variant,
                      const UiEngine::ControlState& state, const std::wstring& label,
-                     HFONT fontH, bool iconMic, HWND dpiHwnd) {
+                     HFONT fontH, HWND dpiHwnd) {
     REAL radius = S(dpiHwnd, 8);
     bool hovered = state.hovered;
     bool pressed = state.pressed;
@@ -747,12 +756,6 @@ void paintCossButton(Graphics& g, const RectF& rc, int variant,
         drawBorder = true;
         borderRgb = hovered ? coss::kInputBorderHoverColor : coss::kInputBorderColor;
         break;
-    case kBtnIconMic:
-        fillRgb = pressed ? coss::kOutlinePressed : (hovered ? coss::kOutlineHover : coss::kOutlineBg);
-        textRgb = coss::kFg;
-        drawBorder = true;
-        borderRgb = coss::kInputBorderColor;
-        break;
     default:
         fillRgb = coss::kOutlineBg;
         break;
@@ -786,7 +789,7 @@ void paintCossButton(Graphics& g, const RectF& rc, int variant,
         Pen bp(Color(255, GetRValue(borderRgb), GetGValue(borderRgb), GetBValue(borderRgb)), 1.0f);
         g.DrawPath(&bp, &path);
         // Subtle 1px bottom inner shadow for outline/primary-adjacent depth.
-        if (variant == kBtnOutline || variant == kBtnIconMic) {
+        if (variant == kBtnOutline) {
             Pen sp(Color(40, 0, 0, 0), 1.0f);
             g.DrawLine(&sp, box.X + radius, box.Y + box.Height - 1.5f,
                        box.X + box.Width - radius, box.Y + box.Height - 1.5f);
@@ -817,7 +820,7 @@ void paintCossButton(Graphics& g, const RectF& rc, int variant,
         return;
     }
 
-    // Text (and optional mic glyph for IconMic).
+    // Text.
     std::unique_ptr<Font> f = fontFromHfont(fontH);
     if (!f) return;
     SolidBrush tb(Color(255, GetRValue(textRgb), GetGValue(textRgb), GetBValue(textRgb)));
@@ -826,29 +829,13 @@ void paintCossButton(Graphics& g, const RectF& rc, int variant,
     sf.SetLineAlignment(StringAlignmentCenter);
     sf.SetTrimming(StringTrimmingEllipsisCharacter);
     RectF textRect = box;
-    if (iconMic || variant == kBtnIconMic) {
-        // Mic glyph: capsule + cradle arc + stem + base, left of the label.
-        REAL iconSize = S(dpiHwnd, 14);
-        REAL cx = box.X + S(dpiHwnd, 14) + iconSize / 2;
-        REAL cy = box.Y + box.Height / 2;
-        Pen mp(Color(255, GetRValue(textRgb), GetGValue(textRgb), GetBValue(textRgb)), S(dpiHwnd, 1.4f));
-        mp.SetStartCap(LineCapRound);
-        mp.SetEndCap(LineCapRound);
-        // Capsule head.
-        g.DrawArc(&mp, cx - iconSize * 0.28f, cy - iconSize * 0.62f,
-                  iconSize * 0.56f, iconSize * 0.62f, 180, 180);
-        g.DrawLine(&mp, cx - iconSize * 0.28f, cy - iconSize * 0.31f, cx - iconSize * 0.28f, cy + iconSize * 0.08f);
-        g.DrawLine(&mp, cx + iconSize * 0.28f, cy - iconSize * 0.31f, cx + iconSize * 0.28f, cy + iconSize * 0.08f);
-        g.DrawLine(&mp, cx - iconSize * 0.46f, cy + iconSize * 0.08f, cx + iconSize * 0.46f, cy + iconSize * 0.08f);
-        g.DrawLine(&mp, cx, cy + iconSize * 0.08f, cx, cy + iconSize * 0.34f);
-        g.DrawLine(&mp, cx - iconSize * 0.34f, cy + iconSize * 0.34f, cx + iconSize * 0.34f, cy + iconSize * 0.34f);
-        textRect.X = box.X + S(dpiHwnd, 14) + iconSize + S(dpiHwnd, 6);
-        textRect.Width = box.Width - (textRect.X - box.X) - S(dpiHwnd, 8);
-    }
     if (!label.empty()) {
         g.DrawString(label.c_str(), -1, f.get(), textRect, &sf, &tb);
     }
 }
+
+void drawInvocation(UiEngine* e, HWND hwnd, Graphics& g);
+void drawInvocationButton(Graphics& g, const RectF& r, int variant, const UiEngine::ControlState& state, REAL s);
 
 // WM_DRAWITEM dispatcher for owner-drawn children. Returns true when the
 // item was a coss control and got painted.
@@ -859,7 +846,7 @@ bool drawOwnerDrawItem(UiEngine* e, HWND parent, const DRAWITEMSTRUCT* dis) {
     int variant = it != e->controls.end() ? it->second.variant : kBtnOutline;
     UiEngine::ControlState state;
     if (it != e->controls.end()) state = it->second;
-    if (dis->itemState & ODS_DISABLED) {
+    if ((dis->itemState & ODS_DISABLED) && variant != kBtnSwitch) {
         // Dimmed pass: reuse ghost look.
         variant = kBtnGhost;
     }
@@ -874,10 +861,26 @@ bool drawOwnerDrawItem(UiEngine* e, HWND parent, const DRAWITEMSTRUCT* dis) {
     g.SetSmoothingMode(SmoothingModeAntiAlias);
     g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
     g.SetCompositingQuality(CompositingQualityHighQuality);
-    // Clear behind the control: the select trigger sits on a card panel, so
-    // its anti-aliased border fringe blends into kCardBg; everything else
-    // sits on the window background.
-    COLORREF clearRgb = (variant == kBtnSelect) ? coss::kCardBg : coss::kBg;
+    if (variant >= kBtnGlassMic) {
+        g.SetCompositingQuality(CompositingQualityDefault); // the same blending as the glass around it
+        POINT origin{0, 0};
+        MapWindowPoints(item, parent, &origin, 1);
+        const GraphicsState saved = g.Save();
+        g.TranslateTransform(static_cast<REAL>(-origin.x), static_cast<REAL>(-origin.y));
+        drawInvocation(e, parent, g);
+        g.Restore(saved);
+        drawInvocationButton(g, RectF(0, 0, static_cast<REAL>(w), static_cast<REAL>(h)), variant, state, S(parent, 1.0f));
+        BitBlt(dis->hDC, rc.left, rc.top, w, h, memDC, 0, 0, SRCCOPY);
+        SelectObject(memDC, oldBmp);
+        DeleteObject(bmp);
+        DeleteDC(memDC);
+        return true;
+    }
+    // Clear behind the control: the select trigger and the switches sit on a
+    // card panel, so their anti-aliased edges blend into kCardBg; everything
+    // else sits on the window background.
+    const int kind = it != e->controls.end() ? it->second.variant : variant;
+    COLORREF clearRgb = (kind == kBtnSelect || kind == kBtnSwitch) ? coss::kCardBg : coss::kBg;
     SolidBrush clear(Color(255, GetRValue(clearRgb), GetGValue(clearRgb), GetBValue(clearRgb)));
     g.FillRectangle(&clear, 0, 0, w, h);
     HFONT hf = reinterpret_cast<HFONT>(SendMessageW(item, WM_GETFONT, 0, 0));
@@ -892,7 +895,7 @@ bool drawOwnerDrawItem(UiEngine* e, HWND parent, const DRAWITEMSTRUCT* dis) {
     // edge never clips against the HWND boundary.
     REAL inset = (variant == kBtnSelect) ? 1.0f : 0.5f;
     RectF box(inset, inset, static_cast<REAL>(w) - inset * 2, static_cast<REAL>(h) - inset * 2);
-    paintCossButton(g, box, variant, state, text, hf, variant == kBtnIconMic, parent);
+    paintCossButton(g, box, variant, state, text, hf, parent);
     BitBlt(dis->hDC, rc.left, rc.top, w, h, memDC, 0, 0, SRCCOPY);
     SelectObject(memDC, oldBmp);
     DeleteObject(bmp);
@@ -1400,19 +1403,6 @@ LRESULT CALLBACK selectPopupProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
 // Status labels
 // ---------------------------------------------------------------------------
 
-COLORREF stateDotColor(int state) {
-    switch (state) {
-    case 1: return coss::kInfoDot;          // listening
-    case 2: return coss::kWarningDot;       // thinking
-    case 3: return coss::kSuccessDot;       // acting
-    case 4: return coss::kDestructiveDot;   // awaiting confirmation
-    case 5: return coss::kSpeaking;         // speaking
-    case 6: return coss::kWarningDot;       // interrupted
-    case 7: return coss::kDestructiveDot;   // error
-    default: return coss::kSubtleFg;        // idle
-    }
-}
-
 const wchar_t* stateLabel(int state) {
     switch (state) {
     case 1: return L"Ouvindo";
@@ -1431,90 +1421,78 @@ std::wstring pillStateTitle(UiEngine* e) {
 }
 
 // ---------------------------------------------------------------------------
-// Pill (status overlay) rendering — coss floating capsule / AlertDialog
+// Pill (status overlay) rendering — the Mac app's Dobra (dobra.h)
 // ---------------------------------------------------------------------------
+
+struct PillFonts {
+    FontFamily strong, plain;
+    Font title, detail, hint, button;
+    explicit PillFonts(REAL s)
+        : strong(pickFamily(L"Segoe UI Variable Text Semibold", L"Segoe UI Semibold")),
+          plain(pickFamily(L"Segoe UI Variable Text", L"Segoe UI")),
+          title(&strong, 15 * s, FontStyleRegular, UnitPixel), detail(&plain, 13 * s, FontStyleRegular, UnitPixel),
+          hint(&plain, 12 * s, FontStyleRegular, UnitPixel), button(&strong, 14 * s, FontStyleRegular, UnitPixel) {}
+};
 
 struct PillLayout {
     int width = 0;
     int height = 0;
+    REAL markX = 0, textX = 0, textW = 0;
+    std::wstring message; // two or more lines in the place of the title and its detail
+    REAL messageH = 0;
+    std::wstring hint;
+    REAL hintH = 0;
     RECT stopButton{};
     RECT approveButton{};
     RECT denyButton{};
 };
 
-PillLayout computePillLayout(UiEngine* e, HWND dpiHwnd, Graphics& measureG) {
-    PillLayout layout;
-    UINT dpi = dpiForWindow(dpiHwnd);
-    auto px = [&](float v) { return v * static_cast<float>(dpi) / 96.0f; };
-    FontFamily family(pickFamily(L"Segoe UI Variable Text", L"Segoe UI"));
-    FontFamily monoFam(pickFamily(L"Cascadia Mono", L"Consolas"));
-    Font titleFont(&family, px(13), FontStyleBold, UnitPixel);
-    Font detailFont(&family, px(11.5f), FontStyleRegular, UnitPixel);
-    Font smallFont(&family, px(11), FontStyleRegular, UnitPixel);
-    Font monoFont(&monoFam, px(11), FontStyleRegular, UnitPixel);
-    Font confirmTitleFont(&family, px(14), FontStyleBold, UnitPixel);
-    Font summaryFont(&family, px(12.5f), FontStyleRegular, UnitPixel);
+PillLayout computePillLayout(UiEngine* e, Graphics& g, PillFonts& fonts, REAL s) {
+    PillLayout L;
+    const int state = e->pillState;
+    const bool confirming = state == 4;
+    const std::wstring detail = wideFromUtf8(e->pillDetail);
+    const bool button = !confirming && (state != 0);
+    const REAL controls = confirming ? (108 + 10 + 100) * s : button ? 36 * s : 0;
+    const REAL right = controls + (confirming ? 20 : state == 7 ? 18 : 10) * s;
+    L.markX = (confirming ? 18 : 14) * s;
+    L.textX = L.markX + ((state == 1 ? 77 : 32) + (confirming ? 8 : 12)) * s;
 
-    bool confirming = (e->pillState == 4);
-    std::wstring title = pillStateTitle(e);
-    std::wstring detail = wideFromUtf8(e->pillDetail);
-    std::wstring summary = wideFromUtf8(e->confirmSummary.c_str());
-    std::wstring risk = wideFromUtf8(e->confirmRisk.empty() ? "medio" : e->confirmRisk.c_str());
-    for (auto& c : risk) c = static_cast<wchar_t>(towupper(c));
+    // A failure or a question says it all by itself.
+    if (confirming) L.message = wideFromUtf8(e->confirmSummary);
+    else if (!detail.empty() && (state == 7 || (state == 6 && detail.back() == L'?'))) L.message = detail;
 
+    if (L.message.empty()) {
+        static const float widths[] = {162, 230, 190, 168, 0, 190, 220, 232};
+        const REAL title = measureText(g, pillStateTitle(e), fonts.title, 10000).Width;
+        const REAL words = detail.empty() ? title : max(title, measureText(g, detail, fonts.detail, 10000).Width);
+        L.width = static_cast<int>(min(640 * s, max(widths[state & 7] * s, L.textX + words + right + 8 * s)));
+        L.height = static_cast<int>(dobra::kCapsule * s);
+    } else {
+        if (confirming) L.hint = wideFromUtf8(e->confirmHint.empty() ? e->confirmInvitation : e->confirmHint);
+        const REAL line = fonts.title.GetHeight(&g);
+        // Wide enough for two lines; what needs more grows down: nothing the person approves is cut.
+        for (REAL width = (confirming ? 460 : 232) * s;; width += 10 * s) {
+            L.width = static_cast<int>(width);
+            L.messageH = measureText(g, L.message, fonts.title, width - L.textX - right).Height;
+            if (!L.hint.empty()) L.hintH = measureText(g, L.hint, fonts.hint, width - L.textX - right).Height;
+            if ((L.messageH <= 2.5f * line && L.hintH <= line) || width >= 640 * s) break;
+        }
+        L.height = static_cast<int>(max(dobra::kCapsule * s, L.messageH + L.hintH + 18 * s));
+    }
+    L.textW = L.width - L.textX - right;
+
+    const auto place = [&](REAL fromRight, REAL width) {
+        return RECT{static_cast<LONG>(L.width - fromRight - width), static_cast<LONG>((L.height - 36 * s) / 2),
+                    static_cast<LONG>(L.width - fromRight), static_cast<LONG>((L.height + 36 * s) / 2)};
+    };
     if (confirming) {
-        layout.width = static_cast<int>(px(440));
-        REAL padX = px(18), padY = px(16);
-        // Header: title + badge + countdown.
-        SizeF titleSize = measureText(measureG, L"Confirma\u00e7\u00e3o necess\u00e1ria", confirmTitleFont, 1000);
-        std::wstring countdown = std::to_wstring(e->confirmRemaining) + L"s";
-        SizeF countSize = measureText(measureG, countdown, monoFont, 100);
-        // Badge width estimate (text + dot + padding).
-        SizeF riskSize = measureText(measureG, risk, smallFont, 200);
-        REAL headerH = px(30);
-        SizeF summarySize = measureText(measureG, summary, summaryFont, layout.width - padX * 2);
-        std::wstring hint = wideFromUtf8(e->confirmHint.empty() ? e->confirmInvitation : e->confirmHint);
-        SizeF hintSize = hint.empty() ? SizeF(0, 0) : measureText(measureG, hint, smallFont, layout.width - padX * 2);
-        REAL summaryTop = padY + headerH + px(12);
-        REAL footerH = px(56);
-        REAL hintBlock = hint.empty() ? 0 : px(6) + hintSize.Height;
-        layout.height = static_cast<int>(summaryTop + summarySize.Height + hintBlock + px(14) + footerH + padY);
-        // Buttons: Recusar (destructive outline) + Aprovar (primary), right aligned.
-        REAL btnH = px(32);
-        REAL btnY = layout.height - padY - btnH;
-        layout.approveButton = {static_cast<LONG>(layout.width - padX - px(92)), static_cast<LONG>(btnY),
-                                static_cast<LONG>(layout.width - padX), static_cast<LONG>(btnY + btnH)};
-        layout.denyButton = {static_cast<LONG>(layout.width - padX - px(92) - px(10) - px(88)), static_cast<LONG>(btnY),
-                             static_cast<LONG>(layout.width - padX - px(92) - px(10)), static_cast<LONG>(btnY + btnH)};
-        (void)titleSize; (void)countSize; (void)riskSize; (void)summaryTop; (void)footerH;
-        return layout;
+        L.approveButton = place(10 * s, 100 * s);
+        L.denyButton = place(120 * s, 108 * s);
+    } else if (button) {
+        L.stopButton = place(10 * s, 36 * s);
     }
-
-    // Normal pill.
-    REAL padX = px(16), padY = px(12);
-    REAL dotSize = px(10);
-    REAL textX = padX + dotSize + px(10);
-    REAL maxTextW = px(430);
-    SizeF titleSize = measureText(measureG, title, titleFont, maxTextW);
-    SizeF detailSize = detail.empty() ? SizeF(0, 0) : measureText(measureG, detail, detailFont, maxTextW);
-    bool canStop = (e->pillState == 1 || e->pillState == 2 || e->pillState == 3 || e->pillState == 5);
-    REAL stopW = canStop ? px(64) : 0;
-    bool hasDetail = !detail.empty();
-    REAL contentW = textX + max(titleSize.Width, detailSize.Width);
-    layout.width = static_cast<int>(min(px(560.0f), contentW + padX + stopW + px(16)));
-    layout.width = max(layout.width, static_cast<int>(px(220)));
-    REAL textBlockH = hasDetail ? titleSize.Height + px(3) + detailSize.Height
-                                : titleSize.Height;
-    layout.height = static_cast<int>(padY * 2 + textBlockH);
-    layout.height = max(layout.height, static_cast<int>(px(44)));
-    if (canStop) {
-        REAL bh = px(26);
-        layout.stopButton = {static_cast<LONG>(layout.width - padX - px(58)),
-                             static_cast<LONG>((layout.height - bh) / 2),
-                             static_cast<LONG>(layout.width - padX - px(8)),
-                             static_cast<LONG>((layout.height + bh) / 2)};
-    }
-    return layout;
+    return L;
 }
 
 // Draws a coss Badge pill (tinted fill + border + dot + text).
@@ -1541,284 +1519,194 @@ void drawBadge(Graphics& g, const RectF& rc, const std::wstring& text, Font& fon
     g.DrawString(text.c_str(), -1, &font, tr, &sf, &tb);
 }
 
+// Runs `draw` into `g`, `opacity` of it.
+template <typename Draw>
+void drawFaded(Graphics& g, int width, int height, double opacity, Draw draw) {
+    if (opacity <= 0.01) return;
+    if (opacity >= 0.99) { draw(g); return; }
+    Bitmap layer(width, height, PixelFormat32bppPARGB);
+    {
+        Graphics lg(&layer);
+        lg.SetSmoothingMode(SmoothingModeAntiAlias);
+        lg.SetTextRenderingHint(TextRenderingHintAntiAlias);
+        draw(lg);
+    }
+    ColorMatrix matrix = {{{1, 0, 0, 0, 0}, {0, 1, 0, 0, 0}, {0, 0, 1, 0, 0}, {0, 0, 0, static_cast<REAL>(opacity), 0}, {0, 0, 0, 0, 1}}};
+    ImageAttributes attributes;
+    attributes.SetColorMatrix(&matrix);
+    g.DrawImage(&layer, Rect(0, 0, width, height), 0, 0, width, height, UnitPixel, &attributes);
+}
+
+// The Mac's capsule buttons. Returns the color of what goes on it.
+Color drawGlassButton(Graphics& g, const RectF& r, bool primary, bool hovered) {
+    GraphicsPath path;
+    roundRectPath(path, r, r.Height / 2);
+    const dobra::Inks inks = dobra::inks();
+    SolidBrush fill(primary ? dobra::rgb(inks.light ? (hovered ? 0x0652b8 : 0x0865df) : hovered ? 0xffffff : dobra::kAction)
+                            : dobra::rgb(inks.text, inks.light ? (hovered ? 0.16 : 0.09) : hovered ? 0.27 : 0.14));
+    g.FillPath(&fill, &path);
+    if (!primary) {
+        GraphicsPath edge;
+        roundRectPath(edge, inflateRect(r, -0.5f), r.Height / 2 - 0.5f);
+        Pen pen(dobra::rgb(inks.text, inks.light ? 0.14 : 0.22));
+        g.DrawPath(&pen, &edge);
+    }
+    return dobra::rgb(!primary ? inks.text : inks.light ? 0xffffff : dobra::kPrimaryButtonText);
+}
+
+void drawPillFace(UiEngine* e, Graphics& g, const RectF& card, const PillLayout& L, PillFonts& fonts, REAL s, double now) {
+    const int state = e->pillState;
+    const dobra::Inks inks = dobra::inks();
+    const PointF icon(card.X + L.markX + 16 * s, card.Y + card.Height / 2);
+    const REAL markX = card.X + L.markX, markY = icon.Y - 16 * s;
+    switch (state) {
+    case 2: dobra::thinkingRing(g, markX, markY, s, now); break;
+    case 4:
+        dobra::shieldIcon(g, icon, s, dobra::rgb(e->confirmRisk == "high" ? inks.error : inks.confirmation));
+        break;
+    case 6: dobra::pauseIcon(g, icon, s, dobra::rgb(inks.interrupted)); break;
+    case 7: dobra::errorIcon(g, icon, s, dobra::rgb(inks.error)); break;
+    case 1:
+        dobra::ribbon(g, markX, markY, 32 * s);
+        dobra::voiceBars(g, markX + 38 * s, icon.Y, s, e->audioLevel.load(), now);
+        break;
+    default: {
+        const bool moving = state == 3 || state == 5;
+        const double sway = moving ? 1.5 * std::sin(5 * std::fmod(now, 2 * 3.14159265358979)) : 0;
+        dobra::ribbon(g, markX, markY + static_cast<REAL>(sway) * s, 32 * s);
+    }
+    }
+
+    SolidBrush primary(dobra::rgb(inks.text)), secondary(dobra::rgb(inks.detail));
+    const REAL textX = card.X + L.textX;
+    StringFormat line;
+    line.SetFormatFlags(StringFormatFlagsNoWrap);
+    line.SetTrimming(StringTrimmingEllipsisCharacter);
+    line.SetLineAlignment(StringAlignmentCenter);
+    if (!L.message.empty()) {
+        const REAL y = card.Y + (card.Height - L.messageH - L.hintH) / 2;
+        drawWrappedText(g, L.message, fonts.title, primary, RectF(textX, y, L.textW, L.messageH + 1));
+        if (!L.hint.empty()) drawWrappedText(g, L.hint, fonts.hint, secondary, RectF(textX, y + L.messageH, L.textW, L.hintH + 1));
+    } else {
+        const std::wstring title = pillStateTitle(e), detail = wideFromUtf8(e->pillDetail);
+        const REAL titleH = detail.empty() ? card.Height : 20 * s;
+        const REAL y = detail.empty() ? card.Y : card.Y + (card.Height - 38 * s) / 2;
+        g.DrawString(title.c_str(), -1, &fonts.title, RectF(textX, y, L.textW, titleH), &line, &primary);
+        if (!detail.empty()) g.DrawString(detail.c_str(), -1, &fonts.detail, RectF(textX, y + 20 * s, L.textW, 18 * s), &line, &secondary);
+    }
+
+    const auto button = [&](const RECT& rc, bool primary, int id, const std::wstring& label) {
+        const RectF r(card.X + rc.left, card.Y + rc.top, static_cast<REAL>(rc.right - rc.left), static_cast<REAL>(rc.bottom - rc.top));
+        const Color ink = drawGlassButton(g, r, primary, e->pillHoverButton == id);
+        const PointF middle(r.X + r.Width / 2, r.Y + r.Height / 2);
+        if (label.empty()) {
+            if (state >= 6) dobra::closeIcon(g, middle, s, ink);
+            else dobra::stopIcon(g, middle, s, ink);
+            return;
+        }
+        StringFormat center;
+        center.SetAlignment(StringAlignmentCenter);
+        center.SetLineAlignment(StringAlignmentCenter);
+        SolidBrush brush(ink);
+        g.DrawString(label.c_str(), -1, &fonts.button, r, &center, &brush);
+    };
+    if (state == 4) {
+        const int left = max(0, static_cast<int>(std::ceil(e->confirmDeadline - now)));
+        button(L.denyButton, false, 3, L"Cancelar " + std::to_wstring(left));
+        button(L.approveButton, true, 2, L"Confirmar");
+    } else if (L.stopButton.right > L.stopButton.left) {
+        button(L.stopButton, false, 1, L"");
+    }
+}
+
+// Draws the pill as it is now, and again for as long as something in it moves.
 void renderPill(UiEngine* e) {
-    if (!e->pillHwnd) return;
+    if (!e->pillHwnd || (!e->pillVisible.load() && !e->pillOnScreen)) return;
+    const REAL s = dpiForWindow(e->pillHwnd) / 96.0f;
+    const double now = dobra::seconds();
+    PillFonts fonts(s);
+    PillLayout layout;
+    {
+        LayeredSurface scratch;
+        if (!scratch.create(8, 8)) return;
+        Graphics measureG(scratch.memDC);
+        layout = computePillLayout(e, measureG, fonts, s);
+    }
 
-    HWND dpiHwnd = e->pillHwnd;
-    UINT dpi = dpiForWindow(dpiHwnd);
-    auto px = [&](float v) { return v * static_cast<float>(dpi) / 96.0f; };
+    dobra::Motion& motion = e->pillMotion;
+    if (e->pillVisible.load()) {
+        const bool newWords = !e->pillOnScreen || motion.closing || e->pillDrawnState != e->pillState;
+        const double width = layout.width / s, height = layout.height / s;
+        if (newWords || motion.toWidth != width || motion.toHeight != height) {
+            motion = dobra::Motion::transition(e->pillOnScreen ? &motion : nullptr, now, width, height, false, newWords);
+        }
+        e->pillDrawnState = e->pillState;
+    }
+    if (dobra::reducedMotion()) motion.start = motion.asked = now - 10;
+    const dobra::Motion::Frame frame = motion.frame(now);
+    if (motion.closing && frame.done) {
+        KillTimer(e->pillHwnd, IDT_PILL_ANIM);
+        ShowWindow(e->pillHwnd, SW_HIDE);
+        e->pillOnScreen = false;
+        return;
+    }
 
-    // Measure with a scratch surface first.
-    LayeredSurface scratch;
-    if (!scratch.create(8, 8)) return;
-    Graphics measureG(scratch.memDC);
-    measureG.SetSmoothingMode(SmoothingModeAntiAlias);
-    PillLayout layout = computePillLayout(e, dpiHwnd, measureG);
-    scratch.destroy();
-
-    int shadowPad = static_cast<int>(px(12));
-    int extraBottom = static_cast<int>(px(8));
-    int surfW = layout.width + shadowPad * 2;
-    int surfH = layout.height + shadowPad * 2 + extraBottom;
-    REAL cardX = static_cast<REAL>(shadowPad);
-    REAL cardY = static_cast<REAL>(shadowPad);
-
+    // From the top edge of the work area: the drop leaves it.
+    const int margin = static_cast<int>(30 * s), top = static_cast<int>(18 * s);
+    const int surfW = static_cast<int>(max(180.0, max(motion.fromWidth, motion.toWidth)) * s) + margin * 2;
+    const int surfH = top + static_cast<int>(max(motion.fromHeight, motion.toHeight) * s) + margin;
     LayeredSurface surface;
     if (!surface.create(surfW, surfH)) return;
-    Graphics g(surface.memDC);
-    g.SetSmoothingMode(SmoothingModeAntiAlias);
-    g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
-    g.SetCompositingQuality(CompositingQualityHighQuality);
-
-    RectF card(cardX, cardY, static_cast<REAL>(layout.width), static_cast<REAL>(layout.height));
-    REAL radius = e->pillState == 4 ? px(14) : px(16);
-    if (e->pillState != 4) {
-        // Capsule when the content is single-line-ish.
-        radius = min(radius, card.Height / 2);
-    }
-    GraphicsPath cardPath;
-    roundRectPath(cardPath, card, radius);
-
-    // Soft layered drop shadow (3 passes, offset downward).
-    for (int i = 0; i < 3; ++i) {
-        REAL off = px(3 + i * 3);
-        REAL grow = px(i * 1.5f);
-        GraphicsPath sp;
-        roundRectPath(sp, RectF(card.X - grow, card.Y - grow + off,
-                                card.Width + grow * 2, card.Height + grow * 2), radius + grow);
-        int alpha = 16 - i * 5;
-        SolidBrush sb(Color(alpha, 0, 0, 0));
-        g.FillPath(&sb, &sp);
-    }
-
-    // Card surface: #16161A at high alpha + 1px border + top sheen.
-    BYTE cardAlpha = e->pillState == 4 ? 250 : 246;
-    SolidBrush cardBrush(Color(cardAlpha, GetRValue(coss::kPillBg), GetGValue(coss::kPillBg), GetBValue(coss::kPillBg)));
-    g.FillPath(&cardBrush, &cardPath);
-    Pen cardBorder(Color(255, GetRValue(coss::kPillBorder), GetGValue(coss::kPillBorder), GetBValue(coss::kPillBorder)), 1.0f);
-    g.DrawPath(&cardBorder, &cardPath);
-    // Subtle top inner sheen.
-    {
-        GraphicsPath sheenPath;
-        RectF sheenRect = card;
-        sheenRect.Height = card.Height * 0.5f;
-        roundRectPath(sheenPath, sheenRect, radius);
-        // Clip to top half via a second path intersection is overkill; draw a
-        // faint white gradient line instead.
-        Pen sheenPen(coss::kSheen, 1.0f);
-        g.DrawLine(&sheenPen, card.X + radius, card.Y + 0.5f, card.X + card.Width - radius, card.Y + 0.5f);
-        (void)sheenPath;
-    }
-
-    FontFamily family(pickFamily(L"Segoe UI Variable Text", L"Segoe UI"));
-    FontFamily monoFam(pickFamily(L"Cascadia Mono", L"Consolas"));
-    Font titleFont(&family, px(13), FontStyleBold, UnitPixel);
-    Font detailFont(&family, px(11.5f), FontStyleRegular, UnitPixel);
-    Font smallFont(&family, px(11), FontStyleRegular, UnitPixel);
-    Font buttonFont(&family, px(12), FontStyleBold, UnitPixel);
-    Font confirmTitleFont(&family, px(14), FontStyleBold, UnitPixel);
-    Font summaryFont(&family, px(12.5f), FontStyleRegular, UnitPixel);
-    Font monoFont(&monoFam, px(11), FontStyleRegular, UnitPixel);
-
-    SolidBrush fgBrush(Color(255, GetRValue(coss::kFg), GetGValue(coss::kFg), GetBValue(coss::kFg)));
-    SolidBrush mutedBrush(Color(255, GetRValue(coss::kMutedFg), GetGValue(coss::kMutedFg), GetBValue(coss::kMutedFg)));
-    SolidBrush secondaryBrush(Color(255, GetRValue(coss::kFgSecondary), GetGValue(coss::kFgSecondary), GetBValue(coss::kFgSecondary)));
-
-    // Convert card-local rects to surface coords for button hit storage.
-    auto toSurface = [&](const RECT& rc) {
-        return RECT{static_cast<LONG>(cardX + rc.left), static_cast<LONG>(cardY + rc.top),
-                    static_cast<LONG>(cardX + rc.right), static_cast<LONG>(cardY + rc.bottom)};
-    };
-
-    if (e->pillState == 4) {
-        // ---- coss AlertDialog ----
-        REAL padX = px(18), padY = px(16);
-        // Header row: title + risk badge + countdown.
-        StringFormat nf;
-        nf.SetFormatFlags(StringFormatFlagsNoWrap);
-        g.DrawString(L"Confirma\u00e7\u00e3o necess\u00e1ria", -1, &confirmTitleFont,
-                     PointF(card.X + padX, card.Y + padY), &nf, &fgBrush);
-        SizeF titleSize = measureText(g, L"Confirma\u00e7\u00e3o necess\u00e1ria", confirmTitleFont, 1000);
-
-        // Risk badge.
-        std::wstring risk = wideFromUtf8(e->confirmRisk.empty() ? "medio" : e->confirmRisk.c_str());
-        for (auto& c : risk) c = static_cast<wchar_t>(towupper(c));
-        COLORREF dotColor = coss::kWarningDot;
-        Color badgeFill = coss::kWarningBadgeFill;
-        Color badgeBorder = coss::kWarningBadgeBorder;
-        Color badgeText = Color(255, GetRValue(coss::kWarningText), GetGValue(coss::kWarningText), GetBValue(coss::kWarningText));
-        if (risk.find(L"ALTO") != std::wstring::npos || risk.find(L"HIGH") != std::wstring::npos) {
-            dotColor = coss::kDestructiveDot;
-            badgeFill = coss::kDestructiveBadgeFill;
-            badgeBorder = coss::kDestructiveBadgeBorder;
-            badgeText = Color(255, GetRValue(coss::kDestructiveText), GetGValue(coss::kDestructiveText), GetBValue(coss::kDestructiveText));
-        } else if (risk.find(L"BAIXO") != std::wstring::npos || risk.find(L"LOW") != std::wstring::npos) {
-            dotColor = coss::kSuccessDot;
-            badgeFill = coss::kSuccessBadgeFill;
-            badgeBorder = coss::kSuccessBadgeBorder;
-            badgeText = Color(255, GetRValue(coss::kSuccessText), GetGValue(coss::kSuccessText), GetBValue(coss::kSuccessText));
-        }
-        SizeF riskSize = measureText(g, risk, smallFont, 200);
-        REAL badgeW = riskSize.Width + px(22);
-        REAL badgeH = px(20);
-        RectF badgeRect(card.X + padX + titleSize.Width + px(10), card.Y + padY + px(4), badgeW, badgeH);
-        drawBadge(g, badgeRect, risk, smallFont, dotColor, badgeFill, badgeBorder, badgeText);
-
-        // Countdown, right aligned, monospace.
-        std::wstring countdown = std::to_wstring(e->confirmRemaining) + L"s";
-        SizeF cs = measureText(g, countdown, monoFont, 200);
-        StringFormat cf;
-        cf.SetAlignment(StringAlignmentFar);
-        cf.SetLineAlignment(StringAlignmentCenter);
-        RectF countRect(card.X + card.Width - padX - cs.Width - px(8),
-                        card.Y + padY + px(4), cs.Width + px(8), badgeH);
-        g.DrawString(countdown.c_str(), -1, &monoFont, countRect, &cf, &mutedBrush);
-
-        // Summary.
-        REAL summaryTop = card.Y + padY + px(30) + px(12);
-        RectF summaryBox(card.X + padX, summaryTop, card.Width - padX * 2,
-                         card.Height - (summaryTop - card.Y) - px(56) - px(14));
-        if (summaryBox.Height > 1) {
-            std::wstring summary = wideFromUtf8(e->confirmSummary);
-            std::wstring hint = wideFromUtf8(e->confirmHint.empty() ? e->confirmInvitation : e->confirmHint);
-            SizeF summarySize = measureText(g, summary, summaryFont, summaryBox.Width);
-            SizeF hintSize = hint.empty() ? SizeF(0, 0) : measureText(g, hint, smallFont, summaryBox.Width);
-            REAL hintBlock = hint.empty() ? 0 : px(6) + hintSize.Height;
-            REAL summaryHeight = min(summarySize.Height, summaryBox.Height - hintBlock);
-            drawWrappedText(g, summary, summaryFont, secondaryBrush,
-                            RectF(summaryBox.X, summaryBox.Y, summaryBox.Width, summaryHeight));
-            if (!hint.empty() && summaryBox.Height - hintBlock > 0) {
-                REAL hintY = summaryBox.Y + summaryHeight + px(6);
-                RectF hintBox(summaryBox.X, hintY, summaryBox.Width,
-                              min(hintSize.Height, summaryBox.Y + summaryBox.Height - hintY));
-                drawWrappedText(g, hint, smallFont, mutedBrush, hintBox);
-            }
-        }
-
-        // Footer divider.
-        REAL divY = card.Y + card.Height - px(56);
-        Pen divPen(Color(255, GetRValue(coss::kSeparator), GetGValue(coss::kSeparator), GetBValue(coss::kSeparator)), 1.0f);
-        g.DrawLine(&divPen, card.X + px(12), divY, card.X + card.Width - px(12), divY);
-
-        // Buttons: Recusar (destructive outline), Aprovar (primary).
-        auto drawActionButton = [&](const RECT& rcCard, const wchar_t* label, bool primary, int hoverId) {
-            RectF br(static_cast<REAL>(rcCard.left) + cardX, static_cast<REAL>(rcCard.top) + cardY,
-                     static_cast<REAL>(rcCard.right - rcCard.left), static_cast<REAL>(rcCard.bottom - rcCard.top));
-            bool hov = (e->pillHoverButton == hoverId);
-            GraphicsPath bp;
-            roundRectPath(bp, br, px(8));
-            if (primary) {
-                COLORREF fill = hov ? coss::kPrimaryHover : coss::kPrimary;
-                SolidBrush fb(Color(255, GetRValue(fill), GetGValue(fill), GetBValue(fill)));
-                g.FillPath(&fb, &bp);
-                SolidBrush tb(Color(255, GetRValue(coss::kPrimaryFg), GetGValue(coss::kPrimaryFg), GetBValue(coss::kPrimaryFg)));
-                StringFormat bf;
-                bf.SetAlignment(StringAlignmentCenter);
-                bf.SetLineAlignment(StringAlignmentCenter);
-                g.DrawString(label, -1, &buttonFont, br, &bf, &tb);
-            } else {
-                SolidBrush fb(hov ? coss::kDestructiveHoverFill : coss::kDestructiveFill);
-                g.FillPath(&fb, &bp);
-                Pen pen(hov ? coss::kDestructiveHoverBorder : coss::kDestructiveBorder, 1.0f);
-                g.DrawPath(&pen, &bp);
-                SolidBrush tb(Color(255, GetRValue(coss::kDestructiveText), GetGValue(coss::kDestructiveText), GetBValue(coss::kDestructiveText)));
-                StringFormat bf;
-                bf.SetAlignment(StringAlignmentCenter);
-                bf.SetLineAlignment(StringAlignmentCenter);
-                g.DrawString(label, -1, &buttonFont, br, &bf, &tb);
-            }
-        };
-        drawActionButton(layout.denyButton, L"Recusar", false, 3);
-        drawActionButton(layout.approveButton, L"Aprovar", true, 2);
-    } else {
-        // ---- Normal pill ----
-        REAL padX = px(16);
-        REAL dotSize = px(10);
-        REAL dotX = card.X + padX;
-        REAL dotY = card.Y + (card.Height - dotSize) / 2;
-        COLORREF dotColor = stateDotColor(e->pillState);
-        // Glow ring for active states.
-        if (e->pillState == 1 || e->pillState == 3 || e->pillState == 5) {
-            Pen glow(Color(60, GetRValue(dotColor), GetGValue(dotColor), GetBValue(dotColor)), px(3));
-            g.DrawEllipse(&glow, dotX - px(3), dotY - px(3), dotSize + px(6), dotSize + px(6));
-        }
-        SolidBrush dotBrush(Color(255, GetRValue(dotColor), GetGValue(dotColor), GetBValue(dotColor)));
-        g.FillEllipse(&dotBrush, dotX, dotY, dotSize, dotSize);
-
-        std::wstring title = pillStateTitle(e);
-        std::wstring detail = wideFromUtf8(e->pillDetail);
-        REAL textX = card.X + padX + dotSize + px(10);
-        REAL textW = card.Width - (textX - card.X) - padX - (layout.stopButton.right > layout.stopButton.left ? px(72) : 0);
-        StringFormat nf;
-        nf.SetFormatFlags(StringFormatFlagsNoWrap);
-        nf.SetTrimming(StringTrimmingEllipsisCharacter);
-        REAL titleY = card.Y + (detail.empty() ? (card.Height - px(17)) / 2 : px(10));
-        g.DrawString(title.c_str(), -1, &titleFont, PointF(textX, titleY), &nf, &fgBrush);
-        if (!detail.empty()) {
-            REAL detailY = titleY + px(19);
-            g.DrawString(detail.c_str(), -1, &detailFont, PointF(textX, detailY), &nf, &mutedBrush);
-        }
-
-        // Audio waveform bars when listening (left of the Parar button).
-        if (e->pillState == 1) {
-            float level = e->audioLevel.load();
-            int barCount = 5;
-            REAL barAreaW = px(barCount * 5);
-            REAL barX = layout.stopButton.right > layout.stopButton.left
-                ? static_cast<REAL>(layout.stopButton.left) - px(10) - barAreaW
-                : card.X + card.Width - padX - barAreaW;
-            REAL midY = card.Y + card.Height / 2;
-            SolidBrush barBrush(Color(255, GetRValue(coss::kInfoText), GetGValue(coss::kInfoText), GetBValue(coss::kInfoText)));
-            for (int i = 0; i < barCount; ++i) {
-                float wave = 0.5f + 0.5f * std::sin(e->pillAnimPhase * 0.3f + i * 0.9f);
-                REAL bh = px(3) + (level * 0.7f + wave * 0.3f) * px(12);
-                REAL bx = barX + i * px(5);
-                RectF bar(bx, midY - bh / 2, px(3), bh);
-                GraphicsPath bp;
-                roundRectPath(bp, bar, px(1.5f));
-                g.FillPath(&barBrush, &bp);
-            }
-        }
-
-        // Parar button (coss Outline).
-        if (layout.stopButton.right > layout.stopButton.left) {
-            bool hov = (e->pillHoverButton == 1);
-            RectF br(static_cast<REAL>(layout.stopButton.left) + cardX,
-                     static_cast<REAL>(layout.stopButton.top) + cardY,
-                     static_cast<REAL>(layout.stopButton.right - layout.stopButton.left),
-                     static_cast<REAL>(layout.stopButton.bottom - layout.stopButton.top));
-            GraphicsPath bp;
-            roundRectPath(bp, br, px(7));
-            COLORREF fill = hov ? coss::kOutlineHover : RGB(34, 34, 40); // #222228
-            SolidBrush fb(Color(255, GetRValue(fill), GetGValue(fill), GetBValue(fill)));
-            g.FillPath(&fb, &bp);
-            Pen pen(Color(255, GetRValue(coss::kInputBorderColor), GetGValue(coss::kInputBorderColor), GetBValue(coss::kInputBorderColor)), 1.0f);
-            g.DrawPath(&pen, &bp);
-            StringFormat bf;
-            bf.SetAlignment(StringAlignmentCenter);
-            bf.SetLineAlignment(StringAlignmentCenter);
-            g.DrawString(L"Parar", -1, &buttonFont, br, &bf, &fgBrush);
-        }
-    }
-
-    // Position: top-center of the primary work area.
     RECT workArea{};
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0);
-    int x = workArea.left + (workArea.right - workArea.left - surfW) / 2;
-    int y = workArea.top + static_cast<int>(px(18));
+    const int x = workArea.left + (workArea.right - workArea.left - surfW) / 2;
+    const int y = workArea.top;
+    Graphics g(surface.memDC);
+    g.SetSmoothingMode(SmoothingModeAntiAlias);
+    g.SetTextRenderingHint(TextRenderingHintAntiAlias);
+
+    const REAL middle = surfW / 2.0f;
+    if (frame.drop >= 0) {
+        dobra::glassDrop(g, middle, top + dobra::kCapsule / 2 * s, s, frame.drop, (1 - frame.opacity) * dobra::ease(frame.drop / 0.09));
+    }
+    const REAL width = static_cast<REAL>(frame.width * s), height = static_cast<REAL>(frame.height * s);
+    const RectF card(middle - width / 2, top + static_cast<REAL>(frame.offset() * s), width, height);
+    const REAL radius = min(28 * s, height / 2);
+    drawFaded(g, surfW, surfH, frame.opacity, [&](Graphics& g) { e->pillGlass.draw(g, x, y, surfW, surfH, card, radius, s); });
+    drawFaded(g, surfW, surfH, frame.opacity * frame.content, [&](Graphics& g) {
+        GraphicsPath inside;
+        roundRectPath(inside, card, radius);
+        g.SetClip(&inside);
+        drawPillFace(e, g, card, layout, fonts, s, now);
+    });
+
     presentLayered(e->pillHwnd, surface, x, y);
     ShowWindow(e->pillHwnd, SW_SHOWNOACTIVATE);
+    e->pillOnScreen = true;
 
     {
         std::lock_guard<std::mutex> lock(e->pillRectMutex);
-        // pillScreenRect = visible card bounds only (excludes shadow margin).
-        e->pillScreenRect = {x + shadowPad, y + shadowPad,
-                             x + shadowPad + layout.width, y + shadowPad + layout.height};
-        e->pillApproveRectLocal = toSurface(layout.approveButton);
-        e->pillDenyRectLocal = toSurface(layout.denyButton);
-        e->pillStopRectLocal = toSurface(layout.stopButton);
+        const int left = static_cast<int>(middle) - layout.width / 2;
+        // The visible card where it comes to rest, without its shadow.
+        e->pillScreenRect = {x + left, y + top, x + left + layout.width, y + top + layout.height};
+        // Nothing can be pressed before it can be read.
+        const bool ready = !motion.closing && frame.content >= 0.99;
+        const auto local = [&](const RECT& rc) {
+            return ready ? RECT{left + rc.left, top + rc.top, left + rc.right, top + rc.bottom} : RECT{};
+        };
+        e->pillApproveRectLocal = local(layout.approveButton);
+        e->pillDenyRectLocal = local(layout.denyButton);
+        e->pillStopRectLocal = local(layout.stopButton);
     }
+
+    const int state = e->pillState;
+    // At rest, what is behind the glass still moves.
+    SetTimer(e->pillHwnd, IDT_PILL_ANIM, !frame.done ? 15 : state >= 1 && state <= 5 && state != 4 ? 33 : 100, nullptr);
+}
+
+void showPill(UiEngine* e) {
     e->pillVisible.store(true);
+    renderPill(e);
 }
 
 // The marks of an action leave with it: the highlight and where the pointer was going.
@@ -1833,17 +1721,14 @@ void clearMarks(UiEngine* e) {
 
 void hidePill(UiEngine* e) {
     clearMarks(e);
-    if (e->pillHwnd) {
-        KillTimer(e->pillHwnd, IDT_PILL_ANIM);
-        KillTimer(e->pillHwnd, IDT_PILL_READ);
-        ShowWindow(e->pillHwnd, SW_HIDE);
-    }
     e->pillVisible.store(false);
     e->pillHolding = false;
-    e->confirmRemaining = 0;
     e->pillHoverButton = 0;
-    e->confirmHint.clear();
-    e->confirmInvitation.clear();
+    if (e->pillHwnd) KillTimer(e->pillHwnd, IDT_PILL_READ);
+    if (!e->pillOnScreen || e->pillMotion.closing) return;
+    const dobra::Motion& last = e->pillMotion;
+    e->pillMotion = dobra::Motion::transition(&last, dobra::seconds(), last.toWidth, last.toHeight, true, false);
+    renderPill(e);
 }
 
 // Whether the pill and the answer let the mouse (and lookups by point) reach what is under them.
@@ -1860,6 +1745,7 @@ void hideAnswer(UiEngine* e) {
     if (!e) return;
     if (e->answerHwnd) {
         KillTimer(e->answerHwnd, IDT_ANSWER_READ);
+        KillTimer(e->answerHwnd, IDT_ANSWER_GLASS);
         ShowWindow(e->answerHwnd, SW_HIDE);
     }
     e->answerVisible = false;
@@ -1880,105 +1766,84 @@ void hideAnswer(UiEngine* e) {
 void renderAnswer(UiEngine* e) {
     if (!e || !e->answerHwnd || !e->answerVisible) return;
     HWND hwnd = e->answerHwnd;
-    UINT dpi = dpiForWindow(hwnd);
-    auto px = [&](float v) { return v * static_cast<float>(dpi) / 96.0f; };
-
-    LayeredSurface scratch;
-    if (!scratch.create(8, 8)) return;
-    Graphics measureG(scratch.memDC);
-    measureG.SetSmoothingMode(SmoothingModeAntiAlias);
+    const REAL s = dpiForWindow(hwnd) / 96.0f;
     FontFamily family(pickFamily(L"Segoe UI Variable Text", L"Segoe UI"));
-    Font answerFont(&family, px(13), FontStyleRegular, UnitPixel);
-    std::wstring text = wideFromUtf8(e->answerText);
-    REAL padX = px(18), padY = px(14);
-    int maxCardW = static_cast<int>(px(480));
-    SizeF singleSize = measureText(measureG, text, answerFont, 10000);
-    int cardW = static_cast<int>(ceil(singleSize.Width + padX * 2));
-    cardW = max(cardW, static_cast<int>(px(220)));
-    cardW = min(cardW, maxCardW);
-    REAL textW = cardW - padX * 2;
-    SizeF wrappedSize = measureText(measureG, text, answerFont, textW);
-    int contentH = max(static_cast<int>(ceil(wrappedSize.Height)), static_cast<int>(px(20)));
-
-    RECT workArea{};
-    SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0);
-    int maxCardH = (workArea.bottom - workArea.top) * 3 / 5;
-    maxCardH = max(maxCardH, static_cast<int>(px(44)));
-    int cardH = min(contentH + static_cast<int>(padY * 2), maxCardH);
-    int viewportH = max(1, cardH - static_cast<int>(padY * 2));
-    int maxScroll = max(0, contentH - viewportH);
+    Font font(&family, 17 * s, FontStyleRegular, UnitPixel);
+    const std::wstring text = wideFromUtf8(e->answerText);
+    const REAL leading = 58 * s, trailing = 24 * s;
+    REAL textW = 400 * s, padY = 0;
+    int contentH = 0, viewportH = 0;
+    {
+        LayeredSurface scratch;
+        if (!scratch.create(8, 8)) return;
+        Graphics measureG(scratch.memDC);
+        const SizeF size = measureText(measureG, text, font, textW);
+        const REAL line = font.GetHeight(&measureG);
+        textW = min(textW, max(68 * s, std::ceil(size.Width) + 1));
+        contentH = static_cast<int>(std::ceil(max(size.Height, line)));
+        viewportH = min(contentH, static_cast<int>(std::ceil(5 * line))); // the rest scrolls
+        padY = (dobra::kCapsule * s - line) / 2;
+    }
+    const int maxScroll = max(0, contentH - viewportH);
     if (e->answerAutoScroll) e->answerScroll = maxScroll;
     e->answerScroll = min(max(0, e->answerScroll), maxScroll);
     e->answerContentHeight = contentH;
     e->answerViewportHeight = viewportH;
-    scratch.destroy();
 
-    int shadowPad = static_cast<int>(px(12));
-    int surfW = cardW + shadowPad * 2;
-    int surfH = cardH + shadowPad * 2 + static_cast<int>(px(8));
-    LayeredSurface surface;
-    if (!surface.create(surfW, surfH)) return;
-    Graphics g(surface.memDC);
-    g.SetSmoothingMode(SmoothingModeAntiAlias);
-    g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
-    g.SetCompositingQuality(CompositingQualityHighQuality);
-
-    RectF card(static_cast<REAL>(shadowPad), static_cast<REAL>(shadowPad),
-               static_cast<REAL>(cardW), static_cast<REAL>(cardH));
-    REAL radius = min(px(16), card.Height / 2);
-    GraphicsPath cardPath;
-    roundRectPath(cardPath, card, radius);
-    for (int i = 0; i < 3; ++i) {
-        REAL off = px(3 + i * 3);
-        REAL grow = px(i * 1.5f);
-        GraphicsPath shadowPath;
-        roundRectPath(shadowPath, RectF(card.X - grow, card.Y - grow + off,
-                                       card.Width + grow * 2, card.Height + grow * 2), radius + grow);
-        SolidBrush shadow(Color(16 - i * 5, 0, 0, 0));
-        g.FillPath(&shadow, &shadowPath);
-    }
-    SolidBrush cardBrush(Color(246, GetRValue(coss::kPillBg), GetGValue(coss::kPillBg), GetBValue(coss::kPillBg)));
-    g.FillPath(&cardBrush, &cardPath);
-    Pen cardBorder(Color(255, GetRValue(coss::kPillBorder), GetGValue(coss::kPillBorder), GetBValue(coss::kPillBorder)), 1.0f);
-    g.DrawPath(&cardBorder, &cardPath);
-    Pen sheenPen(coss::kSheen, 1.0f);
-    g.DrawLine(&sheenPen, card.X + radius, card.Y + 0.5f, card.X + card.Width - radius, card.Y + 0.5f);
-
-    Font drawFont(&family, px(13), FontStyleRegular, UnitPixel);
-    SolidBrush textBrush(Color(255, GetRValue(coss::kFgSecondary), GetGValue(coss::kFgSecondary), GetBValue(coss::kFgSecondary)));
-    StringFormat format;
-    format.SetTrimming(StringTrimmingNone);
-    RectF textBox(card.X + padX, card.Y + padY - e->answerScroll,
-                  card.Width - padX * 2, static_cast<REAL>(contentH));
-    g.SetClip(RectF(card.X + padX, card.Y + padY,
-                    card.Width - padX * 2, static_cast<REAL>(viewportH)), CombineModeIntersect);
-    g.DrawString(text.c_str(), -1, &drawFont, textBox, &format, &textBrush);
-    g.ResetClip();
-
-    int x = workArea.left + (workArea.right - workArea.left - surfW) / 2;
+    const int cardW = static_cast<int>(leading + textW + trailing), cardH = static_cast<int>(viewportH + padY * 2);
+    const int margin = static_cast<int>(30 * s);
+    RECT workArea{};
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0);
+    const int x = workArea.left + (workArea.right - workArea.left - cardW) / 2;
     // Under the pill, which keeps showing the state and its stop button.
-    int y = workArea.top + static_cast<int>(px(18));
+    int y = workArea.top + static_cast<int>(18 * s);
     if (e->pillVisible.load()) {
         std::lock_guard<std::mutex> lock(e->pillRectMutex);
-        y = max(y, static_cast<int>(e->pillScreenRect.bottom));
+        y = e->pillScreenRect.bottom + static_cast<int>(10 * s);
     }
-    presentLayered(hwnd, surface, x, y);
+    LayeredSurface surface;
+    if (!surface.create(cardW + margin * 2, cardH + margin * 2)) return;
+    Graphics g(surface.memDC);
+    g.SetSmoothingMode(SmoothingModeAntiAlias);
+    g.SetTextRenderingHint(TextRenderingHintAntiAlias);
+    const RectF card(static_cast<REAL>(margin), static_cast<REAL>(margin), static_cast<REAL>(cardW), static_cast<REAL>(cardH));
+    e->answerGlass.draw(g, x - margin, y - margin, surface.width, surface.height, card, 28 * s, s);
+    dobra::ribbon(g, card.X + 14 * s, card.Y + 12 * s, 32 * s);
+
+    const int ink = dobra::inks().text;
+    SolidBrush words(dobra::rgb(ink));
+    StringFormat format;
+    format.SetTrimming(StringTrimmingNone);
+    const RectF viewport(card.X + leading, card.Y + padY, textW, static_cast<REAL>(viewportH));
+    g.SetClip(viewport);
+    g.DrawString(text.c_str(), -1, &font, RectF(viewport.X, viewport.Y - e->answerScroll, textW, static_cast<REAL>(contentH) + 1), &format, &words);
+    g.ResetClip();
+    if (maxScroll > 0) {
+        const REAL bar = viewport.Height * viewportH / contentH;
+        GraphicsPath path;
+        roundRectPath(path, RectF(card.GetRight() - 13 * s, viewport.Y + (viewport.Height - bar) * e->answerScroll / maxScroll, 3 * s, bar), 1.5f * s);
+        SolidBrush brush(dobra::rgb(ink, 0.35));
+        g.FillPath(&brush, &path);
+    }
+
+    presentLayered(hwnd, surface, x - margin, y - margin);
     ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    SetTimer(hwnd, IDT_ANSWER_GLASS, 100, nullptr);
     {
         std::lock_guard<std::mutex> lock(e->answerRectMutex);
-        e->answerScreenRect = {x + shadowPad, y + shadowPad,
-                               x + shadowPad + cardW, y + shadowPad + cardH};
+        e->answerScreenRect = {x, y, x + cardW, y + cardH};
     }
     e->answerShown.store(true);
 }
 
 // ---------------------------------------------------------------------------
-// Highlight window (unchanged visuals)
+// Highlight window (the Mac's TargetMark)
 // ---------------------------------------------------------------------------
 
 void renderHighlight(UiEngine* e) {
     if (!e->highlightHwnd || !e->hlVisible) return;
-    const int pad = 8;
+    const REAL s = dpiForWindow(e->highlightHwnd) / 96.0f;
+    const int pad = static_cast<int>(std::ceil(8 * s));
     int w = static_cast<int>(e->hlW) + pad * 2;
     int h = static_cast<int>(e->hlH) + pad * 2;
     if (w < 4 || h < 4) return;
@@ -1990,31 +1855,30 @@ void renderHighlight(UiEngine* e) {
     Graphics g(surface.memDC);
     g.SetSmoothingMode(SmoothingModeAntiAlias);
 
-    RectF inner(static_cast<REAL>(pad), static_cast<REAL>(pad), static_cast<REAL>(w - pad * 2), static_cast<REAL>(h - pad * 2));
-    GraphicsPath path;
-    roundRectPath(path, inner, 8);
+    // One dip and back, as on the Mac.
+    const double t = dobra::seconds() - e->hlStart;
+    const double opacity = e->hlStyle != 2 ? 1 : 1 - 0.55 * dobra::ease(t < 0.4 ? t / 0.4 : 2 - t / 0.4);
+    if (e->hlStyle == 2 && t >= 0.8) KillTimer(e->highlightHwnd, IDT_HIGHLIGHT_PULSE);
 
+    const REAL line = 2 * s;
+    GraphicsPath path;
+    roundRectPath(path, RectF(pad + line / 2, pad + line / 2, w - pad * 2 - line, h - pad * 2 - line), 8 * s);
     if (e->hlStyle == 1) {
-        SolidBrush fill(Color(70, 255, 214, 10));
+        SolidBrush fill(dobra::rgb(dobra::kReflection, 0.23));
         g.FillPath(&fill, &path);
-    } else {
-        int alpha = 200;
-        if (e->hlStyle == 2) {
-            alpha = 120 + static_cast<int>(80 * (0.5f + 0.5f * std::sin(e->hlPhase * 0.4f)));
-        }
-        Pen pen(Color(alpha, 255, 214, 10), e->hlStyle == 2 ? 3.0f : 2.0f);
-        g.DrawPath(&pen, &path);
-        if (e->hlStyle == 2) {
-            Pen glow(Color(60, 255, 214, 10), 6.0f);
-            g.DrawPath(&glow, &path);
-        }
     }
+    for (int i = 6; i > 0; --i) {
+        Pen glow(dobra::rgb(i > 3 ? dobra::kReflection : 0x1162ff, 0.16 * opacity), line + i * 2 * s);
+        g.DrawPath(&glow, &path);
+    }
+    Pen pen(dobra::rgb(0xffffff, opacity), line);
+    g.DrawPath(&pen, &path);
     presentLayered(e->highlightHwnd, surface, x, y);
     ShowWindow(e->highlightHwnd, SW_SHOWNOACTIVATE);
 }
 
 // ---------------------------------------------------------------------------
-// Pointer guide window (unchanged visuals)
+// Pointer guide window (the Mac's AzougueCursor)
 // ---------------------------------------------------------------------------
 
 void renderPointer(UiEngine* e) {
@@ -2022,75 +1886,86 @@ void renderPointer(UiEngine* e) {
         if (e->pointerHwnd) ShowWindow(e->pointerHwnd, SW_HIDE);
         return;
     }
-    const int size = 44;
+    const REAL s = dpiForWindow(e->pointerHwnd) / 96.0f;
+    const int tip = static_cast<int>(28 * s), size = static_cast<int>(72 * s);
     LayeredSurface surface;
     if (!surface.create(size, size)) return;
     Graphics g(surface.memDC);
     g.SetSmoothingMode(SmoothingModeAntiAlias);
-
-    float cx = size / 2.0f, cy = size / 2.0f;
-    if (e->ptrMode == 1) {
-        Pen ring(Color(220, 255, 255, 255), 2.0f);
-        g.DrawEllipse(&ring, cx - 14.0f, cy - 14.0f, 28.0f, 28.0f);
-        SolidBrush dot(Color(255, 10, 132, 255));
-        g.FillEllipse(&dot, cx - 3.0f, cy - 3.0f, 6.0f, 6.0f);
+    const PointF at(static_cast<REAL>(tip), static_cast<REAL>(tip));
+    const double t = dobra::seconds() - e->ptrStart;
+    if (e->ptrMode == 2 && t < 0.38) {
+        const double grown = dobra::ease(t / 0.38);
+        const REAL radius = static_cast<REAL>(24 * s * (0.2 + 0.8 * grown));
+        Pen ring(dobra::rgb(0x29abff, 1 - grown), 2 * s);
+        g.DrawEllipse(&ring, at.X - radius, at.Y - radius, radius * 2, radius * 2);
     } else if (e->ptrMode == 2) {
-        float phase = 0.5f + 0.5f * std::sin(e->ptrPhase * 0.5f);
-        float radius = 8.0f + phase * 12.0f;
-        int alpha = static_cast<int>(220 * (1.0f - phase * 0.6f));
-        Pen ring(Color(alpha, 255, 69, 58), 3.0f);
-        g.DrawEllipse(&ring, cx - radius, cy - radius, radius * 2.0f, radius * 2.0f);
-        SolidBrush dot(Color(255, 255, 255, 255));
-        g.FillEllipse(&dot, cx - 4.0f, cy - 4.0f, 8.0f, 8.0f);
-    } else {
-        SolidBrush dot(Color(255, 255, 255, 255));
-        for (int i = 0; i < 3; ++i) {
-            float off = std::sin(e->ptrPhase * 0.4f - i * 0.8f) * 4.0f;
-            g.FillEllipse(&dot, static_cast<REAL>(8 + i * 12), cy - 3.0f + off, 6.0f, 6.0f);
-        }
+        KillTimer(e->pointerHwnd, IDT_POINTER_PULSE);
     }
-    int x = static_cast<int>(e->ptrX) - size / 2;
-    int y = static_cast<int>(e->ptrY) - size / 2;
-    presentLayered(e->pointerHwnd, surface, x, y);
+    dobra::arrow(g, at, s);
+    if (e->ptrMode == 3) {
+        const double turn = std::fmod(t, 1.1) / 0.55;
+        const double opacity = 1 - 0.65 * dobra::ease(turn < 1 ? turn : 2 - turn);
+        GraphicsPath caret;
+        roundRectPath(caret, RectF(at.X + 33 * s, at.Y + 10 * s, 5 * s, 18 * s), 2.5f * s);
+        SolidBrush fill(dobra::rgb(0x29abff, opacity));
+        g.FillPath(&fill, &caret);
+        Pen line(dobra::rgb(0xffffff, opacity), 1.5f * s);
+        g.DrawPath(&line, &caret);
+    }
+    presentLayered(e->pointerHwnd, surface, static_cast<int>(e->ptrX) - tip, static_cast<int>(e->ptrY) - tip);
     ShowWindow(e->pointerHwnd, SW_SHOWNOACTIVATE);
 }
 
 // ---------------------------------------------------------------------------
-// Invocation bar — coss Command palette
+// Invocation bar — the Mac's panel
 // ---------------------------------------------------------------------------
 
 constexpr int ID_INV_EDIT = 2001;
 constexpr int ID_INV_SEND = 2003;
 constexpr int ID_INV_VOICE = 2004;
+constexpr int ID_INV_CLOSE = 2005;
 
 struct InvocationLayout {
     int w = 0, h = 0;
-    int upperH = 0, footerH = 0;
-    RECT edit{};
-    RECT btnVoice{}, btnSend{};
+    RECT field{}, edit{};
+    RECT btnVoice{}, btnClose{}, btnSend{};
 };
 
 InvocationLayout computeInvocationLayout(HWND hwnd) {
     InvocationLayout L;
-    L.w = S(hwnd, 580);
-    L.h = S(hwnd, 104);
-    L.upperH = S(hwnd, 64);
-    L.footerH = L.h - L.upperH;
-    int pad = S(hwnd, 12);
-    int gap = S(hwnd, 8);
-    int btnH = S(hwnd, 34);
-    int editH = S(hwnd, 36);
-    L.btnSend = {L.w - pad - S(hwnd, 80), (L.upperH - btnH) / 2,
-                 L.w - pad, (L.upperH + btnH) / 2};
-    L.btnVoice = {L.btnSend.left - gap - S(hwnd, 82), (L.upperH - btnH) / 2,
-                  L.btnSend.left - gap, (L.upperH + btnH) / 2};
-    L.edit = {pad + S(hwnd, 26), (L.upperH - editH) / 2, L.btnVoice.left - pad, (L.upperH + editH) / 2};
+    const auto rect = [&](int x, int y, int w, int h) {
+        return RECT{S(hwnd, x), S(hwnd, y), S(hwnd, x + w), S(hwnd, y + h)};
+    };
+    L.w = S(hwnd, 420);
+    L.h = S(hwnd, 120);
+    L.btnClose = rect(420 - 14 - 28, 16, 28, 28);
+    L.btnVoice = rect(420 - 14 - 28 - 10 - 88, 14, 88, 32);
+    L.field = rect(14, 60, 392, 46);
+    L.btnSend = rect(420 - 14 - 8 - 30, 68, 30, 30);
+    L.edit = rect(26, 72, 334, 23);
     return L;
 }
 
 LRESULT CALLBACK invocationBarProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
 void hideInvocationBar(UiEngine* e);
 void showInvocationBar(UiEngine* e, int focusVoice);
+
+// The bar listens, or no longer does.
+void setInvocationListening(UiEngine* e, bool listening) {
+    e->invocationListening = listening;
+    if (!e->invocationHwnd) return;
+    if (listening) SetTimer(e->invocationHwnd, IDT_INVOCATION_VOICE, 33, nullptr);
+    else KillTimer(e->invocationHwnd, IDT_INVOCATION_VOICE);
+    RedrawWindow(e->invocationHwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+}
+
+// The person types, or is done with the bar: it hears nothing more.
+void stopInvocationListening(UiEngine* e) {
+    if (!e->invocationListening) return;
+    setInvocationListening(e, false);
+    fireAction(e, 13, "");
+}
 
 LRESULT CALLBACK invocationEditSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, UINT_PTR, DWORD_PTR refData) {
     UiEngine* e = reinterpret_cast<UiEngine*>(refData);
@@ -2099,17 +1974,32 @@ LRESULT CALLBACK invocationEditSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, 
             wchar_t buffer[2048]{};
             GetWindowTextW(hwnd, buffer, 2047);
             std::string text = utf8FromWide(buffer);
+            stopInvocationListening(e);
+            // Hidden first: the request must find the person's app in front, not this bar.
+            hideInvocationBar(e);
             if (!text.empty()) {
                 fireAction(e, 5, text.c_str());
             }
-            postCommand(e, [e] { hideInvocationBar(e); });
             return 0;
         }
         if (wParam == VK_ESCAPE) {
+            stopInvocationListening(e);
             fireAction(e, 12, "");
             postCommand(e, [e] { hideInvocationBar(e); });
             return 0;
         }
+    }
+    if (msg == WM_CHAR && (wParam == VK_RETURN || wParam == VK_ESCAPE)) return 0; // no beep
+    if (msg == WM_PAINT && GetWindowTextLengthW(hwnd) == 0) {
+        const LRESULT result = DefSubclassProc(hwnd, msg, wParam, lParam);
+        HDC hdc = GetDC(hwnd);
+        HGDIOBJ oldFont = SelectObject(hdc, reinterpret_cast<HFONT>(SendMessageW(hwnd, WM_GETFONT, 0, 0)));
+        SetBkMode(hdc, TRANSPARENT);
+        SetTextColor(hdc, dobra::inks().light ? RGB(0x1f, 0x2f, 0x49) : RGB(230, 230, 230)); // DobraPalette.promptText
+        TextOutW(hdc, S(hwnd, 3), 0, L"Digite aqui\u2026", 12);
+        SelectObject(hdc, oldFont);
+        ReleaseDC(hwnd, hdc);
+        return result;
     }
     return DefSubclassProc(hwnd, msg, wParam, lParam);
 }
@@ -2120,93 +2010,154 @@ void positionInvocationBar(HWND hwnd) {
     RECT workArea{};
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0);
     int x = workArea.left + (workArea.right - workArea.left - L.w) / 2;
-    int y = workArea.bottom - L.h - S(hwnd, 32);
+    // The pill's place, or under it while it is there.
+    int y = workArea.top + S(hwnd, 18);
+    if (e && e->pillVisible.load()) {
+        std::lock_guard<std::mutex> lock(e->pillRectMutex);
+        y = e->pillScreenRect.bottom + S(hwnd, 10);
+    }
+    // A window with an edit cannot be translucent: this one ends inside the glass drawn behind it, which has the edge and the
+    // shadow, and shows the same glass, as it was when the bar came: a field that changes as one types would flicker.
+    if (e && !IsWindowVisible(hwnd)) {
+        const REAL s = S(hwnd, 1.0f);
+        const int margin = S(hwnd, 30);
+        LayeredSurface surface;
+        if (e->invocationGlass && surface.create(L.w + margin * 2, L.h + margin * 2)) {
+            Graphics g(surface.memDC);
+            e->invocationBehind.draw(g, x - margin, y - margin, surface.width, surface.height,
+                                     RectF(static_cast<REAL>(margin), static_cast<REAL>(margin), static_cast<REAL>(L.w), static_cast<REAL>(L.h)), 28 * s, s);
+            presentLayered(e->invocationGlass, surface, x - margin, y - margin);
+            // The field has one color, the mean of the glass under it: an edit has no other.
+            const dobra::Inks inks = dobra::inks();
+            double sum[3]{}, count = 0;
+            for (int row = L.field.top; row < L.field.bottom; row += 3) {
+                for (int column = L.field.left; column < L.field.right; column += 3, ++count) {
+                    const uint32_t p = e->invocationBehind.pixels[static_cast<size_t>(row + margin) * surface.width + column + margin];
+                    for (int i = 0; i < 3; ++i) sum[i] += p >> (16 - 8 * i) & 255;
+                }
+            }
+            const double fill = inks.light ? 0.065 : 0.1;
+            const auto part = [&](int i) {
+                return static_cast<BYTE>(sum[i] / count * (1 - fill) + (inks.text >> (16 - 8 * i) & 255) * fill + 0.5);
+            };
+            e->invocationField = RGB(part(0), part(1), part(2));
+        }
+    }
+    const int radius = S(hwnd, 28);
+    SetWindowRgn(hwnd, CreateRoundRectRgn(1, 1, L.w, L.h, radius * 2, radius * 2), TRUE);
     SetWindowPos(hwnd, HWND_TOPMOST, x, y, L.w, L.h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     // Keep children glued to the layout.
     if (e) {
-        SetWindowPos(e->invocationEdit, nullptr, L.edit.left, L.edit.top,
-                     L.edit.right - L.edit.left, L.edit.bottom - L.edit.top,
-                     SWP_NOZORDER | SWP_NOACTIVATE);
-        SetWindowPos(e->invocationVoiceBtn, nullptr, L.btnVoice.left, L.btnVoice.top,
-                     L.btnVoice.right - L.btnVoice.left, L.btnVoice.bottom - L.btnVoice.top,
-                     SWP_NOZORDER | SWP_NOACTIVATE);
-        HWND sendBtn = GetDlgItem(hwnd, ID_INV_SEND);
-        if (sendBtn) {
-            SetWindowPos(sendBtn, nullptr, L.btnSend.left, L.btnSend.top,
-                         L.btnSend.right - L.btnSend.left, L.btnSend.bottom - L.btnSend.top,
-                         SWP_NOZORDER | SWP_NOACTIVATE);
-        }
+        if (e->invocationGlass) SetWindowPos(e->invocationGlass, hwnd, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        const auto place = [](HWND child, const RECT& r) {
+            if (child) SetWindowPos(child, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+        };
+        place(e->invocationEdit, L.edit);
+        place(GetDlgItem(hwnd, ID_INV_VOICE), L.btnVoice);
+        place(GetDlgItem(hwnd, ID_INV_CLOSE), L.btnClose);
+        place(GetDlgItem(hwnd, ID_INV_SEND), L.btnSend);
+    }
+}
+
+// The bar takes the keyboard while the person types. Gives it back to the app right behind, which is the one a request is about.
+void giveFocusBack(UiEngine* e) {
+    if (!e->invocationHwnd || GetForegroundWindow() != e->invocationHwnd) return;
+    for (HWND next = GetTopWindow(nullptr); next; next = GetWindow(next, GW_HWNDNEXT)) {
+        DWORD pid = 0;
+        GetWindowThreadProcessId(next, &pid);
+        DWORD cloaked = 0;
+        DwmGetWindowAttribute(next, DWMWA_CLOAKED, &cloaked, sizeof(cloaked));
+        const LONG_PTR style = GetWindowLongPtrW(next, GWL_EXSTYLE);
+        if (pid == GetCurrentProcessId() || cloaked || !IsWindowVisible(next) || IsIconic(next)
+            || (style & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) || GetWindowTextLengthW(next) == 0) continue;
+        SetForegroundWindow(next);
+        return;
     }
 }
 
 void showInvocationBar(UiEngine* e, int focusVoice) {
     if (!e->invocationHwnd) return;
     SetWindowTextW(e->invocationEdit, L"");
+    const int state = e->pillState;
+    e->invocationHears = focusVoice && (!e->pillVisible.load() || state <= 1 || state >= 6);
+    if (e->invocationHears) {
+        // It takes the pill's place.
+        e->invocationStatusText.clear();
+        KillTimer(e->pillHwnd, IDT_PILL_ANIM);
+        KillTimer(e->pillHwnd, IDT_PILL_READ);
+        ShowWindow(e->pillHwnd, SW_HIDE);
+        e->pillVisible.store(false);
+        e->pillOnScreen = e->pillHolding = false;
+        hideAnswer(e);
+    }
+    setInvocationListening(e, e->invocationHears);
     positionInvocationBar(e->invocationHwnd);
-    ShowWindow(e->invocationHwnd, SW_SHOWNOACTIVATE);
+    ShowWindow(e->invocationHwnd, SW_SHOW);
     e->invocationShown = true;
+    SetForegroundWindow(e->invocationHwnd);
     SetFocus(e->invocationEdit);
-    (void)focusVoice;
 }
 
 void hideInvocationBar(UiEngine* e) {
     if (e->invocationHwnd) {
+        giveFocusBack(e);
         ShowWindow(e->invocationHwnd, SW_HIDE);
+        if (e->invocationGlass) ShowWindow(e->invocationGlass, SW_HIDE);
     }
-    e->invocationShown = false;
+    e->invocationShown = e->invocationHears = false;
+    setInvocationListening(e, false);
 }
 
-// Draws the footer shortcut hints: status text left, Kbd chips right.
-void drawInvocationChrome(UiEngine* e, HWND hwnd, Graphics& g, const InvocationLayout& L) {
-    FontFamily family(pickFamily(L"Segoe UI Variable Text", L"Segoe UI"));
-    FontFamily monoFam(pickFamily(L"Cascadia Mono", L"Consolas"));
-    Font statusFont(&family, S(hwnd, 11.5f), FontStyleRegular, UnitPixel);
-    Font monoFont(&monoFam, S(hwnd, 11), FontStyleRegular, UnitPixel);
-    Font captionFont(&family, S(hwnd, 11), FontStyleRegular, UnitPixel);
+// What is behind the bar's children: the glass, the mark, the title and the field.
+void drawInvocation(UiEngine* e, HWND hwnd, Graphics& g) {
+    const InvocationLayout L = computeInvocationLayout(hwnd);
+    const REAL s = S(hwnd, 1.0f);
+    const int margin = S(hwnd, 30);
+    if (!e->invocationBehind.pixels.empty()) {
+        Bitmap glass(L.w + margin * 2, L.h + margin * 2, (L.w + margin * 2) * 4, PixelFormat32bppPARGB,
+                     reinterpret_cast<BYTE*>(e->invocationBehind.pixels.data()));
+        g.DrawImage(&glass, 0, 0, margin, margin, L.w, L.h, UnitPixel);
+    }
+    dobra::ribbon(g, 14 * s, 14 * s, 32 * s);
 
-    SolidBrush mutedBrush(Color(255, GetRValue(coss::kMutedFg), GetGValue(coss::kMutedFg), GetBValue(coss::kMutedFg)));
-    SolidBrush subtleBrush(Color(255, GetRValue(coss::kSubtleFg), GetGValue(coss::kSubtleFg), GetBValue(coss::kSubtleFg)));
-    SolidBrush kbdText(Color(255, GetRValue(coss::kFgSecondary), GetGValue(coss::kFgSecondary), GetBValue(coss::kFgSecondary)));
+    PillFonts fonts(s);
+    const dobra::Inks inks = dobra::inks();
+    SolidBrush primary(dobra::rgb(inks.text)), secondary(dobra::rgb(inks.detail));
+    StringFormat line;
+    line.SetFormatFlags(StringFormatFlagsNoWrap);
+    line.SetTrimming(StringTrimmingEllipsisCharacter);
+    line.SetLineAlignment(StringAlignmentCenter);
+    const std::wstring title = !e->invocationStatusText.empty() ? wideFromUtf8(e->invocationStatusText)
+        : e->invocationListening ? L"Ouvindo. Fale ou digite." : L"Pronto. Fale ou digite.";
+    const wchar_t* shortcut = !e->registeredHotkeyVk ? L""
+        : e->registeredHotkeyMods & MOD_SHIFT ? L"Ctrl+Shift+Space" : L"Ctrl+Alt+Space";
+    const REAL width = L.btnVoice.left - 60 * s;
+    g.DrawString(title.c_str(), -1, &fonts.title, RectF(54 * s, 11 * s, width, 21 * s), &line, &primary);
+    g.DrawString(shortcut, -1, &fonts.hint, RectF(54 * s, 31 * s, width, 17 * s), &line, &secondary);
 
-    // Footer: status text.
-    std::wstring status = e->invocationStatusText.empty()
-        ? L"Pronto \u2014 Ctrl+Alt+Space"
-        : wideFromUtf8(e->invocationStatusText);
-    StringFormat sf;
-    sf.SetLineAlignment(StringAlignmentCenter);
-    sf.SetTrimming(StringTrimmingEllipsisCharacter);
-    REAL statusW = static_cast<REAL>(L.w) - S(hwnd, 32) - S(hwnd, 230);
-    RectF statusRect(S(hwnd, 16), static_cast<REAL>(L.upperH), statusW, static_cast<REAL>(L.footerH));
-    g.DrawString(status.c_str(), -1, &statusFont, statusRect, &sf, &mutedBrush);
+    GraphicsPath field;
+    roundRectPath(field, RectF(L.field.left + s / 2, L.field.top + s / 2, L.field.right - L.field.left - s, L.field.bottom - L.field.top - s), 14 * s);
+    SolidBrush fill(colorFromRgb(e->invocationField));
+    g.FillPath(&fill, &field);
+    Pen border(inks.light ? dobra::rgb(0x1355b8, 0.45) : dobra::rgb(dobra::kAction, 0.65), s);
+    g.DrawPath(&border, &field);
+}
 
-    // Kbd chips: [Enter] enviar  [Esc] fechar — right aligned.
-    auto drawKbd = [&](const wchar_t* key, const wchar_t* caption, REAL rightEdge) {
-        SizeF keySize = measureText(g, key, monoFont, 200);
-        SizeF capSize = measureText(g, caption, captionFont, 200);
-        REAL chipW = keySize.Width + S(hwnd, 16);
-        REAL chipH = S(hwnd, 20);
-        REAL totalW = chipW + S(hwnd, 6) + capSize.Width;
-        REAL x = rightEdge - totalW;
-        REAL y = L.upperH + (L.footerH - chipH) / 2;
-        RectF chip(x, y, chipW, chipH);
-        GraphicsPath cp;
-        roundRectPath(cp, chip, S(hwnd, 5));
-        SolidBrush kb(Color(255, GetRValue(coss::kKbdBg), GetGValue(coss::kKbdBg), GetBValue(coss::kKbdBg)));
-        g.FillPath(&kb, &cp);
-        Pen kbp(Color(255, GetRValue(coss::kKbdBorder), GetGValue(coss::kKbdBorder), GetBValue(coss::kKbdBorder)), 1.0f);
-        g.DrawPath(&kbp, &cp);
-        StringFormat kf;
-        kf.SetAlignment(StringAlignmentCenter);
-        kf.SetLineAlignment(StringAlignmentCenter);
-        g.DrawString(key, -1, &monoFont, chip, &kf, &kbdText);
-        RectF capRect(x + chipW + S(hwnd, 6), y, capSize.Width + S(hwnd, 4), chipH);
-        g.DrawString(caption, -1, &captionFont, capRect, &sf, &subtleBrush);
-        return totalW;
-    };
-    REAL edge = L.w - S(hwnd, 16);
-    edge -= drawKbd(L"Esc", L"fechar", edge);
-    edge -= S(hwnd, 14);
-    drawKbd(L"Enter", L"enviar", edge);
+void drawInvocationButton(Graphics& g, const RectF& r, int variant, const UiEngine::ControlState& state, REAL s) {
+    const Color ink = drawGlassButton(g, r, variant == kBtnGlassSend, state.hovered);
+    const PointF middle(r.X + r.Width / 2, r.Y + r.Height / 2);
+    if (variant == kBtnGlassSend) dobra::sendIcon(g, middle, s, ink);
+    else if (variant == kBtnGlassClose) dobra::closeIcon(g, middle, s, ink);
+    else if (g_engine && g_engine->invocationListening) {
+        dobra::voiceBars(g, middle.X - 19.5f * s, middle.Y, s, g_engine->audioLevel.load(), dobra::seconds());
+    } else {
+        dobra::microphoneIcon(g, PointF(r.X + 19 * s, middle.Y), s, ink);
+        PillFonts fonts(s);
+        StringFormat line;
+        line.SetLineAlignment(StringAlignmentCenter);
+        SolidBrush brush(ink);
+        g.DrawString(L"Falar", -1, &fonts.button, RectF(r.X + 29 * s, r.Y, r.Width - 30 * s, r.Height), &line, &brush);
+    }
 }
 
 void createInvocationBar(UiEngine* e) {
@@ -2219,24 +2170,30 @@ void createInvocationBar(UiEngine* e) {
     RegisterClassExW(&wc);
 
     InvocationLayout L = computeInvocationLayout(nullptr);
+    e->invocationGlass = CreateWindowExW(
+        WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT,
+        L"VersaillesOverlayFx", L"", WS_POPUP, 0, 0, 8, 8,
+        nullptr, nullptr, wc.hInstance, nullptr);
     e->invocationHwnd = CreateWindowExW(
-        WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+        WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
         L"VersaillesInvocationBar", L"Versailles",
         WS_POPUP,
         0, 0, L.w, L.h,
         nullptr, nullptr, wc.hInstance, nullptr
     );
     if (!e->invocationHwnd) return;
-    applyCossWindowChrome(e->invocationHwnd, false);
+    const int square = 1; // DWMWCP_DONOTROUND: the region has the shape
+    DwmSetWindowAttribute(e->invocationHwnd, 33 /*DWMWA_WINDOW_CORNER_PREFERENCE*/, &square, sizeof(square));
+    const COLORREF noBorder = 0xFFFFFFFE; // DWMWA_COLOR_NONE
+    DwmSetWindowAttribute(e->invocationHwnd, 34 /*DWMWA_BORDER_COLOR*/, &noBorder, sizeof(noBorder));
 
     // Store engine for the dedicated window proc, then swap it in before
     // any child traffic arrives.
     SetWindowLongPtrW(e->invocationHwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(e));
     SetWindowLongPtrW(e->invocationHwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(invocationBarProc));
 
-    HFONT editFont = makeFont(e->invocationHwnd, 15, FW_NORMAL);
+    HFONT editFont = makeFont(e->invocationHwnd, 16, FW_NORMAL);
     e->invocationFont = editFont;
-    e->invocationMonoFont = makeFont(e->invocationHwnd, 11, FW_NORMAL, L"Cascadia Mono");
 
     // Borderless edit over the painted input area.
     e->invocationEdit = CreateWindowExW(0, L"EDIT", L"",
@@ -2245,41 +2202,58 @@ void createInvocationBar(UiEngine* e) {
                                         L.edit.right - L.edit.left, L.edit.bottom - L.edit.top,
                                         e->invocationHwnd, reinterpret_cast<HMENU>(ID_INV_EDIT), wc.hInstance, nullptr);
     SendMessageW(e->invocationEdit, WM_SETFONT, reinterpret_cast<WPARAM>(editFont), TRUE);
-#ifdef EM_SETCUEBANNER
-    SendMessageW(e->invocationEdit, EM_SETCUEBANNER, TRUE,
-                 reinterpret_cast<LPARAM>(L"Descreva uma tarefa para o Versailles..."));
-#endif
     SetWindowSubclass(e->invocationEdit, invocationEditSubclassProc, 1, reinterpret_cast<DWORD_PTR>(e));
 
-    // coss buttons: Falar (IconMic/Outline) + Enviar (Primary).
-    e->invocationVoiceBtn = createCossButton(e->invocationHwnd, L"Falar", ID_INV_VOICE,
-                                             L.btnVoice.left, L.btnVoice.top,
-                                             L.btnVoice.right - L.btnVoice.left,
-                                             L.btnVoice.bottom - L.btnVoice.top,
-                                             kBtnIconMic, editFont, wc.hInstance);
-    createCossButton(e->invocationHwnd, L"Enviar", ID_INV_SEND,
-                     L.btnSend.left, L.btnSend.top,
-                     L.btnSend.right - L.btnSend.left,
-                     L.btnSend.bottom - L.btnSend.top,
-                     kBtnPrimary, editFont, wc.hInstance);
+    const auto button = [&](const wchar_t* name, int id, const RECT& r, int variant) {
+        createCossButton(e->invocationHwnd, name, id, r.left, r.top, r.right - r.left, r.bottom - r.top, variant, editFont, wc.hInstance);
+    };
+    button(L"Enviar", ID_INV_SEND, L.btnSend, kBtnGlassSend);
+    button(L"Falar", ID_INV_VOICE, L.btnVoice, kBtnGlassMic);
+    button(L"Fechar", ID_INV_CLOSE, L.btnClose, kBtnGlassClose);
 }
 
 LRESULT CALLBACK invocationBarProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     UiEngine* eng = reinterpret_cast<UiEngine*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    if (msg == WM_TIMER && wParam == IDT_INVOCATION_VOICE) {
+        InvalidateRect(GetDlgItem(hwnd, ID_INV_VOICE), nullptr, FALSE);
+        return 0;
+    }
     if (msg == WM_COMMAND && eng) {
         int id = LOWORD(wParam);
+        if (id == ID_INV_EDIT && HIWORD(wParam) == EN_CHANGE && GetWindowTextLengthW(eng->invocationEdit) > 0) {
+            stopInvocationListening(eng);
+            return 0;
+        }
         if (id == ID_INV_SEND) {
             wchar_t buffer[2048]{};
             GetWindowTextW(eng->invocationEdit, buffer, 2047);
             std::string text = utf8FromWide(buffer);
-            if (!text.empty()) fireAction(eng, 5, text.c_str());
+            stopInvocationListening(eng);
             hideInvocationBar(eng);
+            if (!text.empty()) fireAction(eng, 5, text.c_str());
+            return 0;
+        }
+        if (id == ID_INV_VOICE && eng->invocationListening) {
+            stopInvocationListening(eng);
+            SetFocus(eng->invocationEdit);
             return 0;
         }
         if (id == ID_INV_VOICE) {
+            // The pill that listens takes its place.
+            hideInvocationBar(eng);
             fireAction(eng, 6, "toggle");
             return 0;
         }
+        if (id == ID_INV_CLOSE) {
+            stopInvocationListening(eng);
+            fireAction(eng, 12, "");
+            hideInvocationBar(eng);
+            return 0;
+        }
+    }
+    if (msg == WM_SETFOCUS && eng) {
+        SetFocus(eng->invocationEdit);
+        return 0;
     }
     if (msg == WM_DRAWITEM && eng) {
         const DRAWITEMSTRUCT* dis = reinterpret_cast<const DRAWITEMSTRUCT*>(lParam);
@@ -2297,23 +2271,7 @@ LRESULT CALLBACK invocationBarProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
         Graphics g(memDC);
         g.SetSmoothingMode(SmoothingModeAntiAlias);
         g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
-        InvocationLayout L = computeInvocationLayout(hwnd);
-        // Upper input area + lower footer + hairline + outer border.
-        SolidBrush upper(Color(255, GetRValue(coss::kInvocationInput), GetGValue(coss::kInvocationInput), GetBValue(coss::kInvocationInput)));
-        g.FillRectangle(&upper, 0, 0, w, L.upperH);
-        SolidBrush footer(Color(255, GetRValue(coss::kInvocationFooter), GetGValue(coss::kInvocationFooter), GetBValue(coss::kInvocationFooter)));
-        g.FillRectangle(&footer, 0, L.upperH, w, L.footerH);
-        Pen sep(Color(255, GetRValue(coss::kSeparator), GetGValue(coss::kSeparator), GetBValue(coss::kSeparator)), 1.0f);
-        g.DrawLine(&sep, 0.0f, static_cast<REAL>(L.upperH) + 0.5f, static_cast<REAL>(w), static_cast<REAL>(L.upperH) + 0.5f);
-        Pen outer(coss::kInputBorder, 1.0f);
-        g.DrawRectangle(&outer, 0.5f, 0.5f, w - 1.0f, h - 1.0f);
-        // Accent status dot.
-        REAL dot = S(hwnd, 8);
-        REAL dx = S(hwnd, 14), dy = L.upperH / 2.0f - dot / 2;
-        SolidBrush dotBrush(Color(255, GetRValue(coss::kFg), GetGValue(coss::kFg), GetBValue(coss::kFg)));
-        g.FillEllipse(&dotBrush, dx, dy, dot, dot);
-        // Footer hints.
-        if (eng) drawInvocationChrome(eng, hwnd, g, L);
+        if (eng) drawInvocation(eng, hwnd, g);
         BitBlt(hdc, 0, 0, w, h, memDC, 0, 0, SRCCOPY);
         SelectObject(memDC, oldBmp);
         DeleteObject(bmp);
@@ -2323,10 +2281,12 @@ LRESULT CALLBACK invocationBarProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
     }
     if (msg == WM_CTLCOLOREDIT || msg == WM_CTLCOLORSTATIC) { // STATIC: a disabled edit
         HDC hdc = reinterpret_cast<HDC>(wParam);
-        SetTextColor(hdc, coss::kFg);
-        SetBkColor(hdc, coss::kInvocationInput);
-        static HBRUSH inputBrush = CreateSolidBrush(coss::kInvocationInput);
-        return reinterpret_cast<LRESULT>(inputBrush);
+        const int ink = dobra::inks().text;
+        const COLORREF field = eng ? eng->invocationField : 0;
+        SetTextColor(hdc, RGB(ink >> 16 & 255, ink >> 8 & 255, ink & 255));
+        SetBkColor(hdc, field);
+        SetDCBrushColor(hdc, field);
+        return reinterpret_cast<LRESULT>(GetStockObject(DC_BRUSH));
     }
     if (msg == WM_ERASEBKGND) {
         return 1;
@@ -2335,7 +2295,6 @@ LRESULT CALLBACK invocationBarProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
         if (eng) {
             eng->invocationHwnd = nullptr;
             eng->invocationEdit = nullptr;
-            eng->invocationVoiceBtn = nullptr;
             eng->invocationShown = false;
         }
         return 0;
@@ -2362,6 +2321,7 @@ constexpr int ID_SET_BROWSER_HISTORY = 3012;
 constexpr int ID_SET_LOWERS_SOUND = 3013;
 constexpr int ID_SET_SHARE_DECISION = 3014;
 constexpr int ID_SET_PERSONAL_WORDS = 3015;
+constexpr int ID_SET_HEARS_HERE = 3016;
 
 std::string settingsFormJSON(UiEngine* e) {
     auto checkedOf = [&](HWND hwnd) -> bool {
@@ -2380,7 +2340,8 @@ std::string settingsFormJSON(UiEngine* e) {
     json += "\"personalWords\":\"" + jsonEscape(editTextUtf8(e->settingsPersonalWords)) + "\",";
     json += "\"silentMode\":" + std::string(checkedOf(e->settingsSilent) ? "true" : "false") + ",";
     json += "\"useBrowserHistory\":" + std::string(checkedOf(e->settingsBrowserHistory) ? "true" : "false") + ",";
-    json += "\"lowersSound\":" + std::string(checkedOf(e->settingsLowersSound) ? "true" : "false");
+    json += "\"lowersSound\":" + std::string(checkedOf(e->settingsLowersSound) ? "true" : "false") + ",";
+    json += "\"hearsHere\":" + std::string(checkedOf(e->settingsHearsHere) ? "true" : "false");
     json += "}";
     return json;
 }
@@ -2418,6 +2379,7 @@ void populateSettingsForm(UiEngine* e, const std::string& json) {
     setSwitch(e->settingsSilent, jsonGetBool(json, "silentMode", false));
     setSwitch(e->settingsBrowserHistory, jsonGetBool(json, "useBrowserHistory", true));
     setSwitch(e->settingsLowersSound, jsonGetBool(json, "lowersSound", true));
+    setSwitch(e->settingsHearsHere, jsonGetBool(json, "hearsHere", false));
     updateProviderFields(e);
     if (e->settingsHwnd) InvalidateRect(e->settingsHwnd, nullptr, FALSE);
 }
@@ -2529,7 +2491,7 @@ void computeSettingsLayout(UiEngine* e, HWND hwnd) {
     L.boxPersonalWords = {L.panel2.right - panelPadX - wordsInputW, cy + (rowH2 - wordsInputH) / 2,
                           L.panel2.right - panelPadX, cy + (rowH2 - wordsInputH) / 2 + wordsInputH};
     cy += rowH2 + sepH;
-    // Two half-width rows side by side, then a full one: with one row each the window would not fit 1080p at 150%.
+    // Two half-width rows side by side, twice: with one row each the window would not fit 1080p at 150%.
     auto placeSwitch = [&](RECT& row, RECT& sw, int left, int right) {
         row = {left, cy, right, cy + rowH2};
         sw = {right - px(38), cy + (rowH2 - px(22)) / 2, right, cy + (rowH2 - px(22)) / 2 + px(22)};
@@ -2538,7 +2500,8 @@ void computeSettingsLayout(UiEngine* e, HWND hwnd) {
     placeSwitch(L.rowSilent, L.swSilent, p2x, p2x + half);
     placeSwitch(L.rowLowersSound, L.swLowersSound, p2x + p2w - half, p2x + p2w);
     cy += rowH2 + px(6);
-    placeSwitch(L.rowBrowserHistory, L.swBrowserHistory, p2x, p2x + p2w);
+    placeSwitch(L.rowBrowserHistory, L.swBrowserHistory, p2x, p2x + half);
+    placeSwitch(L.rowHearsHere, L.swHearsHere, p2x + p2w - half, p2x + p2w);
 
     y = L.frame2.bottom + frameGap;
 
@@ -2579,7 +2542,7 @@ void relayoutSettings(UiEngine* e) {
         e->settingsProvider, e->settingsBaseURL, e->settingsModel, e->settingsApiKey,
         e->settingsShareDecision, e->settingsSttModel, e->settingsPersonalWords,
         e->settingsSttEnabled, e->settingsSilent,
-        e->settingsBrowserHistory, e->settingsLowersSound,
+        e->settingsBrowserHistory, e->settingsLowersSound, e->settingsHearsHere,
         GetDlgItem(hwnd, ID_SET_TEST), GetDlgItem(hwnd, ID_SET_CLOSE), GetDlgItem(hwnd, ID_SET_SAVE),
     };
     for (HWND c : fontChildren) {
@@ -2618,6 +2581,7 @@ void relayoutSettings(UiEngine* e) {
     move(e->settingsSilent, L.swSilent);
     move(e->settingsBrowserHistory, L.swBrowserHistory);
     move(e->settingsLowersSound, L.swLowersSound);
+    move(e->settingsHearsHere, L.swHearsHere);
     // Footer buttons are children too — they were created with fixed ids.
     HWND testBtn = GetDlgItem(hwnd, ID_SET_TEST);
     HWND closeBtn = GetDlgItem(hwnd, ID_SET_CLOSE);
@@ -2828,7 +2792,8 @@ void drawSettingsChrome(UiEngine* e, HWND hwnd, Graphics& g) {
     drawRowLabel(L.rowSilent, L"Modo silencioso", L"Desativa respostas faladas por voz");
     drawRowLabel(L.rowLowersSound, L"Abaixar o som", L"Enquanto voc\u00ea fala");
     drawRowLabel(L.rowBrowserHistory, L"Hist\u00f3rico dos navegadores",
-                 L"Abre sites pelo nome; lido s\u00f3 neste computador");
+                 L"Lido s\u00f3 neste computador");
+    drawRowLabel(L.rowHearsHere, L"Ouvir neste computador", L"Parakeet; se falhar, o modelo acima");
 
     // Separators inside frame 2 panel.
     {
@@ -2981,6 +2946,7 @@ LRESULT CALLBACK settingsProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             e->settingsSilent = nullptr;
             e->settingsBrowserHistory = nullptr;
             e->settingsLowersSound = nullptr;
+            e->settingsHearsHere = nullptr;
             e->settingsHardwareText.clear();
             e->settingsPermissionsText.clear();
             e->inputBoxes.clear();
@@ -3081,6 +3047,11 @@ void createSettingsWindow(UiEngine* e) {
                                               L.swLowersSound.right - L.swLowersSound.left,
                                               L.swLowersSound.bottom - L.swLowersSound.top,
                                               kBtnSwitch, e->setFontEdit, inst);
+    e->settingsHearsHere = createCossButton(hwnd, L"Ouvir neste computador", ID_SET_HEARS_HERE,
+                                            L.swHearsHere.left, L.swHearsHere.top,
+                                            L.swHearsHere.right - L.swHearsHere.left,
+                                            L.swHearsHere.bottom - L.swHearsHere.top,
+                                            kBtnSwitch, e->setFontEdit, inst);
 
     // Footer buttons.
     createCossButton(hwnd, L"Testar conex\u00e3o", ID_SET_TEST,
@@ -3107,60 +3078,14 @@ void createSettingsWindow(UiEngine* e) {
 // ---------------------------------------------------------------------------
 
 HICON createTrayIcon() {
-    const int size = 32;
-    HDC screen = GetDC(nullptr);
-    HDC mem = CreateCompatibleDC(screen);
-    HBITMAP bmp = CreateCompatibleBitmap(screen, size, size);
-    HGDIOBJ oldBmp = SelectObject(mem, bmp);
-
-    HBRUSH bg = CreateSolidBrush(RGB(22, 22, 26));
-    HPEN border = CreatePen(PS_SOLID, 1, RGB(58, 58, 68));
-    HGDIOBJ oldBrush = SelectObject(mem, bg);
-    HGDIOBJ oldPen = SelectObject(mem, border);
-    RoundRect(mem, 0, 0, size - 1, size - 1, 8, 8);
-
-    SetBkMode(mem, TRANSPARENT);
-    SetTextColor(mem, RGB(244, 244, 245));
-    HFONT font = CreateFontW(19, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET,
-                             OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-                             DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
-    HGDIOBJ oldFont = SelectObject(mem, font);
-    RECT tr{0, 1, size, size};
-    DrawTextW(mem, L"V", -1, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-
-    SelectObject(mem, oldFont);
-    DeleteObject(font);
-    SelectObject(mem, oldBrush);
-    SelectObject(mem, oldPen);
-    DeleteObject(bg);
-    DeleteObject(border);
-    SelectObject(mem, oldBmp);
-
-    // Mask: 1 bits are transparent. Start all-transparent, draw the opaque
-    // rounded square in black.
-    HBITMAP mask = CreateBitmap(size, size, 1, 1, nullptr);
-    HDC mdc = CreateCompatibleDC(screen);
-    HGDIOBJ oldMask = SelectObject(mdc, mask);
-    HBRUSH white = static_cast<HBRUSH>(GetStockObject(WHITE_BRUSH));
-    RECT full{0, 0, size, size};
-    FillRect(mdc, &full, white);
-    HBRUSH black = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
-    SelectObject(mdc, black);
-    RoundRect(mdc, 0, 0, size - 1, size - 1, 8, 8);
-    SelectObject(mdc, oldMask);
-    DeleteDC(mdc);
-
-    ICONINFO ii{};
-    ii.fIcon = TRUE;
-    ii.hbmColor = bmp;
-    ii.hbmMask = mask;
-    HICON icon = CreateIconIndirect(&ii);
-
-    DeleteObject(bmp);
-    DeleteObject(mask);
-    SelectObject(mem, oldBmp);
-    DeleteDC(mem);
-    ReleaseDC(nullptr, screen);
+    Bitmap bitmap(32, 32, PixelFormat32bppARGB);
+    {
+        Graphics g(&bitmap);
+        g.SetSmoothingMode(SmoothingModeAntiAlias);
+        dobra::ribbon(g, 0, 0, 32);
+    }
+    HICON icon = nullptr;
+    bitmap.GetHICON(&icon);
     return icon;
 }
 
@@ -3286,13 +3211,13 @@ LRESULT CALLBACK pillProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 postCommand(e, [e] { hidePill(e); });
                 return 0;
             }
-            if (inside(e->pillStopRectLocal)) {
+            if (inside(e->pillStopRectLocal) && e->pillState < 6) {
                 fireAction(e, 1, "");
                 return 0;
             }
         }
         // A click takes a failure or a notice away before its time.
-        if (e->pillHolding) hidePill(e);
+        if (e->pillState >= 6) hidePill(e);
         return 0;
     }
     case WM_TIMER:
@@ -3306,19 +3231,12 @@ LRESULT CALLBACK pillProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
         }
         if (wParam == IDT_PILL_ANIM && e) {
-            e->pillAnimPhase++;
-            if (e->pillState == 4) {
-                // 100ms tick -> decrement the seconds countdown once/sec.
-                if (e->pillAnimPhase % 10 == 0) {
-                    e->confirmRemaining--;
-                    if (e->confirmRemaining <= 0) {
-                        fireAction(e, 3, e->confirmId.c_str());
-                        postCommand(e, [e] { hidePill(e); });
-                        return 0;
-                    }
-                }
+            if (e->pillState == 4 && e->pillVisible.load() && dobra::seconds() >= e->confirmDeadline) {
+                fireAction(e, 3, e->confirmId.c_str());
+                hidePill(e);
+                return 0;
             }
-            if (e->pillVisible.load()) renderPill(e);
+            renderPill(e);
             return 0;
         }
         break;
@@ -3355,6 +3273,10 @@ LRESULT CALLBACK answerProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             hideAnswer(e);
             return 0;
         }
+        if (wParam == IDT_ANSWER_GLASS) {
+            renderAnswer(e);
+            return 0;
+        }
         break;
     case WM_DESTROY:
         if (e->answerHwnd == hwnd) {
@@ -3372,12 +3294,10 @@ LRESULT CALLBACK overlayProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
     case WM_TIMER:
         if (!e) break;
         if (wParam == IDT_HIGHLIGHT_PULSE) {
-            e->hlPhase++;
             renderHighlight(e);
             return 0;
         }
         if (wParam == IDT_POINTER_PULSE) {
-            e->ptrPhase++;
             renderPointer(e);
             return 0;
         }
@@ -3536,10 +3456,13 @@ DWORD WINAPI uiThreadProc(LPVOID param) {
 
     if (e->enableShell) {
         addTrayIcon(e);
-        // Default hotkey Ctrl+Alt+Space.
-        RegisterHotKey(e->hostHwnd, HOTKEY_ID, MOD_CONTROL | MOD_ALT, VK_SPACE);
-        e->registeredHotkeyMods = MOD_CONTROL | MOD_ALT;
-        e->registeredHotkeyVk = VK_SPACE;
+        // Default hotkey Ctrl+Alt+Space, or Ctrl+Shift+Space when another app (Claude, for one) already has it.
+        for (UINT mods : {MOD_CONTROL | MOD_ALT, MOD_CONTROL | MOD_SHIFT}) {
+            if (!RegisterHotKey(e->hostHwnd, HOTKEY_ID, mods, VK_SPACE)) continue;
+            e->registeredHotkeyMods = mods;
+            e->registeredHotkeyVk = VK_SPACE;
+            break;
+        }
         createInvocationBar(e);
         createSettingsWindow(e);
     }
@@ -3566,10 +3489,10 @@ DWORD WINAPI uiThreadProc(LPVOID param) {
         RemoveWindowSubclass(e->invocationEdit, invocationEditSubclassProc, 1);
     }
     if (e->invocationHwnd) DestroyWindow(e->invocationHwnd);
+    if (e->invocationGlass) DestroyWindow(e->invocationGlass);
     if (e->settingsHwnd) DestroyWindow(e->settingsHwnd);
     freeSettingsFonts(e);
     if (e->invocationFont) { DeleteObject(e->invocationFont); e->invocationFont = nullptr; }
-    if (e->invocationMonoFont) { DeleteObject(e->invocationMonoFont); e->invocationMonoFont = nullptr; }
     if (e->hostHwnd) {
         DestroyWindow(e->hostHwnd);
         e->hostHwnd = nullptr;
@@ -3624,21 +3547,34 @@ void versailles_win_ui_overlay_show(void* handle, int state_code, const char* ti
                     detail = std::string(detail_utf8 ? detail_utf8 : "")] {
         // Only `overlay_confirm` puts a question on the screen, as on the Mac.
         if (state_code == 4 || (state_code == 0 && e->pillHolding)) return;
+        if (e->invocationShown && e->invocationHears) {
+            if (state_code <= 1 || state_code >= 6) {
+                e->pillState = state_code;
+                if (state_code == 7) e->invocationStatusText = detail;
+                setInvocationListening(e, state_code == 1);
+                if (state_code == 1 && GetWindowTextLengthW(e->invocationEdit) > 0) stopInvocationListening(e); // typed before it opened
+                return;
+            }
+            hideInvocationBar(e);
+        }
+        if (state_code == 0 && !e->pillVisible.load()) { // the bar was closed: no "Pronto" after it
+            e->pillState = 0;
+            return;
+        }
         if (state_code != 3) clearMarks(e);
-        if (state_code != 0) hideAnswer(e);
+        // An answer still being read stays while the microphone waits for the next request.
+        if (state_code != 0 && !(state_code == 1 && e->answerComplete)) hideAnswer(e);
         // The session ends right after a failure or a notice: its words stay for as long as on the Mac.
         e->pillHolding = !detail.empty() && (state_code == 6 || state_code == 7);
         e->pillState = state_code;
         e->pillTitle = title;
         e->pillDetail = detail;
         if (e->pillHwnd) {
-            renderPill(e);
+            showPill(e);
+            if (e->answerVisible) renderAnswer(e);
             if (e->pillHolding) SetTimer(e->pillHwnd, IDT_PILL_READ, state_code == 7 ? 6000 : 3000, nullptr);
             else if (state_code == 0) SetTimer(e->pillHwnd, IDT_PILL_READ, 1500, nullptr);
             else KillTimer(e->pillHwnd, IDT_PILL_READ);
-            // Ensure animation timer runs (confirmation countdown is
-            // driven by the same 100ms tick in pillProc).
-            SetTimer(e->pillHwnd, IDT_PILL_ANIM, 100, nullptr);
         }
     });
 }
@@ -3696,12 +3632,13 @@ void versailles_win_ui_overlay_highlight(void* handle, double x, double y, doubl
     postCommand(e, [e, x, y, width, height, style] {
         e->hlX = x; e->hlY = y; e->hlW = width; e->hlH = height; e->hlStyle = style;
         e->hlVisible = (width > 0 && height > 0);
+        e->hlStart = dobra::seconds();
+        KillTimer(e->highlightHwnd, IDT_HIGHLIGHT_PULSE);
         if (e->hlVisible) {
+            if (style == 2) SetTimer(e->highlightHwnd, IDT_HIGHLIGHT_PULSE, 15, nullptr);
             renderHighlight(e);
-            SetTimer(e->highlightHwnd, IDT_HIGHLIGHT_PULSE, style == 2 ? 50 : 500, nullptr);
         } else {
             if (e->highlightHwnd) ShowWindow(e->highlightHwnd, SW_HIDE);
-            KillTimer(e->highlightHwnd, IDT_HIGHLIGHT_PULSE);
         }
     });
 }
@@ -3724,8 +3661,10 @@ void versailles_win_ui_pointer_update(void* handle, double x, double y, int mode
             if (e->pointerHwnd) ShowWindow(e->pointerHwnd, SW_HIDE);
             KillTimer(e->pointerHwnd, IDT_POINTER_PULSE);
         } else {
+            e->ptrStart = dobra::seconds();
+            if (mode == 1) KillTimer(e->pointerHwnd, IDT_POINTER_PULSE);
+            else SetTimer(e->pointerHwnd, IDT_POINTER_PULSE, mode == 2 ? 15 : 33, nullptr);
             renderPointer(e);
-            SetTimer(e->pointerHwnd, IDT_POINTER_PULSE, 50, nullptr);
         }
     });
 }
@@ -3744,10 +3683,9 @@ void versailles_win_ui_overlay_confirm(void* handle, const char* request_id_utf8
         e->pillHolding = false;
         KillTimer(e->pillHwnd, IDT_PILL_READ);
         hideAnswer(e);
-        e->confirmRemaining = timeout_seconds > 0 ? timeout_seconds : 30;
+        e->confirmDeadline = dobra::seconds() + (timeout_seconds > 0 ? timeout_seconds : 30);
         e->pillState = 4;
-        renderPill(e);
-        SetTimer(e->pillHwnd, IDT_PILL_ANIM, 100, nullptr);
+        showPill(e);
     });
 }
 
@@ -3787,6 +3725,28 @@ void versailles_win_ui_show_invocation(void* handle, int focus_voice) {
     UiEngine* e = static_cast<UiEngine*>(handle);
     if (!e) return;
     postCommand(e, [e, focus_voice] { showInvocationBar(e, focus_voice); });
+}
+
+int versailles_win_ui_invocation_give_way(void* handle) {
+    UiEngine* e = static_cast<UiEngine*>(handle);
+    if (!e) return 1;
+    auto answer = std::make_shared<std::promise<int>>();
+    std::future<int> free = answer->get_future();
+    postCommand(e, [e, answer] {
+        const bool typing = e->invocationShown && GetWindowTextLengthW(e->invocationEdit) > 0;
+        if (e->invocationShown && !typing) {
+            const bool heard = e->invocationHears;
+            hideInvocationBar(e);
+            if (heard) {
+                e->pillState = 1;
+                e->pillTitle.clear();
+                e->pillDetail.clear();
+                showPill(e);
+            }
+        }
+        answer->set_value(typing ? 0 : 1);
+    });
+    return free.wait_for(std::chrono::seconds(1)) == std::future_status::ready ? free.get() : 1;
 }
 
 void versailles_win_ui_hide_invocation(void* handle) {

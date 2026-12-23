@@ -77,17 +77,21 @@ public struct StreamingPlanParserConfiguration: Hashable, Sendable {
     public var maxOutputLines: Int
     /// Maximum UTF-8 bytes accepted in one planner generation, including line delimiters.
     public var maxOutputBytes: Int
+    /// The model writes Windows shortcuts (`KeyCombo.fromWindows`).
+    public var isWindows: Bool
 
     public init(
         maxConsecutiveInvalidLines: Int = 3,
         maxLineBytes: Int = 65_536,
         maxOutputLines: Int = 256,
-        maxOutputBytes: Int = 262_144
+        maxOutputBytes: Int = 262_144,
+        isWindows: Bool = false
     ) {
         self.maxConsecutiveInvalidLines = maxConsecutiveInvalidLines
         self.maxLineBytes = maxLineBytes
         self.maxOutputLines = maxOutputLines
         self.maxOutputBytes = maxOutputBytes
+        self.isWindows = isWindows
     }
 }
 
@@ -322,6 +326,8 @@ struct PlannerParseBatch {
 struct PlannerStreamCore {
     let elementsByID: [ElementID: ScreenElement]
     private let elements: [ScreenElement]
+    /// What each `eN` of the prompt stands for, where it is not the element's own id.
+    private let realReferences: [ElementID: ElementID]
     let screenTextValues: Set<String>
     let snapshotGeneration: UInt64
     let configuration: StreamingPlanParserConfiguration
@@ -358,6 +364,7 @@ struct PlannerStreamCore {
         self.snapshotGeneration = snapshotGeneration
         self.screenImage = screenImage
         self.elements = snapshot.elements
+        self.realReferences = Dictionary(uniqueKeysWithValues: snapshot.shortReferences.map { ($1, $0) })
         var elementsByID: [ElementID: ScreenElement] = [:]
         elementsByID.reserveCapacity(snapshot.elements.count)
         for element in snapshot.elements {
@@ -671,10 +678,13 @@ struct PlannerStreamCore {
             return
         }
 
-        guard let written = Action(line: line) ?? Self.scrollWithoutPoint(line) else {
+        guard var written = (Action(line: line) ?? Self.scrollWithoutPoint(line) ?? Self.pressWithAnotherKeyName(line))?
+            .renamingElement(realReferences) else {
             recordInvalidLine(line, reason: "not a canonical action line or planner control", into: &batch)
             return
         }
+
+        if configuration.isWindows, case let .press(combo) = written { written = .press(combo.fromWindows) }
 
         do {
             try written.validate()
@@ -835,6 +845,19 @@ struct PlannerStreamCore {
         guard words.count == 3, words[0].lowercased() == "scroll", words[1].lowercased() == "x,y" else { return nil }
         return Action(line: "scroll focused \(words[2])")
     }
+
+    /// `press enter`, `press ctrl+backspace`: keys by the name on a PC keyboard, which Gemini writes whatever the grammar says.
+    private static func pressWithAnotherKeyName(_ line: String) -> Action? {
+        let words = line.split(whereSeparator: \.isWhitespace)
+        guard words.count == 2, words[0].lowercased() == "press" else { return nil }
+        var keys = words[1].lowercased().split(separator: "+", omittingEmptySubsequences: false).map(String.init)
+        guard let last = keys.popLast(), let key = otherKeyNames[last] else { return nil }
+        return Action(line: "press \((keys + [key]).joined(separator: "+"))")
+    }
+
+    private static let otherKeyNames = [
+        "enter": "return", "backspace": "delete", "esc": "escape", "pageup": "page-up", "pagedown": "page-down",
+    ]
 
     private static func startsWithCommand(_ line: String) -> Bool {
         line.split(maxSplits: 1, whereSeparator: \.isWhitespace).first.map { commandWords.contains($0.lowercased()) } ?? false

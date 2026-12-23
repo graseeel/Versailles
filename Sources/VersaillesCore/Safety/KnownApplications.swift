@@ -27,6 +27,8 @@ public enum KnownApplications {
         "terminal", "iterm2", "iterm", "warp", "alacritty", "kitty", "wezterm", "hyper", "ghostty",
         "windowsterminal", "windowsterminalpreview", "powershell", "pwsh", "cmd", "conhost", "openconsole",
         "wt", "wsl", "bash", "mintty",
+        // The Start menu and its search run what is typed in them.
+        "searchhost", "searchapp", "startmenuexperiencehost",
     ]
 
     /// Apps that run scripts or automations: opening one is treated like opening a terminal.
@@ -62,6 +64,9 @@ public enum KnownApplications {
         let stem = last.hasSuffix(".exe") ? last.dropLast(4) : Substring(last)
         return String(stem)
     }
+
+    /// Executable base names (Windows) of the tools that change machine-wide settings.
+    public static let systemToolExecutableNames: Set<String> = ["systemsettings", "regedit", "mmc", "control"]
 
     // MARK: Password managers
 

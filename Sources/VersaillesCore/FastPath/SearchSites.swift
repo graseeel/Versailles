@@ -68,6 +68,10 @@ public enum SearchSites {
             page: .queryItem(base: "https://www.youtube.com/results", name: "search_query"), playsVideo: true
         ),
         SearchSite(
+            names: ["YouTube Music", "You Tube Music", "YT Music"], home: "https://music.youtube.com",
+            page: .queryItem(base: "https://music.youtube.com/search", name: "q")
+        ),
+        SearchSite(
             names: ["Google"], home: "https://www.google.com",
             page: .queryItem(base: "https://www.google.com/search", name: "q")
         ),

@@ -44,6 +44,8 @@ func showSettings(onboarding: Bool) async {
 }
 
 func shutdown() async {
+    // "Sair" always ends it, whatever a request under way is waiting for.
+    DispatchQueue.global().asyncAfter(deadline: .now() + 3) { exit(0) }
     await assembly.stop()
     host.stop()
     exit(0)
@@ -55,7 +57,11 @@ host.onAction = { action in
     assembly.uiOverlay?.handleAction(action)
     switch action {
     case .hotkeyPressed:
-        host.showInvocation(focusVoice: false)
+        let listens = assembly.hearsSpeech
+        host.showInvocation(focusVoice: listens)
+        if listens { Task { await assembly.listenForTheBar() } }
+    case .invocationListeningStopped:
+        Task { await assembly.endListening() }
     case .invocationTextSubmitted(let text):
         Task { await assembly.submitText(text) }
     case .invocationVoiceToggle:

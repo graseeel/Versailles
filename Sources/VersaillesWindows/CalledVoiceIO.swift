@@ -1,0 +1,143 @@
+import Foundation
+import VersaillesCore
+import VersaillesPlatform
+import VersaillesRuntime
+
+/// The session's voice, as the Mac's `CalledVoice` and its open conversation do it. The sentence said after pressing
+/// Falar is marked as a request (`RequestOrigin.shortcut`). What the same microphone hears next goes on to the session
+/// only when it is for the assistant (`isRequest`), answers its question or stops it: talk with somebody else in the
+/// room ends here.
+final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
+    /// Who the next sentence is for.
+    private enum Next { case request, answer, anybody }
+
+    private let base: any VoiceIO
+    private let soundPlaying: @Sendable () async -> Bool
+    private let isRequest: @Sendable (_ words: String, _ soundPlaying: Bool) -> Bool
+    /// Before the session gets words. False: the person types instead.
+    private let wordsCount: @Sendable () -> Bool
+    private let lock = NSLock()
+    private var opening = Next.answer
+    private var next = Next.anybody
+    private var open = false
+    private var talking = false
+    private var heardSound = false
+    private var conversing = false
+    private var asking = false
+
+    init(_ base: any VoiceIO, soundPlaying: @escaping @Sendable () async -> Bool = { false },
+         isRequest: @escaping @Sendable (_ words: String, _ soundPlaying: Bool) -> Bool = { _, _ in true },
+         wordsCount: @escaping @Sendable () -> Bool = { true }) {
+        self.base = base
+        self.soundPlaying = soundPlaying
+        self.isRequest = isRequest
+        self.wordsCount = wordsCount
+    }
+
+    /// The person pressed the button: a conversation starts, and the next microphone to open is for their request.
+    func press() { lock.withLock { (opening, conversing) = (.request, true) } }
+    /// The next microphone to open goes on with the conversation.
+    func goOn() { lock.withLock { opening = .anybody } }
+    func endConversation() { lock.withLock { conversing = false } }
+    /// A confirmation waits for its yes or no.
+    func setAsking(_ value: Bool) { lock.withLock { asking = value } }
+
+    var isConversing: Bool { lock.withLock { conversing } }
+    var isOpen: Bool { lock.withLock { open } }
+    /// Somebody is in the middle of a sentence.
+    var isHearing: Bool { lock.withLock { open && talking } }
+
+    var events: AsyncStream<VoiceEvent> {
+        let (events, passed) = AsyncStream<VoiceEvent>.makeStream()
+        let forwarding = Task { [source = base.events, weak self] in
+            for await event in source {
+                guard let self else { break }
+                if let event = await pass(event) { passed.yield(event) }
+            }
+            passed.finish()
+        }
+        passed.onTermination = { _ in forwarding.cancel() }
+        return events
+    }
+
+    private func pass(_ event: VoiceEvent) async -> VoiceEvent? {
+        switch event {
+        case .userSpeechStarted:
+            let playing = await soundPlaying()
+            lock.withLock { (talking, heardSound) = (true, playing) }
+            return event
+        case .endpointReached:
+            lock.withLock { talking = false }
+            return event
+        case let .transcript(transcript):
+            guard let heard = await judged(transcript) else { return nil }
+            guard TextNormalizer.normalize(heard.text).isEmpty || wordsCount() else { return nil }
+            return .transcript(heard)
+        default:
+            return event
+        }
+    }
+
+    private func judged(_ heard: Transcript) async -> Transcript? {
+        var transcript = heard
+        let (saidFor, answers) = lock.withLock {
+            defer { if heard.isFinal { next = .anybody } }
+            return (next, asking)
+        }
+        if saidFor == .request { transcript.origin = .shortcut }
+        guard saidFor == .anybody, heard.isFinal else { return transcript }
+        if StopPhrases.isStop(normalized: TextNormalizer.normalize(heard.text), config: .default) { return transcript }
+        // An answer keeps its own proof of who said it.
+        if answers, ConfirmationMatcher.isAnswer(heard.text) { return transcript }
+        let playsNow = await soundPlaying()
+        let playing = lock.withLock { heardSound } || playsNow
+        guard isRequest(heard.text, playing) else {
+            WindowsTrace.log("conversation: not a request, ignored chars=\(heard.text.count) sound=\(playing)")
+            return nil
+        }
+        transcript.conversation = playing ? .playing : .silence
+        return transcript
+    }
+
+    var errors: AsyncStream<VersaillesError> {
+        let (errors, passed) = AsyncStream<VersaillesError>.makeStream()
+        let forwarding = Task { [source = base.errors, weak self] in
+            for await error in source {
+                self?.failed()
+                passed.yield(error)
+            }
+            passed.finish()
+        }
+        passed.onTermination = { _ in forwarding.cancel() }
+        return errors
+    }
+
+    /// The microphone or the recognizer died: it does not open again by itself.
+    private func failed() { lock.withLock { (open, talking, conversing) = (false, false, false) } }
+
+    func startListening(locale: String, format: AudioFormat) async throws {
+        lock.withLock {
+            next = opening
+            // Opened by nobody else: the session itself, for the answer to what it just asked.
+            opening = .answer
+            open = true
+        }
+        do {
+            try await base.startListening(locale: locale, format: format)
+        } catch {
+            failed()
+            throw error
+        }
+    }
+
+    func stopListening() async {
+        lock.withLock { (open, talking, next) = (false, false, .anybody) }
+        await base.stopListening()
+    }
+
+    func speak(_ text: String, voice: String?, locale: String) async throws {
+        try await base.speak(text, voice: voice, locale: locale)
+    }
+
+    func stopSpeaking() async { await base.stopSpeaking() }
+}

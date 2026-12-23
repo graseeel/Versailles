@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import WinSDK
 import VersaillesCore
 import VersaillesPlatform
 import VersaillesProviders
@@ -170,6 +171,21 @@ struct WindowsSessionAssemblySettingsTests {
         return (assembly, store, secrets, dir)
     }
 
+    @Test("in the microphone left open, only what is for the assistant is a request", .timeLimit(.minutes(2)))
+    func openMicrophoneRule() async throws {
+        let (assembly, _, _, dir) = try makeAssembly()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        #expect(!assembly.isForTheConversation("abre o navegador", soundPlaying: false), "nothing to route with yet")
+        await assembly.start()
+        #expect(assembly.isForTheConversation("abre o navegador", soundPlaying: false))
+        #expect(!assembly.isForTheConversation("e depois ela disse que vinha jantar", soundPlaying: false))
+        // Over a video, whose words these could be: only its name, or what moves the screen.
+        #expect(!assembly.isForTheConversation("abre o navegador", soundPlaying: true))
+        #expect(assembly.isForTheConversation("rola para baixo", soundPlaying: true))
+        #expect(assembly.isForTheConversation("Versailles, abre o navegador", soundPlaying: true))
+        await assembly.stop()
+    }
+
     private func settingsObject(_ json: String) -> [String: Any] {
         (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any] ?? [:]
     }
@@ -206,6 +222,65 @@ struct WindowsSessionAssemblySettingsTests {
         #expect(state["baseURL"] as? String == "https://api.quebragalho.dev/v1")
         #expect(state["model"] as? String == "muse-ember-1.1")
         #expect(state["hasApiKey"] as? Bool == false)
+    }
+
+    @Test("speech is recognized in the language of Windows, not in Foundation's en-001")
+    func speechFollowsWindows() {
+        let portuguese = GetUserDefaultLCID() & 0x3FF == 0x16 // LANG_PORTUGUESE
+        #expect(WindowsSessionAssembly.speechLocale() == (portuguese ? "pt-BR" : "en-US"))
+    }
+
+    @Test("Notepad's editor gets the text itself, other windows get keys")
+    @MainActor func textForNotepadsEditor() throws {
+        let edit = Array("EDIT".utf16) + [0], notepads = Array("RichEditD2DPT".utf16) + [0]
+        var kind = WNDCLASSW()
+        #expect(GetClassInfoW(nil, edit, &kind))
+        let registered = notepads.withUnsafeBufferPointer { name in
+            kind.lpszClassName = name.baseAddress
+            kind.hInstance = GetModuleHandleW(nil)
+            return RegisterClassW(&kind)
+        }
+        #expect(registered != 0)
+        func window(_ name: [WCHAR]) -> HWND? {
+            CreateWindowExW(0, name, nil, DWORD(ES_MULTILINE), 0, 0, 100, 100, nil, nil, GetModuleHandleW(nil), nil)
+        }
+        let editor = try #require(window(notepads)), other = try #require(window(edit))
+        defer { DestroyWindow(editor); DestroyWindow(other) }
+        #expect(try WindowsInputDriver.insert("O mar é ", into: editor))
+        #expect(try WindowsInputDriver.insert("azul 🌊", into: editor))
+        var text = [WCHAR](repeating: 0, count: 64)
+        let length = GetWindowTextW(editor, &text, 64)
+        #expect(String(decoding: text.prefix(Int(length)), as: UTF16.self) == "O mar é azul 🌊")
+        #expect(try !WindowsInputDriver.insert("x", into: other))
+        #expect(try !WindowsInputDriver.insert("x", into: nil))
+    }
+
+    @Test("moving the mouse does not stop a request; a click and a key still do")
+    func onlyMovingTheMouseGoesOn() throws {
+        let (assembly, _, _, dir) = try makeAssembly()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let configuration = assembly.sessionConfiguration()
+        #expect(!configuration.interruptOnMouseMove)
+        #expect(configuration.interruptOnMouseClick && configuration.interruptOnKeyPress)
+    }
+
+    @Test("turning voice on in the settings window is really saved")
+    func applySpeechToText() async throws {
+        let (assembly, store, _, dir) = try makeAssembly()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var object = settingsObject(settingsJSON(
+            providerType: "openAICompatible", baseURL: "https://api.opper.ai/v3/compat",
+            model: "anthropic/claude-haiku-5-5", apiKey: "op-test-key"
+        ))
+        object["sttEnabled"] = true
+        object["sttModel"] = "groq/whisper-large-v3-turbo"
+        await assembly.applySettings(json: String(decoding: try JSONSerialization.data(withJSONObject: object), as: UTF8.self))
+
+        let speech = try store.load().providers.first { $0.effectiveKind == .speechToText }
+        #expect(speech?.model == "groq/whisper-large-v3-turbo")
+        #expect(speech?.secretRef?.name == "provider.openaicompatible.apikey")
+        let state = settingsObject(await assembly.settingsStateJSON())
+        #expect(state["sttEnabled"] as? Bool == true)
     }
 
     @Test("applySettings persists the QuebraGalho preset and its key")

@@ -216,7 +216,12 @@ public enum RiskClassifier {
 
     /// Whether `application` is an installer or one of those tools: what is pressed in it is no ordinary button.
     static func changesTheSystem(_ application: String?) -> Bool {
-        normalizedBundleIdentifier(application).map { installerBundleIdentifiers.union(systemToolBundleIdentifiers).contains($0) } ?? false
+        normalizedBundleIdentifier(application).map { installerBundleIdentifiers.contains($0) || isSystemTool($0) } ?? false
+    }
+
+    private static func isSystemTool(_ bundle: String) -> Bool {
+        systemToolBundleIdentifiers.contains(bundle)
+            || KnownApplications.systemToolExecutableNames.contains(KnownApplications.executableStem(ofPathLike: bundle))
     }
 
     /// Why an open-application step needs a confirmation even at low risk, or nil.
@@ -228,7 +233,7 @@ public enum RiskClassifier {
         if let bundle {
             // Terminals and script runners (`KnownApplications`, Review item E7) run arbitrary commands.
             if KnownApplications.runsCommands(bundle) { return .remoteCodeExecution }
-            if systemToolBundleIdentifiers.contains(bundle) { return .systemSettings }
+            if isSystemTool(bundle) { return .systemSettings }
             if bundle.contains("updater") { return .install }
         }
         let normalized = SafetyTextAnalysis.normalized(name)

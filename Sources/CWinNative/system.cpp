@@ -95,7 +95,7 @@ char* versailles_win_default_browser(void) {
     return utf8Copy(path);
 }
 
-int versailles_win_audio_processes(int capturing, uint32_t* pids, int capacity) {
+int versailles_win_audio_processes(int capturing, int audible_only, uint32_t* pids, int capacity) {
     ThreadCOM com;
     ComPtr<IMMDeviceEnumerator> devices;
     ComPtr<IMMDeviceCollection> endpoints;
@@ -123,6 +123,11 @@ int versailles_win_audio_processes(int capturing, uint32_t* pids, int capacity) 
                 || FAILED(control->QueryInterface(__uuidof(IAudioSessionControl2), ppv(details))) || !details
                 || details->IsSystemSoundsSession() == S_OK
                 || FAILED(details->GetProcessId(&pid)) || pid == 0) continue;
+            // Under -60 dB no microphone hears it (a quiet call sends -76). A stream whose level cannot be read counts as heard.
+            ComPtr<IAudioMeterInformation> meter;
+            float peak = 0;
+            if (audible_only && SUCCEEDED(control->QueryInterface(__uuidof(IAudioMeterInformation), ppv(meter))) && meter
+                && SUCCEEDED(meter->GetPeakValue(&peak)) && peak < 0.001f) continue;
             pids[found++] = pid;
         }
     }

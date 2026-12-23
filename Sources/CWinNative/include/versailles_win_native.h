@@ -99,6 +99,13 @@ int versailles_win_sapi_synthesize(
     int* out_sample_rate
 );
 
+// --- Parakeet: speech to text on this computer ------------------------------
+// folder_utf8 holds the model and the sherpa-onnx engine. NULL when it cannot be loaded. Takes 2-3 s.
+void* versailles_win_parakeet_load(const char* folder_utf8, int threads);
+// The words in mono samples from -1 to 1, or NULL when it failed. One call at a time. Release with versailles_win_free.
+char* versailles_win_parakeet_transcribe(void* handle, const float* samples, int count, int sample_rate);
+void versailles_win_parakeet_unload(void* handle);
+
 // --- Shell and system sound -------------------------------------------------
 // Strings are malloc'd UTF-8 (release with versailles_win_free) or NULL.
 // The program a .lnk opens; NULL when it also passes arguments to it.
@@ -106,8 +113,9 @@ char* versailles_win_shortcut_target(const char* path_utf8);
 // Executable that opens https addresses.
 char* versailles_win_default_browser(void);
 // Process ids with a running stream on any active endpoint (capturing: 1 =
-// microphones, 0 = outputs), system sounds left out. -1 = unknown.
-int versailles_win_audio_processes(int capturing, uint32_t* pids, int capacity);
+// microphones, 0 = outputs), system sounds left out. audible_only leaves out
+// the streams too quiet to be heard. -1 = unknown.
+int versailles_win_audio_processes(int capturing, int audible_only, uint32_t* pids, int capacity);
 // Device id of the default output; NULL for headphones, muted or none.
 char* versailles_win_output_to_lower(void);
 // 0...1, or -1 when the device is not connected.
@@ -128,6 +136,7 @@ int versailles_win_set_output_volume(const char* device_id_utf8, float level);
 //  10 = settings saved (payload = JSON object)
 //  11 = settings test connection (payload = JSON object)
 //  12 = invocation cancelled
+//  13 = the listening invocation bar is typed into or closed: stop listening
 typedef void (*versailles_win_ui_action_callback)(
     int action_id,
     const char* payload_utf8,
@@ -158,7 +167,10 @@ void versailles_win_ui_overlay_hide(void* handle);
 void versailles_win_ui_let_input_through(void);
 int versailles_win_ui_is_own_point(void* handle, double x, double y);
 
+// focus_voice: the bar shows the listening itself, unless a request is under way.
 void versailles_win_ui_show_invocation(void* handle, int focus_voice);
+// Words were heard: the bar leaves and the app behind has the keyboard again when this returns. 0: the person types, the words do not count.
+int versailles_win_ui_invocation_give_way(void* handle);
 void versailles_win_ui_hide_invocation(void* handle);
 void versailles_win_ui_invocation_set_status(void* handle, const char* status_utf8);
 void versailles_win_ui_show_settings(void* handle, const char* initial_state_json_utf8, int onboarding_mode);

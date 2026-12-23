@@ -711,6 +711,23 @@ public actor SessionCoordinator {
         }
     }
 
+    /// Goes on listening after a request ended, unless another one started meanwhile. False when it did not.
+    public func listenAgain() async -> Bool {
+        guard state == .idle, !hasStopped else { return false }
+        await beginListening()
+        return state == .listening
+    }
+
+    /// Nobody said anything else: the microphone closes, and nothing is told to be interrupted.
+    public func endListening() async {
+        guard state == .listening else { return }
+        let generation = activeTurnGeneration
+        await dependencies.voice.stopListening()
+        guard activeTurnGeneration == generation, state == .listening else { return }
+        launchDetachedTeardownIfActive(generation: generation)
+        await transition(to: .idle, detail: nil, expectedGeneration: generation)
+    }
+
     /// The panel opened for speech with its own microphone, so `beginListening` never runs: reads the screen and
     /// warms the model connections now, beside the microphone, so a plan can start while the person still talks.
     ///

@@ -129,7 +129,7 @@ void resampleLinear(const std::vector<float>& src, size_t srcFrames, int channel
     dst.resize(dstFrames * static_cast<size_t>(channels));
     for (size_t o = 0; o < dstFrames; ++o) {
         const double pos = static_cast<double>(o) * ratio;
-        const size_t i0 = static_cast<size_t>(pos);
+        const size_t i0 = std::min(static_cast<size_t>(pos), srcFrames - 1);
         const size_t i1 = std::min(i0 + 1, srcFrames - 1);
         const double frac = pos - static_cast<double>(i0);
         for (int c = 0; c < channels; ++c) {

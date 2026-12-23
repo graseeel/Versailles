@@ -226,8 +226,10 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
             }
             if !inputs.isEmpty { try send(inputs) }
         case let .press(combo):
+            if combo.key == "return", combo.modifiers.isEmpty, try insert("\r", into: focusedWindow()) { return }
             try send(pressInputs(combo, agentTag: agentTag))
         case let .typeText(text):
+            if try insert(text, into: focusedWindow()) { return }
             var inputs: [INPUT] = []
             inputs.reserveCapacity(text.utf16.count * 2)
             for unit in text.utf16 {
@@ -236,6 +238,27 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
             }
             if !inputs.isEmpty { try send(inputs) }
         }
+    }
+
+    private static func focusedWindow() -> HWND? {
+        var info = GUITHREADINFO()
+        info.cbSize = DWORD(MemoryLayout<GUITHREADINFO>.size)
+        return GetGUIThreadInfo(GetWindowThreadProcessId(GetForegroundWindow(), nil), &info) ? info.hwndFocus : nil
+    }
+
+    /// The editor of Windows 11's Notepad drops and repeats letters sent as fast keys, and still loses some at 15 ms each.
+    /// It takes the text itself, at the caret, and answers once it has it. False for any other window: it gets keys.
+    static func insert(_ text: String, into window: HWND?) throws -> Bool {
+        guard let window else { return false }
+        var name = [WCHAR](repeating: 0, count: 64)
+        let length = GetClassNameW(window, &name, Int32(name.count))
+        guard String(decoding: name.prefix(Int(length)), as: UTF16.self) == "RichEditD2DPT" else { return false }
+        let answered = text.withCString(encodedAs: UTF16.self) {
+            SendMessageTimeoutW(window, UINT(EM_REPLACESEL), 1, LPARAM(Int(bitPattern: $0)), UINT(SMTO_ABORTIFHUNG), 2_000, nil)
+        }
+        // It may still arrive: sending it again as keys could write it twice.
+        guard answered != 0 else { throw VersaillesError.system(operation: "input.insertText", code: lastWin32Error()) }
+        return true
     }
 
     private static func move(to point: Point) {
@@ -305,15 +328,17 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
         switch (combo.key, combo.modifiers) {
         case ("f", [.command, .control]): ("f11", [])
         case ("q", [.command]): ("f4", [.option])
+        case ("delete", [.command, .option]): ("forward-delete", [.shift])
         case ("up", [.command]): ("home", [.control])
         case ("down", [.command]): ("end", [.control])
         case ("left-bracket", [.command]): ("left", [.option])
         case ("right-bracket", [.command]): ("right", [.option])
+        case ("show-desktop", []): ("d", [])
         default: (combo.key, combo.modifiers)
         }
     }
 
-    private static func pressInputs(_ combo: KeyCombo, agentTag: UInt) throws -> [INPUT] {
+    static func pressInputs(_ combo: KeyCombo, agentTag: UInt) throws -> [INPUT] {
         let chord = windowsChord(for: combo)
         // With the desktop or the taskbar in front, Alt+F4 asks to shut the computer down.
         if chord.key == "f4", chord.modifiers.contains(.option),
@@ -338,6 +363,7 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
                 heldVirtualKeys.append(virtualKey)
             }
         }
+        if ["print-screen", "show-desktop"].contains(combo.key) { heldVirtualKeys.append(WORD(VK_LWIN)) }
         for virtualKey in heldVirtualKeys {
             inputs.append(keyInput(virtualKey: virtualKey, agentTag: agentTag))
         }
@@ -367,6 +393,7 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
             "semicolon": (0xBA, false), "quote": (0xDE, false), "grave": (0xC0, false),
             "media-play-pause": (0xB3, true), "media-next": (0xB0, true), "media-previous": (0xB1, true),
             "volume-up": (0xAF, true), "volume-down": (0xAE, true), "volume-mute": (0xAD, true),
+            "print-screen": (0x2C, true), "show-desktop": (0x44, false), "start-menu": (0x5B, true),
         ]
         if let entry = named[canonicalKey] {
             return (WORD(entry.0), entry.1)

@@ -157,6 +157,9 @@ struct SaidRequestTests {
     @Test(arguments: [
         "A nota que eu escrevi hoje, apaga", "A nota que eu criei ontem, abre", "A nota que está aberta, resume pra mim", "A nota que fala do contrato, encontra pra mim",
         "A nota que a professora mandou, procura", "A nota que eu criei ontem, me mostra", "A nota que fala do contrato, lê", "A nota comprar leite, abre ela",
+        "A nota comprar leite, risca", "A nota comprar leite, marca como feita", "A nota comprar leite, muda para comprar pão",
+        "A nota que o João mandou, cadê", "A nota que eu escrevi ontem, quero ver", "A nota que eu escrevi ontem, onde está",
+        "A nota que fala do contrato, preciso dela", "A nota que eu escrevi ontem, é aquela",
         "A nota comprar leite, apaga", "A nota da minha lista de compras, abre", "A nota que eu criei abre", "A nota um pouco maior",
     ])
     func aNoteThatExistsIsNotWrittenAgain(text: String) {

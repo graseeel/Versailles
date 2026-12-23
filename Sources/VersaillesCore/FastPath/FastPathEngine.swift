@@ -166,22 +166,73 @@ public struct FastPathEngine: Sendable {
     /// and known to be; what the loudspeaker may have said never is.
     public func restored(_ transcript: Transcript) -> Transcript {
         guard transcript.origin != .typed, transcript.origin.isDeliberate || !transcript.mayBeTheLoudspeaker else { return transcript }
-        guard SaidRequest.mayOpen(transcript.text) || startsWithTheName(transcript.text) else { return transcript }
+        guard SaidRequest.mayOpen(transcript.text) || startsWithTheName(transcript.text) else { return heardOrder(transcript) }
         let stripped = Addressing.stripWake(
             normalized: TextNormalizer.normalize(transcript.text), original: transcript.text, config: config)
         let called = transcript.isDeliberate || stripped.hasWakeWord
         guard called || transcript.soundWhileSaid == false else { return transcript }
         let said = stripped.hasWakeWord ? stripped.originalRemainder ?? "" : transcript.text
         guard let reading = SaidRequest.reading(
-            said, called: called, pastToo: transcript.isDeliberate && transcript.origin != .wakePhrase && !stripped.hasWakeWord) else { return transcript }
+            said, called: called, pastToo: transcript.isDeliberate && transcript.origin != .wakePhrase && !stripped.hasWakeWord)
+        else { return heardOrder(transcript) }
         // "Abro o X", called for: `misheardOpening` reads it, and knows more names.
-        if called, !reading.isCertain, stripped.words.first.map(SpokenImperatives.soundsLikeOpen) == true { return transcript }
+        if called, !reading.isCertain, stripped.words.first.map(SpokenImperatives.soundsLikeOpen) == true { return heardOrder(transcript) }
         var asked = transcript
         asked.text = reading.text
-        guard reading.isCertain || isWholeOrder(asked, called: called) else { return transcript }
+        guard reading.isCertain || isWholeOrder(asked, called: called) else { return heardOrder(transcript) }
         // The name stays in front: it says that the assistant was called.
         if stripped.hasWakeWord, transcript.text.hasSuffix(said) { asked.text = transcript.text.dropLast(said.count) + reading.text }
         return asked
+    }
+
+    /// The same words with the order they were heard for (`HeardOrder`), when this Mac can do the whole of it.
+    private func heardOrder(_ transcript: Transcript) -> Transcript {
+        guard transcript.isFinal else { return transcript }
+        let hasName = startsWithTheName(transcript.text)
+        let stripped = hasName ? Addressing.stripWake(
+            normalized: TextNormalizer.normalize(transcript.text), original: transcript.text, config: config) : nil
+        let called = transcript.isDeliberate || stripped?.hasWakeWord == true
+        guard called || transcript.soundWhileSaid == false else { return transcript }
+        let said = stripped?.hasWakeWord == true ? stripped?.originalRemainder ?? "" : transcript.text
+        guard let reading = HeardOrder.reading(said) else { return transcript }
+        var asked = transcript
+        asked.text = reading.text
+        switch reading.condition {
+        case let .names(name):
+            // What `misheardOpening` reads by itself is left to it: it opens that name and nothing that resembles it.
+            guard grammar.wholeNameOpening(name) != nil,
+                  misheardOpening(transcript, sessionOpen: true, snapshot: nil, lastActionLine: nil) == nil else { return transcript }
+        case .isACommand: guard isACommand(asked) else { return transcript }
+        case .isACommandOnScreen:
+            let words = body(of: asked).words
+            guard called ? isACommand(asked) : isWholeOrder(asked, called: false) || words == ["copia", "isso"] && isACommand(asked) else { return transcript }
+        }
+        if transcript.text != said, transcript.text.hasSuffix(said) { asked.text = transcript.text.dropLast(said.count) + reading.text }
+        return asked
+    }
+
+    private func isACommand(_ asked: Transcript) -> Bool {
+        let decision = evaluateAsSaid(transcript: asked, sessionOpen: true, snapshot: nil, lastActionLine: nil)
+        // "Pausa" alone is a stop.
+        return decision.stop || Self.isWholeOrder(decision)
+    }
+
+    /// Whether `words`, heard after the assistant's name, are an order that was only written wrong or said with a sound before
+    /// it: "abriu notas", with an app called so, "a nota comprar leite", "ó, abre o Safari". For telling a call from talk about
+    /// the name. A comma or another mark before them says that there was a pause after the name.
+    public func isAnOrderHeardWrong(_ words: String) -> Bool {
+        let request = String(words.drop { !$0.isLetter && !$0.isNumber }), isPaused = request.count < words.count, now = Date()
+        func said(_ text: String) -> Transcript {
+            Transcript(id: UUID(), text: text, isFinal: true, locale: "", startedAt: now, updatedAt: now, providerID: "",
+                       origin: .wakePhrase, soundWhileSaid: false)
+        }
+        if misheardOpening(said(request), sessionOpen: true, snapshot: nil, lastActionLine: nil) != nil || restored(said(request)).text != request { return true }
+        // "Versailles, leu a página": with no pause, the name did it.
+        if isPaused, SaidRequest.reading(request, called: true, pastToo: true)?.isCertain == true { return true }
+        // "É abre o Safari": the sound with no pause after it.
+        let tokens = LiveSpeechTokens(request).tokens
+        guard tokens.count > 1, request[tokens[0].range].lowercased() == "é", CalledByName.imperatives.contains(tokens[1].word) else { return false }
+        return isACommand(said(String(request[tokens[1].range.lowerBound...])))
     }
 
     /// Quick, and it may say yes to what is not the name: `Addressing` decides.
@@ -283,7 +334,9 @@ public struct FastPathEngine: Sendable {
         let called = transcript.origin == .typed || (transcript.isDeliberate && transcript.isFinal)
         // In an open voice session without a wake word, a bare non-tab new-item phrase without a verb
         // (such as "nova mensagem" or "another window") may be side conversation and must not press Cmd+N.
-        let bareSpokenNewItem = !stripped.hasWakeWord && !called
+        // "Nova janela" and nothing else, in silence, is the command.
+        let isANewWindow = transcript.soundWhileSaid == false && ["nova janela", "janela nova", "new window"].contains(joinedAfter)
+        let bareSpokenNewItem = !stripped.hasWakeWord && !called && !isANewWindow
             && matchedNewItem.map { !$0.hasVerb && $0.kind != .tab } == true
         let noteReading = NoteRequest.reading(original), note = noteReading == .forSomebody ? nil : noteReading
         let commandShaped = !bareSpokenNewItem && (
@@ -303,6 +356,7 @@ public struct FastPathEngine: Sendable {
             || tabCommand(joinedAfter).map { command in
                 TabCommands.startsAsRequest(words: TextNormalizer.words(Self.stripRequestLeadIns(joinedAfter)), command: command)
             } == true
+            || TabCommands.reopens(words: afterWake) || isANewWindow
             || (TabCommands.isSwitchLine(lastActionLine)
                 && TabCommands.isFollowUp(words: TextNormalizer.words(Self.stripRequestLeadIns(joinedAfter))))
             || (lastActionLine.map(FollowUpRequest.isKept) ?? true && (joinedAfter == "anterior" || joinedAfter == "a anterior"))
@@ -345,6 +399,16 @@ public struct FastPathEngine: Sendable {
 
         // 3) Grammar (§3). Composite -> planner (multiple dependent steps).
         let bodyNormalized = Self.stripRequestLeadIns(joinedAfter)
+        if TabCommands.reopens(words: TextNormalizer.words(bodyNormalized)), let action = TabCommands.reopening {
+            return FastPathDecision(addressed: true, stop: false, route: .local, actions: [action],
+                                    reason: stripped.hasWakeWord ? .wakeWord : .openSessionCommand)
+        }
+        // "Próxima", "a anterior", alone, with nothing playing and after no request of the media or of a tab: of what, only the
+        // screen can tell. Called, it is for the model; in the room, for nobody.
+        if transcript.soundWhileSaid == false, Self.isABareStep(bodyNormalized), !FollowUpRequest.isOfMediaOrTab(lastActionLine) {
+            return FastPathDecision(addressed: called || stripped.hasWakeWord, stop: false, route: called || stripped.hasWakeWord ? .planner : .ignore,
+                                    reason: called || stripped.hasWakeWord ? .noMatch : .notAddressed)
+        }
         // "próxima aba" is keys alone; "aba 4" and "a aba do X" are resolved on the tab strip by the caller.
         if let decision = tabDecision(bodyNormalized, wake: stripped.hasWakeWord, lastActionLine: lastActionLine) {
             return decision
@@ -532,6 +596,10 @@ public struct FastPathEngine: Sendable {
         case let .close(name): return decision([], intent: .closeTab(name: name))
         case nil: return nil
         }
+    }
+
+    private static func isABareStep(_ body: String) -> Bool {
+        ["proxima", "proximo", "anterior", "a proxima", "o proximo", "a anterior", "o anterior", "next", "previous"].contains(body)
     }
 
     // MARK: - heuristics

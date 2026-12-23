@@ -189,8 +189,15 @@ public struct WakePhraseDetector: Sendable {
     public let sensitivity: WakeSensitivity
     public let lexicon: WakeLexicon
     let phrases: [CompiledPhrase]
+    /// Whether the words after the name are an order that was only written wrong ("abriu notas", with an app called so); nil
+    /// when nobody can tell which apps there are. A comma opens them when there was a pause after the name.
+    private let isOrder: (@Sendable (String) -> Bool)?
 
-    public init(phrases: [String], sensitivity: WakeSensitivity = .balanced, lexicon: WakeLexicon = .standard) {
+    public init(
+        phrases: [String], sensitivity: WakeSensitivity = .balanced, lexicon: WakeLexicon = .standard,
+        isOrder: (@Sendable (String) -> Bool)? = nil
+    ) {
+        self.isOrder = isOrder
         self.sensitivity = sensitivity
         self.lexicon = lexicon
         // Longest first, so "Oi Versailles" wins over "Versailles" on "Oi Versailles, …".
@@ -202,8 +209,8 @@ public struct WakePhraseDetector: Sendable {
             .map(\.element)
     }
 
-    public init(settings: WakeSettings, lexicon: WakeLexicon = .standard) {
-        self.init(phrases: settings.phrases, sensitivity: settings.sensitivity, lexicon: lexicon)
+    public init(settings: WakeSettings, lexicon: WakeLexicon = .standard, isOrder: (@Sendable (String) -> Bool)? = nil) {
+        self.init(phrases: settings.phrases, sensitivity: settings.sensitivity, lexicon: lexicon, isOrder: isOrder)
     }
 
     /// Checks a transcript. With `isFinal` false the text may still grow, so an undecided
@@ -221,7 +228,12 @@ public struct WakePhraseDetector: Sendable {
                 case .matched(let first):
                     let end = endOfRepeatedName(after: first, in: tokens, isFinal: isFinal)
                     let request = request(after: end, in: tokens, text: text)
-                    switch reading(of: request, tokens: tokens, phraseEnd: end, text: text) {
+                    var reading = reading(of: request, tokens: tokens, phraseEnd: end, text: text)
+                    if reading != .request, let request, let isOrder {
+                        let isPaused = Self.isPaused(text[tokens[end - 1].range.upperBound..<tokens[end].range.lowerBound])
+                        if isOrder(isPaused ? ", " + request : request) { reading = .request } else if !isFinal, tokens.count - end <= Self.wordsOfAnOrder { reading = .unclear }
+                    }
+                    switch reading {
                     case .request:
                         return .match(phrase: phrase.original, request: request)
                     case .about:
@@ -247,6 +259,9 @@ public struct WakePhraseDetector: Sendable {
         }
         return couldStillMatch && !isFinal ? .pending : .noMatch
     }
+
+    /// "Abriu o" may still be "abriu o Notas": how many words after the name are waited for before it counts as a mention.
+    private static let wordsOfAnOrder = 3
 
     /// The words after a wake phrase that opens `text`, whatever they are; nil without one, or with nothing after it. For
     /// an answer to a question on the screen, which is no request ("Versailles, sim").
@@ -404,9 +419,10 @@ public struct WakePhraseDetector: Sendable {
         let previous = tokens[phraseEnd - 1].range.upperBound
         let next = tokens[phraseEnd]
         let gap = text[previous..<next.range.lowerBound]
-        let paused = gap.contains { ",:;.!?—–-".contains($0) }
-        return CalledByName.reading(of: request, paused: paused)
+        return CalledByName.reading(of: request, paused: Self.isPaused(gap))
     }
+
+    private static func isPaused(_ gap: Substring) -> Bool { gap.contains { ",:;.!?—–-".contains($0) } }
 
     /// Whether `text` opens with the name and only talks about it ("Versailles é lindo"). For the open window, where a
     /// request needs no name but a sentence about it is still none.

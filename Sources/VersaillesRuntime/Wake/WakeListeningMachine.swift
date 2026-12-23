@@ -251,6 +251,8 @@ public struct WakeListeningMachine: Sendable {
     public let timings: WakeTimings
     public private(set) var settings: WakeSettings
     public private(set) var detector: WakePhraseDetector
+    /// As in `WakePhraseDetector`.
+    private let isOrder: (@Sendable (String) -> Bool)?
     private let clock: any WakeClock
     private let lexicon: WakeLexicon
     private var phase: Phase = .disabled
@@ -275,14 +277,16 @@ public struct WakeListeningMachine: Sendable {
         settings: WakeSettings,
         timings: WakeTimings = WakeTimings(),
         lexicon: WakeLexicon = .standard,
-        clock: any WakeClock = ContinuousWakeClock()
+        clock: any WakeClock = ContinuousWakeClock(),
+        isOrder: (@Sendable (String) -> Bool)? = nil
     ) {
+        self.isOrder = isOrder
         self.settings = settings
         self.timings = timings
         self.lexicon = lexicon
         self.clock = clock
         self.checksLeft = timings.spareChecks
-        self.detector = WakePhraseDetector(settings: settings, lexicon: lexicon)
+        self.detector = WakePhraseDetector(settings: settings, lexicon: lexicon, isOrder: isOrder)
     }
 
     public var state: WakeListeningState {
@@ -365,7 +369,7 @@ public struct WakeListeningMachine: Sendable {
     private mutating func apply(_ newSettings: WakeSettings) -> [WakeEffect] {
         changedBy = .settings
         settings = newSettings
-        detector = WakePhraseDetector(settings: newSettings, lexicon: lexicon)
+        detector = WakePhraseDetector(settings: newSettings, lexicon: lexicon, isOrder: isOrder)
         if !newSettings.isActive {
             return turnOff()
         }

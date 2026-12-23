@@ -45,6 +45,8 @@ public final class WakeController {
         /// Whether another process of this Mac is playing sound, calls and games included; nil when it cannot tell. Read
         /// only when a request without the name arrives.
         public var soundPlaying: @Sendable () async -> Bool?
+        /// Whether words said after the name are an order that was only written wrong (`WakePhraseDetector`).
+        public var isOrder: (@Sendable (String) -> Bool)?
         public var clock: any WakeClock
         /// The wake microphone waits at most this for the request's.
         public var handoverLimit: Duration
@@ -69,6 +71,7 @@ public final class WakeController {
             requestMicrophoneOpened: @escaping @Sendable () async -> Void,
             assistantIsSpeaking: @escaping @Sendable () async -> Bool,
             soundPlaying: @escaping @Sendable () async -> Bool?,
+            isOrder: (@Sendable (String) -> Bool)? = nil,
             clock: any WakeClock = ContinuousWakeClock(),
             handoverLimit: Duration = .seconds(3),
             afterSpeech: Duration = .milliseconds(400),
@@ -85,6 +88,7 @@ public final class WakeController {
             self.requestMicrophoneOpened = requestMicrophoneOpened
             self.assistantIsSpeaking = assistantIsSpeaking
             self.soundPlaying = soundPlaying
+            self.isOrder = isOrder
             self.clock = clock
             self.handoverLimit = handoverLimit
             self.afterSpeech = afterSpeech
@@ -252,7 +256,7 @@ public final class WakeController {
             handler: Handler(controller: self), locale: locale, clock: environment.clock,
             soundPlaying: environment.soundPlaying,
             onRefusal: { [transcripts] in transcripts.record(.wake, $0.text, reason: $0.reason.rawValue) },
-            tail: environment.tail, handingOver: { [environment, handovers] call in
+            isOrder: environment.isOrder, tail: environment.tail, handingOver: { [environment, handovers] call in
                 guard environment.tail != nil, !environment.closesMicrophoneFirst else { return nil }
                 return Self.wait(for: handovers.begin(for: call), in: environment,
                                  limit: call.request == nil ? environment.handoverLimit : environment.bridgeLimit)

@@ -117,6 +117,45 @@ public enum TabCommands {
         return .select(target)
     }
 
+    /// "Reabre a aba fechada", "reabre a aba", "abre de novo a aba que eu fechei", "reopen the closed tab": the last one closed
+    /// comes back. With "abre" alone, that it was closed has to be said; which one, by its name, is for the model.
+    public static func reopens(words input: [String]) -> Bool {
+        var words = trimmingSoftTail(input)
+        for again in [["de", "novo"], ["outra", "vez"], ["novamente"], ["again"]] {
+            guard let start = words.indices.first(where: { words[$0...].starts(with: again) }) else { continue }
+            words.removeSubrange(start..<(start + again.count))
+        }
+        guard let verb = words.first, reopenVerbs.contains(verb) || openVerbs.contains(verb) else { return false }
+        var rest = words.dropFirst()
+        var isClosed = reopenVerbs.contains(verb)
+        while let word = rest.first, ["a", "the", "my", "minha", "last", "ultima", "closed"].contains(word) {
+            if word == "closed" { isClosed = true }
+            rest = rest.dropFirst()
+        }
+        guard let noun = rest.first, tabNouns.contains(noun) else { return false }
+        let tail = rest.dropFirst().joined(separator: " ")
+        return tail.isEmpty ? isClosed : closedTails.contains(tail)
+    }
+    private static let reopenVerbs: Set<String> = ["reabre", "reabra", "reabrir", "reopen", "restaura", "restaure", "restaurar", "restore"]
+    private static let openVerbs: Set<String> = ["abre", "abra", "abrir", "open"]
+    private static let closedTails: Set<String> = [
+        "fechada", "que eu fechei", "que fechei", "que eu acabei de fechar", "que acabei de fechar", "que foi fechada", "que fechou", "i closed",
+        "that i closed", "i just closed", "that i just closed",
+    ]
+
+    /// Command-Shift-T, the same in every browser.
+    static var reopening: Action? { (try? KeyCombo(key: "t", modifiers: [.command, .shift])).map(Action.press) }
+
+    /// Whether `words`, after the name, choose a tab by where it is, or bring one back: "aba anterior", "terceira aba".
+    static func choosesByPlace(words: [String]) -> Bool {
+        let words = HeardOrder.tab(words) ?? words
+        if reopens(words: words) || words == ["nova", "aba"] { return true }
+        switch parse(words: words) {
+        case .step, .select(.position), .select(.last), .select(.secondToLast): return true
+        default: return false
+        }
+    }
+
     /// Whether `command`, said to an open microphone with no verb, is a request: "aba do <site>" is, while another
     /// "aba de alguma coisa" may be somebody talking about a hat.
     public static func startsAsRequest(words: [String], command: Command) -> Bool {

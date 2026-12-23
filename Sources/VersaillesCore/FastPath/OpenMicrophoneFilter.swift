@@ -10,7 +10,8 @@ public enum OpenMicrophoneFilter {
     public static func isForTheAssistant(_ text: String, route: FastPathRoute) -> Bool {
         // "Ó, abre o YouTube", "Resumo que está escrito aqui na tela": judged as what was asked, as the grammar read it.
         let said = SaidRequest.reading(text, called: false)
-        let text = said.map { $0.isCertain || route == .local ? $0.text : text } ?? text
+        // "Abriu notas", "Vai para a terceira água": the command it was heard for, which the grammar found.
+        let text = said.map { $0.isCertain || route == .local ? $0.text : text } ?? (route == .local ? HeardOrder.reading(text)?.text : nil) ?? text
         var words = CalledByName.words(text)
         // "não, a outra janela" corrects; "não acha que…" asks.
         if words.count > 1, ["nao", "no"].contains(words[0]), text.dropFirst(words[0].count).first == "," { words.removeFirst() }
@@ -23,6 +24,7 @@ public enum OpenMicrophoneFilter {
         // "toma nota que a reunião mudou", but "anota o placar do jogo?" asks somebody.
         if let note = NoteRequest.reading(text) { return note != .forSomebody && !isForFamily(Array(words.prefix(3))) }
         if StandaloneQuestion.isASum(text) { return true }
+        if asksToBeReminded(words) || SearchSites.isASearchOrder(words.joined(separator: " ")) { return true }
         let searchesSomewhere = SearchSites.searchesSomewhere(text)
         if !searchesSomewhere, SearchSites.isAStudy(text) { return false }
         let reading = StandaloneQuestion.reading(words.joined(separator: " ") + (text.hasSuffix("?") ? "?" : ""))
@@ -30,7 +32,7 @@ public enum OpenMicrophoneFilter {
         let isDictation = dictating.contains(first)
         // What is dictated may say anything: "escreve que eu te ligo depois".
         let isTheirs = isDictation ? isForFamily(Array(words.prefix(3))) || NoteRequest.isOnPaper(words)
-            : isForSomebody(words, searchesSomewhere: searchesSomewhere)
+            : isForSomebody(words, searchesSomewhere: searchesSomewhere, opensAnApp: route == .local && endsWithAName(text))
         if isTheirs { return false }
         if searchesSomewhere { return true }
         if reading == .forSomebodyElse, !isDictation, !isAnOrderOnScreen(words) { return route == .local }
@@ -46,6 +48,40 @@ public enum OpenMicrophoneFilter {
         return namesTheScreen
     }
 
+    /// "Me lembra de ligar para o banco amanhã": what is to be done, and "me" first. "Me lembra a escola" and "ela me lembra de
+    /// ligar" tell. "De te ligar" is for somebody there.
+    private static func asksToBeReminded(_ words: [String]) -> Bool {
+        let rest = words.dropFirst(3)
+        guard words.count > 3, words[0] == "me", ["lembra", "lembre"].contains(words[1]), words[2] == "de", let verb = rest.first else { return false }
+        return isToBeDone(verb) && !addressesSomebody(Array(rest))
+    }
+
+    private static func isToBeDone(_ word: String) -> Bool {
+        if word.count <= 3 { return ["ir", "ver", "ler", "dar", "por", "ser", "ter", "rir"].contains(word) }
+        return ["ar", "er", "ir", "por"].contains(where: word.hasSuffix) && !endsLikeAVerb.contains(word) && !SaidRequest.notInfinitive.contains(word)
+    }
+    /// "Me lembra de um lugar": what people are reminded of, and only ends like something to do.
+    private static let endsLikeAVerb: Set<String> = [
+        "lugar", "mulher", "colher", "celular", "acucar", "altar", "colar", "pilar", "dolar", "popular", "familiar", "particular", "regular", "escolar",
+        "vapor", "calcanhar", "luar", "solar", "polar", "jaguar", "hangar", "avatar", "radar", "bazar", "polegar", "exemplar", "titular", "poder", "prazer",
+        "jantar", "lazer",
+    ]
+
+    /// Whether something in it is found on a screen and nowhere else. A sound may be of the street, a photo of the wall, and a
+    /// window of the bedroom.
+    private static func isOfTheScreenOnly(_ words: [String]) -> Bool {
+        var things = screenThings.subtracting(["som", "sound", "volume", "foto", "fotos", "photo", "photos"])
+        if let last = words.last, house.contains(last) { things.subtract(["janela", "janelas", "window", "windows"]) }
+        return !things.isDisjoint(with: words)
+    }
+
+    /// Whether the last word is written as a name is. One all in capitals says nothing: "a TV".
+    private static func endsWithAName(_ text: String) -> Bool {
+        let words = text.split { !$0.isLetter && !$0.isNumber }
+        guard words.count > 1, let last = words.last, last.first?.isUppercase == true else { return false }
+        return last.contains(where: \.isLowercase)
+    }
+
     /// "um pouco menor a fonte", "mais claro", "bigger".
     private static func isAChangeOfSize(_ words: [String]) -> Bool {
         let rest = words.drop { ["um", "uma", "pouco", "bem", "so", "a", "little", "bit", "much", "mais", "menos", "more", "less"].contains($0) }
@@ -58,9 +94,10 @@ public enum OpenMicrophoneFilter {
     // MARK: - For the people there
 
     /// `searchesSomewhere`: "pesquisa receita de pão no Google" names something of the house, which is not looked for there.
-    private static func isForSomebody(_ words: [String], searchesSomewhere: Bool) -> Bool {
+    /// `opensAnApp`: the grammar does it here, and the last word is written as a name: "abre o Casa", not "abre a casa".
+    private static func isForSomebody(_ words: [String], searchesSomewhere: Bool, opensAnApp: Bool) -> Bool {
         let first = words[0], next = words.count > 1 ? words[1] : "", third = words.count > 2 ? words[2] : ""
-        if isForFamily(words) { return true }
+        if isForFamily(words) || CommandGrammar.goesHome(words) { return true }
         // "Busca" and "search" are also things of the screen, but not as the order: "busca as crianças na escola".
         let fetches = ["busca", "busque", "search"].contains(first)
         let named = Set(fetches ? words.dropFirst() : words[...])
@@ -70,10 +107,14 @@ public enum OpenMicrophoneFilter {
         if ["passa", "passe", "pass"].contains(first) || (first == "me" && ["passa", "passe", "da", "traz", "alcanca", "empresta"].contains(next)) {
             return Set(words).isDisjoint(with: screenThings.union(["proxima", "proximo", "next"]))
         }
+        // "Tirar o som da rua", "mudar de casa": what people talk of doing. "Abrir a pasta Trabalho" is of the screen.
+        if HeardOrder.isInfinitive(first), !opensAnApp, !isOfTheScreenOnly(words), let last = words.last, house.contains(last) || outside.contains(last) { return true }
         // A window of the house opens by degrees; one of the screen does not.
         if ["abre", "abra", "fecha", "feche", "open", "close"].contains(first) {
             let joined = words.joined(separator: " ")
             if ["um pouco", "um pouquinho", "a bit", "a little", "a crack"].contains(where: joined.contains) { return true }
+            // "Abre um negócio".
+            if words.count == 3, !opensAnApp, CommandGrammar.isCommonWord(third), !screenThings.contains(third) { return true }
         }
         // The body, or a person: "senta direito", "vai tomar banho", "come here", "segura aqui".
         if bodily.contains(first) { return Set(words).isDisjoint(with: screenThings) }
@@ -145,6 +186,7 @@ public enum OpenMicrophoneFilter {
         "arruma", "arrume", "toma", "tome", "anda", "ande", "abraca", "sit", "stand", "hold", "grab", "pick", "eat", "drink", "hurry", "wash",
         "leave", "stay", "slow", "calm", "hand", "feed", "walk", "sleep", "wear", "lift", "set", "clean", "tidy",
     ]
+    private static let outside: Set<String> = ["rua", "casa", "trabalho", "aula", "aulas", "escola", "cidade", "street", "home", "work", "school"]
     static let vocatives: Set<String> = [
         "menino", "menina", "filho", "filha", "amor", "gente", "cara", "mano", "mae", "pai", "querido", "querida", "bem", "galera", "pessoal",
         "honey", "babe", "sweetie", "buddy", "guys", "kids", "dude", "man", "mom", "dad", "darling", "dear",
@@ -156,7 +198,7 @@ public enum OpenMicrophoneFilter {
         "neighbor", "neighbors",
     ]
     /// The house, what is eaten, worn and carried in it.
-    private static let house: Set<String> = [
+    static let house: Set<String> = [
         "luz", "luzes", "lampada", "televisao", "tv", "geladeira", "fogao", "forno", "microondas", "panela", "prato", "pratos", "louca", "copo",
         "copos", "talher", "garfo", "faca", "colher", "mesa", "cadeira", "sofa", "cama", "quarto", "cozinha", "banheiro", "sala", "garagem", "quintal",
         "porta", "portao", "chave", "chaves", "toalha", "roupa", "roupas", "sapato", "sapatos", "casaco", "meia", "mochila", "lixo", "varal", "ventilador",

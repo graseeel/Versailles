@@ -488,11 +488,13 @@ struct ProviderList: View {
             }
             DecisionKeyNote(model: model, selection: selection)
             if model.state.currentStep == .completed && selection.group == .decision {
-                Toggle(appText("Usar apenas o FastPath para decidir", "Use only FastPath to decide"), isOn: Binding(
+                Toggle(appText("Usar só o modo local, sem internet", "Use only local mode, no internet"), isOn: Binding(
                     get: { model.state.fastPathOnlyMode },
                     set: { local in model.perform { try await model.flow.setFastPathOnlyMode(local) } }
                 )).disabled(model.state.fastPathOnlyMode && !model.state.configuredDecisionKeyPresent)
-                Text(appText("A escolha de transcrição e voz é independente.", "Transcription and voice are chosen separately.")).font(.caption).foregroundStyle(Color.setupSecondary)
+                Text(appText("Comandos simples, como abrir um app ou rolar a página, funcionam. Pedidos que precisam de um modelo, não. A transcrição e a voz são escolhidas à parte.",
+                             "Simple commands, like opening an app or scrolling the page, work. Requests that need a model don't. Transcription and voice are chosen separately."))
+                    .font(.caption).foregroundStyle(Color.setupSecondary).fixedSize(horizontal: false, vertical: true)
             }
             if let custom = selection.custom {
                 NewProviderEditor(model: model, kind: custom) { id in

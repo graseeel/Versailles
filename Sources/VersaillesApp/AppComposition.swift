@@ -390,6 +390,7 @@ final class AppComposition {
                                              soundPlaying: playing, lastActionLine: $0)
             }
         }
+        controller.isNamedInFront = { [accessibility = assembly.accessibility] in await NamedInFront.isNamed($0, by: accessibility) }
         controller.passesWhenNobodyCanTell = { [installedApplications] in
             let local = RoutingServices(registry: ProviderRegistry(), applications: installedApplications).fastPath
             return HeardVoice.opensOrClosesByName($0, fastPath: local, locale: WakeSettings.recognizerLocale())

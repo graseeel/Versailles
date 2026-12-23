@@ -32,6 +32,9 @@ public enum SecondHearing {
         let nameStands = names.wordsAfterTheName(in: first) != nil || names.onlyMentionsTheName(first) || known.request != nil
         guard let second, let request = request(in: second, calledByName: calledByName, mayMissTheName: nameStands, names: names),
               isRequest(request) else { return known }
+        // Written first as talk about the name ("O Versalhes aí fica muito legal"), it takes more than a mark in another place
+        // to make it a call: what is left has to be a clear order, as after a form of the name that could be something else.
+        if known.request == nil, names.evaluate(first, isFinal: true) == .noMatch, !CalledByName.isClearOrder(request) { return known }
         return Choice(request: request, source: .second)
     }
 

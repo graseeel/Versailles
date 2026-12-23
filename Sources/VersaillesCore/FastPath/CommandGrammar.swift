@@ -315,9 +315,11 @@ public struct CommandGrammar: Sendable {
            scrollPlaces.contains(words[words.startIndex + 1]) {
             words = words.dropFirst(2)
         }
+        // "Suba mais para cima", "desce para baixo mais um pouco", "scroll further down": how much, around the way.
+        words = withoutAmount(words)
         let down: Bool?
         switch Array(words) {
-        case [], ["mais"], ["um", "pouco"], ["mais", "um", "pouco"]: down = nil
+        case []: down = nil
         case ["pra", "baixo"], ["para", "baixo"], ["pro", "baixo"], ["abaixo"], ["down"]: down = true
         case ["pra", "cima"], ["para", "cima"], ["pro", "alto"], ["acima"], ["up"]: down = false
         default: return nil
@@ -335,6 +337,17 @@ public struct CommandGrammar: Sendable {
             return nil
         }
         return .scroll(target: .focused, dx: 0, dy: goesDown ? -400 : 400)
+    }
+
+    private static let scrollAmounts: [[String]] = [
+        ["um", "pouco"], ["um", "pouquinho"], ["a", "little"], ["a", "bit"], ["a", "little", "bit"], ["some"], ["mais"], ["more"], ["further"], ["farther"],
+    ]
+
+    private static func withoutAmount(_ words: ArraySlice<String>) -> ArraySlice<String> {
+        var words = words
+        while let amount = scrollAmounts.first(where: { words.starts(with: $0) }) { words = words.dropFirst(amount.count) }
+        while let amount = scrollAmounts.first(where: { words.suffix($0.count).elementsEqual($0) }) { words = words.dropLast(amount.count) }
+        return words
     }
 
     private func fuzzyContains(_ text: String, _ phrase: String) -> Bool {

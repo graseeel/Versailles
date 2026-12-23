@@ -72,6 +72,14 @@ Não-endereçado (conversa paralela, TV, terceiros), sinais que o corpus exercit
 
 **Regra de ouro:** na dúvida sobre endereçamento **sem** wake word e **fora** de sessão aberta, o FastPath não inventa: se o enunciado parece um comando para o agente, vai para `decision` (uma chamada agrupada resolve o `addressed`); se parece conversa paralela, é `ignore`. Na sessão aberta, na dúvida entre "comando para o agente" e "conversa paralela", o FastPath tenta a gramática local (§3): se casar um comando instantâneo único, executa; senão, `ignore` — **nunca** abre uma tarefa nova a partir de fala ambiente sem wake word. (A medição de latência mostrou que decidir "é comigo?" com 50% da frase já acerta 17/18 — `latencia-jev.md` §5 — mas isso vale para o provedor de decisão; localmente, sem wake word, preferimos o falso-negativo a executar o comando errado de uma conversa alheia. Custo de um falso-negativo: repetir com a wake word. Custo de um falso-positivo: agir sobre a conversa de terceiros.)
 
+**Janela aberta depois do nome (23/12/2026, `OpenMicrophoneFilter`).** Sem o nome, uma fala passa quando:
+
+- o verbo só se diz de uma tela ("clica", "digita", "descurte"), ou é um verbo do dia a dia dito de algo de uma página ("curte este post", "escolhe a segunda opção"; "curte a praia" e "escolhe logo" não);
+- quem é chamado no fim não faz parte do pedido: "fecha a porta, pessoal" chama alguém, "plano pessoal" e "a mais cara" não;
+- a regra de texto recusou, mas o que foi dito está escrito em algo que se clica na janela da frente (`NamedInFront`). A tela só é lida neste Mac, em silêncio ou com a voz medida como de alguém na sala, por no máximo 250 ms; depois disso vale a regra de texto.
+
+Os verbos novos ficam em `CalledByName.pageOrders`, fora de `imperatives`, que o portão de segurança também lê.
+
 ## 2. Parar e pausar (pt-BR e en)
 
 A parada é uma regra **pré-gramática**: é testada antes de endereçamento, antes de sessão, antes de qualquer comando. Se casar, interrompe **na hora** (alvo: ≤ 10 ms do fim da transcrição à interrupção — é só um match de string normalizada), qualquer que seja o estado do agente (`acting`, `thinking`, esperando confirmação). No Benson é o `emergencyStop` por voz + kill-switch de hardware (`Esc ×2`, `Option+Esc`, mover o mouse — `benson.md` §2); no Freefall, `KillSwitch::on_escape` ("Esc twice / mouse / keyboard — stop or pause"). O FastPath cobre o canal de voz; Esc/mouse/teclado são do `InputDriver`/`UserInputEvent` (`contratos.md` §6) e **não** passam pelo FastPath.

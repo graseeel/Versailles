@@ -37,9 +37,12 @@ public enum CalledByName {
         if opensWish(words) || opensQuestion(words, paused: paused, asks: asks) || opensCommandWithoutVerb(words, paused: paused) {
             return .request
         }
+        if isAPageOrder(words) || gives(words) { return .request }
         if imperatives.contains(first) {
             return !asks && (tells(words) || isWhatThePlaceDoes(words)) ? .about : .request
         }
+        // "Versailles, aceita", and nothing else. "Versailles, assina acordo com patrocinador novo" is news.
+        if paused, words.count == 1, pageOrders.contains(first) { return .request }
         if paused, asks { return .request }
         // "Versailles, a antiga residência…", "Versailles, símbolo do poder, …".
         if paused {
@@ -144,9 +147,72 @@ public enum CalledByName {
     /// not "abre às nove da manhã", nor "olha só que legal", whose verb only calls for attention.
     public static func opensWithAnOrder(_ text: String) -> Bool {
         let words = Array(Self.words(text).drop(while: courtesy.contains))
+        if isAPageOrder(words) || gives(words) { return true }
         guard let first = words.first, words.count > 1, imperatives.contains(first), !attention.contains(first) else { return false }
         return !tells(words)
     }
+
+    // MARK: - Orders about what a page shows
+
+    /// "Curte este post", "expande os comentários", "follow this account": verbs people also say to each other all day ("curte
+    /// a praia", "escolhe logo", "follow me"), so what they are said of has to be on a page. A few are said of nothing else.
+    static func isAPageOrder(_ words: [String]) -> Bool {
+        var words = words[...]
+        // "Me inscreve nesse canal".
+        if words.first == "me", words.count > 2 { words = words.dropFirst() }
+        guard let verb = words.first, pageOrders.contains(verb) else { return false }
+        let rest = Array(words.dropFirst())
+        guard !rest.isEmpty else { return onlyOfAPage.contains(verb) }
+        if onlyOfAPage.contains(verb) { return true }
+        if ofAPost.contains(verb), isOnlyPointedAt(rest) { return true }
+        // "Curte a música" is said at a party; "curte essa música" points at one.
+        if reactions.contains(verb), !rest.contains(where: pointing.contains) {
+            return rest.contains { OpenMicrophoneFilter.isOfAPage($0) && !enjoyed.contains($0) }
+        }
+        return OpenMicrophoneFilter.namesAPage(rest)
+    }
+
+    /// "Dá um like", "dá zoom", "dá play", "dá enter": what "dar" gives on a screen and nowhere else.
+    static func gives(_ words: [String]) -> Bool {
+        guard let verb = words.first, ["da", "de", "dar"].contains(verb) else { return false }
+        let given = words.dropFirst().drop { ["um", "uma", "o", "mais", "outro"].contains($0) }
+        return given.first.map(givenOnScreen.contains) == true
+    }
+
+    /// Nothing named, only pointed at: "curte isso aqui", "bookmark this one".
+    private static func isOnlyPointedAt(_ rest: [String]) -> Bool {
+        guard let first = rest.first, pointing.contains(first) else { return false }
+        return rest.dropFirst().allSatisfy(besidePointing.contains)
+    }
+    private static let pointing: Set<String> = [
+        "esse", "essa", "esses", "essas", "este", "esta", "estes", "estas", "isso", "isto", "nesse", "nessa", "neste", "nesta", "desse", "dessa", "this", "that", "these", "those",
+    ]
+    private static let besidePointing: Set<String> = [
+        "ai", "aqui", "ali", "pra", "para", "mim", "por", "favor", "agora", "one", "here", "now", "please", "for", "me",
+    ]
+    private static let enjoyed: Set<String> = ["musica", "musicas", "som", "filme", "video", "videos", "music", "song", "songs", "sound"]
+    private static let givenOnScreen: Set<String> = [
+        "like", "likes", "deslike", "dislike", "curtida", "rt", "retweet", "retuite", "repost", "follow", "unfollow", "zoom", "play", "pause", "enter", "esc", "tab",
+        "refresh", "reload", "f5", "print", "scroll", "mute", "clique", "ctrl", "command",
+    ]
+
+    /// Kept apart from `imperatives`, which the safety gate reads too, as what a button may commit to: these only say that
+    /// something was asked for.
+    static let pageOrders: Set<String> = onlyOfAPage.union(ofAPost).union(ActionVerbs.forms([
+        "expandir", "recolher", "assinar", "inscrever", "editar", "convidar", "aceitar", "recusar", "rejeitar", "localizar", "escolher", "retomar", "adiantar",
+        "reabrir", "deslizar", "somar", "dividir", "multiplicar", "aplicar", "confirmar", "incluir", "substituir", "restaurar", "desbloquear", "avaliar",
+    ])).union(["subtrai", "subtraia", "subtrair", "inclui", "inclua"]).union([
+        "subscribe", "expand", "collapse", "edit", "sign", "block", "unblock", "choose", "pick", "accept", "decline", "reject", "swipe", "tap", "hit", "locate", "reopen",
+        "sum", "divide", "multiply", "subtract", "invite", "apply", "confirm", "restore",
+        // "Some people say".
+    ]).subtracting(["some"])
+    /// Said of nothing but what is on a page.
+    private static let onlyOfAPage: Set<String> = ActionVerbs.forms(["descurtir", "repostar", "retuitar", "logar", "desinscrever", "deslogar"])
+        .union(["retweeta", "repost", "retweet", "unfollow", "upvote", "downvote", "unsubscribe", "unstar"])
+    /// Liked, kept or answered where it is: pointing at it is enough.
+    private static let ofAPost: Set<String> = reactions.union(ActionVerbs.forms(["favoritar", "denunciar", "fixar", "desafixar", "expandir", "editar"]))
+        .union(["unlike", "bookmark", "follow", "star", "report", "comment", "expand", "edit"])
+    private static let reactions: Set<String> = ActionVerbs.forms(["curtir"]).union(["like"])
 
     /// Whether `text` is an order and could be nothing else, for words after something that may not be the name: an
     /// order to do something, one with no verb ("next song", "nova aba"), a place to go to, the person's own wish, or a
@@ -385,7 +451,7 @@ public enum CalledByName {
     public static func mayBecomeAnOrder(_ piece: String) -> Bool {
         orderVerbs.contains { $0.hasPrefix(piece) } || openersWithoutVerb.contains { $0.hasPrefix(piece) }
     }
-    private static let orderVerbs = imperatives.union(["reabre", "reabra", "reopen"])
+    private static let orderVerbs = imperatives.union(pageOrders)
     private static let openersWithoutVerb: Set<String> = [
         "proxima", "proximo", "anterior", "nova", "novo", "uma", "tela", "next", "previous", "last", "new", "full",
     ]

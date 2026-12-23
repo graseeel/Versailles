@@ -24,12 +24,15 @@ struct WordsEndpoint: Sendable {
     private var standing: Duration = .zero
     /// The same, silences included: what comes and goes behind (a television, somebody typing) is no news of the person.
     private var unchanged: Duration = .zero
-    /// `unchanged` when a sound came after a silence that began with the last words. It may be the person going on after a
-    /// pause, and their next words take about a second to be written.
+    /// `unchanged` when the person may have gone on after a pause: their next words take about a second to be written. Any
+    /// sound tells after a silence that began with the last words; later ("er…", and a pause), only one as loud as they are.
     private var backAt: Duration?
     private var silentAt: Duration?
     private static let withTheLastWords: Duration = .milliseconds(500)
     private static let lessOnceBack: Duration = .milliseconds(400)
+    /// Sound since the first silence. The first syllables of whoever goes on may be low: it takes this much to tell.
+    private var soundAfterSilence: Duration = .zero
+    private static let toTell: Duration = .milliseconds(300)
     /// The words a silence was already taken back for.
     private var waitedFor: [String]?
 
@@ -53,10 +56,11 @@ struct WordsEndpoint: Sendable {
         standing = .zero
         unchanged = .zero
         (backAt, silentAt) = (nil, nil)
+        soundAfterSilence = .zero
     }
 
-    /// What the microphone hears while the words stand still.
-    enum Background { case sound, lowVoice, silence }
+    /// What the microphone hears while the words stand still. `voiceAgain`: sound after a silence, as loud as the person.
+    enum Background { case sound, lowVoice, silence, voiceAgain }
 
     /// Notes `audio` more of the utterance. True when its words ended it. A silence the level can hear is the detector's
     /// to time, never this.
@@ -65,8 +69,9 @@ struct WordsEndpoint: Sendable {
         standing += audio
         if background == .silence {
             silentAt = silentAt ?? unchanged
-        } else if let silentAt, silentAt <= Self.withTheLastWords, backAt == nil {
-            backAt = unchanged
+        } else if let silentAt {
+            soundAfterSilence += audio
+            if backAt == nil, silentAt <= Self.withTheLastWords || background == .voiceAgain { backAt = unchanged }
         }
         unchanged += audio
         guard background != .silence else {
@@ -76,11 +81,12 @@ struct WordsEndpoint: Sendable {
         }
         // One that marks pauses may find none in what plays behind.
         guard marksPauses, isMarked else {
+            if silentAt != nil, backAt == nil, soundAfterSilence < Self.toTell { return false }
             let limit = isComplete ? Self.unmarked : Self.unmarkedMidSentence
             return unchanged >= max(limit, backAt.map { $0 + limit - Self.lessOnceBack } ?? .zero)
         }
         if !isComplete { return standing >= Self.afterPauseMidSentence }
-        return standing >= (background == .sound ? Self.afterPauseOverSound : Self.afterPauseOfLowVoice)
+        return standing >= (background == .lowVoice ? Self.afterPauseOfLowVoice : Self.afterPauseOverSound)
     }
 
     /// The microphone went silent. True, once for the same words, when they visibly go on: the silence is a pause.

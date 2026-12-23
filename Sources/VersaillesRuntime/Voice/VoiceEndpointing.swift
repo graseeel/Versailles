@@ -381,6 +381,13 @@ public struct VoiceEndpointingDetector: Sendable {
     private var resumed = Candidate()
     /// A short word after a pause, and more than a key.
     private static let resuming: Duration = .milliseconds(100)
+    /// A sound as loud as this turn, after a silence: the person again, once it lasts longer than a key.
+    private var returned = Candidate()
+    private var isBack = false
+    private var wasSilent = false
+    /// A television far away stays under this part of how loud the person speaks, or under the ordinary floor.
+    private static let returnPart: Float = 0.5
+    private static let returnTolerance: Duration = .milliseconds(40)
     /// How loud the person called, if they did.
     private var callLevel: Float?
     /// By the ordinary floor, and by the one of a quiet room. The second takes only short dips: each key of somebody who
@@ -409,7 +416,8 @@ public struct VoiceEndpointingDetector: Sendable {
     /// Speech-level audio now (somebody talks, or something plays), a silence after it, or nothing over the floor yet.
     var background: WordsEndpoint.Background {
         guard hasSpeech else { return .lowVoice }
-        return elapsedNanos(since: silenceStartedAtNanos, at: lastChunkNanos) < Self.dipNanos ? .sound : .silence
+        guard elapsedNanos(since: silenceStartedAtNanos, at: lastChunkNanos) < Self.dipNanos else { return .silence }
+        return isBack ? .voiceAgain : .sound
     }
 
     /// Shorter than this, a fall below the floor is a dip in what plays (between two beats), not silence.
@@ -432,6 +440,7 @@ public struct VoiceEndpointingDetector: Sendable {
             loudest.hear(window)
             let windowStartOffset = windowOffset
             windowOffset = windowOffset.saturatingAdding(window.nanos ?? 0)
+            noteReturn(window, at: chunk)
             let isSound = window.level > silenceFloor
             let lasts = silenceStartedAtNanos != nil
                 && Self.note(window, isSpeech: isSound, in: &resumed, tolerance: configuration.speechPauseTolerance,
@@ -449,6 +458,7 @@ public struct VoiceEndpointingDetector: Sendable {
                 let remaining = chunkDuration.saturatingSubtracting(windowOffset)
                 let windowEnd = chunk.hostTimeNanos.saturatingSubtracting(remaining)
                 let elapsed = elapsedNanos(since: silenceStartedAtNanos, at: windowEnd)
+                if elapsed >= Self.dipNanos { (wasSilent, isBack) = (true, false) }
                 // A sound just now may still be the person going on.
                 guard elapsed >= Self.nanos(of: configuration.silenceDuration), resumed.onsetNanos == nil else { continue }
                 ended = true
@@ -456,6 +466,14 @@ public struct VoiceEndpointingDetector: Sendable {
             }
         }
         return nil
+    }
+
+    private mutating func noteReturn(_ window: Window, at chunk: AudioChunk) {
+        guard wasSilent, let spoken = loudest.level else { return }
+        let isAsLoud = window.level > max(spoken * Self.returnPart, ordinaryNoiseFloor)
+        guard Self.note(window, isSpeech: isAsLoud, in: &returned, tolerance: Self.returnTolerance, minimum: Self.resuming,
+                        at: chunk) != nil else { return }
+        (wasSilent, isBack, returned) = (false, true, Candidate())
     }
 
     /// The silence that just ended the utterance was a pause in the middle of it: waits for another one as long.
@@ -481,6 +499,7 @@ public struct VoiceEndpointingDetector: Sendable {
         silenceStartedAtNanos = nil
         loudest = Loudest()
         resumed = Candidate()
+        (returned, isBack, wasSilent) = (Candidate(), false, false)
         ended = false
     }
 

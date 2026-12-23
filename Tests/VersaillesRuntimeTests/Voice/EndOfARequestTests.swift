@@ -38,13 +38,14 @@ struct EndOfARequestTests {
     }
 
     /// Ms from the last word to the end; nil when there was none in the 4.5 s after it. `words`: as `VoicePipeline` joins both,
-    /// with the request written 100 ms after it was said; whether the recognizer marks pauses.
-    private func end(noise: Float, _ sounds: [Sound], step: Int = 100, words marksPauses: Bool? = nil) -> Int? {
+    /// with the request written 100 ms after it was said, or what is `written` and when; whether the recognizer marks pauses.
+    private func end(noise: Float, _ sounds: [Sound], step: Int = 100, words marksPauses: Bool? = nil,
+                     written: [Int: String] = [lastWord + 100: "Abre o Safari."]) -> Int? {
         var detector = VoiceEndpointingDetector()
         var words = WordsEndpoint(marksPauses: marksPauses ?? false)
         for (at, chunk) in Self.chunks(noise: noise, sounds, step: step) {
-            if marksPauses != nil, at == Self.lastWord + 100 {
-                words.hear(Transcript(id: UUID(), text: "Abre o Safari.", isFinal: false, locale: "pt-BR", startedAt: Date(),
+            if marksPauses != nil, let text = written[at] {
+                words.hear(Transcript(id: UUID(), text: text, isFinal: false, locale: "pt-BR", startedAt: Date(),
                                       updatedAt: Date(), providerID: "test"))
             }
             if case .endpointReached = detector.ingest(chunk) { return at - Self.lastWord }
@@ -86,6 +87,37 @@ struct EndOfARequestTests {
     func aLowVoiceUnderOtherSounds(noise: Float, marksPauses: Bool) throws {
         for (name, sounds) in Self.behind {
             let end = try #require(end(noise: noise, sounds + Self.voice(0.0126), words: marksPauses), "\(name): never")
+            #expect((600...2_000).contains(end), "\(name): \(end) ms")
+        }
+    }
+
+    /// "Send an e-mail to Ana… er… saying I'll be late": the recognizer writes nothing for the "er", and the next words 1 s
+    /// after they began.
+    @Test("who hums and pauses is still speaking", arguments: [false, true], [20, 100])
+    func anErAndAPause(marksPauses: Bool, step: Int) {
+        for (name, sounds) in Self.behind {
+            var cut: [String] = []
+            for hum in stride(from: 0, through: 1_200, by: 200) {
+                for pause in stride(from: 200, through: 600, by: 100) {
+                    let back = Self.lastWord + hum + pause, text = "Manda um e-mail pra Ana."
+                    let speech = Self.voice(0.05) + [(0.04, Self.lastWord, Self.lastWord + hum), (0.05, back, back + 1_500)]
+                    let end = end(noise: 0.0005, sounds + speech, step: step, words: marksPauses,
+                                  written: [Self.lastWord + 300: text, back + 1_000: text + " dizendo que vou me atrasar."])
+                    if let end, end < back + 1_500 - Self.lastWord { cut.append("\(hum)+\(pause)") }
+                }
+            }
+            #expect(cut.isEmpty, "\(name): \(cut)")
+        }
+    }
+
+    /// Louder than what counts as silence, and still no person who goes on.
+    @Test("hard keys and a loud television do not pass for the person", arguments: rooms, [false, true])
+    func loudSoundsBehind(noise: Float, marksPauses: Bool) throws {
+        // Something falls and rolls, and typing goes on once it is quiet.
+        let late = [(0.03, Self.lastWord, Self.lastWord + 900)] + Self.keys(3, 0.05).filter { $0.from > Self.lastWord + 1_150 }
+        for (name, sounds) in [("keys", Self.keys(3, 0.03)), ("keys as loud as the voice", Self.keys(3, 0.05)), ("later keys", late),
+                               ("television", Self.television(0.025))] {
+            let end = try #require(end(noise: noise, sounds + Self.voice(0.05), words: marksPauses), "\(name): never")
             #expect((600...2_000).contains(end), "\(name): \(end) ms")
         }
     }

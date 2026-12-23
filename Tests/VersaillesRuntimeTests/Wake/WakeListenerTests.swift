@@ -280,7 +280,11 @@ struct WakeListenerTests {
         #expect(await eventually { handler.prepared.value.count == 1 })
         session.say("Versailles, abre o YouTube", isFinal: true)
         #expect(await eventually { handler.activations.value.count == 1 })
-        #expect(handler.activations.value.first == WakeActivation(source: .wakePhrase, phrase: "Versailles", request: "abre o YouTube"))
+        var call = handler.activations.value.first
+        #expect(call?.voiceSince != nil)
+        call?.voiceSince = nil
+        call?.voiceLevel = nil
+        #expect(call == WakeActivation(source: .wakePhrase, phrase: "Versailles", request: "abre o YouTube"))
         await listener.settle()
         #expect(session.cancelled.value)
         #expect(!audio.isOpen)

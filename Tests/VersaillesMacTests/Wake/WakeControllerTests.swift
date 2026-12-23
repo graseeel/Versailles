@@ -278,6 +278,39 @@ struct WakeControllerTests {
         #expect(controller.isIdle)
     }
 
+    @Test func whileItWaitsNoVoiceReachesTheRecognizerWhateverHappens() async {
+        await bench.turnOn()
+        await failOnce()
+        await failOnce()
+        await waitWhile { bench.audio.isOpen }
+        let tries = bench.recognizer.sessions.value.count, made = bench.made.value
+        // The app in front again, another setting, the screen locked and unlocked.
+        controller.refresh()
+        controller.apply(WakeSettings(isEnabled: true, phrases: ["Versailles"], preferredLanguages: ["pt-BR"]))
+        bench.clock.advance(by: .seconds(3))
+        controller.refresh()
+        for _ in 0..<50 {
+            bench.audio.say(level: 0.001)
+            bench.audio.say(level: 0.3)
+            await controller.settleForTesting()
+        }
+        #expect(bench.recognizer.sessions.value.count == tries && bench.made.value == made && !bench.audio.isOpen)
+        #expect(bench.status.unavailability == .recognizerFailed)
+        // What was left of the 5 s, not 5 s more.
+        await waitWhile { bench.clock.pending() == 0 }
+        bench.clock.advance(by: .seconds(2))
+        await waitWhile { !bench.audio.isOpen }
+        await failOnce()
+        await waitWhile { bench.audio.isOpen }
+        bench.status.tryAgain()
+        await controller.settleForTesting()
+        await waitWhile { !bench.audio.isOpen }
+        #expect(bench.audio.isOpen, "whoever asks does not wait")
+        controller.shutdown()
+        await controller.settleForTesting()
+        #expect(controller.isIdle)
+    }
+
     @Test func lookingAgainAtAMicrophoneThatFailedOpensIt() async {
         bench.audio.fails.value = true
         await bench.turnOn()
@@ -321,6 +354,43 @@ struct WakeControllerTests {
         #expect(bench.opened.count == 1)
         controller.shutdown()
         await controller.settleForTesting()
+    }
+
+    /// The window closed, "Encerrar" or the end of the minute, before the last words are written.
+    @Test("what was being said when the test ended is still of the test", arguments: [false, true])
+    func theTestEndsInTheMiddleOfASentence(listenerKnew: Bool) async throws {
+        await bench.turnOn()
+        bench.status.isTesting = true
+        if listenerKnew { await controller.settleForTesting() }
+        await speakAgain()
+        let session = try #require(bench.recognizer.sessions.value.last)
+        bench.status.isTesting = false
+        var shown = 0
+        controller.callHeard = { _ in shown += 1 }
+        session.hear("Versailles, apaga", isFinal: false)
+        session.hear("Versailles, apaga tudo.")
+        await waitWhile { await controller.listenerForTesting?.state == .recognizing }
+        await controller.settleForTesting()
+        #expect(bench.opened.isEmpty && shown == 0)
+        #expect(!controller.requestRunning && bench.status.hearing == .quiet)
+        // The next sentence is a call as always, and says how loud it was.
+        await speakAgain()
+        for _ in 0..<40 { bench.audio.say(level: 0.3) }
+        await waitWhile { await controller.listenerForTesting?.levels.loudestVoice != 0.3 }
+        try #require(bench.recognizer.sessions.value.last).hear("Versailles, abre o Safari.")
+        await waitWhile { bench.opened.isEmpty }
+        #expect(bench.opened.first?.request?.hasPrefix("abre o Safari") == true)
+        controller.shutdown()
+        await controller.settleForTesting()
+    }
+
+    @Test func theShortcutBelongsToTheTestWhileItIsOn() {
+        #expect(!bench.status.takesTheShortcut() && bench.status.shortcutPresses == 0)
+        bench.status.isTesting = true
+        #expect(bench.status.takesTheShortcut() && bench.status.takesTheShortcut())
+        #expect(bench.status.shortcutPresses == 2)
+        bench.status.isTesting = false
+        #expect(bench.status.shortcutPresses == 0 && !bench.status.takesTheShortcut())
     }
 
     // MARK: The call

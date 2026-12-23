@@ -363,6 +363,11 @@ public actor VoicePipeline {
         manualEndpointing = manual
     }
 
+    /// The person called by name, this loud (``WakeActivation/voiceLevel``): what is much lower does not start their request.
+    public func expectVoice(like level: Float?) {
+        detector.expectVoice(like: level)
+    }
+
     /// Ends the current utterance now: closes the microphone, lets the audio already captured reach the
     /// recognizer, then emits the final transcript(s) and `.endpointReached`, as a detected endpoint would.
     /// Listening is over afterwards (`isListeningNow == false`). Does nothing when not listening.

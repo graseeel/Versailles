@@ -203,6 +203,10 @@ final class AppComposition {
     private func shortcutPhase(_ phase: ShortcutPhase) {
         let now = ContinuousClock.now
         switch phase {
+        // Nothing of the voice test runs, not even what is said with the keys down. A request already going keeps its shortcut.
+        case .pressed where !hold.isHolding && !invoking && !running && !overlay.isAsking && model.wake.takesTheShortcut():
+            ShortcutTrace.log("shortcut pressed in the voice test")
+            hold.pressedForNothing()
         case .pressed:
             let voice = model.state.selectedSpeechEngine != nil && !model.state.skippedSteps.contains(.voice)
             let configured = voiceTest != nil || (model.ready && model.state.currentStep == .completed)
@@ -530,6 +534,7 @@ final class AppComposition {
                     showFailure(appText("Não foi possível preparar a escuta.", "Couldn't get listening ready."), ticket: ticket)
                     return
                 }
+                if let activation { await pipeline.expectVoice(like: activation.voiceLevel) }
                 let voice: any InvocationVoiceControlling = if let heard {
                     HeardVoice(request: heard, origin: activation?.origin ?? .shortcut, locale: WakeSettings.recognizerLocale(),
                                soundWhileSaid: activation?.soundWhileSaid, isJudgedRequest: activation?.isJudgedRequest ?? false,

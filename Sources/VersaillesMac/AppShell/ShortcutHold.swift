@@ -102,6 +102,11 @@ public struct ShortcutHold: Sendable {
         return .open
     }
 
+    /// Somebody else took the press: neither it nor its release does anything.
+    public mutating func pressedForNothing() {
+        phase = .closedWhileHeld
+    }
+
     /// Called off while it opened: there is no pill to open any more.
     public var isCalledOff: Bool {
         if case .opening(_, .cancel, _) = phase { true } else { false }

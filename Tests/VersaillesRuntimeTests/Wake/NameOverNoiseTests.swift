@@ -242,7 +242,8 @@ struct NameOverNoiseTests {
         await room.run(until: .seconds(30))
         let opened = try #require(room.openedAt, "\(room.story)")
         #expect(opened - end <= .milliseconds(1_300), "\(opened - end) after the name")
-        #expect(room.handler.activations.value == [WakeActivation(source: .wakePhrase, phrase: "Versailles", request: nil)])
+        let calls = room.handler.activations.value
+        #expect(calls.count == 1 && calls[0].source == .wakePhrase && calls[0].phrase == "Versailles" && calls[0].request == nil, "\(calls)")
     }
 
     @Test func threeTimesInARowOverAFan() async throws {

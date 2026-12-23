@@ -22,6 +22,14 @@ struct WordsEndpoint: Sendable {
     private var isComplete = false
     /// Audio since the words last changed or the pause was marked.
     private var standing: Duration = .zero
+    /// The same, silences included: what comes and goes behind (a television, somebody typing) is no news of the person.
+    private var unchanged: Duration = .zero
+    /// `unchanged` when a sound came after a silence that began with the last words. It may be the person going on after a
+    /// pause, and their next words take about a second to be written.
+    private var backAt: Duration?
+    private var silentAt: Duration?
+    private static let withTheLastWords: Duration = .milliseconds(500)
+    private static let lessOnceBack: Duration = .milliseconds(400)
     /// The words a silence was already taken back for.
     private var waitedFor: [String]?
 
@@ -43,6 +51,8 @@ struct WordsEndpoint: Sendable {
         words = heard
         isMarked = transcript.endsSegment
         standing = .zero
+        unchanged = .zero
+        (backAt, silentAt) = (nil, nil)
     }
 
     /// What the microphone hears while the words stand still.
@@ -53,13 +63,22 @@ struct WordsEndpoint: Sendable {
     mutating func ends(after audio: Duration, in background: Background) -> Bool {
         guard hasWords else { return false }
         standing += audio
+        if background == .silence {
+            silentAt = silentAt ?? unchanged
+        } else if let silentAt, silentAt <= Self.withTheLastWords, backAt == nil {
+            backAt = unchanged
+        }
+        unchanged += audio
         guard background != .silence else {
             // What stood still in the silence says nothing about the sound that comes after it: the person may be back.
             standing = .zero
             return false
         }
-        guard marksPauses else { return standing >= (isComplete ? Self.unmarked : Self.unmarkedMidSentence) }
-        guard isMarked else { return false }
+        // One that marks pauses may find none in what plays behind.
+        guard marksPauses, isMarked else {
+            let limit = isComplete ? Self.unmarked : Self.unmarkedMidSentence
+            return unchanged >= max(limit, backAt.map { $0 + limit - Self.lessOnceBack } ?? .zero)
+        }
         if !isComplete { return standing >= Self.afterPauseMidSentence }
         return standing >= (background == .sound ? Self.afterPauseOverSound : Self.afterPauseOfLowVoice)
     }

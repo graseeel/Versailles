@@ -15,6 +15,10 @@ public struct VoiceEndpointingConfiguration: Hashable, Sendable {
     /// In a quiet room the floor is `quietRoomFactor ×` its measured noise, if that is below ``noiseFloorThreshold``: a word
     /// said very low, or into a microphone with little gain, never reaches a fixed one (issue #28).
     public var quietRoomFactor: Float
+    /// That low floor only starts a turn. Once somebody speaks, silence is also what stays below this part of how loud they
+    /// speak, never more than the ordinary floor: a key or a television far away does not hold the turn of a normal voice.
+    /// Called by name, the person showed how loud they speak before it: the turn starts only above the same part.
+    public var voicePart: Float
     /// Whether measured background noise may raise the floor above ``noiseFloorThreshold``.
     /// Enabled by default, preserving the existing estimator. `false` restores the fixed floor
     /// for A/B measurement; no new cap or estimator is introduced.
@@ -71,6 +75,7 @@ public struct VoiceEndpointingConfiguration: Hashable, Sendable {
     public init(
         noiseFloorThreshold: Float = 0.02,
         quietRoomFactor: Float = 3,
+        voicePart: Float = 0.4,
         adaptiveNoiseFloorEnabled: Bool = true,
         silenceDuration: Duration = .milliseconds(700),
         speechThreshold: Float = 0.08,
@@ -83,6 +88,7 @@ public struct VoiceEndpointingConfiguration: Hashable, Sendable {
     ) {
         self.noiseFloorThreshold = noiseFloorThreshold
         self.quietRoomFactor = quietRoomFactor
+        self.voicePart = voicePart
         self.adaptiveNoiseFloorEnabled = adaptiveNoiseFloorEnabled
         self.silenceDuration = silenceDuration
         self.speechThreshold = speechThreshold
@@ -348,7 +354,35 @@ public struct VoiceEndpointingDetector: Sendable {
         var speechNanos: UInt64 = 0
         var pauseNanos: UInt64 = 0
         var onsetNanos: UInt64?
+        var loudest = Loudest()
     }
+    /// The level the loudest 150 ms stay above: how loud somebody speaks, whatever the pauses, and more than one click.
+    private struct Loudest: Sendable {
+        private static let measured: UInt64 = 150_000_000
+        private var windows: [(level: Float, nanos: UInt64)] = []
+        private var total: UInt64 = 0
+
+        mutating func hear(_ window: Window) {
+            let nanos = window.nanos ?? Self.measured
+            if total >= Self.measured, let last = windows.last, window.level <= last.level { return }
+            windows.insert((window.level, nanos), at: windows.firstIndex { $0.level < window.level } ?? windows.endIndex)
+            total = total.saturatingAdding(nanos)
+            while let last = windows.last, total.saturatingSubtracting(last.nanos) >= Self.measured {
+                total = total.saturatingSubtracting(last.nanos)
+                windows.removeLast()
+            }
+        }
+
+        var level: Float? { total >= Self.measured ? windows.last?.level : nil }
+    }
+    /// Of this turn.
+    private var loudest = Loudest()
+    /// A sound low enough to be a key, after a silence began: only one that lasts as speech does takes the silence back.
+    private var resumed = Candidate()
+    /// A short word after a pause, and more than a key.
+    private static let resuming: Duration = .milliseconds(100)
+    /// How loud the person called, if they did.
+    private var callLevel: Float?
     /// By the ordinary floor, and by the one of a quiet room. The second takes only short dips: each key of somebody who
     /// types is above it, and a voice, however low, does not come in pieces that short.
     private var candidate = Candidate()
@@ -395,10 +429,18 @@ public struct VoiceEndpointingDetector: Sendable {
         var windowOffset: UInt64 = 0
         for window in windows {
             updateNoiseFloorAfterSpeech(window)
+            loudest.hear(window)
             let windowStartOffset = windowOffset
             windowOffset = windowOffset.saturatingAdding(window.nanos ?? 0)
-            if window.isSpeechLevel {
-                silenceStartedAtNanos = nil
+            let isSound = window.level > silenceFloor
+            let lasts = silenceStartedAtNanos != nil
+                && Self.note(window, isSpeech: isSound, in: &resumed, tolerance: configuration.speechPauseTolerance,
+                             minimum: Self.resuming, at: chunk) != nil
+            if isSound {
+                if lasts || window.level > ordinaryNoiseFloor {
+                    silenceStartedAtNanos = nil
+                    resumed = Candidate()
+                }
             } else {
                 if silenceStartedAtNanos == nil {
                     let remaining = chunkDuration.saturatingSubtracting(windowStartOffset)
@@ -407,7 +449,8 @@ public struct VoiceEndpointingDetector: Sendable {
                 let remaining = chunkDuration.saturatingSubtracting(windowOffset)
                 let windowEnd = chunk.hostTimeNanos.saturatingSubtracting(remaining)
                 let elapsed = elapsedNanos(since: silenceStartedAtNanos, at: windowEnd)
-                guard elapsed >= Self.nanos(of: configuration.silenceDuration) else { continue }
+                // A sound just now may still be the person going on.
+                guard elapsed >= Self.nanos(of: configuration.silenceDuration), resumed.onsetNanos == nil else { continue }
                 ended = true
                 return .endpointReached(hostTimeNanos: chunk.hostTimeNanos)
             }
@@ -419,6 +462,12 @@ public struct VoiceEndpointingDetector: Sendable {
     mutating func waitForAnotherSilence() {
         ended = false
         silenceStartedAtNanos = nil
+        resumed = Candidate()
+    }
+
+    /// The turns that follow come from somebody who called this loud.
+    mutating func expectVoice(like level: Float?) {
+        callLevel = level
     }
 
     /// Resets the detector for the next utterance.
@@ -430,6 +479,8 @@ public struct VoiceEndpointingDetector: Sendable {
         quietest = (.infinity, .infinity)
         quietestHeard = 0
         silenceStartedAtNanos = nil
+        loudest = Loudest()
+        resumed = Candidate()
         ended = false
     }
 
@@ -444,6 +495,7 @@ public struct VoiceEndpointingDetector: Sendable {
                                 tolerance: min(Self.lowPauseTolerance, tolerance), minimum: minimum, at: chunk)
             if let onset = loud ?? low {
                 hasSpeech = true
+                loudest = loud == nil ? lowCandidate.loudest : candidate.loudest
                 dropCandidateSpeech()
                 return .userSpeechStarted(hostTimeNanos: onset)
             }
@@ -464,6 +516,7 @@ public struct VoiceEndpointingDetector: Sendable {
         let onset = candidate.onsetNanos ?? chunk.hostTimeNanos
         candidate.onsetNanos = onset
         candidate.pauseNanos = 0
+        candidate.loudest.hear(window)
         // A window of unknown length cannot be timed. It counts as enough on its own whatever the
         // minimum: failing open keeps the behavior from before the minimum existed instead of
         // stopping every turn from starting.
@@ -503,7 +556,8 @@ public struct VoiceEndpointingDetector: Sendable {
             measuredNoiseFloor = window.level
             return
         }
-        guard window.level <= max(effectiveNoiseFloor, measured * 1.5) else { return }
+        // Not by the floor of the room: a low voice is near it, and would be learned as noise up to being silence itself.
+        guard window.level <= max(partOfTheVoice ?? effectiveNoiseFloor, measured * 1.5) else { return }
         measuredNoiseFloor = measured + 0.02 * (window.level - measured)
     }
 
@@ -529,6 +583,24 @@ public struct VoiceEndpointingDetector: Sendable {
                    measured * 2 + Self.aboveNoise)
     }
 
+    /// What a turn must pass to start, by a low voice.
+    private var startFloor: Float {
+        guard let callLevel, configuration.adaptiveNoiseFloorEnabled else { return effectiveNoiseFloor }
+        return max(effectiveNoiseFloor, min(ordinaryNoiseFloor, callLevel * configuration.voicePart))
+    }
+
+    /// Silence, once somebody spoke.
+    private var silenceFloor: Float {
+        guard let partOfTheVoice else { return effectiveNoiseFloor }
+        return max(partOfTheVoice, (measuredNoiseFloor ?? 0) * 2 + Self.aboveNoise)
+    }
+
+    /// ``VoiceEndpointingConfiguration/voicePart`` of how loud this turn is, up to the ordinary floor.
+    private var partOfTheVoice: Float? {
+        guard configuration.adaptiveNoiseFloorEnabled else { return nil }
+        return loudest.level.map { min(ordinaryNoiseFloor, $0 * configuration.voicePart) }
+    }
+
     /// The floor whatever the quiet of the room.
     private var ordinaryNoiseFloor: Float {
         guard configuration.adaptiveNoiseFloorEnabled else { return configuration.noiseFloorThreshold }
@@ -545,6 +617,7 @@ public struct VoiceEndpointingDetector: Sendable {
         /// Audio time it carries; `nil` when the chunk's format cannot say.
         var nanos: UInt64?
         var level: Float
+        /// Enough to start a turn.
         var isSpeechLevel: Bool
     }
 
@@ -558,7 +631,7 @@ public struct VoiceEndpointingDetector: Sendable {
         let channels = max(1, chunk.format.channelCount)
         let frames = samples.count / channels
         guard frames > 0 else { return [] }
-        let floor = effectiveNoiseFloor
+        let floor = startFloor
         let rate = chunk.format.sampleRate
         guard rate.isFinite, rate >= 1 else {
             let level = ChunkRMSLevel.rms(of: samples[...])

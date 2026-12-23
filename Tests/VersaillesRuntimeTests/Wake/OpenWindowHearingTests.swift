@@ -165,6 +165,42 @@ struct WakeVoiceTestTests {
         #expect(low.isHeard && !low.isTooLow)
     }
 
+    @Test func nobodySpokeIsNotALowVoice() {
+        var silent = test([.quiet])
+        #expect(!silent.isStillWaiting)
+        silent.patienceEnded()
+        #expect(silent.isStillWaiting && !silent.isTooLow)
+        silent.hear(.voice(level: 0.004), minimum: 0.01, settings: settings) { _ in false }
+        #expect(!silent.isStillWaiting && silent.isTooLow)
+        #expect(WakeSettingsText.noVoiceYet(preferredLanguages: ["pt-BR"]) == "Ainda não ouvi sua voz.")
+        #expect(WakeSettingsText.noVoiceYet(preferredLanguages: ["en"]) == "I haven't heard your voice yet.")
+    }
+
+    /// A surname said once is somebody's name.
+    @Test func aFormIsOfferedOnlyWhenHeardInTwoTries() {
+        let versurras: [WakeHearing] = [.voice(level: 0.05), .words("Versurras"), .setAside("Versurras que horas são", .nameNotRecognized)]
+        var once = test(versurras)
+        #expect(once.name != .missed(form: nil) && once.formToAccept == nil)
+        once.hear(.setAside("Versurras que horas são", .nameNotRecognized), minimum: 0.01, settings: settings) { _ in false }
+        #expect(once.formToAccept == nil, "the same try, told twice")
+        #expect(test(versurras + versurras).formToAccept == "Versurras")
+        let other: [WakeHearing] = [.voice(level: 0.05), .setAside("Versales que horas são", .nameNotRecognized)]
+        #expect(test(versurras + other).formToAccept == nil)
+        #expect(test(versurras + other + versurras).formToAccept == "Versurras")
+        #expect(test(versurras + versurras + [.voice(level: 0.05), .setAside("que horas são", .nameNotRecognized)]).formToAccept == nil)
+    }
+
+    @Test func theShortcutIsNotNeededUntilThePersonSpeaks() {
+        var test = test([.voice(level: 0.05)])
+        #expect(!test.saysNoShortcut)
+        test.shortcutPressed()
+        #expect(test.saysNoShortcut)
+        test.hear(.words("Versailles"), minimum: 0.01, settings: settings) { _ in false }
+        #expect(!test.saysNoShortcut)
+        #expect(WakeSettingsText.noShortcutInTheTest(preferredLanguages: ["pt-BR"]) == "Aqui não precisa segurar o atalho.")
+        #expect(WakeSettingsText.noShortcutInTheTest(preferredLanguages: ["en"]) == "No need to hold the shortcut here.")
+    }
+
     @Test func theNameIsRecognizedAsTheListenerDoes() {
         #expect(test([.words("Versailles, que horas são?")]).name == .recognized)
         #expect(test([.setAside("que horas são", .nameNotRecognized)]).name == .missed(form: nil))

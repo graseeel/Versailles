@@ -91,6 +91,10 @@ public struct WakeActivation: Hashable, Sendable {
     public var wasTakenBack = false
     /// The person went on talking after the name and none of it was written: the request's microphone hears it again.
     public var isUnfinished = false
+    /// When the voice that said it began.
+    public var voiceSince: ContinuousClock.Instant?
+    /// How loud it was, on the scale of ``WakeAudioFrame/level``; nil when too little was heard to tell.
+    public var voiceLevel: Float?
 
     public init(source: WakeActivationSource, phrase: String?, request: String?, soundWhileSaid: Bool? = nil) {
         self.source = source

@@ -265,6 +265,14 @@ public enum WakeSettingsText {
              "Your voice comes in low. Raise the input in System Settings › Sound.", preferredLanguages)
     }
 
+    public static func noVoiceYet(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        pick("Ainda não ouvi sua voz.", "I haven't heard your voice yet.", preferredLanguages)
+    }
+
+    public static func noShortcutInTheTest(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        pick("Aqui não precisa segurar o atalho.", "No need to hold the shortcut here.", preferredLanguages)
+    }
+
     public static func openSound(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
         pick("Abrir Som", "Open Sound", preferredLanguages)
     }

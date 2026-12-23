@@ -19,7 +19,18 @@ public final class WakeStatusModel {
     public internal(set) var minimumLevel: Float?
     /// The test of Ajustes is on screen: it listens and says what it hears, and nothing is done with it.
     public var isTesting = false {
-        didSet { if isTesting != oldValue { testingChanged(isTesting) } }
+        didSet {
+            guard isTesting != oldValue else { return }
+            shortcutPresses = 0
+            testingChanged(isTesting)
+        }
+    }
+    /// Times the shortcut was pressed during this test: it opens nothing, and the test says it is not needed.
+    public private(set) var shortcutPresses = 0
+    /// Whether the press belongs to the test, which says so.
+    public func takesTheShortcut() -> Bool {
+        if isTesting { shortcutPresses += 1 }
+        return isTesting
     }
     /// The person changed something in Ajustes, already saved.
     @ObservationIgnored var settingsChanged: (WakeSettings) -> Void = { _ in }
@@ -189,6 +200,10 @@ public final class WakeController {
     /// Failures of the recognizer since it last wrote something, and the waits they already cost.
     private(set) var recognizerFailures = 0
     private var recognizerWaits = 0
+    /// Until then a recognizer that fails is left alone, whatever happens meanwhile.
+    private var recognizerRestsUntil: ContinuousClock.Instant?
+    /// The end of the last test. A voice that began before it is of the test, however late its words come.
+    private var testEnded: ContinuousClock.Instant?
 
     public init(status: WakeStatusModel, environment: Environment, presence: SessionPresence? = nil) {
         self.status = status
@@ -198,12 +213,15 @@ public final class WakeController {
         status.refresh = { [weak self] in self?.askAgain() }
         status.tryingAgain = { [weak self] in self?.askAgain() }
         status.testingChanged = { [weak self] testing in
-            guard let self, let listener else { return }
+            guard let self else { return }
+            if !testing { testEnded = self.environment.clock.now }
+            guard let listener else { return }
             enqueue { await listener.setTesting(testing) }
         }
         status.speechLanguageChanged = { [weak self] in
             guard let self, self.settings.isActive else { return }
             self.mayDownload = true
+            self.recognizerRestsUntil = nil
             self.reconcile()
         }
     }
@@ -242,6 +260,7 @@ public final class WakeController {
         mayDownload = true
         guard settings.isActive, status.unavailability == .recognizerFailed else { return refresh() }
         recognizerWaits = 0
+        recognizerRestsUntil = nil
         enqueue { [weak self] in
             await self?.release()
             await self?.reconcileNow()
@@ -278,6 +297,7 @@ public final class WakeController {
             stopDownload()
             status.downloadProblem = nil
             (recognizerFailures, recognizerWaits) = (0, 0)
+            recognizerRestsUntil = nil
             await release()
             return
         }
@@ -305,6 +325,13 @@ public final class WakeController {
             return
         }
         status.downloadProblem = nil
+        // Without a listener no voice reaches the recognizer, and the microphone is closed.
+        if let until = recognizerRestsUntil, case let now = environment.clock.now, now < until {
+            await release()
+            startAgain(after: until - now)
+            return
+        }
+        recognizerRestsUntil = nil
         if let listener, listenerLocale == locale {
             await listener.update(settings: settings)
             return
@@ -430,19 +457,16 @@ public final class WakeController {
         guard isRecognizerFailing else { return }
         status.unavailability = .recognizerFailed
         let waits = environment.recognizerRetries
-        guard retrying == nil, !waits.isEmpty else { return }
+        guard recognizerRestsUntil == nil, !waits.isEmpty else { return }
         let wait = waits[min(recognizerWaits, waits.count - 1)]
         recognizerWaits += 1
         ShortcutTrace.log("recognizer failed \(recognizerFailures) times; trying again in \(wait)", level: .warning, category: "wake")
-        startAgain(after: wait)
+        recognizerRestsUntil = environment.clock.now + wait
+        reconcile()
     }
 
     private func recognizerWorks(listener id: Int) {
         guard id == listenerID, listener != nil else { return }
-        if isRecognizerFailing {
-            retrying?.cancel()
-            retrying = nil
-        }
         (recognizerFailures, recognizerWaits) = (0, 0)
         if status.unavailability == .recognizerFailed { status.unavailability = nil }
     }
@@ -595,7 +619,7 @@ public final class WakeController {
     /// The name in the text so far. Over this Mac's sound a video may have said it, so it is shown only when the microphone
     /// measured somebody in the room; if not, the final text opens the pill as always.
     func calling(_ call: WakeActivation) {
-        guard settings.isActive, !requestRunning, !status.isTesting else { return }
+        guard settings.isActive, !requestRunning, !isOfTheTest(call) else { return }
         if !showsCall {
             guard call.soundWhileSaid == false || measureBySound(call) != nil else { return }
             showsCall = true
@@ -626,6 +650,13 @@ public final class WakeController {
         showsCall = false
     }
 
+    /// Whether it was said to the test of Ajustes, which may be over before the last words are written.
+    private func isOfTheTest(_ call: WakeActivation) -> Bool {
+        if status.isTesting { return true }
+        guard let testEnded, let voiceSince = call.voiceSince else { return false }
+        return voiceSince <= testEnded
+    }
+
     /// Whether the app opened for the call.
     private func opens(_ activation: WakeActivation) async -> Bool {
         var activation = activation
@@ -642,8 +673,8 @@ public final class WakeController {
             return false
         }
         // Only a test: the words are on the screen already, and nothing is done with them.
-        if status.isTesting {
-            if activation.phrase == nil, let request = activation.request { status.hearing = .setAside(request, .nameNotRecognized) }
+        if isOfTheTest(activation) {
+            if status.isTesting, activation.phrase == nil, let request = activation.request { status.hearing = .setAside(request, .nameNotRecognized) }
             ShortcutTrace.log("called in the test byName=\(activation.phrase != nil)", category: "wake")
             requestRunning = true
             finishRequest(madeRequest: false)

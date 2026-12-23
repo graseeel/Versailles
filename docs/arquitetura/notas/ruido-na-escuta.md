@@ -29,7 +29,7 @@ A medição usou limiar fixo de 0,02 RMS (−34 dBFS). Depois dela o código gan
 - A borda é de cerca de uma janela: até 120 ms nunca abre, a partir de 160 ms sempre abre.
 - Julgar o bloco inteiro falhava: o tap entrega de 100 a 400 ms por vez, e com 400 ms cinco dos seis ruídos abriam turno. Por isso as janelas.
 - Voz baixa é o limite: palavras soltas abriram turno em 10 de 12 a −32 dBFS e em 0 de 12 a −38 dBFS.
-  Desde 23/12/2026 o limiar acompanha a sala silenciosa: vale 3 × o ruído medido + 0,002, no máximo os 0,02 de antes, e nunca menos que 2 × o ruído + 0,002. Abaixo dos 0,02 só vale voz com pausas de até 40 ms, para teclas baixas não abrirem turno. Dita 1 s depois de abrir, a palavra a −38 dBFS abre turno em 10 de 10 com ruído até 0,003, e em 0 de 10 com ruído de 0,006.
+  Desde 23/12/2026 o limiar acompanha a sala silenciosa: vale 3 × o ruído medido + 0,002, no máximo os 0,02 de antes, e nunca menos que 2 × o ruído + 0,002. Abaixo dos 0,02 só vale voz com pausas de até 40 ms, para teclas baixas não abrirem turno. Esse limiar só vale para **começar**: depois, silêncio é o que fica abaixo de 40% da altura desta fala (no máximo 0,02), e um som baixo e curto como uma tecla não recomeça a contagem. Quem chamou pelo nome começa o pedido acima de 40% da altura da chamada. Dita 1 s depois de abrir, a palavra a −38 dBFS abre turno em 10 de 10 com ruído até 0,003, e em 0 de 10 com ruído de 0,006.
 - Com ruído forte o limiar fixo não encerrava o turno (a −31 dBFS, nunca).
 - O fim de fala julga o bloco inteiro: mediana de 657, 732 e 1291 ms depois da fala com blocos de 20, 100 e 400 ms.
 

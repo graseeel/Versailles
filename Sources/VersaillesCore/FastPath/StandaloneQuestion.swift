@@ -132,8 +132,87 @@ public enum StandaloneQuestion {
         // "Cria um novo documento" is no "de novo".
         if words.indices.contains(where: { pointers.contains(words[$0]) && (words[$0] != "novo" || $0 > 0 && words[$0 - 1] == "de") }) { return true }
         // "Em que continente fica?", "quem escreveu?": it ends at the verb.
-        let verbs: Set<String> = ["fica", "ficam", "tem", "e", "sao", "foi", "era", "custa", "nasceu", "morreu", "vale", "mede", "pesa", "escreveu", "fez", "significa"]
-        return words.count <= 5 && questionOpening(words) != nil && words.last.map(verbs.contains) == true
+        return words.count <= 5 && questionOpening(words) != nil && words.last.map(endingVerbs.contains) == true
+    }
+
+    private static let endingVerbs: Set<String> = [
+        "fica", "ficam", "tem", "e", "sao", "foi", "era", "custa", "nasceu", "morreu", "vale", "mede", "pesa", "escreveu", "fez", "significa",
+    ]
+
+    // MARK: - Searching for a question that goes on
+
+    /// A question as words to search for: its own, with no "e" in front, and those that name something with what only points
+    /// left out ("e qual é a moeda de lá?" is "moeda").
+    public struct SearchWords: Hashable, Sendable {
+        public enum Lean: Hashable, Sendable {
+            /// It names all it asks about.
+            case none
+            /// It may go on with something: "how far is it from the Sun", but also "is it raining in Paris".
+            case perhaps
+            /// By itself it says nothing: "a moeda de lá", "quantos anos ela tem".
+            case surely
+        }
+        public var lean: Lean
+        public var own: String
+        public var naming: String
+        /// "Abre o YouTube" names nothing to go on asking about.
+        public var isQuestion: Bool
+    }
+
+    public static func searchWords(_ text: String) -> SearchWords {
+        let edges = CharacterSet(charactersIn: "?!.,;:").union(.whitespacesAndNewlines)
+        var said = text.split(whereSeparator: \.isWhitespace).map { $0.trimmingCharacters(in: edges) }.filter { !$0.isEmpty }
+        func plain(_ word: String) -> String { Self.words(word).joined(separator: " ") }
+        // "É verdade que…" is no "e".
+        let goesOn = said.count > 1 && said[0].lowercased() != "é" && ["e", "mas", "entao", "and", "but", "then"].contains(plain(said[0]))
+        if goesOn { said.removeFirst() }
+        let words = said.map(plain), bes: Set<String> = ["is", "are", "was", "were", "isn't", "aren't"]
+        let isPointer = words.indices.map { index in
+            switch words[index] {
+            // "La La Land", "LA".
+            case "la": said[index].lowercased() == "lá" || (index == words.count - 1 && index > 0 && said[index] == "la")
+            // "How many people are there in Peru?"
+            case "there": index == words.count - 1 || !(index > 0 && bes.contains(words[index - 1]) || bes.contains(words[index + 1]))
+            case let word: whoWasNamed.contains(word) || ["ali", "disso", "nisso", "nele", "nela", "neles", "nelas"].contains(word)
+            }
+        }
+        let opening = questionOpening(words.isEmpty ? [""] : words)
+        // "A moeda do Japão", and not "a moeda" or "a moeda de lá".
+        let namesWhose = words.indices.contains { index in
+            isAsked(of: words[index]) && index + 2 < words.count && ["de", "do", "da", "dos", "das", "of"].contains(words[index + 1])
+                && !isPointer[index + 2]
+        }
+        let endsShort = words.last.map(isAsked) == true
+        // "What time is it in Paris?", "is it raining?": this "it" is nothing that was said.
+        let isOfNothing = words.contains("time") || words.indices.contains { words[$0] == "it" && $0 + 1 < words.count && words[$0 + 1].hasSuffix("ing") }
+        let mayPoint = words.contains { word in
+            ["it", "its"].contains(word) ? !isOfNothing
+                : ["mesmo", "mesma", "outro", "outra", "outros", "outras", "anterior", "same", "other", "another", "previous"].contains(word)
+        }
+        let lean: SearchWords.Lean = if isPointer.contains(true) || (goesOn && !namesWhose && (opening == nil || endsShort)) {
+            .surely
+        } else if endsShort || mayPoint || (words.count <= 5 && opening != nil && words.last.map(endingVerbs.contains) == true) {
+            .perhaps
+        } else {
+            .none
+        }
+
+        var start = 0
+        // "Qual é a", "what is the": in front of a name they only make the search longer.
+        if let opening, ["qual", "quais", "what", "what's", "que"].contains(words[opening - 1]), opening < words.count {
+            var next = opening
+            if ["e", "sao", "foi", "era", "is", "are", "was", "were"].contains(words[next]) || words[0] == "what's" {
+                if words[0] != "what's" { next += 1 }
+                if next < words.count, ["o", "a", "os", "as", "the"].contains(words[next]) { next += 1 }
+                if next < words.count, !isPointer[next] { start = next }
+            }
+        }
+        let naming = words.indices.filter { index in
+            guard index >= start, !isPointer[index], !["it", "its"].contains(words[index]) else { return false }
+            // The "de" of "de lá".
+            return !(["de", "por", "in", "of"].contains(words[index]) && index + 1 < words.count && isPointer[index + 1])
+        }.map { said[$0] }.joined(separator: " ")
+        return SearchWords(lean: lean, own: said.joined(separator: " "), naming: naming, isQuestion: opening != nil || namesWhose)
     }
 
     /// What places, people and works have, and nobody in a room does: "população", "moeda", "currency".

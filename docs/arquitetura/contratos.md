@@ -340,6 +340,7 @@ Configuração e registro:
 
 - `RecentConversation` (Runtime): as 3 últimas trocas, só na memória, por até 2 minutos depois da última. Acaba quando o app fecha, a tela é bloqueada ou o chamado por voz é desligado. Vai junto do `RecentRequest`, que continua com a regra dele (repetir uma ação, 10 segundos).
 - `RoutingContext.earlier` e `RouterSessionContext.earlier`: essas trocas, para o planejador. O pedido ao modelo ganha um bloco `<earlier>` próprio, antes de `<user>` e depois do texto fixo. Sem troca recente, ou quando o pedido diz tudo por si ("abre a pasta de downloads"), ele é o mesmo de antes, byte a byte.
+- Uma pergunta que se apoia na anterior ("e qual é a moeda de lá?") nunca vira busca só com as palavras soltas (`UncertainAnswer.searchPage(for:after:)`). A busca junta as palavras da pessoa nas duas perguntas, nunca as da resposta nem as da tela, com as mesmas recusas de antes. Sem uma pergunta anterior que diga o assunto, não há busca de reserva.
 - Nada disso autoriza nada: a trava de segurança e a confirmação só leem o pedido de agora.
 
 ## 7. VersaillesTestSupport

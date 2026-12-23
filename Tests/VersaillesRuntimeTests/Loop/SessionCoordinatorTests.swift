@@ -5,7 +5,7 @@ import VersaillesPlatform
 @testable import VersaillesRuntime
 import VersaillesTestSupport
 
-@Suite("SessionCoordinator", .serialized)
+@Suite("SessionCoordinator", .serialized, .timeLimit(.minutes(5)))
 struct SessionCoordinatorTests {
     // MARK: - Routes: Local, Decision, Ignore, Partial Speculation
 

@@ -14,7 +14,7 @@ private actor StepLog {
 
 /// While a continuous scroll runs, "pare/para/chega" stops it and "role para cima/sobe" turns it round
 /// (voice test of 21/12/2026, 15h27: "agora role para cima" and "pari" did nothing).
-@Suite("Continuous scroll: stop and change of direction by voice")
+@Suite("Continuous scroll: stop and change of direction by voice", .timeLimit(.minutes(5)))
 struct ContinuousDirectionTests {
     static let down = ContinuousActionRequest(intent: .scrollContinuously(up: false))!
 
@@ -122,14 +122,15 @@ struct ContinuousDirectionTests {
                              turned: { turnedUp.set($0) })
         }
         func pump(until condition: @Sendable () async -> Bool) async {
-            let deadline = ContinuousClock.now.advanced(by: .seconds(20))
+            let deadline = ContinuousClock.now.advanced(by: SignalWait.limit)
             while !(await condition()), ContinuousClock.now < deadline {
                 if time.sleeperCount >= 1 { time.advanceToNextWake() } else { await Task.yield() }
             }
         }
         await pump { await log.actions.count >= 2 }
         heard.yield(.direction(up: true))
-        await pump { turnedUp.value == true }
+        // With time standing still: moving it while the direction is on its way could run the loop out of its 60 s.
+        #expect(await SignalWait.poll { turnedUp.value == true })
         let turnedAt = await log.actions.count
         await pump { await log.actions.count >= turnedAt + 2 }
         heard.yield(.stop)

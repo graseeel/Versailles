@@ -4,22 +4,27 @@ import Testing
 import VersaillesCore
 @testable import VersaillesMac
 
-@Suite("Audio: what this Mac was playing, written down")
+@Suite("Audio: what this Mac was playing, written down", .timeLimit(.minutes(2)))
 struct PlayedSpeechTests {
     @Test func theWordsAreOnTheClockOfTheMicrophone() async throws {
-        let player = PlayedSpeech { _ in .init(text: "abre a porta", times: [0.5, 1, 1.5, 2]) }
+        // Not about the limit: a busy machine may take longer than the 600 ms to run the reading.
+        let player = PlayedSpeech(read: { _ in .init(text: "abre a porta", times: [0.5, 1, 1.5, 2]) }, limit: .seconds(60))
         #expect(await player.words(in: [0], startingAt: 100)?.map(\.at.lowerBound) == [100.5, 101, 101.5])
-        #expect(await PlayedSpeech { _ in .init(text: "", times: []) }.words(in: [0], startingAt: 0)?.isEmpty == true, "music with no words")
+        let music = PlayedSpeech(read: { _ in .init(text: "", times: []) }, limit: .seconds(60))
+        #expect(await music.words(in: [0], startingAt: 0)?.isEmpty == true, "music with no words")
     }
 
     @Test func nobodyWaitsForAReadingThatFailsOrTakesTooLong() async {
         #expect(await PlayedSpeech { _ in nil }.words(in: [0], startingAt: 0) == nil)
+        // Answers only when the test lets it, after the check: it can never win against the limit, however late.
+        let (gate, open) = AsyncStream.makeStream(of: Void.self)
         let player = PlayedSpeech(read: { _ in
             // As a model does, it does not stop when told to.
-            await Task { try? await Task.sleep(for: .seconds(60)) }.value
+            await Task { for await _ in gate {} }.value
             return .init(text: "abre", times: [0, 1])
         }, limit: .milliseconds(20))
         #expect(await player.words(in: [0], startingAt: 0) == nil)
+        open.finish()
     }
 
     @Test func theWindowIsComparedByAppleWhateverThePersonChose() async throws {

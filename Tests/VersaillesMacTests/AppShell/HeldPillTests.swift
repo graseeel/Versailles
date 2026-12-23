@@ -195,7 +195,8 @@ struct HeldPillTests {
             coordinator: InvocationCoordinatorAdapter(session: session),
             idleTimeout: UnexercisedClocks.idleTimeout,
             audioLimit: .seconds(60), watchdogSleep: UnexercisedClocks.watchdogSleep,
-            present: {}, dismiss: {}, announce: { _ in })
+            // The app in front is the test's, not the one somebody is using on this Mac.
+            present: {}, dismiss: {}, announce: { _ in }, frontmostApplication: { "com.apple.finder" })
         box.controller = controller
         controller.configureLiveSpeech(fastPath: RoutingServices(registry: ProviderRegistry(), applications: catalog).fastPath)
         controller.open(hold: true)

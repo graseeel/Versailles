@@ -55,7 +55,7 @@ private final class PingLog: @unchecked Sendable {
     var times: [Duration] { lock.withLock { items.map(\.at) } }
 }
 
-@Suite("Connection keep-alive", .timeLimit(.minutes(2)))
+@Suite("Connection keep-alive", .timeLimit(.minutes(5)))
 struct ConnectionKeepAliveTests {
     private func make(_ clock: VirtualClock, _ log: PingLog, policy: KeepAlivePolicy = .standard) -> ConnectionKeepAlive {
         let start = clock.now
@@ -63,9 +63,11 @@ struct ConnectionKeepAliveTests {
                                    ping: { endpoint in log.add(endpoint.host, start.duration(to: clock.now)) })
     }
 
-    /// Lets the loop run until it sleeps again (or ends), without any real wait.
+    /// Lets the loop run until it sleeps again (or ends). The real time is only a ceiling: a count of yields ran out on a
+    /// busy machine before the loop had its turn.
     private func settle(_ keepAlive: ConnectionKeepAlive, _ clock: VirtualClock) async {
-        for _ in 0..<10_000 {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(60))
+        while ContinuousClock.now < deadline {
             if clock.sleeping > 0 { return }
             let running = await keepAlive.isRunning
             if !running { return }

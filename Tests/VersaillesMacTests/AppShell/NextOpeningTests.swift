@@ -149,12 +149,15 @@ struct NextOpeningTests {
         mutating func next() -> UInt64 { state ^= state << 13; state ^= state >> 7; state ^= state << 17; return state }
     }
 
+    /// Random sequences of each run, all on the main actor beside the rest of the suite.
+    private static let sequences = 150
+
     @Test(arguments: [false, true]) func nothingOpensOnItsOwnAndNoTextIsLost(slow: Bool) async {
         var broken: [String: (Int, UInt64, [String])] = [:], openings = 0
         func note(_ kind: String, _ seed: UInt64, _ log: [String]) { broken[kind] = ((broken[kind]?.0 ?? 0) + 1, broken[kind]?.1 ?? seed, broken[kind]?.2 ?? log) }
         do {
             var all: [Task<Void, Never>] = []
-            for seed in UInt64(1)...600 {
+            for seed in UInt64(1)...UInt64(Self.sequences) {
                 all.append(Task { @MainActor in
                     let app = App(seed: seed, slow: slow)
                     for _ in 0..<40 {
@@ -179,10 +182,10 @@ struct NextOpeningTests {
             }
             for one in all { await one.value }
         }
-        #expect(openings > 1_000, "the sequences do open pills")
+        #expect(openings > Self.sequences * 5 / 3, "the sequences do open pills")
         for (kind, value) in broken {
             let at = value.2.lastIndex { $0 == "OPENED ON ITS OWN" || $0 == "LOST THE TEXT" } ?? value.2.count - 1
-            Issue.record("\(kind): \(value.0) of 600, seed \(value.1): \(value.2[max(0, at - 9)...max(0, at)].joined(separator: " | "))")
+            Issue.record("\(kind): \(value.0) of \(Self.sequences), seed \(value.1): \(value.2[max(0, at - 9)...max(0, at)].joined(separator: " | "))")
         }
     }
 

@@ -18,6 +18,7 @@ struct OwnMediaKeyTests {
 
         init() {
             monitor = ModifierChordMonitor(target: [.function, .control], systemModifiers: { [unowned self] in system },
+                                           pressedMouseButtons: { 0 },
                                            releaseCheckInterval: .seconds(60)) { [unowned self] in signals.append($0) }
         }
 

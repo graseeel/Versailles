@@ -15,7 +15,9 @@ enum ActionVerbs {
                             "renovar", "encomendar", "inscrever"])
         .union(["pay", "buy", "purchase", "order", "subscribe", "checkout", "book", "donate", "transfer", "renew"])
     static let delete = forms(["apagar", "excluir", "deletar", "remover", "descartar", "eliminar"])
-        .union(["delete", "remove", "erase", "trash", "discard"])
+        .union(["delete", "remove", "erase", "trash", "discard"]).union(uninstall)
+    /// It deletes an application, which can be installed again.
+    static let uninstall = forms(["desinstalar"]).union(["uninstall"])
     static let empty = forms(["esvaziar"]).union(["empty"])
     /// Nothing they are said of comes back.
     static let destroy = forms(["destruir", "expurgar"]).union(["wipe", "purge", "shred", "destroy"])
@@ -66,7 +68,7 @@ enum ActionVerbs {
 
     /// The kinds of verb a label can open with.
     enum LabelKind {
-        case send, pay, delete, destroy, clear, close, install, copy, confirm, download, commit
+        case send, pay, delete, destroy, clear, empty, close, install, copy, confirm, download, commit
 
         fileprivate var words: Set<String> {
             switch self {
@@ -76,6 +78,7 @@ enum ActionVerbs {
             case .delete: return ActionVerbs.labelDelete
             case .destroy: return ActionVerbs.destroy
             case .clear: return ActionVerbs.clear
+            case .empty: return ActionVerbs.empty
             case .close: return ActionVerbs.labelClose
             case .install: return ActionVerbs.labelInstall
             case .copy: return ActionVerbs.copy
@@ -114,7 +117,10 @@ enum ActionVerbs {
             if words.count > 1, agreeing.contains(SafetyTextAnalysis.normalized(words[0])) { words.removeFirst() }
             guard let first = words.first, !isContent || words.count <= commandWordLimit, !isItem,
                   !hasStressMark(first) else { return false }
-            return kind.words.contains(SafetyTextAnalysis.normalized(first))
+            let verb = SafetyTextAnalysis.normalized(first)
+            // "Uninstall apps on your Mac" in a list of results is a page about it; "Uninstall Zoom" may be the command.
+            if isContent, uninstall.contains(verb), words.count > 2 { return false }
+            return kind.words.contains(verb)
         }
     }
 

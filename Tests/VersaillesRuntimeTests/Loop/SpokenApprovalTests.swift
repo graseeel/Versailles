@@ -136,6 +136,77 @@ struct SpokenApprovalTests {
         await turn.value
     }
 
+    // MARK: A question is no answer
+
+    @Test("somebody else's question answers nothing in an open microphone, and leaves the question there", arguments: [
+        "Confirma?", "Pode mandar?", "confirmar?", "Pode confirmar?", "Confirm?", "Yes, send?", "Confirma?!", "Confirma ?", "Confirma\u{FF1F}",
+    ])
+    func aQuestionIsNoAnswer(words: String) async {
+        for conversation in [nil, ConversationSound.silence] {
+            let bench = await Bench("Enviar", playing: false)
+            let turn = await bench.ask("Enviar", sound: false)
+            var answer = bench.said(words, .openMicrophone)
+            answer.conversation = conversation
+            await bench.coordinator.handleTranscript(answer)
+            #expect(await !bench.runs(), "\(words)")
+            #expect(await bench.coordinator.state == .awaitingConfirmation, "\(words)")
+            await bench.coordinator.stop()
+            await turn.value
+        }
+        #expect(!ConfirmationMatcher.isAnswerAlone(words))
+        if case .answer = RequestStopSpotter.reading(of: words, isFinal: true, names: Self.names, question: ExpectedAnswer()) { Issue.record("\(words)") }
+        let aloud = ExpectedAnswer(aloud: "Clicar no botão Enviar?")
+        if case .answer = RequestStopSpotter.reading(of: "Clicar no botão enviar. \(words)", isFinal: true, names: Self.names, question: aloud) {
+            Issue.record("\(words), after the question read out")
+        }
+    }
+
+    @Test("the same words with no question mark answer, also after somebody else's question", arguments: [
+        ("Confirma.", "Confirma"), ("Confirmar", "Confirmar"), ("pode mandar", "pode mandar"), ("Confirm!", "Confirm"),
+    ])
+    func withNoQuestionMark(said: String, answer: String) {
+        #expect(ConfirmationMatcher.isAnswerAlone(said))
+        for (text, pauses) in [(said, Set<Int>()), ("Posso mandar? \(said)", [2])] {
+            guard case let .answer(heard, isOver: true) = RequestStopSpotter.reading(
+                of: text, isFinal: true, names: Self.names, pauses: pauses, question: ExpectedAnswer()) else {
+                Issue.record("\(text)")
+                continue
+            }
+            #expect(heard.words == answer && !heard.isByName)
+        }
+    }
+
+    @Test("after the name, or with the shortcut held, a question mark changes nothing", arguments: ["Confirma?", "Pode mandar?", "Confirm?", "Yes, send?"])
+    func toTheApp(words: String) async {
+        for way in Way.allCases {
+            #expect(await Self.answers("Enviar", words, requestOver: false, answerOver: false, way), "\(words), \(way)")
+        }
+        guard case let .answer(heard, isOver: true) = RequestStopSpotter.reading(
+            of: "Versailles, \(words)", isFinal: true, names: Self.names, question: ExpectedAnswer()) else {
+            Issue.record("\(words)")
+            return
+        }
+        #expect(heard.isByName)
+        for origin in [RequestOrigin.shortcut, .typed] {
+            let bench = await Bench("Enviar", playing: true)
+            let turn = await bench.ask("Enviar", sound: true)
+            await bench.coordinator.handleTranscript(bench.said(words, origin))
+            #expect(await bench.runs(), "\(words), \(origin)")
+            await bench.coordinator.stop()
+            await turn.value
+        }
+    }
+
+    @Test("a refusal still counts with a question mark: nothing is done", arguments: ["Não?", "Cancela?", "Cancel?"])
+    func aRefusalThatAsks(words: String) async {
+        let bench = await Bench("Enviar", playing: false)
+        let turn = await bench.ask("Enviar", sound: false)
+        await bench.coordinator.handleTranscript(bench.said(words, .openMicrophone))
+        await turn.value
+        #expect(await bench.executor.executedSteps.isEmpty)
+        await bench.coordinator.stop()
+    }
+
     private static func question(_ summary: String, _ action: String = "press return") -> ConfirmationRequest {
         ConfirmationRequest(id: UUID(), summary: summary, risk: .medium, step: LoopTestFixtures.step(Action(line: action)!),
                             expiresAt: Date().addingTimeInterval(60))

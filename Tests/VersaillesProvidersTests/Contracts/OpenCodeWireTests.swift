@@ -63,6 +63,28 @@ struct OpenCodeWireTests {
         #expect(elsewhere as? VersaillesError == .http(status: 402, bodyPreview: "x"))
     }
 
+    @Test("the session and the refusal do not depend on how the address was typed", arguments: [
+        "https://opencode.ai/inference/go/openai/v1/", "https://OpenCode.ai/inference/go/openai/v1", "https://opencode.ai/Inference/Go/OpenAI/V1",
+    ])
+    func typedByHand(_ address: String) async throws {
+        let sent = try OpenAICompatibleGenerator.makeHTTPRequest(for: request, configuration: .init(
+            baseURL: #require(URL(string: address)), model: "m", apiKey: key))
+        #expect(sent.headers[OpenCodeSession.header] == OpenCodeSession.id)
+        let url = sent.url
+        #expect(OpenCodeRefusal(status: 402, body: "x", url: url) == .goLimit)
+        #expect(OpenCodeRefusal(status: 429, body: "x", url: url) == .goLimit)
+    }
+
+    @Test("an address of messages that ends in v1 is the same one, with the session", arguments: [
+        "https://opencode.ai/inference/anthropic", "https://opencode.ai/inference/anthropic/v1", "https://opencode.ai/inference/anthropic/v1/",
+    ])
+    func messagesTypedByHand(_ address: String) throws {
+        let sent = try AnthropicGenerator.makeHTTPRequest(for: request, configuration: .init(
+            baseURL: #require(URL(string: address)), model: "m", apiKey: key))
+        #expect(sent.url.absoluteString == "https://opencode.ai/inference/anthropic/v1/messages")
+        #expect(sent.headers[OpenCodeSession.header] == OpenCodeSession.id)
+    }
+
     @Test func aDecisionRefusalIsNamedToo() async throws {
         let base = try #require(URL(string: "https://opencode.ai/inference/go/systemone/v1"))
         let transport = MockHTTPTransport()

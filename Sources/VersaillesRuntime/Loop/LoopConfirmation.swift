@@ -84,10 +84,15 @@ public enum ConfirmationMatcher: Sendable {
 
     /// The same for words said without the name and without the shortcut. A "sim", a "pode" or an "ok" alone is no
     /// answer then: people say them to each other, and the recognizer writes "Sim." over music with nobody talking.
+    /// And a question is somebody asking ("Confirma?", "Pode mandar?"), unless it refuses: a "não" does nothing.
     static func isAnswerAlone(_ text: String) -> Bool {
         let words = normalize(text)
+        if asks(text), !genericRejectionPhrases.contains(words) { return false }
         return buttonPhrases.contains(words) || genericRejectionPhrases.contains(words) || namesItsAct(words)
     }
+
+    /// The recognizer writes the mark when the voice goes up at the end.
+    private static func asks(_ text: String) -> Bool { text.contains { "?\u{FF1F}".contains($0) } }
 
     static func isRefusal(_ text: String) -> Bool { genericRejectionPhrases.contains(normalize(text)) }
 

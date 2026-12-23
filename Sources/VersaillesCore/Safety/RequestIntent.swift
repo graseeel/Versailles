@@ -98,19 +98,21 @@ struct RequestIntent {
 
     init(_ requestText: String?) {
         // An answer to the assistant's question comes on its own line, after the request it continues.
-        let lines = (requestText ?? "").split(separator: "\n").map { Self.normalize(String($0)) }
+        let said = (requestText ?? "").split(separator: "\n").map(String.init)
+        let lines = said.map(Self.normalize)
         normalizedText = lines.joined(separator: "\n")
         var allClauses: [Clause] = []
         var asked = Asked()
-        for line in lines {
+        for (original, line) in zip(said, lines) {
             var parsed = Self.clauses(in: line)
             Self.denyConditional(&parsed)
             if Self.isSaidToSomeoneElse(parsed) {
                 for index in parsed.indices { parsed[index].negated = true }
             }
+            parsed = Self.withoutTheNote(parsed, in: original)
             var here = Asked()
             var denied = Asked()
-            for clause in parsed {
+            for (index, clause) in parsed.enumerated() {
                 if clause.withdraws {
                     allClauses = []
                     asked = Asked()
@@ -125,6 +127,10 @@ struct RequestIntent {
                     let own = Self.asked(by: clause)
                     here.acts.formUnion(own.acts)
                     here.closeNames.formUnion(own.closeNames)
+                    // "Limpa o cache e os cookies" comes in two clauses.
+                    if let head = clause.head, ActionVerbs.clear.contains(head), index + 1 < parsed.count, !parsed[index + 1].negated,
+                       let next = parsed[index + 1].tokens.first(where: { !Self.determiners.contains($0) }),
+                       next == "cookies" || PermanentErasure.kept.contains(next) { here.acts.insert(.clear) }
                 }
                 let own = Self.denied(by: clause)
                 denied.acts.formUnion(own.acts)
@@ -252,12 +258,19 @@ struct RequestIntent {
     func asksToPress(_ names: [String]) -> Bool {
         guard !clauses.contains(where: { $0.negated || $0.withdraws || RequestTiming.isOnlyLater($0.tokens) }) else { return false }
         let names = names.map { Self.words(Self.normalize($0)) }.filter { !$0.isEmpty }
-        return clauses.contains { clause in
+        return clauses.indices.contains { place in
+            let clause = clauses[place]
             guard let head = clause.head, let index = clause.headIndex, Self.pressVerbs.contains(head),
                   !RequestTiming.isForLater(clause.tokens, head: index, buys: false),
                   !Self.playingVerbs.contains(head) || Self.touches(clause.afterHead) else { return false }
             let said = clause.afterHead.drop { Self.beforeAControl.contains($0) }
             return names.contains { name in
+                var name = name, said = Array(said)
+                // "Clear cookies and site data" comes in two clauses.
+                if name.contains(where: Self.conjunctions.contains) {
+                    name.removeAll(where: Self.conjunctions.contains)
+                    said += clauses[(place + 1)...].prefix { $0.sentence == clause.sentence }.flatMap(\.tokens)
+                }
                 guard said.starts(with: name) else { return false }
                 let rest = said.dropFirst(name.count)
                 return rest.first.map(Self.afterAControl.contains) == true || rest.allSatisfy(Self.closingWords.contains)
@@ -445,7 +458,7 @@ struct RequestIntent {
         if ["joga", "jogar", "jogue"].contains(head), clause.next == "fora" || (clause.tokens.last == "fora" && clause.tokens.dropLast().last != "la") {
             return Asked(acts: [.deleteRecoverably])
         }
-        if throwingVerbs.contains(head), goesIntoTheTrash(clause.afterHead) { return Asked(acts: [.deleteRecoverably]) }
+        if DeletionByOtherWords.deletes(verb: head, rest: clause.afterHead) { return Asked(acts: [.deleteRecoverably]) }
 
         var result = Asked()
         if ActionVerbs.forward.contains(head) || ActionVerbs.send.contains(head) {
@@ -460,7 +473,10 @@ struct RequestIntent {
             result.closeNames.formUnion(closing.closeNames)
         }
         if ActionVerbs.discard.contains(head) { result.acts.insert(.closeSurface) }
-        if ActionVerbs.empty.contains(head) { result.acts.insert(.deletePermanently) }
+        if ActionVerbs.empty.contains(head) {
+            result.acts.insert(.deletePermanently)
+            if PermanentErasure.emptiesThings(clause.afterHead) { result.acts.insert(.clear) }
+        }
         if ActionVerbs.delete.contains(head) {
             result.acts.insert(.deleteRecoverably)
             if !tokens.isDisjoint(with: permanentMarkers) || (tokens.contains("sem") && tokens.contains("lixeira")) {
@@ -472,22 +488,6 @@ struct RequestIntent {
         if ActionVerbs.paste.contains(head) { result.acts.insert(.paste) }
         if ActionVerbs.install.contains(head) { result.acts.insert(.install) }
         return result
-    }
-
-    private static let throwingVerbs: Set<String> = ActionVerbs.forms(["jogar", "colocar", "botar", "mover", "passar", "arrastar", "levar"])
-        .union(["poe", "ponha", "ponham", "move", "put", "throw", "toss", "drag"])
-
-    /// "No lixo", "pra lixeira", "into the trash": not "do lixo", nor the junk of an e-mail.
-    private static func goesIntoTheTrash(_ said: ArraySlice<String>) -> Bool {
-        let said = Array(said)
-        return said.indices.contains { index in
-            guard index > 0, trashWords.contains(said[index]) || said[index] == "bin" else { return false }
-            let after = index + 1 < said.count ? said[index + 1] : ""
-            guard !["eletronico", "folder", "de"].contains(after) else { return false }
-            let before = said[index - 1]
-            if ["no", "na", "pro", "pra", "ao"].contains(before) { return true }
-            return index > 1 && ["o", "a", "the"].contains(before) && ["para", "pra", "to", "in", "into"].contains(said[index - 2])
-        }
     }
 
     /// "Compra de ontem", "reserva do hotel", "order history", "message from Bob": the word names a thing.
@@ -713,6 +713,66 @@ struct RequestIntent {
             for index in clauses.indices where clauses[index].sentence == sentence { clauses[index].negated = true }
         }
     }
+
+    /// What comes after "anota" is the text of a note, not a request: "anota comprar o presente e pagar a conta" pays nothing.
+    ///
+    /// An infinitive is always text, and so is what comes after "que" ("anota que ele paga a conta"). An order is a request
+    /// ("anota o valor e paga a conta"). English has one form for both: there, it is one after a note that names a thing ("write
+    /// down the price and buy the shoes"), and text after another verb ("write down buy milk and pay the bill").
+    private static func withoutTheNote(_ clauses: [Clause], in line: String) -> [Clause] {
+        guard clauses.contains(where: { !notingVerbs.isDisjoint(with: $0.tokens) }) else { return clauses }
+        let isNote = NoteRequest.reading(line) != nil
+        guard let opening = clauses.firstIndex(where: { clause in
+            // "Abre o Notas e anota comprar pão".
+            isNote ? !notingVerbs.isDisjoint(with: clause.tokens) : !clause.negated && clause.head.map(["anota", "anote"].contains) == true
+        }) else { return clauses }
+        // "Pode anotar o telefone e enviar pro João" asks for both in the same form.
+        let asksInTheInfinitive = !["anotar", "tomar", "fazer"].allSatisfy { !clauses[opening].tokens.contains($0) }
+        let noting = clauses[opening].tokens
+        let isNoteInEnglish = !englishNotingVerbs.isDisjoint(with: noting)
+        let namesAThing = noting.drop { !englishNotingVerbs.contains($0) }.dropFirst().drop { ["down", "a", "note", "of", "that", "for", "me"].contains($0) }
+            .first.map { articles.contains($0) || determiners.contains($0) } ?? false
+        return clauses.enumerated().filter { index, clause in
+            guard index > opening, !clause.withdraws, !clause.negated, let head = clause.head else { return true }
+            let isInside = isNote && clause.sentence == clauses[opening].sentence
+            let isOrder = !isInfinitive(head) || !wishing.isDisjoint(with: clause.beforeHead) || isInside && asksInTheInfinitive
+            guard isOrder, isInside else { return isOrder }
+            if isAboutTheNote(clause) { return true }
+            // After "que", or with somebody named before it, "paga" is what they do.
+            guard !isInfinitive(head), contentMarkers.isDisjoint(with: clause.beforeHead), subjects.isDisjoint(with: clause.beforeHead),
+                  clauses[opening..<index].allSatisfy({ contentMarkers.isDisjoint(with: $0.tokens) }) else { return false }
+            return isNoteInEnglish ? namesAThing : true
+        }.map(\.element)
+    }
+
+    /// "Manda pro João", "envia", "send it to Ana", "apaga a nota": nothing else is named. A note is not paid nor installed.
+    private static func isAboutTheNote(_ clause: Clause) -> Bool {
+        guard let head = clause.head, !ActionVerbs.grant.contains(head), asked(by: clause).acts.isDisjoint(with: [.pay, .install]),
+              contentMarkers.subtracting(["that"]).isDisjoint(with: clause.afterHead) else { return false }
+        let said = Array(clause.afterHead)
+        let toWhom = said.firstIndex(where: leadingToSomeone.contains) ?? said.endIndex
+        var object = Array(said[..<toWhom])
+        // "Manda pro João o contrato".
+        if let other = said.indices.first(where: {
+            $0 > toWhom && articles.contains(said[$0]) && !leadingToSomeone.contains(said[$0 - 1]) && !determiners.contains(said[$0 - 1])
+        }) { object += said[other...] }
+        return object.allSatisfy { determiners.contains($0) || closingWords.contains($0) || fillers.contains($0) || noteWords.contains($0) }
+    }
+
+    private static let notingVerbs: Set<String> = [
+        "anota", "anote", "anotar", "anotai", "nota", "anotacao", "note", "write", "jot", "take",
+    ]
+    private static let englishNotingVerbs: Set<String> = ["write", "jot", "take", "note"]
+    /// Who does it, said before the verb: "e ele paga a conta", "e a Ana envia".
+    private static let subjects: Set<String> = articles.union([
+        "ele", "ela", "eles", "elas", "eu", "nos", "gente", "alguem", "he", "she", "they", "we", "i", "somebody", "someone",
+    ])
+    private static let wishing: Set<String> = ["pode", "podes", "poderia", "consegue", "quero", "queria"]
+    private static let leadingToSomeone: Set<String> = prepositions.union([
+        "no", "na", "num", "numa", "com", "pelo", "pela", "via", "by", "on", "in", "with",
+    ])
+    private static let articles: Set<String> = ["o", "a", "os", "as", "um", "uma", "the", "an"]
+    private static let noteWords: Set<String> = ["nota", "notas", "anotacao", "anotacoes", "lembrete", "note", "notes", "reminder"]
 
     /// Whether the clause asks for something the gate releases by the words: not "vê se chegou" nor "pergunta quando é".
     private static func isActing(_ clause: Clause) -> Bool {

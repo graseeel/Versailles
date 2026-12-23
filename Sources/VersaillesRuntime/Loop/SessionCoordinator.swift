@@ -311,6 +311,8 @@ public actor SessionCoordinator {
     private var turnFollowUpLine: String?
     /// What was said and answered before this turn, as it was when it began: every round of it is told the same.
     private var turnEarlier: [RecentConversation.Exchange] = []
+    /// `RecentConversation.timesForgotten` when this turn began.
+    private var turnTimesForgotten = 0
     /// The answer or the question back this turn showed, for `RecentConversation`.
     private var turnReply: RecentConversation.Exchange.Outcome?
     /// What that answer leaves to go on from, when the turn already knows.
@@ -2270,6 +2272,7 @@ public actor SessionCoordinator {
         turnSkip = nil
         noteWhatIsAsked(continuedQuestion == nil && !pausesPlayer ? transcript : nil)
         turnEarlier = dependencies.recentRequest.conversation.exchanges(now: timeSource.now())
+        turnTimesForgotten = dependencies.recentRequest.conversation.timesForgotten
         turnReply = nil
         turnThread = nil
         turnIsSmallTalk = false
@@ -2314,6 +2317,8 @@ public actor SessionCoordinator {
         }
 
         if pausesPlayer {
+            // "Pare" is no exchange either: the sum before it still goes on.
+            turnIsSmallTalk = true
             await pausePlayer(turnID: turnID, turnDeadline: turnDeadline, executedSteps: &executedSteps,
                               generation: generation)
             return
@@ -2629,10 +2634,17 @@ public actor SessionCoordinator {
         let wakeWords = Set(FastPathEngine().config.wakeWordVariants)
         let outcome: RecentConversation.Exchange.Outcome
         var thread = turnThread
+        if thread == nil, case let .answered(text)? = turnReply {
+            thread = conversation.thread(of: said.text, answered: text, locale: said.locale, wakeWords: wakeWords)
+        }
+        // A sum or the time comes from no page.
+        if thread == nil, await isAboutMoney() {
+            conversation.forget()
+            return
+        }
         if let turnReply {
             outcome = turnReply
-            if case let .answered(text) = turnReply {
-                thread = thread ?? conversation.thread(of: said.text, answered: text, locale: said.locale, wakeWords: wakeWords)
+            if case .answered = turnReply {
                 // "Mais 10" is now of the answer, not of the skip before it.
                 dependencies.recentRequest.forget()
             }
@@ -2640,13 +2652,22 @@ public actor SessionCoordinator {
             let steps = await currentTurnHistory().filter { $0.outcome == .success }.compactMap(shortLine)
             outcome = steps.isEmpty ? .notDone : .did(Array(steps.prefix(4)))
         }
-        conversation.note(.init(said: said.text, outcome: outcome, thread: thread), at: now)
+        conversation.note(.init(said: said.text, outcome: outcome, thread: thread), at: now, begun: turnTimesForgotten)
         diagnose("conversation exchanges=\(conversation.exchanges(now: now).count)")
         if case let .clock(_, language)? = thread {
             // The next words may bring a place: its name has to be known before they are judged.
             let places = conversation.clock.places
             Task.detached(priority: .utility) { await places.prepare(language) }
         }
+    }
+
+    /// Whether what this turn told may come from a bank's page or a checkout.
+    private func isAboutMoney() async -> Bool {
+        guard turnReply != nil, let snapshot = currentObservation?.snapshot else { return false }
+        // Only the page is asked about: the step is never run.
+        let flows = await dependencies.gateContextEnrichmentProvider?.enrichment(
+            for: ActionStep(id: UUID(), action: .wait(milliseconds: 0), origin: .fastPath), snapshot: snapshot).sensitiveFlows
+        return flows?.isDisjoint(with: [.banking, .checkout]) == false
     }
 
     /// A step done, with the name of what it acted on in place of a reference that says nothing later.

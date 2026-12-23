@@ -165,7 +165,7 @@ public struct PlannerPromptBuilder: Sendable {
             let outcome = switch exchange.outcome {
             case let .answered(text): "answered " + shown(text, 130)
             case let .asked(text): "asked back " + shown(text, 100)
-            case let .did(steps): "done: " + shortened(steps.map { privacyRedactor.redactText($0).text }.joined(separator: "; "), maxCharacters: 130)
+            case let .did(steps): "done: " + shortened(steps.map { privacyRedactor.redactText($0).text.split(whereSeparator: \.isWhitespace).joined(separator: " ") }.joined(separator: "; "), maxCharacters: 130)
             case .notDone: "not done"
             }
             let line = escapedBlockContent("- user said \(shown(exchange.said, 90)); \(outcome)", stringCache: &cache)

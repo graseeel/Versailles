@@ -85,6 +85,8 @@ public struct WakeActivation: Hashable, Sendable {
     public var measured: MeasuredVoice?
     /// The app showed this utterance as a call and took it back when the name was rewritten.
     public var wasTakenBack = false
+    /// The person went on talking after the name and none of it was written: the request's microphone hears it again.
+    public var isUnfinished = false
 
     public init(source: WakeActivationSource, phrase: String?, request: String?, soundWhileSaid: Bool? = nil) {
         self.source = source

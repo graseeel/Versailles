@@ -87,3 +87,79 @@ private final class LockedFlag: @unchecked Sendable {
     init(_ value: Bool) { stored = value }
     var value: Bool { get { lock.withLock { stored } } set { lock.withLock { stored = newValue } } }
 }
+
+@Suite("The panel's voice for a call whose request nobody wrote yet")
+struct UnwrittenCallVoiceTests {
+    private struct Source: InvocationVoiceControlling {
+        let events: AsyncStream<VoiceEvent>
+        var errors: AsyncStream<VersaillesError> { AsyncStream { $0.finish() } }
+        var level: AsyncStream<Float> { AsyncStream { $0.finish() } }
+        func startListening(locale: String, format: AudioFormat) async throws {}
+        func stopListening() async {}
+    }
+
+    private func heard(_ events: [VoiceEvent]) async -> [VoiceEvent] {
+        let (source, feed) = AsyncStream<VoiceEvent>.makeStream()
+        events.forEach { feed.yield($0) }
+        feed.finish()
+        let names = WakePhraseDetector(settings: WakeSettings(phrases: ["Versailles"], preferredLanguages: ["pt-BR"]))
+        var received: [VoiceEvent] = []
+        let voice = CalledVoice(Source(events: source), origin: .wakePhrase, call: UnwrittenCall(names: names))
+        for await event in voice.events { received.append(event) }
+        return received
+    }
+
+    private func said(_ text: String, final: Bool = true, times: [UInt64]? = nil) -> VoiceEvent {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        return .transcript(Transcript(id: UUID(), text: text, isFinal: final, locale: "pt-BR", startedAt: now, updatedAt: now,
+                                      providerID: "apple", wordTimes: times))
+    }
+
+    private func shown(_ events: [VoiceEvent]) -> [String] {
+        events.map {
+            switch $0 {
+            case .userSpeechStarted: "speaks"
+            case .endpointReached: "end"
+            case let .transcript(words): words.text
+            default: "other"
+            }
+        }
+    }
+
+    @Test func theNameIsNoWordOfTheRequest() async throws {
+        let received = await heard([.userSpeechStarted, said("Versa", final: false), said("Versailles", final: false),
+                                    said("Versailles, abre o", final: false),
+                                    said("Versailles, abre o Chrome.", times: [1, 2, 3, 4, 5]), .endpointReached])
+        #expect(shown(received) == ["speaks", "abre o", "abre o Chrome.", "end"])
+        guard case let .transcript(request) = received[2] else { return }
+        #expect(request.origin == .wakePhrase)
+        #expect(request.wordTimes == [2, 3, 4, 5])
+    }
+
+    /// The same sentence, written in one go by the listening for the name, is no request either.
+    @Test("without a request nothing is said, and the next words are heard as always", arguments: [
+        "Versalhes.", "Versailles, Versailles.", "Versailles recebeu dez milhões de visitantes.", "Lles.", "Hum.",
+    ])
+    func noRequest(words: String) async {
+        let received = await heard([.userSpeechStarted, said(words), .endpointReached,
+                                    .userSpeechStarted, said("abre o Mail"), .endpointReached])
+        #expect(shown(received) == ["speaks", "abre o Mail", "end"])
+    }
+
+    @Test func aNoiseWithNoWordsIsNoRequest() async {
+        #expect(await heard([.userSpeechStarted, .endpointReached]).isEmpty)
+    }
+
+    @Test("the name goes, said once or twice, and nothing else does", arguments: [
+        ("Versailles, abre o Chrome.", "abre o Chrome."), ("Oi, Versailles, abre o Chrome.", "abre o Chrome."),
+        ("Versalhes, Versailles, abre o Chrome.", "abre o Chrome."), ("Versailles, pesquisa Versailles.", "pesquisa Versailles."),
+    ])
+    func onlyTheNameGoes(words: String, request: String) async {
+        #expect(shown(await heard([said(words), .endpointReached])) == ["speaks", request, "end"])
+    }
+
+    @Test func aFinalThatComesAfterTheEndStillCounts() async {
+        #expect(shown(await heard([.userSpeechStarted, .endpointReached, said("Versailles, abre o Chrome.")])) == ["speaks", "abre o Chrome.", "end"])
+        #expect(await heard([.userSpeechStarted, .endpointReached, said("Versailles.")]).isEmpty)
+    }
+}

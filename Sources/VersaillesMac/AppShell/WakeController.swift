@@ -119,6 +119,10 @@ public final class WakeController {
     /// here and by the safety gate (`Transcript.measured`).
     public var measure: (WakeActivation) -> MeasuredVoice? = { _ in nil }
 
+    /// Whether who writes the request hears the call again when the listening for the name wrote only the name. If not, the
+    /// pill waits for the person to speak.
+    public var hearsCallsAgain: () -> Bool = { false }
+
     private let status: WakeStatusModel
     private let environment: Environment
     private let presence: SessionPresence
@@ -475,11 +479,14 @@ public final class WakeController {
             finishRequest(madeRequest: false)
             return false
         }
+        if activation.isUnfinished { activation.isUnfinished = hearsCallsAgain() && environment.tail?.offersACall == true }
         guard open(activation) else {
             ShortcutTrace.log("call refused: the app is busy", level: .warning, category: "wake")
             finishRequest(madeRequest: false)
             return false
         }
+        // Only now: a shortcut pressed meanwhile keeps the app, and hears nothing of the call.
+        if activation.isUnfinished { environment.tail?.hearTheCallAgain() }
         return true
     }
 

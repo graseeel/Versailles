@@ -333,6 +333,9 @@ final class AppComposition {
             }
         }
         controller.measure = { VoiceInTheRoom.measure(inTheWindow: $0) }
+        // Measured: only the local model writes the whole request then. Apple's writes half of it, and half a request done is
+        // worse than one said again.
+        controller.hearsCallsAgain = { [weak self] in self?.model.state.selectedSpeechEngine == .parakeetLocal }
         controller.callHeard = { [weak self] in self?.earlyCall.hear($0) }
         controller.callLevel = { [weak self] in self?.earlyCall.level($0) }
         controller.callEnded = { [weak self] in self?.earlyCall.end() }
@@ -502,7 +505,9 @@ final class AppComposition {
                     CalledVoice(await InvocationVoiceAdapter(pipeline: pipeline),
                                 origin: activation == nil ? .shortcut : .wakePhrase,
                                 soundPlaying: activation == nil ? nil : { @Sendable in CoreAudioPlaybackProbe.anotherProcessIsAudible() },
-                                soundBefore: activation?.soundWhileSaid, measure: { VoiceInTheRoom.measure($0) })
+                                soundBefore: activation?.soundWhileSaid, measure: { VoiceInTheRoom.measure($0) },
+                                call: activation?.isUnfinished != true ? nil
+                                    : UnwrittenCall(names: WakePhraseDetector(settings: .load())))
                 }
                 let watched = voiceTest?.voice?(voice) ?? voice
                 // Called by voice, the person's hands are elsewhere: the pill does not take the keyboard.

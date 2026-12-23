@@ -3,7 +3,7 @@ import Testing
 @testable import VersaillesMac
 import VersaillesCore
 import VersaillesPlatform
-import VersaillesRuntime
+@testable import VersaillesRuntime
 
 @Suite("The panel's voice says the person called")
 struct CalledVoiceTests {
@@ -113,13 +113,13 @@ struct UnwrittenCallVoiceTests {
         func stopListening() async {}
     }
 
-    private func heard(_ events: [VoiceEvent]) async -> [VoiceEvent] {
+    private func heard(_ events: [VoiceEvent], isInTheSound: @escaping @Sendable () -> Bool = { true }) async -> [VoiceEvent] {
         let (source, feed) = AsyncStream<VoiceEvent>.makeStream()
         events.forEach { feed.yield($0) }
         feed.finish()
         let names = WakePhraseDetector(settings: WakeSettings(phrases: ["Versailles"], preferredLanguages: ["pt-BR"]))
         var received: [VoiceEvent] = []
-        let voice = CalledVoice(Source(events: source), origin: .wakePhrase, call: UnwrittenCall(names: names))
+        let voice = CalledVoice(Source(events: source), origin: .wakePhrase, call: UnwrittenCall(names: names, isInTheSound: isInTheSound))
         for await event in voice.events { received.append(event) }
         return received
     }
@@ -139,6 +139,31 @@ struct UnwrittenCallVoiceTests {
             default: "other"
             }
         }
+    }
+
+    /// The name from 1 s to 3 s, and what happens before the request's microphone gives its first sound.
+    @Test("a call whose sound was lost on the way does not swallow the request said next", arguments: [
+        ("nothing", true), ("a hole", false), ("the microphone of the name closed", false), ("a reply", false),
+    ])
+    func lostOnTheWay(meanwhile: String, isThere: Bool) async throws {
+        func sound(_ tenths: UInt64) -> AudioChunk {
+            AudioChunk(format: AudioFormat(sampleRate: 16_000, channelCount: 1, encoding: .pcmInt16), data: Data(count: 3_200),
+                       hostTimeNanos: tenths * 100_000_000)
+        }
+        let tail = MicrophoneTail(now: { 3_200_000_000 })
+        tail.keep(true)
+        tail.opening(.wake)
+        for tenth in UInt64(1)...30 { _ = tail.take(sound(tenth), level: 0.1, from: .wake, keeps: true) }
+        #expect(tail.begin(at: 3_000_000_000, offering: 1_000_000_000))
+        tail.hearTheCallAgain()
+        #expect(!tail.gaveTheCall, "not yet")
+        if meanwhile == "the microphone of the name closed" { tail.closed(.wake) }
+        if meanwhile == "a reply" { tail.assistantSpeaks(true); tail.assistantSpeaks(false) }
+        tail.opening(.request)
+        for tenth in UInt64(isThere ? 31 : 35)...45 { _ = tail.take(sound(tenth), level: 0.1, from: .request, keeps: false) }
+        #expect(tail.gaveTheCall == isThere)
+        let received = await heard([.userSpeechStarted, said("Abre o Safari."), .endpointReached], isInTheSound: { tail.gaveTheCall })
+        #expect(shown(received) == (isThere ? [] : ["speaks", "Abre o Safari.", "end"]))
     }
 
     @Test func theNameIsNoWordOfTheRequest() async throws {

@@ -224,4 +224,23 @@ struct UnwrittenCallTests {
         #expect((call.wordTimes == Array(repeating: 7, count: 5)) == partial.contains(request), "the times are of the same words")
         await listener.shutdown()
     }
+
+    @Test("what the recognizer took back is not done, nor an end it did not keep that nobody may do in doubt", arguments: [
+        (["Versailles, abre o Safari e fecha a aba", "Versailles, abre o Safari"], "Versailles, abre o Safari.", "abre o Safari"),
+        (["Versailles, abre o Safari e lê a página", "Versailles, abre o Safari"], "Versailles, abre o Safari.", "abre o Safari"),
+        (["Versailles, pausa o vídeo e apaga tudo"], "Versailles, pausa o vídeo.", "pausa o vídeo"),
+        (["Versailles, abre o Mail e envia"], "Versailles, abre o Mail.", "abre o Mail"),
+        (["Versailles, abre o Safari e lê a página"], "Versailles, abre o Safari.", "abre o Safari e lê a página"),
+    ])
+    func whatWasTakenBack(partials: [String], final: String, request: String) async throws {
+        let listener = await listening()
+        await hear([(0.6, Self.quiet)] + Self.name + [(0.18, Self.quiet), (1, Self.voice)] + Self.after)
+        #expect(await eventually { recognizer.sessions.value.last?.finished.value == true })
+        let session = try #require(recognizer.sessions.value.last)
+        for partial in partials { session.say(partial, isFinal: false) }
+        session.say(final, isFinal: true)
+        #expect(await eventually { !handler.activations.value.isEmpty })
+        #expect(handler.activations.value.last?.request?.trimmingCharacters(in: .punctuationCharacters) == request)
+        await listener.shutdown()
+    }
 }

@@ -74,7 +74,9 @@ struct VoiceChoices: View {
                 let selected = model.state.selectedSpeechEngine == option.option && !model.state.skippedSteps.contains(.voice)
                 if option.option == .parakeetLocal {
                     let control = model.parakeet
-                    ParakeetCard(status: control.status, attribution: control.service.attribution, size: control.service.size,
+                    let appleVoice = recommendation.options.contains { $0.option == .appleSpeech && $0.isAvailableNow }
+                    ParakeetCard(title: option.title, badge: option.badge, appleVoice: appleVoice, locale: model.state.locale,
+                                 status: control.status, attribution: control.service.attribution, size: control.service.size,
                                  preparing: control.preparing, settings: !onboarding, selected: selected,
                                  download: control.download, cancel: control.preparing ? control.cancelPreparation : control.cancel,
                                  use: { model.perform { try await model.choose(.parakeetLocal) } }, remove: control.remove)

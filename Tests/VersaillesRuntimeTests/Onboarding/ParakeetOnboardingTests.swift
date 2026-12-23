@@ -85,6 +85,41 @@ struct ParakeetOnboardingTests {
         #expect(rec.options.filter(\.isRecommended).map(\.option) == [rec.recommended])
     }
 
+    @Test(arguments: [OnboardingLocale.ptBR, .en])
+    func theChoicesSayWhatEachOneListensWith(locale: OnboardingLocale) throws {
+        let portuguese = locale == .ptBR
+        func option(_ option: SpeechEngineOption, major: Int) throws -> SpeechOptionDescriptor {
+            try #require(SpeechRecommendation.recommend(for: hardware(major: major, minor: 0), locale: locale).options.first { $0.option == option })
+        }
+        #expect(SpeechRecommendation.recommend(for: hardware(), locale: locale).options.map(\.option) == [.appleSpeech, .parakeetLocal, .cloudBYOK])
+        let apple = try option(.appleSpeech, major: 26), both = try option(.parakeetLocal, major: 26)
+        #expect(apple.title == "Apple" && both.title == "Apple + Parakeet")
+        #expect(apple.summary == (portuguese ? "Já vem no Mac: leve e sem chave. Pode baixar o idioma uma vez."
+                                             : "Built into your Mac: light, no key. May download the language once."))
+        #expect(both.summary == OnboardingStrings.bothVoicesBenefit(locale: locale) + " " + OnboardingStrings.bothVoicesCost(locale: locale))
+        #expect(both.summary.contains(portuguese ? "conferem uma à outra" : "check each other"))
+        #expect(both.summary.contains(portuguese ? "1,3 GB" : "1.3 GB"))
+        #expect(both.summary.contains(OnboardingStrings.bothVoicesMemory(locale: locale)))
+
+        // No Apple voice to check it: Parakeet listens alone, under its own name.
+        let alone = try option(.parakeetLocal, major: 15)
+        #expect(alone.title == "Parakeet")
+        #expect(alone.summary.hasPrefix(portuguese ? "Transcrição local no Neural Engine" : "Local transcription on the Neural Engine"))
+        #expect(try option(.cloudBYOK, major: 15).title == (portuguese ? "Nuvem (sua chave)" : "Cloud (your key)"))
+    }
+
+    @Test(arguments: [OnboardingLocale.ptBR, .en], [nil, 632_163_378] as [Int64?])
+    func theReasonUsesTheNamesOfTheChoices(locale: OnboardingLocale, installed: Int64?) {
+        func reason(memoryGB: UInt64 = 16, major: Int = 26) -> String {
+            SpeechRecommendation.recommend(for: hardware(memoryGB: memoryGB, major: major, minor: 0), locale: locale,
+                                           installedParakeetBytes: installed).reason
+        }
+        #expect(reason().contains("“Apple + Parakeet”"))
+        #expect(reason(memoryGB: 8).contains(locale == .ptBR ? "a voz da Apple" : "the Apple voice"))
+        #expect(!reason(major: 15).contains("Apple + Parakeet"))
+        for text in [reason(), reason(memoryGB: 8), reason(major: 15)] { #expect(!text.contains("Apple Speech")) }
+    }
+
     @Test func parakeetRecommendationReflectsMeasuredInstalledModelSize() {
         let installed: Int64 = 632_163_378
         let rec = SpeechRecommendation.recommend(

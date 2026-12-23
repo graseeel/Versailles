@@ -51,7 +51,9 @@ public enum VoiceProblem: Error, Hashable, Sendable {
     }
 
     /// What the person reads: the problem and what to do, in one or two short sentences.
-    public func message(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+    /// `appleVoice`: this macOS has the Apple voice, and the choice that needs the model is called "Apple + Parakeet".
+    public func message(preferredLanguages: [String] = Locale.preferredLanguages,
+                        appleVoice: Bool = SpeechRecommendation.appleVoiceIsHere) -> String {
         let portuguese = SpokenMessages.isPortuguese(preferredLanguages)
         let locale: OnboardingLocale = portuguese ? .ptBR : .en
         switch self {
@@ -80,6 +82,10 @@ public enum VoiceProblem: Error, Hashable, Sendable {
             return portuguese
                 ? "Não consegui baixar o modelo da Apple para \(language). Confira a internet e escolha a voz de novo em Ajustes."
                 : "Could not download the Apple model for \(language). Check your connection and pick the voice again in Settings."
+        case .parakeetNotReady where appleVoice:
+            return portuguese
+                ? "“Apple + Parakeet” precisa do modelo Parakeet. Baixe-o em Ajustes ou escolha outra voz."
+                : "“Apple + Parakeet” needs the Parakeet model. Download it in Settings or pick another voice."
         case .parakeetNotReady:
             return portuguese
                 ? "O modelo Parakeet não está pronto neste Mac. Baixe-o em Ajustes ou escolha outra voz."

@@ -315,6 +315,12 @@ public actor VoicePipeline {
         await tearDownListening(cancelSession: true)
     }
 
+    /// ``stop()``, with the microphone going on a moment for `next`.
+    public func stop(leavingItFor next: MicrophoneHandover) async {
+        await stopSpeaking()
+        await tearDownListening(cancelSession: true, leavingItFor: next)
+    }
+
     /// Cancels speech and listening; equivalent to `stop()`.
     public func cancel() async {
         await stopSpeaking()
@@ -761,7 +767,7 @@ public actor VoicePipeline {
         errorsContinuation.yield(Self.wrapError(error))
     }
 
-    private func tearDownListening(cancelSession: Bool) async {
+    private func tearDownListening(cancelSession: Bool, leavingItFor next: MicrophoneHandover? = nil) async {
         listenGeneration &+= 1
         // Release the in-flight start slot so a new start() immediately after
         // stop() is not silently dropped while an aborted start() is still
@@ -779,7 +785,11 @@ public actor VoicePipeline {
         oldListenTask?.cancel()
         oldLevelTask?.cancel()
         if wasListening {
-            await dependencies.audioInput.stop()
+            if let next, let shared = dependencies.audioInput as? any HandsOverAudioInput {
+                await shared.stop(leavingItFor: next)
+            } else {
+                await dependencies.audioInput.stop()
+            }
         }
         if cancelSession, let oldSession {
             await oldSession.cancel()

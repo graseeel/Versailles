@@ -208,7 +208,7 @@ struct MicrophoneTailTests {
         time.value = moment(1_500)
         tail.endAtTheRelease()
         tail.opening(.request)
-        #expect(samples(request(2_000, 2_080)) == all(850, 1_500))
+        #expect(samples(request(2_000, 2_080)) == all(850, 1_750), "with the end of the last word")
         // Ready in time: whoever listens stops by itself, and nothing is left for the next one.
         tail.endAtTheRelease()
         tail.opening(.wake)

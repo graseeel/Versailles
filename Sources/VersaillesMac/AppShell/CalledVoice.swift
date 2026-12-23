@@ -66,6 +66,12 @@ public struct CalledVoice: InvocationVoiceControlling {
         await sound?.stop()
         await base.stopListening()
     }
+
+    public func stopListeningAfterTheRequest() async {
+        await sound?.stop()
+        await base.stopListeningAfterTheRequest()
+    }
+
     public func setManualEndpointing(_ manual: Bool) async { await base.setManualEndpointing(manual) }
     public func finishUtterance() async { await base.finishUtterance() }
 }

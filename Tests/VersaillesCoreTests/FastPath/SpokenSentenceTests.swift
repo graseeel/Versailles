@@ -20,4 +20,16 @@ struct SpokenSentenceTests {
     func goingOn(_ text: String) {
         #expect(!SpokenSentence.isComplete(text))
     }
+
+    @Test("what is short but whole keeps nobody waiting", arguments: [
+        "Fecha essa", "Abre esse", "Lê esse", "Pode apagar esta", "Clica no A", "Seleciona a opção A", "Por quê?", "What is this for?", "Manda", "Envia",
+    ])
+    func shortButWhole(_ text: String) {
+        #expect(!SpokenSentence.stopsInTheMiddle(text))
+    }
+
+    @Test(arguments: ["Vai pro", "Go to the", "Vai pro meio do", "Abre", "Vai pra essa", "Abre a", "Manda um e-mail para"])
+    func cutShort(_ text: String) {
+        #expect(SpokenSentence.stopsInTheMiddle(text))
+    }
 }

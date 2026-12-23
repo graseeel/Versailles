@@ -26,7 +26,8 @@ struct PlayByName: Equatable {
 
     static func read(_ transcript: Transcript, front: AppRef?, windowTitle: String? = nil) -> PlayByName? {
         guard OrdinalReference.parse(transcript.text) == nil,
-              JevOnlyClauses.split(transcript.text).count == 1 else { return nil }
+              JevOnlyClauses.split(transcript.text).count == 1,
+              PlaybackRequest.orderAfterPlaying(transcript.text) == nil else { return nil }
         let words = transcript.text.split(whereSeparator: \.isWhitespace)
             .map { String($0).trimmingCharacters(in: CharacterSet(charactersIn: ".,;:!?\"")) }
             .filter { !$0.isEmpty }

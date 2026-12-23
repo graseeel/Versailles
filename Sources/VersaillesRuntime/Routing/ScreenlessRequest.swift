@@ -234,11 +234,14 @@ extension TurnRouterEngine: ScreenlessRouting {
         if decision.route == .local {
             guard let intent = decision.intent, decision.actions.isEmpty else { return !decision.actions.isEmpty }
             // As `screenIntentDecision` asks it.
-            guard case let .actions(actions) = ScreenIntentResolver().resolve(
+            switch ScreenIntentResolver().resolve(
                 intent, on: snapshot, audioPlaying: context.audioPlaying,
                 namesWhatIsHeard: fastPath.namesWhatIsHeard(transcript),
-                namesTheMedia: fastPath.namesTheMedia(transcript)) else { return false }
-            return !actions.isEmpty
+                namesTheMedia: fastPath.namesTheMedia(transcript)) {
+            case let .actions(actions): return !actions.isEmpty
+            case .noCaptions: return true
+            default: return false
+            }
         }
         guard [.planner, .decision].contains(decision.route), decision.actions.isEmpty else { return false }
         if localScreenSteps(transcript, on: snapshot, generation: nil) != nil { return true }
@@ -301,11 +304,14 @@ extension TurnRouterEngine: ScreenlessRouting {
               let intent = decision.intent, ScreenlessRequest.namesAControl(intent) else { return false }
         if let need = PlayerControls.need(of: transcript), PlayerControls.isMissing(need, in: snapshot) { return false }
         // As `screenIntentDecision` asks it.
-        guard case let .actions(actions) = ScreenIntentResolver().resolve(
+        switch ScreenIntentResolver().resolve(
             intent, on: snapshot, audioPlaying: context.audioPlaying,
             namesWhatIsHeard: fastPath.namesWhatIsHeard(transcript),
-            namesTheMedia: fastPath.namesTheMedia(transcript)) else { return false }
-        return ScreenlessRequest.settles(intent, by: actions, on: snapshot)
+            namesTheMedia: fastPath.namesTheMedia(transcript)) {
+        case let .actions(actions): return ScreenlessRequest.settles(intent, by: actions, on: snapshot)
+        case .noCaptions: return true
+        default: return false
+        }
     }
 
     /// Whether the screen has the one field `transcript` asks to type into.

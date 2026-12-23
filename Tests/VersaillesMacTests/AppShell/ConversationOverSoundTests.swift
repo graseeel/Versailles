@@ -27,6 +27,11 @@ struct ConversationOverSoundTests {
         private(set) var turns: [Transcript] = []
         private(set) var drafts: [String] = []
         func runTurn(transcript: Transcript) async { turns.append(transcript) }
+        /// A session with no player on the screen.
+        func runSubmittedTurn(transcript: Transcript) async -> InvocationTurnEnding {
+            await runTurn(transcript: transcript)
+            return FastPathEngine().playerRequest(transcript) == nil ? .finished : .ignored
+        }
         func speculate(partial: Transcript) async { drafts.append(partial.text) }
         func interrupt() async {}
     }
@@ -313,6 +318,17 @@ struct ConversationOverSoundTests {
         try? await Task.sleep(for: .milliseconds(120))
         #expect(f.model.announcement == before, "once in a conversation")
         #expect(await f.coordinator.turns.isEmpty)
+        await f.controller.shutdown()
+    }
+
+    @Test("words for a player that is not on the screen earn the same hint", arguments: ["pula 10", "vai pro meio", "pula pro final"])
+    func theHintWithoutAPlayer(words: String) async {
+        let f = Fixture(plays: true)
+        f.controller.open()
+        f.say(words)
+        await waitWhile { f.model.announcement != Self.hint }
+        #expect(await f.coordinator.turns.map(\.text) == [words])
+        #expect(f.model.phase == .listening)
         await f.controller.shutdown()
     }
 

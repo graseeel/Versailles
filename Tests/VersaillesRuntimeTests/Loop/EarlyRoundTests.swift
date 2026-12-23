@@ -13,8 +13,10 @@ private func button(_ id: String, _ label: String) -> ScreenElement {
 }
 
 /// The screens of "abre os detalhes e confirma": the button, then what it brings, then something more.
-private let first = [button("a", "Detalhes")]
-private let second = [button("a", "Detalhes"), button("b", "Confirmar")]
+private let details = ScreenElement(id: ElementID(rawValue: "a"), role: .link, rawRole: "AXLink", label: "Detalhes",
+                                    frame: Rect(x: 100, y: 100, width: 120, height: 24), isEnabled: true, actions: ["AXPress"])
+private let first = [details]
+private let second = [details, button("b", "Confirmar")]
 private let third = [button("c", "Aviso"), button("b", "Confirmar")]
 
 @Suite("The next round asked for before the screen settles", .timeLimit(.minutes(2)))
@@ -143,6 +145,46 @@ struct EarlyRoundTests {
         #expect(session.early.isEmpty, "\(session.early)")
     }
 
+    // MARK: - A request to play: the sound has a moment to start after each click
+
+    @Test("a click that plays nothing: the model was asked meanwhile, and its answer waits for the sound", arguments: [
+        "abre os detalhes e toca o clipe que aparecer", "open the details and play the clip that shows up",
+    ])
+    func askedWhileTheSoundIsWaitedFor(request: String) async throws {
+        let session = makeSession(["click @a\n", "click @b\ndone\n", "done\n"], sound: SwitchedSound())
+        let clicked = ContinuousClock.now
+        await session.observer.onWait { early in
+            early(.screen(reading(second, 2)))
+            #expect(await waitUntil { session.writer.answered == 2 }, "asked, and answered, during the wait")
+            return reading(second, 3)
+        }
+        let turn = Task { await session.run(request) }
+        #expect(await waitUntil { session.early.first != nil })
+        #expect(clicked.duration(to: .now) >= PlaybackRequest.clickWait, "nothing of it is read before the wait is over")
+        await turn.value
+        #expect(session.early.first?.contains("used=yes") == true, "\(session.early)")
+    }
+
+    @Test("a click that plays: the answer asked for meanwhile is thrown away", arguments: [
+        "abre os detalhes e toca o clipe que aparecer", "open the details and play the clip that shows up",
+    ])
+    func thrownAwayWhenItPlays(request: String) async throws {
+        let sound = SwitchedSound()
+        let session = makeSession(["click @a\n", "click @b\ndone\n"], sound: sound)
+        await session.observer.onWait { early in
+            early(.screen(reading(second, 2)))
+            #expect(await waitUntil { session.writer.answered == 2 })
+            // Only once the answer is there to act.
+            Task { try? await Task.sleep(for: .milliseconds(300)); await sound.start() }
+            return reading(second, 3)
+        }
+        await session.run(request)
+        #expect(session.writer.requests.count == 2)
+        #expect(await session.executor.executedSteps.count == 1, "no step of the early answer ran")
+        #expect(session.early == ["early round=1 used=no reason=turnEnded savedMs=0 wastedCalls=1"])
+        #expect(await session.overlay.states.filter { $0.0 == .error }.isEmpty)
+    }
+
     // MARK: - What makes the answer usable
 
     @Test("the picture: other bytes of the same screen will do; one more or less, or another page, will not")
@@ -198,13 +240,13 @@ struct EarlyRoundTests {
         let log: RetestLogLines
         var early: [String] { log.lines.filter { $0.hasPrefix("early ") } }
 
-        func run() async {
-            await coordinator.runTurn(transcript: kit.spoken("abre os detalhes e organiza o que aparecer", final: true))
+        func run(_ request: String = "abre os detalhes e organiza o que aparecer") async {
+            await coordinator.runTurn(transcript: kit.spoken(request, final: true))
             await coordinator.stop()
         }
     }
 
-    private func makeSession(_ answers: [String?]) -> Session {
+    private func makeSession(_ answers: [String?], sound: SwitchedSound? = nil) -> Session {
         let writer = ScriptedWriter(answers), executor = FakeStepExecutor(), overlay = LoopFakeOverlay()
         let observer = ScriptedWait(), log = RetestLogLines()
         var engine = TurnRouterEngine(generator: writer)
@@ -216,12 +258,19 @@ struct EarlyRoundTests {
             dependencies: SessionCoordinator.Dependencies(
                 router: engine, gate: FakeStepGate(), executor: executor, observer: observer, voice: FakeVoiceIO(),
                 overlay: overlay, journal: ActionJournal(), eventBus: EventBus(), userActivity: activity,
-                diagnostics: log.append),
+                diagnostics: log.append, mediaPlayback: sound),
             configuration: SessionCoordinatorConfiguration(interruptedDisplayDuration: .milliseconds(20),
                                                            reopenListeningOnAsk: false))
         return Session(coordinator: coordinator, observer: observer, writer: writer, executor: executor, overlay: overlay,
                        log: log)
     }
+}
+
+private actor SwitchedSound: MediaPlaybackProbing {
+    private var isPlaying = false
+    func start() { isPlaying = true }
+    func isAudioPlaying() async -> Bool? { isPlaying }
+    func isAnySoundPlaying() async -> Bool? { isPlaying }
 }
 
 private func reading(_ elements: [ScreenElement], _ generation: UInt64) -> ScreenObservation {

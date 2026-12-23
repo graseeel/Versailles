@@ -102,6 +102,8 @@ public actor WakeListener {
     private var consumeTask: Task<Void, Never>?
     private var recognitionGeneration = 0
     private var recognition: Recognition?
+    /// `heardUntil` of the recognizer before this one.
+    private var heardBefore: UInt64 = 0
     private var tickTask: Task<Void, Never>?
     private var started = false
     private var reportedState = WakeListeningState.disabled
@@ -256,6 +258,8 @@ public actor WakeListener {
                 await startRecognizer(with: preRoll.last(quietBeforeVoice()))
             case .startRecognizerFrom(let moment):
                 await startRecognizer(with: preRoll.last((frameHeardAt ?? clock.now) - moment + Self.beforeRise))
+                // What was read before is heard, even if nothing more is written.
+                if recognition?.heardUntil == 0 { recognition?.heardUntil = heardBefore }
             case .finishRecognizer:
                 await finishRecognizer()
             case .cancelRecognizer:
@@ -610,6 +614,7 @@ public actor WakeListener {
     private func cancelRecognizer() async {
         guard let current = recognition else { return }
         recognition = nil
+        heardBefore = current.heardUntil
         recognitionGeneration += 1
         if machine.state != .busy { tail?.letGo() }
         current.transcriptTask?.cancel()

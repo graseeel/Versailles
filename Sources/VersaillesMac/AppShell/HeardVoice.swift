@@ -50,7 +50,10 @@ public struct HeardVoice: InvocationVoiceControlling {
                                startedAt: now, updatedAt: now, providerID: "apple-speech", origin: .openMicrophone,
                                soundWhileSaid: soundPlaying != false)
         let decision = fastPath.evaluate(transcript: heard, sessionOpen: true, snapshot: nil, lastActionLine: lastActionLine)
-        guard soundPlaying == false else { return decision.onlyMovesTheScreen(saying: request, after: lastActionLine) }
+        guard soundPlaying == false else {
+            // "Vai pro meio", "pula 10": the session drops them when the screen has no player.
+            return decision.onlyMovesTheScreen(saying: request, after: lastActionLine) || fastPath.playerRequest(heard) != nil
+        }
         return OpenMicrophoneFilter.isForTheAssistant(request, route: decision.route)
     }
 
@@ -77,7 +80,7 @@ public struct HeardVoice: InvocationVoiceControlling {
                                startedAt: now, updatedAt: now, providerID: "apple-speech", origin: .openMicrophone)
         let decision = fastPath.evaluate(transcript: heard, sessionOpen: true, snapshot: nil, lastActionLine: lastActionLine)
         let isWholeCommand = decision.route == .local && !decision.stop && decision.clarification == nil && decision.remainder == nil
-        guard isWholeCommand || CalledByName.opensWithAnOrder(request) else { return nil }
+        guard isWholeCommand || CalledByName.opensWithAnOrder(request) || fastPath.playerRequest(heard) != nil else { return nil }
         return SpokenMessages.isPortuguese(preferredLanguages)
             ? "Com som tocando, diga \(name) antes" : "While sound is playing, say \(name) first"
     }

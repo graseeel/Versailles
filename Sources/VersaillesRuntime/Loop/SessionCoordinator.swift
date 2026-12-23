@@ -306,6 +306,8 @@ public actor SessionCoordinator {
     private var lastClickPoint: Point?
     /// What this turn's request is, when the grammar closes it on the screen, and the line it leaves (`FollowUpRequest`).
     private var turnIntent: ScreenIntent?
+    /// The request is about the media, for `RecentRequest.wasMedia`.
+    private var turnIsMedia = false
     private var turnFollowUpLine: String?
     /// Where the media was when this turn was routed, if better known than by the bar.
     private var turnMediaPosition: Int?
@@ -1857,6 +1859,33 @@ public actor SessionCoordinator {
         return glance
     }
 
+    /// Whether the screen may make `asked` a request about its player; and the controls in front, when the player's bar is
+    /// among them and nothing else has to be read. A place that a page has too ("vai pro final") is the media's only right
+    /// after another request about the media, or in full screen: a page inside a window moves as fast as ever.
+    private func readForAPlayer(_ asked: PlayerRequest?, followsMedia: Bool) async -> (mayBe: Bool, update: ObservationUpdate?) {
+        guard let asked else { return (false, nil) }
+        guard let router = dependencies.router as? any ScreenlessRouting else { return (true, nil) }
+        let needsFullScreen = asked.needsUse && !followsMedia
+        if needsFullScreen, let glance = await dependencies.observer.glance(), PlayerControls.isAPageInAWindow(glance.snapshot) {
+            return (false, nil)
+        }
+        guard let read = await dependencies.observer.controls() else { return (true, nil) }
+        if needsFullScreen, PlayerControls.isAPageInAWindow(read.snapshot) { return (false, nil) }
+        guard PlayerControls.presence(in: read.snapshot) == .player,
+              !needsFullScreen || PlayerControls.fillsTheWindow(read.snapshot),
+              router.settles(asked.whole, on: read.snapshot, context: RoutingContext(sessionOpen: true)) else { return (true, nil) }
+        endVerification()
+        return (true, read)
+    }
+
+    /// The request goes on as `transcript`: what is judged, remembered and answered from here on is that.
+    private func readRequest(as transcript: Transcript, generation: UInt64) {
+        guard activeTurnGeneration == generation else { return }
+        currentRequestText = transcript.text
+        turnRequest = (transcript, generation)
+        noteWhatIsAsked(transcript)
+    }
+
     /// The player's button or bar, or a tab by its title: the controls in front are read first, and used when the one
     /// asked for is clearly among them (`ScreenlessRouting.settles`). Then, and for an item by its place, the whole tree with
     /// no picture, used when no model has to be asked. Nil: the screen is read whole, as usual.
@@ -2037,6 +2066,7 @@ public actor SessionCoordinator {
         if createdItemApplication == nil, continuedQuestion == nil, let router = dependencies.router as? any ScreenlessRouting {
             let context = RoutingContext(history: await currentTurnHistory(), sessionOpen: true)
             needsWholeScreen = router.screenNeed(transcript, context: context) == .wholeScreen
+                && FastPathEngine().playerRequest(transcript) == nil
         } else {
             needsWholeScreen = true
         }
@@ -2216,6 +2246,11 @@ public actor SessionCoordinator {
             return
         }
 
+        // "Vai pro meio", "pula 10": about the media only if a player is there, which the screen says.
+        let asked = createdItemApplication == nil && turnConversation == nil ? FastPathEngine().playerRequest(transcript) : nil
+        let asSaid = transcript
+        var transcript = transcript
+
         await transition(to: .thinking, detail: nil, expectedGeneration: generation)
         // Logged from here, not from the main thread that logs "session state=thinking": the two apart show a busy
         // main thread (field test 1.6, 21/12/2026: 3.0 s from the Enter to "thinking").
@@ -2226,7 +2261,16 @@ public actor SessionCoordinator {
 
             // Ensure we have a current observation before routing.
             let initialObservation: ObservationUpdate
-            if createdItemApplication == nil, turnConversation == nil,
+            let followsMedia = dependencies.recentRequest.wasMedia(now: timeSource.now())
+            let (mayBeAPlayers, playersControls) = await readForAPlayer(asked, followsMedia: followsMedia)
+            if let read = playersControls {
+                try Task.checkCancellation()
+                initialObservation = read
+                currentObservation = read
+                observationIsPartial = true
+                observationIsControls = true
+                await emitTiming(stage: .snapshotUpdated, detail: "controls")
+            } else if !mayBeAPlayers, createdItemApplication == nil, turnConversation == nil,
                let glance = await glanceForNewRequest(transcript) {
                 try Task.checkCancellation()
                 initialObservation = glance.update
@@ -2235,7 +2279,7 @@ public actor SessionCoordinator {
                 observationIsGlance = true
                 observationIsUnanswered = glance.isUnanswered
                 await emitTiming(stage: .snapshotUpdated, detail: "glance")
-            } else if createdItemApplication == nil, turnConversation == nil,
+            } else if !mayBeAPlayers, createdItemApplication == nil, turnConversation == nil,
                       let read = await screenWithoutPicture(transcript) {
                 try Task.checkCancellation()
                 initialObservation = read.update
@@ -2292,6 +2336,32 @@ public actor SessionCoordinator {
             // them back and the screen is read again, before anyone decides on it.
             var routingObservation = initialObservation
             var route = preparedRoute
+            // A picture has the shape of a video too: the words are the media's for good once its controls show up.
+            var isAGuess = false
+            if let asked, mayBeAPlayers {
+                let presence = PlayerControls.presence(in: initialObservation.snapshot)
+                if presence != .none, !asked.needsUse || followsMedia || PlayerControls.fillsTheWindow(initialObservation.snapshot) {
+                    diagnose("words of a player read whole; player=\(presence == .player ? "yes" : "maybe")")
+                    isAGuess = presence == .shapeOfOne
+                    transcript = asked.whole
+                    readRequest(as: transcript, generation: generation)
+                    // Drafted from the words as they were said.
+                    route = nil
+                    await dependencies.router.cancelSpeculation()
+                    try Task.checkCancellation()
+                } else if !asSaid.isDeliberate, asSaid.soundWhileSaid != false, asSaid.measured == nil,
+                          !(asked.needsUse && scrollsByItself(asSaid)) {
+                    // They passed the open microphone over this Mac's sound only as words for a player, and nobody measured
+                    // that a person said them. "Vai pro final" that the grammar scrolls by itself passes as any scroll does.
+                    diagnose("set aside reason=noPlayer")
+                    await dependencies.router.cancelSpeculation()
+                    launchDetachedTeardownIfActive(generation: generation)
+                    guard canContinueGeneration(generation) else { return }
+                    await emitTiming(stage: .turnFinished, turnID: turnID, detail: "ignored")
+                    await transition(to: .idle, detail: nil, expectedGeneration: generation)
+                    return
+                }
+            }
             turnIsAboutPlayer = PlayerControls.need(of: transcript) != nil
             if let need = PlayerControls.need(of: transcript),
                PlayerControls.isMissing(need, in: initialObservation.snapshot),
@@ -2340,7 +2410,20 @@ public actor SessionCoordinator {
                     route = nil
                     await dependencies.router.cancelSpeculation()
                 }
-                if need.isPosition, PlayerControls.isMissing(need, in: routingObservation.snapshot) {
+                if case .captions = need, revealed, PlayerControls.presence(in: routingObservation.snapshot) == .player,
+                   PlayerControls.isMissing(need, in: routingObservation.snapshot) {
+                    // The controls are up and none is the captions': the model looks for it, once.
+                    await dependencies.router.cancelSpeculation()
+                    await handOffToPlanner(transcript: transcript, turnDeadline: turnDeadline, executedSteps: &executedSteps,
+                                           generation: generation, onlyAnswer: SpokenMessages.captionsButtonNotFound())
+                    return
+                }
+                if isAGuess, need.isPosition, PlayerControls.isMissing(need, in: routingObservation.snapshot) {
+                    // A picture after all: the words are what they were.
+                    transcript = asSaid
+                    readRequest(as: transcript, generation: generation)
+                    turnIsAboutPlayer = false
+                } else if need.isPosition, PlayerControls.isMissing(need, in: routingObservation.snapshot) {
                     // No bar to click on: the planner looks and acts; a decision among what is there is a guess.
                     await dependencies.router.cancelSpeculation()
                     await handOffToPlanner(transcript: transcript, turnDeadline: turnDeadline,
@@ -2983,6 +3066,8 @@ public actor SessionCoordinator {
         turnDeadline: ContinuousClock.Instant,
         executedSteps: inout Int,
         mayReplanAfterFailure: Bool,
+        // The model answers once; when that does not finish the request, this is what the person is told.
+        onlyAnswer: String? = nil,
         generation: UInt64
     ) async {
         var iteration = 0
@@ -3043,6 +3128,13 @@ public actor SessionCoordinator {
         let soundBefore = PlaybackRequest.mightAsk(transcript.text)
             ? await dependencies.mediaPlayback?.isAudioPlaying() : nil
         let screenBefore = currentObservation?.snapshot
+        let stepsBefore = executedSteps
+        // A click of this request landed on something that may start the media.
+        var actedOnThePage = false
+        // "Toca Queen e abre o Notas": the sound does not end this one, and one click left over from before it is forgiven.
+        let restAfterPlaying = soundBefore == false ? PlaybackRequest.orderAfterPlaying(transcript.text) : nil
+        let soundIsAllItAsks = PlaybackRequest.asksOnlyToPlay(transcript.text)
+        var forgaveAClick = false
         var playbackRounds = 0
         var opened: [Action] = []
         /// The last step that acted; a wait does not count.
@@ -3053,9 +3145,7 @@ public actor SessionCoordinator {
         // The screen before the last page was opened, and whether its results were already waited for.
         var screenBeforeOpening: AccessibilitySnapshot?
         var resultsAwaited = false
-        // Answers in a row that only waited: with the screen unchanged, and at all.
-        var idleWaitAnswers = 0
-        var waitOnlyAnswers = 0
+        var waits = WaitingAnswers(request: transcript.text)
 
         while let stream = currentStream, !Task.isCancelled, activeTurnGeneration == generation {
             if timeSource.now() >= turnDeadline {
@@ -3078,7 +3168,9 @@ public actor SessionCoordinator {
             var screenChangedSinceAnswer = false
             var waitedThisAnswer = false
             var actedThisAnswer = false
+            var clickedThePage = false
             let screenWhenAnswered = currentObservation?.snapshot
+            waits.see(screenWhenAnswered)
             // Read ahead only where the next round can be asked for early.
             let answer = asksAhead ? PlannerAnswerAhead(stream) : nil
             var stepsTaken = 0
@@ -3334,6 +3426,15 @@ public actor SessionCoordinator {
                             resultsAwaited = false
                         }
                         let doneBefore = executedSteps
+                        // Silent before a request to play: from the first step that acts on, sound is the proof that it is done.
+                        let asksToPlay = soundBefore == false && step.origin == .planner
+                            && PlaybackRequest.asks(transcript.text, opened: opened)
+                        let waitsForSound = asksToPlay && soundIsAllItAsks
+                        if waitsForSound, actedOnThePage, await dependencies.mediaPlayback?.isAudioPlaying() == true {
+                            await finishPlaying(round: iteration, generation: generation)
+                            return
+                        }
+                        let mayStartTheMedia = mayStartTheMedia(step.action)
                         // A local step of a compound request came from no prompt at all: no screen text
                         // went into it, exactly as for the same step on the `.local` route.
                         let flow = await runSingleStep(
@@ -3344,7 +3445,9 @@ public actor SessionCoordinator {
                             // A draft read the earlier screen, whatever this one carries.
                             screenTextInPrompt: step.origin == .fastPath ? false : streamScreenTextInPrompt || isDraftStep,
                             next: answer.flatMap { answer in
-                                mayAskAhead(after: step, continueCalls: continueCalls) ? NextRoundAhead(
+                                // After a click of a request to play, the answer is held until the wait for the sound is over,
+                                // and dropped with the request if it plays.
+                                mayAskAhead(after: step, continueCalls: continueCalls) && onlyAnswer == nil ? NextRoundAhead(
                                     transcript: transcript, step: step, round: iteration + 1,
                                     executedSteps: doneBefore + 1, turnDeadline: turnDeadline, generation: generation,
                                     answer: answer, taken: stepsTaken
@@ -3374,6 +3477,18 @@ public actor SessionCoordinator {
                                     changedScreen: lastStepChangedScreen, round: iteration, byModel: step.origin != .fastPath
                                 ))
                                 actedThisAnswer = true
+                            }
+                            if asksToPlay, mayStartTheMedia {
+                                actedOnThePage = true
+                                clickedThePage = true
+                                if waitsForSound, await playbackStarted(
+                                    soundBefore: false, screenBefore: screenBefore, acted: true, turnDeadline: turnDeadline,
+                                    generation: generation, wait: PlaybackRequest.clickWait
+                                ) {
+                                    await finishPlaying(round: iteration, generation: generation)
+                                    return
+                                }
+                                guard canContinueGeneration(generation) else { return }
                             }
                             if let turnSkip, step.origin != .fastPath,
                                turnSkip.isDone(on: currentObservation?.snapshot, at: timeSource.now()) {
@@ -3405,6 +3520,29 @@ public actor SessionCoordinator {
                             launchDetachedTeardownIfActive(generation: generation)
                             return
                         case let .failure(reason, userMessage, _, refused):
+                            // The click before this one may have been the one: a page that opens takes away what was planned on it.
+                            if waitsForSound, actedOnThePage, await playbackStarted(
+                                soundBefore: false, screenBefore: screenBefore, acted: true, turnDeadline: turnDeadline,
+                                generation: generation, wait: PlaybackRequest.clickWait
+                            ) {
+                                await finishPlaying(round: iteration, generation: generation)
+                                return
+                            }
+                            if let restAfterPlaying, asksToPlay, clickedThePage, !forgaveAClick, !refused,
+                               PlaybackRequest.isAClick(step.action), await playbackStarted(
+                                   soundBefore: false, screenBefore: screenBefore, acted: true, turnDeadline: turnDeadline,
+                                   generation: generation, wait: PlaybackRequest.clickWait
+                               ) {
+                                // Not a failure to tell: the media opened over what this click was planned on. On to the rest.
+                                diagnose("planner round=\(iteration) it plays; on to the rest of the request")
+                                forgaveAClick = true
+                                pendingFailureReplanReason = reason
+                                pendingPlannerNote = PlannerRoundPolicy.joinedNotes(
+                                    pendingPlannerNote, PlaybackRequest.playsNote(rest: restAfterPlaying))
+                                shouldReplan = true
+                                break
+                            }
+                            guard canContinueGeneration(generation) else { return }
                             if wroteLongText, !refused {
                                 // The text asked for is already on the screen. A new round would plan the
                                 // request again from the start and write it a second time (5.0): end here,
@@ -3625,7 +3763,7 @@ public actor SessionCoordinator {
             if sawTerminal, let cannotReason {
                 launchDetachedTeardownIfActive(generation: generation)
                 // A step refused on the way is the more specific reason.
-                await presentFailure(untoldRefusal ?? cannotReason, generation: generation)
+                await presentFailure(untoldRefusal ?? onlyAnswer ?? cannotReason, generation: generation)
                 guard canContinueGeneration(generation) else { return }
                 await emitTiming(stage: .turnFinished, detail: "cannot")
                 await transition(to: .idle, detail: nil, expectedGeneration: generation)
@@ -3650,10 +3788,23 @@ public actor SessionCoordinator {
                 return
             }
 
+            // The one answer of a request that gets only one: a question or an answer to the person ended above.
+            if let onlyAnswer, !sawTerminal || cannotReason != nil || executedSteps == stepsBefore || unrecoveredFailure != nil {
+                diagnose("planner had one answer and did not finish; told the person")
+                launchDetachedTeardownIfActive(generation: generation)
+                await presentFailure(untoldRefusal ?? onlyAnswer, generation: generation)
+                guard canContinueGeneration(generation) else { return }
+                await emitTiming(stage: .turnFinished, detail: "failed")
+                await transition(to: .idle, detail: nil, expectedGeneration: generation)
+                return
+            }
+
             if sawTerminal, let soundBefore, untoldRefusal == nil, unrecoveredFailure == nil,
                PlaybackRequest.asks(transcript.text, opened: opened) {
                 // The first `done` right after only opening a search is wrong on its face: on to the results.
+                // Not when what was opened came after the playing: "toca Queen e abre o Notas".
                 let looking = playbackRounds == 0 && PlaybackRequest.onlyLooked(lastActed)
+                    && !(restAfterPlaying != nil && actedOnThePage)
                 var playing = false
                 if !looking {
                     playing = await playbackStarted(
@@ -3729,18 +3880,15 @@ public actor SessionCoordinator {
                 return
             }
 
-            // Waiting and waiting is no plan: three answers of waits only on a screen that stays as it is, or
-            // six on one that only ticks, end the turn and say so.
+            // Waiting and waiting is no plan (`WaitingAnswers`): the turn ends and says so.
+            var waitedEnough = false
             if waitedThisAnswer, !actedThisAnswer {
-                waitOnlyAnswers += 1
-                idleWaitAnswers = currentObservation?.snapshot.elements == screenWhenAnswered?.elements
-                    ? idleWaitAnswers + 1 : 0
+                waitedEnough = waits.waited(before: screenWhenAnswered, after: currentObservation?.snapshot)
             } else {
-                waitOnlyAnswers = 0
-                idleWaitAnswers = 0
+                waits.acted()
             }
-            if idleWaitAnswers >= 3 || waitOnlyAnswers >= 6 {
-                diagnose("planner round=\(iteration) only waits answers=\(waitOnlyAnswers); turn stopped")
+            if waitedEnough {
+                diagnose("planner round=\(iteration) only waits answers=\(waits.inARow); turn stopped")
                 launchDetachedTeardownIfActive(generation: generation)
                 let asked = soundBefore != nil && PlaybackRequest.asks(transcript.text, opened: opened)
                 await presentFailure(
@@ -3876,23 +4024,55 @@ public actor SessionCoordinator {
     }
 
     /// Reads the screen until the results of the page opened for `url` are there and stop growing between two
-    /// readings, or `PlaybackRequest.pageWait` passes.
+    /// readings, whether or not they hold the words searched (`PlaybackRequest.newList`), or `PlaybackRequest.pageWait` passes.
     private func awaitResults(
         of url: URL, before: AccessibilitySnapshot?, turnDeadline: ContinuousClock.Instant, generation: UInt64
     ) async {
         let ceiling = min(turnDeadline, timeSource.now().advanced(by: PlaybackRequest.pageWait))
         var previous = 0
-        while await readScreenAnew(generation: generation) {
-            let count = currentObservation.map {
-                PlaybackRequest.newResults(in: $0.snapshot, before: before, openedFor: url)
-            } ?? 0
-            let arrived = count > 0 && count <= previous
-            previous = count
+        var listed: [String] = []
+        // Read as it is each time: the wait for the screen to settle, on a page that goes on loading, is most of a second.
+        while let update = try? await dependencies.observer.readNow(), canContinueGeneration(generation) {
+            currentObservation = update
+            await emitTiming(stage: .snapshotUpdated, detail: "reobserve")
+            let count = PlaybackRequest.newResults(in: update.snapshot, before: before, openedFor: url)
+            let list = PlaybackRequest.newList(in: update.snapshot, before: before)
+            let arrived = count > 0 && count <= previous || !list.isEmpty && list == listed
+            previous = max(count, arrived ? list.count : 0)
+            listed = list
             guard !arrived, timeSource.now() < ceiling,
                   (try? await timeSource.sleep(timeSource.now().advanced(by: PlaybackRequest.pollInterval))) != nil
             else { break }
         }
         diagnose("page results=\(previous)")
+    }
+
+    /// A request to play is over the moment it plays: no other step, no other question to the model, no error.
+    private func finishPlaying(round: Int, generation: UInt64) async {
+        guard canContinueGeneration(generation) else { return }
+        diagnose("planner round=\(round) it plays; turn finished")
+        launchDetachedTeardownIfActive(generation: generation)
+        await emitTiming(stage: .turnFinished, detail: "done")
+        await transition(to: .idle, detail: nil, expectedGeneration: generation)
+    }
+
+    /// Whether the grammar alone takes the words, for something the open microphone obeys over sound.
+    private func scrollsByItself(_ said: Transcript) -> Bool {
+        FastPathEngine().evaluate(transcript: said, sessionOpen: true, snapshot: nil, lastActionLine: nil).onlyMovesTheScreen(saying: said.text)
+    }
+
+    /// Whether `action` clicks what plays when it is clicked: a link, an item of a list or a play button. A sound that comes after
+    /// any other click, as the one that closes a notice of cookies, may be the page's own.
+    private func mayStartTheMedia(_ action: Action) -> Bool {
+        let id: ElementID? = switch action {
+        case let .click(.element(id), _, _), let .performElementAction(id, _): id
+        default: nil
+        }
+        guard let id, let element = currentObservation?.snapshot.elements.first(where: { $0.id == id }) else { return false }
+        if [.link, .row, .cell].contains(element.role) { return true }
+        return [.button, .checkbox].contains(element.role) && ScreenIntentResolver.names(of: element).contains { name in
+            !ScreenControlVocabulary.play.union(["assistir", "ouvir", "watch", "listen"]).isDisjoint(with: TextNormalizer.words(name))
+        }
     }
 
     /// Whether what was asked plays, giving it `wait` to start.
@@ -4622,13 +4802,18 @@ public actor SessionCoordinator {
         if case .click = step.action, step.origin == .fastPath, let turnIntent {
             seek = ScreenIntentResolver.seek(for: turnIntent, on: currentObservation?.snapshot, from: turnMediaPosition)
         }
-        dependencies.recentRequest.note(done, seek: seek, at: timeSource.now())
+        dependencies.recentRequest.note(done, seek: seek, isMedia: turnIsMedia, at: timeSource.now())
     }
 
     private func noteWhatIsAsked(_ request: Transcript?) {
         turnMediaPosition = nil
         let decision = request.map { FastPathEngine().evaluate(transcript: $0, sessionOpen: true, snapshot: nil, lastActionLine: nil) }
         turnIntent = decision?.intent
+        turnIsMedia = switch decision?.intent {
+        case .fullScreen, .captions, .media, .skip, .seek, .seekTo: true
+        case .some: false
+        case nil: request.map { PlaybackRequest.asks($0.text, opened: []) } ?? false
+        }
         turnFollowUpLine = decision.flatMap { FollowUpRequest.line(of: $0, saying: request?.text ?? "") }
     }
 
@@ -5756,7 +5941,8 @@ public actor SessionCoordinator {
         turnDeadline: ContinuousClock.Instant,
         executedSteps: inout Int,
         generation: UInt64,
-        note: String? = nil
+        note: String? = nil,
+        onlyAnswer: String? = nil
     ) async {
         await takePictureIfMissing(generation: generation)
         let observation = currentObservation
@@ -5797,6 +5983,7 @@ public actor SessionCoordinator {
             turnDeadline: turnDeadline,
             executedSteps: &executedSteps,
             mayReplanAfterFailure: true,
+            onlyAnswer: onlyAnswer,
             generation: generation
         )
     }

@@ -17,16 +17,20 @@ public struct TurnCompletion: Sendable {
         return await completion.succeeded()
     }
 
-    /// Whether the turn ended asking the person something (the planner's `ask`, a question that waits for its
-    /// answer). Call only after the turn returns, as `succeeded`; false when no end was buffered in time.
-    public func endedAsking() async -> Bool {
-        await finishDetail() == "ask"
-    }
-
     /// Whether the router ruled the turn not addressed to the assistant and nothing ran (`turnFinished`
-    /// "ignored"). Call only after the turn returns, as `endedAsking`.
+    /// "ignored"). Call only after the turn returns, as `succeeded`; false when no end was buffered in time.
     public func endedIgnored() async -> Bool {
         await finishDetail() == "ignored"
+    }
+
+    /// How a request said or typed in the panel ended: asking the person something (the planner's `ask`), set aside, or done with.
+    /// Call only after the turn returns, as `succeeded`.
+    func submittedEnding() async -> InvocationTurnEnding {
+        switch await finishDetail() {
+        case "ask": .asked
+        case "ignored": .ignored
+        default: .finished
+        }
     }
 
     /// The detail of the first `turnFinished` buffered for this turn; nil when none came in time.

@@ -338,9 +338,27 @@ struct WakeControllerTests {
         await controller.settleForTesting()
     }
 
+    @Test func aCallShownBeginsOnceHoweverManyWordsFollow() async {
+        var began = 0, heard = 0
+        controller.callBegan = { began += 1 }
+        controller.callHeard = { _ in heard += 1 }
+        await bench.turnOn()
+        #expect(began == 0, "nothing before the name")
+        for request in [nil, "abre", "abre o YouTube"] {
+            controller.calling(WakeActivation(source: .wakePhrase, phrase: "Versailles", request: request, soundWhileSaid: false))
+        }
+        #expect(began == 1 && heard == 3)
+        controller.notCalling()
+        controller.calling(WakeActivation(source: .wakePhrase, phrase: "Versailles", request: nil, soundWhileSaid: false))
+        #expect(began == 2)
+        controller.shutdown()
+        await controller.settleForTesting()
+    }
+
     @Test func theTestHearsAndDoesNothing() async {
         var shown = 0
         controller.callHeard = { _ in shown += 1 }
+        controller.callBegan = { shown += 1 }
         bench.status.isTesting = true
         await bench.turnOn()
         let call = WakeActivation(source: .wakePhrase, phrase: "Versailles", request: "abre o YouTube", soundWhileSaid: false)

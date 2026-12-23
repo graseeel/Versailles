@@ -186,7 +186,7 @@ clica no botão Salvar    → click @e7
 click on Send            → click @e12
 ```
 
-- A correspondência é **textual e local**: o rótulo falado é normalizado (§4) e comparado com `title`/`label`/`placeholder` de cada `ScreenElement` do `AccessibilitySnapshot` atual (`contratos.md` §3). Só elementos **clicáveis** (`AXPress` nas ações, `isEnabled`) contam.
+- A correspondência é **textual e local**: o rótulo falado é normalizado (§4) e comparado com `title`/`label`/`placeholder` de cada `ScreenElement` do `AccessibilitySnapshot` atual (`contratos.md` §3). Só elementos **clicáveis** contam: habilitados (`isEnabled`) e com `AXPress` nas ações, ou um controle que se clica (`ScreenElement.isPressable`: botão, link, caixa de marcar, aba…) com posição conhecida. Um navegador que acabou de acordar mostra os botões sem `AXPress` por uns 2 s.
 - **Exatamente uma** correspondência → `click @eN`. **Zero** → `decision` (o provedor escolhe por semântica, §5). **Duas ou mais** (ex.: dois "OK", um no alerta e um atrás dele) → `decision` — o FastPath nunca desempata por ordem no snapshot.
 - Correspondência "normalizada" = igualdade após §4 (minúsculas, sem acentos, espaços colapsados, artigo removido). Correspondência parcial/fuzzy ("clica no enviar" para "Send") **não** é local: vai para `decision`.
 - Variante sem "em": "clica em Voltar" e "clica Voltar" são a mesma regra. Clicar "no botão de fechar da janela" (descrição em vez de rótulo) é mira por descrição → `decision`.

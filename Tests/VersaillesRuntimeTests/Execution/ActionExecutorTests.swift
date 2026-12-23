@@ -406,6 +406,42 @@ struct ActionExecutorTests {
         ])
     }
 
+    /// A browser that just woke shows its buttons with no press, and the local commands ask for the press by name.
+    @Test func aPressThatIsNotOfferedBecomesAClickOnTheApprovedElement() async {
+        let snapshot = makeSampleSnapshot()
+        let reader = ScriptedAccessibilityReader(
+            base: FakeAccessibilityReader(snapshots: [snapshot], frontmost: snapshot.app), performError: .unsupported("no AXPress"))
+        let harness = ExecutorHarness(snapshot: snapshot, accessibilityOverride: reader)
+        let result = await harness.run(makeStep(.performElementAction(ElementID(rawValue: "e2"), name: "AXPress")))
+        #expect(result.outcome == .success)
+        #expect(result.usedAccessibilityAction == nil)
+        #expect(harness.input.recordedPrimitives() == [.click(button: .left, at: Point(x: 350, y: 430), count: 1)])
+    }
+
+    @Test func onlyThePressBecomesAClickAndOnlyWhenNothingWasSent() async {
+        let snapshot = makeSampleSnapshot()
+        for (name, error) in [("AXShowMenu", VersaillesError.unsupported("not offered")), ("AXPress", .timeout)] {
+            let reader = ScriptedAccessibilityReader(
+                base: FakeAccessibilityReader(snapshots: [snapshot], frontmost: snapshot.app), performError: error)
+            let harness = ExecutorHarness(snapshot: snapshot, accessibilityOverride: reader)
+            let result = await harness.run(makeStep(.performElementAction(ElementID(rawValue: "e1"), name: name)))
+            #expect(result.outcome != .success)
+            #expect(harness.input.recordedPrimitives().isEmpty)
+        }
+    }
+
+    @Test func aGreyedButtonWithNoPressIsNotClicked() async {
+        var snapshot = makeSampleSnapshot()
+        snapshot.elements[0].isEnabled = false
+        snapshot.elements[0].actions = []
+        let reader = ScriptedAccessibilityReader(
+            base: FakeAccessibilityReader(snapshots: [snapshot], frontmost: snapshot.app), performError: .unsupported("no AXPress"))
+        let harness = ExecutorHarness(snapshot: snapshot, accessibilityOverride: reader)
+        let result = await harness.run(makeStep(.performElementAction(ElementID(rawValue: "e1"), name: "AXPress")))
+        #expect(result.outcome != .success)
+        #expect(harness.input.recordedPrimitives().isEmpty)
+    }
+
     @Test func rightOrDoubleClickSkipsAXPressAndUsesCoordinates() async {
         let harness = ExecutorHarness(snapshot: makeSampleSnapshot())
         let rightStep = makeStep(.click(target: .element(ElementID(rawValue: "e1")), button: .right, count: 1))

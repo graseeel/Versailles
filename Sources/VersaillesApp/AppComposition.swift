@@ -128,8 +128,9 @@ final class AppComposition {
     var stopRequested: () -> Void = {}
     var retryRequested: () -> Void = {}
 
+    private let accessibilityReader = AXAccessibilityReader()
     private lazy var assembly = SessionAssembly(
-        screen: ScreenCaptureKitSource(), accessibility: AXAccessibilityReader(),
+        screen: ScreenCaptureKitSource(), accessibility: accessibilityReader,
         input: CGEventInputDriver(beforeVolumeKey: { [listeningVolume] in await listeningVolume.giveBackNow() }),
         applications: WorkspaceApplicationController(),
         microphone: microphone, speakers: EngineAudioOutput(), overlay: HumanOverlay(base: HeldSpeechOverlay(base: overlay,
@@ -436,6 +437,10 @@ final class AppComposition {
                                           locale: WakeSettings.recognizerLocale(), lastActionLine: $0)
                 }
             })
+        controller.callBegan = { [weak self] in
+            // Not when the pill does not open: the setup, or another request running.
+            if self?.mayOpenForVoice == true { self?.prepareApplicationInFront() }
+        }
         controller.callHeard = { [weak self] in self?.earlyCall.hear($0) }
         controller.callLevel = { [weak self] in self?.earlyCall.level($0) }
         controller.callEnded = { [weak self] in self?.earlyCall.end() }
@@ -548,6 +553,8 @@ final class AppComposition {
         dismissFailure()
         Task { [applicationsMonitor] in await applicationsMonitor.refresh() }
         ShortcutTrace.log("invocation preparing voice=\(!voiceSkipped) hold=\(holdToTalk) wake=\(activation != nil)")
+        // Called over sound, the pill was not there from the name on.
+        if activation != nil, !practice, !invocationModel.isEarlyCall { prepareApplicationInFront() }
         // Load the recognizer in parallel with the checks below and the person speaking.
         if opensMicrophone { voicePrewarm = Task { [model] in await model.prewarmVoice() } }
         // And the microphone: the person speaks with the key, not with the pill.
@@ -794,7 +801,14 @@ final class AppComposition {
             listen: { [weak self] in self?.toggleInvocation(holdToTalk: holdToTalk) })
     }
 
+    /// The request will read what is in front, and a browser nobody has read yet takes 2 s to show its whole page.
+    /// Beside everything: neither the pill nor the voice waits for it.
+    private func prepareApplicationInFront() {
+        Task.detached(priority: .userInitiated) { [accessibilityReader] in await accessibilityReader.prepareApplicationInFront() }
+    }
+
     private func showPill(focus: Bool) {
+        if focus, !practice { prepareApplicationInFront() }
         overlay.answerStepsAside()
         invocationWindow.show(
             focus: focus,

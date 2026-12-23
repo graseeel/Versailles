@@ -220,7 +220,7 @@ public enum SurfaceClassifier {
         let dialogMentionsAuthorization = matchesAnyTokenPhrase(dialogText, securityDialogTextTerms)
 
         for element in elements {
-            let isButtonLike = element.role == .button
+            let isButtonLike = element.isPressable
                 || normalized(element.rawRole).contains("axbutton")
                 || element.actions.contains(where: { $0.caseInsensitiveCompare("AXPress") == .orderedSame })
             guard isButtonLike else { continue }

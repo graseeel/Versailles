@@ -74,13 +74,27 @@ final class FakePageBrowser: @unchecked Sendable {
         window = node("AXWindow", "Window", frame: Rect(x: 0, y: 0, width: 1200, height: 800), children)
     }
 
-    func reader() -> AXAccessibilityReader {
+    /// What the window only shows once the browser is woken.
+    var asleep: Node?
+
+    func wake() {
+        lock.withLock {
+            guard let page = asleep else { return }
+            page.parent = window
+            window.children.append(page)
+            asleep = nil
+        }
+    }
+
+    var isShowingItsPage: Bool { lock.withLock { window.children.contains { $0.role == "AXWebArea" && !$0.children.isEmpty } } }
+
+    func reader(webEngines: WebEngineAccessibility? = nil, front: AppRef = FakePageBrowser.app) -> AXAccessibilityReader {
         AXAccessibilityReader(
             logSink: Log(browser: self),
             nowNanoseconds: { self.lock.withLock { self.now } },
             environment: AccessibilityProcessEnvironment(
-                isProcessTrusted: { true }, frontmostApplication: { Self.app }, isOwnProcessActive: { false }, windows: { [] }),
-            webEngines: WebEngineAccessibility(environment: .init(
+                isProcessTrusted: { true }, frontmostApplication: { front }, isOwnProcessActive: { false }, windows: { [] }),
+            webEngines: webEngines ?? WebEngineAccessibility(environment: .init(
                 processStart: { _ in 1 }, bundleURL: { _ in nil }, engine: { _ in .other }, setTrue: { _, _ in .success },
                 treeSize: { _ in 0 }, sleep: { _ in })),
             requests: answers()

@@ -1130,11 +1130,15 @@ public struct CommandGrammar: Sendable {
         }
 
         guard let snapshot else { return .decision(.noMatch) }
+        // With no press to ask for, the mouse presses it, and needs to know where it is.
+        func canBePressed(_ element: ScreenElement) -> Bool {
+            element.actions.contains("AXPress") || (element.isPressable && element.frame != nil)
+        }
         // Exact label match first (title/label normalized equality); placeholder
         // only breaks an otherwise-absent tie — a control whose label differs
         // ("Salvar rascunho") must not shadow the exact "Salvar".
         let titleOrLabelMatches = snapshot.elements.filter { element in
-            guard element.isEnabled, element.actions.contains("AXPress") else { return false }
+            guard element.isEnabled, canBePressed(element) else { return false }
             let candidates = [element.title, element.label]
                 .compactMap { $0 }
                 .map { TextNormalizer.normalize($0) }
@@ -1145,7 +1149,7 @@ public struct CommandGrammar: Sendable {
             matches = titleOrLabelMatches
         } else {
             matches = snapshot.elements.filter { element in
-                guard element.isEnabled, element.actions.contains("AXPress") else { return false }
+                guard element.isEnabled, canBePressed(element) else { return false }
                 let ph = element.placeholder.map { TextNormalizer.normalize($0) }
                 return ph == label
             }

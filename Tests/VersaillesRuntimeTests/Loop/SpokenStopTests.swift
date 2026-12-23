@@ -45,7 +45,7 @@ private actor MortalRecognizer: OnDeviceSpeechRecognizing {
 
 /// "Pare" ends what is running, said during a continuous scroll (the real stop-only listener) or with the shortcut
 /// during any task.
-@Suite("Spoken stop")
+@Suite("Spoken stop", .timeLimit(.minutes(5)))
 struct SpokenStopTests {
     // MARK: - Continuous scroll, with the real listener
 
@@ -95,6 +95,10 @@ struct SpokenStopTests {
         #expect(await scroll.coordinator.continuousRun?.listeningForStop == true)
 
         try #require(await recognizer.sessions.last).say("para de descer")
+        // The word ends the loop with time standing still: moved while it was on its way, the loop's 60 s would end it
+        // and the test would pass without the word ever being heard.
+        #expect(await waitUntil { await scroll.coordinator.continuousRun == nil })
+        #expect(scroll.time.elapsed < .seconds(60))
         // Required: after a give-up nobody moves the time, and the turn would never end.
         try #require(await ContinuousTestTime.pump(scroll.time) { await scroll.coordinator.state == .idle })
         await scroll.turn.value

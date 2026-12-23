@@ -207,9 +207,12 @@ final class ModifierChordMonitor {
     private let checkInterval: Duration
     /// The modifiers the system says are down (`NSEvent.modifierFlags` in the app).
     private let systemModifiers: @MainActor () -> NSEvent.ModifierFlags
+    /// The mouse buttons down on this Mac, one bit each (`NSEvent.pressedMouseButtons` in the app).
+    private let pressedMouseButtons: @MainActor () -> Int
 
     convenience init?(target: NSEvent.ModifierFlags, report: @escaping @MainActor (ModifierChord.Signal) -> Void) {
-        self.init(target: target, systemModifiers: { NSEvent.modifierFlags }, report: report)
+        self.init(target: target, systemModifiers: { NSEvent.modifierFlags },
+                  pressedMouseButtons: { NSEvent.pressedMouseButtons }, report: report)
         let types: [CGEventType] = [.flagsChanged, .keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel]
         tap = InputTap(types: types + [Self.systemDefined].compactMap { $0 }) { [weak self] type, event in
             self?.receive(type, event)
@@ -217,11 +220,14 @@ final class ModifierChordMonitor {
         guard tap != nil else { return nil }
     }
 
-    /// Without a tap: a test hands `receive` the events and says what the system reports.
+    /// Without a tap: a test hands `receive` the events and says what the system reports, the mouse buttons included.
+    /// Neither has a default: somebody may be using the Mac that runs the tests.
     init(target: NSEvent.ModifierFlags, systemModifiers: @escaping @MainActor () -> NSEvent.ModifierFlags,
+         pressedMouseButtons: @escaping @MainActor () -> Int,
          releaseCheckInterval: Duration = ModifierChordMonitor.releaseCheckInterval,
          report: @escaping @MainActor (ModifierChord.Signal) -> Void) {
         self.systemModifiers = systemModifiers
+        self.pressedMouseButtons = pressedMouseButtons
         checkInterval = releaseCheckInterval
         let atStart = systemModifiers().intersection(ModifierChord.relevant)
         chord = ModifierChord(target: target, held: atStart)
@@ -267,7 +273,7 @@ final class ModifierChordMonitor {
             }
             send(signal, reason: "keys")
             // Adjusting a drag that was already under way.
-            if NSEvent.pressedMouseButtons != 0 { interrupt(because: "drag") }
+            if pressedMouseButtons() != 0 { interrupt(because: "drag") }
         case .scrollWheel where event.getIntegerValueField(.scrollWheelEventMomentumPhase) != 0:
             return
         // A finger resting on the trackpad sends scroll events that move nothing (phase "may begin").

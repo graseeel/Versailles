@@ -6,7 +6,7 @@ import VersaillesCore
 /// End to end through the real FastPath and router, on manual time: what the person gets when they say "continua
 /// rolando pra baixo até eu falar pare", and "mais" right after a scroll. Uses only what existed before the
 /// continuous loop, so the same file runs on the code before it (the red proof).
-@Suite("Continuous scroll and scroll follow-up, end to end")
+@Suite("Continuous scroll and scroll follow-up, end to end", .timeLimit(.minutes(5)))
 struct ContinuousScrollRequestTests {
     /// A router that is the real one, as the app has it without any model.
     static func realRouter() -> FakeTurnRouter {
@@ -117,7 +117,7 @@ struct ContinuousScrollRequestTests {
                 transcript: LoopTestFixtures.transcript("continua rolando pra baixo até eu falar pare")
             )
         }
-        let scrolled = await ContinuousTestTime.pump(harness.time, realTimeout: .seconds(30).ceilingOnCI) {
+        let scrolled = await ContinuousTestTime.pump(harness.time) {
             await Self.scrolls(executor).count >= 3
         }
         #expect(scrolled)
@@ -157,7 +157,7 @@ enum ContinuousTestTime {
         _ time: ManualTimeSource,
         sleepers: Int = 2,
         step: Duration = .milliseconds(500),
-        realTimeout: Duration = .seconds(30).ceilingOnCI,
+        realTimeout: Duration = SignalWait.limit,
         until condition: @Sendable () async -> Bool
     ) async -> Bool {
         let deadline = ContinuousClock.now.advanced(by: realTimeout)

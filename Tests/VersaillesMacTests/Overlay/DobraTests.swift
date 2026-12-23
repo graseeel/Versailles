@@ -196,7 +196,7 @@ struct DobraConfirmationTests {
     private let agentTag: Int64 = 0x5645_5253_0000_0001
 
     /// The rule alone: no event is made, so it runs where the window server does not answer.
-    @Test func requiresUntaggedHIDFromOutsideTheApp() {
+    @Test @MainActor func requiresUntaggedHIDFromOutsideTheApp() {
         for state in [CGEventSourceStateID.hidSystemState, .combinedSessionState, .privateState] {
             let state = Int64(state.rawValue)
             func accepts(from process: Int64, tag: Int64 = 0) -> Bool {

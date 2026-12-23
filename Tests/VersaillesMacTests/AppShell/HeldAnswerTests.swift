@@ -485,8 +485,11 @@ struct HeldAnswerTests {
         let controller = InvocationPanelController(
             model: InvocationPanelModel(), voice: voice, coordinator: InvocationCoordinatorAdapter(session: bench.session),
             // On the real clock a stalled machine took longer than the microphone's limit: the pill failed, and no words were taken.
-            idleTimeout: UnexercisedClocks.idleTimeout, watchdogSleep: UnexercisedClocks.watchdogSleep,
-            present: {}, dismiss: {}, announce: { _ in })
+            idleTimeout: UnexercisedClocks.idleTimeout, voiceLimit: UnexercisedClocks.voiceLimit,
+            watchdogSleep: UnexercisedClocks.watchdogSleep,
+            // The app in front is the test's, not the one somebody is using on this Mac.
+            present: {}, dismiss: {}, announce: { _ in }, frontmostApplication: { "com.apple.finder" },
+            frontmostLimit: UnexercisedClocks.frontmostLimit)
         let fastPath = RoutingServices(registry: ProviderRegistry(), applications: InstalledAppsCatalog(initialApps: [])).fastPath
         controller.configureLiveSpeech(fastPath: fastPath)
         controller.configureConversation(window: .seconds(600), soundPlaying: { playing }, isRequest: { _, _ in true }, measure: { _ in measured })
@@ -541,9 +544,11 @@ struct HeldAnswerTests {
         controller.answerBegan()
         // As the session does with the microphone both share.
         await voice.stopListening()
+        #expect(await voice.starts == 1, "while the answer has the microphone, the conversation does not take it")
         controller.answerEnded()
-        await Self.until { await voice.starts == 2 }
-        #expect(await voice.starts == 2)
+        // At least once more: the end of the request may open it too, when it comes this late.
+        await Self.until { await voice.starts >= 2 }
+        #expect(await voice.isListeningNow)
         controller.cancel()
         await bench.session.stop()
     }

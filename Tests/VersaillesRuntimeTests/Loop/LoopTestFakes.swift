@@ -798,7 +798,7 @@ func makePlannedStream(_ steps: [PlannedStep]) -> AsyncThrowingStream<PlannedSte
 }
 
 func waitUntil(
-    timeout: Duration = SignalWait.onCI ? .seconds(60) : .seconds(30),
+    timeout: Duration = SignalWait.limit,
     _ condition: @Sendable () async -> Bool
 ) async -> Bool {
     let deadline = ContinuousClock().now.advanced(by: timeout)
@@ -933,7 +933,7 @@ final class ManualTimeSource: @unchecked Sendable {
 
     /// Lets time run, one wake-up at a time, until `condition` holds: the way a test lets a limit pass once
     /// everything that had to happen before it has. False when `timeout` of real time went by first.
-    func advanceUntil(timeout: Duration = .seconds(30), _ condition: @Sendable () async -> Bool) async -> Bool {
+    func advanceUntil(timeout: Duration = SignalWait.limit, _ condition: @Sendable () async -> Bool) async -> Bool {
         let deadline = ContinuousClock.now.advanced(by: timeout)
         while ContinuousClock.now < deadline {
             if await condition() { return true }

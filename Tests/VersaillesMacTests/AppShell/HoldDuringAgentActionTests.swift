@@ -20,11 +20,14 @@ struct HoldDuringAgentActionTests {
     /// What the system reports, and every signal the monitor sent.
     @MainActor private final class Harness {
         var system: NSEvent.ModifierFlags = []
+        /// The mouse buttons down, one bit each. Never the real ones: somebody may click while the tests run.
+        var buttons = 0
         var signals: [ModifierChord.Signal] = []
         var monitor: ModifierChordMonitor!
 
         init() {
             monitor = ModifierChordMonitor(target: [.function, .control], systemModifiers: { [unowned self] in system },
+                                           pressedMouseButtons: { [unowned self] in buttons },
                                            releaseCheckInterval: .milliseconds(10)) { [unowned self] in signals.append($0) }
         }
 
@@ -101,6 +104,34 @@ struct HoldDuringAgentActionTests {
         try harness.agent(Self.command, .flagsChanged, [.function, .control])
         await waitChecks()
         #expect(harness.signals == [.pressed])
+        try harness.person(Self.control, [.function])
+        try harness.person(Self.fn, [])
+        #expect(harness.signals == [.pressed, .fired])
+    }
+
+    /// Fn+Control pressed to adjust a drag belongs to the drag, not to Versailles.
+    @Test func draggingInterruptsTheShortcut() throws {
+        let harness = Harness()
+        // The button is down before the first key: the chord never counts.
+        harness.buttons = 1
+        try harness.pressChord()
+        try harness.person(Self.control, [.function])
+        try harness.person(Self.fn, [])
+        #expect(harness.signals.isEmpty)
+        // It goes down between the two keys: what was pressed is called off, and letting go sends nothing.
+        harness.signals = []
+        harness.buttons = 0
+        try harness.person(Self.fn, [.function])
+        harness.buttons = 1
+        try harness.person(Self.control, [.function, .control])
+        #expect(harness.signals == [.pressed, .cancelled])
+        try harness.person(Self.control, [.function])
+        try harness.person(Self.fn, [])
+        #expect(harness.signals == [.pressed, .cancelled])
+        // The drag is over: the shortcut works again.
+        harness.signals = []
+        harness.buttons = 0
+        try harness.pressChord()
         try harness.person(Self.control, [.function])
         try harness.person(Self.fn, [])
         #expect(harness.signals == [.pressed, .fired])

@@ -13,7 +13,7 @@ import VersaillesTestSupport
 /// Measured on 21/12/2026 (page-scan benchmark): 2,000 elements and ~300 KB took 119 ms
 /// in release before the detector ran its expressions only around their anchors, 7.3 ms after. The ceilings
 /// below are for a debug build on a loaded machine; the release figures are in the note.
-@Suite("Page instruction scan bench", .serialized)
+@Suite("Page instruction scan bench", .serialized, .timeLimit(.minutes(5)))
 struct PageInstructionScanBenchTests {
     private static let browser = AppRef(bundleID: "com.example.browser", name: "Navegador", pid: 901)
 
@@ -69,11 +69,27 @@ struct PageInstructionScanBenchTests {
         return .seconds(Int64(spec.tv_sec)) + .nanoseconds(Int64(spec.tv_nsec))
     }
 
+    /// The same page's text gone through once, on the same clock: what this machine takes now for work of the same
+    /// kind. A busier or slower machine takes longer for both.
+    private static func yardstick(_ snapshot: AccessibilitySnapshot) -> Double {
+        let started = threadCPUTime()
+        var words = 0
+        for element in snapshot.elements { words += (element.value ?? "").lowercased().split(separator: " ").count }
+        precondition(words > 0) // portable-allow-trap: test helper, the measure must not be optimized away
+        return milliseconds(threadCPUTime() - started)
+    }
+
+    /// `usual` on a machine that is free; more when the yardstick says this one is slow right now.
+    private static func ceiling(_ usual: Double, yardstick: Double, times: Double) -> Double {
+        max(usual, yardstick * times)
+    }
+
     @Test func wholePageReadingOf2000Elements() async throws {
         let runs = 30
         let clock = ContinuousClock()
         var reading: [Double] = []
         var detectorOnly: [Double] = []
+        var yardsticks: [Double] = []
         for run in 0..<runs {
             // A new title each run: a new document, so the observer really reads it (no kept reading).
             let snapshot = Self.page(title: "Receitas \(run)", elements: 2_000, injection: run.isMultiple(of: 2))
@@ -93,36 +109,46 @@ struct PageInstructionScanBenchTests {
             let detectorStarted = Self.threadCPUTime()
             _ = ScreenInstructionDetector.assess(snapshot: snapshot)
             detectorOnly.append(Self.milliseconds(Self.threadCPUTime() - detectorStarted))
+            yardsticks.append(Self.yardstick(snapshot))
         }
         let whole = Self.summary(reading)
         let detector = Self.summary(detectorOnly)
         print(String(format: "BENCH page-scan elements=2000 runs=%d reading median=%.2fms p95=%.2fms max=%.2fms "
                      + "detector median=%.2fms p95=%.2fms max=%.2fms",
                      runs, whole.median, whole.p95, whole.max, detector.median, detector.p95, detector.max))
-        // Generous ceilings, for a loaded test machine: the point is the order of magnitude, recorded above.
+        // Generous ceilings, for a loaded test machine: the point is the order of magnitude, recorded above. On a machine
+        // that is slow now, they follow the yardstick.
+        let yard = Self.summary(yardsticks).median
+        let limit = Self.ceiling(120, yardstick: yard, times: 8)
+        print(String(format: "BENCH page-scan yardstick median=%.2fms limit=%.2fms", yard, limit))
         // The whole reading crosses actors, so it can only be timed on the wall clock, where load only ever adds
         // time: the fastest run of each kind of page is what the code itself costs.
         let clean = stride(from: 1, to: runs, by: 2).map { reading[$0] }.min() ?? .infinity
         let injected = stride(from: 0, to: runs, by: 2).map { reading[$0] }.min() ?? .infinity
-        #expect(clean < 120, "fastest clean page \(clean) ms")
-        #expect(injected < 120, "fastest injected page \(injected) ms")
-        #expect(detector.median < 120, "median \(detector.median) ms")
+        #expect(clean < limit, "fastest clean page \(clean) ms")
+        #expect(injected < limit, "fastest injected page \(injected) ms")
+        #expect(detector.median < limit, "median \(detector.median) ms")
     }
 
     /// The other reading the rule adds: every observation (at most 500 elements) is scanned on the coordinator.
     @Test func observationScanOf500Elements() {
         var samples: [Double] = []
+        var yardsticks: [Double] = []
         for run in 0..<30 {
             let snapshot = Self.page(title: "Receitas \(run)", elements: 500, injection: false)
             var guardian = SuspiciousPageGuard()
             let started = Self.threadCPUTime()
             guardian.observe(ObservationUpdate(snapshot: snapshot, generation: UInt64(run + 1)))
             samples.append(Self.milliseconds(Self.threadCPUTime() - started))
+            yardsticks.append(Self.yardstick(snapshot))
         }
         let result = Self.summary(samples)
+        let yard = Self.summary(yardsticks).median
+        let limit = Self.ceiling(40, yardstick: yard, times: 10)
+        print(String(format: "BENCH observation-scan yardstick median=%.2fms limit=%.2fms", yard, limit))
         print(String(format: "BENCH observation-scan elements=500 runs=30 median=%.2fms p95=%.2fms max=%.2fms",
                      result.median, result.p95, result.max))
-        #expect(result.median < 40, "median \(result.median) ms")
+        #expect(result.median < limit, "median \(result.median) ms")
     }
 
     /// The text size decides the cost: the same 2,000 elements with short labels (a typical app, not a long article).

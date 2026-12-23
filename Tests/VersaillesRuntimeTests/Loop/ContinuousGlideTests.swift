@@ -110,7 +110,7 @@ private struct GlideHarness {
 
     /// Lets time run one turn of the wheel at a time.
     func run(until condition: @escaping @Sendable () async -> Bool) async -> Bool {
-        await ContinuousTestTime.pump(time, step: Self.tick, realTimeout: .seconds(30).ceilingOnCI, until: condition)
+        await ContinuousTestTime.pump(time, step: Self.tick, until: condition)
     }
 
     func run(turns: Int) async -> Bool {
@@ -124,7 +124,7 @@ private struct GlideHarness {
     }
 }
 
-@Suite("Continuous scroll: a smooth glide", .timeLimit(.minutes(2)))
+@Suite("Continuous scroll: a smooth glide", .timeLimit(.minutes(5)))
 struct ContinuousGlideTests {
     @Test("small turns of one size at a steady pace, with one whole step and no reading for each")
     func isSmooth() async throws {

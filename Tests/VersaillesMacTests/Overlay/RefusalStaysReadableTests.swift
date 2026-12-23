@@ -42,7 +42,7 @@ struct RefusalReadableHoldTests {
     }
 }
 
-@Suite("A refusal never turns into Pronto", .serialized, .tags(.requiresAqua),
+@Suite("A refusal never turns into Pronto", .serialized, .tags(.requiresAqua), .timeLimit(.minutes(5)),
        .enabled(if: overlayTestsInAqua, "Run via VersaillesTestHost in Aqua."), .enabled(if: TestEnvironment.realDesktop, TestEnvironment.realDesktopOnly))
 @MainActor
 struct RefusalNeverTurnsIntoReadyTests {
@@ -53,14 +53,14 @@ struct RefusalNeverTurnsIntoReadyTests {
     @Test func idleAndHideRightAfterARefusalWaitUntilItWasReadable() async throws {
         let overlay = NotchOverlay(reduceMotion: { true })
         await overlay.show(state: .thinking, detail: nil)
+        let shown = ContinuousClock.now
         await overlay.show(state: .interrupted, detail: refusal)
         // What the text turn sends about 0.2 s later.
         try await Task.sleep(for: .milliseconds(200))
+        try cancelIfTheHoldIsOver(since: shown)
         await overlay.show(state: .idle, detail: nil)
         await overlay.hide()
-        try await Task.sleep(for: .milliseconds(2_000))
-        #expect(overlay.presentedState == .interrupted)
-        #expect(overlay.presentedDetail == refusal)
+        try await expectTheRefusalStays(overlay, shown: shown)
     }
 
     /// The 7.1 retest (build 04:09): the panel's close and the session watcher both stopped the session. The
@@ -68,13 +68,29 @@ struct RefusalNeverTurnsIntoReadyTests {
     @Test func theHideOfASecondStopStillWaitsUntilItWasReadable() async throws {
         let overlay = NotchOverlay(reduceMotion: { true })
         await overlay.show(state: .thinking, detail: nil)
+        let shown = ContinuousClock.now
         await overlay.show(state: .interrupted, detail: refusal)
         await overlay.show(state: .idle, detail: nil)
         await overlay.hide()
+        try cancelIfTheHoldIsOver(since: shown)
         await overlay.hide()
-        try await Task.sleep(for: .milliseconds(1_000))
-        #expect(overlay.presentedState == .interrupted)
-        #expect(overlay.presentedDetail == refusal)
+        try await expectTheRefusalStays(overlay, shown: shown)
+    }
+
+    /// The end of the session has to arrive while the refusal is still held, or nothing is tried.
+    private func cancelIfTheHoldIsOver(since shown: ContinuousClock.Instant) throws {
+        let taken = shown.duration(to: .now)
+        if taken >= .seconds(3) {
+            try Test.cancel("Machine too busy: the end of the session came \(taken) after the refusal, past its 3 s.")
+        }
+    }
+
+    /// Waits for the refusal to leave the pill and checks that it was not before its 3 s: a busy machine only makes it
+    /// leave later.
+    private func expectTheRefusalStays(_ overlay: NotchOverlay, shown: ContinuousClock.Instant) async throws {
+        await waitWhile { overlay.presentedState == .interrupted && overlay.presentedDetail == refusal && overlay.isPresenting }
+        let held = shown.duration(to: .now)
+        #expect(held >= .seconds(3), "the refusal left the pill after \(held)")
     }
 
     @Test func aNewRequestStillReplacesTheRefusalAtOnce() async {

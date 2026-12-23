@@ -79,15 +79,18 @@ import VersaillesTestSupport
 
         let holderEntered = AsyncLatch()
         let holderDone = AsyncLatch()
-        let releaseHolder = DispatchSemaphore(value: 0)
-        let resolveFinished = AsyncLatch()
+        let resolveFinished = DispatchSemaphore(value: 0)
 
-        // Hold the real snapshot lock on a dedicated OS thread so NSLock affinity is preserved
-        // and no Swift cooperative pool thread is blocked.
+        // Hold the real snapshot lock on a dedicated OS thread so NSLock affinity is preserved.
+        // The task below blocks a Swift pool thread on this lock, so the holder lets go on its own:
+        // releasing it from the test would need a second pool thread, which may not exist.
         let holder = Thread {
             reader.testingWithSnapshotLock {
                 holderEntered.open()
-                releaseHolder.wait()
+                // snapshotStartedNanos is captured and resolve() has charged its virtual time;
+                // charge the lock wait while the lock is still held.
+                resolveFinished.wait()
+                clock.advance(by: testCase.lockWaitNanos)
             }
             holderDone.open()
         }
@@ -97,7 +100,7 @@ import VersaillesTestSupport
         let observed = Task { () -> (started: UInt64, remaining: UInt64, exhausted: Bool, timeout: Float?) in
             await reader.withSnapshotBudget(resolve: {
                 clock.advance(by: testCase.resolveNanos)
-                resolveFinished.open()
+                resolveFinished.signal()
                 return app
             }) { _, budget, snapshotStartedNanos in
                 (
@@ -108,12 +111,6 @@ import VersaillesTestSupport
                 )
             }
         }
-
-        // Wait until snapshotStartedNanos has been captured and resolve() has finished charging
-        // its virtual time, while the holder still holds the snapshot lock.
-        await resolveFinished.wait()
-        clock.advance(by: testCase.lockWaitNanos)
-        releaseHolder.signal()
 
         let result = await observed.value
         await holderDone.wait()

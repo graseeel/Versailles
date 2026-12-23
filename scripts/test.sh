@@ -16,6 +16,9 @@ set -eu
 
 cd "$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 
+# Says where the tests stopped, if they do. `exec` keeps this process number, so it knows which run is its own.
+scripts/where-tests-stop.sh $$ &
+
 exec swift test -Xswiftc -warnings-as-errors \
     --skip 'DobraPanelTests' \
     --skip 'confirmationClickReadsARealEvent' \

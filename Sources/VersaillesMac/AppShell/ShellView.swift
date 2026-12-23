@@ -95,6 +95,9 @@ struct ShellView: View {
             if old == .providers { scene.providers = ProviderSelection() }
             headingFocused = true
         }
+        .onChange(of: onboarding && active && step == .permissions, initial: true) { _, shown in
+            if onboarding { model.permissionsPageChanged(shown: shown) }
+        }
         .onChange(of: model.spokenTest.isOn ? model.spokenTest.phase : nil) { _, phase in
             guard onboarding, let phase, let words = spokenTestText.announcement(phase) else { return }
             AccessibilityNotification.Announcement(words).post()
@@ -224,7 +227,7 @@ struct ShellView: View {
             if large {
                 storyBody(appText("Fale ou digite um pedido. O Versailles vê sua tela e age por você.", "Say or type a request. Versailles sees your screen and acts for you."))
                 Text(appText("O que você pede com clareza, ele faz. Antes de apagar algo para sempre, ele pergunta. Senha, cartão e CPF ele nunca preenche.",
-                             "It does what you clearly ask. It asks before deleting anything permanently, and never fills in passwords, cards or tax IDs.")).font(.callout).foregroundStyle(.secondary)
+                             "It does what you clearly ask. It asks before deleting anything permanently, and never fills in passwords, cards or tax IDs.")).font(.callout).foregroundStyle(Color.setupSecondary)
             } else if demo {
                 if model.spokenTest.isOn {
                     SpokenTestPrompt(test: model.spokenTest, text: spokenTestText, canTest: canTestDemo, testWithoutSpeaking: testDemo)
@@ -247,11 +250,11 @@ struct ShellView: View {
                 Button(appText("Verificar novamente", "Check Again")) { Task { await model.refreshPermissions() } }
             }
             if step == .voice, let recommendation = model.recommendation {
-                Text(recommendation.hardwareSummary).font(.callout).foregroundStyle(.secondary)
+                Text(recommendation.hardwareSummary).font(.callout).foregroundStyle(Color.setupSecondary)
             }
             if step == .providers {
                 Text(appText("Provedores de decisão e geração podem receber seu comando, textos e imagens da tela.", "Decision and text providers may receive your command, text, and screen images."))
-                    .font(.callout).foregroundStyle(.secondary)
+                    .font(.callout).foregroundStyle(Color.setupSecondary)
             }
         }.fixedSize(horizontal: false, vertical: true)
     }
@@ -267,7 +270,7 @@ struct ShellView: View {
 
     private func storyBody(_ text: String) -> some View {
         Text(text).font(.system(size: step == .welcome ? 17 : 16))
-            .lineSpacing(4).tracking(-0.2).foregroundStyle(.primary.opacity(0.76))
+            .lineSpacing(4).tracking(-0.2).foregroundStyle(Color.setupSecondary)
             .fixedSize(horizontal: false, vertical: true)
     }
 
@@ -337,7 +340,7 @@ struct ShellView: View {
                                 .background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 5))
                         }
                         Text(appText(" para interromper", " to interrupt"))
-                    }.font(.callout).foregroundStyle(.secondary).help(appText("Você também pode interromper por voz ou mouse.", "You can also interrupt by voice or mouse."))
+                    }.font(.callout).foregroundStyle(Color.setupSecondary).help(appText("Você também pode interromper por voz ou mouse.", "You can also interrupt by voice or mouse."))
                 }
                 if model.busy && !model.parakeet.preparing { MareProgress() }
                 Spacer()
@@ -409,6 +412,15 @@ private struct WindowDragArea: NSViewRepresentable {
 }
 
 extension Color {
+    /// Small and secondary text over the glass: the system's would fade over a dark window.
+    static let setupSecondary = Color(nsColor: NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? NSColor(white: 1, alpha: 0.8) : NSColor(white: 0, alpha: 0.7)
+    })
+    static let setupError = Color(nsColor: NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? NSColor(red: 1, green: 0.82, blue: 0.8, alpha: 1) : NSColor(red: 0.57, green: 0, blue: 0.06, alpha: 1)
+    })
     static let setupAccent = Color(nsColor: NSColor(name: nil) { appearance in
         appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
             ? NSColor(red: 0.66, green: 0.93, blue: 1, alpha: 1)

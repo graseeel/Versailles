@@ -14,12 +14,29 @@ enum MareOptics {
     }
 }
 
+/// Light inside the glass, behind the words: whatever the window is over, small text keeps 4.5:1. The rim stays clear, so
+/// what is behind still shows and bends there.
+struct SetupVeil: View {
+    /// Light through dark glass costs more than dark through light.
+    static func strength(_ scheme: ColorScheme) -> Double { scheme == .dark ? 0.82 : 0.77 }
+    let outline: RoundedRectangle
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        outline.fill(Self.frost(scheme).opacity(Self.strength(scheme)))
+            .mask { outline.inset(by: 3).fill(.black).blur(radius: 7) }
+    }
+
+    static func frost(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color(dobra: 0x111c22) : Color(dobra: 0xf6fcff)
+    }
+}
+
 /// Keep a live system backdrop, with the local, refracted highlights as a separate layer.
 struct SetupGlass: View {
     let scene: SetupPresentation
     @State var library: ShaderLibrary?
     let opaque: Bool
-    @Environment(\.colorScheme) private var scheme
     @Namespace private var glass
 
     var body: some View {
@@ -35,16 +52,7 @@ struct SetupGlass: View {
                 } else {
                     outline.fill(.regularMaterial)
                 }
-                if let library {
-                    GeometryReader { proxy in
-                        highlights
-                            .layerEffect(library.mareRim(.float2(proxy.size), .float2(scene.pointer)),
-                                         maxSampleOffset: CGSize(width: 40, height: 40))
-                    }.clipShape(outline)
-                } else {
-                    outline.fill(LinearGradient(colors: [.white.opacity(0.13), .clear, .black.opacity(0.045)],
-                                                startPoint: .topLeading, endPoint: .bottomTrailing))
-                }
+                SetupLight(scene: scene, library: library, outline: outline)
                 outline.strokeBorder(LinearGradient(colors: [.white.opacity(0.83), .white.opacity(0.12),
                     .primary.opacity(0.12), .white.opacity(0.57)], startPoint: .topLeading, endPoint: .bottomTrailing),
                     lineWidth: 1.2)
@@ -57,9 +65,33 @@ struct SetupGlass: View {
             if !Task.isCancelled { library = loaded }
         }
     }
+}
+
+/// What the app draws over the system's glass and under the words.
+struct SetupLight: View {
+    let scene: SetupPresentation
+    let library: ShaderLibrary?
+    let outline: RoundedRectangle
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        ZStack {
+            SetupVeil(outline: outline)
+            if let library {
+                GeometryReader { proxy in
+                    highlights
+                        .layerEffect(library.mareRim(.float2(proxy.size), .float2(scene.pointer)),
+                                     maxSampleOffset: CGSize(width: 40, height: 40))
+                }.clipShape(outline)
+            } else {
+                outline.fill(LinearGradient(colors: [.white.opacity(0.13), .clear, .black.opacity(0.045)],
+                                            startPoint: .topLeading, endPoint: .bottomTrailing))
+            }
+        }
+    }
 
     private var highlights: some View {
-        let frost = scheme == .dark ? Color(dobra: 0x111c22) : Color(dobra: 0xf6fcff)
+        let frost = SetupVeil.frost(scheme)
         return Canvas { context, size in
             context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(frost.opacity(0.18)))
             let w = size.width, h = size.height

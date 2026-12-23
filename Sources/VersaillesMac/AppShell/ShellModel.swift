@@ -43,6 +43,10 @@ public final class ShellModel {
     private(set) var askedPermissions: Set<Permission> = []
     @ObservationIgnored var systemAudio = SystemAudioTapPermission.shared
     private var isAskingSystemAudio = false
+    /// Takes a picture of the screen and throws it away. With Screen Recording allowed, macOS still asks once more at the
+    /// first picture: asked for on the page of the permissions, the question comes beside what explains it.
+    @ObservationIgnored public var firstPicture: (@Sendable () async -> Void)?
+    @ObservationIgnored private var permissionsPageShown = false
     /// Called once, when the setup is over: at launch if it already was.
     @ObservationIgnored public var setupFinished: (@MainActor () -> Void)?
     @ObservationIgnored private let reopen: @MainActor () -> Bool
@@ -173,6 +177,7 @@ public final class ShellModel {
         descriptor = await flow.currentDescriptor()
         checkSeparation()
         followSpokenTest()
+        takeFirstPicture()
         if state.currentStep == .completed, let finished = setupFinished {
             setupFinished = nil
             finished()
@@ -182,6 +187,20 @@ public final class ShellModel {
     public func refreshPermissions() async {
         rows = await flow.refreshPermissions()
         await update()
+    }
+
+    /// The page of the permissions came or went, in the setup.
+    func permissionsPageChanged(shown: Bool) {
+        permissionsPageShown = shown
+        takeFirstPicture()
+    }
+
+    /// Once per launch, and nobody waits for it: macOS may answer only after the person does.
+    private func takeFirstPicture() {
+        guard permissionsPageShown, state.currentStep == .permissions,
+              state.permissionStatuses[.screenRecording] == .granted, let picture = firstPicture else { return }
+        firstPicture = nil
+        Task.detached(priority: .utility) { await picture() }
     }
 
     public func hasAccess(voice: Bool) async -> Bool {

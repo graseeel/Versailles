@@ -53,13 +53,24 @@ enum PermissionHelp {
     }
 }
 
+extension PermissionHelp {
+    /// What macOS may still ask with the permission given (`ShellModel.firstPicture`). Only in the setup.
+    static func question(for item: PermissionItemState, onboarding: Bool,
+                         preferredLanguages: [String] = Locale.preferredLanguages) -> String? {
+        guard onboarding, item.permission == .screenRecording, item.status == .granted else { return nil }
+        return appText("Se o macOS perguntar mais uma vez sobre a tela, clique em Permitir.",
+                       "If macOS asks once more about the screen, click Allow.", preferredLanguages: preferredLanguages)
+    }
+}
+
 struct PermissionHelpText: View {
     let item: PermissionItemState
     let asked: Bool
+    let onboarding: Bool
 
     var body: some View {
-        if let text = PermissionHelp.text(for: item, asked: asked) {
-            Text(text).font(.caption).foregroundStyle(.secondary)
+        if let text = PermissionHelp.text(for: item, asked: asked) ?? PermissionHelp.question(for: item, onboarding: onboarding) {
+            Text(text).font(.caption).foregroundStyle(Color.setupSecondary)
         }
     }
 }
@@ -92,7 +103,7 @@ struct SystemAudioOfferRow: View {
     var body: some View {
         if let offer = model.systemAudioOffer {
             HStack(spacing: 8) {
-                Text(offer.text()).font(.caption).foregroundStyle(.secondary)
+                Text(offer.text()).font(.caption).foregroundStyle(Color.setupSecondary)
                 if offer == .offered {
                     Button(appText("Permitir", "Allow")) { Task { await model.allowSystemAudio() } }
                         .controlSize(.small).fixedSize()
@@ -112,7 +123,7 @@ struct ReopenAppRow: View {
             HStack(spacing: 12) {
                 Text(appText("Já ligou e continua pendente? O macOS pode exigir reabrir o app.",
                              "Turned it on and it still shows as pending? macOS may need the app to reopen."))
-                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .font(.callout).foregroundStyle(Color.setupSecondary).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
                 Button(appText("Reabrir o Versailles", "Reopen Versailles")) { Task { await model.reopenApp() } }
                     .fixedSize()

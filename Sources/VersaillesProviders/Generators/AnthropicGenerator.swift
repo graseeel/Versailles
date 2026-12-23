@@ -194,11 +194,16 @@ public struct AnthropicGenerator: GeneratorProvider, Sendable {
         var headers = configuration.extraHeaders
         headers["Content-Type"] = "application/json"
         headers["Accept"] = "text/event-stream"
+        headers.merge(OpenCodeSession.headers(for: configuration.baseURL)) { _, new in new }
         headers["anthropic-version"] = configuration.apiVersion
         if let apiKey = configuration.apiKey {
             let revealed = apiKey.reveal()
             if !revealed.isEmpty {
                 headers["x-api-key"] = revealed
+                // OpenCode documents only the bearer form, on this route too.
+                if configuration.baseURL.host?.lowercased() == "opencode.ai" {
+                    headers["Authorization"] = "Bearer \(revealed)"
+                }
             }
         }
 

@@ -19,7 +19,7 @@ import VersaillesProviders
 ///   generator + `StreamingPlanParser`.
 ///
 /// ## Fallback (ciclo §2 step 3, brief item 3)
-/// - Decision timeout (> `decisionTimeout`, 600 ms default) abandons the
+/// - Decision timeout (> the provider's `answerTimeout`, or `decisionTimeout`) abandons the
 ///   provider task even if it ignores cancellation, and falls back to the
 ///   planner when a generator exists (`decisionTimedOut = true`,
 ///   `usedPlannerFallback = true`).
@@ -845,7 +845,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         request: DecisionRequest
     ) async throws -> DecisionResponse {
         try Task.checkCancellation()
-        let budget = configuration.decisionTimeout
+        let budget = provider.answerTimeout ?? configuration.decisionTimeout
         let gate = DecisionRaceGate()
 
         return try await withTaskCancellationHandler {

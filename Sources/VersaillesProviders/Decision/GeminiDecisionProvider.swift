@@ -57,6 +57,7 @@ public struct GeminiDecisionProvider: DecisionProvider, Sendable {
     public var displayName: String { configuration.displayName }
     public var capabilities: Set<Capability> { configuration.capabilities }
     public var limits: DecisionLimits { configuration.limits }
+    public var answerTimeout: Duration? { DecisionLimits.slowerAnswerTimeout }
 
     public let configuration: Configuration
     private let transport: any HTTPTransport

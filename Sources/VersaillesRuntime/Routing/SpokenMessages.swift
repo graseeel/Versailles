@@ -98,7 +98,7 @@ public enum SpokenMessages: Sendable {
     }
 
     /// Why the decision model gave no answer for a request only it or a text model could route.
-    public enum DecisionProblem: Sendable {
+    public enum DecisionProblem: Equatable, Sendable {
         /// No readable key for a decision model.
         case notConfigured
         /// There is a key, and the person chose local mode.
@@ -106,10 +106,15 @@ public enum SpokenMessages: Sendable {
         case timedOut
         case rateLimited
         case refusedKey
+        case openCode(OpenCodeRefusal)
         case failed
 
         /// What a failed decision call means for the person: a limit and a refused key have their own sentence.
         init(failure error: Error) {
+            if let refusal = OpenCodeRefusal(error) {
+                self = .openCode(refusal)
+                return
+            }
             switch error as? VersaillesError {
             case .http(429, _): self = .rateLimited
             case .http(401, _), .http(403, _): self = .refusedKey
@@ -134,8 +139,8 @@ public enum SpokenMessages: Sendable {
 
     /// Nothing is assembled without a decision model, so this is what is missing whatever text model is connected.
     public static func needsDecisionKey(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
-        appText("Falta a chave de decisão. Adicione uma do Jev ou do Gemini em Ajustes › Provedores.",
-                "The decision key is missing. Add one from Jev or Gemini in Settings › Providers.",
+        appText("Falta a chave de decisão. Adicione uma do Jev, Gemini, OpenCode ou QuebraGalho em Ajustes › Provedores.",
+                "The decision key is missing. Add one from Jev, Gemini, OpenCode, or QuebraGalho in Settings › Providers.",
                 preferredLanguages: preferredLanguages)
     }
 
@@ -192,6 +197,8 @@ public enum SpokenMessages: Sendable {
             return portuguese
                 ? "O modelo de decisão recusou a chave. Confira a chave em Ajustes › Provedores."
                 : "The decision model refused the key. Check the key in Settings › Providers."
+        case let .openCode(refusal):
+            return openCodeRefusal(refusal, preferredLanguages: preferredLanguages)
         case .failed:
             return portuguese
                 ? "O modelo de decisão não respondeu. Confira a conexão e a chave em Ajustes › Provedores."
@@ -263,6 +270,26 @@ public enum SpokenMessages: Sendable {
             : "I didn't understand the request “\(shown)”. I did nothing."
     }
 
+    /// OpenCode answered, and what is missing is in the person's account.
+    public static func openCodeRefusal(
+        _ refusal: OpenCodeRefusal, preferredLanguages: [String] = Locale.preferredLanguages
+    ) -> String {
+        switch refusal {
+        case .noBalance:
+            appText("O OpenCode está sem saldo da API. Adicione crédito em opencode.ai/console ou, se você assina o Go, escolha “Plano Go” em Ajustes › Provedores.",
+                    "OpenCode has no API balance. Add credit at opencode.ai/console or, if you subscribe to Go, choose “Go Plan” in Settings › Providers.",
+                    preferredLanguages: preferredLanguages)
+        case .goLimit:
+            appText("O plano Go do OpenCode chegou ao limite de uso. Espere ele renovar ou escolha “Saldo da API” em Ajustes › Provedores.",
+                    "The OpenCode Go plan reached its usage limit. Wait for it to renew or choose “API Balance” in Settings › Providers.",
+                    preferredLanguages: preferredLanguages)
+        case .modelOff:
+            appText("Este modelo está desligado na sua conta do OpenCode. Ligue-o em opencode.ai/console, na página do Go, ou escolha outro em Ajustes › Provedores.",
+                    "This model is turned off in your OpenCode account. Turn it on at opencode.ai/console, on the Go page, or choose another in Settings › Providers.",
+                    preferredLanguages: preferredLanguages)
+        }
+    }
+
     /// Why the text model gave no plan, for the pill. Nil for an error that is not the model's
     /// (the caller keeps its own wording). Never quotes the server's message: it can echo anything.
     public static func textModelFailure(
@@ -285,6 +312,9 @@ public enum SpokenMessages: Sendable {
         }
         if let error = error as? ClaudeCodeError {
             return error.message(preferredLanguages: preferredLanguages)
+        }
+        if let refusal = OpenCodeRefusal(error) {
+            return openCodeRefusal(refusal, preferredLanguages: preferredLanguages)
         }
         guard let error = error as? VersaillesError else { return nil }
         switch error {

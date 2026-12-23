@@ -7,6 +7,7 @@ import VersaillesRuntime
 struct ProviderKeyLink: View {
     let entry: ConfiguredProvider
     var title = appText("Conseguir uma chave", "Get a key")
+    var spokenTitle: String?
     @Environment(\.openURL) private var openURL
 
     var body: some View {
@@ -14,6 +15,7 @@ struct ProviderKeyLink: View {
             Button(title) { openURL(page) }
                 .buttonStyle(.plain).font(.callout.weight(.medium)).foregroundStyle(Color.setupAccent)
                 .help(page.absoluteString)
+                .accessibilityLabel(Text(spokenTitle ?? title))
                 .accessibilityHint(Text(appText("Abre o navegador", "Opens the browser")))
         }
     }
@@ -21,6 +23,11 @@ struct ProviderKeyLink: View {
 
 enum DecisionKeyHelp {
     enum Missing: Equatable { case key, keyBesideText }
+
+    /// Where a decision key comes from.
+    static let sources: [(name: String, entry: ConfiguredProvider)] = [
+        ("Jev", .jev()), ("Gemini", .geminiDecision()), ("OpenCode", .openCodeDecision()), ("QuebraGalho", .quebraGalhoDecision()),
+    ]
 
     /// What the tab says about the decision key, or nil when there is one, or when a saved one could not be read
     /// (that has its own message).
@@ -36,12 +43,12 @@ enum DecisionKeyHelp {
     static func text(_ missing: Missing, preferredLanguages: [String] = Locale.preferredLanguages) -> String {
         switch missing {
         case .key:
-            appText("Para entender pedidos, o Versailles precisa de uma chave do Jev ou do Gemini. Sem ela, só comandos simples funcionam, como “abre o Notas”.",
-                    "To understand requests, Versailles needs a key from Jev or Gemini. Without one, only simple commands work, like “open Notes”.",
+            appText("Para entender pedidos, o Versailles precisa de uma chave do Jev, Gemini, OpenCode ou QuebraGalho. Sem ela, só comandos simples funcionam, como “abre o Notas”.",
+                    "To understand requests, Versailles needs a key from Jev, Gemini, OpenCode, or QuebraGalho. Without one, only simple commands work, like “open Notes”.",
                     preferredLanguages: preferredLanguages)
         case .keyBesideText:
-            appText("Um modelo de texto sozinho não basta: falta a chave de decisão, do Jev ou do Gemini.",
-                    "A text model alone is not enough: the decision key, from Jev or Gemini, is missing.",
+            appText("Um modelo de texto sozinho não basta: falta a chave de decisão, do Jev, Gemini, OpenCode ou QuebraGalho.",
+                    "A text model alone is not enough: the decision key, from Jev, Gemini, OpenCode, or QuebraGalho, is missing.",
                     preferredLanguages: preferredLanguages)
         }
     }
@@ -63,13 +70,19 @@ struct DecisionKeyNote: View {
             keyUnreadable: model.decisionKeyUnreadable) {
             VStack(alignment: .leading, spacing: 6) {
                 Text(DecisionKeyHelp.text(missing)).font(.callout.weight(.medium))
-                if missing == .key {
-                    Text(DecisionKeyHelp.geminiFreeTier()).font(.caption).foregroundStyle(.secondary)
-                    HStack(spacing: 18) {
-                        ProviderKeyLink(entry: .jev(), title: appText("Conseguir uma chave do Jev", "Get a Jev key"))
-                        ProviderKeyLink(entry: .geminiDecision(),
-                                        title: appText("Conseguir uma chave do Gemini", "Get a Gemini key"))
+                if let service = model.writerThatCanDecide {
+                    Button(appText("Usar a chave do \(service.displayName) para decidir", "Use the \(service.displayName) key for deciding")) {
+                        model.perform { try await model.turnOn(.decision, of: service) }
+                    }.buttonStyle(SetupButtonStyle(prominent: true))
+                } else if missing == .key {
+                    HStack(spacing: 14) {
+                        Text(appText("Conseguir uma chave:", "Get a key:")).font(.callout).foregroundStyle(.secondary)
+                        ForEach(DecisionKeyHelp.sources, id: \.name) { source in
+                            ProviderKeyLink(entry: source.entry, title: source.name,
+                                            spokenTitle: appText("Conseguir uma chave do \(source.name)", "Get a \(source.name) key"))
+                        }
                     }
+                    Text(DecisionKeyHelp.geminiFreeTier()).font(.caption).foregroundStyle(.secondary)
                 } else {
                     Button(appText("Ver provedores de decisão", "See decision providers")) { selection.group = .decision }
                 }

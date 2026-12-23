@@ -264,6 +264,8 @@ public final class ShellModel {
                 try await flow.persist()
             } catch is GlobalShortcut.ShortcutError {
                 notice = appText("Atalho inválido ou em uso. Tente outra combinação.", "Shortcut invalid or already in use. Try another combination.")
+            } catch let error as UnsuitableModel {
+                notice = error.message
             } catch {
                 await FailureReportingModel.shared.recordSettingsFailure(code: "settings.save")
                 notice = appText("Não foi possível salvar. Confira os dados, as permissões e o acesso às Chaves.", "Couldn't save. Check the details, the permissions, and access to the keychain.")
@@ -514,28 +516,37 @@ public final class ShellModel {
 
     func save(_ entry: ConfiguredProvider, key: Secret? = nil) async throws {
         // A subscription's reference holds the whole session, never an API key.
-        let key = entry.type == .chatGPTSubscription || entry.type == .claudeCodeSubscription ? nil : key
+        try await save([entry], key: entry.type == .chatGPTSubscription || entry.type == .claudeCodeSubscription ? nil : key)
+    }
+
+    /// Saves entries that share one key, together.
+    func save(_ entries: [ConfiguredProvider], key: Secret?) async throws {
         var proposed = configuration
-        if let index = proposed.providers.firstIndex(where: { $0.id == entry.id && $0.effectiveKind == entry.effectiveKind }) {
-            proposed.providers[index] = entry
-        } else {
-            proposed.providers.append(entry)
+        for entry in try await fitted(entries, key: key) {
+            if let index = proposed.providers.firstIndex(where: { $0.id == entry.id && $0.effectiveKind == entry.effectiveKind }) {
+                proposed.providers[index] = entry
+            } else {
+                proposed.providers.append(entry)
+            }
         }
         if let key, key.reveal().trimmingCharacters(in: .whitespacesAndNewlines).count < OnboardingFlow.minimumAPIKeyLength {
             throw VersaillesError.invalidInput("key too short")
         }
         try await flow.saveProvidersConfiguration(proposed)
         configuration = proposed
-        if let key, let ref = entry.secretRef {
-            do { try await flow.saveAPIKey(key.reveal(), for: ref) }
+        if let key {
+            // Entries turned on again may each have a reference of their own.
+            do { for ref in Set(entries.compactMap(\.secretRef)) { try await flow.saveAPIKey(key.reveal(), for: ref) } }
             catch {
                 // The configuration may already have invalidated an earlier test.
-                await refreshConnectionStatuses(afterSaving: entry.id)
+                for entry in entries { await refreshConnectionStatuses(afterSaving: entry.id) }
                 throw error
             }
         }
-        await refreshConnectionStatuses(afterSaving: entry.id)
-        modelListErrors[entry.id] = nil
+        for entry in entries {
+            await refreshConnectionStatuses(afterSaving: entry.id)
+            modelListErrors[entry.id] = nil
+        }
         await inspectProviders()
         notice = appText("Ajustes do provedor salvos.", "Provider settings saved.")
     }

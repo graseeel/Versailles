@@ -4,12 +4,13 @@ import VersaillesProviders
 import VersaillesRuntime
 
 enum NewProvider: String, CaseIterable {
-    case chatGPT, claudeCode, quebraGalho, quebraGalhoAnthropic, openAI, anthropic
+    case chatGPT, claudeCode, openCode, quebraGalho, quebraGalhoAnthropic, openAI, anthropic
 
     var title: String {
         switch self {
         case .chatGPT: appText("ChatGPT (seu plano)", "ChatGPT (your plan)")
         case .claudeCode: appText("Claude (sua assinatura)", "Claude (your subscription)")
+        case .openCode: "OpenCode"
         case .quebraGalho: "QuebraGalho"
         case .quebraGalhoAnthropic: appText("QuebraGalho (formato Anthropic)", "QuebraGalho (Anthropic format)")
         case .openAI: appText("Compatível com OpenAI", "OpenAI Compatible")
@@ -21,8 +22,18 @@ enum NewProvider: String, CaseIterable {
         switch self {
         case .chatGPT: .chatGPTSubscription()
         case .claudeCode: .claudeCodeSubscription()
+        case .openCode: .openCode()
         case .quebraGalho: .quebraGalho()
         case .quebraGalhoAnthropic: .quebraGalhoAnthropic()
+        default: nil
+        }
+    }
+
+    /// Set when one key of this provider both decides and writes.
+    var sharedKeyService: SharedKeyService? {
+        switch self {
+        case .openCode: .openCode
+        case .quebraGalho: .quebraGalho
         default: nil
         }
     }
@@ -32,14 +43,25 @@ struct NewProviderEditor: View {
     let model: ShellModel
     let kind: NewProvider
     let done: (VersaillesProviders.ProviderID?) -> Void
+    /// What the service can still be turned on for, as it was when the form opened.
+    @State private var uses: [SharedKeyService.Use]
     @State private var title = ""
     @State private var address = ""
     @State private var key = ""
     @State private var selected = ""
 
+    init(model: ShellModel, kind: NewProvider, done: @escaping (VersaillesProviders.ProviderID?) -> Void) {
+        self.model = model
+        self.kind = kind
+        self.done = done
+        _uses = State(initialValue: kind.sharedKeyService.map(model.configuration.missingUses) ?? [])
+    }
+
     var body: some View {
         if kind == .claudeCode {
             ClaudeCodeEditor(model: model, entry: nil, done: done)
+        } else if let service = kind.sharedKeyService, !uses.isEmpty {
+            SharedKeyEditor(model: model, service: service, uses: uses) { done(nil) }
         } else {
             standardEditor
         }

@@ -317,6 +317,7 @@ enum GeneratorSupport {
                 var state = StreamState(model: initialModel, startedAt: startedAt, apiKey: apiKey)
                 state.reasoningEffort = reasoningEffort
                 var parser = SSEParser()
+                var address: URL?
 
                 do {
                     if Task.isCancelled {
@@ -328,6 +329,7 @@ enum GeneratorSupport {
                         throw VersaillesError.cancelled
                     }
 
+                    address = httpRequest.url
                     let byteStream = transport.stream(httpRequest)
                     var finishedExplicitly = false
 
@@ -394,7 +396,8 @@ enum GeneratorSupport {
                     }
 
                     continuation.finish()
-                } catch {
+                } catch let raw {
+                    let error = address.map { OpenCodeRefusal.explaining(raw, from: $0) } ?? raw
                     let mappedError: (any Error)? = Task.isCancelled ? nil : await httpErrorMapper?(error)
                     continuation.finish(
                         throwing: mappedError

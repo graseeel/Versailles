@@ -969,6 +969,17 @@ public struct ActionExecutor: Sendable {
             } catch AccessibilityActionError.notSent {
                 // C: the check before the action failed, so nothing was sent and nothing may have happened.
                 throw TargetResolutionError.actionNotSent(elementID, action: name)
+            } catch let refusal as VersaillesError {
+                // The press is not offered (a browser that just woke names none) or was refused: nothing was sent, so
+                // the approved element gets the mouse click a click on it would, with all of its checks.
+                guard case .unsupported = refusal, name == configuration.preferredClickAction else { throw refusal }
+                guard !element.refusesClicks else { throw TargetResolutionError.elementDisabled(elementID) }
+                try Task.checkCancellation()
+                try await clickWithTheMouse(
+                    element, approvedID: elementID, button: .left, count: 1,
+                    reason: element.actions.contains(name) ? .refused : .noAccessibilityAction, context: context)
+                await tracker.markEffectApplied()
+                return
             }
             await tracker.setUsedAccessibilityAction(name)
             await tracker.markEffectApplied()
@@ -1482,6 +1493,15 @@ public struct ActionExecutor: Sendable {
             return Self.selectionAttribute
         }
 
+        try await clickWithTheMouse(
+            element, approvedID: approvedID, button: button, count: count, reason: mouseReason, context: context)
+        return nil
+    }
+
+    private func clickWithTheMouse(
+        _ element: ScreenElement, approvedID: ElementID, button: MouseButton, count: Int,
+        reason: ClickRoute.MouseReason, context: StepContext
+    ) async throws {
         // The real mouse stands in only for the approved element itself, at a point inside it; the hit test
         // right before the click (`mouse` → `pin(_:at:)`) then checks that the point still reaches it, in its
         // own window, with nothing of another application over it.
@@ -1497,8 +1517,7 @@ public struct ActionExecutor: Sendable {
             pulse: true,
             context: context
         )
-        logClick(.mouse(mouseReason), element: approvedID)
-        return nil
+        logClick(.mouse(reason), element: approvedID)
     }
 
     /// What a row selected through accessibility reports as the action used.

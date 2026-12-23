@@ -86,7 +86,15 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         var report: AccessibilityReadingReport
         var focusedID: ElementID?
         var pageFingerprint: UInt64?
+        /// Whether a page with something in it was read; nil when the reading did not get to know.
+        var hasPage: Bool?
         var isSweep = false
+    }
+
+    private struct Reading {
+        var snapshot: AccessibilitySnapshot
+        var window: AXUIElement?
+        var hasPage: Bool?
     }
 
     private struct FocusedElement {
@@ -325,14 +333,30 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         // before the time budget of the reading starts: the first reading of such an app may wait for it.
         var query = query
         var engineMilliseconds = 0
+        var hasWaited = false
+        let isShortCheck = query.maxDepth == 0
         if let target = try await webEngineTarget(query.app) {
             // Asked once: the reading is of the application the engine was looked up for.
             query.app = target
             let started = nowNanoseconds()
-            _ = await webEngines.prepare(target)
+            hasWaited = await webEngines.prepare(target, isShortCheck: isShortCheck) != .unchanged
             engineMilliseconds = Int((nowNanoseconds() - started) / 1_000_000)
         }
-        let snapshot = try await readTree(query, engineMilliseconds: engineMilliseconds)
+        let reading = try await readTree(query, engineMilliseconds: engineMilliseconds)
+        let snapshot = reading.snapshot
+        if !isShortCheck, let window = reading.window, let hasPage = reading.hasPage {
+            if hasPage {
+                webEngines.pageWasRead(snapshot.app, window: window)
+            } else if !hasWaited {
+                // One try for each reading, and none after `prepare` has just waited for the same page.
+                let started = nowNanoseconds()
+                if await webEngines.retryForPage(snapshot.app, window: window) {
+                    engineMilliseconds += Int((nowNanoseconds() - started) / 1_000_000)
+                    query.app = snapshot.app
+                    return try await readTree(query, engineMilliseconds: engineMilliseconds, isSecondTry: true).snapshot
+                }
+            }
+        }
         // Not recognised from its bundle, but its window came back nearly empty: one try, then read again.
         let app = snapshot.app
         if app.pid != ownProcessID,
@@ -342,9 +366,16 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
                hasWindow: snapshot.windowTitle != nil || snapshot.elements.contains { $0.rawRole == "AXWindow" }
            ) {
             query.app = app
-            return try await readTree(query, engineMilliseconds: engineMilliseconds)
+            return try await readTree(query, engineMilliseconds: engineMilliseconds).snapshot
         }
         return snapshot
+    }
+
+    /// Switches on the tree of the application in front before anybody reads it: the person just called, and a browser
+    /// takes 2 s to build the whole one. Nothing is read, and nothing is done when Versailles itself is in front.
+    public func prepareApplicationInFront() async {
+        guard environment.isProcessTrusted(), let app = try? await webEngineTarget(nil) else { return }
+        _ = await webEngines.prepare(app)
     }
 
     /// The external application a reading is about to target, nil for the own process or when unknown.
@@ -360,13 +391,13 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
     }
 
     private func readTree(
-        _ query: AccessibilityQuery, engineMilliseconds: Int
-    ) async throws -> AccessibilitySnapshot {
+        _ query: AccessibilityQuery, engineMilliseconds: Int, isSecondTry: Bool = false
+    ) async throws -> Reading {
         try await withSnapshotBudget(waitsItsTurn: query.record == .steps, resolve: {
             try await resolveApplication(query.app)
         }) { app, budget, snapshotStartedNanos in
             guard app.pid != ownProcessID else {
-                return ownProcessSnapshot(for: app)
+                return Reading(snapshot: ownProcessSnapshot(for: app))
             }
             let applicationElement = AXUIElementCreateApplication(app.pid)
             applyMessagingTimeout(to: applicationElement)
@@ -404,7 +435,7 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
                     emittedElements: 0,
                     truncated: empty.truncated
                 ))
-                return empty
+                return Reading(snapshot: empty)
             }
 
             let capturedAt = Date()
@@ -451,6 +482,7 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
                 report.engineMilliseconds = engineMilliseconds
                 report.requests = attributes.count?.made ?? 0
                 report.cut = truncated
+                if isSecondTry, traversal.hasPage == true, [nil, .offscreen].contains(report.reason) { report.reason = .secondTry }
                 logSink.log(.info, category: "Accessibility", report.line)
             }
             recordMeasurement(SnapshotMeasurement(
@@ -459,7 +491,7 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
                 emittedElements: snapshot.elements.count,
                 truncated: snapshot.truncated
             ))
-            return snapshot
+            return Reading(snapshot: snapshot, window: rootWindow, hasPage: traversal.hasPage)
         }
     }
 
@@ -1382,7 +1414,8 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
             offscreenLeftOut: walk.offscreenLeftOut,
             report: report,
             focusedID: focusedID,
-            pageFingerprint: walk.pageFingerprint
+            pageFingerprint: walk.pageFingerprint,
+            hasPage: walk.hasPage ? true : walk.truncated ? nil : false
         )
     }
 
@@ -1844,8 +1877,10 @@ struct AXAttributeReader {
             answer.actions = actionNames(handles[index])
         }
         guard policy.shouldReadActions(rawRole: "AXStaticText") else { return answers }
-        let pressed = Set(zip(handles, answers).compactMap { handle, answer in
-            answer.actions?.contains("AXPress") == true ? AccessibilityHandle(handle) : nil
+        let pressed = Set(zip(handles, answers).compactMap { handle, answer -> AccessibilityHandle? in
+            guard case let .read(values) = answer.element, values.rawRole != "AXStaticText",
+                  AccessibilityWindowWalk.isPressed(values.rawRole, answer.actions) else { return nil }
+            return AccessibilityHandle(handle)
         })
         inPairs(&answers) { index, answer in
             guard case let .read(values) = answer.element, values.rawRole == "AXStaticText" else { return }

@@ -388,6 +388,21 @@ struct LocalScreenTargetWiringTests {
         #expect(options.allSatisfy { $0.label.hasPrefix("link ") })
         #expect(options.first?.action == .click(target: .element(OrdinalFixtures.id("g1")), button: .left, count: 1))
     }
+
+    /// As a browser shows them before its whole tree is built.
+    @Test func buttonsAndLinksWithNoPressAreOfferedToBeClicked() {
+        let snapshot = AccessibilitySnapshot(
+            app: AppRef(bundleID: "org.example.browser", name: "Browser", pid: 1),
+            elements: [ScreenElement(id: ElementID(rawValue: "b"), role: .button, rawRole: "AXButton", title: "Continue"),
+                       ScreenElement(id: ElementID(rawValue: "l"), role: .link, rawRole: "AXLink", title: "Details"),
+                       ScreenElement(id: ElementID(rawValue: "t"), role: .staticText, rawRole: "AXStaticText", title: "Words")],
+            capturedAt: Date(timeIntervalSince1970: 1))
+        let options = JevOnlyOptionBuilder().build(
+            clause: "click continue", snapshot: snapshot, metadata: nil, typedText: nil, fieldsOnly: false)
+        #expect(options.map(\.action) == ["b", "l"].map {
+            .click(target: .element(ElementID(rawValue: $0)), button: .left, count: 1)
+        })
+    }
 }
 
 // MARK: - The Jev-only planner

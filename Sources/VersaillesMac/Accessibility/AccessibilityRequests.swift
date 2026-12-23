@@ -75,6 +75,8 @@ struct AccessibilityReadingReport: Equatable, Sendable {
     /// Why the tree was walked in a page's place, or what was left out.
     enum Reason: String, Sendable {
         case noPage, noSearch, searchFailed, searchEmpty, time, limit, unanswered, offscreen
+        /// The page was missing and came when the browser was asked once more.
+        case secondTry
     }
 
     var path = Path.tree

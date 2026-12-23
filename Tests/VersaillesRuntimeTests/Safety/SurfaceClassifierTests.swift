@@ -155,6 +155,9 @@ struct SurfaceClassifierTests {
             capturedAt: Date(timeIntervalSince1970: 1)
         )
         #expect(SurfaceClassifier.isSystemSecurityDialog(owner: unc, snapshot: permSnap, targetElement: allowButton))
+        // A link that names no press yet still authorizes.
+        let allowLink = ScreenElement(id: ElementID(rawValue: "eLink"), role: .link, rawRole: "AXLink", title: "Allow")
+        #expect(SurfaceClassifier.isSystemSecurityDialog(owner: unc, snapshot: nil, targetElement: allowLink))
 
         let dismissButton = ScreenElement(
             id: ElementID(rawValue: "eClose"),

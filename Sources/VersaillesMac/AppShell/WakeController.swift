@@ -159,6 +159,8 @@ public final class WakeController {
     /// The name was heard and the person still speaks: shows it, with the request so far. Only to be seen; ``open`` or
     /// ``callEnded`` follows.
     public var callHeard: (_ request: String?) -> Void = { _ in }
+    /// Runs once for each call shown, before the first ``callHeard``: time to get ready what the request will need.
+    public var callBegan: () -> Void = {}
     public var callLevel: (Float) -> Void = { _ in }
     /// What ``callHeard`` showed is no call.
     public var callEnded: () -> Void = {}
@@ -648,6 +650,7 @@ public final class WakeController {
             guard call.soundWhileSaid == false || measureBySound(call) != nil else { return }
             showsCall = true
             ShortcutTrace.log("name heard: showing the pill", category: "wake")
+            callBegan()
             if hearsSentencesAgain { secondReader?.nameHeard() }
         }
         callHeard(call.request)

@@ -152,7 +152,7 @@ enum MediaCommands {
     // MARK: Captions
 
     private static let captionNouns: Set<String> = ["legenda", "legendas", "caption", "captions", "subtitle", "subtitles"]
-    private static let putVerbs = ActionVerbs.forms(["colocar", "botar"]).union(["poe", "ponha", "deixa", "deixe"])
+    static let putVerbs = ActionVerbs.forms(["colocar", "botar"]).union(["poe", "ponha", "deixa", "deixe"])
     private static let captionsOnVerbs = ActionVerbs.forms(["colocar", "botar", "ativar", "ligar", "habilitar", "mostrar", "exibir"])
         .union(["poe", "ponha", "show", "enable", "activate", "display"])
     private static let captionsOffVerbs = ActionVerbs.forms(["tirar", "desativar", "desligar", "desabilitar", "ocultar", "esconder", "remover"])

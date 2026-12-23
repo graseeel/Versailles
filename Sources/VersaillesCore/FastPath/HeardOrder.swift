@@ -12,9 +12,13 @@ enum HeardOrder {
         enum Condition: Hashable {
             /// These words are, whole, the name of an installed app or of a known site.
             case names([String])
+            /// The same, of an app that is open.
+            case namesAnOpenApp([String])
             /// The grammar reads all of it as one command.
             case isACommand
-            /// The same, and with no call it is about something of the screen: people also say it of the house.
+            /// The same, for words that were called for: with the name, or with the shortcut held. A judged sentence is not.
+            case isACommandCalledFor
+            /// The same as a command, and with no call it is about something of the screen: people also say it of the house.
             case isACommandOnScreen
         }
         var text: String
@@ -22,7 +26,19 @@ enum HeardOrder {
     }
 
     /// What `text` may have been, or nil when it can only be what it is.
-    static func reading(_ text: String) -> Reading? {
+    static func reading(_ text: String, inABrowser: () -> Bool = { false }) -> Reading? {
+        soundsTheSame(text) ?? near(text, inABrowser: inABrowser)
+    }
+
+    /// A near order is short: a long sentence is not even cut in words.
+    private static func near(_ text: String, inABrowser: () -> Bool) -> Reading? {
+        guard text.utf8.count <= 48 else { return nil }
+        let tokens = LiveSpeechTokens(text).tokens
+        return NearOrder.reading(tokens, isQuestion: text.contains("?"), inABrowser: inABrowser)
+            .map { Reading(text: $0, condition: NearOrder.namesNothing(tokens) ? .isACommandCalledFor : .isACommand) }
+    }
+
+    private static func soundsTheSame(_ text: String) -> Reading? {
         guard mayBeOne(text) else { return nil }
         let tokens = LiveSpeechTokens(text).tokens
         guard let first = tokens.first, tokens.count <= longest else { return nil }
@@ -42,7 +58,7 @@ enum HeardOrder {
     private static func mayBeOne(_ text: String) -> Bool {
         let opening = text.drop { !$0.isLetter && !$0.isNumber }.prefix(24)
         guard let first = LiveSpeechTokens(String(opening)).tokens.first?.word else { return false }
-        return openings[first] != nil || infinitives[first] != nil || ["e", "eh", "des", "dis"].contains(first) || same[key(first)] != nil
+        return openings[first] != nil || NearOrder.opening(first) != nil || infinitives[first] != nil || ["a", "e", "eh", "des", "dis"].contains(first) || same[key(first)] != nil
             || tira.contains(first) || tabs.contains { text.range(of: $0, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
     }
 
@@ -56,14 +72,20 @@ enum HeardOrder {
 
     /// "Abre o" and "fecha o" said fast end like another form of the verb. Not "fechou": people tell what they closed, and a
     /// wrong guess closes something.
-    private static let openings: [String: String] = ["abriu": "abre", "abri": "abre", "abreu": "abre", "fecham": "fecha"]
+    private static let openings: [String: String] = ["abriu": "abre", "abri": "abre", "abreu": "abre", "fecham": "fecha", "fecho": "fecha"]
 
     /// "Abriu notas", "Fecham notas", "Abriu o WhatsApp", "abriu notas e cria uma nova nota". The article went into the verb:
     /// written after it, in "abriu o tempo" and "abriu a loja", it is of a sentence that tells something, unless a capital
     /// says that a name follows, or the number shows that it is one ("o notas"). "Abriu uma nova aba" is a command by itself.
     private static func opening(_ tokens: [LiveSpeechToken], in text: String) -> Reading? {
-        guard let order = openings[tokens[0].word], tokens.count > 1, !tokens[0].punctuationAfter, !text.contains("?") else { return nil }
+        // "A do YouTube": the same, cut in two.
+        if tokens.count == 3, tokens[0].word == "a", tokens[1].word == "do", !text.contains("?"), !tokens[1].punctuationAfter {
+            return Reading(text: "Abre o " + text[tokens[2].range.lowerBound...], condition: .names([tokens[2].word]))
+        }
+        guard let order = openings[tokens[0].word] ?? NearOrder.opening(tokens[0].word), tokens.count > 1, !tokens[0].punctuationAfter, !text.contains("?") else { return nil }
         let asked = replacing(tokens[0], with: order, in: text), words = tokens.map(\.word)
+        // "Adia os Lembretes" puts them off: the article that "abre o" lost is there.
+        if ["adia", "adie"].contains(words[0]), ["o", "a", "os", "as"].contains(words[1]) { return nil }
         if order == "abre", isANewTab(words.dropFirst()) { return Reading(text: asked, condition: .isACommand) }
         // What is asked for after it opens with an order of its own.
         let end = tokens.indices.dropFirst(2).first { index in
@@ -77,7 +99,8 @@ enum HeardOrder {
             guard isWritten || isOne && areMany else { return nil }
         }
         guard !name.dropLast().contains(where: \.punctuationAfter), !name.isEmpty, name.count <= 4 else { return nil }
-        return Reading(text: asked, condition: .names(name.map(\.word)))
+        // "Fecho a loja" is also what a person is going to do: only what is open can be closed here.
+        return Reading(text: asked, condition: tokens[0].word == "fecho" ? .namesAnOpenApp(name.map(\.word)) : .names(name.map(\.word)))
     }
 
     private static func isANewTab(_ words: ArraySlice<String>) -> Bool {

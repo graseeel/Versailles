@@ -237,6 +237,23 @@ Toda comparação do FastPath roda sobre a **forma normalizada** do enunciado. A
 
 O que a normalização **não** faz: tradução (pt↔en). Um comando em inglês com gramática inglesa é reconhecido pela gramática en (§3); misturas ("open o Safari") casam pelo verbo de qualquer locale e pelo objeto normalizado. Stemming/lematização: fora — "abrindo" não é "abre" (“abrindo o Safari” sem imperativo vai para `decision`, não para `open`).
 
+### Palavra trocada pelo microfone
+
+Quando a gramática não reconhece uma frase curta, o pedido é lido de novo pelo som, com as palavras da própria gramática. Não há lista de erros.
+
+| Onde | O que lê | Exemplo |
+|---|---|---|
+| `HeardOrder` | O mesmo som com outra grafia, e "abre"/"fecha" com o nome exato de um app | "Abriu notas" → abre o Notas |
+| `NearOrder` | Som próximo, até seis palavras, só o que se desfaz | "Cola para baixo" → rola; "Fecha saba" → fecha essa aba |
+| `MisheardVerb` | O verbo de rolar ou de pular, com o resto exato | "Uma dez segundos" → pula dez segundos |
+| `PlayerRequest.isHeardWrong` | O que só vale com um tocador na tela | "Ela é cheia" → tela cheia |
+
+O que é de aba só vale com um navegador na frente (`FastPathApplicationResolving.frontBundleID`). Volume, enviar, apagar, comprar e sair nunca são deduzidos pelo som. Com som tocando, só depois de a voz ter sido medida como da pessoa.
+
+"Fecha essa" se diz também de uma gaveta: só fecha a aba com o nome na fala ou com o atalho segurado. "Vai para o Mail", com maiúscula e o app instalado, é o app, mesmo com um vídeo em tela cheia.
+
+O imperativo formal ("minimize a janela", "atualize a página") é o mesmo pedido (`FormalOrder`). "Volta a página" e "avança uma página" são ⌘[ e ⌘] com um navegador ou o Finder na frente; num documento seguem para o modelo (`PageHistory`).
+
 ## 5. Regras de escalonamento
 
 O FastPath decide localmente só o que é **certo**. Todo o resto escala exatamente uma vez, para o destino certo. Ordem de avaliação por turno:

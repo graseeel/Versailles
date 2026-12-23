@@ -146,7 +146,7 @@ extension CommandGrammar {
     // MARK: - folders
 
     /// The system's file manager, by the identifier that does not change with the language.
-    private static let fileManagerBundleID = "com.apple.finder"
+    static let fileManagerBundleID = "com.apple.finder"
 
     /// The folders the file manager opens by a shortcut of its own (its Go menu). Pictures has none.
     private static let folderShortcuts: [(names: Set<String>, key: String, modifiers: Set<Modifier>)] = [

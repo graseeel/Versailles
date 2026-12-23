@@ -11,7 +11,7 @@ public enum OpenMicrophoneFilter {
         // "Ó, abre o YouTube", "Resumo que está escrito aqui na tela": judged as what was asked, as the grammar read it.
         let said = SaidRequest.reading(text, called: false)
         // "Abriu notas", "Vai para a terceira água": the command it was heard for, which the grammar found.
-        let text = said.map { $0.isCertain || route == .local ? $0.text : text } ?? (route == .local ? HeardOrder.reading(text)?.text : nil) ?? text
+        let text = said.map { $0.isCertain || route == .local ? $0.text : text } ?? (route == .local ? HeardOrder.reading(text, inABrowser: { true })?.text : nil) ?? text
         var words = CalledByName.words(text)
         // "não, a outra janela" corrects; "não acha que…" asks.
         if words.count > 1, ["nao", "no"].contains(words[0]), text.dropFirst(words[0].count).first == "," { words.removeFirst() }

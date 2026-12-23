@@ -35,13 +35,18 @@ public struct RoutingServices: Sendable {
         if applications != nil { sites.refreshIfStale() }
         fastPath = FastPathEngine(
             config: config,
-            appResolver: applications.map {
-                DefaultBrowserApplicationResolver(base: $0, defaultBrowser: DefaultBrowser.current,
-                                                  knownSite: { sites.site(named: $0) },
-                                                  firstKnownSitesArrived: { await sites.firstIndexArrived() },
-                                                  isRunning: RunningApplication.isRunning)
-            }
+            appResolver: applications.map(Self.resolver)
         )
+    }
+
+    /// The installed apps, with what only the system knows of them.
+    static func resolver(over applications: any FastPathApplicationResolving) -> any FastPathApplicationResolving {
+        let sites = BrowserHistorySites.shared
+        return DefaultBrowserApplicationResolver(base: applications, defaultBrowser: DefaultBrowser.current,
+                                                 knownSite: { sites.site(named: $0) },
+                                                 firstKnownSitesArrived: { await sites.firstIndexArrived() },
+                                                 isRunning: RunningApplication.isRunning,
+                                                 frontBundleID: { NSWorkspace.shared.frontmostApplication?.bundleIdentifier })
     }
 
     public func makeRouter() async -> any TurnRouter {
@@ -437,7 +442,7 @@ public struct SessionAssembly: Sendable {
             measureVoice: { await VoiceInTheRoom.measure($0, at: $1) }),
             configuration: .init(silentMode: silent, reopenListeningOnAsk: reopenListeningOnAsk,
                                  answerShortcut: answerShortcut),
-            applicationResolver: installedApplications)
+            applicationResolver: installedApplications.map(RoutingServices.resolver))
     }
 
     /// Opens the microphone at the press, while the recognizer and the pill get ready; whoever listens first starts from

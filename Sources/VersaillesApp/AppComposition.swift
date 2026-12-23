@@ -82,6 +82,13 @@ final class AppComposition {
         catalog: installedApplications, source: SpotlightInstalledApplicationSource())
     private(set) lazy var invocationModel = InvocationPanelModel(installedApplications: installedApplications)
     private(set) lazy var invocationWindow = InvocationPanelWindow(model: invocationModel)
+    /// The pill from the name on, before the call is certain.
+    private lazy var earlyCall = EarlyCallPill(
+        model: invocationModel, window: invocationWindow, overlay: overlay, openMicrophone: openMicrophone,
+        mayOpen: { [weak self] in
+            guard let self else { return false }
+            return mayOpenForVoice && invocation == nil && answering == nil
+        })
     /// Hold to talk, tap to type: the press, the release and a cancel of the shortcut (see `ShortcutHold`).
     private(set) lazy var shortcut: GlobalShortcut = {
         let shortcut = GlobalShortcut(action: activated)
@@ -314,6 +321,9 @@ final class AppComposition {
             }
         }
         controller.measure = { VoiceInTheRoom.measure(inTheWindow: $0) }
+        controller.callHeard = { [weak self] in self?.earlyCall.hear($0) }
+        controller.callLevel = { [weak self] in self?.earlyCall.level($0) }
+        controller.callEnded = { [weak self] in self?.earlyCall.end() }
         controller.personLeft = { [weak self] in
             // Called by voice and still listening: nobody is there to finish the sentence.
             guard let self, calledByVoice, !requestMade else { return }
@@ -327,8 +337,8 @@ final class AppComposition {
             if until == nil, let windowEnds, windowEnds <= .now { assembly.recentRequest.forget() }
             windowEnds = until
             guard let until else { openMicrophone.hide(); return }
-            openMicrophone.show(until: until, total: WakeSettings.load().followUpSeconds, belowPill: overlay.isPresenting,
-                                pillHeight: overlay.presentedHeight)
+            openMicrophone.windowOpened(until: until, total: WakeSettings.load().followUpSeconds, overlay: overlay,
+                                        window: invocationWindow)
         }
         overlay.dismissed = { [weak self] in
             self?.openMicrophone.pillDismissed()
@@ -343,8 +353,12 @@ final class AppComposition {
 
     func stopWake() { wake?.shutdown() }
 
+    private var mayOpenForVoice: Bool {
+        model.ready && model.state.currentStep == .completed && !running && !invoking && acceptsVoiceCalls()
+    }
+
     private func openForVoice(_ activation: WakeActivation) -> Bool {
-        guard model.ready, model.state.currentStep == .completed, !running, !invoking, acceptsVoiceCalls() else { return false }
+        guard !earlyCall.refuses(activation), mayOpenForVoice else { return false }
         model.notice = nil
         toggleInvocation(wake: activation)
         return true
@@ -372,6 +386,7 @@ final class AppComposition {
         // Called by voice with the request already said: its words are here and no microphone opens.
         let heard = activation?.request ?? said
         let opensMicrophone = !voiceSkipped && heard == nil
+        earlyCall.take()
         wake?.requestStarted(opensMicrophone: opensMicrophone)
         calledByVoice = activation != nil
         requestMade = false
@@ -393,6 +408,7 @@ final class AppComposition {
                     wake?.requestEnded(madeRequest: false)
                     listeningVolume.listeningEnded()
                 }
+                if invocationGate.isCurrent(ticket) { earlyCall.openingEnded() }
                 invocationGate.finish(ticket)
                 if let currentToStop {
                     // Never opened: a hold waiting for it is over.
@@ -522,7 +538,7 @@ final class AppComposition {
                 }
                 await controller.prepareVoice()
                 let stream = await events.subscribe()
-                guard invocationGate.isCurrent(ticket), invocation?.isActive != true else {
+                guard invocationGate.isCurrent(ticket), invocation?.isActive != true, !earlyCall.wasClosed else {
                     ShortcutTrace.log("invocation discarded: preparation was abandoned", level: .warning)
                     return
                 }
@@ -560,7 +576,8 @@ final class AppComposition {
                 // The pill remembers the app in front when it opens: the test's app, not Versailles.
                 await voiceTest?.restoreFront?()
                 controller.open(mode: spoken ? .voiceOnly : .unified,
-                                voiceSkippedInOnboarding: voiceSkipped && heard == nil, hold: holdToTalk)
+                                voiceSkippedInOnboarding: voiceSkipped && heard == nil, hold: holdToTalk,
+                                words: activation != nil && invocationModel.isEarlyCall ? activation?.request : nil)
                 if holdToTalk {
                     // The keys may have come up (or another key joined) while the pill was being prepared.
                     switch hold.opened() {
@@ -591,8 +608,7 @@ final class AppComposition {
         model.notice = message
         voiceTest?.failure?(message)
         guard invocationGate.isCurrent(ticket), invocation?.isActive != true else { return }
-        invocationModel.showFailure(message)
-        invocationWindow.show(onKey: {}, onCancel: { [weak self] in self?.dismissFailure() })
+        invocationWindow.showFailure(message, calledByVoice: calledByVoice) { [weak self] in self?.dismissFailure() }
         failureDismissal?.cancel()
         failureDismissal = Task { [weak self] in
             try? await Task.sleep(for: .seconds(3))
@@ -607,6 +623,7 @@ final class AppComposition {
         guard invocation?.isActive != true, invocationModel.phase == .failed else { return }
         invocationModel.clearFailure()
         invocationWindow.hide()
+        openMicrophone.pillDismissed()
     }
 
     private func makeRouter() async -> any TurnRouter {

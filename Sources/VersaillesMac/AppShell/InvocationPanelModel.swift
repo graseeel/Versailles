@@ -25,6 +25,11 @@ import VersaillesRuntime
     /// What was just done stays readable at least this long under someone who goes on talking.
     static let noticeHold: Duration = .milliseconds(900)
 
+    /// The pill shows a call whose words are still being said (``EarlyCallPill``). Whatever opens it next goes on from it.
+    public private(set) var isEarlyCall = false
+    /// That pill is going away.
+    private(set) var isLeaving = false
+
     var showsLiveWords: Bool { listening != nil && (phase == .ready || phase == .listening) }
     /// What the line says when it does not show the words: "Pode falar" before the first, else the latest notice.
     var liveNote: String? {
@@ -45,6 +50,34 @@ import VersaillesRuntime
         heard = text
         if let noticedAt, noticedAt.duration(to: now) < Self.noticeHold { return }
         heardIsNewest = true
+    }
+
+    /// The name was heard: the pill of an open listening, with the request so far.
+    func showEarlyCall(_ words: String?) {
+        if !isEarlyCall {
+            resetComposer()
+            listening = .open
+            update(phase: .listening, mode: .voiceOnly, announcement: nil, audioLevel: 0)
+            isEarlyCall = true
+        }
+        isLeaving = false
+        hear(words ?? "")
+    }
+
+    func showEarlyLevel(_ level: Float) {
+        guard isEarlyCall, !isLeaving else { return }
+        audioLevel = min(max(Double(level), 0), 1)
+    }
+
+    func earlyCallLeaves() {
+        guard isEarlyCall else { return }
+        isLeaving = true
+    }
+
+    func earlyCallLeft() {
+        guard isEarlyCall else { return }
+        forgetHeard()
+        update(phase: .hidden, mode: mode, announcement: nil, audioLevel: 0)
     }
 
     public var draft: String = "" {
@@ -268,6 +301,8 @@ import VersaillesRuntime
     ) {
         self.phase = phase
         self.mode = mode
+        isEarlyCall = false
+        isLeaving = false
         if announcement != self.announcement {
             heardIsNewest = false
             noticedAt = announcement.map(Self.openingAnnouncements.contains) == false ? .now : nil

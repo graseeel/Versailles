@@ -45,16 +45,23 @@ public protocol WakeRecognizer: Sendable {
 
 /// The app side of a call: open the panel in speech mode.
 public protocol WakeActivationHandler: Sendable {
-    /// Get speech mode ready without showing anything (warm the recognizer, the engine).
-    func prepareVoiceMode() async
-    /// Undo ``prepareVoiceMode()``: the phrase turned out to be a mention.
+    /// The phrase was heard and the person still speaks: show it, with the request so far (`call.request`), and nothing
+    /// else. Called again as the words grow. ``openVoiceMode(_:)`` or ``dismissPreparedVoiceMode()`` follows.
+    func prepareVoiceMode(_ call: WakeActivation) async
+    /// Undo ``prepareVoiceMode(_:)``: the phrase turned out to be a mention.
     func dismissPreparedVoiceMode() async
+    /// How loud the microphone is, 0...1, only between ``prepareVoiceMode(_:)`` and what follows it. Must return at once.
+    func voiceLevelChanged(_ level: Float)
     /// Open the app in speech mode. With a request, send it as the first command; without one,
     /// listen for it. The app reports back with ``WakeListener/requestStarted()`` (optional
     /// here: the listener already counts itself busy) and ``WakeListener/requestFinished()``.
     func openVoiceMode(_ activation: WakeActivation) async
     /// The open window started or ended: show or hide the microphone indicator.
     func followUpWindowChanged(isOpen: Bool, until: ContinuousClock.Instant?) async
+}
+
+public extension WakeActivationHandler {
+    func voiceLevelChanged(_ level: Float) {}
 }
 
 /// Any speech provider used as the wake recognizer. `isOnDevice` must be stated by whoever

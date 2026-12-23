@@ -91,6 +91,12 @@ public final class WakeController {
     public var windowChanged: (ContinuousClock.Instant?) -> Void = { _ in }
     /// The words set aside, written only when the owner of this Mac asked for it (`TranscriptDebugLog`).
     var transcripts = ShortcutTrace.transcripts
+    /// The name was heard and the person still speaks: shows it, with the request so far. Only to be seen; ``open`` or
+    /// ``callEnded`` follows.
+    public var callHeard: (_ request: String?) -> Void = { _ in }
+    public var callLevel: (Float) -> Void = { _ in }
+    /// What ``callHeard`` showed is no call.
+    public var callEnded: () -> Void = {}
     /// The person is no longer at the Mac.
     public var personLeft: () -> Void = {}
     /// Whether words heard in the open window, without the name, are for the assistant, given whether this Mac plays
@@ -112,6 +118,8 @@ public final class WakeController {
     /// Counts the requests started, to tell one that began while a call was being judged.
     private var requestsStarted = 0
     private var handover: WakeHandover?
+    /// ``callHeard`` ran for the call being said.
+    private var showsCall = false
     /// Waits for the assistant's voice to end after a request.
     private var ending: Task<Void, Never>?
     private var retrying: Task<Void, Never>?
@@ -286,6 +294,7 @@ public final class WakeController {
     public func requestStarted(opensMicrophone: Bool) {
         requestRunning = true
         requestsStarted += 1
+        showsCall = false
         ending?.cancel()
         ending = nil
         guard let listener else { return }
@@ -347,14 +356,43 @@ public final class WakeController {
         enqueue { await listener.endFollowUp() }
     }
 
+    /// The name in the text so far. Over this Mac's sound a video may have said it, so it is shown only when the microphone
+    /// measured somebody in the room; if not, the final text opens the pill as always.
+    func calling(_ call: WakeActivation) {
+        guard settings.isActive, !requestRunning else { return }
+        if !showsCall {
+            guard call.soundWhileSaid == false || measure(call) != nil else { return }
+            showsCall = true
+            ShortcutTrace.log("name heard: showing the pill", category: "wake")
+        }
+        callHeard(call.request)
+    }
+
+    func callingLevel(_ level: Float) {
+        if showsCall { callLevel(level) }
+    }
+
+    func notCalling() {
+        guard showsCall else { return }
+        showsCall = false
+        ShortcutTrace.log("not a call: the pill goes away", category: "wake")
+        callEnded()
+    }
+
     func called(_ activation: WakeActivation) async {
+        if await !opens(activation) { notCalling() }
+        showsCall = false
+    }
+
+    /// Whether the app opened for the call.
+    private func opens(_ activation: WakeActivation) async -> Bool {
         var activation = activation
         // Turned off while the call was on its way. The listener is being released; one that stays (off and on again)
         // goes back to waiting.
         guard settings.isActive else {
             ShortcutTrace.log("call refused: turned off", category: "wake")
             if let listener, !requestRunning { enqueue { await listener.requestDismissed() } }
-            return
+            return false
         }
         let words = activation.request?.split(separator: " ").count ?? 0
         ShortcutTrace.log("called source=\(activation.source.rawValue) byName=\(activation.phrase != nil) words=\(words)",
@@ -364,10 +402,10 @@ public final class WakeController {
             let started = requestsStarted
             let playing = activation.soundWhileSaid == true ? true : await environment.soundPlaying()
             // The shortcut was pressed meanwhile: its request goes first, and ends as its own.
-            guard started == requestsStarted else { return }
+            guard started == requestsStarted else { return false }
             guard settings.isActive else {
                 requestRunning = false
-                return
+                return false
             }
             if playing != false { activation.measured = measure(activation) }
             let isAsInSilence = playing == false || activation.measured != nil
@@ -375,7 +413,7 @@ public final class WakeController {
                 ShortcutTrace.log("not for the assistant; the window goes on", category: "wake")
                 transcripts.record(.discarded, request)
                 finishRequest(madeRequest: false)
-                return
+                return false
             }
             activation.isJudgedRequest = isAsInSilence
         } else if activation.request != nil, activation.soundWhileSaid == true {
@@ -384,13 +422,14 @@ public final class WakeController {
         guard presence.confirmPresent() else {
             ShortcutTrace.log("call refused: nobody at the Mac", level: .warning, category: "wake")
             finishRequest(madeRequest: false)
-            return
+            return false
         }
         guard open(activation) else {
             ShortcutTrace.log("call refused: the app is busy", level: .warning, category: "wake")
             finishRequest(madeRequest: false)
-            return
+            return false
         }
+        return true
     }
 
     fileprivate func window(until: ContinuousClock.Instant?) { windowChanged(until) }
@@ -414,22 +453,26 @@ public final class WakeController {
     }
     var listenerForTesting: WakeListener? { listener }
 
-    /// The listener's side of the app, without keeping the controller alive.
-    private struct Handler: WakeActivationHandler {
+    /// The listener's side of the app, without keeping the controller alive. On the main actor, so that what the listener
+    /// says arrives in the order it was said.
+    @MainActor private struct Handler: WakeActivationHandler {
         weak var controller: WakeController?
 
-        /// Nothing: the name alone does not say whether a request follows it. With one, the recognizer of the
+        /// Only shows the call: the name alone does not say whether a request follows it. With one, the recognizer of the
         /// requests is never used, and loading it (Parakeet, 1.3 GB) for every "Versailles" would be waste.
         /// "Oi Versailles" prepares it when it opens, as the shortcut does.
-        func prepareVoiceMode() async {}
-        func dismissPreparedVoiceMode() async {}
+        func prepareVoiceMode(_ call: WakeActivation) async { controller?.calling(call) }
+        func dismissPreparedVoiceMode() async { controller?.notCalling() }
+        nonisolated func voiceLevelChanged(_ level: Float) {
+            Task { @MainActor in controller?.callingLevel(level) }
+        }
 
         func openVoiceMode(_ activation: WakeActivation) async {
             await controller?.called(activation)
         }
 
         func followUpWindowChanged(isOpen: Bool, until: ContinuousClock.Instant?) async {
-            await controller?.window(until: isOpen ? until : nil)
+            controller?.window(until: isOpen ? until : nil)
         }
     }
 }

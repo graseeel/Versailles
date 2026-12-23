@@ -100,11 +100,12 @@ final class ScriptedWakeRecognizer: WakeRecognizer, @unchecked Sendable {
         func append(_ chunk: AudioChunk) async throws {}
         func finishInput() async throws {}
         func cancel() async { words.finish() }
-        func hear(_ text: String) {
+        func hear(_ text: String, isFinal: Bool = true) {
             let now = Date()
-            words.yield(Transcript(id: UUID(), text: text, isFinal: true, locale: "pt-BR",
+            words.yield(Transcript(id: UUID(), text: text, isFinal: isFinal, locale: "pt-BR",
                                    startedAt: now, updatedAt: now, providerID: "fake"))
         }
+        func fail() { words.finish(throwing: VersaillesError.providerUnavailable("gone")) }
     }
     let isOnDevice = true
     let sessions = Locked<[Session]>([])

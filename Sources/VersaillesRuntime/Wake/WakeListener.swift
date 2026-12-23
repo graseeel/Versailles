@@ -84,8 +84,12 @@ public actor WakeListener {
     /// The last moment this Mac was known to play sound, or could not tell.
     private var lastSound: ContinuousClock.Instant?
     private var lastSoundReading: ContinuousClock.Instant?
+    /// When the last reading that came back was asked for.
+    private var soundKnownAt: ContinuousClock.Instant?
     private var soundReading: Task<Void, Never>?
     private var voiceSince: ContinuousClock.Instant?
+    /// The app shows a call whose words are still being said.
+    private var showsCall = false
     /// Returns when the request's microphone is open; the wake microphone closes only then.
     private var handover: (@Sendable () async -> Void)?
 
@@ -201,11 +205,16 @@ public actor WakeListener {
                 await finishRecognizer()
             case .cancelRecognizer:
                 await cancelRecognizer()
-            case .prepareVoiceMode:
-                await handler.prepareVoiceMode()
+            case .prepareVoiceMode(var call):
+                call.soundWhileSaid = soundSoFar()
+                call.wordTimes = wordTimes
+                showsCall = true
+                await handler.prepareVoiceMode(call)
             case .dismissPreparedVoiceMode:
+                showsCall = false
                 await handler.dismissPreparedVoiceMode()
             case .openVoiceMode(var activation):
+                showsCall = false
                 activation.soundWhileSaid = await heardSound()
                 activation.wordTimes = wordTimes
                 await handler.openVoiceMode(activation)
@@ -290,6 +299,7 @@ public actor WakeListener {
         guard generation == listeningGeneration else { return }
         lastFormat = frame.chunk.format
         preRoll.append(frame.chunk)
+        if showsCall { handler.voiceLevelChanged(frame.level) }
 
         if var current = recognition {
             switch current.stage {
@@ -352,7 +362,16 @@ public actor WakeListener {
 
     private func soundRead(_ playing: Bool?, at moment: ContinuousClock.Instant) {
         soundReading = nil
+        soundKnownAt = moment
         if playing != false { lastSound = moment }
+    }
+
+    /// ``heardSound()`` with what is known now, without waiting; nil when nothing was read since the voice began.
+    private func soundSoFar() -> Bool? {
+        guard soundPlaying != nil, let voiceSince else { return nil }
+        if let lastSound, lastSound >= voiceSince - Self.soundBeforeVoice { return true }
+        guard let soundKnownAt, soundKnownAt >= voiceSince else { return nil }
+        return false
     }
 
     /// Whether sound was playing at some moment since just before the voice of this utterance.

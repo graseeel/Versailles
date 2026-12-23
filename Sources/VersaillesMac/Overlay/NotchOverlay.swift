@@ -36,10 +36,14 @@ public final class NotchOverlay: Overlay {
     private var finishingSession = false
     private var flight: Task<Void, Never>?
     private var motion: DobraMotion? {
-        didSet { if oldValue != nil, motion == nil { dismissed() } }
+        didSet {
+            if oldValue == nil, motion != nil { appeared() }
+            if oldValue != nil, motion == nil { dismissed() }
+        }
     }
-    /// Whether the pill is on screen, and what runs once it left.
+    /// Whether the pill is on screen, and what runs as it comes and once it left.
     public var isPresenting: Bool { motion != nil }
+    public var appeared: () -> Void = {}
     public var dismissed: () -> Void = {}
     /// Told each answer once, whole, when it is on the pill (the test mode's report).
     public var answered: (String) -> Void = { _ in }

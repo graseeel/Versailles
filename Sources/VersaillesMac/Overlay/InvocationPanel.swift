@@ -153,6 +153,12 @@ private struct InvocationEditor: View {
         return MentionPanelStrings.readyTitle()
     }
 
+    /// What VoiceOver says: nothing over the person's own words, nor before the call is certain, when the microphone that
+    /// waits for the name would hear it.
+    private var spokenTitle: String? {
+        model.isEarlyCall || (model.showsLiveWords && model.liveNote == nil) ? nil : title
+    }
+
     var body: some View {
         let motion = DobraMotion(start: start, fromWidth: 56, toWidth: editorWidth,
                                  opening: true, closing: false, reduced: reduced)
@@ -193,10 +199,12 @@ private struct InvocationEditor: View {
                 .padding(.top, 36)
             }
         }
+        .scaleEffect(model.isLeaving && !reduced ? 0.94 : 1, anchor: .top)
+        .opacity(model.isLeaving ? 0 : 1)
+        .animation(.easeInOut(duration: EarlyCallPill.leaving), value: model.isLeaving)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .onChange(of: title, initial: true) { _, title in
-            // The person's own words take the line: nothing to say over them.
-            if model.showsLiveWords, model.liveNote == nil { return }
+        .onChange(of: spokenTitle, initial: true) { _, title in
+            guard let title else { return }
             let message = model.phase == .ready && model.mode == .unified ? model.announcement ?? title : title
             AccessibilityNotification.Announcement(message).post()
         }

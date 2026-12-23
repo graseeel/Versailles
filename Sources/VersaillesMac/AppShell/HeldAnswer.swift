@@ -29,6 +29,7 @@ public final class HeldAnswer {
     private var voice: (any InvocationVoiceControlling)?
     private let show: (String?) -> Void
     private let ended: (Ending) -> Void
+    private let opensLate: () -> Void
     private let limit: Duration
     private var question: UUID?
     private var words: Transcript?
@@ -39,23 +40,43 @@ public final class HeldAnswer {
     private var readers: [Task<Void, Never>] = []
     private var waiting: [CheckedContinuation<Void, Never>] = []
     private var closed = false
+    private var delivering = false
+    /// The answer before this one, until it was handed over, and the question it was for.
+    private var previous: HeldAnswer?
+    private var about: UUID?
+    /// Pressed while the one before still became text: no microphone opens for this one until it was handed over.
+    public private(set) var isWaiting = false
 
-    /// `voice`: a microphone nobody else reads, made while the session closes its own. `show`: writes what is heard under the question; nil takes it away. `ended` runs once, with the microphone closed.
+    /// What was said is not text yet, here or in one before.
+    public var isBecomingWords: Bool { previous?.isBecomingWords == true || released && !isOver && !delivering }
+
+    /// `voice`: a microphone nobody else reads, made while the session closes its own. `show`: writes what is heard under the question; nil takes it away. `ended` runs once, with the microphone closed. `opensLate`: it waited for the one before, and listens from now on.
     public init(session: SessionCoordinator, voice: @escaping () async throws -> any InvocationVoiceControlling,
-                limit: Duration = HeldAnswer.limit,
+                limit: Duration = HeldAnswer.limit, opensLate: @escaping () -> Void = {},
                 show: @escaping (String?) -> Void, ended: @escaping (Ending) -> Void) {
         self.session = session
         makeVoice = voice
         self.limit = limit
         self.show = show
         self.ended = ended
+        self.opensLate = opensLate
     }
 
-    /// The shortcut went down. `previous`: an answer just before this one, whose microphone may still be closing.
+    /// The shortcut went down. `previous`: an answer just before this one, handed over before this one opens. If it still
+    /// was no text, this one is for the same question and for no other.
     public func begin(after previous: HeldAnswer? = nil) {
+        self.previous = previous
+        isWaiting = previous?.isBecomingWords == true
+        let isForTheSame = isWaiting || previous?.delivering == true && previous?.isOver == false
         opening = Task {
-            await previous?.settle()
-            await open()
+            await previous?.handOver()
+            about = previous?.question ?? previous?.about
+            self.previous = nil
+            guard !isOver else { return }
+            if isForTheSame, about == nil { return finish(.dropped) }
+            if isWaiting { opensLate() }
+            isWaiting = false
+            await open(for: isForTheSame ? about : nil)
         }
     }
 
@@ -63,6 +84,8 @@ public final class HeldAnswer {
     public func release() {
         guard !isOver, !released else { return }
         released = true
+        // Nothing listened to it.
+        guard !isWaiting else { return finish(.dropped) }
         if listening { Task { [voice] in await voice?.finishUtterance() } }
         readers.append(Task { [weak self, limit] in
             guard (try? await Task.sleep(for: limit)) != nil else { return }
@@ -78,13 +101,25 @@ public final class HeldAnswer {
     /// session ends them too.
     public func settle() async {
         if let question, await session.questionExpired(question) {} else { drop() }
+        await previous?.settle()
+        await close()
+    }
+
+    /// What was already said is delivered; one with the shortcut still down is dropped.
+    private func handOver() async {
+        if !released { drop() }
+        await close()
+    }
+
+    /// Returns when it is over and its microphone closed.
+    private func close() async {
         guard !closed else { return }
         await withCheckedContinuation { waiting.append($0) }
     }
 
-    private func open() async {
+    private func open(for expected: UUID?) async {
         guard !isOver else { return }
-        guard let asked = await session.beginHeldAnswer() else { return finish(.dropped) }
+        guard let asked = await session.beginHeldAnswer(for: expected) else { return finish(.dropped) }
         guard !isOver else { return }
         question = asked
         let voice: any InvocationVoiceControlling
@@ -148,6 +183,7 @@ public final class HeldAnswer {
 
     private func deliver() async {
         guard let question else { return finish(.dropped) }
+        delivering = true
         let now = Date()
         let said = words ?? Transcript(id: UUID(), text: "", isFinal: true, locale: SpeechLanguage.currentLocale(), startedAt: now,
                                        updatedAt: now, providerID: "shortcut", origin: .shortcut)
@@ -165,7 +201,7 @@ public final class HeldAnswer {
         guard !isOver else { return }
         isOver = true
         // Taken: the question goes away with its line, or already says how to answer.
-        if ending != .taken { show(nil) }
+        if ending != .taken, question != nil { show(nil) }
         Task { [self] in
             // A microphone still opening is closed once it opened.
             await opening?.value

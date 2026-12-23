@@ -1463,9 +1463,10 @@ public actor SessionCoordinator {
     // MARK: - Answer with the shortcut held
 
     /// The shortcut went down over a question: every other microphone of the session closes, and the assistant stops
-    /// reading the question aloud. Nothing is cancelled. Returns the question being answered, nil when none waits.
-    public func beginHeldAnswer() async -> UUID? {
-        guard let id = pendingConfirmation?.id, endedQuestion?.id != id else { return nil }
+    /// reading the question aloud. Nothing is cancelled. Returns the question being answered, nil when none waits, or when
+    /// it is not `expected`.
+    public func beginHeldAnswer(for expected: UUID? = nil) async -> UUID? {
+        guard let id = pendingConfirmation?.id, endedQuestion?.id != id, expected == nil || expected == id else { return nil }
         pendingConfirmation?.gaveHint = false
         isAnsweringHeld = true
         if let requestStop, requestStop.activity == .request { stopListeningPaused = (requestStop.transcript, requestStop.generation) }

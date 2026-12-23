@@ -204,7 +204,8 @@ final class AppComposition {
             let configured = voiceTest != nil || (model.ready && model.state.currentStep == .completed)
             let canHold = configured && voice && !running && !invoking
             let canAnswer = configured && voice && overlay.isAsking && session != nil
-            switch hold.press(at: now, canHold: canHold, canAnswer: canAnswer) {
+            switch hold.press(at: now, canHold: canHold, canAnswer: canAnswer, requestWaits: invocation?.isWaitingForWords == true,
+                              answerWaits: answering?.isBecomingWords == true) {
             case .open:
                 ShortcutTrace.log("hold pressed: opening the pill listening")
                 toggleInvocation(holdToTalk: true)
@@ -221,7 +222,8 @@ final class AppComposition {
                 let milliseconds = heldFor.components.seconds * 1000 + heldFor.components.attoseconds / 1_000_000_000_000_000
                 ShortcutTrace.log("hold released after \(milliseconds) ms (tap limit \(ShortcutHold.tapLimit))")
                 // Now, even with the pill still getting ready: what is said from here on is not for it.
-                assembly.tail.endAtTheRelease()
+                // An answer that never got to listen leaves the one before it as it was.
+                if answering?.isWaiting != true { assembly.tail.endAtTheRelease() }
             }
             switch action {
             case .passThrough:
@@ -229,7 +231,8 @@ final class AppComposition {
                 activated()
             case let .end(release): invocation?.endHold(release)
             case .endAnswer: answering?.release()
-            case .none, .open, .cancel, .answer, .dropAnswer: break
+            case .dropAnswer: answering?.drop()
+            case .none, .open, .cancel, .answer: break
             }
         case .cancelled:
             listeningVolume.listeningEnded()
@@ -250,14 +253,16 @@ final class AppComposition {
         guard let session else { return }
         invocation?.answerBegan()
         lowerTheSound(after: ShortcutHold.tapLimit)
-        assembly.tail.beginAtThePress()
+        let previous = answering
+        // Otherwise the one before still listens to its own words.
+        if previous?.isBecomingWords != true { assembly.tail.beginAtThePress() }
         answersBegun += 1
         let number = answersBegun
         let answer = HeldAnswer(session: session, voice: { [model, assembly] in
             await assembly.makeAnswerVoice(speech: try await model.voiceProviders().0)
-        }, show: { [weak self] in self?.overlay.showAnswerWords($0) },
+        }, opensLate: { [tail = assembly.tail] in tail.beginAtThePress() },
+                                show: { [weak self] in self?.overlay.showAnswerWords($0) },
                                 ended: { [weak self] in self?.answerEnded($0, number: number) })
-        let previous = answering
         answering = answer
         answer.begin(after: previous)
     }

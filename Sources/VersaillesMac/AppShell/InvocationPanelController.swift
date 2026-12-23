@@ -267,6 +267,7 @@ public final class InvocationPanelController {
     private var holding = false
     /// The hold ended as talk; the speech is being finished and sent.
     private var holdReleased = false
+    private var awaitsWords = false
     /// The release came before the microphone was open: finish as soon as it is.
     private var finishWhenListening = false
     private var microphoneListening = false
@@ -364,6 +365,8 @@ public final class InvocationPanelController {
     private let microphoneCircumstances: @Sendable () -> MicrophoneCircumstances
 
     public var isActive: Bool { isOpen }
+    /// The shortcut came up and what was said with it is not text yet. Another press then is no order to cancel it.
+    public var isWaitingForWords: Bool { isOpen && awaitsWords && failureTask == nil && session?.state == .voice }
     /// Open in hold mode with the keys still down.
     public var isHolding: Bool { isOpen && holding }
     /// The pill shows an error and closes by itself shortly.
@@ -481,6 +484,7 @@ public final class InvocationPanelController {
         isOpen = true
         holding = hold && !voiceSkippedInOnboarding && mode != .textOnly
         holdReleased = false
+        awaitsWords = false
         finishWhenListening = false
         microphoneListening = false
         finalVoiceTranscript = nil
@@ -582,6 +586,7 @@ public final class InvocationPanelController {
         case .talk:
             logListeningEnd("release")
             holdReleased = true
+            awaitsWords = true
             stopSpeculationFeed()
             liveSpeechStabilityTask?.cancel()
             liveSpeechStabilityTask = nil
@@ -893,6 +898,7 @@ public final class InvocationPanelController {
         guard isOpen else { return }
         switch event {
         case let .transcript(heard):
+            if heard.isFinal { awaitsWords = false }
             let transcript = conversing ? markedAsConversation(heard) : heard
             // An empty final (released without speaking) is no request: "Não entendi" instead of an empty turn.
             if transcript.isFinal, !transcript.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -915,6 +921,7 @@ public final class InvocationPanelController {
             // With the keyboard, the pill waits for words: a noise must not take the keys away from a typist.
             if !pillHasKeyboard { readScreenForSpeech() }
         case .endpointReached:
+            awaitsWords = false
             // Held to talk, only the release ends the speech; in a conversation each final ends its own.
             guard !holding, !conversing else { return }
             if liveSpeechHadEarlyAction, liveSpeechQueueTask != nil {

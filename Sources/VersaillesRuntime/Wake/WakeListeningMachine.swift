@@ -659,6 +659,7 @@ public struct WakeListeningMachine: Sendable {
             }
             // The sound tells by itself, once enough of it was heard; with the name in it, the sentence is heard to its end.
             if recognition.sound == .awaited && !hasTheNameWritten(recognition) || hasTheNameInTheSound(recognition) {
+                if isCalledFurtherOn(in: recognition), let effects = readNewSpeech(of: recognition, by: .words, goesOn: false) { return effects }
                 recognition.heldSince = recognition.heldSince ?? text
                 let effects = showTheOrder(in: &recognition)
                 phase = .recognizing(recognition)
@@ -706,6 +707,15 @@ public struct WakeListeningMachine: Sendable {
         guard case .scored(let score) = recognition.sound, hasTheNameInTheSound(recognition),
               let order = whatIsAsked(in: recognition.lastText, score: score, isWhole: false) else { return [] }
         return show(callByTheSound(order, score: score), in: &recognition)
+    }
+
+    /// "Versão nova do app saiu ontem. Versailles, abre o Safari": the start only sounded like the name, asks nothing, and the
+    /// name is written after it. That call is heard by itself at once, from where the new speech began, as without the sound.
+    private func isCalledFurtherOn(in recognition: Recognition) -> Bool {
+        guard case .scored(let score) = recognition.sound, !recognition.rises.isEmpty else { return false }
+        let text = recognition.lastText
+        return WakeText.tokens(in: text).dropFirst().contains { detector.wordsAfterTheName(in: String(text[$0.range.lowerBound...])) != nil }
+            && whatIsAsked(in: text, score: score, isWhole: false) == nil
     }
 
     private func whatIsAsked(in text: String, score: Float, isWhole: Bool) -> String? {

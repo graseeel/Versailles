@@ -1,4 +1,5 @@
 import Accelerate
+import CryptoKit
 import Foundation
 import VersaillesRuntime
 
@@ -8,6 +9,10 @@ import VersaillesRuntime
 /// Nothing runs without a voice, and the weights are in memory only between ``load()`` and ``unload()``.
 public final class SoundOfTheName: NameSoundScoring, @unchecked Sendable {
     static let resource = (name: "versailles", type: "f16")
+
+    /// SHA-256 of the weights the limits of `NameInTheSound` were measured with. Others of the same size would also give a number,
+    /// and might hear the name in everything.
+    static let digest = "ecb1ef7e286337cc3f0cd47cfd2880815f6235f5c6d58f0e3f5fdae417ee73da"
 
     private let file: URL
     private let lock = NSLock()
@@ -22,7 +27,8 @@ public final class SoundOfTheName: NameSoundScoring, @unchecked Sendable {
 
     public func load() -> Bool {
         lock.withLock {
-            if network == nil { network = (try? Data(contentsOf: file)).flatMap(Network.init) }
+            if network == nil, let data = try? Data(contentsOf: file),
+               SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() == Self.digest { network = Network(data) }
             return network != nil
         }
     }

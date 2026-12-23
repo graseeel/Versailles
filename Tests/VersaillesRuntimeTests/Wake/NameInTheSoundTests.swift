@@ -35,6 +35,11 @@ struct NameInTheSoundTests {
         ("Nessa abre às nove da manhã", nil),
         // Not cut in the middle of what is said.
         ("Nessa não fecha o Safari", nil), ("The sails don't close this tab", nil),
+        // The name left out, as the other recognizer may write it: the opposite would be done.
+        ("Não fecha o Safari", nil), ("Não abre o Safari", nil), ("Never close this tab", nil), ("Don't mute", nil), ("Não sei que horas são", nil),
+        // Somebody else does it, or it is how the sentence ends.
+        ("Ele abre o Safari", nil), ("Vê se ela fecha o Safari", nil), ("A gente abre o Safari", nil), ("O Safari travou de novo", nil),
+        ("My phone died again", nil), ("Nessa você pode abrir o Safari", "você pode abrir o Safari"),
         // An order already: nothing before it is the name.
         ("Fecha o YouTube", nil), ("mute", nil), ("", nil),
     ] as [(String, String?)])
@@ -72,7 +77,10 @@ struct NameInTheSoundTests {
         ("Rafael abre o Safari", nil), ("Oi, Rafael, abre o Safari", nil), ("Ô Rafael, que horas são", nil), ("Ei Siri abre o Safari", nil),
         ("Hey Google, mute", nil), ("Alexa mute", nil), ("Adriana, abre o Safari", nil), ("Claude, mute", nil),
         ("Mãe, que horas são", nil), ("Gente, abre o Safari", nil), ("Oi mãe amor, abre o Safari", nil), ("João Pedro abre o Safari", nil),
-        ("Oi Ana Paula, mute", nil), ("Nessa Rafael abre o Safari", "abre o Safari"), ("Nessa abre o Google", "abre o Google"),
+        ("Oi Ana Paula, mute", nil),
+        // With more words after their name.
+        ("Mãe, você sabe que horas são", nil), ("Rafael, então abre o Safari", nil), ("Mãe do céu, abre o Safari", nil), ("Dad, come here, mute", nil),
+        ("Nessa Rafael abre o Safari", "abre o Safari"), ("Nessa abre o Google", "abre o Google"),
     ] as [(String, String?)])
     func forSomebodyElse(text: String, request: String?) {
         #expect(NameInTheSound.request(in: text, score: 1, actsAtOnce: { Self.done($0) || $0 == "abre o Google" }) == request)
@@ -371,6 +379,58 @@ struct NameInTheSoundTests {
         session.say("Nessa a gente", isFinal: false)
         #expect(await eventually { await listener.state == .ignoring }, "given up by the words")
         #expect(sound.asked.value == 0)
+        await listener.shutdown()
+    }
+
+    @Test("a call written after the start that sounded like the name is heard at once, as without the sound", arguments: [
+        ("Versão nova do app saiu ontem. Versailles, abre", true), ("Versão nova do app saiu ontem e abre", false),
+        // Asked already: the name in it is only where the photo was taken.
+        ("Nessa abre o Safari de Versailles hoje", false),
+    ])
+    func calledFurtherOn(text: String, isHeardNow: Bool) {
+        var machine = WakeListeningMachine(settings: Self.settings, clock: clock, actsAtOnce: { $0.hasPrefix("abre o Safari") })
+        machine.asksTheSound = true
+        _ = machine.start()
+        _ = machine.handle(.voiceStarted)
+        clock.advance(by: .milliseconds(1_500))
+        _ = machine.handle(.nameScored(0.95))
+        #expect(machine.handle(.transcript("Versão nova do app", isFinal: false)).isEmpty)
+        clock.advance(by: .milliseconds(500))
+        let since = clock.now
+        #expect(machine.handle(.voiceRose(WakeRise(kind: .afterPause, since: since))).isEmpty)
+        clock.advance(by: .milliseconds(800))
+        let effects = machine.handle(.transcript(text, isFinal: false))
+        #expect(effects.contains(.startRecognizerFrom(since)) == isHeardNow)
+        guard isHeardNow else { return }
+        let opened = machine.handle(.transcript("Versailles, abre o Safari", isFinal: true))
+        #expect(opened.contains { if case .openVoiceMode(let call) = $0 { call.phrase == "Versailles" && call.request == "abre o Safari" } else { false } })
+    }
+
+    @Test("handed over while the next speech is heard already, it keeps when its own voice began")
+    func whenItsVoiceBegan() async throws {
+        sound.score.value = 0.95
+        let listener = await listening(isHeardAgain: true)
+        var time: UInt64 = 10_000_000_000, session: FakeWakeSession?
+        /// 20 ms on both clocks, and the listening took it in.
+        func say(_ level: Float) async throws {
+            time += 20_000_000
+            clock.advance(by: .milliseconds(20))
+            let before = session?.appended.value.count ?? 0
+            audio.send(level: level, at: time)
+            if session == nil {
+                #expect(await eventually { !recognizer.sessions.value.isEmpty })
+                session = recognizer.sessions.value.first
+            }
+            #expect(await eventually { (session?.appended.value.count ?? 0) > before })
+        }
+        for _ in 0..<80 { try await say(0.3) }
+        #expect(await eventually { sound.asked.value == 3 })
+        // Somebody louder, before the words of this one are over.
+        for _ in 0..<3 { try await say(0.9) }
+        session?.say("Nessa a gente foi", isFinal: true)
+        #expect(await eventually { handler.mentions.value.count == 1 && recognizer.sessions.value.count == 2 })
+        let began = try #require(handler.mentions.value.first?.voiceBegan)
+        #expect(began <= 10_040_000_000, "\(began)")
         await listener.shutdown()
     }
 

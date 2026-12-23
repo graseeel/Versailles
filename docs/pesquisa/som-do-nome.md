@@ -49,9 +49,9 @@ Só com a nota no limite e até 12 palavras no texto:
 2. Senão, tiram-se 1, 2 ou 3 palavras, e vale o primeiro corte que o app faz na hora. Uma conta e a hora ou a data daqui também são na hora.
 3. Se nenhum, vale o primeiro que é ordem clara ou pergunta, desde que a palavra seguinte comece de 0,4 a 1,3 s depois da voz. É quanto o nome dura.
 
-Um "não" nunca é cortado. Depois do corte, só "para", "pare" e "stop" sozinhos mandam parar, e "pausa" pausa o que toca, sempre com 0,903.
+Um "não" nunca é cortado, nem quando é a primeira palavra: "Não fecha o Safari", com o nome fora do texto, não fecha. Também não é pedido o que vem depois de quem faz a ação ("ela fecha a loja"), nem "de novo" ou "again", que terminam frases comuns. Depois do corte, só "para", "pare" e "stop" sozinhos mandam parar, e "pausa" pausa o que toca, sempre com 0,903.
 
-**Outros nomes.** Para o som, alguns nomes de gente parecem "Versailles": "Rafael, abre o YouTube" passava em 14 de 30 falas. Por isso o texto pode vetar. Se as palavras tiradas, sem "oi", "ei" ou "hey", são só um ou dois nomes de gente ou tratamentos ("Rafael", "mãe", "João Pedro"), ou se uma delas é o nome de outro assistente ("Siri", "Alexa"), não é chamada.
+**Outros nomes.** Para o som, alguns nomes de gente parecem "Versailles": "Rafael, abre o YouTube" passava em 14 de 30 falas. Por isso o texto pode vetar. Se as palavras tiradas, sem "oi", "ei" ou "hey", são só um ou dois nomes de gente ou tratamentos ("Rafael", "mãe", "João Pedro"), ou se uma delas é o nome de outro assistente ("Siri", "Alexa"), não é chamada. Vale também com mais palavras depois do nome: "mãe do céu, que horas são".
 
 As listas estão em `GivenNames.swift`. "Nessa", "miles", "percy", "sales" e "man" ficaram de fora de propósito, porque o reconhecedor às vezes escreve "Versailles" assim. Em 5.046 textos escritos para "Versailles", nenhuma chamada certa é barrada. Em 1.200 falas que chamam outra pessoa, em silêncio, sobram 4 ações erradas; com ruído, 13.
 

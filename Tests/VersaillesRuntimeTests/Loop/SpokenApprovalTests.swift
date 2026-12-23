@@ -311,6 +311,20 @@ struct SpokenApprovalTests {
         }
     }
 
+    @Test("with the question on the screen, \"cancela\" stops whatever comes after it", arguments: ["cancela a reunião das três", "cancel my two o'clock with Dana"])
+    func cancellingSomethingElse(words: String) async {
+        for origin in [RequestOrigin.wakePhrase, .shortcut] {
+            let bench = await Bench("Enviar", playing: false)
+            let turn = await bench.ask("Enviar", sound: false)
+            await bench.coordinator.handleTranscript(bench.said(words, origin, sound: false))
+            await turn.value
+            #expect(await bench.executor.executedSteps.isEmpty)
+            #expect(await bench.coordinator.state != .awaitingConfirmation, "\(origin)")
+            #expect(await bench.overlay.confirmationRequests.count == 1)
+            await bench.coordinator.stop()
+        }
+    }
+
     @Test("sound in the middle of the answer counts, even when it is over by the end")
     func soundDuringTheAnswer() async {
         let bench = await Bench("Enviar", playing: false)

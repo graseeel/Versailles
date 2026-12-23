@@ -1136,7 +1136,7 @@ public final class InvocationPanelController {
         }
         // Not the rest: whoever is in the room, talk over sound takes no question's place.
         if answer.conversation == .playing, !StopPhrases.stopsTheAssistant(answer.text), ConfirmationMatcher.isAnswer(answer.text)
-            || StopPhrases.isStop(normalized: TextNormalizer.normalize(answer.text), config: .default) {
+            || StopPhrases.isStop(normalized: TextNormalizer.normalize(answer.text), config: .default, isAtWork: true) {
             answer.measured = await conversation?.measure(heard)
         }
         return answer

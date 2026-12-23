@@ -80,8 +80,46 @@ public enum StopPhrases: Sendable {
         isBareAssistantStop(normalized: TextNormalizer.normalize(text), config: .default)
     }
 
+    /// "Cancela a reunião das três", "cancel my two o'clock with Dana": what is cancelled is a thing, and not what the
+    /// assistant does ("isso", "o pedido", "a ação", "everything"). In doubt it is no thing.
+    static func cancelsSomethingElse(_ words: [String]) -> Bool {
+        guard let first = words.first, ["cancela", "cancelar", "cancel"].contains(first) else { return false }
+        let rest = words.dropFirst(), named = rest.drop(while: determiners.contains)
+        guard let thing = named.first, !insisting.contains(thing) else { return false }
+        if ownWork.contains(thing) {
+            // "O pedido da pizza" is another one; "o pedido que eu fiz" and "o pedido agora" are not.
+            return ["do", "da", "dos", "das", "from", "for", "with"].contains(named.dropFirst().first ?? "")
+        }
+        // With no article before it, a word may begin another sentence: "cancela, não quero mais", "cancel, never mind".
+        return named.count < rest.count || !(notAThing.contains(thing) || CalledByName.imperatives.contains(thing) || CalledByName.isPast(thing))
+    }
+
+    private static let determiners: Set<String> = [
+        "o", "a", "os", "as", "um", "uma", "meu", "minha", "meus", "minhas", "esse", "essa", "esses", "essas", "este", "esta", "aquele", "aquela",
+        "todos", "todas", "ultimo", "ultima", "the", "my", "an", "all", "this", "that", "these", "those", "our", "last",
+    ]
+    /// Said of what the assistant does.
+    private static let ownWork: Set<String> = [
+        "pedido", "acao", "tarefa", "operacao", "comando", "coisa", "processo", "request", "action", "task", "command", "thing", "operation", "order",
+    ]
+    private static let insisting: Set<String> = [
+        "isso", "isto", "tudo", "ai", "aqui", "agora", "ja", "por", "pra", "para", "logo", "entao", "que", "it", "everything", "now", "please", "what",
+        "right", "already", "one", "of",
+    ]
+    /// Words that begin something else to say after "cancela".
+    private static let notAThing: Set<String> = [
+        "nao", "sim", "eu", "voce", "vc", "ele", "ela", "a", "e", "mas", "porque", "pois", "se", "quando", "qualquer", "deixa", "desculpa", "obrigado",
+        "obrigada", "valeu", "melhor", "errado", "errei", "quero", "queria", "preciso", "me", "mim", "comigo", "vai", "ta", "esta", "era", "e", "foi", "sem",
+        "com", "de", "do", "da", "no", "na", "em", "tambem", "so", "ok", "okay", "certo", "beleza", "versailles", "nada", "tanto", "mesmo", "rapido",
+        "i", "you", "he", "she", "we", "they", "and", "but", "because", "if", "when", "whenever", "anytime", "any", "sorry", "thanks", "thank", "never",
+        "nevermind", "no", "yes", "not", "wait", "actually", "don", "dont", "im", "me", "in", "on", "at", "for", "to", "is", "was", "wrong", "enough",
+    ]
+
     /// Whether the normalized utterance is a stop/pause command.
-    public static func isStop(normalized: String, config: FastPathConfig) -> Bool {
+    ///
+    /// `isAtWork`: something of the assistant runs, or its question is on the screen. "Cancela" at the start then stops,
+    /// whatever comes after. With nothing to stop, "cancela a reunião das três" is a request (`cancelsSomethingElse`).
+    public static func isStop(normalized: String, config: FastPathConfig, isAtWork: Bool = false) -> Bool {
         var words = TextNormalizer.words(normalized)
         guard !words.isEmpty else { return false }
         let joined = words.joined(separator: " ")
@@ -143,7 +181,7 @@ public enum StopPhrases: Sendable {
             if first == "espera", words.count >= 2, words[1] == "ele" || words[1] == "ela" { return false }
             if first == "wait", words.count >= 2, words[1] == "for" { return false }
             if first == "stop", words.count >= 2, words[1] == "at" { return false }
-            return true
+            return isAtWork || !cancelsSomethingElse(words)
         }
 
         // Veto without a stop verb: "não faz isso" alone halts the turn.

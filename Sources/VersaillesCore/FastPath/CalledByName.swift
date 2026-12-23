@@ -148,6 +148,35 @@ public enum CalledByName {
         return !tells(words)
     }
 
+    /// Whether `text` is an order and could be nothing else, for words after something that may not be the name: an
+    /// order to do something, one with no verb ("next song", "nova aba"), a place to go to, the person's own wish, or a
+    /// question that ends as one.
+    public static func isClearOrder(_ text: String) -> Bool {
+        if opensWithAnOrder(text) { return true }
+        let words = Array(Self.words(text).drop(while: courtesy.contains))
+        guard !words.isEmpty else { return false }
+        if [["go", "to"], ["go", "back"], ["take", "me", "to"], ["take", "a", "screenshot"]].contains(where: { words.starts(with: $0) }) { return true }
+        if opensWish(words) || text.contains("?") && opensQuestion(words, paused: false, asks: true) { return true }
+        return opensCommandWithoutVerb(words, paused: false)
+    }
+
+    /// Whether `text` is a clear order after the name heard as `name`. `paused`: a mark or a silence stands between them.
+    public static func isClearOrder(_ text: String, after name: SpokenName.Likeness, paused: Bool) -> Bool {
+        let words = Array(Self.words(text).drop(while: courtesy.contains))
+        guard let first = words.first else { return false }
+        switch name {
+        case .subject where !paused:
+            // "There's I open the door": whatever "I" can do goes on with the sentence. "Next song" and a question do not.
+            return ["next", "previous", "last", "full", "new"].contains(first) && opensCommandWithoutVerb(words, paused: false)
+                || text.contains("?") && opensQuestion(words, paused: false, asks: true)
+        case .thing where words.count > 1 && ["it", "its", "them", "your"].contains(words[1]):
+            // "First eye, close it slowly", "first sigh, close your eyes": it goes on about the eye.
+            return false
+        default:
+            return isClearOrder(text)
+        }
+    }
+
     /// Verbs that ask for attention or time, or keep a conversation going, more often than for something to be done.
     private static let attention: Set<String> = [
         "olha", "olhe", "ve", "veja", "vai", "va", "diz", "diga", "fala", "fale", "conta", "conte", "espera", "espere", "chega", "segue",

@@ -68,7 +68,8 @@ public enum NameInTheSound {
     /// 3. If none is, the first that is a clear order or a question, which recognizers seldom end with its mark, and that
     ///    leaves out as much as the name lasts.
     ///
-    /// Nothing is asked when the words left out call somebody else (`GivenNames`).
+    /// Nothing is asked when the words left out call somebody else (`GivenNames`), with or without more words after that name
+    /// ("mãe do céu, que horas são"), or when they end in who does what follows ("ela fecha a loja").
     ///
     /// `score`: how much the sound is that of the name. `wordTimes` and `voiceBegan`: when each word and the voice began, on one
     /// clock; without them every cut may be the end of the name. `isWhole`: false for what was written so far, where a question
@@ -84,6 +85,8 @@ public enum NameInTheSound {
         // the name has to be surer: ordinary sentences also end as a stop does, "they're safe enough", "traduz isso para inglês".
         func mayFollow(_ rest: String) -> Bool {
             let said = TextNormalizer.normalize(rest)
+            // "O Safari travou de novo", "my phone died again": how a sentence ends, and as an order it repeats the last one.
+            if repeats.contains(WakeText.tokens(in: rest).map(\.normalized).joined(separator: " ")) { return false }
             return !StopPhrases.isStop(normalized: said, config: .default)
                 || mayGoToTheModel && StopPhrases.isBarePause(normalized: said, config: .default)
         }
@@ -100,13 +103,24 @@ public enum NameInTheSound {
             if isAsked(text), isWhole || !mayBeTheEnd { return text }
         }
         let starts = cuts(tokens), rests = starts.map { String(text[$0...]) }
-        let cut = rests.firstIndex { isDoneNow($0) && mayFollow($0) } ?? rests.indices.first { at in
-            isAsked(rests[at]) && mayFollow(rests[at]) && (time(of: starts[at], in: text, wordTimes, since: voiceBegan).map(lengths.contains) ?? true)
+        let cut = rests.indices.first { isDoneNow(rests[$0]) && mayFollow(rests[$0]) && !saysWhoDoesIt(tokens[$0]) } ?? rests.indices.first { at in
+            isAsked(rests[at]) && mayFollow(rests[at]) && !saysWhoDoesIt(tokens[at])
+                && (time(of: starts[at], in: text, wordTimes, since: voiceBegan).map(lengths.contains) ?? true)
         }
         guard let cut else { return nil }
         let leftOut = tokens.prefix { $0.range.lowerBound < starts[cut] }.map(\.normalized)
-        return GivenNames.areCalled(in: leftOut) ? nil : rests[cut]
+        let isForSomebodyElse = leftOut.indices.contains { GivenNames.areCalled(in: leftOut[...$0]) }
+        return isForSomebodyElse ? nil : rests[cut]
     }
+
+    /// Whether the last word left out is who does what follows, and nobody is asked for it.
+    private static func saysWhoDoesIt(_ word: WakeToken) -> Bool { subjects.contains(word.normalized) }
+
+    /// Not "I": recognizers write the end of the name like that.
+    private static let subjects: Set<String> = [
+        "ele", "ela", "eles", "elas", "gente", "voce", "voces", "he", "she", "we", "you", "they",
+    ]
+    private static let repeats: Set<String> = ["de novo", "outra vez", "mais uma vez", "again", "once again", "once more"]
 
     /// A first word this long after the voice, in nanoseconds: what was said before it was not written.
     private static let withoutTheName: UInt64 = 350_000_000
@@ -128,8 +142,8 @@ public enum NameInTheSound {
     private static func cuts(_ tokens: [WakeToken]) -> [String.Index] {
         var starts: [String.Index] = []
         for count in UnwrittenName.opening where count < tokens.count {
-            // "Nessa não fecha o Safari" does not ask to close it.
-            if count > 1, denials.contains(tokens[count - 1].normalized) { break }
+            // "Nessa não fecha o Safari" does not ask to close it, and neither does "Não fecha o Safari", with the name left out.
+            if denials.contains(tokens[count - 1].normalized) { break }
             starts.append(tokens[count].range.lowerBound)
         }
         return starts

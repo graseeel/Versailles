@@ -307,6 +307,8 @@ public actor WakeListener {
         // The recognizer goes away before the app opens with what it heard.
         let wordTimes = recognition?.wordTimes, written = recognition?.lastText ?? "", sound = recognition?.sound.whole
         let voiceSince = recognition?.voiceSince ?? self.voiceSince, voiceHeard = recognition?.voiceHeard ?? self.voiceHeard
+        // Of the sentence that was heard: the next recognizer may start before it is handed over.
+        let voiceBegan = self.voiceBegan
         let before = recognition?.before
         func goOn() {
             guard let words = machine.wordsBefore, let sound else { return }

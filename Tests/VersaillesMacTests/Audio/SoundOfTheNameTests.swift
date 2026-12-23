@@ -104,6 +104,16 @@ struct SoundOfTheNameTests {
     }
     private final class Here {}
 
+    /// Every weight the same: the arithmetic takes them, and hears the name in anything.
+    @Test func otherWeightsOfTheSameSizeAreNotUsed() throws {
+        let size = try Data(contentsOf: Self.weights).count
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).f16")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try Data((0..<size).map { $0 % 2 == 0 ? 0x00 : 0x3C }).write(to: file)
+        let sound = SoundOfTheName(file: file)
+        #expect(!sound.load() && sound.score(Self.voice(Self.start)) == nil)
+    }
+
     @Test func inMemoryOnlyBetweenLoadingAndUnloading() {
         let sound = SoundOfTheName(file: Self.weights), silence = [Float](repeating: 0, count: NameWindow.length)
         #expect(sound.score(silence) == nil)

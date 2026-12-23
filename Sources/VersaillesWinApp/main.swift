@@ -14,6 +14,7 @@ import VersaillesProviders
 import VersaillesRuntime
 import VersaillesWindows
 
+adoptWindowsLanguages()
 enablePerMonitorV2DPIAwareness()
 
 // Single instance: the mutex stays alive for the process lifetime, so a

@@ -7,6 +7,8 @@ import Foundation
 //   words-bench boost --bonus 2,4,6 [--blank]                          points for the listed words while decoding
 //   words-bench check [--detail] [--rotate] [--once] [--texts <file>]  the app's own code, without and with the list
 //                    [--without]                                     never gives the list, to compare the memory
+//   words-bench hear [--asks <pedidos.tsv>] [--out <heard.tsv>]        requests as people say them, by the recognizer
+//   words-bench route [--heard <heard.tsv>] [--detail]                 what the app does with each: at once, the model, ignored
 //   words-bench cut <file.wav> --cut 5.2-6.4,…                         stretches of a real recording, by the app's own code
 // Nothing is played and the microphone is not opened.
 
@@ -29,7 +31,9 @@ case "read": try await read()
 case "boost": try await boost()
 case "check": try await check()
 case "cut": try await cut()
-default: print("voices, pieces, read, boost, check or cut?")
+case "hear": try await hear()
+case "route": try route()
+default: print("voices, pieces, read, boost, check, cut, hear or route?")
 }
 
 @MainActor func voices() async throws {

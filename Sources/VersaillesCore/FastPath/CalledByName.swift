@@ -283,7 +283,7 @@ public enum CalledByName {
     }
 
     /// A verb in the past or the imperfect, third person: "recebeu", "virou", "custaram", "abrigava", "opened".
-    private static func isPast(_ word: String) -> Bool {
+    static func isPast(_ word: String) -> Bool {
         if irregularPast.contains(word) { return true }
         guard word.count >= 4, !notPast.contains(word) else { return false }
         return ["ou", "eu", "iu", "aram", "eram", "iram", "ava", "avam"].contains(where: word.hasSuffix)

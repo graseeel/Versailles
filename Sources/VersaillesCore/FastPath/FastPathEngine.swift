@@ -131,6 +131,7 @@ public struct FastPathEngine: Sendable {
         snapshot: AccessibilitySnapshot?,
         lastActionLine: String?
     ) -> FastPathDecision {
+        let transcript = restored(transcript)
         let lastActionLine = FollowUpRequest.isOffered(body(of: transcript).words, by: transcript) ? nil : lastActionLine
         if let whole = wholeRequest(transcript, after: lastActionLine) {
             let isCalled = Addressing.stripWake(
@@ -158,6 +159,48 @@ public struct FastPathEngine: Sendable {
             if !repaired.stop, Self.isWholeOrder(repaired) { return repaired }
         }
         return decision
+    }
+
+    /// The same words with the request as it was said (`SaidRequest`), or as they are when nothing shows one. What goes on
+    /// to the model and to the safety gate is this. Words nobody called for are touched only when they were said in silence,
+    /// and known to be; what the loudspeaker may have said never is.
+    public func restored(_ transcript: Transcript) -> Transcript {
+        guard transcript.origin != .typed, transcript.origin.isDeliberate || !transcript.mayBeTheLoudspeaker else { return transcript }
+        guard SaidRequest.mayOpen(transcript.text) || startsWithTheName(transcript.text) else { return transcript }
+        let stripped = Addressing.stripWake(
+            normalized: TextNormalizer.normalize(transcript.text), original: transcript.text, config: config)
+        let called = transcript.isDeliberate || stripped.hasWakeWord
+        guard called || transcript.soundWhileSaid == false else { return transcript }
+        let said = stripped.hasWakeWord ? stripped.originalRemainder ?? "" : transcript.text
+        guard let reading = SaidRequest.reading(
+            said, called: called, pastToo: transcript.isDeliberate && transcript.origin != .wakePhrase && !stripped.hasWakeWord) else { return transcript }
+        // "Abro o X", called for: `misheardOpening` reads it, and knows more names.
+        if called, !reading.isCertain, stripped.words.first.map(SpokenImperatives.soundsLikeOpen) == true { return transcript }
+        var asked = transcript
+        asked.text = reading.text
+        guard reading.isCertain || isWholeOrder(asked, called: called) else { return transcript }
+        // The name stays in front: it says that the assistant was called.
+        if stripped.hasWakeWord, transcript.text.hasSuffix(said) { asked.text = transcript.text.dropLast(said.count) + reading.text }
+        return asked
+    }
+
+    /// Quick, and it may say yes to what is not the name: `Addressing` decides.
+    private func startsWithTheName(_ text: String) -> Bool {
+        let opening = text.prefix(32).lowercased()
+        return config.wakeWordVariants.contains(where: opening.contains)
+    }
+
+    /// Whether the grammar reads the whole of it as one order. With no call, an opening and a closing need the whole name of
+    /// an app or of a site, and never one that only resembles it; a tab is also closed.
+    private func isWholeOrder(_ asked: Transcript, called: Bool) -> Bool {
+        if !called {
+            let words = body(of: asked).words, rest = Array(words.dropFirst())
+            let verb = words.first ?? "", closes = SaidRequest.closes(verb)
+            guard rest.contains(where: closes ? SaidRequest.tabs.contains : OpenMicrophoneFilter.screenThings.contains)
+                || (closes || ["abre", "abra", "open"].contains(verb)) && grammar.wholeNameOpening(rest) != nil else { return false }
+        }
+        let decision = evaluateAsSaid(transcript: asked, sessionOpen: true, snapshot: nil, lastActionLine: nil)
+        return !decision.stop && Self.isWholeOrder(decision)
     }
 
     /// What is left of the request without each of the lead words it opens with, the fewest taken away first.

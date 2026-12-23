@@ -63,6 +63,8 @@ public actor WakeListener {
         var heard: [AudioChunk]?
         /// All of the audio it was given.
         var sound = SoundOfASentence()
+        /// The same sentence before new speech began in it, and its words' times (`WakeListeningMachine.wordsBefore`).
+        var before: (sound: [AudioChunk], wordTimes: [UInt64], voiceSince: ContinuousClock.Instant?)?
         /// When the voice it was opened for began, and how loud all it was given is. A noise after the sentence, before its
         /// last words are written, is no other sentence.
         var voiceSince: ContinuousClock.Instant?
@@ -280,6 +282,12 @@ public actor WakeListener {
         // The recognizer goes away before the app opens with what it heard.
         let wordTimes = recognition?.wordTimes, written = recognition?.lastText ?? "", sound = recognition?.sound.whole
         let voiceSince = recognition?.voiceSince ?? self.voiceSince, voiceHeard = recognition?.voiceHeard ?? self.voiceHeard
+        let before = recognition?.before
+        func goOn() {
+            guard let words = machine.wordsBefore, let sound else { return }
+            recognition?.before = (Self.together(before?.sound, sound), Self.times(of: words, before: before?.wordTimes ?? [], endingIn: written, wordTimes) ?? [],
+                                   before?.voiceSince ?? voiceSince)
+        }
         // A call: what comes after its words belongs to who listens next, and the words to nobody else.
         var isUnfinished = false
         for case .openVoiceMode(let activation) in effects {
@@ -297,10 +305,17 @@ public actor WakeListener {
                 stopListening()
             case .startRecognizer:
                 await startRecognizer(with: preRoll.last(quietBeforeVoice()))
+                goOn()
             case .startRecognizerFrom(let moment):
+                // Inside a sentence held for the name: the voice from here on may be somebody else's.
+                if machine.wordsBefore != nil {
+                    self.voiceSince = moment
+                    self.voiceHeard = HeldVoiceLevel()
+                }
                 await startRecognizer(with: preRoll.last((frameHeardAt ?? clock.now) - moment + Self.beforeRise))
                 // What was read before is heard, even if nothing more is written.
                 if recognition?.heardUntil == 0 { recognition?.heardUntil = heardBefore }
+                goOn()
             case .finishRecognizer:
                 await finishRecognizer()
             case .cancelRecognizer:
@@ -334,6 +349,13 @@ public actor WakeListener {
                 mention.voiceLevel = voiceHeard.level
                 mention.written = written
                 mention.sound = sound
+                if mention.mayHoldTheName, let before, let whole = mention.request {
+                    mention.written = whole
+                    mention.soundWhileSaid = await heardSound(since: before.voiceSince)
+                    mention.voiceSince = before.voiceSince
+                    mention.sound = SoundOfASentence(Self.together(before.sound, sound)).whole
+                    mention.wordTimes = Self.times(of: whole, before: before.wordTimes, endingIn: written, wordTimes)
+                }
                 await handler.hearAgain(mention)
             case .followUpOpened(let until):
                 isWindowOpen = true
@@ -353,6 +375,23 @@ public actor WakeListener {
             }
         }
         updateTimer()
+    }
+
+    /// The sound of a sentence heard in two parts, the second one from a moment before the first ended.
+    private static func together(_ first: [AudioChunk]?, _ second: [AudioChunk]) -> [AudioChunk] {
+        guard let first, let end = first.last?.hostTimeNanos else { return second }
+        return first + second.filter { $0.hostTimeNanos > end }
+    }
+
+    /// The times of `whole`, which ends in `text`: as in `Transcript.wordTimes`, one more than its words. Nil when they do not
+    /// add up.
+    private static func times(of whole: String, before: [UInt64], endingIn text: String, _ times: [UInt64]?) -> [UInt64]? {
+        func count(_ text: String) -> Int { text.split(whereSeparator: \.isWhitespace).count }
+        let first = count(whole) - count(text), times = times ?? []
+        if count(text) == 0 { return before.count == first + 1 ? before : nil }
+        guard first >= 0, before.count >= first, times.count == count(text) + 1 else { return nil }
+        // The first recognizer may have written a word of the second part too.
+        return before.prefix(first).map { min($0, times[0]) } + times
     }
 
     /// Where a call starts whose name is all that was written, when the voice went on after it.
@@ -612,9 +651,9 @@ public actor WakeListener {
     }
 
     /// Whether sound was playing at some moment since just before the voice of this utterance.
-    private func heardSound() async -> Bool? {
+    private func heardSound(since began: ContinuousClock.Instant? = nil) async -> Bool? {
         guard soundPlaying != nil else { return nil }
-        let since = voiceSince ?? clock.now
+        let since = began ?? voiceSince ?? clock.now
         await soundReading?.value
         // Said while a request ran: whether this Mac played then was read beside that microphone.
         if let began = voiceBeganBefore, let tail {

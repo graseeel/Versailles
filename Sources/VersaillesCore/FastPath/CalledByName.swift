@@ -377,6 +377,19 @@ public enum CalledByName {
         "feriados", "semana", "semanas", "manhas", "tardes", "noites", "fins",
     ]
 
+    /// Whether `word`, normalized, is a verb that asks for something, however much of the order is still to be said.
+    public static func isVerbOfAnOrder(_ word: String) -> Bool { orderVerbs.contains(word) }
+    /// Whether `word` opens an order that has no verb: "nova aba", "next song".
+    public static func opensWithoutVerb(_ word: String) -> Bool { openersWithoutVerb.contains(word) }
+    /// Whether `piece`, the last thing written so far, may be the start of either: "fec" of "fecha".
+    public static func mayBecomeAnOrder(_ piece: String) -> Bool {
+        orderVerbs.contains { $0.hasPrefix(piece) } || openersWithoutVerb.contains { $0.hasPrefix(piece) }
+    }
+    private static let orderVerbs = imperatives.union(["reabre", "reabra", "reopen"])
+    private static let openersWithoutVerb: Set<String> = [
+        "proxima", "proximo", "anterior", "nova", "novo", "uma", "tela", "next", "previous", "last", "new", "full",
+    ]
+
     /// Verbs the assistant is asked for, in every form of the order. A form of a verb, never a sentence.
     static let imperatives: Set<String> = {
         let regular = ActionVerbs.forms([

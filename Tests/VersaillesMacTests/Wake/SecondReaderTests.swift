@@ -137,6 +137,7 @@ struct SecondReaderTests {
         await controller.called(sentence("Versailles, abre um app", request: "abre um app"))
         controller.calling(WakeActivation(source: .wakePhrase, phrase: "Versailles", request: nil, soundWhileSaid: false))
         controller.mentioned(sentence("Versailles abriu", request: "abriu"))
+        controller.mentioned(unnamed("Nessa abre o Safari"))
         #expect(bench.opened.map(\.request) == ["abre um app"] && bench.reads.value.isEmpty && bench.prepared.value == 0)
         await bench.turnOff()
     }
@@ -163,6 +164,142 @@ struct SecondReaderTests {
         #expect(bench.opened.map(\.request) == asked)
         #expect(bench.shown.count == 1 && bench.ended == 1, "the pill does not come and go")
         #expect(try #require(bench.reads.value.first).count > 1, "from the start of the voice")
+        await bench.turnOff()
+    }
+
+    // MARK: No name written
+
+    private func unnamed(_ written: String, sound: Bool? = false) -> WakeActivation {
+        var call = sentence(written, name: nil, request: written, sound: sound)
+        call.source = .wakePhrase
+        call.mayHoldTheName = true
+        return call
+    }
+
+    @Test("no name written, through the listening: only the name read by the second one opens the app", arguments: [
+        ("Versailles, abre o Safari.", ["abre o Safari."]), ("Nessa abre o Safari.", []), ("Abre o Safari.", []), ("Versailles.", []),
+    ])
+    func theNameWrittenAsSomethingElse(second: String, asked: [String]) async {
+        bench.answers.value = second
+        await bench.turnOn()
+        let session = await bench.speak()
+        session.hear("Nessa abre", isFinal: false)
+        try? await Task.sleep(for: .milliseconds(20))
+        #expect(bench.prepared.value == 0 && bench.reads.value.isEmpty, "nothing is loaded before the end")
+        session.hear("Nessa abre o Safari")
+        await waitWhile { bench.reads.value.isEmpty || bench.opened.count < asked.count }
+        try? await Task.sleep(for: .milliseconds(20))
+        #expect(bench.opened.map(\.request) == asked)
+        #expect(bench.opened.allSatisfy { $0.phrase == "Versailles" && $0.origin == .wakePhrase && $0.sound == nil && !$0.mayHoldTheName })
+        #expect(bench.shown.isEmpty && bench.ended == 0)
+        await bench.turnOff()
+    }
+
+    @Test("talk is not read", arguments: ["a gente vai jantar", "cria uma nova aba", "Nessa abre a porta do carro"])
+    func talkIsNotRead(written: String) async {
+        bench.answers.value = "Versailles, abre o Safari."
+        await bench.turnOn()
+        controller.mentioned(unnamed(written))
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(bench.reads.value.isEmpty && bench.opened.isEmpty)
+        await bench.turnOff()
+    }
+
+    @Test("over sound: what this Mac said is not read, and a name in it is no call", arguments: [
+        (MeasuredVoice.loudspeaker, nil, 0, false), (.room, .loudspeaker, 1, false), (.room, nil, 1, false), (.room, .room, 1, true), (nil, nil, 1, false), (nil, .room, 1, true),
+    ] as [(MeasuredVoice?, MeasuredVoice?, Int, Bool)])
+    func whoSaidTheName(first: MeasuredVoice?, second: MeasuredVoice?, reads: Int, opens: Bool) async {
+        bench.answers.value = "Versailles, abre o Safari."
+        bench.saidBy.value = second
+        var measured: [String?] = []
+        controller.measure = { measured.append($0.request); return first }
+        await bench.turnOn()
+        controller.mentioned(unnamed("Nessa abre o Safari", sound: true))
+        for _ in 0..<20 where bench.opened.isEmpty { try? await Task.sleep(for: .milliseconds(5)) }
+        #expect(measured == ["Nessa abre o Safari"] && bench.reads.value.count == reads && bench.opened.count == (opens ? 1 : 0))
+        #expect(bench.opened.allSatisfy { $0.measured == second })
+        await bench.turnOff()
+    }
+
+    @Test func tooLateForThisOneAndReadyForTheNext() async {
+        bench.answers.value = "Versailles, abre o Safari."
+        bench.takes.value = .seconds(2)
+        await bench.turnOn()
+        controller.mentioned(unnamed("Nessa abre o Safari"))
+        // The reading, and the limit: the only sleeps that end between 1.4 and 2.1 s from now.
+        func between() -> Int { bench.clock.pending(atLeast: .milliseconds(1_400)) - bench.clock.pending(atLeast: .milliseconds(2_100)) }
+        await waitWhile { between() < 2 }
+        #expect(between() == 2)
+        bench.clock.advance(by: .milliseconds(1_550))
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(bench.opened.isEmpty)
+        bench.takes.value = .zero
+        controller.mentioned(unnamed("Nessa abre o Safari"))
+        await waitWhile { bench.opened.isEmpty }
+        bench.clock.advance(by: .milliseconds(500))
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(bench.opened.count == 1, "nobody opens the app long after")
+        #expect(bench.reads.value.count == 2)
+        await bench.turnOff()
+    }
+
+    /// A reading that is over is counted a few turns of the main actor later, which a busy process makes long.
+    private func readingCounts() async { try? await Task.sleep(for: .milliseconds(200)) }
+
+    @Test("three read too late, by a model still loading: with the name the next one is read, without it the count rests", arguments: [
+        ("Versailles, abre o Safari.", 4), ("Nessa abre o Safari.", 3),
+    ])
+    func readTooLate(second: String, reads: Int) async {
+        bench.answers.value = second
+        bench.takes.value = .seconds(3)
+        await bench.turnOn()
+        for count in 1...3 {
+            controller.mentioned(unnamed("Nessa abre o Safari"))
+            await waitWhile { bench.reads.value.count < count || bench.clock.pending(atLeast: .milliseconds(2_900)) == 0 }
+            bench.clock.advance(by: .milliseconds(1_600))
+            try? await Task.sleep(for: .milliseconds(50))
+            bench.clock.advance(by: .milliseconds(1_500))
+            await readingCounts()
+        }
+        #expect(bench.opened.isEmpty)
+        bench.takes.value = .zero
+        bench.answers.value = "Versailles, abre o Safari."
+        controller.mentioned(unnamed("Nessa abre o Safari"))
+        await waitWhile { reads == 4 && bench.opened.isEmpty }
+        await readingCounts()
+        #expect(bench.reads.value.count == reads && bench.opened.count == reads - 3)
+        await bench.turnOff()
+    }
+
+    @Test func aVideoThatSaysTheNameIsReadThreeTimes() async {
+        bench.answers.value = "Versailles, abre o Safari."
+        bench.saidBy.value = .loudspeaker
+        controller.measure = { _ in nil }
+        await bench.turnOn()
+        for count in 1...5 {
+            controller.mentioned(unnamed("Nessa abre o Safari", sound: true))
+            await waitWhile { count <= 3 && bench.measured.value.count < count }
+            await readingCounts()
+        }
+        #expect(bench.reads.value.count == 3 && bench.opened.isEmpty)
+        await bench.turnOff()
+    }
+
+    @Test func aTelevisionDoesNotKeepTheModel() async {
+        bench.answers.value = "Nessa abre o Safari."
+        await bench.turnOn()
+        for count in 1...3 {
+            controller.mentioned(unnamed("Nessa abre o Safari"))
+            await waitWhile { bench.reads.value.count < count }
+            await readingCounts()
+        }
+        bench.answers.value = "Versailles, abre o Safari."
+        controller.mentioned(unnamed("Nessa abre o Safari"))
+        await readingCounts()
+        #expect(bench.reads.value.count == 3 && bench.opened.isEmpty)
+        bench.clock.advance(by: .seconds(61))
+        controller.mentioned(unnamed("Nessa abre o Safari"))
+        await waitWhile { bench.opened.isEmpty }
         await bench.turnOff()
     }
 

@@ -17,6 +17,8 @@ public final class SecondReader {
     static let limit: Duration = .milliseconds(700)
     /// The same over what this Mac plays, where who spoke is measured as well.
     static let limitOverSound: Duration = .seconds(1)
+    /// The same for a sentence with no name written: nobody sees anything waiting.
+    static let limitForTheName: Duration = .milliseconds(1_500)
     /// Shorter than the time the model stays loaded with nobody using it.
     static let keepingInterval: Duration = .seconds(45)
 
@@ -28,6 +30,7 @@ public final class SecondReader {
     /// Whether the grammar does these words now.
     private let actsAtOnce: (_ request: String, _ calledByName: Bool) -> Bool
     private var keeping: Task<Void, Never>?
+    private var brake = UnwrittenNameBrake()
 
     public struct Reading: Sendable {
         public var text: String
@@ -125,6 +128,42 @@ public final class SecondReader {
         call.isUnfinished = false
         call.isMention = false
         return call
+    }
+
+    /// Whether the name may have been said in a sentence it was not written in, as far as its words tell.
+    func mayHoldTheName(_ call: WakeActivation, names: WakePhraseDetector, at now: ContinuousClock.Instant) -> Bool {
+        call.sound != nil && brake.mayRead(at: now)
+            && UnwrittenName.isWorthReading(call.written, names: names) { actsAtOnce($0, true) }
+    }
+
+    /// `call` with the name and the request, when this recognizer hears both. Loading may take longer than anybody waits: the
+    /// sentence is lost then, and the next one finds the model ready.
+    func hearTheName(in call: WakeActivation, isOverSound: Bool, names: WakePhraseDetector, closed: ContinuousClock.Instant,
+                     clock: any WakeClock) async -> WakeActivation? {
+        guard let sound = call.sound else { return nil }
+        let limit = Self.limitForTheName - (clock.now - closed)
+        guard limit > .zero else { return nil }
+        func name(in heard: (reading: Reading, measured: MeasuredVoice?)?) -> (phrase: String, request: String)? {
+            // The name comes from this recognizer alone: with sound playing, it has to know who said it.
+            guard let heard, !isOverSound || heard.measured != nil, heard.measured != .loudspeaker else { return nil }
+            return UnwrittenName.call(in: heard.reading.text, names: names)
+        }
+        let reading = hearing(sound, isOverSound: isOverSound), heard = await answer(of: reading, within: limit, clock: clock)
+        let found = name(in: heard)
+        if heard != nil {
+            brake.read(foundName: found != nil, at: clock.now)
+        } else {
+            // Too late for this sentence, and it counts all the same: a television must not load the model again and again.
+            Task { brake.read(foundName: name(in: await reading.value) != nil, at: clock.now) }
+        }
+        ShortcutTrace.log("name read again: \(found == nil ? "no call" : "called") read=\(heard != nil) "
+            + "after=\(Int((clock.now - closed) / .milliseconds(1))) ms", category: "wake")
+        guard let found else { return nil }
+        var called = WakeActivation(source: .wakePhrase, phrase: found.phrase, request: found.request, soundWhileSaid: call.soundWhileSaid)
+        called.measured = heard?.measured
+        called.voiceSince = call.voiceSince
+        called.voiceLevel = call.voiceLevel
+        return called
     }
 
     private func answer(of hearing: Hearing, within limit: Duration, clock: any WakeClock) async -> (reading: Reading, measured: MeasuredVoice?)? {

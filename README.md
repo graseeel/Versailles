@@ -134,6 +134,11 @@ in System Settings.
 Design notes, measurements and the security model are in [`docs/`](docs/), in
 Portuguese. Start with [`docs/PLANO.md`](docs/PLANO.md).
 
+## Contributing
+
+Read [CONTRIBUTING.md](CONTRIBUTING.md), in Portuguese and English, before you
+open an issue or a pull request.
+
 ## License
 
 Licensed under the Apache License, Version 2.0. See `LICENSE` and `NOTICE`.

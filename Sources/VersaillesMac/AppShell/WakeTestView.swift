@@ -31,7 +31,9 @@ struct WakeTestView: View {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(Copy.testTitle(preferredLanguages: preferredLanguages)).font(.headline)
-                    Text(Copy.testHint(isTesting: status.isTesting, name: name, preferredLanguages: preferredLanguages))
+                    Text(status.isTesting && test.saysNoShortcut
+                        ? Copy.noShortcutInTheTest(preferredLanguages: preferredLanguages)
+                        : Copy.testHint(isTesting: status.isTesting, name: name, preferredLanguages: preferredLanguages))
                         .font(.callout).foregroundStyle(.primary.opacity(0.76)).fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 12)
@@ -50,6 +52,11 @@ struct WakeTestView: View {
         .onChange(of: status.hearing) { _, hearing in
             guard status.isTesting else { return }
             test.hear(hearing, minimum: status.minimumLevel, settings: settings) { OrdinaryWords.contains($0) }
+        }
+        .onChange(of: status.shortcutPresses) { _, presses in
+            guard presses > 0 else { return }
+            test.shortcutPressed()
+            AccessibilityNotification.Announcement(Copy.noShortcutInTheTest(preferredLanguages: preferredLanguages)).post()
         }
         .onChange(of: settings) { _, settings in
             test.settingsChanged(settings) { OrdinaryWords.contains($0) }
@@ -75,6 +82,8 @@ struct WakeTestView: View {
             if test.isTooLow {
                 SetupWarning(message: Copy.voiceTooLow(preferredLanguages: preferredLanguages))
                 Button(Copy.openSound(preferredLanguages: preferredLanguages)) { SoundInput.openSettings() }
+            } else if test.isStillWaiting {
+                detail(Copy.noVoiceYet(preferredLanguages: preferredLanguages))
             } else {
                 detail(Copy.testMicrophoneState(isHeard: test.isHeard, preferredLanguages: preferredLanguages))
             }
@@ -94,7 +103,7 @@ struct WakeTestView: View {
     private var called: some View {
         row(isLit: test.name == .recognized, Copy.testName(preferredLanguages: preferredLanguages)) {
             detail(Copy.testNameState(test.name, preferredLanguages: preferredLanguages))
-            if case .missed(let form?) = test.name {
+            if let form = test.formToAccept {
                 Button(Copy.countAs(name, preferredLanguages: preferredLanguages)) { accept(form) }
             }
         }

@@ -115,6 +115,8 @@ public actor WakeListener {
     private var soundKnownAt: ContinuousClock.Instant?
     private var soundReading: Task<Void, Never>?
     private var voiceSince: ContinuousClock.Instant?
+    /// How loud that voice is.
+    private var voiceHeard = HeldVoiceLevel()
     /// The app shows a call whose words are still being said.
     private var showsCall = false
     /// Returns when the request's microphone is open; the wake microphone closes only then.
@@ -138,6 +140,8 @@ public actor WakeListener {
     private var hearing = WakeHearing.quiet
     private var toldMinimum: Float?
     private var toldAt: ContinuousClock.Instant?
+    /// How long a sound under the minimum has gone on, and the gap in it: one key is no low voice.
+    private var faint = (sound: Duration.zero, gap: Duration.zero)
     /// The loudest voice heard since this listener was made, for a report.
     private var loudestVoice: Float = 0
 
@@ -291,6 +295,7 @@ public actor WakeListener {
             case .prepareVoiceMode(var call):
                 call.soundWhileSaid = soundSoFar()
                 call.wordTimes = wordTimes
+                call.voiceSince = voiceSince
                 showsCall = true
                 await handler.prepareVoiceMode(call)
             case .dismissPreparedVoiceMode:
@@ -301,6 +306,8 @@ public actor WakeListener {
                 activation.soundWhileSaid = await heardSound()
                 activation.wordTimes = wordTimes
                 activation.isUnfinished = isUnfinished
+                activation.voiceSince = voiceSince
+                activation.voiceLevel = voiceHeard.level
                 await handler.openVoiceMode(activation)
             case .followUpOpened(let until):
                 isWindowOpen = true
@@ -447,16 +454,23 @@ public actor WakeListener {
         let change = gate.process(level: frame.level, at: heardAt)
         if change == .voiceStarted {
             voiceSince = heardAt
+            voiceHeard = HeldVoiceLevel()
             voiceBeganBefore = frame.age > .zero ? frame.chunk.hostTimeNanos : nil
         }
-        if gate.isVoiceActive { loudestVoice = max(loudestVoice, frame.level) }
+        if gate.isVoiceActive {
+            loudestVoice = max(loudestVoice, frame.level)
+            voiceHeard.hear(frame.level, for: .seconds(WakePreRollBuffer.seconds(of: frame.chunk)))
+        }
         noticeSound(speaking: change == .voiceStarted || recognition != nil)
-        if isWatched { await tellLevel(frame.level) }
+        if isWatched { await tellLevel(frame.level, for: .seconds(WakePreRollBuffer.seconds(of: frame.chunk))) }
         switch change {
         case .voiceStarted: await send(.voiceStarted)
         case .voiceEnded: await send(.voiceEnded)
         case .voiceRose(let rise):
-            if machine.state == .ignoring { voiceSince = rise.since }
+            if machine.state == .ignoring {
+                voiceSince = rise.since
+                voiceHeard = HeldVoiceLevel()
+            }
             await send(.voiceRose(rise))
         case nil: break
         }
@@ -495,7 +509,13 @@ public actor WakeListener {
     private var isWatched: Bool { isTesting || isWindowOpen }
 
     /// The level of a voice with no words yet. The words, and why they were set aside, stay until the next voice.
-    private func tellLevel(_ level: Float) async {
+    private func tellLevel(_ level: Float, for duration: Duration) async {
+        if level > gate.noiseFloor * 1.5 {
+            faint = (faint.sound + duration, .zero)
+        } else {
+            faint.gap += duration
+            if faint.gap > .milliseconds(100) { faint.sound = .zero }
+        }
         if recognition?.lastText.isEmpty == false { return }
         switch hearing {
         case .quiet, .voice: break
@@ -505,7 +525,7 @@ public actor WakeListener {
             if !gate.isVoiceActive, let toldAt, clock.now - toldAt < .seconds(2) { return }
         }
         // The test also shows the voice that does not reach the minimum.
-        if gate.isVoiceActive || (isTesting && recognition == nil && level > gate.noiseFloor * 1.5) {
+        if gate.isVoiceActive || (isTesting && recognition == nil && faint.gap == .zero && faint.sound >= .milliseconds(150)) {
             // Two decimals are more than a drawing shows.
             await tell(.voice(level: (level * 100).rounded() / 100))
         } else if case .voice = hearing {

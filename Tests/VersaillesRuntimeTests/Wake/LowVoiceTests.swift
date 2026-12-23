@@ -82,9 +82,10 @@ struct WakeListenerSignalsTests {
 
     private final class Screen: WakeActivationHandler, @unchecked Sendable {
         let told = Box<[WakeHearing]>([]), minimum = Box<Float?>(nil), opened = Box(0)
+        let call = Box<WakeActivation?>(nil)
         func prepareVoiceMode(_ call: WakeActivation) async {}
         func dismissPreparedVoiceMode() async {}
-        func openVoiceMode(_ activation: WakeActivation) async { opened.update { $0 += 1 } }
+        func openVoiceMode(_ activation: WakeActivation) async { opened.update { $0 += 1 }; call.value = activation }
         func followUpWindowChanged(isOpen: Bool, until: ContinuousClock.Instant?) async {}
         func hearingChanged(_ hearing: WakeHearing, minimumLevel: Float?) async {
             told.update { $0.append(hearing) }
@@ -197,6 +198,24 @@ struct WakeListenerSignalsTests {
         await listener.shutdown()
     }
 
+    @Test func aCallSaysWhenItBeganAndHowLoudItWas() async {
+        recognizer.fails.value = false
+        let listener = await start()
+        let before = clock.now
+        await until {
+            audio.send(level: 0.2)
+            clock.advance(by: .milliseconds(20))
+            return !recognizer.sessions.value.isEmpty && clock.now - before > .seconds(1)
+        }
+        await until { await listener.levels.loudestVoice == 0.2 }
+        try? await Task.sleep(for: .milliseconds(50))
+        recognizer.sessions.value.last?.say("Versailles, abre o YouTube", isFinal: true)
+        await until { screen.call.value != nil }
+        #expect(screen.call.value?.voiceLevel == 0.2)
+        #expect(screen.call.value?.voiceSince.map { $0 >= before && $0 <= clock.now } == true)
+        await listener.shutdown()
+    }
+
     @Test func aVoiceThatBecomesNoWordsSaysSo() async {
         recognizer.fails.value = false
         let listener = await start()
@@ -214,8 +233,13 @@ struct WakeListenerSignalsTests {
         let listener = await start()
         await listener.setTesting(true)
         #expect(screen.minimum.value != nil)
-        audio.send(level: 0.009)
+        // A key, then a voice.
+        for level in [0.009, 0.009, 0.001, 0.001, 0.001, 0.001, 0.001, 0.001] as [Float] { audio.send(level: level) }
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(!screen.told.value.contains(.voice(level: 0.01)), "one key is no low voice")
+        for _ in 0..<8 { audio.send(level: 0.009) }
         await until { screen.told.value.last == .voice(level: 0.01) }
+        #expect(screen.told.value.last == .voice(level: 0.01))
         #expect(recognizer.asked.value == 0)
         await speak(until: 1)
         await heard()

@@ -21,12 +21,24 @@ public struct WakeVoiceTest: Equatable, Sendable {
     public private(set) var isHeard = false
     public private(set) var words = ""
     public private(set) var name = Name.waiting
+    /// The form of the name written in two tries: a surname said once is somebody's name.
+    public private(set) var formToAccept: String?
+    /// The shortcut was pressed, and nothing was said since.
+    public private(set) var saysNoShortcut = false
     private var isPatienceOver = false
+    /// Something was heard, under the minimum.
+    private var isFaint = false
+    /// The try being heard was judged already.
+    private var isTryOver = false
+    private var forms: Set<String> = []
 
     public init() {}
 
-    public var isTooLow: Bool { isPatienceOver && !isHeard }
+    public var isTooLow: Bool { isPatienceOver && !isHeard && isFaint }
+    /// Nobody spoke yet.
+    public var isStillWaiting: Bool { isPatienceOver && !isHeard && !isFaint }
     public mutating func patienceEnded() { isPatienceOver = true }
+    public mutating func shortcutPressed() { saysNoShortcut = true }
 
     public mutating func hear(_ hearing: WakeHearing, minimum: Float?, settings: WakeSettings,
                               isCommonWord: (String) -> Bool) {
@@ -35,22 +47,35 @@ public struct WakeVoiceTest: Equatable, Sendable {
         case .quiet:
             level = 0
             // Nothing else comes: what was written is all there is.
-            if name == .waiting, !words.isEmpty { judge(isFinal: true, settings: settings, isCommonWord: isCommonWord) }
+            if name == .waiting, !words.isEmpty { endTry(settings: settings, isCommonWord: isCommonWord) }
         case .voice(let heard):
             level = OpenWindowHearing.shown(heard)
-            if let minimum, heard >= minimum { isHeard = true }
+            isTryOver = false
+            if let minimum, heard >= minimum { isHeard = true } else { isFaint = true }
         case .words(let text):
             isHeard = true
             words = text
             name = .waiting
+            isTryOver = false
+            saysNoShortcut = false
             judge(isFinal: false, settings: settings, isCommonWord: isCommonWord)
         case .setAside(let text, _):
             level = 0
             isHeard = true
             guard !text.isEmpty else { return }
             words = text
-            judge(isFinal: true, settings: settings, isCommonWord: isCommonWord)
+            endTry(settings: settings, isCommonWord: isCommonWord)
         }
+    }
+
+    private mutating func endTry(settings: WakeSettings, isCommonWord: (String) -> Bool) {
+        judge(isFinal: true, settings: settings, isCommonWord: isCommonWord)
+        // The same try may be told twice.
+        guard !isTryOver else { return }
+        isTryOver = true
+        formToAccept = nil
+        guard case .missed(let form?) = name else { return }
+        if !forms.insert(WakeText.tokens(in: form).map(\.normalized).joined()).inserted { formToAccept = form }
     }
 
     /// The accepted phrases changed: the same words may call now.
@@ -61,6 +86,7 @@ public struct WakeVoiceTest: Equatable, Sendable {
     private mutating func judge(isFinal: Bool, settings: WakeSettings, isCommonWord: (String) -> Bool) {
         if case .match = WakePhraseDetector(settings: settings).evaluate(words, isFinal: isFinal) {
             name = .recognized
+            formToAccept = nil
         } else if isFinal {
             name = .missed(form: WakeNameForm.form(in: words, settings: settings, isCommonWord: isCommonWord))
         }

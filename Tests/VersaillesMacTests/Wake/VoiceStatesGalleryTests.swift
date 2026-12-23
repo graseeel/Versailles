@@ -126,8 +126,11 @@ struct VoiceStatesGalleryTests {
             }),
             ("5-teste-outra-forma", .milliseconds(700), { [self] in
                 $0.isTesting = true
-                return [.voice(level: 0.06), .setAside(say("Versurras que horas são", "Versurras what time is it"), .nameNotRecognized)]
+                let heard = WakeHearing.setAside(say("Versurras que horas são", "Versurras what time is it"), .nameNotRecognized)
+                return [.voice(level: 0.06), heard, .voice(level: 0.05), heard]
             }),
+            ("5-teste-sem-voz", .milliseconds(5_400), { $0.isTesting = true; return [] }),
+            ("5-teste-atalho", .milliseconds(500), { $0.isTesting = true; _ = $0.takesTheShortcut(); return [] }),
             ("5-teste-sem-nome", .milliseconds(700), { [self] in
                 $0.isTesting = true
                 return [.voice(level: 0.06), .setAside(say("que horas são", "what time is it"), .nameNotRecognized)]

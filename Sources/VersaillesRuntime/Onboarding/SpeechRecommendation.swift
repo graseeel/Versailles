@@ -163,6 +163,11 @@ public struct SpeechRecommendation: Hashable, Codable, Sendable {
         )
     }
 
+    /// Whether this macOS has the Apple voice, for the texts written away from the recommendation.
+    public static var appleVoiceIsHere: Bool {
+        ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= appleSpeechMinimumMacOSMajor
+    }
+
     /// Computes a deterministic Soto-style STT recommendation from `HardwareInfo` without
     /// preselecting any engine as a fixed default.
     ///
@@ -241,8 +246,8 @@ public struct SpeechRecommendation: Hashable, Codable, Sendable {
         let options: [SpeechOptionDescriptor] = [
             SpeechOptionDescriptor(
                 option: .appleSpeech,
-                title: OnboardingStrings.speechOptionTitle(.appleSpeech, locale: locale),
-                summary: OnboardingStrings.speechOptionSummary(.appleSpeech, locale: locale),
+                title: OnboardingStrings.speechOptionTitle(.appleSpeech, appleVoice: supportsAppleSpeech, locale: locale),
+                summary: OnboardingStrings.speechOptionSummary(.appleSpeech, appleVoice: supportsAppleSpeech, locale: locale),
                 isRecommended: recommended == .appleSpeech,
                 isAvailableNow: supportsAppleSpeech,
                 badge: badge(for: .appleSpeech, available: supportsAppleSpeech),
@@ -250,8 +255,8 @@ public struct SpeechRecommendation: Hashable, Codable, Sendable {
             ),
             SpeechOptionDescriptor(
                 option: .parakeetLocal,
-                title: OnboardingStrings.speechOptionTitle(.parakeetLocal, locale: locale),
-                summary: OnboardingStrings.speechOptionSummary(.parakeetLocal, locale: locale),
+                title: OnboardingStrings.speechOptionTitle(.parakeetLocal, appleVoice: supportsAppleSpeech, locale: locale),
+                summary: OnboardingStrings.speechOptionSummary(.parakeetLocal, appleVoice: supportsAppleSpeech, locale: locale),
                 isRecommended: recommended == .parakeetLocal,
                 isAvailableNow: supportsParakeet,
                 badge: badge(for: .parakeetLocal, available: supportsParakeet),
@@ -259,8 +264,8 @@ public struct SpeechRecommendation: Hashable, Codable, Sendable {
             ),
             SpeechOptionDescriptor(
                 option: .cloudBYOK,
-                title: OnboardingStrings.speechOptionTitle(.cloudBYOK, locale: locale),
-                summary: OnboardingStrings.speechOptionSummary(.cloudBYOK, locale: locale),
+                title: OnboardingStrings.speechOptionTitle(.cloudBYOK, appleVoice: supportsAppleSpeech, locale: locale),
+                summary: OnboardingStrings.speechOptionSummary(.cloudBYOK, appleVoice: supportsAppleSpeech, locale: locale),
                 isRecommended: recommended == .cloudBYOK,
                 isAvailableNow: true,
                 badge: badge(for: .cloudBYOK, available: true),

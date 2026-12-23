@@ -111,10 +111,13 @@ public protocol InvocationTurnCoordinating: Sendable {
     func cancelSpeech() async
     /// A question waits on the screen: what is said now may be its answer. False by default.
     var isAsking: Bool { get async }
+    /// "Para" in a conversation with nothing running: "Which one: …?" does not wait any more.
+    func dropWhichOne() async
 }
 
 extension InvocationTurnCoordinating {
     public var isAsking: Bool { get async { false } }
+    public func dropWhichOne() async {}
     public func speculate(partial: Transcript) async {}
     public func beginSpeech(handsOverPartials: Bool) async {}
     public func cancelSpeech() async {}
@@ -162,6 +165,7 @@ public struct InvocationCoordinatorAdapter: InvocationTurnCoordinating {
     public init(session: SessionCoordinator) { self.session = session }
 
     public var isAsking: Bool { get async { await session.isAsking } }
+    public func dropWhichOne() async { await session.dropWhichOne() }
 
     public func runTurn(transcript: Transcript) async {
         await session.runTurn(transcript: transcript)
@@ -1277,6 +1281,7 @@ public final class InvocationPanelController {
         // "para": stops what runs; with nothing running it does nothing, and the pill goes on listening.
         if StopPhrases.isBareAssistantStop(normalized: normalized, config: .default) {
             if liveSpeechTurnRunning || !liveSpeechQueue.isEmpty { stopLiveSpeech() }
+            Task { [coordinator] in await coordinator.dropWhichOne() }
             startNextUtterance()
             return
         }

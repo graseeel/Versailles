@@ -58,6 +58,8 @@ public struct RouterSessionContext: Hashable, Sendable {
     public var pointer: Point?
     /// `RoutingContext.earlier`.
     var earlier: [RecentConversation.Exchange] = []
+    /// `RoutingContext.chosenItem`.
+    var chosenItem: ItemButtonFinder.Item?
 
     public init(
         sessionOpen: Bool,
@@ -101,6 +103,7 @@ public struct RouterSessionContext: Hashable, Sendable {
             pointer: context.pointer
         )
         earlier = context.earlier
+        chosenItem = context.chosenItem
     }
 }
 

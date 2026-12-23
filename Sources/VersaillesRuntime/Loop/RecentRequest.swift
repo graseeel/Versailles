@@ -33,6 +33,15 @@ public final class RecentRequest: Sendable {
         func with<Value>(_ body: (inout Kept?) -> Value) -> Value { lock.withLock { body(&kept) } }
     }
     private let box = Box()
+
+    private final class QuestionBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var kept: (question: ItemQuestion, at: ContinuousClock.Instant, forgotten: Int)?
+        func with<Value>(_ body: (inout (question: ItemQuestion, at: ContinuousClock.Instant, forgotten: Int)?) -> Value) -> Value {
+            lock.withLock { body(&kept) }
+        }
+    }
+    private let asked = QuestionBox()
     /// What was said and answered before, for the requests that lean on it. It outlives the line: `forget` leaves it.
     public let conversation: RecentConversation
 
@@ -72,7 +81,43 @@ public final class RecentRequest: Sendable {
         }
     }
 
-    public func forget() { box.with { $0 = nil } }
+    /// The person closed the conversation: nothing goes on.
+    public func forget() {
+        forgetLine()
+        asked.with { $0 = nil }
+    }
+
+    /// The open window ran out by itself. A question keeps its own time: it may still be answered with the shortcut.
+    public func forgetLine() { box.with { $0 = nil } }
+
+    // MARK: - Which one?
+
+    func ask(_ question: ItemQuestion?, at now: ContinuousClock.Instant) {
+        let forgotten = conversation.timesForgotten
+        asked.with { $0 = question.map { ($0, now, forgotten) } }
+    }
+
+    /// The question still waiting for its answer. Locking the screen ends it, as it ends the conversation.
+    public func question(now: ContinuousClock.Instant = .now) -> ItemQuestion? { question(now: now, within: ItemQuestion.lifetime) }
+
+    /// The same, for the request that may answer it: there is no question after that. `wasOpen`: its words were taken by the
+    /// open microphone a moment ago.
+    func takeQuestion(now: ContinuousClock.Instant, wasOpen: Bool) -> ItemQuestion? {
+        defer { asked.with { $0 = nil } }
+        return question(now: now, within: ItemQuestion.lifetime + (wasOpen ? Self.handOver : .zero))
+    }
+
+    private func question(now: ContinuousClock.Instant, within time: Duration) -> ItemQuestion? {
+        let forgotten = conversation.timesForgotten
+        return asked.with { kept in
+            guard let last = kept else { return nil }
+            guard last.forgotten == forgotten, Self.isRecent(last.at, now, time) else {
+                if last.forgotten != forgotten || !Self.isRecent(last.at, now, ItemQuestion.lifetime + Self.handOver) { kept = nil }
+                return nil
+            }
+            return last.question
+        }
+    }
 
     /// Whether a bar read now may still show the position from before a seek.
     func hasSeek(now: ContinuousClock.Instant) -> Bool {

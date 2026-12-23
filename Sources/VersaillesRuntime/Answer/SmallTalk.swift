@@ -46,6 +46,13 @@ struct SmallTalk: Hashable, Sendable {
         return nil
     }
 
+    /// Whether it is that, or how it begins ("bom…", "thank…"): the name of an author may have those words, and saying them
+    /// does not call that author.
+    static func isTalk(_ request: String) -> Bool {
+        let words = TextNormalizer.words(TextNormalizer.normalize(request))
+        return read(request) != nil || words.count == 1 && (portuguese.notAlone.contains(words[0]) || english.notAlone.contains(words[0]))
+    }
+
     /// `turn` chooses among a few, so that two in a row are not the same.
     func reply(_ turn: Int) -> String {
         let told = switch kind {

@@ -412,7 +412,8 @@ final class AppComposition {
             let local = RoutingServices(registry: ProviderRegistry(), applications: installedApplications).fastPath
             return recent.accepts {
                 HeardVoice.isForTheAssistant(request, fastPath: local, locale: WakeSettings.recognizerLocale(),
-                                             soundPlaying: playing, lastActionLine: $0, conversation: recent.conversation)
+                                             soundPlaying: playing, lastActionLine: $0, conversation: recent.conversation,
+                                             question: recent.question())
             }
         }
         controller.isNamedInFront = { [accessibility = assembly.accessibility] in await NamedInFront.isNamed($0, by: accessibility) }
@@ -449,7 +450,7 @@ final class AppComposition {
             if room == nil { WakeEngineAudioSource.openWindowChanged(isOpen: until != nil) }
             guard let self else { return }
             // It also closes for each request, which may go on with the one before; only its end takes that away.
-            if until == nil, let windowEnds, windowEnds <= .now { assembly.recentRequest.forget() }
+            if until == nil, let windowEnds, windowEnds <= .now { assembly.recentRequest.forgetLine() }
             windowEnds = until
             guard let until else {
                 openMicrophone.hide()
@@ -706,7 +707,7 @@ final class AppComposition {
                                 HeardVoice.isForTheConversation(words, fastPath: invoked.invocationFastPath,
                                                                 locale: WakeSettings.recognizerLocale(), soundPlaying: playing,
                                                                 names: names, lastActionLine: $0,
-                                                                conversation: recent.conversation)
+                                                                conversation: recent.conversation, question: recent.question())
                             }
                         },
                         hintOverSound: {

@@ -503,6 +503,10 @@ public actor SessionCoordinator {
     private var turnConversation: OpenQuestion?
     /// M17: the model's question a turn ended with, waiting for the person's answer (the next request).
     private var openQuestion: OpenQuestion?
+    /// The item this turn is about, when the person chose it at "Which one: …?" (`ItemQuestion`).
+    private var turnChosenItem: ItemButtonFinder.Item?
+    /// Where the mouse was when the turn's request was routed (`pointerForItem`).
+    private var turnPointer: Point?
 
     /// M17: a turn that ended with the model's question. The next request is the answer to it: that turn goes on
     /// with the request that was asked, the question and the answer, instead of starting from the answer alone.
@@ -1013,7 +1017,29 @@ public actor SessionCoordinator {
     public var pendingQuestion: UUID? { pendingConfirmation?.id }
 
     /// What is said now answers something: a confirmation, or the model's question that ended the turn before.
-    public var isAsking: Bool { pendingConfirmation != nil || openQuestion.map { timeSource.now() < $0.expiresAt } == true }
+    public var isAsking: Bool {
+        pendingConfirmation != nil || openQuestion.map { timeSource.now() < $0.expiresAt } == true
+            || dependencies.recentRequest.question(now: timeSource.now()) != nil
+    }
+
+    /// "Para" said where nothing of it reaches a turn: the question ends all the same.
+    public func dropWhichOne() { _ = dependencies.recentRequest.takeQuestion(now: timeSource.now(), wasOpen: true) }
+
+    /// What `transcript` says to "Which one: …?", when that is what it does. The question is over either way: what is not
+    /// understood is a request like any other, and is not asked about again. Over sound, only words measured as somebody's
+    /// in the room answer.
+    private func answerToWhichOne(_ transcript: Transcript) -> ItemAnswered? {
+        guard transcript.measured != .loudspeaker else { return nil }
+        let isOpen = transcript.origin == .openMicrophone
+        guard let question = dependencies.recentRequest.takeQuestion(now: timeSource.now(), wasOpen: isOpen), pendingConfirmation == nil,
+              !isOpen || transcript.isDeliberate || transcript.measured?.isSomebodyNear == true
+                || transcript.conversation == nil && transcript.soundWhileSaid == false,
+              let reply = question.reply(to: transcript.text, isOpen: isOpen),
+              // "Para tudo" takes the request back by stopping, as with no question.
+              reply != .refuses || !Self.isImmediateStopCommand(normalized: TextNormalizer.normalize(transcript.text)) else { return nil }
+        diagnose("which one answered refused=\(reply == .refuses)")
+        return ItemAnswered(question: question, reply: reply, heard: transcript)
+    }
 
     /// Words said to the question `id`. It may be gone when they get here: an answer is then nobody's, and no request.
     public func handleAnswer(_ transcript: Transcript, to id: UUID) async {
@@ -1176,6 +1202,8 @@ public actor SessionCoordinator {
             return
         }
 
+        let whichOne = answerToWhichOne(transcript)
+
         // Stop and exact confirmation replies are handled before turn startup. The transcript
         // event is published in these branches here; for a new turn it is published inside the
         // managed turn task, after `activeTurnTask` has already been registered.
@@ -1186,7 +1214,7 @@ public actor SessionCoordinator {
         var pausesPlayer = false
         // Read once: with something running or a question on the screen, "cancela" stops whatever comes after it.
         let stops = StopPhrases.isStop(normalized: normalized, config: .default, isAtWork: hasWorkToStop)
-        if stops, !isAtWork {
+        if stops, !isAtWork, whichOne == nil {
             var isBare = StopPhrases.isBarePause(normalized: normalized, config: .default)
             // "pare" just after the assistant's last step is for the assistant, which already finished: the key
             // toggles, and would start what the person wants stopped.
@@ -1220,7 +1248,7 @@ public actor SessionCoordinator {
         // 1. Unambiguous stop commands ("para", "pare", "interrompe", "stop", "halt", "abort")
         // always interrupt immediately, even while confirmation is pending: there, a longer one that a video may have said
         // does not.
-        var stopsNow = !pausesPlayer && Self.isImmediateStopCommand(normalized: normalized)
+        var stopsNow = !pausesPlayer && whichOne == nil && Self.isImmediateStopCommand(normalized: normalized)
         if stopsNow, !isBareStop, pendingConfirmation != nil { stopsNow = await !mayBeThisMacsOwnSound(transcript) }
         if stopsNow {
             openQuestion = nil
@@ -1312,7 +1340,7 @@ public actor SessionCoordinator {
         // Said to the model's question, "cancela" and "espera" drop the request: the turn says so and ends.
         let continuedQuestion = openQuestion.flatMap { timeSource.now() < $0.expiresAt ? $0 : nil }
         let refusesQuestion = continuedQuestion != nil && RequestRefusal.dropsRequest(transcript.text)
-        if !pausesPlayer, !refusesQuestion, stops {
+        if !pausesPlayer, !refusesQuestion, whichOne == nil, stops {
             openQuestion = nil
             await dependencies.eventBus.publish(.transcript(transcript))
             if isInterruptibleState || activeTurnTask != nil {
@@ -1328,13 +1356,13 @@ public actor SessionCoordinator {
 
         // "Resumo que está escrito aqui": from here on, the model and the safety gate read it as it was said. The answer to a
         // question stays as it was heard.
-        let goesOn = continuedQuestion == nil && !pausesPlayer
+        let goesOn = continuedQuestion == nil && !pausesPlayer && whichOne == nil
             && dependencies.recentRequest.conversation.mayAnswer(transcript.text, locale: transcript.locale, now: timeSource.now())
-        let heard = continuedQuestion == nil && !goesOn
+        let heard = continuedQuestion == nil && !goesOn && whichOne == nil
             ? FastPathEngine().restored(transcript, inABrowser: applicationResolver?.isBrowserInFront()) : transcript
         // "mais 10" right after a skip: from here on, the request is the whole one it stands for.
-        let transcript = continuedQuestion != nil || pausesPlayer || goesOn ? heard : FastPathEngine().wholeRequest(
-            heard, after: dependencies.recentRequest.line(now: timeSource.now())) ?? heard
+        let transcript = whichOne?.transcript ?? (continuedQuestion != nil || pausesPlayer || goesOn ? heard : FastPathEngine().wholeRequest(
+            heard, after: dependencies.recentRequest.line(now: timeSource.now())) ?? heard)
 
         // Only a new turn replaces the person's request: a "sim"/"não" to a confirmation, or a stop, is not a
         // request, and the turn's next steps keep being judged with the original words (rodada 4).
@@ -1343,8 +1371,9 @@ public actor SessionCoordinator {
             ([asked.request] + asked.exchanges.map(\.answer) + [transcript.text]).joined(separator: "\n")
         } ?? transcript.text
         // Until the turn reads whether this Mac plays sound, a call by name is judged as if it did. An answer to the
-        // model's question is judged by how the answer came.
-        currentSpeaker = transcript.speaker(soundPlaying: nil)
+        // model's question is judged by how the answer came, and one to "Which one: …?" by how both did.
+        let speaker = transcript.speaker(soundPlaying: nil)
+        currentSpeaker = whichOne?.speaker(speaker) ?? speaker
         // A new request starts a new reading: the previous turn's page score does not carry over here (the
         // gate's taint tracker keeps the session-wide record).
         turnScreenInstructionScore = 0
@@ -1381,7 +1410,7 @@ public actor SessionCoordinator {
         // Reuse only on exact final identity (RT3b-aligned): a partial that is merely a
         // prefix of a longer final must re-route, so newly spoken words are never dropped.
         // A draft made before part of the request ran would do that part again.
-        let preparedRoute = continuedQuestion != nil || transcript.continuesLastAction ? nil : pendingSpeculation.flatMap { pending in
+        let preparedRoute = continuedQuestion != nil || whichOne != nil || transcript.continuesLastAction ? nil : pendingSpeculation.flatMap { pending in
             Self.preparedRoute(pending, appliesToFinalTranscript: transcript.text) ? pending.route : nil
         }
         let publishesBargeInInterruption = previousTurnTask != nil
@@ -1397,6 +1426,7 @@ public actor SessionCoordinator {
                 preparedRoute: preparedRoute,
                 createdItemApplication: createdItemApplication,
                 continuedQuestion: continuedQuestion,
+                whichOne: whichOne,
                 pausesPlayer: pausesPlayer
             )
         }
@@ -1640,7 +1670,9 @@ public actor SessionCoordinator {
     private func prepareRoute(forPartial transcript: Transcript) async {
         // What is said now answers the model's question: it goes on with that request, in a call of its own. A plan
         // drafted from these words alone would never be used, and a "não" is not sent anywhere.
-        if let openQuestion, timeSource.now() < openQuestion.expiresAt {
+        let answersWhichOne = dependencies.recentRequest.question(now: timeSource.now())?
+            .reply(to: transcript.text, isOpen: transcript.origin == .openMicrophone) != nil
+        if answersWhichOne || openQuestion.map({ timeSource.now() < $0.expiresAt }) == true {
             pendingPreparedRoute = nil
             await dependencies.router.cancelSpeculation()
             return
@@ -2091,6 +2123,7 @@ public actor SessionCoordinator {
         preparedRoute: PreparedRoute?,
         createdItemApplication: AppRef? = nil,
         continuedQuestion: OpenQuestion? = nil,
+        whichOne: ItemAnswered? = nil,
         pausesPlayer: Bool = false
     ) async {
         defer {
@@ -2111,7 +2144,8 @@ public actor SessionCoordinator {
         // Read once, as the request arrives: what the request itself starts playing later does not count.
         if transcript.origin == .wakePhrase, let playback = dependencies.mediaPlayback {
             let playing = await playback.isAnySoundPlaying()
-            if activeTurnGeneration == generation { currentSpeaker = transcript.speaker(soundPlaying: playing) }
+            let speaker = transcript.speaker(soundPlaying: playing)
+            if activeTurnGeneration == generation { currentSpeaker = whichOne?.speaker(speaker) ?? speaker }
         }
 
         await dependencies.eventBus.publish(.transcript(heard))
@@ -2162,6 +2196,7 @@ public actor SessionCoordinator {
                 preparedRoute: preparedRoute,
                 createdItemApplication: createdItemApplication,
                 continuedQuestion: continuedQuestion,
+                whichOne: whichOne,
                 pausesPlayer: pausesPlayer
             )
             raceContinuation.yield(false)
@@ -2259,6 +2294,7 @@ public actor SessionCoordinator {
         preparedRoute: PreparedRoute?,
         createdItemApplication: AppRef? = nil,
         continuedQuestion: OpenQuestion? = nil,
+        whichOne: ItemAnswered? = nil,
         pausesPlayer: Bool = false
     ) async {
         let turnDeadline = timeSource.now().advanced(by: configuration.turnTimeLimit)
@@ -2274,6 +2310,8 @@ public actor SessionCoordinator {
         turnEarlier = dependencies.recentRequest.conversation.exchanges(now: timeSource.now())
         turnTimesForgotten = dependencies.recentRequest.conversation.timesForgotten
         turnReply = nil
+        turnChosenItem = nil
+        turnPointer = nil
         turnThread = nil
         turnIsSmallTalk = false
         turnCreatedItemApplication = createdItemApplication
@@ -2305,7 +2343,7 @@ public actor SessionCoordinator {
 
         // "Cancela" or "deixa pra lá" to the model's question ends the request here; the model is not asked again. A bare
         // "não" goes to the model, and `currentRequestText` no longer releases what was asked before it.
-        if continuedQuestion != nil, RequestRefusal.dropsRequest(transcript.text) {
+        if whichOne?.reply == .refuses || continuedQuestion != nil && RequestRefusal.dropsRequest(transcript.text) {
             turnConversation = nil
             diagnose("request refused after a question")
             launchDetachedTeardownIfActive(generation: generation)
@@ -2379,6 +2417,32 @@ public actor SessionCoordinator {
                 currentObservation = screen.update
                 observationLacksPicture = screen.lacksPicture
                 await emitTiming(stage: .snapshotUpdated, detail: "initial")
+            }
+
+            if let whichOne, case let .picks(pick) = whichOne.reply {
+                let screen = initialObservation.snapshot
+                switch pick {
+                case _ where !whichOne.question.isAbout(screen): break
+                case let .item(item): turnChosenItem = item
+                case .pointed: turnChosenItem = whichOne.question.pointed(at: await pointerForItem(), on: screen)
+                }
+                try Task.checkCancellation()
+                if turnChosenItem == nil {
+                    diagnose("which one: another page, or the mouse on none")
+                    guard whichOne.heard.origin != .openMicrophone else {
+                        // Without the question, the open microphone takes these words for a talk.
+                        await dependencies.router.cancelSpeculation()
+                        launchDetachedTeardownIfActive(generation: generation)
+                        guard canContinueGeneration(generation) else { return }
+                        await emitTiming(stage: .turnFinished, turnID: turnID, detail: "ignored")
+                        await transition(to: .idle, detail: nil, expectedGeneration: generation)
+                        return
+                    }
+                    transcript = whichOne.heard
+                    readRequest(as: transcript, generation: generation)
+                    turnWithheldKinds = WithheldRequestData.kinds(in: transcript.text)
+                    turnWithheldDataNotice = SpokenMessages.withheldData(turnWithheldKinds)
+                }
             }
 
             // Live speech already created the note this request writes into: the rest is written
@@ -2703,6 +2767,7 @@ public actor SessionCoordinator {
                 words.audioPlaying = await dependencies.mediaPlayback?.isAudioPlaying()
             }
             words.pointer = await pointerForItem()
+            words.chosenItem = turnChosenItem
             let needsNoModel = (dependencies.router as? any ScreenlessRouting)?
                 .needsNoModel(transcript, on: observation.snapshot, context: words) == true
             if !needsNoModel {
@@ -2732,7 +2797,9 @@ public actor SessionCoordinator {
         if PlayerControls.playsOrPauses(transcript) {
             routingContext.audioPlaying = await dependencies.mediaPlayback?.isAudioPlaying()
         }
-        routingContext.pointer = await pointerForItem()
+        turnPointer = await pointerForItem()
+        routingContext.pointer = turnPointer
+        routingContext.chosenItem = turnChosenItem
         // "mais" right after a scroll of an earlier turn scrolls again, for `RecentRequest.window` only.
         routingContext.recentRequestLine = dependencies.recentRequest.line(now: timeSource.now())
         turnMediaPosition = await mediaPosition(on: observation.snapshot)
@@ -2865,6 +2932,7 @@ public actor SessionCoordinator {
         // about which app was meant). It goes on the pill, not only to the speaker, which may be off.
         if steps.isEmpty, let reply = spokenReply?.trimmingCharacters(in: .whitespacesAndNewlines), !reply.isEmpty {
             guard !Task.isCancelled, activeTurnGeneration == generation else { return nil }
+            keepTheQuestion(about: transcript)
             launchDetachedTeardownIfActive(generation: generation)
             await presentFailure(reply, generation: generation)
             guard canContinueGeneration(generation) else { return nil }
@@ -3109,6 +3177,13 @@ public actor SessionCoordinator {
     private func pointerForItem() async -> Point? {
         guard case .item? = turnIntent else { return nil }
         return await dependencies.executor.pointerSurroundings().pointer
+    }
+
+    /// The turn ends asking which item: a short answer goes on with it (`ItemQuestion`). An answer is not asked about again.
+    private func keepTheQuestion(about transcript: Transcript) {
+        guard turnChosenItem == nil, case let .item(request)? = turnIntent, !request.lacksText, let screen = currentObservation?.snapshot,
+              case let .several(items) = ItemButtonFinder(screen).find(request, pointer: turnPointer) else { return }
+        dependencies.recentRequest.ask(ItemQuestion(request, said: transcript.text, by: currentSpeaker, items: items, on: screen), at: timeSource.now())
     }
 
     /// Presses the button of an item and goes on with what it opens (`ItemFlow`), with no model. Each step has its own

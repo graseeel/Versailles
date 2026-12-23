@@ -631,6 +631,11 @@ public enum SpokenMessages: Sendable {
         return pt ? "Qual: \(joined(shown, last: "ou"))?" : "Which one: \(joined(shown, last: "or"))?"
     }
 
+    /// The person said which one, and it is not on the screen any more, or has nothing to press.
+    static func chosenItemGone(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages) ? "Esse não está mais na tela. Não fiz nada." : "That one is no longer on the screen. I did nothing."
+    }
+
     /// The button was pressed and the screen has not changed in the time it usually takes.
     static func itemNotConfirmed(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
         isPortuguese(preferredLanguages) ? "Cliquei no botão, mas a tela ainda não mostrou a mudança. Confira antes de repetir."

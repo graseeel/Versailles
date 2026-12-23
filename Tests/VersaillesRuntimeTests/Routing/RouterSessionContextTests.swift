@@ -18,6 +18,7 @@ struct RouterSessionContextTests {
         full.audioPlaying = true
         full.mediaPosition = 70
         full.pointer = Point(x: 3, y: 4)
+        full.chosenItem = ItemButtonFinder(PostScreens.feed()).items(for: .like).first
         full.earlier = [.init(said: "abre o Safari", outcome: .did(["open \"Safari\""]))]
 
         let blank = Mirror(reflecting: RouterSessionContext(RoutingContext())).children

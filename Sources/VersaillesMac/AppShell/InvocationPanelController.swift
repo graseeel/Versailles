@@ -463,10 +463,12 @@ public final class InvocationPanelController {
     /// `hold`: opened by pressing the shortcut, which is still down. The microphone opens now and listens until
     /// `endHold`; nothing typed counts meanwhile (a dictation app pasting into the field must not stop the
     /// microphone, as Sotto did on 20/12/2026).
+    /// `words`: already on the pill this opening goes on from (``EarlyCallPill``); they stay on it.
     public func open(
         mode: InvocationMode = .unified,
         voiceSkippedInOnboarding: Bool = false,
-        hold: Bool = false
+        hold: Bool = false,
+        words: String? = nil
     ) {
         guard !isOpen else { return }
         isOpen = true
@@ -516,6 +518,7 @@ public final class InvocationPanelController {
         if holding, let presentForVoice { presentForVoice() } else { present() }
         subscribeToVoice()
         synchronize()
+        if let words { model.hear(words) }
         if conversing { armConversationWindow() }
     }
 

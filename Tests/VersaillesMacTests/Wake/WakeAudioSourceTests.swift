@@ -140,7 +140,7 @@ struct WakeAudioSourceTests {
     }
 
     private struct Nobody: WakeActivationHandler {
-        func prepareVoiceMode() async {}
+        func prepareVoiceMode(_ call: WakeActivation) async {}
         func dismissPreparedVoiceMode() async {}
         func openVoiceMode(_ activation: WakeActivation) async {}
         func followUpWindowChanged(isOpen: Bool, until: ContinuousClock.Instant?) async {}

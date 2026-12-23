@@ -97,11 +97,13 @@ final class FakeWakeRecognizer: WakeRecognizer, @unchecked Sendable {
 
 final class FakeWakeHandler: WakeActivationHandler, @unchecked Sendable {
     let activations = Box<[WakeActivation]>([])
-    let prepared = Box(0)
+    let prepared = Box<[WakeActivation]>([])
+    let levels = Box<[Float]>([])
     let dismissed = Box(0)
     let windows = Box<[Bool]>([])
 
-    func prepareVoiceMode() async { prepared.update { $0 += 1 } }
+    func prepareVoiceMode(_ call: WakeActivation) async { prepared.update { $0.append(call) } }
+    func voiceLevelChanged(_ level: Float) { levels.update { $0.append(level) } }
     func dismissPreparedVoiceMode() async { dismissed.update { $0 += 1 } }
     func openVoiceMode(_ activation: WakeActivation) async { activations.update { $0.append(activation) } }
     func followUpWindowChanged(isOpen: Bool, until: ContinuousClock.Instant?) async { windows.update { $0.append(isOpen) } }
@@ -194,6 +196,46 @@ struct WakeListenerTests {
         await listener.shutdown()
     }
 
+    @Test("a call still being said goes with what is known of this Mac's sound", arguments: [(true as Bool?, true), (nil, true), (false, false)])
+    func soundOfACallStillBeingSaid(plays: Bool?, counts: Bool) async throws {
+        let reads = Box(0)
+        let recognizer = FakeWakeRecognizer()
+        let listener = listener(recognizer: recognizer, soundPlaying: { reads.update { $0 += 1 }; return plays })
+        await listener.start()
+        #expect(await eventually { audio.isOpen })
+        let session = try #require(await speakUntilRecognizing(recognizer))
+        clock.advance(by: .milliseconds(200))
+        let before = reads.value
+        #expect(await eventually { audio.send(level: 0.3); return reads.value > before })
+        try? await Task.sleep(for: .milliseconds(20))
+        #expect(handler.levels.value.isEmpty, "the level goes nowhere before the name")
+        session.say("Versailles, abre", isFinal: false, wordTimes: [1, 2, 3])
+        #expect(await eventually { handler.prepared.value.count == 1 })
+        #expect(handler.prepared.value.first?.soundWhileSaid == counts)
+        #expect(handler.prepared.value.first?.wordTimes == [1, 2, 3])
+        #expect(await eventually { audio.send(level: 0.25); return handler.levels.value.last == 0.25 })
+        session.say("Versailles é lindo", isFinal: false)
+        #expect(await eventually { handler.dismissed.value == 1 })
+        let told = handler.levels.value.count
+        for _ in 0..<5 { audio.send(level: 0.3) }
+        try? await Task.sleep(for: .milliseconds(20))
+        #expect(handler.levels.value.count == told)
+        await listener.shutdown()
+    }
+
+    @Test func soundNobodyReadYetIsUnknown() async throws {
+        let recognizer = FakeWakeRecognizer(), never = AsyncStream<Void>.makeStream()
+        let listener = listener(recognizer: recognizer, soundPlaying: { for await _ in never.stream {}; return false })
+        await listener.start()
+        #expect(await eventually { audio.isOpen })
+        let session = try #require(await speakUntilRecognizing(recognizer))
+        session.say("Versailles", isFinal: false)
+        #expect(await eventually { handler.prepared.value.count == 1 }, "the words do not wait for the reading")
+        #expect(handler.prepared.value.first?.soundWhileSaid == nil)
+        never.continuation.finish()
+        await listener.shutdown()
+    }
+
     /// Speaks loud buffers until the recognizer has a session.
     private func speakUntilRecognizing(_ recognizer: FakeWakeRecognizer) async -> FakeWakeSession? {
         var marker: UInt8 = 100
@@ -235,7 +277,7 @@ struct WakeListenerTests {
         #expect(recognizer.lastLocale.value == "pt-BR")
 
         session.say("Versailles", isFinal: false)
-        #expect(await eventually { handler.prepared.value == 1 })
+        #expect(await eventually { handler.prepared.value.count == 1 })
         session.say("Versailles, abre o YouTube", isFinal: true)
         #expect(await eventually { handler.activations.value.count == 1 })
         #expect(handler.activations.value.first == WakeActivation(source: .wakePhrase, phrase: "Versailles", request: "abre o YouTube"))

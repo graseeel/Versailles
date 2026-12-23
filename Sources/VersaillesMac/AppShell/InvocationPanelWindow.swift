@@ -10,13 +10,14 @@ public final class InvocationPanelWindow {
 
     private let model: InvocationPanelModel
     private let panel: InvocationKeyPanel
-    private var previousApp: NSRunningApplication?
+    private(set) var previousApp: NSRunningApplication?
+    var frontmost: () -> NSRunningApplication? = { NSWorkspace.shared.frontmostApplication }
     /// Whether this showing of the pill took the keyboard, and with it the front, from `previousApp`.
-    private var tookKeyboard = false
+    private(set) var tookKeyboard = false
     private var localMonitor: Any?
     private var globalMonitor: Any?
     private var onKey: (() -> Void)?
-    private var onCancel: (() -> Void)?
+    private(set) var onCancel: (() -> Void)?
     /// How long the typing-focus line waits for the pill to become key before it says what kept it from that.
     static let typingFocusWait: Duration = .milliseconds(500)
     private var typingFocusObserver: (any NSObjectProtocol)?
@@ -57,11 +58,14 @@ public final class InvocationPanelWindow {
     public var isConversing: @MainActor () -> Bool = { false }
     private var globalKeyMonitor: Any?
 
+    /// Already on screen, the pill stays as it is and answers to whoever shows it now.
     public func show(focus: Bool = true, onKey: @escaping () -> Void, onCancel: @escaping () -> Void) {
-        guard !panel.isVisible else { return }
         self.onKey = onKey
         self.onCancel = onCancel
-        previousApp = NSWorkspace.shared.frontmostApplication
+        guard !panel.isVisible else {
+            if focus, !tookKeyboard { takeKeyboard() }
+            return
+        }
         tookKeyboard = false
         let height = model.isMentionPickerOpen ? Self.expandedHeight : Self.compactHeight
         if let layout = DobraLayout.current {
@@ -90,6 +94,15 @@ public final class InvocationPanelWindow {
             }
         }
     }
+
+    /// Why no request could be opened, on the pill. Called by voice, the hands are on another app: it keeps its keys.
+    public func showFailure(_ message: String, calledByVoice: Bool, close: @escaping () -> Void) {
+        model.configure(draftChanged: { _ in }, submit: {}, cancel: close)
+        model.showFailure(message)
+        show(focus: !calledByVoice, onKey: {}, onCancel: close)
+    }
+
+    public var showsFailure: Bool { panel.isVisible && model.phase == .failed }
 
     /// The pill turned into the typing field (a tap on the shortcut): it becomes the key window with the caret in
     /// the field, so typing needs no click.
@@ -212,6 +225,8 @@ public final class InvocationPanelWindow {
     }
 
     private func takeKeyboard() {
+        // The person may have changed apps while the pill only showed.
+        if !tookKeyboard { previousApp = frontmost() }
         tookKeyboard = true
         if keyboardTakenAt == nil { keyboardTakenAt = .now }
         watchKeyboardLoss()

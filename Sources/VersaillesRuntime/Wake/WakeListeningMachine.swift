@@ -83,6 +83,8 @@ public struct WakeActivation: Hashable, Sendable {
     public var wordTimes: [UInt64]?
     /// As `Transcript.measured`.
     public var measured: MeasuredVoice?
+    /// The app showed this utterance as a call and took it back when the name was rewritten.
+    public var wasTakenBack = false
 
     public init(source: WakeActivationSource, phrase: String?, request: String?, soundWhileSaid: Bool? = nil) {
         self.source = source
@@ -136,9 +138,10 @@ public enum WakeEffect: Hashable, Sendable {
     case finishRecognizer
     /// Stop and release the recognizer session.
     case cancelRecognizer
-    /// The phrase was heard on partial text: get speech mode ready (no visible change yet).
-    case prepareVoiceMode
-    /// What was prepared is not needed: the phrase turned out to be a mention.
+    /// The phrase was heard on partial text: show that it was, with the request so far. Sent again when the request
+    /// grows. Only to be seen: the final text alone decides and runs.
+    case prepareVoiceMode(WakeActivation)
+    /// What was shown goes away: the phrase turned out to be a mention, or nothing more came.
     case dismissPreparedVoiceMode
     /// Open the app in speech mode.
     case openVoiceMode(WakeActivation)
@@ -212,7 +215,10 @@ public struct WakeListeningMachine: Sendable {
         var inFollowUp: Bool
         var lastText = ""
         var heardPhrase = false
-        var prepared = false
+        /// The call as last shown, and whether it was taken back: an utterance shows it once.
+        var shown: WakeActivation?
+        var tookBack = false
+        var prepared: Bool { shown != nil }
         var drainingSince: ContinuousClock.Instant?
         /// When the text last changed.
         var textSince: ContinuousClock.Instant
@@ -505,21 +511,26 @@ public struct WakeListeningMachine: Sendable {
 
         if recognition.inFollowUp {
             var effects: [WakeEffect] = []
-            if !recognition.prepared, recognition.hasWords {
-                recognition.prepared = true
-                effects.append(.prepareVoiceMode)
+            switch detector.evaluate(text, isFinal: false) {
+            case .match(let phrase, let request):
+                effects = show(WakeActivation(source: .followUp, phrase: phrase, request: request), in: &recognition)
+            case .noMatch where recognition.prepared:
+                // Words without the name are still a request here, so the recognizer goes on.
+                recognition.shown = nil
+                recognition.tookBack = true
+                effects = [.dismissPreparedVoiceMode]
+            case .noMatch, .pending: break
             }
             phase = .recognizing(recognition)
             return effects
         }
 
         switch detector.evaluate(text, isFinal: false) {
-        case .match:
+        case .match(let phrase, let request):
             recognition.heardPhrase = true
-            let firstTime = !recognition.prepared
-            recognition.prepared = true
+            let effects = show(WakeActivation(source: .wakePhrase, phrase: phrase, request: request), in: &recognition)
             phase = .recognizing(recognition)
-            return firstTime ? [.prepareVoiceMode] : []
+            return effects
         case .pending:
             phase = .recognizing(recognition)
             return []
@@ -534,6 +545,12 @@ public struct WakeListeningMachine: Sendable {
         }
     }
 
+    private func show(_ call: WakeActivation, in recognition: inout Recognition) -> [WakeEffect] {
+        guard !recognition.tookBack, recognition.shown != call else { return [] }
+        recognition.shown = call
+        return [.prepareVoiceMode(call)]
+    }
+
     /// The utterance is over (final text or drain timeout): call the app or go back to rest.
     private mutating func conclude(_ recognition: Recognition) -> [WakeEffect] {
         let text = recognition.lastText
@@ -545,7 +562,9 @@ public struct WakeListeningMachine: Sendable {
                 return abandon(recognition, by: recognition.endedBy)
             }
             changedBy = recognition.endedBy
-            return openApp(WakeActivation(source: .followUp, phrase: phrase, request: request.isEmpty ? nil : request))
+            var call = WakeActivation(source: .followUp, phrase: phrase, request: request.isEmpty ? nil : request)
+            call.wasTakenBack = recognition.tookBack
+            return openApp(call)
         }
 
         guard case .match(let phrase, let request) = detector.evaluate(text, isFinal: true) else {

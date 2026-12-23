@@ -11,11 +11,15 @@ struct PersonalWordsView: View {
     @Environment(\.colorScheme) private var scheme
     private let copy: PersonalWordsCopy
     private let scene: SetupPresentation?
+    private let voice: SpeechEngineOption?
 
+    /// `voice`: the one chosen, nil when there is none.
     init(editor: PersonalWordsEditor = PersonalWordsEditor(), scene: SetupPresentation? = nil,
+         voice: SpeechEngineOption? = .parakeetLocal,
          preferredLanguages: [String] = Locale.preferredLanguages) {
         _editor = State(initialValue: editor)
         self.scene = scene
+        self.voice = voice
         copy = PersonalWordsCopy(preferredLanguages: preferredLanguages)
     }
 
@@ -27,6 +31,7 @@ struct PersonalWordsView: View {
                 .labelStyle(DobraLabel()).font(.headline).accessibilityAddTraits(.isHeader)
             VStack(alignment: .leading, spacing: 10) {
                 detail(copy.detail)
+                if let notice = copy.notice(voice: voice) { SetupWarning(message: notice) }
                 field
                 if editor.isFull {
                     detail(copy.full(refused: editor.refusal?.count ?? 0))

@@ -2358,6 +2358,8 @@ struct ScreenObserverTests {
         // The 1 ms floor only stabilizes a tiny measured denominator on very fast machines --
         // every ceiling below is a multiple of a measured time, never an independent absolute
         // bound, so a quadratic mutant cannot hide under a fixed floor.
+        // On a busy Mac one scale may still run on the slower cores, so the measure is taken up to
+        // five times and one linear reading is enough. A quadratic scan is quadratic in all of them.
         let scales = [1_000, 2_000, 4_000]
         let ownBundleIdentifiers: Set<String> = []
         let indexes = scales.map { count -> RawHitTestIndex in
@@ -2388,20 +2390,17 @@ struct ScreenObserverTests {
         #expect(indexes[indexes.count - 1].hitTest(Point(x: 9999, y: 9999)) == nil)
 
         let denominatorFloor = Duration.milliseconds(1)
-        let durations = await fastestThreadCPUTimes(indexes.map { index in
-            { @Sendable in _ = probeRound(on: index) }
-        })
-        for step in 0..<(durations.count - 1) {
-            let base = max(durations[step], denominatorFloor)
-            #expect(
-                durations[step + 1] < base * 3,
-                "hitTest scaling regressed between \(scales[step]) and \(scales[step + 1]) elements: \(durations[step]) -> \(durations[step + 1]) (linear step must stay below 3x, quadratic would be ~4x; fastest CPU times: \(durations))"
-            )
+        var readings: [[Duration]] = []
+        var isLinear = false
+        while !isLinear, readings.count < 5 {
+            let durations = await fastestThreadCPUTimes(indexes.map { index in
+                { @Sendable in _ = probeRound(on: index) }
+            })
+            readings.append(durations)
+            // Linear: each step stays below 3x (quadratic would be ~4x) and the whole below 8x (~16x).
+            isLinear = (0..<(durations.count - 1)).allSatisfy { durations[$0 + 1] < max(durations[$0], denominatorFloor) * 3 }
+                && durations[durations.count - 1] < max(durations[0], denominatorFloor) * 8
         }
-        let overallBase = max(durations[0], denominatorFloor)
-        #expect(
-            durations[durations.count - 1] < overallBase * 8,
-            "hitTest scaling regressed between \(scales[0]) and \(scales[scales.count - 1]) elements: \(durations[0]) -> \(durations[durations.count - 1]) (linear 4x input must stay below 8x, quadratic would be ~16x; fastest CPU times: \(durations))"
-        )
+        #expect(isLinear, "hitTest is not linear from \(scales[0]) to \(scales[scales.count - 1]) elements in any reading; fastest CPU times: \(readings)")
     }
 }

@@ -451,10 +451,7 @@ public enum RiskClassifier {
         case "w" where combo.modifiers == [.command]:
             return (.medium, [.possibleDataLoss])
         case "delete" where combo.modifiers == [.command]:
-            let text = elementAndWindowText(context)
-            if containsAny(text, ["permanent", "permanentemente", "empty trash", "esvaziar lixeira"]) {
-                return (.high, [.permanentDelete])
-            }
+            if saysForGood(context) { return (.high, [.permanentDelete]) }
             return (.medium, [.possibleDataLoss])
         case "delete" where combo.modifiers.contains(.command)
             && !combo.modifiers.isDisjoint(with: [.option, .shift])
@@ -778,7 +775,7 @@ public enum RiskClassifier {
         element?.role == .row || element?.role == .cell
     }
 
-    private static func isTextInput(_ element: ScreenElement?) -> Bool {
+    static func isTextInput(_ element: ScreenElement?) -> Bool {
         guard let element else { return false }
         return element.role == .textField || element.role == .textArea || element.role == .comboBox
     }
@@ -796,6 +793,11 @@ public enum RiskClassifier {
         return containsAny(surfaceText, [
             "force quit", "force quit applications", "forcar encerramento", "forcar encerramento de aplicativos",
         ])
+    }
+
+    /// Whether what is around Cmd+Delete says that it deletes for good.
+    static func saysForGood(_ context: SafetyContext) -> Bool {
+        containsAny(elementAndWindowText(context), ["permanent", "permanentemente", "empty trash", "esvaziar lixeira"])
     }
 
     private static func elementAndWindowText(_ context: SafetyContext) -> String {

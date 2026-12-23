@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 import VersaillesCore
@@ -60,6 +61,22 @@ struct FirstPictureTests {
         setup.permissions.set(.granted, for: .screenRecording)
         await model.refreshPermissions()
         await waitWhile(every: .milliseconds(2)) { await pictures.taken == 0 }
+        await pictures.answer()
+    }
+
+    /// Closed on that page, the window takes it down at once, and its `onChange` never says that it went.
+    @Test func aClosedWindowShowsNoPage() async throws {
+        let (setup, pictures) = try await setup(screen: .denied), model = setup.model
+        defer { setup.clean() }
+        try await model.next()
+        let shell = ShellWindow(model: model, onboarding: true)
+        model.permissionsPageChanged(shown: true)
+        shell.windowWillClose(Notification(name: NSWindow.willCloseNotification))
+        setup.permissions.set(.granted, for: .screenRecording)
+        await model.refreshPermissions()
+        #expect(model.state.permissionStatuses[.screenRecording] == .granted)
+        await settle()
+        #expect(await pictures.taken == 0)
         await pictures.answer()
     }
 

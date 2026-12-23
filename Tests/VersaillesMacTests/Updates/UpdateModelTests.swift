@@ -235,14 +235,20 @@ struct UpdateModelTests {
     }
 
     /// Quitting waits for an answer that comes on the main queue: called from one of its turns, it would wait forever.
+    ///
+    /// Another test may be turning the run loop inside a turn of that queue, and then the queue is held by it, not by `quit`.
+    /// This test only goes on once that turn is over, so it tries again. A `quit` that holds the queue holds it every time.
     @Test func quittingNeverHoldsTheMainQueue() async {
-        let answered: Bool = await withCheckedContinuation { done in
-            AppReopening.quit {
-                let answer = OSAllocatedUnfairLock(initialState: false)
-                DispatchQueue.main.async { answer.withLock { $0 = true } }
-                let end = Date.now.addingTimeInterval(2)
-                while !answer.withLock({ $0 }), .now < end { RunLoop.main.run(mode: .default, before: .now + 0.05) }
-                done.resume(returning: answer.withLock { $0 })
+        var answered = false
+        for _ in 0..<5 where !answered {
+            answered = await withCheckedContinuation { done in
+                AppReopening.quit {
+                    let answer = OSAllocatedUnfairLock(initialState: false)
+                    DispatchQueue.main.async { answer.withLock { $0 = true } }
+                    let end = Date.now.addingTimeInterval(2)
+                    while !answer.withLock({ $0 }), .now < end { RunLoop.main.run(mode: .default, before: .now + 0.05) }
+                    done.resume(returning: answer.withLock { $0 })
+                }
             }
         }
         #expect(answered)

@@ -135,14 +135,14 @@ struct VoiceAlwaysReadyTests {
         for languages in [["pt-BR"], ["pt-PT", "en-US"], ["pt"]] {
             let pt = VoiceAlwaysReadyCopy(preferredLanguages: languages)
             #expect(pt.title == "Manter a voz sempre pronta")
-            #expect(pt.detail.contains("1,3 GB"))
+            #expect(pt.detail.contains("pode ocupar até 1,3 GB"))
             #expect(pt.detail.localizedCaseInsensitiveContains("atalho"))
         }
 
         for languages in [["en-US"], ["en-GB", "pt-BR"], ["fr-FR"], []] {
             let en = VoiceAlwaysReadyCopy(preferredLanguages: languages)
             #expect(en.title == "Keep voice always ready")
-            #expect(en.detail.contains("1.3 GB"))
+            #expect(en.detail.contains("can take up to 1.3 GB"))
             #expect(en.detail.localizedCaseInsensitiveContains("shortcut"))
         }
     }

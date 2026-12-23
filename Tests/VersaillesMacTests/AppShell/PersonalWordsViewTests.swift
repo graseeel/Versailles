@@ -20,12 +20,12 @@ struct PersonalWordsViewTests {
         var saved: [String] { PersonalWords.load(from: defaults).words }
 
         init(_ words: [String] = [], language: String = "pt-BR", dark: Bool = false, highContrast: Bool = false,
-             width: CGFloat = 548, prepare: (inout PersonalWordsEditor) -> Void = { _ in }) throws {
+             width: CGFloat = 548, voice: SpeechEngineOption? = .parakeetLocal, prepare: (inout PersonalWordsEditor) -> Void = { _ in }) throws {
             defaults = try #require(UserDefaults(suiteName: suite))
             PersonalWords(words).save(in: defaults)
             var editor = PersonalWordsEditor(store: defaults)
             prepare(&editor)
-            let view = PersonalWordsView(editor: editor, scene: scene, preferredLanguages: [language])
+            let view = PersonalWordsView(editor: editor, scene: scene, voice: voice, preferredLanguages: [language])
             window = Self.window(view.frame(width: width).padding(24), dark: dark, highContrast: highContrast)
         }
 
@@ -253,6 +253,18 @@ struct PersonalWordsViewTests {
 
     private static func names(_ count: Int) -> [String] {
         (0..<count).map { base[$0 % base.count] + ($0 < base.count ? "" : " \($0 / base.count + 1)") }
+    }
+
+    @Test func saysWhenTheChosenVoiceDoesNotReadTheList() throws {
+        let copy = PersonalWordsCopy(preferredLanguages: ["pt-BR"])
+        #expect(copy.notice(voice: .parakeetLocal) == nil)
+        for voice in [SpeechEngineOption.appleSpeech, .cloudBYOK, nil] {
+            #expect(copy.notice(voice: voice) == "Esta lista só vale com a voz Parakeet.")
+        }
+        #expect(PersonalWordsCopy(preferredLanguages: ["en-US"]).notice(voice: .appleSpeech) == "This list only works with the Parakeet voice.")
+        let parakeet = try Stage(Self.names(3)), apple = try Stage(Self.names(3), voice: .appleSpeech)
+        defer { parakeet.clean(); apple.clean() }
+        #expect(apple.host.fittingSize.height > parakeet.host.fittingSize.height + 10, "one more line")
     }
 
     /// Writes every state to `VERSAILLES_SETTINGS_SNAPSHOTS`. Off otherwise.

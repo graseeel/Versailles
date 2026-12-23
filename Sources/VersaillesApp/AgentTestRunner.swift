@@ -217,6 +217,7 @@ private final class AppAgentTestHost: AgentTestHost, AgentTestVoiceSurface {
                 print("audio heard t=\(input.positionMs) \(transcript.isFinal ? "final" : "partial"): \(transcript.text)")
             }
         }
+        hooks.heardTwice = { [weak self] in self?.timeline.decided($0, atMs: input.positionMs) }
         hooks.failure = { [weak self] in
             self?.pillFailure = $0
             self?.calls.failed($0, atMs: input.positionMs)

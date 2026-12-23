@@ -59,6 +59,60 @@ public enum SecondHearing {
         return opens(text) ? words(text) : nil
     }
 
+    // MARK: The chosen recognizer first
+
+    /// What the grammar makes of the words of a request the person called for.
+    public struct Grammar: Sendable {
+        private let fastPath: FastPathEngine
+        private let locale: String
+        private let line: String?
+
+        /// `line`: what the request before left to go on with (`RecentRequest`).
+        public init(_ fastPath: FastPathEngine, locale: String, line: String? = nil) {
+            self.fastPath = fastPath
+            self.locale = locale
+            self.line = line
+        }
+
+        func decision(_ text: String) -> FastPathDecision {
+            fastPath.evaluate(transcript: transcript(text), sessionOpen: true, snapshot: nil, lastActionLine: line)
+        }
+
+        /// A media place ("vai pro meio") is done at once too, where there is a player: only the session sees it.
+        func doesAtOnce(_ text: String) -> Bool { decision(text).isDoneAtOnce || fastPath.playerRequest(transcript(text)) != nil }
+
+        private func transcript(_ text: String) -> Transcript {
+            let now = Date()
+            return Transcript(id: UUID(), text: text, isFinal: true, locale: locale, startedAt: now, updatedAt: now,
+                              providerID: "apple-speech", origin: .shortcut)
+        }
+    }
+
+    /// The other way round, for the words of a request's own microphone: the recognizer the person chose is the first, and
+    /// the second is one held to the person's language. Whether the first words stand without waiting for the others: they
+    /// are done at once, or they answer a question, which no other recognizer does for them.
+    public static func standsAlone(_ first: String, grammar: Grammar) -> Bool {
+        grammar.doesAtOnce(first) || ConfirmationMatcher.isAnswer(first)
+    }
+
+    /// Whether the second words stand in the place of first ones that are not done at once. They must be done at once
+    /// themselves, and:
+    /// - they stop, confirm and refuse nothing;
+    /// - they do not leave out a "não" the first one heard;
+    /// - they are the first words misheard, and no other request (`FastPathDecision.mayStand`).
+    public static func rescues(_ second: String, from first: String, grammar: Grammar, isAnotherLanguage: (String) -> Bool) -> Bool {
+        let decision = grammar.decision(second)
+        return grammar.doesAtOnce(second) && !decision.stop && !ConfirmationMatcher.isAnswer(second)
+            && (!denies(first) || denies(second))
+            && decision.mayStand(for: first, saying: second, isAnotherLanguage: isAnotherLanguage)
+    }
+
+    private static func denies(_ text: String) -> Bool {
+        WakeText.tokens(in: text).contains {
+            ["nao", "nunca", "nem", "sem", "not", "never", "without", "dont"].contains($0.normalized) || $0.normalized.hasSuffix("n't")
+        }
+    }
+
     private static func words(_ text: String) -> String? {
         WakeText.tokens(in: text).isEmpty ? nil : text.trimmingCharacters(in: .whitespacesAndNewlines)
     }

@@ -28,7 +28,11 @@ enum HeardLanguage {
         // Up to the end of Latin Extended-B.
         let isLatin = letters.contains { $0.value < 0x250 }
         guard words.count >= 3 || !isLatin else { return false }
+        return isPlainlyAnother(said, spoken: spoken)
+    }
 
+    /// The same of any number of words ("Besser sagen."), for whoever only asks whether they may be what was said.
+    static func isPlainlyAnother(_ said: String, spoken: Set<String> = spoken()) -> Bool {
         let recognizer = NLLanguageRecognizer()
         recognizer.languageConstraints = heard.union(spoken).map { NLLanguage($0) }
         recognizer.processString(said)

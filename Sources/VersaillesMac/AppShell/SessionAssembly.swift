@@ -404,8 +404,10 @@ public struct SessionAssembly: Sendable {
     }
 
     /// Create a fresh stream subscription only for an explicitly invoked, authorized session.
+    /// `listener`: what the request's microphone is read with, when it is more than `speech` alone (`HeldSecondHearing`).
     @MainActor
     public func makeSession(router: any TurnRouter, speech: any SpeechToTextProvider,
+                            listener: (any SpeechToTextProvider)? = nil,
                             synthesis: (any TextToSpeechProvider)?, silent: Bool,
                             events: EventBus, reopenListeningOnAsk: Bool = false,
                             answerShortcut: String? = nil) throws -> SessionCoordinator {
@@ -420,7 +422,7 @@ public struct SessionAssembly: Sendable {
         // A recording says nothing of the microphone of this Mac.
         let isRecording = mayOpenStopMicrophone != nil
         let voiceHeard: @Sendable (Float) -> Void = { if !isRecording { MicrophoneVoiceMemory().learn($0) } }
-        let voice = VoicePipeline(dependencies: .init(audioInput: listening.requests, speechToText: speech,
+        let voice = VoicePipeline(dependencies: .init(audioInput: listening.requests, speechToText: listener ?? speech,
                                                       textToSpeech: synthesis, audioOutput: speakers,
                                                       hostTime: { EngineAudioInput.hostTimeNanos() },
                                                       releasedAt: { [tail] in tail.releasedAt },

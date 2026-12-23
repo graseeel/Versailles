@@ -31,3 +31,30 @@ Attribution: FluidInference / Moondream / NVIDIA.
 Sotto (https://github.com/evertjr/Sotto), Copyright (c) 2026 Evert Junior,
 was studied as an integration reference under the MIT License. No source
 code was copied.
+
+Sound of the name (Resources/NameSound/versailles.f16)
+A small network trained for this project to recognize the sound of the word
+"Versailles". It contains no recording. It was trained with real recordings and
+with sentences spoken by synthetic voices (Piper), which were in turn made from
+these datasets. The recordings were cut, mixed with noise and changed in volume
+and speed.
+
+Licensed CC-BY-4.0 (https://creativecommons.org/licenses/by/4.0/):
+  LibriTTS (https://www.openslr.org/60/)
+  LibriSpeech ASR corpus (https://www.openslr.org/12/)
+  Multilingual LibriSpeech, MLS (https://www.openslr.org/94/)
+  Hi-Fi TTS (https://www.openslr.org/109/)
+  CSTR VCTK Corpus, University of Edinburgh
+  SIWIS French Speech Synthesis Database, University of Edinburgh
+  ARU speech corpus, University of Liverpool
+  Serena voice dataset
+Licensed Apache-2.0: Sam voice dataset, Accenture.
+Public domain: Norman voice dataset (LibriVox).
+Dedicated to the public domain with CC0: tugão, paola, mihai, thorsten, kerstin,
+nathalie, pim, ronnie, alex, rdh, nvcc, nst (Språkbanken), darkman, gosia, lili,
+anna, imre, rapunzelina, jirka, mike, kathleen and reza_ibrahim.
+
+Sounds used only by the tests (Tests/Fixtures/NameSound)
+The first 1.5 s of six sentences spoken by Piper synthetic voices whose datasets
+are dedicated to the public domain with CC0: faber, cadu and jeff (Brazilian
+Portuguese) and joe (American English).

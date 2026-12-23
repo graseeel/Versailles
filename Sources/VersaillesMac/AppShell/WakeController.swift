@@ -75,6 +75,10 @@ public final class WakeController {
         public var soundPlaying: @Sendable () async -> Bool?
         /// Whether words said after the name are an order that was only written wrong (`WakePhraseDetector`).
         public var isOrder: (@Sendable (String) -> Bool)?
+        /// Whether the grammar does words after the name now; and what knows the name by its sound (`NameInTheSound`). Without
+        /// either, a call is what is written.
+        public var actsAtOnce: (@Sendable (String) -> Bool)?
+        public var nameSound: (any NameSoundScoring)?
         public var clock: any WakeClock
         /// The wake microphone waits at most this for the request's.
         public var handoverLimit: Duration
@@ -106,6 +110,8 @@ public final class WakeController {
             assistantIsSpeaking: @escaping @Sendable () async -> Bool,
             soundPlaying: @escaping @Sendable () async -> Bool?,
             isOrder: (@Sendable (String) -> Bool)? = nil,
+            actsAtOnce: (@Sendable (String) -> Bool)? = nil,
+            nameSound: (any NameSoundScoring)? = nil,
             clock: any WakeClock = ContinuousWakeClock(),
             handoverLimit: Duration = .seconds(3),
             afterSpeech: Duration = .milliseconds(400),
@@ -131,6 +137,8 @@ public final class WakeController {
             self.assistantIsSpeaking = assistantIsSpeaking
             self.soundPlaying = soundPlaying
             self.isOrder = isOrder
+            self.actsAtOnce = actsAtOnce
+            self.nameSound = nameSound
             self.clock = clock
             self.handoverLimit = handoverLimit
             self.afterSpeech = afterSpeech
@@ -369,6 +377,7 @@ public final class WakeController {
                                  limit: call.request == nil ? environment.handoverLimit : environment.bridgeLimit)
             },
             knownVoiceLevel: environment.knownVoiceLevel,
+            nameSound: environment.nameSound, actsAtOnce: environment.actsAtOnce,
             onReport: { [weak self] report in
                 switch report {
                 case .left(let state, let reason, let time, let levels):
@@ -379,6 +388,8 @@ public final class WakeController {
                     Task { @MainActor in self?.microphoneChanged(failed: false, listener: id) }
                 case .microphoneFailed:
                     Task { @MainActor in self?.microphoneChanged(failed: true, listener: id) }
+                case .nameScored(let score, let isOver):
+                    ShortcutTrace.log("name in the sound score=\(Self.shown(score, digits: 2)) wholeStart=\(!isOver)", category: "wake")
                 case .recognizerFailed(let error):
                     ShortcutTrace.log("recognizer failed \(error)", level: .warning, category: "wake")
                     Task { @MainActor in self?.recognizerFailed(listener: id) }
@@ -518,9 +529,13 @@ public final class WakeController {
     /// start=0.0220 hold=0.0176". Never what was heard.
     nonisolated static func line(leaving state: WakeListeningState, by reason: WakeChangeReason, after: Duration,
                                  levels: WakeGateLevels) -> String {
-        func shown(_ level: Float) -> String { String(format: "%.4f", locale: Locale(identifier: "en_US_POSIX"), level) }
+        func shown(_ level: Float) -> String { Self.shown(level, digits: 4) }
         return "\(name(of: state)) ended by=\(reason.rawValue) after=\(Int(after / .milliseconds(1))) ms "
             + "floor=\(shown(levels.floor)) start=\(shown(levels.onset)) hold=\(shown(levels.hold))"
+    }
+
+    nonisolated private static func shown(_ value: Float, digits: Int) -> String {
+        String(format: "%.\(digits)f", locale: Locale(identifier: "en_US_POSIX"), value)
     }
 
     nonisolated static func name(of state: WakeListeningState) -> String {
@@ -662,9 +677,16 @@ public final class WakeController {
         guard settings.isActive, !requestRunning, !isOfTheTest(mention), hearsSentencesAgain, let secondReader else { return }
         let started = requestsStarted, closed = environment.clock.now
         let names = WakePhraseDetector(settings: settings, isOrder: environment.isOrder)
-        if mention.mayHoldTheName, !secondReader.mayHoldTheName(mention, names: names, at: closed) { return }
+        // The sound already says that the name is there: no brake, and no words needed for it.
+        if mention.mayHoldTheName, !mention.isByTheSound, !secondReader.mayHoldTheName(mention, names: names, at: closed) { return }
         Task {
             var mention = mention
+            if mention.isByTheSound {
+                guard let call = await provenByTheSound(mention, reader: secondReader, names: names, closed: closed), started == requestsStarted,
+                      !requestRunning, settings.isActive, presence.confirmPresent() else { return }
+                if !open(call) { ShortcutTrace.log("call refused: the app is busy", level: .warning, category: "wake") }
+                return
+            }
             let isOverSound = mention.soundWhileSaid == true
             // With no name, what this Mac said is not read at all.
             let begun = isOverSound && !mention.mayHoldTheName ? secondReader.begin(mention) : nil
@@ -693,6 +715,39 @@ public final class WakeController {
         return voiceSince <= testEnded
     }
 
+    /// A call that only the sound of the name made, with the words that stand; nil when nobody knows that a person said it.
+    ///
+    /// It has the authority of words without the name (`RequestSpeaker.anyone`): judged here to be a request, and asked about
+    /// by the safety gate as any of the open window.
+    private func provenByTheSound(_ call: WakeActivation, reader: SecondReader?, names: WakePhraseDetector,
+                                  closed: ContinuousClock.Instant) async -> WakeActivation? {
+        var call = call
+        let isOverSound = call.soundWhileSaid != false
+        // The name alone has no words to measure: over sound it may be anybody's.
+        if isOverSound {
+            guard call.request != nil else { return nil }
+            call.measured = await measure(call)
+            guard isKnownToBeSaidHere(call) else { return nil }
+        }
+        if let reader {
+            guard let heard = await reader.hearByTheSound(call, isOverSound: isOverSound, names: names, closed: closed, clock: environment.clock)
+            else { return nil }
+            call = heard
+            guard !isOverSound || isKnownToBeSaidHere(call) else { return nil }
+        }
+        call.isJudgedRequest = call.isByTheSound && (!isOverSound || call.measured?.isSomebodyNear == true)
+        return call
+    }
+
+    /// Not measured, or the loudspeaker's, nothing passes. Part of it only as in the open window: what moves the screen.
+    private func isKnownToBeSaidHere(_ call: WakeActivation) -> Bool {
+        switch call.measured {
+        case nil, .loudspeaker: false
+        case .room, .silence: true
+        case .partly: !call.isByTheSound || call.request.map { isForTheAssistant($0, true) } == true
+        }
+    }
+
     /// Whether the app opened for the call.
     private func opens(_ activation: WakeActivation) async -> Bool {
         var activation = activation
@@ -710,7 +765,7 @@ public final class WakeController {
         }
         // Only a test: the words are on the screen already, and nothing is done with them.
         if isOfTheTest(activation) {
-            if status.isTesting, activation.phrase == nil, let request = activation.request { status.hearing = .setAside(request, .nameNotRecognized) }
+            if status.isTesting, activation.phrase == nil, !activation.isByTheSound, let request = activation.request { status.hearing = .setAside(request, .nameNotRecognized) }
             ShortcutTrace.log("called in the test byName=\(activation.phrase != nil)", category: "wake")
             requestRunning = true
             finishRequest(madeRequest: false)
@@ -722,7 +777,19 @@ public final class WakeController {
         requestRunning = true
         let closed = environment.clock.now, reader = activation.sound == nil || !hearsSentencesAgain ? nil : secondReader
         let names = WakePhraseDetector(settings: settings, isOrder: environment.isOrder)
-        if activation.origin == .openMicrophone, let request = activation.request {
+        if activation.isByTheSound {
+            let started = requestsStarted
+            let call = await provenByTheSound(activation, reader: reader, names: names, closed: closed)
+            // The shortcut was pressed meanwhile: its request goes first, and ends as its own.
+            guard started == requestsStarted else { return false }
+            guard let call, settings.isActive else {
+                ShortcutTrace.log("call refused: only the sound had the name", category: "wake")
+                transcripts.record(.discarded, activation.written.isEmpty ? activation.request ?? "" : activation.written)
+                finishRequest(madeRequest: false)
+                return false
+            }
+            activation = call
+        } else if activation.origin == .openMicrophone, let request = activation.request {
             let started = requestsStarted
             let playing = activation.soundWhileSaid == true ? true : await environment.soundPlaying()
             // The shortcut was pressed meanwhile: its request goes first, and ends as its own.

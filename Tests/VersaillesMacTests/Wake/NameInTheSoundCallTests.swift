@@ -1,0 +1,278 @@
+import Foundation
+import Testing
+import VersaillesCore
+import VersaillesPlatform
+import VersaillesProviders
+@testable import VersaillesRuntime
+@testable import VersaillesMac
+
+/// From the microphone to the app, with what the sound says and what each recognizer writes given by the test.
+@Suite("Wake: a call by the sound of the name", .serialized, .timeLimit(.minutes(1)))
+@MainActor
+struct NameInTheSoundCallTests {
+    private final class ScriptedNameSound: NameSoundScoring, @unchecked Sendable {
+        let score = Locked<Float>(0.95), isLoaded = Locked(false), asked = Locked(0)
+        func load() -> Bool { isLoaded.value = true; return true }
+        func unload() { isLoaded.value = false }
+        func score(_ window: [Float]) -> Float? {
+            asked.update { $0 += 1 }
+            return score.value
+        }
+    }
+
+    @MainActor private final class Bench {
+        let clock = SteppedClock(), audio = ScriptedWakeAudio(), recognizer = ScriptedWakeRecognizer(), session = ScriptedPresence()
+        let sound = ScriptedNameSound(), playing = Locked<Bool?>(false)
+        /// What the second recognizer reads, who said it, and how long it takes; nothing when it is not the chosen one.
+        let answer = Locked<String?>(nil), saidBy = Locked<MeasuredVoice?>(nil), takes = Locked<Duration>(.zero), reads = Locked(0)
+        var isChosen = false, opened: [WakeActivation] = [], shown: [String?] = [], ended = 0
+        /// Who said Apple's words.
+        let measured = Locked<MeasuredVoice?>(nil)
+        let status = WakeStatusModel()
+        private(set) lazy var controller: WakeController = {
+            let fast = RoutingServices(registry: ProviderRegistry(), applications: InstalledAppsCatalog(initialApps: [
+                InstalledApp(displayName: "Safari", bundleID: "com.apple.Safari", path: "/Applications/Safari.app"),
+                InstalledApp(displayName: "Notas", bundleID: "com.apple.Notes", path: "/System/Applications/Notes.app"),
+            ])).fastPath
+            let acts: @Sendable (String) -> Bool = { HeardVoice.actsAtOnce($0, calledByName: true, fastPath: fast, locale: "pt-BR") }
+            let controller = WakeController(status: status, environment: .init(
+                makeAudio: { [audio] in audio }, makeRecognizer: { [recognizer] in recognizer }, unavailability: { _ in nil },
+                requestMicrophoneOpened: {}, assistantIsSpeaking: { false }, soundPlaying: { [playing] in playing.value },
+                actsAtOnce: acts, nameSound: sound, clock: clock), presence: session.presence)
+            controller.isForTheAssistant = { HeardVoice.isForTheAssistant($0, fastPath: fast, locale: "pt-BR", soundPlaying: $1) }
+            controller.hearsCallsAgain = { [unowned self] in isChosen }
+            controller.measure = { [measured] _ in measured.value }
+            controller.measureBySound = { [measured] _ in measured.value }
+            controller.secondReader = SecondReader(
+                prepare: {},
+                read: { [answer, reads, takes, clock] _ in
+                    reads.update { $0 += 1 }
+                    if takes.value > .zero { try? await clock.sleep(for: takes.value) }
+                    return answer.value.map { .init(text: $0, wordTimes: [1, 2]) }
+                },
+                measure: { [saidBy] _ in saidBy.value }, actsAtOnce: { request, _ in acts(request) })
+            controller.open = { [unowned self] in opened.append($0); return true }
+            controller.callHeard = { [unowned self] in shown.append($0) }
+            controller.callEnded = { [unowned self] in ended += 1 }
+            return controller
+        }()
+
+        func turnOn() async {
+            controller.apply(WakeSettings(isEnabled: true, phrases: ["Versailles"], preferredLanguages: ["pt-BR"]))
+            await controller.settleForTesting()
+        }
+        func turnOff() async {
+            controller.shutdown()
+            await controller.settleForTesting()
+        }
+        func speak() async -> ScriptedWakeRecognizer.Session {
+            let before = recognizer.sessions.value.count
+            await pollWhile {
+                say()
+                return recognizer.sessions.value.count == before
+            }
+            return recognizer.sessions.value[before]
+        }
+        /// The voice goes on until the sound was asked: words that came before it would be judged without it.
+        func goOn() async {
+            for _ in 0..<80 { say() }
+            await pollWhile { sound.asked.value < 3 }
+            #expect(sound.asked.value == 3)
+        }
+        func say() {
+            audio.say(level: 0.3)
+            clock.advance(by: .milliseconds(20))
+        }
+    }
+
+    private let bench = Bench()
+    private var controller: WakeController { bench.controller }
+
+    /// What the listening hands over for such a call. `request`: nil with the name alone.
+    private func call(_ written: String, request: String?, sound: Bool? = false, forTheOther: Bool = false, score: Float = 0.96) -> WakeActivation {
+        var call = WakeActivation(source: .wakePhrase, phrase: nil, request: request, soundWhileSaid: sound)
+        call.isByTheSound = true
+        call.nameScore = score
+        call.mayHoldTheName = forTheOther
+        call.written = written
+        call.wordTimes = [1, 2, 3]
+        if bench.isChosen { call.sound = [AudioChunk(format: WakeEngineAudioSource.format, data: Data(count: 640), hostTimeNanos: 1)] }
+        return call
+    }
+
+    // MARK: Through the listening
+
+    @Test("the whole way, with Apple's words alone", arguments: [
+        ("Nessa abre o Safari", 0.6, ["abre o Safari"]), ("Nessa abre o Safari", 0.5, []), ("Nessa qual a previsão do tempo", 0.6, []), ("Nessa que horas são", 0.6, ["que horas são"]), ("Versailles fica na França", 0.99, []), ("Nessa", 0.96, [nil]),
+    ] as [(String, Float, [String?])])
+    func theWholeWay(text: String, score: Float, asked: [String?]) async {
+        bench.sound.score.value = score
+        await bench.turnOn()
+        #expect(bench.sound.isLoaded.value)
+        let session = await bench.speak()
+        await bench.goOn()
+        session.hear(text)
+        await pollWhile { bench.opened.count < asked.count }
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(bench.opened.map(\.request) == asked)
+        #expect(bench.opened.allSatisfy { $0.origin == .openMicrophone && $0.isJudgedRequest && $0.phrase == nil && $0.sound == nil })
+        #expect(bench.reads.value == 0)
+        await bench.turnOff()
+        #expect(!bench.sound.isLoaded.value, "off, nothing of it is in memory")
+    }
+
+    @Test func thePillStaysFromTheOrderToTheRequest() async {
+        await bench.turnOn()
+        let session = await bench.speak()
+        await bench.goOn()
+        session.hear("Nessa", isFinal: false)
+        try? await Task.sleep(for: .milliseconds(20))
+        #expect(bench.shown.isEmpty, "never by the sound alone")
+        session.hear("Nessa abre o Safari", isFinal: false)
+        await pollWhile { bench.shown.isEmpty }
+        session.hear("Nessa abre o Safari")
+        await pollWhile { bench.opened.isEmpty }
+        #expect(bench.shown == ["abre o Safari"] && bench.ended == 0)
+        await bench.turnOff()
+    }
+
+    // MARK: Who said it
+
+    @Test("over sound, only measured to be somebody here", arguments: [
+        (MeasuredVoice.room, true), (.silence, true), (.loudspeaker, false), (.partly, false), (nil, false),
+    ] as [(MeasuredVoice?, Bool)])
+    func overSound(measured: MeasuredVoice?, opens: Bool) async {
+        bench.measured.value = measured
+        await bench.turnOn()
+        await controller.called(call("Nessa abre o Safari", request: "abre o Safari", sound: true))
+        #expect(bench.opened.map(\.request) == (opens ? ["abre o Safari"] : []))
+        #expect(bench.opened.allSatisfy { $0.measured == measured && $0.isJudgedRequest })
+        await bench.turnOff()
+    }
+
+    @Test("the name alone opens only in silence", arguments: [(false, true), (true, false), (nil, false)] as [(Bool?, Bool)])
+    func theNameAlone(sound: Bool?, opens: Bool) async {
+        bench.measured.value = .room
+        await bench.turnOn()
+        await controller.called(call("Nessa", request: nil, sound: sound))
+        #expect(bench.opened.count == (opens ? 1 : 0))
+        await bench.turnOff()
+    }
+
+    // MARK: With the other recognizer
+
+    @Test("its words first, by the name or by the same cut; Apple's when it says nothing", arguments: [
+        ("Versailles, abre o Notas.", "abre o Notas.", true), ("Nessa abre o Notas.", "abre o Notas.", false), (nil, "abre o Safari", false),
+        ("Versailles fica na França.", nil, false), ("Nessa fica na França.", nil, false),
+        // The name left out.
+        ("Abre o Safari.", "abre o Safari", false), ("Versailles.", "abre o Safari", false),
+        // For somebody else.
+        ("Rafael, abre o Notas.", nil, false), ("Ei Siri, abre o Notas.", nil, false),
+    ] as [(String?, String?, Bool)])
+    func bothVoices(second: String?, asked: String?, isByName: Bool) async {
+        bench.isChosen = true
+        bench.answer.value = second
+        await bench.turnOn()
+        await controller.called(call("Nessa abre o Safari", request: "abre o Safari"))
+        #expect(bench.opened.map(\.request) == (asked.map { [$0] } ?? []))
+        #expect(bench.opened.allSatisfy { ($0.origin == .wakePhrase) == isByName && $0.isByTheSound != isByName && $0.isJudgedRequest != isByName })
+        #expect(bench.reads.value == 1)
+        await bench.turnOff()
+    }
+
+    @Test("its words go by the same score: for the model the name has to be surer", arguments: [
+        ("Nessa abre o Notas.", Float(0.6), "abre o Notas." as String?), ("Nessa qual a previsão do tempo?", 0.6, nil),
+        ("Nessa qual a previsão do tempo?", 0.91, "qual a previsão do tempo?"),
+    ])
+    func theSameScore(second: String, score: Float, asked: String?) async {
+        bench.isChosen = true
+        bench.answer.value = second
+        await bench.turnOn()
+        await controller.called(call("Nessa abre o Safari", request: "abre o Safari", score: score))
+        #expect(bench.opened.map(\.request) == (asked.map { [$0] } ?? []))
+        await bench.turnOff()
+    }
+
+    @Test func tooLateAppleWordsStand() async {
+        bench.isChosen = true
+        bench.answer.value = "Versailles, abre o Notas."
+        bench.takes.value = .seconds(5)
+        await bench.turnOn()
+        async let done: Void = controller.called(call("Nessa abre o Safari", request: "abre o Safari"))
+        await pollWhile { bench.reads.value == 0 || bench.clock.pending(atLeast: .milliseconds(600)) < 2 }
+        bench.clock.advance(by: .milliseconds(750))
+        await done
+        #expect(bench.opened.map(\.request) == ["abre o Safari"])
+        bench.clock.advance(by: .seconds(5))
+        await bench.turnOff()
+    }
+
+    @Test("nothing asked in Apple's words: the other one is asked, with no brake", arguments: [
+        ("Versailles, abre o Safari.", "abre o Safari."), ("Nessa abre o Safari.", "abre o Safari."), ("Nessa abri um.", nil),
+    ] as [(String, String?)])
+    func onlyTheOtherWroteIt(second: String, asked: String?) async {
+        bench.isChosen = true
+        bench.answer.value = second
+        await bench.turnOn()
+        for count in 1...5 {
+            controller.mentioned(call("Nessa abri um", request: "Nessa abri um", forTheOther: true))
+            await pollWhile { bench.reads.value < count || (asked != nil && bench.opened.count < count) }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(bench.opened.map(\.request) == Array(repeating: asked, count: asked == nil ? 0 : 5))
+        await bench.turnOff()
+    }
+
+    @Test("over sound its words are measured too", arguments: [
+        (MeasuredVoice.room, "abre o Notas."), (.loudspeaker, nil), (nil, "abre o Safari"),
+    ] as [(MeasuredVoice?, String?)])
+    func bothOverSound(second: MeasuredVoice?, asked: String?) async {
+        bench.isChosen = true
+        bench.measured.value = .room
+        bench.saidBy.value = second
+        bench.answer.value = "Nessa abre o Notas."
+        await bench.turnOn()
+        await controller.called(call("Nessa abre o Safari", request: "abre o Safari", sound: true))
+        #expect(bench.opened.map(\.request) == (asked.map { [$0] } ?? []))
+        await bench.turnOff()
+    }
+
+    @Test func inTheTestOfAjustesNothingIsDone() async {
+        await bench.turnOn()
+        bench.status.isTesting = true
+        await controller.called(call("Nessa abre o Safari", request: "abre o Safari"))
+        #expect(bench.opened.isEmpty)
+        #expect(bench.status.hearing != .setAside("abre o Safari", .nameNotRecognized))
+        await bench.turnOff()
+    }
+
+    // MARK: The end of the name
+
+    @Test("with the real grammar: the end of the name goes, and the same word of an order stays", arguments: [
+        ("sai, que horas são em Tóquio.", "que horas são em Tóquio."), ("sai do YouTube", "sai do YouTube"), ("sai da conta", "sai da conta"),
+        ("vai pra próxima aba", "vai pra próxima aba"), ("sigh, what time is it in Tokyo", "what time is it in Tokyo"), ("say, next song", "next song"),
+    ])
+    func theEndOfTheName(text: String, request: String) {
+        let fast = RoutingServices(registry: ProviderRegistry(), applications: InstalledAppsCatalog(initialApps: [])).fastPath
+        let words = text.split(separator: " ").count
+        let asked = NameInTheSound.request(
+            in: text, score: 0.98, wordTimes: (0...words).map { 2_400_000_000 + UInt64($0) * 300_000_000 }, voiceBegan: 2_000_000_000,
+            actsAtOnce: { HeardVoice.actsAtOnce($0, calledByName: true, fastPath: fast, locale: "pt-BR") })
+        #expect(asked == request)
+    }
+
+    // MARK: What it may do
+
+    @Test("its request asks as any other said without the name", arguments: [false, true])
+    func authority(overSound: Bool) async throws {
+        var heard: Transcript?
+        let voice = HeardVoice(request: "manda um oi pra Ana", origin: call("", request: "").origin, locale: "pt-BR", soundWhileSaid: overSound,
+                               isJudgedRequest: true, measured: overSound ? .room : nil)
+        try await voice.startListening(locale: "pt-BR", format: WakeEngineAudioSource.format)
+        await voice.stopListening()
+        for await event in voice.events { if case .transcript(let transcript) = event { heard = transcript } }
+        let transcript = try #require(heard)
+        #expect(transcript.speaker(soundPlaying: false) == .anyone)
+        #expect(transcript.isDeliberate, "it was judged already: nobody takes it for talk")
+    }
+}

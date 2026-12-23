@@ -57,6 +57,16 @@ public struct HeardVoice: InvocationVoiceControlling {
         return OpenMicrophoneFilter.isForTheAssistant(request, route: decision.route)
     }
 
+    /// Whether the grammar does these words now, without a model and without a question.
+    public static func actsAtOnce(_ request: String, calledByName: Bool, fastPath: FastPathEngine, locale: String,
+                                  lastActionLine: String? = nil) -> Bool {
+        let now = Date()
+        let heard = Transcript(id: UUID(), text: request, isFinal: true, locale: locale, startedAt: now, updatedAt: now,
+                               providerID: "apple-speech", origin: calledByName ? .wakePhrase : .openMicrophone, soundWhileSaid: false)
+        let decision = fastPath.evaluate(transcript: heard, sessionOpen: true, snapshot: nil, lastActionLine: lastActionLine)
+        return decision.route == .local && decision.clarification == nil
+    }
+
     /// What also passes over sound when nobody can tell who spoke: opening or closing, by its name, something that exists.
     /// Not for words this Mac was playing, nor for some that it was.
     public static func opensOrClosesByName(_ request: String, fastPath: FastPathEngine, locale: String, lastActionLine: String? = nil) -> Bool {

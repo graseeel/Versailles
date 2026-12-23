@@ -95,6 +95,11 @@ public struct WakeActivation: Hashable, Sendable {
     public var voiceSince: ContinuousClock.Instant?
     /// How loud it was, on the scale of ``WakeAudioFrame/level``; nil when too little was heard to tell.
     public var voiceLevel: Float?
+    /// All that was written, and the sound it was written from, while another recognizer may hear it again (`SecondHearing`).
+    public var written = ""
+    public var sound: [AudioChunk]?
+    /// Written as talk about the name: a call only if the second hearing says so. `request` is what came after the name.
+    public var isMention = false
 
     public init(source: WakeActivationSource, phrase: String?, request: String?, soundWhileSaid: Bool? = nil) {
         self.source = source
@@ -151,6 +156,8 @@ public enum WakeEffect: Hashable, Sendable {
     /// The phrase was heard on partial text: show that it was, with the request so far. Sent again when the request
     /// grows. Only to be seen: the final text alone decides and runs.
     case prepareVoiceMode(WakeActivation)
+    /// The utterance opens with the name, or did for a moment, and was set aside as no call: somebody else may hear a request in it.
+    case hearAgain(WakeActivation)
     /// What was shown goes away: the phrase turned out to be a mention, or nothing more came.
     case dismissPreparedVoiceMode
     /// Open the app in speech mode.
@@ -265,6 +272,9 @@ public struct WakeListeningMachine: Sendable {
     public private(set) var detector: WakePhraseDetector
     /// As in `WakePhraseDetector`.
     private let isOrder: (@Sendable (String) -> Bool)?
+    /// What opens with the name, or did before it was rewritten ("Versalhes", then "Versil fecha"), is heard to its end even
+    /// when it reads as no call, and handed over (``WakeEffect/hearAgain(_:)``).
+    var hearsMentionsAgain = false
     private let clock: any WakeClock
     private let lexicon: WakeLexicon
     private var phase: Phase = .disabled
@@ -581,6 +591,14 @@ public struct WakeListeningMachine: Sendable {
                 phase = .recognizing(recognition)
                 return []
             }
+            if hearsMentionsAgain, recognition.heardPhrase || detector.onlyMentionsTheName(text) {
+                let effects: [WakeEffect] = recognition.prepared ? [.dismissPreparedVoiceMode] : []
+                if recognition.prepared { recognition.tookBack = true }
+                recognition.shown = nil
+                recognition.heardPhrase = true
+                phase = .recognizing(recognition)
+                return effects
+            }
             // Not a call (or a call that turned into a mention): stop listening to this one.
             return refuse(recognition, by: .words)
         }
@@ -603,7 +621,7 @@ public struct WakeListeningMachine: Sendable {
             var phrase: String?
             if case .match(let heard, _) = detector.evaluate(text, isFinal: true) { phrase = heard }
             if phrase == nil, request.isEmpty || detector.onlyMentionsTheName(text) {
-                return abandon(recognition, by: recognition.endedBy)
+                return abandon(recognition, by: recognition.endedBy) + mention(text, in: recognition, source: .followUp)
             }
             changedBy = recognition.endedBy
             var call = WakeActivation(source: .followUp, phrase: phrase, request: request.isEmpty ? nil : request)
@@ -612,10 +630,20 @@ public struct WakeListeningMachine: Sendable {
         }
 
         guard case .match(let phrase, let request) = detector.evaluate(text, isFinal: true) else {
-            return refuse(recognition, by: recognition.endedBy)
+            return refuse(recognition, by: recognition.endedBy) + mention(text, in: recognition, source: .wakePhrase)
         }
         changedBy = recognition.endedBy
-        return openApp(WakeActivation(source: .wakePhrase, phrase: phrase, request: request))
+        var call = WakeActivation(source: .wakePhrase, phrase: phrase, request: request)
+        call.wasTakenBack = recognition.tookBack
+        return openApp(call)
+    }
+
+    private func mention(_ text: String, in recognition: Recognition, source: WakeActivationSource) -> [WakeEffect] {
+        guard hearsMentionsAgain, recognition.heardPhrase || detector.onlyMentionsTheName(text) else { return [] }
+        var call = WakeActivation(source: source, phrase: settings.phrases.first, request: detector.wordsAfterTheName(in: text) ?? text)
+        call.wasTakenBack = recognition.tookBack || recognition.prepared
+        call.isMention = true
+        return [.hearAgain(call)]
     }
 
     /// "Vai pro", and the person stopped to think: the recognizer starts again from the first word, and what is said until

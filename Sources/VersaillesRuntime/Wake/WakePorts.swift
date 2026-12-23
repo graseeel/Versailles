@@ -60,6 +60,9 @@ public protocol WakeActivationHandler: Sendable {
     /// listen for it. The app reports back with ``WakeListener/requestStarted()`` (optional
     /// here: the listener already counts itself busy) and ``WakeListener/requestFinished()``.
     func openVoiceMode(_ activation: WakeActivation) async
+    /// The utterance opens with the name and reads as a mention, with its sound: a request only if somebody else hears one in
+    /// it. The listening goes on meanwhile. Must return at once.
+    func hearAgain(_ mention: WakeActivation) async
     /// The open window started or ended: show or hide the microphone indicator.
     func followUpWindowChanged(isOpen: Bool, until: ContinuousClock.Instant?) async
     /// What the microphone hears, only with the open window or while ``WakeListener/setTesting(_:)`` is on, and only when it
@@ -69,6 +72,7 @@ public protocol WakeActivationHandler: Sendable {
 
 public extension WakeActivationHandler {
     func voiceLevelChanged(_ level: Float) {}
+    func hearAgain(_ mention: WakeActivation) async {}
     func hearingChanged(_ hearing: WakeHearing, minimumLevel: Float?) async {}
 }
 

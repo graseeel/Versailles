@@ -61,6 +61,8 @@ public actor WakeListener {
         /// The start of the audio it was given, and the last seconds of it once its input closed.
         var heardFrom: UInt64 = 0
         var heard: [AudioChunk]?
+        /// All of the audio it was given.
+        var sound = SoundOfASentence()
         /// The last partial.
         var last: (transcript: Transcript, words: [String])?
 
@@ -92,6 +94,8 @@ public actor WakeListener {
     private let onRefusal: (@Sendable (WakeRefusal) -> Void)?
     /// Where what is said between this microphone and the one of a request waits for the next one.
     private let tail: MicrophoneTail?
+    /// Whether another recognizer may hear a sentence again; asked as each one starts.
+    private let hearsAgain: (@Sendable () async -> Bool)?
     private let handingOver: (@Sendable (WakeActivation) -> (@Sendable () async -> Void)?)?
 
     private var machine: WakeListeningMachine
@@ -160,11 +164,13 @@ public actor WakeListener {
         onRefusal: (@Sendable (WakeRefusal) -> Void)? = nil,
         isOrder: (@Sendable (String) -> Bool)? = nil,
         tail: MicrophoneTail? = nil,
+        hearsAgain: (@Sendable () async -> Bool)? = nil,
         handingOver: (@Sendable (WakeActivation) -> (@Sendable () async -> Void)?)? = nil,
         knownVoiceLevel: (@Sendable () -> Float?)? = nil,
         onReport: @escaping @Sendable (WakeListenerReport) -> Void = { _ in }
     ) {
         self.tail = tail
+        self.hearsAgain = hearsAgain
         self.handingOver = handingOver
         self.knownVoiceLevel = knownVoiceLevel
         self.soundPlaying = soundPlaying
@@ -268,7 +274,7 @@ public actor WakeListener {
         let refusals = machine.takeRefusals()
         if let onRefusal { refusals.forEach(onRefusal) }
         // The recognizer goes away before the app opens with what it heard.
-        let wordTimes = recognition?.wordTimes
+        let wordTimes = recognition?.wordTimes, written = recognition?.lastText ?? "", sound = recognition?.sound.whole
         // A call: what comes after its words belongs to who listens next, and the words to nobody else.
         var isUnfinished = false
         for case .openVoiceMode(let activation) in effects {
@@ -310,7 +316,20 @@ public actor WakeListener {
                 activation.isUnfinished = isUnfinished
                 activation.voiceSince = voiceSince
                 activation.voiceLevel = voiceHeard.level
-                await handler.openVoiceMode(activation)
+                // Somebody still speaking is heard to the end by the request's microphone.
+                if let sound, !isUnfinished || machine.changedBy == .silence { (activation.written, activation.sound) = (written, sound) }
+                // The final text comes in the recognizer's own task, cancelled by now, where whatever the app waits for would end
+                // at once.
+                await Task { [handler, activation] in await handler.openVoiceMode(activation) }.value
+            case .hearAgain(var mention):
+                guard let sound else { break }
+                mention.soundWhileSaid = await heardSound()
+                mention.wordTimes = wordTimes
+                mention.voiceSince = voiceSince
+                mention.voiceLevel = voiceHeard.level
+                mention.written = written
+                mention.sound = sound
+                await handler.hearAgain(mention)
             case .followUpOpened(let until):
                 isWindowOpen = true
                 await handler.followUpWindowChanged(isOpen: true, until: until)
@@ -435,6 +454,7 @@ public actor WakeListener {
         lastFrameEnd = frame.chunk.hostTimeNanos
         preRoll.append(frame.chunk)
         if showsCall { handler.voiceLevelChanged(frame.level) }
+        if case .finishing = recognition?.stage {} else { recognition?.sound.append(frame.chunk) }
 
         if var current = recognition {
             switch current.stage {
@@ -611,25 +631,29 @@ public actor WakeListener {
         recognition = Recognition(generation: generation, stage: .starting(pending: pending, finishRequested: false))
         recognition?.heardFrom = pending.first.map { $0.hostTimeNanos - min($0.hostTimeNanos, UInt64(WakePreRollBuffer.seconds(of: $0) * 1e9)) }
             ?? lastFrameEnd
+        recognition?.sound = hearsAgain == nil ? .notKept : SoundOfASentence(pending)
         let format = pending.first?.format ?? lastFormat ?? configuration.fallbackFormat
         let recognizer = self.recognizer
         let locale = self.locale
         let phrases = machine.settings.phrases
-        Task { [weak self] in
+        Task { [weak self, hearsAgain] in
             do {
+                let isHeardAgain = await hearsAgain?() ?? false
                 let session = try await recognizer.makeWakeSession(locale: locale, format: format, contextualPhrases: phrases)
-                await self?.sessionReady(session, generation: generation)
+                await self?.sessionReady(session, generation: generation, isHeardAgain: isHeardAgain)
             } catch {
                 await self?.recognitionFailed(error, generation: generation)
             }
         }
     }
 
-    private func sessionReady(_ session: any SpeechToTextSession, generation: Int) async {
+    private func sessionReady(_ session: any SpeechToTextSession, generation: Int, isHeardAgain: Bool) async {
         guard var current = recognition, current.generation == generation else {
             await session.cancel()
             return
         }
+        machine.hearsMentionsAgain = isHeardAgain
+        if !isHeardAgain { current.sound = .notKept }
         current.transcriptTask = Task { [weak self] in
             do {
                 for try await transcript in session.transcripts {

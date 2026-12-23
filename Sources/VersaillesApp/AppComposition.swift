@@ -380,6 +380,16 @@ final class AppComposition {
         // Measured: only the local model writes the whole request then. Apple's writes half of it, and half a request done is
         // worse than one said again.
         controller.hearsCallsAgain = { [weak self] in self?.model.state.selectedSpeechEngine == .parakeetLocal }
+        controller.secondReader = SecondReader(
+            prepare: { [weak model] in await model?.prewarmVoice() }, read: { [weak model] in await model?.readAgain($0) },
+            measure: { [weak model] in await model?.measureAgain($0) },
+            actsAtOnce: { [installedApplications, recent = assembly.recentRequest] request, calledByName in
+                let local = RoutingServices(registry: ProviderRegistry(), applications: installedApplications).fastPath
+                return recent.accepts {
+                    HeardVoice.actsAtOnce(request, calledByName: calledByName, fastPath: local,
+                                          locale: WakeSettings.recognizerLocale(), lastActionLine: $0)
+                }
+            })
         controller.callHeard = { [weak self] in self?.earlyCall.hear($0) }
         controller.callLevel = { [weak self] in self?.earlyCall.level($0) }
         controller.callEnded = { [weak self] in self?.earlyCall.end() }

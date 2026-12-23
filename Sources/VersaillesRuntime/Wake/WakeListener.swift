@@ -63,6 +63,10 @@ public actor WakeListener {
         var heard: [AudioChunk]?
         /// All of the audio it was given.
         var sound = SoundOfASentence()
+        /// When the voice it was opened for began, and how loud all it was given is. A noise after the sentence, before its
+        /// last words are written, is no other sentence.
+        var voiceSince: ContinuousClock.Instant?
+        var voiceHeard: HeldVoiceLevel
         /// The last partial.
         var last: (transcript: Transcript, words: [String])?
 
@@ -275,6 +279,7 @@ public actor WakeListener {
         if let onRefusal { refusals.forEach(onRefusal) }
         // The recognizer goes away before the app opens with what it heard.
         let wordTimes = recognition?.wordTimes, written = recognition?.lastText ?? "", sound = recognition?.sound.whole
+        let voiceSince = recognition?.voiceSince ?? self.voiceSince, voiceHeard = recognition?.voiceHeard ?? self.voiceHeard
         // A call: what comes after its words belongs to who listens next, and the words to nobody else.
         var isUnfinished = false
         for case .openVoiceMode(let activation) in effects {
@@ -481,7 +486,9 @@ public actor WakeListener {
         }
         if gate.isVoiceActive {
             loudestVoice = max(loudestVoice, frame.level)
-            voiceHeard.hear(frame.level, for: .seconds(WakePreRollBuffer.seconds(of: frame.chunk)))
+            let duration = Duration.seconds(WakePreRollBuffer.seconds(of: frame.chunk))
+            voiceHeard.hear(frame.level, for: duration)
+            if case .finishing = recognition?.stage {} else { recognition?.voiceHeard.hear(frame.level, for: duration) }
         }
         noticeSound(speaking: change == .voiceStarted || recognition != nil)
         if isWatched { await tellLevel(frame.level, for: .seconds(WakePreRollBuffer.seconds(of: frame.chunk))) }
@@ -628,7 +635,8 @@ public actor WakeListener {
             await send(.recognizerFailed)
             return
         }
-        recognition = Recognition(generation: generation, stage: .starting(pending: pending, finishRequested: false))
+        recognition = Recognition(generation: generation, stage: .starting(pending: pending, finishRequested: false),
+                                  voiceSince: voiceSince, voiceHeard: voiceHeard)
         recognition?.heardFrom = pending.first.map { $0.hostTimeNanos - min($0.hostTimeNanos, UInt64(WakePreRollBuffer.seconds(of: $0) * 1e9)) }
             ?? lastFrameEnd
         recognition?.sound = hearsAgain == nil ? .notKept : SoundOfASentence(pending)

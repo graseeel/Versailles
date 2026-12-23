@@ -384,6 +384,39 @@ struct WakeControllerTests {
         await controller.settleForTesting()
     }
 
+    /// The window is closed, and something is heard before the final text.
+    @Test("a noise after the test does not make its sentence a request", arguments: [(Float(0.3), 10), (0.03, 7), (0.015, 10)])
+    func aNoiseAfterTheTest(level: Float, steps: Int) async throws {
+        func hear(_ level: Float, for steps: Int) async {
+            for _ in 0..<steps {
+                bench.audio.say(level: level)
+                try? await Task.sleep(for: .milliseconds(1))
+                bench.clock.advance(by: .milliseconds(20))
+            }
+        }
+        await bench.turnOn()
+        bench.status.isTesting = true
+        await controller.settleForTesting()
+        await waitWhile {
+            bench.audio.say(level: 0.3)
+            bench.clock.advance(by: .milliseconds(20))
+            return bench.recognizer.sessions.value.isEmpty
+        }
+        let session = try #require(bench.recognizer.sessions.value.last)
+        session.hear("Versailles, apaga", isFinal: false)
+        await waitWhile { bench.status.hearing != .words("Versailles, apaga") }
+        await hear(0.001, for: 30)
+        bench.status.isTesting = false
+        await controller.settleForTesting()
+        await hear(level, for: steps)
+        session.hear("Versailles, apaga tudo.")
+        await waitWhile { await controller.listenerForTesting?.state == .recognizing }
+        await controller.settleForTesting()
+        #expect(bench.opened.isEmpty)
+        controller.shutdown()
+        await controller.settleForTesting()
+    }
+
     @Test func theShortcutBelongsToTheTestWhileItIsOn() {
         #expect(!bench.status.takesTheShortcut() && bench.status.shortcutPresses == 0)
         bench.status.isTesting = true

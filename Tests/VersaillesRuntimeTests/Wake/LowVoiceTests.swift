@@ -216,6 +216,32 @@ struct WakeListenerSignalsTests {
         await listener.shutdown()
     }
 
+    @Test func aNoiseBeforeTheLastWordsAreWrittenIsNotTheirVoice() async {
+        recognizer.fails.value = false
+        let listener = await start()
+        func hear(_ level: Float, for steps: Int) async {
+            for _ in 0..<steps {
+                audio.send(level: level)
+                try? await Task.sleep(for: .milliseconds(1))
+                clock.advance(by: .milliseconds(20))
+            }
+        }
+        await until {
+            audio.send(level: 0.2)
+            clock.advance(by: .milliseconds(20))
+            return !recognizer.sessions.value.isEmpty
+        }
+        await hear(0.2, for: 40)
+        let said = clock.now
+        await hear(0.001, for: 30)
+        await hear(0.03, for: 10)
+        recognizer.sessions.value.last?.say("Versailles, abre o YouTube", isFinal: true)
+        await until { screen.call.value != nil }
+        #expect(screen.call.value?.voiceSince.map { $0 < said } == true)
+        #expect(screen.call.value?.voiceLevel == 0.2)
+        await listener.shutdown()
+    }
+
     @Test func aVoiceThatBecomesNoWordsSaysSo() async {
         recognizer.fails.value = false
         let listener = await start()

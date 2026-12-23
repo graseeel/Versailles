@@ -17,10 +17,17 @@ public enum ShortcutTrace {
     private static let sink: any LogSink = StderrLogSink()
     private static let loggers = OSAllocatedUnfairLock(initialState: [String: Logger]())
 
+    /// Who also gets each line, without its time: the agent test mode, for its report. Nobody otherwise.
+    private static let observer = OSAllocatedUnfairLock<(@Sendable (_ message: String, _ category: String) -> Void)?>(initialState: nil)
+    public static func observe(_ line: (@Sendable (_ message: String, _ category: String) -> Void)?) {
+        observer.withLock { $0 = line }
+    }
+
     public static func log(_ message: String, level: LogLevel = .info, category: String = "shortcut") {
         let uptime = String(format: "%.3f", ProcessInfo.processInfo.systemUptime)
         let line = "t=\(uptime) \(message)"
         sink.log(level, category: category, line)
+        observer.withLock { $0 }?(message, category)
         let logger = loggers.withLock { cache in
             if let logger = cache[category] { return logger }
             let logger = Logger(subsystem: subsystem, category: category)

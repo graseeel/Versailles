@@ -53,7 +53,7 @@ final class AgentTestRunner {
                                                finishedAt: Date(), paidCalls: 0, paidCallLimitExceeded: false)
             print("Versailles agent test: \(report.outcome.rawValue)")
             write(report, to: options.reportDirectory)
-            NSApp.terminate(nil)
+            AgentTestRunner.quit()
         }
     }
 
@@ -72,7 +72,7 @@ final class AgentTestRunner {
             let report = await recorder.finish(succeeded: false, timedOut: false, journal: [], captures: .init(),
                                                finishedAt: Date())
             write(report, to: directory)
-            NSApp.terminate(nil)
+            AgentTestRunner.quit()
         }
         return true
     }
@@ -80,6 +80,12 @@ final class AgentTestRunner {
     @discardableResult
     func run() async -> AgentTestRunResult {
         await driver.run()
+    }
+
+    /// By the run loop, never from inside a task: what gives the volume back as the app quits checks its queue, and in an app
+    /// linked as this one that check fails inside a task and brings the app down.
+    fileprivate static func quit() {
+        RunLoop.main.perform(inModes: [.common]) { MainActor.assumeIsolated { NSApp.terminate(nil) } }
     }
 
     /// `log.txt` first, then `result.json`: the result marks a complete report.
@@ -102,6 +108,8 @@ final class AgentTestRunner {
 private final class AppAgentTestHost: AgentTestHost, AgentTestVoiceSurface {
     private let recording: AgentTestAudioInput?
     private var timeline = AgentTestVoiceTimeline()
+    /// Only in a run called by name.
+    private var calls = AgentTestCallTimeline()
     private var pillFailure: String?
     private var answer: String?
     private var stopped = false
@@ -118,6 +126,7 @@ private final class AppAgentTestHost: AgentTestHost, AgentTestVoiceSurface {
         self.app = app
         self.paidCallTransport = paidCallTransport
         self.front = front
+        app.model.voiceForThisRun = options.audio?.voice
     }
 
     func log(_ message: String) async {
@@ -159,7 +168,10 @@ private final class AppAgentTestHost: AgentTestHost, AgentTestVoiceSurface {
                 let outcome = await front.restore()
                 print("Versailles agent test: front app \(outcome.rawValue)")
             })
-        app.overlay.answered = { [weak self] in self?.answer = $0 }
+        app.overlay.answered = { [weak self] in
+            self?.answer = $0
+            self?.calls.answered(atMs: self?.recording?.positionMs ?? 0)
+        }
         if let audio = options.audio, let recording {
             var outcome = await runRecording(audio, recording, hooks: hooks)
             outcome.answer = answer
@@ -175,6 +187,8 @@ private final class AppAgentTestHost: AgentTestHost, AgentTestVoiceSurface {
         if recording != nil { await app.interruptRecordingTest() }
     }
 
+    func declineConfirmation() async { await app.declineForTest() }
+
     // MARK: - Recorded audio
 
     private func runRecording(_ audio: AgentTestAudioOptions, _ input: AgentTestAudioInput,
@@ -184,19 +198,30 @@ private final class AppAgentTestHost: AgentTestHost, AgentTestVoiceSurface {
         var hooks = typed
         hooks.event = { [weak self] event in
             self?.timeline.record(event, atMs: input.positionMs)
+            self?.calls.record(event, atMs: input.positionMs)
             await typed.event(event)
         }
         hooks.timing = { [weak self] timing in
             self?.timeline.record(timing, atMs: input.positionMs)
+            self?.calls.record(timing, atMs: input.positionMs)
             await typed.timing(timing)
         }
         hooks.voice = { [weak self] voice in
             RecordedVoice(base: voice) { transcript in
                 self?.timeline.heard(transcript.text, isFinal: transcript.isFinal, atMs: input.positionMs)
+                self?.calls.heard(transcript.text, isFinal: transcript.isFinal,
+                                  lastWordMs: transcript.wordTimes?.last.flatMap(input.room.positionMs(ofHostTime:)),
+                                  atMs: input.positionMs)
+                // Called by name, the words are only in the report.
+                if audio.mode == .wake { return }
                 print("audio heard t=\(input.positionMs) \(transcript.isFinal ? "final" : "partial"): \(transcript.text)")
             }
         }
-        hooks.failure = { [weak self] in self?.pillFailure = $0 }
+        hooks.failure = { [weak self] in
+            self?.pillFailure = $0
+            self?.calls.failed($0, atMs: input.positionMs)
+        }
+        if audio.mode == .wake { followTheListening(input, &hooks) }
         if let problem = await app.prepareRecordingTest(hooks) {
             return AgentTestTurnOutcome(succeeded: false, notice: problem)
         }
@@ -206,16 +231,47 @@ private final class AppAgentTestHost: AgentTestHost, AgentTestVoiceSurface {
         } catch {
             pillFailure = "the recorded run was interrupted"
         }
+        let problem = opened ? nil : listeningProblem
         await app.endRecordingTest()
+        ShortcutTrace.observe(nil)
         for line in await audioReport()?.summary ?? [] { print(line) }
+        if audio.mode == .wake {
+            // What the pill could not do is said with its utterance: the run itself went to the end.
+            return AgentTestTurnOutcome(succeeded: opened, notice: opened ? nil
+                : problem ?? "the listening for the name did not open its microphone")
+        }
         let notice = pillFailure
             ?? (!opened ? "the microphone never opened" : timeline.routed ? nil : "no request was routed")
         return AgentTestTurnOutcome(succeeded: notice == nil, notice: notice)
     }
 
+    private func followTheListening(_ input: AgentTestAudioInput, _ hooks: inout AppComposition.AgentTestHooks) {
+        hooks.room = input.room
+        // Everybody works in the app in front, whatever the last request left there.
+        hooks.restoreFront = nil
+        hooks.called = { [weak self] call, opened in
+            self?.calls.called(phrase: call.phrase, request: call.request, opened: opened,
+                               lastWordMs: call.wordTimes?.last.flatMap(input.room.positionMs(ofHostTime:)),
+                               atMs: input.positionMs)
+        }
+        hooks.refused = { [weak self] text, reason in
+            let atMs = input.positionMs
+            Task { @MainActor in self?.calls.refused(text, reason: reason, atMs: atMs) }
+        }
+        ShortcutTrace.observe { [weak self] line, category in
+            guard category == "wake" else { return }
+            let atMs = input.positionMs
+            Task { @MainActor in self?.calls.listening(line, atMs: atMs) }
+        }
+    }
+
     func audioReport() async -> AgentTestAudioReport? {
         guard let audio = options.audio, let recording else { return nil }
-        return timeline.report(options: audio, recording: recording.recording, microphone: recording.openedSpans)
+        var report = timeline.report(options: audio, recording: recording.recording, microphone: recording.openedSpans)
+        if audio.mode == .wake {
+            report.utterances = calls.utterances(of: recording.recording.speechSpans(), journal: await app.journalEntries())
+        }
+        return report
     }
 
     func extraTimeout() async -> Duration {
@@ -227,6 +283,9 @@ private final class AppAgentTestHost: AgentTestHost, AgentTestVoiceSurface {
     func pressShortcut() { if !stopped { app.pressShortcutForTest() } }
     func releaseShortcut() { app.releaseShortcutForTest() }
     func activateListening() { if !stopped { app.toggleInvocation() } }
+    func listenForTheName() { if !stopped { app.startWake() } }
+    var listeningProblem: String? { app.recordingTestListeningProblem }
+    func isAtRest() async -> Bool { await app.recordingTestIsAtRest() }
     var isIdle: Bool { app.recordingTestIsIdle }
     func isQuiet() async -> Bool { await app.recordingTestIsQuiet() }
     func close() { app.closeRecordingTestPill() }
@@ -248,7 +307,7 @@ private final class AppAgentTestHost: AgentTestHost, AgentTestVoiceSurface {
     }
 
     func terminate(exitCode: Int32) async {
-        NSApp.terminate(nil)
+        AgentTestRunner.quit()
     }
 }
 

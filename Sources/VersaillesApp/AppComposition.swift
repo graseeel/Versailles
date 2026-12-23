@@ -26,6 +26,11 @@ final class AppComposition {
         var voice: (@MainActor (any InvocationVoiceControlling) -> any InvocationVoiceControlling)? = nil
         /// Recorded-audio run: what the pill showed as a failure.
         var failure: (@MainActor (String) -> Void)? = nil
+        /// Recorded-audio run called by name: the room that the listening for the name hears.
+        var room: AgentTestRoom? = nil
+        /// The same: what the listening for the name handed over, whether the pill opened for it, and what it left out.
+        var called: (@MainActor (WakeActivation, Bool) -> Void)? = nil
+        var refused: (@Sendable (_ text: String, _ reason: String) -> Void)? = nil
     }
 
     /// The device, or the recording of an agent test run: then no device is ever made or opened.
@@ -68,6 +73,7 @@ final class AppComposition {
     private var failureDismissal: Task<Void, Never>?
     /// "Acionar pela voz". Made only in the normal app (`startWake`): the demo and test modes never listen.
     private var wake: WakeController?
+    private let wakePresence = SessionPresence()
     /// The open invocation was called by voice, and whether a request came of it.
     private var calledByVoice = false
     private var requestMade = false
@@ -353,8 +359,12 @@ final class AppComposition {
     /// Starts obeying "Acionar pela voz". With it off this only leaves the object that waits for the switch.
     func startWake() {
         guard wake == nil else { return }
+        let test = voiceTest, room = test?.room
         let controller = WakeController(status: model.wake, environment: .init(
-            makeAudio: { [tail = assembly.tail] in WakeEngineAudioSource(tail: tail) },
+            makeAudio: { [tail = assembly.tail] in
+                room.map { WakeEngineAudioSource(room: $0, tail: tail) } ?? WakeEngineAudioSource(tail: tail)
+            },
+            unavailability: { await AppleWakeRecognizer.unavailability(locale: $0, opensMicrophone: room == nil) },
             // The level arrives with every buffer of the request's microphone, and only with it open.
             requestMicrophoneOpened: { [microphone] in for await _ in microphone.level { return } },
             assistantIsSpeaking: { [speakers = assembly.speakers] in await speakers.isPlaying },
@@ -362,8 +372,15 @@ final class AppComposition {
             isOrder: isAnOrderHeardWrong,
             closesMicrophoneFirst: UserDefaults.standard.bool(forKey: WakeController.closesMicrophoneFirstKey),
             tail: assembly.tail,
-            knownVoiceLevel: { MicrophoneVoiceMemory().level }))
-        controller.open = { [weak self] in self?.openForVoice($0) ?? false }
+            knownVoiceLevel: { MicrophoneVoiceMemory().level }), presence: wakePresence)
+        controller.open = { [weak self] in
+            let opened = self?.openForVoice($0) ?? false
+            test?.called?($0, opened)
+            return opened
+        }
+        if let refused = test?.refused {
+            controller.transcripts = TranscriptDebugLog(handingOver: { refused($1, $2 ?? $0.rawValue) })
+        }
         controller.isForTheAssistant = { [installedApplications, recent = assembly.recentRequest] request, playing in
             let local = RoutingServices(registry: ProviderRegistry(), applications: installedApplications).fastPath
             return recent.accepts {
@@ -401,7 +418,7 @@ final class AppComposition {
         }
         controller.windowChanged = { [weak self] until in
             // Listening without the name, the music must never count as the person.
-            WakeEngineAudioSource.openWindowChanged(isOpen: until != nil)
+            if room == nil { WakeEngineAudioSource.openWindowChanged(isOpen: until != nil) }
             guard let self else { return }
             // It also closes for each request, which may go on with the one before; only its end takes that away.
             if until == nil, let windowEnds, windowEnds <= .now { assembly.recentRequest.forget() }
@@ -421,7 +438,7 @@ final class AppComposition {
         }
         wake = controller
         FailureReportingModel.shared.voice = { [weak controller] in await controller?.report() }
-        controller.apply(.load())
+        controller.apply(room == nil ? .load() : .load().listeningForThisRun())
     }
 
     /// The app is in front again, perhaps back from System Settings with a new permission.
@@ -454,7 +471,8 @@ final class AppComposition {
     }
 
     private var mayOpenForVoice: Bool {
-        model.ready && model.state.currentStep == .completed && !running && !invoking && acceptsVoiceCalls()
+        // A test by recording does not depend on the setup, here as with the shortcut.
+        model.ready && (voiceTest != nil || model.state.currentStep == .completed) && !running && !invoking && acceptsVoiceCalls()
     }
 
     private func openForVoice(_ activation: WakeActivation) -> Bool {
@@ -508,7 +526,8 @@ final class AppComposition {
         let orphanClosing = Task { [listening = assembly.listening, closes = opensMicrophone && session == nil] in
             if closes { await listening.closeOrphan() }
         }
-        if opensMicrophone, !recordedMicrophone {
+        // Not with a recording that starts with this opening: it would play before the pill is there.
+        if opensMicrophone, !recordedMicrophone || voiceTest?.room != nil {
             microphoneAhead = Task { [assembly] in
                 await orphanClosing.value
                 await assembly.openMicrophoneAhead()
@@ -875,6 +894,27 @@ final class AppComposition {
         return nil
     }
 
+    /// Why the listening for the name cannot run in this test, or nil while it may.
+    var recordingTestListeningProblem: String? {
+        if WakeSettings.load().phrases.isEmpty { return "no name to be called by in this app's settings" }
+        if let reason = model.wake.unavailability { return "the listening for the name cannot run: \(reason.rawValue)" }
+        guard wakePresence.isObserving, !wakePresence.isPresent else { return nil }
+        let absences = wakePresence.absences.map(\.rawValue).sorted().joined(separator: ", ")
+        return "the listening for the name rests while nobody is at the Mac: \(absences)"
+    }
+
+    /// Nothing open, and the listening for the name is not on its way to a request nor back from one.
+    func recordingTestIsAtRest() async -> Bool {
+        guard recordingTestIsIdle, !running else { return false }
+        return await wake?.isBusy != true && recordingTestIsIdle
+    }
+
+    /// No to the confirmation on the screen, as Esc.
+    func declineForTest() async {
+        await session?.interrupt(source: .ui)
+        invocation?.cancel()
+    }
+
     func pressShortcutForTest() { shortcutPhase(.pressed) }
     func releaseShortcutForTest() { shortcutPhase(.released) }
 
@@ -893,6 +933,7 @@ final class AppComposition {
 
     func endRecordingTest() async {
         invocation?.cancel()
+        if voiceTest?.room != nil { wake?.shutdown() }
         await (microphone as? AgentTestAudioInput)?.stop()
         for task in voiceTestObservers { task.cancel() }
         voiceTestObservers = []

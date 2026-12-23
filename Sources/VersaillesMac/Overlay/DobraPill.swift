@@ -10,6 +10,8 @@ final class PillSignals {
     var confirmationControlsInstalled = false
     /// How to answer the question on the screen, after a spoken yes that did not count.
     var confirmationHint: String?
+    /// The question can be answered by voice, from its start. Only when both fit in one line each, and until a hint.
+    var invitation: String?
     /// What is being said over the question, with the shortcut held. In the place of the hint.
     var answerWords: String?
     var topExtension: CGFloat = 0
@@ -152,6 +154,8 @@ struct PillReach: View {
 struct DobraPill: View {
     let state: AgentState
     let detail: String?
+    /// In the place of the state's own, for a notice of the app.
+    var title: String? = nil
     let controls: PillControls
     let motion: DobraMotion
     let signals: PillSignals
@@ -233,14 +237,16 @@ struct DobraPill: View {
                 // Keep the confirmation prompt visible while accidental-click protection delays
                 // the interactive scrolling panel, then hand off to DobraButtons without overlap.
                 if !signals.confirmationControlsInstalled {
-                    Text(verbatim: summary)
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(palette.primaryText)
-                        .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, minHeight: 36, maxHeight: 36, alignment: .topLeading)
-                        .clipped()
-                        .padding(.trailing, 10)
+                    InvitingQuestion(summary: summary, invitation: signals.invitation, palette: palette) {
+                        Text(verbatim: summary)
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(palette.primaryText)
+                            .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, minHeight: 36, maxHeight: 36, alignment: .topLeading)
+                            .clipped()
+                    }
+                    .padding(.trailing, 10)
                 } else {
                     Spacer(minLength: 0)
                 }
@@ -253,7 +259,7 @@ struct DobraPill: View {
                 Spacer(minLength: 0)
             } else {
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(state.dobraTitle).font(.system(size: 15, weight: .semibold))
+                    Text(title ?? state.dobraTitle).font(.system(size: 15, weight: .semibold))
                     if let detail {
                         Text(verbatim: detail).font(.system(size: 13)).foregroundStyle(palette.detailText)
                     }
@@ -423,21 +429,23 @@ struct DobraButtons: View {
             case .confirmation(let summary):
                 let heard = signals?.answerWords
                 let hint = heard ?? signals?.confirmationHint
-                VStack(alignment: .leading, spacing: 1) {
-                    ScrollView {
-                        Text(verbatim: summary)
-                            .font(.system(size: 15, weight: .semibold))
-                            .frame(maxWidth: .infinity, minHeight: hint == nil ? 36 : 20, alignment: .leading)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .scrollBounceBehavior(.basedOnSize)
-                    if let hint {
-                        Text(verbatim: hint)
-                            .font(.system(size: 12))
-                            .foregroundStyle(palette.detailText)
-                            .lineLimit(1)
-                            .truncationMode(heard == nil ? .tail : .head)
-                            .minimumScaleFactor(0.8)
+                InvitingQuestion(summary: summary, invitation: hint == nil ? signals?.invitation : nil, palette: palette) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        ScrollView {
+                            Text(verbatim: summary)
+                                .font(.system(size: 15, weight: .semibold))
+                                .frame(maxWidth: .infinity, minHeight: hint == nil ? 36 : 20, alignment: .leading)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .scrollBounceBehavior(.basedOnSize)
+                        if let hint {
+                            Text(verbatim: hint)
+                                .font(.system(size: 12))
+                                .foregroundStyle(palette.detailText)
+                                .lineLimit(1)
+                                .truncationMode(heard == nil ? .tail : .head)
+                                .minimumScaleFactor(0.8)
+                        }
                     }
                 }
                 Group {
@@ -454,6 +462,37 @@ struct DobraButtons: View {
         .foregroundStyle(palette.primaryText)
         .buttonStyle(PillButton(width: controls.width, palette: palette))
         .onAppear { withAnimation(.easeOut(duration: 0.16)) { visible = true } }
+    }
+}
+
+/// The question with the invitation under it, when it fits in one line; as `plain` draws it otherwise.
+private struct InvitingQuestion<Plain: View>: View {
+    let summary: String
+    let invitation: String?
+    let palette: DobraPalette
+    @ViewBuilder let plain: Plain
+
+    var body: some View {
+        // A line break would be cut to its first line.
+        if let invitation, !summary.contains(where: \.isNewline) {
+            ViewThatFits(in: .horizontal) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(verbatim: summary)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(palette.primaryText)
+                        .frame(minHeight: 20)
+                    Text(verbatim: invitation)
+                        .font(.system(size: 12))
+                        .foregroundStyle(palette.detailText)
+                }
+                .lineLimit(1)
+                .fixedSize()
+                .frame(maxWidth: .infinity, minHeight: 36, maxHeight: 36, alignment: .leading)
+                plain
+            }
+        } else {
+            plain
+        }
     }
 }
 

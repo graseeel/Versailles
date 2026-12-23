@@ -34,6 +34,11 @@ public final class FakeAudioInput: AudioInput, @unchecked Sendable {
         levelBroadcast.makeStream()
     }
 
+    /// Gives one more chunk while the microphone stays open.
+    public func deliver(_ chunk: AudioChunk) {
+        _ = state.withValue { $0.running ? $0.open : nil }?.yield(chunk)
+    }
+
     /// Returns configurations passed to `start`.
     public func recordedConfigurations() -> [AudioInputConfiguration] {
         state.withValue { $0.configurations }

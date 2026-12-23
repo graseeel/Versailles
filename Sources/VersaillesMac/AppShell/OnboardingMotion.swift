@@ -22,6 +22,7 @@ struct SetupGeometry {
 @MainActor @Observable
 final class SetupPresentation {
     var providers = ProviderSelection()
+    var tab = SettingsTab.providers
     var geometry: SetupGeometry?
     var start: TimeInterval = 0
     var closing = false
@@ -33,6 +34,8 @@ final class SetupPresentation {
     var optionDown = false
     var pointer = CGPoint(x: 516, y: 70)
     var showingDemo = false
+    /// Set while a field has half-written text: Escape clears it instead of closing the window.
+    @ObservationIgnored var clearDraft: (() -> Void)?
     var animating: Bool { geometry != nil }
 
     func reset() {

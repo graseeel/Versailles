@@ -155,6 +155,7 @@ struct UiEngine {
     std::string confirmSummary;
     std::string confirmRisk;
     std::string confirmHint;
+    std::string confirmInvitation;
     int confirmRemaining = 0;
     std::atomic<float> audioLevel{0.0f};
     std::mutex pillRectMutex;
@@ -214,8 +215,10 @@ struct UiEngine {
     HWND settingsBaseURL = nullptr;    // EDIT child
     HWND settingsModel = nullptr;      // EDIT child
     HWND settingsApiKey = nullptr;     // EDIT child (password)
+    HWND settingsShareDecision = nullptr; // coss::Switch (shared-key services)
     HWND settingsSttEnabled = nullptr;// coss::Switch
     HWND settingsSttModel = nullptr;   // EDIT child
+    HWND settingsPersonalWords = nullptr; // EDIT child (comma-separated)
     HWND settingsSilent = nullptr;     // coss::Switch
     HWND settingsBrowserHistory = nullptr; // coss::Switch
     HWND settingsLowersSound = nullptr;    // coss::Switch
@@ -261,9 +264,11 @@ struct UiEngine {
         RECT lblProvider{}, selProvider{};
         RECT lblBaseURL{}, boxBaseURL{};
         RECT lblModel{}, boxModel{}, lblApiKey{}, boxApiKey{};
+        RECT rowShareDecision{}, swShareDecision{};
         RECT statusSlot{};
         RECT rowStt{}, swStt{};
         RECT lblSttModel{}, boxSttModel{};
+        RECT rowPersonalWords{}, boxPersonalWords{};
         RECT rowSilent{}, swSilent{};
         RECT rowBrowserHistory{}, swBrowserHistory{};
         RECT rowLowersSound{}, swLowersSound{};
@@ -1046,6 +1051,8 @@ void paintInputBoxes(UiEngine* e, HWND parent, Graphics& g) {
 const wchar_t* kProviderItems[] = {
     L"QuebraGalho",
     L"QuebraGalho (Anthropic)",
+    L"OpenCode",
+    L"OpenCode (Plano Go)",
     L"openAICompatible",
     L"anthropic",
     L"gemini",
@@ -1053,7 +1060,7 @@ const wchar_t* kProviderItems[] = {
     L"OpenRouter",
     L"Claude (assinatura)",
 };
-constexpr int kProviderCount = 8;
+constexpr int kProviderCount = 10;
 
 std::string providerLabelUtf8(int index) {
     if (index < 0 || index >= kProviderCount) return {};
@@ -1097,6 +1104,10 @@ void applyProviderPreset(UiEngine* e, const std::string& provider) {
     static const char* kPresetURLs[] = {
         "https://api.quebragalho.dev/v1",
         "https://api.quebragalho.dev",
+        "https://opencode.ai/inference/anthropic",
+        "https://opencode.ai/inference/openai/v1",
+        "https://opencode.ai/inference/go/anthropic",
+        "https://opencode.ai/inference/go/openai/v1",
         "https://api.openai.com/v1",
         "https://api.anthropic.com",
         "https://openrouter.ai/api/v1",
@@ -1115,6 +1126,12 @@ void applyProviderPreset(UiEngine* e, const std::string& provider) {
     } else if (provider == "QuebraGalho (Anthropic)") {
         newURL = "https://api.quebragalho.dev";
         newModel = "muse-ember-1.1";
+    } else if (provider == "OpenCode") {
+        newURL = "https://opencode.ai/inference/anthropic";
+        newModel = "claude-haiku-5-5";
+    } else if (provider == "OpenCode (Plano Go)") {
+        newURL = "https://opencode.ai/inference/go/anthropic";
+        newModel = "claude-haiku-5-5";
     } else if (provider == "openAICompatible") {
         newURL = "https://api.openai.com/v1";
     } else if (provider == "anthropic") {
@@ -1132,17 +1149,25 @@ void applyProviderPreset(UiEngine* e, const std::string& provider) {
     if (provider == "Claude (assinatura)") newModel = "sonnet";
     // "sonnet" is only that preset's: no other provider keeps it.
     if (currentModel == "sonnet" ||
-        (!newModel.empty() && (currentModel.empty() || currentModel == "muse-ember-1.1"))) {
+        (!newModel.empty() && (currentModel.empty() || currentModel == "muse-ember-1.1" || currentModel == "claude-haiku-5-5"))) {
         setEditTextUtf8(e->settingsModel, newModel);
     }
 }
 
 void updateProviderFields(UiEngine* e) {
     if (!e) return;
-    bool subscription = e->selectedProvider >= 0 && e->selectedProvider < kProviderCount &&
-                        providerLabelUtf8(e->selectedProvider) == "Claude (assinatura)";
-    EnableWindow(e->settingsBaseURL, subscription ? FALSE : TRUE);
+    std::string label = (e->selectedProvider >= 0 && e->selectedProvider < kProviderCount)
+        ? providerLabelUtf8(e->selectedProvider) : "";
+    bool subscription = label == "Claude (assinatura)";
+    bool openCode = label == "OpenCode" || label == "OpenCode (Plano Go)";
+    bool sharedKey = openCode || label == "QuebraGalho" || label == "QuebraGalho (Anthropic)";
+    EnableWindow(e->settingsBaseURL, (subscription || openCode) ? FALSE : TRUE);
     EnableWindow(e->settingsApiKey, subscription ? FALSE : TRUE);
+    if (e->settingsShareDecision) {
+        EnableWindow(e->settingsShareDecision, sharedKey ? TRUE : FALSE);
+        if (!sharedKey) e->controls[e->settingsShareDecision].on = false;
+        invalidateControl(e, e->settingsShareDecision);
+    }
     if (e->settingsBaseURL) InvalidateRect(e->settingsBaseURL, nullptr, FALSE);
     if (e->settingsApiKey) InvalidateRect(e->settingsApiKey, nullptr, FALSE);
 }
@@ -1448,7 +1473,7 @@ PillLayout computePillLayout(UiEngine* e, HWND dpiHwnd, Graphics& measureG) {
         SizeF riskSize = measureText(measureG, risk, smallFont, 200);
         REAL headerH = px(30);
         SizeF summarySize = measureText(measureG, summary, summaryFont, layout.width - padX * 2);
-        std::wstring hint = wideFromUtf8(e->confirmHint);
+        std::wstring hint = wideFromUtf8(e->confirmHint.empty() ? e->confirmInvitation : e->confirmHint);
         SizeF hintSize = hint.empty() ? SizeF(0, 0) : measureText(measureG, hint, smallFont, layout.width - padX * 2);
         REAL summaryTop = padY + headerH + px(12);
         REAL footerH = px(56);
@@ -1655,7 +1680,7 @@ void renderPill(UiEngine* e) {
                          card.Height - (summaryTop - card.Y) - px(56) - px(14));
         if (summaryBox.Height > 1) {
             std::wstring summary = wideFromUtf8(e->confirmSummary);
-            std::wstring hint = wideFromUtf8(e->confirmHint);
+            std::wstring hint = wideFromUtf8(e->confirmHint.empty() ? e->confirmInvitation : e->confirmHint);
             SizeF summarySize = measureText(g, summary, summaryFont, summaryBox.Width);
             SizeF hintSize = hint.empty() ? SizeF(0, 0) : measureText(g, hint, smallFont, summaryBox.Width);
             REAL hintBlock = hint.empty() ? 0 : px(6) + hintSize.Height;
@@ -1818,6 +1843,7 @@ void hidePill(UiEngine* e) {
     e->confirmRemaining = 0;
     e->pillHoverButton = 0;
     e->confirmHint.clear();
+    e->confirmInvitation.clear();
 }
 
 // Whether the pill and the answer let the mouse (and lookups by point) reach what is under them.
@@ -2334,6 +2360,8 @@ constexpr int ID_SET_SAVE = 3010;
 constexpr int ID_SET_CLOSE = 3011;
 constexpr int ID_SET_BROWSER_HISTORY = 3012;
 constexpr int ID_SET_LOWERS_SOUND = 3013;
+constexpr int ID_SET_SHARE_DECISION = 3014;
+constexpr int ID_SET_PERSONAL_WORDS = 3015;
 
 std::string settingsFormJSON(UiEngine* e) {
     auto checkedOf = [&](HWND hwnd) -> bool {
@@ -2346,8 +2374,10 @@ std::string settingsFormJSON(UiEngine* e) {
     json += "\"baseURL\":\"" + jsonEscape(editTextUtf8(e->settingsBaseURL)) + "\",";
     json += "\"model\":\"" + jsonEscape(editTextUtf8(e->settingsModel)) + "\",";
     json += "\"apiKey\":\"" + jsonEscape(editTextUtf8(e->settingsApiKey)) + "\",";
+    json += "\"shareForDecision\":" + std::string(checkedOf(e->settingsShareDecision) ? "true" : "false") + ",";
     json += "\"sttEnabled\":" + std::string(checkedOf(e->settingsSttEnabled) ? "true" : "false") + ",";
     json += "\"sttModel\":\"" + jsonEscape(editTextUtf8(e->settingsSttModel)) + "\",";
+    json += "\"personalWords\":\"" + jsonEscape(editTextUtf8(e->settingsPersonalWords)) + "\",";
     json += "\"silentMode\":" + std::string(checkedOf(e->settingsSilent) ? "true" : "false") + ",";
     json += "\"useBrowserHistory\":" + std::string(checkedOf(e->settingsBrowserHistory) ? "true" : "false") + ",";
     json += "\"lowersSound\":" + std::string(checkedOf(e->settingsLowersSound) ? "true" : "false");
@@ -2359,6 +2389,7 @@ void populateSettingsForm(UiEngine* e, const std::string& json) {
     setEditTextUtf8(e->settingsBaseURL, jsonGetString(json, "baseURL", ""));
     setEditTextUtf8(e->settingsModel, jsonGetString(json, "model", ""));
     setEditTextUtf8(e->settingsSttModel, jsonGetString(json, "sttModel", ""));
+    setEditTextUtf8(e->settingsPersonalWords, jsonGetString(json, "personalWords", ""));
     e->settingsHardwareText = jsonGetString(json, "hardwareSummary", "");
     e->settingsPermissionsText = jsonGetString(json, "permissionsSummary", "");
     // API key: the field is always cleared on open; a cue banner tells the
@@ -2382,6 +2413,7 @@ void populateSettingsForm(UiEngine* e, const std::string& json) {
             invalidateControl(e, hwnd);
         }
     };
+    setSwitch(e->settingsShareDecision, jsonGetBool(json, "shareForDecision", false));
     setSwitch(e->settingsSttEnabled, jsonGetBool(json, "sttEnabled", false));
     setSwitch(e->settingsSilent, jsonGetBool(json, "silentMode", false));
     setSwitch(e->settingsBrowserHistory, jsonGetBool(json, "useBrowserHistory", true));
@@ -2410,30 +2442,31 @@ void computeSettingsLayout(UiEngine* e, HWND hwnd) {
 
     auto px = [&](int v) { return S(hwnd, v); };
 
-    // Compact header: 16px top pad + ~46px title/subtitle block + 12px gap.
-    int y = px(16) + px(46) + px(12);
+    // Compact header: 14px top pad + ~42px title/subtitle block + 8px gap.
+    int y = px(14) + px(42) + px(8);
 
     // Frame metrics.
     int framePad = px(4);
-    int headerH = px(28);
+    int headerH = px(26);
     int panelPadX = px(14);
-    int panelPadY = px(12);
-    int labelH = px(16);
-    int fieldGap = px(5);
-    int ctrlH = px(34);
-    int rowGap = px(10);
+    int panelPadY = px(10);
+    int labelH = px(15);
+    int fieldGap = px(4);
+    int ctrlH = px(32);
+    int rowGap = px(8);
     int colGap = px(12);
     int innerW = contentW - framePad * 2 - panelPadX * 2;
     int contentRight = padX + contentW;
-    int frameGap = px(8);
+    int frameGap = px(6);
 
-    // ---- Frame 1: Provedor de IA (2x2 grid) ----
+    // ---- Frame 1: Provedor de IA (2x2 grid + shared-key decision toggle) ----
     int panelTop1 = y + headerH + framePad;
     L.frame1.left = padX; L.frame1.top = y; L.frame1.right = contentRight;
     L.panel1.left = padX + framePad; L.panel1.top = panelTop1; L.panel1.right = contentRight - framePad;
-    int fieldBlock = labelH + fieldGap + ctrlH; // 55
-    int statusSlotH = px(26);
-    int panel1ContentH = fieldBlock * 2 + rowGap * 2 + statusSlotH;
+    int fieldBlock = labelH + fieldGap + ctrlH; // 51
+    int shareRowH = px(26);
+    int statusSlotH = px(24);
+    int panel1ContentH = fieldBlock * 2 + rowGap * 3 + shareRowH + statusSlotH;
     int panel1H = panelPadY * 2 + panel1ContentH;
     L.panel1.bottom = panelTop1 + panel1H;
     L.frame1.bottom = L.panel1.bottom + framePad;
@@ -2455,16 +2488,21 @@ void computeSettingsLayout(UiEngine* e, HWND hwnd) {
     placeField(L.lblModel, L.boxModel, fx, cy, colW1);
     placeField(L.lblApiKey, L.boxApiKey, colX2, cy, colW2);
     cy += fieldBlock + rowGap;
+    // Row 3: Shared-key decision toggle (QuebraGalho / OpenCode).
+    L.rowShareDecision = {fx, cy, L.panel1.right - panelPadX, cy + shareRowH};
+    L.swShareDecision = {L.panel1.right - panelPadX - px(38), cy + (shareRowH - px(22)) / 2,
+                         L.panel1.right - panelPadX, cy + (shareRowH - px(22)) / 2 + px(22)};
+    cy += shareRowH + rowGap;
     // Inline status alert slot at the bottom of the panel.
     L.statusSlot = {fx, cy, L.panel1.right - panelPadX, cy + statusSlotH};
 
     y = L.frame1.bottom + frameGap;
 
     // ---- Frame 2: Voz e comportamento ----
-    int rowH1 = px(40);
-    int rowH2 = px(38);
-    int sepH = px(10);
-    int panel2ContentH = rowH1 + sepH + rowH2 + px(8) + rowH2;
+    int rowH1 = px(38);
+    int rowH2 = px(36);
+    int sepH = px(8);
+    int panel2ContentH = rowH1 + px(6) + rowH2 + sepH + rowH2 + px(6) + rowH2;
     int panel2H = panelPadY * 2 + panel2ContentH;
     int panelTop2 = y + headerH + framePad;
     L.frame2.left = padX; L.frame2.top = y; L.frame2.right = contentRight;
@@ -2476,15 +2514,21 @@ void computeSettingsLayout(UiEngine* e, HWND hwnd) {
     int p2w = L.panel2.right - L.panel2.left - panelPadX * 2;
     cy = panelTop2 + panelPadY;
     L.rowStt = {p2x, cy, p2x + p2w, cy + rowH1};
-    // Right cluster in row 1: [Modelo STT input 150x30] + 12px gap + [switch].
+    // Right cluster in row 1: [Modelo STT input 150x28] + 12px gap + [switch].
     L.swStt = {L.panel2.right - panelPadX - px(38), cy + (rowH1 - px(22)) / 2,
                L.panel2.right - panelPadX, cy + (rowH1 - px(22)) / 2 + px(22)};
-    int sttInputW = px(150), sttInputH = px(30);
+    int sttInputW = px(150), sttInputH = px(28);
     int sttInputRight = L.swStt.left - px(12);
     L.boxSttModel = {sttInputRight - sttInputW, cy + (rowH1 - sttInputH) / 2,
                      sttInputRight, cy + (rowH1 - sttInputH) / 2 + sttInputH};
     L.lblSttModel = {};
-    cy += rowH1 + sepH;
+    cy += rowH1 + px(6);
+    // Row 2: Palavras que você usa (comma-separated input on the right).
+    L.rowPersonalWords = {p2x, cy, p2x + p2w, cy + rowH2};
+    int wordsInputW = px(230), wordsInputH = px(28);
+    L.boxPersonalWords = {L.panel2.right - panelPadX - wordsInputW, cy + (rowH2 - wordsInputH) / 2,
+                          L.panel2.right - panelPadX, cy + (rowH2 - wordsInputH) / 2 + wordsInputH};
+    cy += rowH2 + sepH;
     // Two half-width rows side by side, then a full one: with one row each the window would not fit 1080p at 150%.
     auto placeSwitch = [&](RECT& row, RECT& sw, int left, int right) {
         row = {left, cy, right, cy + rowH2};
@@ -2493,13 +2537,13 @@ void computeSettingsLayout(UiEngine* e, HWND hwnd) {
     int half = (p2w - px(24)) / 2;
     placeSwitch(L.rowSilent, L.swSilent, p2x, p2x + half);
     placeSwitch(L.rowLowersSound, L.swLowersSound, p2x + p2w - half, p2x + p2w);
-    cy += rowH2 + px(8);
+    cy += rowH2 + px(6);
     placeSwitch(L.rowBrowserHistory, L.swBrowserHistory, p2x, p2x + p2w);
 
     y = L.frame2.bottom + frameGap;
 
     // ---- Frame 3: Sistema (compact FramePanel, painted) ----
-    int panel3H = px(78);
+    int panel3H = px(70);
     L.frame3.left = padX; L.frame3.top = y; L.frame3.right = contentRight; L.frame3.bottom = y + panel3H;
     L.panel3 = L.frame3;
 
@@ -2507,9 +2551,9 @@ void computeSettingsLayout(UiEngine* e, HWND hwnd) {
 
     // ---- Footer ----
     L.footerTop = y;
-    int footerH = px(10) + px(34) + px(10);
+    int footerH = px(8) + px(34) + px(8);
     L.clientH = L.footerTop + footerH;
-    int btnY = L.footerTop + px(10);
+    int btnY = L.footerTop + px(8);
     int btnH = px(34);
     int btnGap = px(8);
     L.btnSave = {W - padX - px(88), btnY, W - padX, btnY + btnH};
@@ -2533,7 +2577,8 @@ void relayoutSettings(UiEngine* e) {
     // across DPI changes (old handles were just deleted above).
     HWND fontChildren[] = {
         e->settingsProvider, e->settingsBaseURL, e->settingsModel, e->settingsApiKey,
-        e->settingsSttModel, e->settingsSttEnabled, e->settingsSilent,
+        e->settingsShareDecision, e->settingsSttModel, e->settingsPersonalWords,
+        e->settingsSttEnabled, e->settingsSilent,
         e->settingsBrowserHistory, e->settingsLowersSound,
         GetDlgItem(hwnd, ID_SET_TEST), GetDlgItem(hwnd, ID_SET_CLOSE), GetDlgItem(hwnd, ID_SET_SAVE),
     };
@@ -2563,10 +2608,12 @@ void relayoutSettings(UiEngine* e) {
             box.box = (box.edit == e->settingsBaseURL) ? L.boxBaseURL
                      : (box.edit == e->settingsModel) ? L.boxModel
                      : (box.edit == e->settingsApiKey) ? L.boxApiKey
-                     : (box.edit == e->settingsSttModel) ? L.boxSttModel : box.box;
+                     : (box.edit == e->settingsSttModel) ? L.boxSttModel
+                     : (box.edit == e->settingsPersonalWords) ? L.boxPersonalWords : box.box;
             positionInputEdit(e, box);
         }
     }
+    move(e->settingsShareDecision, L.swShareDecision);
     move(e->settingsSttEnabled, L.swStt);
     move(e->settingsSilent, L.swSilent);
     move(e->settingsBrowserHistory, L.swBrowserHistory);
@@ -2761,6 +2808,11 @@ void drawSettingsChrome(UiEngine* e, HWND hwnd, Graphics& g) {
     drawFieldLabel(L.lblBaseURL, L"Base URL");
     drawFieldLabel(L.lblModel, L"Modelo");
     drawFieldLabel(L.lblApiKey, L"API Key");
+    g.DrawString(L"Usar a mesma chave tamb\u00e9m para decidir (QuebraGalho / OpenCode)", -1, fSmall.get(),
+                 RectF(static_cast<REAL>(L.rowShareDecision.left), static_cast<REAL>(L.rowShareDecision.top),
+                       static_cast<REAL>(L.swShareDecision.left - L.rowShareDecision.left - px(10)),
+                       static_cast<REAL>(L.rowShareDecision.bottom - L.rowShareDecision.top)),
+                 &leftFmt, &secondaryBrush);
 
     // Frame 2 rows: title + description left, switch right (switch is a child).
     auto drawRowLabel = [&](const RECT& row, const wchar_t* title, const wchar_t* desc) {
@@ -2772,6 +2824,7 @@ void drawSettingsChrome(UiEngine* e, HWND hwnd, Graphics& g) {
                      &mutedBrush);
     };
     drawRowLabel(L.rowStt, L"Reconhecimento de voz", L"Habilita microfone na barra de invoca\u00e7\u00e3o");
+    drawRowLabel(L.rowPersonalWords, L"Palavras que voc\u00ea usa", L"Nomes separados por v\u00edrgula");
     drawRowLabel(L.rowSilent, L"Modo silencioso", L"Desativa respostas faladas por voz");
     drawRowLabel(L.rowLowersSound, L"Abaixar o som", L"Enquanto voc\u00ea fala");
     drawRowLabel(L.rowBrowserHistory, L"Hist\u00f3rico dos navegadores",
@@ -2780,7 +2833,7 @@ void drawSettingsChrome(UiEngine* e, HWND hwnd, Graphics& g) {
     // Separators inside frame 2 panel.
     {
         Pen sepPen(Color(255, GetRValue(coss::kSeparator), GetGValue(coss::kSeparator), GetBValue(coss::kSeparator)), 1.0f);
-        int sep1Y = (L.rowStt.bottom + L.rowSilent.top) / 2;
+        int sep1Y = (L.rowPersonalWords.bottom + L.rowSilent.top) / 2;
         g.DrawLine(&sepPen, static_cast<REAL>(L.panel2.left + px(16)), static_cast<REAL>(sep1Y) + 0.5f,
                    static_cast<REAL>(L.panel2.right - px(16)), static_cast<REAL>(sep1Y) + 0.5f);
     }
@@ -2921,8 +2974,10 @@ LRESULT CALLBACK settingsProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             e->settingsBaseURL = nullptr;
             e->settingsModel = nullptr;
             e->settingsApiKey = nullptr;
+            e->settingsShareDecision = nullptr;
             e->settingsSttEnabled = nullptr;
             e->settingsSttModel = nullptr;
+            e->settingsPersonalWords = nullptr;
             e->settingsSilent = nullptr;
             e->settingsBrowserHistory = nullptr;
             e->settingsLowersSound = nullptr;
@@ -2995,8 +3050,15 @@ void createSettingsWindow(UiEngine* e) {
                                        e->setFontEdit, inst, L"nome-do-modelo");
     e->settingsApiKey = createCossInput(hwnd, ID_SET_APIKEY, L.boxApiKey, true,
                                         e->setFontEdit, inst, L"API Key");
+    e->settingsShareDecision = createCossButton(hwnd, L"Usar tamb\u00e9m para decidir", ID_SET_SHARE_DECISION,
+                                                L.swShareDecision.left, L.swShareDecision.top,
+                                                L.swShareDecision.right - L.swShareDecision.left,
+                                                L.swShareDecision.bottom - L.swShareDecision.top,
+                                                kBtnSwitch, e->setFontEdit, inst);
     e->settingsSttModel = createCossInput(hwnd, ID_SET_STT_MODEL, L.boxSttModel, false,
                                           e->setFontEdit, inst, L"whisper-1");
+    e->settingsPersonalWords = createCossInput(hwnd, ID_SET_PERSONAL_WORDS, L.boxPersonalWords, false,
+                                               e->setFontEdit, inst, L"GitHub, Versailles");
 
     // Switches.
     e->settingsSttEnabled = createCossButton(hwnd, L"", ID_SET_STT_ENABLED,
@@ -3591,6 +3653,16 @@ void versailles_win_ui_overlay_confirm_hint(void* handle, const char* hint_utf8)
     });
 }
 
+void versailles_win_ui_overlay_confirm_invitation(void* handle, const char* invitation_utf8) {
+    UiEngine* e = static_cast<UiEngine*>(handle);
+    if (!e) return;
+    postCommand(e, [e, invitation = std::string(invitation_utf8 ? invitation_utf8 : "")] {
+        if (e->pillState != 4 || !e->pillVisible.load()) return;
+        e->confirmInvitation = invitation;
+        renderPill(e);
+    });
+}
+
 void versailles_win_ui_overlay_answer(void* handle, const char* text_utf8, int is_complete) {
     UiEngine* e = static_cast<UiEngine*>(handle);
     if (!e) return;
@@ -3668,6 +3740,7 @@ void versailles_win_ui_overlay_confirm(void* handle, const char* request_id_utf8
         e->confirmSummary = summary;
         e->confirmRisk = risk;
         e->confirmHint.clear();
+        e->confirmInvitation.clear();
         e->pillHolding = false;
         KillTimer(e->pillHwnd, IDT_PILL_READ);
         hideAnswer(e);

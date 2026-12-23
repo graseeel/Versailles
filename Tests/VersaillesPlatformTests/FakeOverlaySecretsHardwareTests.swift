@@ -101,6 +101,7 @@ import VersaillesTestSupport
         ("provider.openrouter.apiKey", "VERSAILLES_OPENROUTER_API_KEY"),
         ("provider.quebragalho.apiKey", "VERSAILLES_QUEBRAGALHO_API_KEY"),
         ("provider.quebragalho-anthropic.apiKey", "VERSAILLES_QUEBRAGALHO_API_KEY"),
+        ("provider.opencode.apiKey", "VERSAILLES_OPENCODE_API_KEY"),
     ]
     var environment: [String: String] = [
         "TYPESAFE_API_KEY": "legacy-typesafe",

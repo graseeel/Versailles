@@ -95,7 +95,7 @@ enum PlaybackRequest {
     ]
     /// Words that make the request a change to a player or a list, not something to play; "como", a question.
     private static let otherRequests: Set<String> = [
-        "volume", "mudo", "mute", "legenda", "legendas", "subtitles", "cheia", "fullscreen", "velocidade", "speed",
+        "volume", "mudo", "mute", "legenda", "legendas", "caption", "captions", "subtitle", "subtitles", "cheia", "fullscreen", "velocidade", "speed",
         "fila", "queue", "como", "how",
     ]
     /// What may come before the verb: nothing, or a word that joins or softens a command.

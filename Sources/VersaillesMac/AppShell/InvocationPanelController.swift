@@ -265,7 +265,7 @@ public final class InvocationPanelController {
     private var microphoneListening = false
     private var liveSpeech: LiveSpeechCoordinator?
     /// What a new utterance of an open conversation is read with.
-    private var liveSpeechGrammar: (fastPath: FastPathEngine, names: (@Sendable () -> [String])?)?
+    private var liveSpeechGrammar: (fastPath: FastPathEngine, names: (@Sendable () -> [String])?, recentLine: (@Sendable () -> String?)?)?
     /// What was heard, written only when the owner of this Mac asked for it (`TranscriptDebugLog`).
     var transcripts = ShortcutTrace.transcripts
     /// Open conversation ("Ativar escuta"): how long it lasts after the last accepted request, and whether words
@@ -277,6 +277,7 @@ public final class InvocationPanelController {
         let isRequest: (_ words: String, _ soundPlaying: Bool) -> Bool
         let hintOverSound: (_ words: String) -> String?
         let saidByName: (_ words: String) -> String?
+        let measure: (Transcript) -> MeasuredVoice?
     }
     /// The pill said, in this conversation, how to be heard over sound. Once is enough: a video keeps talking.
     private var gaveSoundHint = false
@@ -430,9 +431,13 @@ public final class InvocationPanelController {
 
     /// Supplies the same local grammar and installed-app catalog used by the session router.
     /// `applicationNames` (local only, never logged) lets "abre as notas" run as soon as the name is stable.
-    public func configureLiveSpeech(fastPath: FastPathEngine, applicationNames: (@Sendable () -> [String])? = nil) {
-        liveSpeechGrammar = (fastPath, applicationNames)
-        liveSpeech = LiveSpeechCoordinator(fastPath: fastPath, applicationNames: applicationNames, now: speechTime.now)
+    /// `recentLine`: what the request before left to go on with (`RecentRequest`).
+    public func configureLiveSpeech(
+        fastPath: FastPathEngine, applicationNames: (@Sendable () -> [String])? = nil, recentLine: (@Sendable () -> String?)? = nil
+    ) {
+        liveSpeechGrammar = (fastPath, applicationNames, recentLine)
+        liveSpeech = LiveSpeechCoordinator(fastPath: fastPath, applicationNames: applicationNames, recentLine: recentLine,
+                                           now: speechTime.now)
     }
 
     /// Makes an opening for speech without the key held a conversation: after each request the pill listens for
@@ -442,24 +447,28 @@ public final class InvocationPanelController {
     /// `isRequest` is the rule of the open window after a call by name. Needs `configureLiveSpeech`.
     /// `hintOverSound`: the line the pill shows for a moment when words were ignored only because something plays; nil for
     /// words that ask for nothing. `saidByName`: what follows the assistant's name, nil when the words do not open with it;
-    /// an answer said so counts over sound too.
+    /// an answer said so counts over sound too. `measure`: what the microphone says of the words of a final
+    /// said over sound (`Transcript.measured`). Measured, they need no name.
     public func configureConversation(
         window: Duration, soundPlaying: @escaping () -> Bool?,
         isRequest: @escaping (_ words: String, _ soundPlaying: Bool) -> Bool,
         hintOverSound: @escaping (_ words: String) -> String? = { _ in nil },
-        saidByName: @escaping (_ words: String) -> String? = { _ in nil }
+        saidByName: @escaping (_ words: String) -> String? = { _ in nil },
+        measure: @escaping (Transcript) -> MeasuredVoice? = { _ in nil }
     ) {
         conversation = Conversation(window: window, soundPlaying: soundPlaying, isRequest: isRequest, hintOverSound: hintOverSound,
-                                    saidByName: saidByName)
+                                    saidByName: saidByName, measure: measure)
     }
 
     /// `hold`: opened by pressing the shortcut, which is still down. The microphone opens now and listens until
     /// `endHold`; nothing typed counts meanwhile (a dictation app pasting into the field must not stop the
     /// microphone, as Sotto did on 20/12/2026).
+    /// `words`: already on the pill this opening goes on from (``EarlyCallPill``); they stay on it.
     public func open(
         mode: InvocationMode = .unified,
         voiceSkippedInOnboarding: Bool = false,
-        hold: Bool = false
+        hold: Bool = false,
+        words: String? = nil
     ) {
         guard !isOpen else { return }
         isOpen = true
@@ -509,6 +518,7 @@ public final class InvocationPanelController {
         if holding, let presentForVoice { presentForVoice() } else { present() }
         subscribeToVoice()
         synchronize()
+        if let words { model.hear(words) }
         if conversing { armConversationWindow() }
     }
 
@@ -970,7 +980,8 @@ public final class InvocationPanelController {
     /// The recognizer wrote another language, and nothing of it is a command here or already ran on its partial.
     private func isInAnotherLanguage(_ transcript: Transcript) -> Bool {
         guard (liveSpeech?.actedCount ?? 0) == 0, HeardLanguage.isForeign(transcript.text) else { return false }
-        let local = liveSpeechGrammar?.fastPath.evaluate(transcript: transcript, sessionOpen: true, snapshot: nil, lastActionLine: nil)
+        let local = liveSpeechGrammar?.fastPath.evaluate(
+            transcript: transcript, sessionOpen: true, snapshot: nil, lastActionLine: liveSpeechGrammar?.recentLine?())
         return local?.route != .local
     }
 
@@ -1033,7 +1044,8 @@ public final class InvocationPanelController {
         return transcript
     }
 
-    /// The answer to the question on the screen says what it was heard over, as a request does, and whether it had the name.
+    /// The answer to the question on the screen says what it was heard over and what the microphone measured, as a request
+    /// does, and whether it had the name.
     func markedAsAnswer(_ heard: Transcript) -> Transcript {
         var answer = markedAsConversation(heard)
         utteranceHeardSound = false
@@ -1042,6 +1054,8 @@ public final class InvocationPanelController {
             answer.text = words
             answer.origin = .wakePhrase
         }
+        // Only an answer: whoever is in the room, talk over sound takes no question's place.
+        if answer.conversation == .playing, ConfirmationMatcher.isAnswer(answer.text) { answer.measured = conversation?.measure(heard) }
         return answer
     }
 
@@ -1078,7 +1092,8 @@ public final class InvocationPanelController {
         "pare de ouvir", "para de ouvir", "parar de ouvir", "pode parar de ouvir", "stop listening",
     ]
 
-    private func handleConversationFinal(_ transcript: Transcript) {
+    private func handleConversationFinal(_ heard: Transcript) {
+        var transcript = heard
         let normalized = TextNormalizer.normalize(transcript.text)
         let words = TextNormalizer.words(normalized).joined(separator: " ")
         guard !words.isEmpty else { return }
@@ -1096,13 +1111,19 @@ public final class InvocationPanelController {
         // In silence, the first words are what the person opened the pill for; later ones pass the rule of the open
         // window. Over sound, so do the first ones.
         let acted = (liveSpeech?.actedCount ?? 0) > 0
+        if transcript.conversation == .playing { transcript.measured = conversation?.measure(transcript) }
+        // An output left open that plays nothing, as a paused video's, is silence.
+        if transcript.measured == .silence { transcript.conversation = .silence }
         let overSound = transcript.conversation == .playing
-        let isRequest = conversation?.isRequest(transcript.text, overSound) != false
+        // Somebody in the room said them: they are judged as in silence, here and by the safety gate.
+        let isVoiceInTheRoom = overSound && transcript.measured == .room
+        let isRequest = conversation?.isRequest(transcript.text, overSound && !isVoiceInTheRoom) != false
+        if isVoiceInTheRoom, isRequest { transcript.isJudgedRequest = true }
         if !acted, conversationHadRequest || overSound, !isRequest {
             ShortcutTrace.log("conversation: not a request, ignored chars=\(transcript.text.count) sound=\(overSound)")
             transcripts.record(.discarded, transcript.text)
             model.forgetHeard()
-            if overSound { showSoundHint(for: transcript.text) }
+            if overSound, !isVoiceInTheRoom { showSoundHint(for: transcript.text) }
             startNextUtterance()
             return
         }
@@ -1120,7 +1141,8 @@ public final class InvocationPanelController {
     private func beginUtteranceIfNeeded() {
         guard utteranceEnded, let grammar = liveSpeechGrammar else { return }
         utteranceEnded = false
-        liveSpeech = LiveSpeechCoordinator(fastPath: grammar.fastPath, applicationNames: grammar.names, now: speechTime.now)
+        liveSpeech = LiveSpeechCoordinator(fastPath: grammar.fastPath, applicationNames: grammar.names,
+                                           recentLine: grammar.recentLine, now: speechTime.now)
     }
 
     private func startNextUtterance() {
@@ -1911,6 +1933,10 @@ public struct HeldSpeechOverlay: Overlay {
 
     public func showConfirmationHint(_ text: String) async {
         await base.showConfirmationHint(text)
+    }
+
+    public func inviteSpokenAnswer(_ text: String?, to question: UUID) async {
+        await base.inviteSpokenAnswer(text, to: question)
     }
 
     /// Held, the listening pill stays the only one: it shows the answer whole, as any other words of the session.

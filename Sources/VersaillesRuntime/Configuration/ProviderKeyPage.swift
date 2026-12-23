@@ -10,6 +10,7 @@ public enum ProviderKeyPage: Sendable {
         "api.openai.com": "https://platform.openai.com/api-keys",
         "openrouter.ai": "https://openrouter.ai/settings/keys",
         "api.quebragalho.dev": "https://app.quebragalho.dev/api-keys",
+        "opencode.ai": "https://opencode.ai/console",
     ]
 
     /// Nil for a provider that takes no key, and for an address typed by the person that is none of these.

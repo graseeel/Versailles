@@ -76,6 +76,10 @@ public struct ProviderModelInfo: Hashable, Codable, Sendable {
     public var kind: String?
     /// Normalized raw fragments from the spec sheet (capability names, endpoints).
     public var capabilityHints: [String]
+    /// How the app talks to this text model, when the list declares routes and one of them is known here.
+    public var textRoute: TextModelRoute?
+    /// The list declares a price of zero for text in and out.
+    public var isFree: Bool
 
     public init(
         id: String,
@@ -84,7 +88,9 @@ public struct ProviderModelInfo: Hashable, Codable, Sendable {
         supportsTools: Bool = false,
         contextWindowTokens: Int? = nil,
         kind: String? = nil,
-        capabilityHints: [String] = []
+        capabilityHints: [String] = [],
+        textRoute: TextModelRoute? = nil,
+        isFree: Bool = false
     ) {
         self.id = id
         self.displayName = displayName
@@ -93,6 +99,8 @@ public struct ProviderModelInfo: Hashable, Codable, Sendable {
         self.contextWindowTokens = contextWindowTokens
         self.kind = kind
         self.capabilityHints = capabilityHints
+        self.textRoute = textRoute
+        self.isFree = isFree
     }
 }
 
@@ -107,7 +115,7 @@ public enum ModelListResult: Hashable, Sendable {
 ///
 /// The default `test(_:)` never performs a paid call: Jev has no free endpoint
 /// (only `POST /v1/systemone`), so it reports `noFreeEndpoint` without touching
-/// the network. The separate `testJevWithRealCall(_:)` performs exactly one
+/// the network; OpenCode is asked with a model that costs nothing. The separate `testJevWithRealCall(_:)` performs exactly one
 /// minimal paid call and must only be invoked from an explicit user action.
 /// Reports never contain the resolved secret: messages are fixed pt-BR strings
 /// (status codes aside) and any transport error text is scrubbed first.
@@ -149,8 +157,12 @@ public struct ProviderConnectionTester: Sendable {
     public func test(_ entry: ConfiguredProvider) async -> ProviderConnectionReport {
         // Same validator as persistence (`ConfigurationStore`/`ProviderFactory`):
         // an entry the store would refuse must never reach the network with a key.
-        if let invalid = invalidConfigurationReport(for: entry, mayCostMoney: entry.type == .jev) {
+        if let invalid = invalidConfigurationReport(for: entry, mayCostMoney: entry.needsPaidTest) {
             return invalid
+        }
+        if entry.sharedKeyService == .openCode {
+            let (report, account) = await checkOpenCodeKey(entry)
+            return Self.comparing(report, of: entry, with: account)
         }
         if entry.type == .apple {
             return Self.report(
@@ -161,7 +173,7 @@ public struct ProviderConnectionTester: Sendable {
         if entry.type == .claudeCodeSubscription {
             return await ClaudeCodeSubscriptionSupport.test(entry, consent: claudeCodeConsent, discovery: claudeCodeDiscovery)
         }
-        if entry.type == .jev {
+        if entry.needsPaidTest {
             return Self.report(
                 providerID: entry.id,
                 failure: .noFreeEndpoint,
@@ -197,9 +209,8 @@ public struct ProviderConnectionTester: Sendable {
 
     // MARK: - Explicit paid Jev call
 
-    /// Performs exactly one minimal paid Jev decision call. Only for `entry.type == .jev`;
-    /// any other type is refused without network I/O. This is the single entry point for a
-    /// paid check, and it must stay user-triggered only.
+    /// Performs exactly one minimal paid decision call in the Jev format. Only for `entry.type == .jev`; any other
+    /// entry is refused without network I/O. This is the single entry point for a paid check, and it must stay user-triggered only.
     public func testJevWithRealCall(_ entry: ConfiguredProvider) async -> ProviderConnectionReport {
         guard entry.type == .jev else {
             return Self.report(
@@ -227,52 +238,15 @@ public struct ProviderConnectionTester: Sendable {
             refused.mayCostMoney = true
             return refused
         case let .success(secret):
-            // Build the request with the production `JevDecisionProvider` (through a recording
-            // transport) so the test body can never drift from what real decisions send.
-            let recorder = RecordingTransport(wrapping: transport)
-            let provider = JevDecisionProvider(
-                configuration: JevDecisionProvider.Configuration(
-                    id: entry.id,
-                    baseURL: baseURL,
-                    model: entry.model,
-                    apiKey: secret,
-                    timeout: timeout
-                ),
-                transport: recorder
-            )
-            let decision = DecisionRequest(
-                evidence: [NamedEvidence(key: "state", value: .text("ping"))],
-                questions: [
-                    "ping": DecisionQuestion(
-                        instructions: "Is the state a connection test ping?",
-                        kind: .noul
-                    ),
-                ]
-            )
-            let deadline = self.timeout
-            let outcome: Result<DecisionResponse, any Error>
-            do {
-                let response = try await withThrowingTaskGroup(of: DecisionResponse.self) { group in
-                    group.addTask { try await provider.decide(decision) }
-                    group.addTask {
-                        try await Task.sleep(for: deadline)
-                        throw VersaillesError.timeout
-                    }
-                    guard let first = try await group.next() else { throw VersaillesError.timeout }
-                    group.cancelAll()
-                    return first
-                }
-                outcome = .success(response)
-            } catch {
-                outcome = .failure(error)
-            }
-
+            let (outcome, recorder) = await askPing(of: entry.id, at: baseURL, model: entry.model, key: secret)
             let attempted = recorder.attempts > 0
             switch outcome {
             case .success:
                 return Self.report(
                     providerID: entry.id, isSuccess: true,
-                    message: appText("Conexão funcionando (foi feita uma chamada real mínima ao Jev).", "Connection working (one minimal real call was made to Jev)."),
+                    message: entry.sharedKeyService == nil
+                        ? appText("Conexão funcionando (foi feita uma chamada real mínima ao Jev).", "Connection working (one minimal real call was made to Jev).")
+                        : appText("A chave funciona (foi feita uma chamada real mínima de decisão).", "The key works (one minimal real decision call was made)."),
                     httpStatus: recorder.lastResponse?.statusCode,
                     checkedEndpoint: endpoint.path,
                     mayCostMoney: true, performedPaidCall: true
@@ -297,12 +271,165 @@ public struct ProviderConnectionTester: Sendable {
         }
     }
 
+    /// One minimal decision, asked by the production `JevDecisionProvider` (through a recording transport) so the
+    /// test body can never drift from what real decisions send.
+    private func askPing(
+        of id: ProviderID, at baseURL: URL, model: String, key: Secret?
+    ) async -> (Result<DecisionResponse, any Error>, RecordingTransport) {
+        let recorder = RecordingTransport(wrapping: transport)
+        let provider = JevDecisionProvider(
+            configuration: JevDecisionProvider.Configuration(
+                id: id, baseURL: baseURL, model: model, apiKey: key, timeout: timeout
+            ),
+            transport: recorder
+        )
+        let decision = DecisionRequest(
+            evidence: [NamedEvidence(key: "state", value: .text("ping"))],
+            questions: ["ping": DecisionQuestion(instructions: "Is the state a connection test ping?", kind: .noul)]
+        )
+        let deadline = timeout
+        do {
+            let response = try await withThrowingTaskGroup(of: DecisionResponse.self) { group in
+                group.addTask { try await provider.decide(decision) }
+                group.addTask {
+                    try await Task.sleep(for: deadline)
+                    throw VersaillesError.timeout
+                }
+                guard let first = try await group.next() else { throw VersaillesError.timeout }
+                group.cancelAll()
+                return first
+            }
+            return (.success(response), recorder)
+        } catch {
+            return (.failure(error), recorder)
+        }
+    }
+
+    // MARK: - OpenCode
+
+    /// What an OpenCode key's account can pay with.
+    public struct OpenCodeAccount: Hashable, Sendable {
+        public var plan: OpenCodePlan
+        /// One of the plan's limits is fully used.
+        public var reachedLimit = false
+    }
+
+    /// A free decision model: any good key gets an answer at no cost, whatever the plan.
+    static let openCodeFreeModel = "jev-1.13-free"
+
+    /// Asks whether the key has the Go plan. Nil when there is no key or OpenCode did not answer.
+    public func openCodeAccount(for entry: ConfiguredProvider) async -> OpenCodeAccount? {
+        guard entry.sharedKeyService == .openCode, invalidConfigurationReport(for: entry) == nil,
+              case let .success(secret?) = await resolveSecret(for: entry) else { return nil }
+        let request = HTTPRequest(
+            url: OpenCodePlan.goUsage, method: "GET",
+            headers: ["Accept": "application/json", "Authorization": "Bearer \(secret.reveal())"], timeout: timeout
+        )
+        switch await perform(request, providerID: entry.id, secret: secret) {
+        case let .success(response):
+            let root = (try? JSONSerialization.jsonObject(with: response.body)) as? [String: Any]
+            let periods = (root?["usage"] as? [String: Any])?.values.compactMap { $0 as? [String: Any] } ?? []
+            return OpenCodeAccount(plan: .go, reachedLimit: periods.contains {
+                (($0["percent"] as? NSNumber)?.doubleValue ?? 0) >= 100
+            })
+        case let .failure(report):
+            return report.httpStatus == nil ? nil : OpenCodeAccount(plan: .balance)
+        }
+    }
+
+    /// Proves the key at no cost and says what the account pays with.
+    public func checkOpenCodeKey(_ entry: ConfiguredProvider) async -> (ProviderConnectionReport, OpenCodeAccount?) {
+        if let invalid = invalidConfigurationReport(for: entry) { return (invalid, nil) }
+        switch await resolveSecret(for: entry) {
+        case let .failure(report):
+            return (report, nil)
+        case let .success(secret):
+            async let found = openCodeAccount(for: entry)
+            let address = OpenCodePlan.balance.decisions
+            let (outcome, recorder) = await askPing(of: entry.id, at: address, model: Self.openCodeFreeModel, key: secret)
+            let account = await found
+            let path = address.path + "/systemone"
+            switch outcome {
+            case .success:
+                let reached = account?.reachedLimit == true
+                let message = switch account?.plan {
+                case .go where reached:
+                    appText("A chave funciona, mas o plano Go chegou ao limite de uso.", "The key works, but the Go plan reached its usage limit.")
+                case .go: appText("A chave funciona. Esta conta tem o plano Go.", "The key works. This account has the Go plan.")
+                case .balance: appText("A chave funciona. Esta conta usa o saldo da API.", "The key works. This account uses the API balance.")
+                case nil: appText("A chave funciona.", "The key works.")
+                }
+                return (Self.report(
+                    providerID: entry.id, isSuccess: true, message: message,
+                    httpStatus: recorder.lastResponse?.statusCode, checkedEndpoint: path
+                ), account)
+            case let .failure(error):
+                if let refusal = OpenCodeRefusal(error) {
+                    return (Self.report(refusal, providerID: entry.id, status: recorder.lastResponse?.statusCode, endpoint: path), account)
+                }
+                if let response = recorder.lastResponse, case let .failure(report) = mapStatus(
+                    response, checkedEndpoint: path, providerID: entry.id, secret: secret
+                ) { return (report, account) }
+                return (mapError(error, providerID: entry.id, checkedEndpoint: path), account)
+            }
+        }
+    }
+
+    /// A good key whose account does not pay the way `entry` asks is not a working entry.
+    private static func comparing(
+        _ report: ProviderConnectionReport, of entry: ConfiguredProvider, with account: OpenCodeAccount?
+    ) -> ProviderConnectionReport {
+        guard report.isSuccess, let account, let plan = entry.openCodePlan else { return report }
+        var result = report
+        if plan == .go, account.plan == .balance {
+            result.isSuccess = false
+            result.failure = .insufficientBalance
+            result.messagePtBR = appText("A chave funciona, mas esta conta não tem o plano Go. Escolha “Saldo da API”.", "The key works, but this account doesn't have the Go plan. Choose “API Balance”.")
+        } else if plan == .balance, account.plan == .go {
+            result.messagePtBR = appText("A chave funciona e tem o plano Go, mas este provedor usa o saldo da API. Para usar a assinatura, escolha “Plano Go”.", "The key works and has the Go plan, but this provider uses the API balance. To use the subscription, choose “Go Plan”.")
+        } else if plan == .go, account.reachedLimit {
+            result.isSuccess = false
+            result.failure = .rateLimited
+        }
+        return result
+    }
+
+    private static func report(
+        _ refusal: OpenCodeRefusal, providerID: ProviderID, status: Int?, endpoint: String
+    ) -> ProviderConnectionReport {
+        let failure: ProviderConnectionFailure = switch refusal {
+        case .noBalance: .insufficientBalance
+        case .goLimit: .rateLimited
+        case .modelOff: .requestRejected
+        }
+        return report(
+            providerID: providerID, failure: failure, message: SpokenMessages.openCodeRefusal(refusal),
+            httpStatus: status, checkedEndpoint: endpoint
+        )
+    }
+
     // MARK: - Model listing
 
-    /// Lists the models a provider exposes to the configured key. Falls back to
+    /// Lists the models that do what `entry` is for. Falls back to
     /// `.unavailable(report)` so the UI can offer a free-text model field.
     public func listModels(for entry: ConfiguredProvider) async -> ModelListResult {
-        if let invalid = invalidConfigurationReport(for: entry, mayCostMoney: entry.type == .jev) {
+        Self.useful(await catalog(for: entry), for: entry)
+    }
+
+    /// `result` without the models that cannot serve `entry` (`ProviderModelInfo.serves`).
+    public static func useful(_ result: ModelListResult, for entry: ConfiguredProvider) -> ModelListResult {
+        guard case let .loaded(models) = result else { return result }
+        let useful = models.filter { $0.serves(entry) }
+        guard useful.isEmpty else { return .loaded(useful) }
+        return .unavailable(report(
+            providerID: entry.id, failure: .decoding,
+            message: appText("A lista deste provedor não tem nenhum modelo que sirva aqui. Digite o nome do modelo.", "This provider's list has no models that work here. Enter the model name.")
+        ))
+    }
+
+    /// Everything the provider lists, whatever each model does.
+    public func catalog(for entry: ConfiguredProvider) async -> ModelListResult {
+        if let invalid = invalidConfigurationReport(for: entry, mayCostMoney: entry.needsPaidTest) {
             return .unavailable(invalid)
         }
         if entry.type == .apple {
@@ -312,7 +439,7 @@ public struct ProviderConnectionTester: Sendable {
             // Claude Code has no model list command: the default (fast) model and the two larger ones by alias.
             return .loaded(ClaudeCodeGenerator.Configuration.suggestedModels.map { ProviderModelInfo(id: $0) })
         }
-        if entry.type == .jev {
+        if entry.type == .jev, entry.sharedKeyService == nil {
             return .unavailable(Self.report(
                 providerID: entry.id, failure: .noFreeEndpoint,
                 message: appText("Este provedor não tem lista gratuita de modelos. Digite o nome do modelo.", "This provider has no free model list. Enter the model name."),
@@ -336,7 +463,7 @@ public struct ProviderConnectionTester: Sendable {
         var resolution = await resolveSecret(for: entry)
         if case let .failure(report) = resolution, report.failure == .missingSecret,
            Self.hasPublicModelCatalog(entry) {
-            // OpenRouter's catalog is public: listing works without a key.
+            // These catalogs are public: listing works without a key.
             resolution = .success(nil)
         }
         switch resolution {
@@ -352,11 +479,12 @@ public struct ProviderConnectionTester: Sendable {
 
     /// Hosts whose `GET /models` needs no key.
     private static func hasPublicModelCatalog(_ entry: ConfiguredProvider) -> Bool {
-        entry.type == .openAICompatible && entry.baseURL?.host?.lowercased() == "openrouter.ai"
+        entry.sharedKeyService == .openCode
+            || entry.type == .openAICompatible && entry.baseURL?.host?.lowercased() == "openrouter.ai"
     }
 
     /// Fetches every page of the catalog (Anthropic and Gemini paginate), then
-    /// de-duplicates and sorts by id. Never returns an empty `.loaded`.
+    /// de-duplicates and sorts by id. Never returns an empty `.loaded`, except for OpenCode's Go plan.
     private func collectModels(
         for entry: ConfiguredProvider, endpoint: URL, secret: Secret?
     ) async -> ModelListResult {
@@ -411,6 +539,8 @@ public struct ProviderConnectionTester: Sendable {
     ) -> ModelListResult {
         let result = Self.normalized(models, keepingOrder: entry.type == .chatGPTSubscription)
         if result.isEmpty {
+            // Everything can be turned off in the account, and the person needs to hear that.
+            if entry.openCodePlan == .go { return .loaded([]) }
             return .unavailable(Self.report(
                 providerID: entry.id, failure: .decoding,
                 message: appText("O provedor respondeu, mas não listou nenhum modelo para esta chave. Digite o nome do modelo.", "The provider responded but listed no models for this key. Enter the model name."),
@@ -438,6 +568,7 @@ public struct ProviderConnectionTester: Sendable {
     /// Adds page-size and cursor query items for the providers that paginate.
     /// Anthropic: `limit` (max 1000) + `after_id`. Gemini: `pageSize` (max 1000) + `pageToken`.
     private static func pageURL(for entry: ConfiguredProvider, base: URL, cursor: String?) -> URL? {
+        if entry.sharedKeyService == .openCode { return base }
         var items: [URLQueryItem] = []
         switch entry.type {
         case .anthropic:
@@ -478,6 +609,7 @@ public struct ProviderConnectionTester: Sendable {
 
     func modelsEndpoint(for entry: ConfiguredProvider) -> URL? {
         guard let baseURL = entry.baseURL else { return nil }
+        if let plan = entry.openCodePlan { return plan.models }
         switch entry.type {
         case .openAICompatible, .chatGPTSubscription:
             return Self.appendingPath(["models"], to: baseURL)
@@ -491,7 +623,7 @@ public struct ProviderConnectionTester: Sendable {
         case .gemini, .geminiDecision:
             return Self.appendingPath(["v1beta", "models"], to: baseURL, deduplicatingPrefix: ["v1beta"])
         case .jev:
-            return Self.appendingPath(["systemone"], to: baseURL)
+            return Self.appendingPath([entry.sharedKeyService == nil ? "systemone" : "models"], to: baseURL)
         case .apple, .claudeCodeSubscription:
             return nil
         }
@@ -499,7 +631,7 @@ public struct ProviderConnectionTester: Sendable {
 
     private func makeModelsRequest(endpoint: URL, entry: ConfiguredProvider, secret: Secret?) -> HTTPRequest {
         var headers: [String: String] = ["Accept": "application/json"]
-        switch entry.type {
+        switch entry.sharedKeyService == .openCode ? .openAICompatible : entry.type {
         case .anthropic:
             if let secret, !secret.reveal().isEmpty {
                 headers["x-api-key"] = secret.reveal()
@@ -678,6 +810,11 @@ public struct ProviderConnectionTester: Sendable {
                 }
                 group.cancelAll()
                 return first
+            }
+            if let refusal = OpenCodeRefusal(
+                status: response.statusCode, body: String(decoding: response.body, as: UTF8.self), url: request.url
+            ) {
+                return .failure(Self.report(refusal, providerID: providerID, status: response.statusCode, endpoint: request.url.path))
             }
             return mapStatus(response, checkedEndpoint: request.url.path, providerID: providerID, secret: secret)
         } catch {
@@ -952,9 +1089,25 @@ public struct ProviderConnectionTester: Sendable {
                 supportsTools: boolHint(in: entry, keys: ["tools", "supports_tools", "tool_calling", "tool_use", "ferramentas"]) || hints.contains("tools") || hints.contains("tool_calling") || hints.contains("tool_use"),
                 contextWindowTokens: intHint(in: entry, keys: ["context_window", "context_length", "context_tokens", "max_context", "max_input_tokens", "inputtokenlimit", "contexto", "context"]),
                 kind: kind,
-                capabilityHints: hints
+                capabilityHints: hints,
+                textRoute: textRoute(from: entry),
+                isFree: isFree(entry)
             )
         }
+    }
+
+    /// OpenCode: `api` has one key per route, and `recommended_api` names the preferred one.
+    private static func textRoute(from entry: [String: Any]) -> TextModelRoute? {
+        guard let routes = entry["api"] as? [String: Any] else { return nil }
+        let preferred = (entry["recommended_api"] as? String).map { [$0] } ?? []
+        return (preferred + routes.keys.sorted()).lazy
+            .filter { routes[$0] != nil }.compactMap(TextModelRoute.init(rawValue:)).first
+    }
+
+    /// OpenCode: `cost.text.input.price` and `cost.text.output.price`.
+    private static func isFree(_ entry: [String: Any]) -> Bool {
+        guard let text = (entry["cost"] as? [String: Any])?["text"] as? [String: Any] else { return false }
+        return ["input", "output"].allSatisfy { ((text[$0] as? [String: Any])?["price"] as? NSNumber)?.doubleValue == 0 }
     }
 
     private static func normalizedModelID(_ raw: String) -> String {
@@ -1022,6 +1175,10 @@ public struct ProviderConnectionTester: Sendable {
                     hints.append(fold(key).lowercased())
                 }
             }
+        }
+        if let modalities = folded["modalities"] as? [String: Any], let inputs = modalities["input"] as? [String] {
+            // OpenCode: modalities.input holds MIME types.
+            hints.append(contentsOf: inputs.map { $0.hasPrefix("image/") ? "image" : $0.lowercased() })
         }
         if let architecture = folded["architecture"] as? [String: Any],
            let inputs = architecture["input_modalities"] as? [String] {

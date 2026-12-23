@@ -119,8 +119,10 @@ struct SpokenApprovalTests {
         await turn.value
     }
 
-    @Test("a microphone left open approves nothing, even in silence; one the person opened does, in silence", arguments: [
-        (nil as ConversationSound?, "pode mandar", false), (.silence, "pode mandar", true), (.silence, "sim", false), (.playing, "pode mandar", false),
+    @Test("without the name, the button's word or the act approves in silence; a yes alone does not, nor anything over sound", arguments: [
+        (nil as ConversationSound?, "pode mandar", true), (nil, "confirmar", true), (nil, "sim", false),
+        (.silence, "pode mandar", true), (.silence, "confirmar", true), (.silence, "confirm", true), (.silence, "sim", false), (.silence, "ok", false),
+        (.playing, "pode mandar", false), (.playing, "confirmar", false),
     ])
     func theOpenMicrophone(conversation: ConversationSound?, words: String, approves: Bool) async {
         let bench = await Bench("Enviar", playing: conversation == .playing)
@@ -139,27 +141,57 @@ struct SpokenApprovalTests {
                             expiresAt: Date().addingTimeInterval(60))
     }
 
-    private static func evaluation(_ reasons: [SafetyReason], _ risk: RiskLevel = .medium) -> SafetyEvaluation {
+    private static func evaluation(
+        _ reasons: [SafetyReason], _ risk: RiskLevel = .medium, _ approval: VoiceApproval? = nil
+    ) -> SafetyEvaluation {
         SafetyEvaluation(verdict: .confirm, risk: risk, reasons: reasons, summary: "?", requiresPhysicalConfirmation: false,
-                         voiceConfirmationAllowed: true, sessionRememberAllowed: false)
+                         voiceConfirmationAllowed: true, sessionRememberAllowed: false, voiceApproval: approval)
     }
 
-    @Test("without the name, a yes alone never sends, pays nor deletes", arguments: [
+    @Test("without the name, a yes alone approves nothing; the button's word approves what is sent or closed", arguments: [
         ([SafetyReason.send], ["enviar"], "sim", false), ([.send], ["enviar"], "pode mandar", true),
-        ([.payment], ["pagar"], "pode", false), ([.payment], ["pagar"], "pode comprar", true),
-        ([.possibleDataLoss], ["apagar"], "sim", false), ([.possibleDataLoss], ["apagar"], "pode excluir", true),
-        ([.possibleDataLoss], ["fechar"], "sim", true), ([.possibleDataLoss], ["fechar"], "pode fechar", true),
-        ([.possibleDataLoss], [], "sim", false), ([.sensitiveFlow], [], "sim", false), ([.systemSettings], [], "sim", true),
+        ([.payment], ["pagar"], "pode", false), ([.payment], ["pagar"], "pode comprar", false),
+        ([.possibleDataLoss], ["apagar"], "sim", false), ([.possibleDataLoss], ["apagar"], "pode excluir", false),
+        ([.possibleDataLoss], ["fechar"], "sim", false), ([.possibleDataLoss], ["fechar"], "pode fechar", true),
+        ([.possibleDataLoss], [], "sim", false), ([.sensitiveFlow], [], "sim", false), ([.systemSettings], [], "sim", false),
+        ([.send], ["enviar"], "confirmar", true), ([.payment], ["pagar"], "pode confirmar", false), ([.possibleDataLoss], ["fechar"], "confirm", true),
+        ([.systemSettings], [], "confirmo", false), ([.unknownTarget], [], "confirmo", true), ([.permanentDelete], ["apagar"], "confirmar", false),
+        ([.catastrophicDestruction], [], "confirmar", false),
         ([.permanentDelete], ["apagar"], "pode apagar", false), ([.grantOrApprove], [], "sim", false),
         ([.possibleDataLoss, .sensitiveFlow], ["fechar"], "sim", false),
     ])
     func whatAYesAloneApproves(reasons: [SafetyReason], terms: [String], words: String, counts: Bool) {
-        func says(_ inSilence: Bool, _ speaker: RequestSpeaker) -> Bool {
-            SpokenApproval.counts(.openMicrophone, inSilence: inSilence, requestedBy: speaker, evaluation: Self.evaluation(reasons),
-                                  words: words, terms: terms)
+        // The gate tells a closing from a deletion by the button.
+        let evaluation = Self.evaluation(reasons, .medium, terms == ["fechar"] ? .alone : nil)
+        func says(_ inSilence: Bool, _ speaker: RequestSpeaker, inTheRoom: Bool = false) -> Bool {
+            SpokenApproval.counts(.openMicrophone, inSilence: inSilence, inTheRoom: inTheRoom, requestedBy: speaker, evaluation: evaluation, words: words)
+                && ConfirmationMatcher.classify(words, evaluation: evaluation, voiceAllowed: true, expectedTerms: terms) == .approve
         }
         #expect(says(true, .person) == counts)
         #expect(!says(false, .person) && !says(true, .loudspeaker))
+        #expect(says(false, .person, inTheRoom: true) == counts && says(false, .loudspeaker, inTheRoom: true) == counts)
+        #expect(!SpokenApproval.counts(.openMicrophone, inSilence: true, requestedBy: .person, evaluation: nil, words: words))
+    }
+
+    @Test("the button's word approves what the hand has not to, and says so on the pill")
+    func theButtonsWord() {
+        let send = Self.evaluation([.send], .high)
+        for words in ["confirmar", "Confirma.", "confirmo", "pode confirmar", "sim, confirmar", "confirm", "Yes, confirm."] {
+            #expect(ConfirmationMatcher.classify(words, evaluation: send, voiceAllowed: true, expectedTerms: ["enviar"]) == .approve, "\(words)")
+            #expect(ConfirmationMatcher.classify(words, evaluation: send, voiceAllowed: false, expectedTerms: ["enviar"]) != .approve, "\(words)")
+        }
+        // Whose word it was is another question: the shortcut's approves these, a voice alone does not.
+        let passwords = Self.evaluation([.passwordManager], .high), erasing = Self.evaluation([.permanentDelete], .high)
+        #expect(ConfirmationMatcher.classify("confirmar", evaluation: passwords, voiceAllowed: true, expectedTerms: []) == .approve)
+        #expect(ConfirmationMatcher.classify("confirmar", evaluation: erasing, voiceAllowed: true, expectedTerms: ["apagar"]) != .approve)
+        #expect(!SpokenApproval.counts(.wakePhrase, inSilence: true, requestedBy: .person, evaluation: passwords, words: "confirmar"))
+        var byHand = send
+        byHand.requiresPhysicalConfirmation = true
+        #expect(ConfirmationMatcher.classify("confirmar", evaluation: byHand, voiceAllowed: true, expectedTerms: ["enviar"]) != .approve)
+        #expect(SpokenApproval.needed(byHand, voiceAllowed: true) == .byHand)
+        #expect(SpokenApproval.needed(send, voiceAllowed: true) == .alone)
+        #expect(SpokenApproval.needed(send, voiceAllowed: false) == .byHand)
+        #expect(SpokenApproval.needed(Self.evaluation([.permanentDelete], .high), voiceAllowed: true) == .withTheShortcut)
     }
 
     @Test("the question's act comes from what it says", arguments: [
@@ -179,8 +211,9 @@ struct SpokenApprovalTests {
     @Test("the hint only says words that approve", arguments: [
         ([SafetyReason.send], ["enviar"], RiskLevel.high, "pode mandar" as String?, "yes, send" as String?),
         ([.payment], ["pagar"], .high, "pode pagar", "yes, pay"), ([.permanentDelete], ["apagar"], .high, "pode apagar", "yes, delete"),
-        ([.possibleDataLoss], ["fechar"], .medium, "pode fechar", "yes, close"), ([.systemSettings], [], .medium, "pode", "yes"),
-        ([.send, .payment], ["enviar", "pagar"], .high, "pode mandar pagar", "yes, send pay"), ([.passwordManager], [], .high, nil, nil),
+        ([.possibleDataLoss], ["fechar"], .medium, "pode fechar", "yes, close"), ([.systemSettings], [], .medium, "confirmar", "confirm"),
+        ([.send, .payment], ["enviar", "pagar"], .high, "confirmar", "confirm"), ([.passwordManager], [], .high, "confirmar", "confirm"),
+        ([.shellWrite], ["comando"], .high, "confirmar", "confirm"), ([.sharing], ["compartilhar"], .high, "confirmar", "confirm"),
     ])
     func theWordsOfTheHint(reasons: [SafetyReason], terms: [String], risk: RiskLevel, portuguese: String?, english: String?) {
         for (inPortuguese, words) in [(true, portuguese), (false, english)] {
@@ -249,7 +282,7 @@ struct SpokenApprovalTests {
         "o palácio de Versailles, confirmo", "I told Versailles yes", "é o Versailles, pode",
     ])
     func inTheMiddle(_ text: String) {
-        if case .command(.answer) = RequestStopSpotter.reading(of: text, isFinal: true, names: Self.names) { Issue.record("\(text)") }
+        if case .answer = RequestStopSpotter.reading(of: text, isFinal: true, names: Self.names) { Issue.record("\(text)") }
         #expect(Self.names.wordsAfterTheName(in: text).map(ConfirmationMatcher.isAnswer) != true)
         #expect(Self.names.evaluate(text, isFinal: true) == .noMatch, "nor does it call")
     }
@@ -261,6 +294,11 @@ struct SpokenApprovalTests {
         ("Versalhes, sim", "sim"),
     ])
     func atTheStart(_ text: String, _ answer: String) {
-        #expect(RequestStopSpotter.reading(of: text, isFinal: true, names: Self.names) == .command(.answer(answer)))
+        guard case let .answer(heard, isOver: true) = RequestStopSpotter.reading(of: text, isFinal: true, names: Self.names) else {
+            Issue.record("\(text)")
+            return
+        }
+        #expect(heard.words == answer && heard.isByName)
+        #expect(["versailles", "versalhes"].contains(WakeText.tokens(in: text)[heard.first].normalized), "it begins with the name")
     }
 }

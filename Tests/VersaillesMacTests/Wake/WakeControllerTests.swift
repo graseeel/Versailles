@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import Testing
 import VersaillesCore
+import VersaillesProviders
 import VersaillesRuntime
 @testable import VersaillesMac
 
@@ -25,6 +26,8 @@ struct WakeControllerTests {
         var accepts = true
         var windows: [Bool] = []
         var left = 0
+        var tail: MicrophoneTail?
+        let time = Locked<UInt64>(5_000_000_000)
         private(set) lazy var controller: WakeController = {
             let controller = WakeController(status: status, environment: .init(
                 makeAudio: { [audio, made] in made.update { $0 += 1 }; return audio },
@@ -37,7 +40,7 @@ struct WakeControllerTests {
                     await MainActor.run { whileReadingPlayback() }
                     return playing.value
                 },
-                clock: clock), presence: session.presence)
+                clock: clock, tail: tail), presence: session.presence)
             controller.open = { [unowned self] in
                 guard accepts else { return false }
                 opened.append($0)
@@ -51,6 +54,12 @@ struct WakeControllerTests {
         func turnOn() async {
             controller.apply(on)
             await controller.settleForTesting()
+        }
+        /// The microphones are joined, as in the app.
+        func joinMicrophones() -> MicrophoneTail {
+            let tail = MicrophoneTail(now: { [time] in time.value })
+            self.tail = tail
+            return tail
         }
         /// Lets the wait after a request start, and time pass for it.
         func afterSpeech() async {
@@ -218,6 +227,41 @@ struct WakeControllerTests {
         await controller.settleForTesting()
     }
 
+    /// The person said "fecha o YouTube" in the open window with a song on, and it was thrown away.
+    @Test("in the open window over sound, what the microphone measured decides as in silence", arguments: [
+        (MeasuredVoice.room as MeasuredVoice?, true as Bool?), (.silence, true), (.room, nil), (nil, true), (nil, nil),
+    ])
+    func whatWasMeasuredInTheWindow(measured: MeasuredVoice?, playing: Bool?) async {
+        let fast = RoutingServices(registry: ProviderRegistry(), applications: InstalledAppsCatalog()).fastPath
+        controller.isForTheAssistant = { HeardVoice.isForTheAssistant($0, fastPath: fast, locale: "pt-BR", soundPlaying: $1) }
+        var times: [[UInt64]?] = []
+        controller.measure = { times.append($0.wordTimes); return measured }
+        bench.playing.value = playing
+        await bench.turnOn()
+        var call = WakeActivation(source: .followUp, phrase: nil, request: "fecha o YouTube", soundWhileSaid: playing)
+        call.wordTimes = [1, 2, 3, 4]
+        await controller.called(call)
+        #expect(times == [[1, 2, 3, 4]])
+        #expect(bench.opened.count == (measured == nil ? 0 : 1))
+        #expect(bench.opened.allSatisfy { $0.isJudgedRequest && $0.measured == measured })
+        call.request = "o jogo de ontem foi bom"
+        await controller.called(call)
+        #expect(bench.opened.count == (measured == nil ? 0 : 1), "talk is nobody's request, whoever says it")
+        controller.shutdown()
+        await controller.settleForTesting()
+    }
+
+    @Test func aCallByNameIsMeasuredToo() async {
+        controller.measure = { _ in .room }
+        await bench.turnOn()
+        await controller.called(WakeActivation(source: .wakePhrase, phrase: "Versailles", request: "abre as Notas", soundWhileSaid: true))
+        await controller.called(WakeActivation(source: .wakePhrase, phrase: "Versailles", request: "abre as Notas", soundWhileSaid: false))
+        #expect(bench.opened.map(\.measured) == [.room, nil], "in silence there is nothing to tell apart")
+        #expect(bench.opened.allSatisfy { !$0.isJudgedRequest })
+        controller.shutdown()
+        await controller.settleForTesting()
+    }
+
     @Test func theShortcutPressedWhileTheSoundIsReadGoesFirst() async {
         await bench.turnOn()
         bench.whileReadingPlayback = { [controller] in controller.requestStarted(opensMicrophone: false) }
@@ -350,6 +394,194 @@ struct WakeControllerTests {
         #expect(bench.audio.isOpen)
         controller.shutdown()
         await controller.settleForTesting()
+    }
+
+    // MARK: A free moment
+
+    /// "Abre o Mail" in the open window: the window closes a moment before the app opens for the request. A restart that
+    /// waits for a free moment must not take that one, nor wait for ever when the request is refused.
+    @Test func aRequestFromTheWindowLeavesNoFreeMoment() async throws {
+        await bench.turnOn()
+        controller.requestStarted(opensMicrophone: false)
+        controller.requestEnded(madeRequest: true)
+        await bench.afterSpeech()
+        await waitWhile { bench.windows != [true] }
+        await controller.settleForTesting()
+        let busy = Locked<[Bool]>([]), rested = Locked(0)
+        controller.windowChanged = { [controller, bench] until in
+            bench.windows.append(until != nil)
+            if until == nil { Task { let now = await controller.isBusy; busy.update { $0.append(now) } } }
+        }
+        controller.rested = { rested.update { $0 += 1 } }
+        bench.accepts = false
+        await waitWhile {
+            bench.audio.say(level: 0.3)
+            bench.clock.advance(by: .milliseconds(20))
+            return bench.recognizer.sessions.value.isEmpty
+        }
+        try #require(bench.recognizer.sessions.value.last).hear("Abre o Mail.")
+        await waitWhile { busy.value.isEmpty }
+        #expect(busy.value == [true])
+        await waitWhile { bench.windows != [true, false, true] || rested.value == 0 }
+        #expect(rested.value > 0)
+        #expect(await !controller.isBusy)
+        controller.shutdown()
+        await controller.settleForTesting()
+    }
+
+    @Test func theReplyStillReadOutIsNoFreeMoment() async {
+        let rested = Locked(0)
+        await bench.turnOn()
+        controller.requestStarted(opensMicrophone: false)
+        await controller.settleForTesting()
+        controller.rested = { rested.update { $0 += 1 } }
+        bench.speaking.value = true
+        controller.requestEnded(madeRequest: true)
+        await waitWhile { bench.clock.pending() == 0 }
+        #expect(await controller.isBusy)
+        #expect(rested.value == 0)
+        bench.speaking.value = false
+        bench.clock.advance(by: .milliseconds(100))
+        await bench.afterSpeech()
+        await waitWhile { rested.value == 0 }
+        #expect(rested.value == 1)
+        #expect(await !controller.isBusy, "the window listens, and says so itself")
+        controller.shutdown()
+        await controller.settleForTesting()
+    }
+
+    // MARK: With no hole between the microphones
+
+    @Test func afterASilentRequestItListensAgainAtOnce() async {
+        _ = bench.joinMicrophones()
+        await bench.turnOn()
+        controller.requestStarted(opensMicrophone: false)
+        await controller.settleForTesting()
+        #expect(!bench.audio.isOpen)
+        controller.requestEnded(madeRequest: true)
+        await waitWhile { bench.windows != [true] }
+        await controller.settleForTesting()
+        #expect(bench.audio.isOpen, "nothing was said aloud: there is no voice to wait for")
+        controller.shutdown()
+        await controller.settleForTesting()
+    }
+
+    @Test func afterAReplyItStillWaitsForTheLoudspeaker() async {
+        let tail = bench.joinMicrophones()
+        await bench.turnOn()
+        controller.requestStarted(opensMicrophone: false)
+        tail.assistantSpeaks(true)
+        tail.assistantSpeaks(false)
+        controller.requestEnded(madeRequest: true)
+        await waitWhile { bench.clock.pending(atLeast: .milliseconds(350)) == 0 }
+        await controller.settleForTesting()
+        #expect(!bench.audio.isOpen)
+        await bench.afterSpeech()
+        await waitWhile { bench.windows != [true] }
+        controller.shutdown()
+        await controller.settleForTesting()
+    }
+
+    /// "Versailles, abre o Mail": its words are here, and "pare" is heard from 0.25 s on. The name's microphone goes on
+    /// until then, and no longer than the limit.
+    @Test("a call leaves its microphone open for the next one", arguments: ["opened", "tooLong", "over"])
+    func afterACall(end: String) async throws {
+        _ = bench.joinMicrophones()
+        await bench.turnOn()
+        await waitWhile {
+            bench.audio.say(level: 0.3)
+            bench.clock.advance(by: .milliseconds(20))
+            return bench.recognizer.sessions.value.isEmpty
+        }
+        controller.open = { [controller, bench] in
+            bench.opened.append($0)
+            controller.requestStarted(opensMicrophone: $0.request == nil)
+            return true
+        }
+        try #require(bench.recognizer.sessions.value.first).hear("Versailles, abre o Mail.")
+        await waitWhile { bench.opened.isEmpty || bench.clock.pending(atLeast: .milliseconds(500)) == 0 }
+        #expect(bench.audio.log.value == ["open", "yield"])
+        switch end {
+        case "opened": bench.requestMicrophone.continuation.yield()
+        case "tooLong": bench.clock.advance(by: .milliseconds(700))
+        default: controller.requestEnded(madeRequest: true)
+        }
+        if end == "over" {
+            await waitWhile { bench.windows != [true] }
+            await controller.settleForTesting()
+            #expect(bench.audio.log.value == ["open", "yield", "open"], "the same one goes on, never closed")
+        } else {
+            await waitWhile { bench.audio.isOpen }
+            #expect(bench.audio.log.value == ["open", "yield", "close"])
+        }
+        controller.shutdown()
+        await controller.settleForTesting()
+        #expect(!bench.audio.isOpen)
+    }
+
+    /// The shortcut held as a request by voice ends: what was said during that one, before the key, is not of the new one.
+    @Test func theShortcutRightAfterACallStartsAtThePress() async throws {
+        let tail = bench.joinMicrophones()
+        await bench.turnOn()
+        await waitWhile {
+            bench.audio.say(level: 0.3)
+            bench.clock.advance(by: .milliseconds(20))
+            return bench.recognizer.sessions.value.isEmpty
+        }
+        controller.open = { [controller, bench] in
+            bench.opened.append($0)
+            controller.requestStarted(opensMicrophone: false)
+            return true
+        }
+        try #require(bench.recognizer.sessions.value.first).hear("Versailles, abre o Mail.")
+        await waitWhile { bench.opened.isEmpty }
+        let format = AudioFormat(sampleRate: 16_000, channelCount: 1, encoding: .pcmInt16)
+        func hear(_ milliseconds: Int) -> [MicrophoneTail.Heard] {
+            bench.time.update { $0 += UInt64(milliseconds) * 1_000_000 }
+            return tail.take(AudioChunk(format: format, data: Data(count: milliseconds * 32), hostTimeNanos: bench.time.value),
+                             level: 0.1, from: .request, keeps: true)
+        }
+        for _ in 0..<20 { _ = hear(100) }
+        controller.requestEnded(madeRequest: true)
+        controller.requestStarted(opensMicrophone: true)
+        tail.opening(.request)
+        let heard = hear(100).reduce(0) { $0 + $1.chunk.data.count / 32 }
+        #expect(heard <= 250, "0.15 s before the key, and on")
+        controller.shutdown()
+        await controller.settleForTesting()
+    }
+
+    /// Called by name with no recognizer chosen for requests: the person types, and no microphone comes.
+    @Test func aCallThatOpensNoMicrophoneKeepsNoneOpen() async throws {
+        _ = bench.joinMicrophones()
+        await bench.turnOn()
+        await waitWhile {
+            bench.audio.say(level: 0.3)
+            bench.clock.advance(by: .milliseconds(20))
+            return bench.recognizer.sessions.value.isEmpty
+        }
+        controller.open = { [controller, bench] in
+            bench.opened.append($0)
+            controller.requestStarted(opensMicrophone: false)
+            return true
+        }
+        try #require(bench.recognizer.sessions.value.first).hear("Oi Versailles")
+        await waitWhile { bench.opened.isEmpty }
+        #expect(bench.opened.first?.request == nil)
+        for _ in 0..<50 where bench.audio.isOpen { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(!bench.audio.isOpen, "nobody else is about to listen")
+        controller.shutdown()
+        await controller.settleForTesting()
+    }
+
+    @Test func turnedOffNothingIsKept() async {
+        let tail = bench.joinMicrophones()
+        #expect(!tail.isKept)
+        await bench.turnOn()
+        #expect(tail.isKept)
+        controller.apply(WakeSettings(isEnabled: false))
+        await controller.settleForTesting()
+        #expect(!tail.isKept)
     }
 
     // MARK: Nobody at the Mac

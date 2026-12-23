@@ -36,7 +36,13 @@ enum MediaCommands {
     static func intent(words input: [String]) -> ScreenIntent? {
         let words = trimmingSoftTail(expandingFullScreen(input))
         guard !words.isEmpty else { return nil }
-        return continuousScroll(words) ?? fullScreen(words) ?? leaveMedia(words) ?? media(words)
+        // "só mais 10 segundos" and "just 10 more seconds" ask somebody to wait.
+        return order(words) ?? (["so", "just"].contains(input.first) ? nil : bareSkip(words) ?? bareCaptions(words))
+    }
+
+    /// The same, for what has a word of its own at the start.
+    private static func order(_ words: [String]) -> ScreenIntent? {
+        continuousScroll(words) ?? fullScreen(words) ?? captions(words) ?? leaveMedia(words) ?? media(words)
             ?? volume(words) ?? track(words) ?? seekTo(words) ?? skip(words) ?? seek(words)
     }
 
@@ -53,10 +59,14 @@ enum MediaCommands {
     }
 
     /// Whether speech starts with a screen command ("tela cheia, rola pra baixo"): such speech is for the
-    /// assistant in an open session, even if the rest is another command.
+    /// assistant in an open session, even if the rest is another command. A time with no verb counts only when it is
+    /// all that was said: "mais 10 segundos de paciência" starts with none.
     static func startsWithIntent(words: [String]) -> Bool {
         guard words.count >= 1 else { return false }
-        return (1...min(words.count, 8)).contains { intent(words: Array(words.prefix($0))) != nil }
+        return intent(words: words) != nil || (1...min(words.count, 8)).contains {
+            let start = trimmingSoftTail(expandingFullScreen(Array(words.prefix($0))))
+            return !start.isEmpty && order(start) != nil
+        }
     }
 
     // MARK: - Pieces
@@ -66,7 +76,7 @@ enum MediaCommands {
         words.flatMap { $0 == "fullscreen" ? ["full", "screen"] : [$0] }
     }
 
-    private static func trimmingSoftTail(_ words: [String]) -> [String] {
+    static func trimmingSoftTail(_ words: [String]) -> [String] {
         var result = words
         while let last = result.last, softTail.contains(last), result.count > 1 { result.removeLast() }
         // Lead-ins the engine does not strip ("just", "por favor" kept by a different order).
@@ -137,6 +147,68 @@ enum MediaCommands {
         // "turn off full screen" exits; "turn on full screen" enters.
         if words.contains("turn") { return .fullScreen(enter: !words.contains("off")) }
         return .fullScreen(enter: !exits)
+    }
+
+    // MARK: Captions
+
+    private static let captionNouns: Set<String> = ["legenda", "legendas", "caption", "captions", "subtitle", "subtitles"]
+    private static let putVerbs = ActionVerbs.forms(["colocar", "botar"]).union(["poe", "ponha", "deixa", "deixe"])
+    private static let captionsOnVerbs = ActionVerbs.forms(["colocar", "botar", "ativar", "ligar", "habilitar", "mostrar", "exibir"])
+        .union(["poe", "ponha", "show", "enable", "activate", "display"])
+    private static let captionsOffVerbs = ActionVerbs.forms(["tirar", "desativar", "desligar", "desabilitar", "ocultar", "esconder", "remover"])
+        .union(["hide", "disable", "deactivate", "remove"])
+    /// "CC" is also who gets a copy of a message: only a verb of switching makes it the captions.
+    private static let switchVerbs = ActionVerbs.forms(["ativar", "ligar", "desativar", "desligar"]).union(["turn", "switch", "enable", "disable"])
+    private static let captionsFiller: Set<String> = determiners.union(mediaNouns).union([
+        "do", "da", "no", "na", "de", "em", "nesse", "nessa", "neste", "nesta", "desse", "dessa", "deste", "desta", "ai", "aqui", "pra", "para",
+        "mim", "ocultas", "closed", "for", "me", "of", "on", "in", "novo", "again", "back", "here",
+    ])
+
+    /// "coloca legenda", "tira a legenda do filme", "turn the captions off", "deixa sem legenda". A language, or a caption of
+    /// something else ("a legenda da foto"), leaves a word over, and it is none.
+    private static func captions(_ input: [String]) -> ScreenIntent? {
+        let words = joiningSubtitles(input)
+        guard let verb = words.first else { return nil }
+        let isNoun: (String) -> Bool = { captionNouns.contains($0) || ($0 == "cc" && switchVerbs.contains(verb)) }
+        guard words.dropFirst().contains(where: isNoun) else { return nil }
+        var rest = words.dropFirst().filter { !isNoun($0) }
+        func take(_ word: String) -> Bool {
+            guard let index = rest.firstIndex(of: word) else { return false }
+            rest.remove(at: index)
+            return true
+        }
+        let on: Bool
+        if ["turn", "switch", "put", "take"].contains(verb) {
+            let saysOff = take("off")
+            guard saysOff ? verb != "put" : verb != "take" && take("on") else { return nil }
+            on = !saysOff
+        } else if putVerbs.contains(verb), take("sem") {
+            on = false
+        } else if putVerbs.contains(verb), take("com") {
+            on = true
+        } else if captionsOnVerbs.contains(verb) || captionsOffVerbs.contains(verb) {
+            on = captionsOnVerbs.contains(verb)
+        } else {
+            return nil
+        }
+        return only(rest, captionsFiller) ? .captions(on: on) : nil
+    }
+
+    /// "subtitles off", "closed captions on", and nothing else: "captions on the wall" starts a sentence.
+    private static func bareCaptions(_ input: [String]) -> ScreenIntent? {
+        var words = joiningSubtitles(input)[...]
+        while let first = words.first, words.count > 2, ["the", "closed"].contains(first) { words = words.dropFirst() }
+        guard words.count == 2, let noun = words.first, captionNouns.contains(noun) || noun == "cc", let way = words.last,
+              ["on", "off"].contains(way) else { return nil }
+        return .captions(on: way == "on")
+    }
+
+    /// "sub titles", as a recognizer splits it.
+    private static func joiningSubtitles(_ words: [String]) -> [String] {
+        guard let start = words.firstIndex(of: "sub"), words.indices.contains(start + 1), ["title", "titles"].contains(words[start + 1]) else {
+            return words
+        }
+        return words[..<start] + ["subtitles"] + words[(start + 2)...]
     }
 
     // MARK: Leaving the media
@@ -385,6 +457,48 @@ enum MediaCommands {
             return .skip(seconds: back ? -length.seconds : length.seconds)
         }
         return nil
+    }
+
+    enum Way { case forward, back, more, less }
+
+    /// A length of time with no verb, and what it says of the way: "mais 10 segundos", "10 more seconds", "menos um
+    /// minuto", "10 segundos pra frente". Nil without any ("10 segundos"), and for "10 minutos atrás", which tells when.
+    static func length(_ input: [String]) -> (seconds: Int, way: Way)? {
+        var words = input, way: Way?
+        if words.count >= 3, count(words[0]) != nil, words[1] == "more" {
+            way = .more
+            words.remove(at: 1)
+        } else if let first = words.first, words.count >= 2, ["mais", "menos", "another"].contains(first) {
+            way = first == "menos" ? .less : .more
+            // "another minute" is one.
+            if first == "another", unit(words[1]) != nil { words[0] = "one" } else { words.removeFirst() }
+        }
+        guard let length = duration(words, at: 0) else { return nil }
+        switch words[length.end...].joined(separator: " ") {
+        case "": break
+        case "a mais", "mais", "more": way = way ?? .more
+        case "a menos": way = .less
+        case "pra frente", "para frente", "para a frente", "adiante", "forward", "ahead": way = .forward
+        case "pra tras", "para tras", "back", "backward", "backwards": way = .back
+        default: return nil
+        }
+        return way.map { (length.seconds, $0) }
+    }
+
+    /// Fewer seconds than this, with no verb and nothing to go on with, are a way to ask for patience ("mais um segundo").
+    private static let shortestBareSkip = 5
+
+    /// "mais 10 segundos" and "10 segundos pra frente", said with nothing before them. "Mais cinco minutos" is what people
+    /// tell each other, so with no direction only seconds count; after a skip, `FollowUpRequest` takes any time.
+    private static func bareSkip(_ words: [String]) -> ScreenIntent? {
+        guard let length = length(words) else { return nil }
+        switch length.way {
+        case .forward: return .skip(seconds: length.seconds)
+        case .back: return .skip(seconds: -length.seconds)
+        case .more, .less:
+            guard length.seconds >= shortestBareSkip, words.allSatisfy({ (unit($0) ?? 1) == 1 }) else { return nil }
+            return .skip(seconds: length.way == .more ? length.seconds : -length.seconds)
+        }
     }
 
     /// "vai para 1:30", "vai para o minuto 2", "go to 1 minute 20".

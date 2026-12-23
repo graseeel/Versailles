@@ -23,6 +23,18 @@ final class EchoCanceller {
         var echo: Float
         /// There is a voice besides the music.
         var personSpeaking: Bool
+        var voice = VoiceTrace()
+    }
+
+    /// What one block says of who is speaking (``VoiceEvidence``).
+    struct VoiceTrace: Equatable, Sendable {
+        /// Decibels of what is left over what the room usually leaves: mean of the bands.
+        var loudness: Float = 0
+        /// How much what is left and the reference move in level, each and together: summed over some blocks, their
+        /// correlation.
+        var restSwing: Float = 0
+        var referenceSwing: Float = 0
+        var commonSwing: Float = 0
     }
 
     // MARK: - Sizes
@@ -87,6 +99,8 @@ final class EchoCanceller {
     private var head = 0
     private var blocksLearned = 0
     private var blocksWithMusic = 0
+    /// In a row, up to now, with the microphone and the reference.
+    private var blocksHeard = 0
     /// Blocks from the reference to the first partition; nil until the delay is found.
     private var delayBlocks: Int?
     private var candidate: Int?
@@ -144,6 +158,7 @@ final class EchoCanceller {
         vDSP_vclr(memory, 1, vDSP_Length(memoryCount))
         head = 0
         blocksWithMusic = 0
+        blocksHeard = 0
         blocksLearned = 0
         delayBlocks = nil
         candidate = nil
@@ -162,6 +177,17 @@ final class EchoCanceller {
         vDSP_vsmul(microphoneFrames, 1, &amplitude, microphoneFrames, 1, vDSP_Length(Self.historyBlocks * Self.blockSize))
     }
 
+    /// Blocks played before the next one that the filter still needs: the longest delay and the room after it.
+    static let pastBlocks = lagBlocks + partitions + 2
+
+    /// One block that was played while the microphone was not heard (it closed and opened again). Its echo is still to
+    /// come: without it the next third of a second would go out with the music, and the room would be learned wrong.
+    func playedUnheard(left: UnsafePointer<Float>, right: UnsafePointer<Float>) {
+        guard Self.isUsable(left), Self.isUsable(right) else { return }
+        _ = pushReference(left: left, right: right)
+        blocksHeard = 0
+    }
+
     /// Blocks of ``blockSize`` samples. `left` and `right`: what the Mac was playing at the same time of the
     /// computer's clock. The echo arrives 0 to 300 ms after the reference; the canceller finds that delay.
     func process(microphone: UnsafePointer<Float>, left: UnsafePointer<Float>, right: UnsafePointer<Float>,
@@ -174,6 +200,7 @@ final class EchoCanceller {
             return Report(remaining: 0, echo: 0, personSpeaking: false)
         }
         let playing = pushReference(left: left, right: right)
+        blocksHeard += 1
         memcpy(microphoneFrames + head * block, microphone, block * MemoryLayout<Float>.size)
         if playing { followDelay(microphone: microphone) }
 
@@ -205,12 +232,16 @@ final class EchoCanceller {
         errorSpectrum[0].squaredMagnitudes(into: power)
         predictError(delay: delayBlocks)
         let speaking = detector.judge(left: power, echo: gain, doubt: predicted, playing: playing)
+        historySpectrum(0, delay: delayBlocks).squaredMagnitudes(into: scratch)
+        historySpectrum(Self.partitions, delay: delayBlocks).squaredMagnitudes(into: gain)
+        vDSP_vadd(scratch, 1, gain, 1, gain, 1, vDSP_Length(Self.bins))
+        let voice = detector.trace(reference: gain)
         if playing {
             learn(delay: delayBlocks)
             blocksLearned += 1
             if blocksLearned < Self.eagerBlocks { learnAgain(delay: delayBlocks) }
         }
-        return Report(remaining: remaining, echo: echo, personSpeaking: speaking)
+        return Report(remaining: remaining, echo: echo, personSpeaking: speaking, voice: voice)
     }
 
     private static func isUsable(_ samples: UnsafePointer<Float>) -> Bool {
@@ -369,7 +400,7 @@ final class EchoCanceller {
     /// The first moments of music are few: go over them again with what is known now.
     private func learnAgain(delay: Int) {
         let block = Self.blockSize
-        let available = min(blocksWithMusic, Self.historyBlocks - Self.partitions - Self.lagBlocks) - 1
+        let available = min(blocksWithMusic, blocksHeard, Self.historyBlocks - Self.partitions - Self.lagBlocks) - 1
         guard available > 4 else { return }
         for lesson in 0..<Self.lessons {
             let ago = 1 + (blocksLearned * 7 + lesson * available / Self.lessons) % available
@@ -529,6 +560,39 @@ struct VoiceOverMusic {
     private var hangover = 0
     /// Mean excess over the bands in the last block, in dB (the bench reads it).
     private(set) var excess: Float = 0
+
+    /// Per band: what is usually left in the quiet moments, the reference and its ring, and the slow means of the
+    /// two levels, in decibels.
+    private var floor: SIMD16<Float> = .init(repeating: 1e-3)
+    private var reference: SIMD16<Float> = .zero
+    private var referenceTail: SIMD16<Float> = .zero
+    private var restMean: SIMD16<Float> = .zero
+    private var referenceMean: SIMD16<Float> = .zero
+
+    /// Compares what ``judge(left:echo:doubt:playing:)`` just saw with the reference of the same moment.
+    mutating func trace(reference power: UnsafePointer<Float>) -> EchoCanceller.VoiceTrace {
+        var trace = EchoCanceller.VoiceTrace()
+        // About 0.4 s: slower than the syllables, faster than the phrases of a song.
+        let pace: Float = 1.0 / 24
+        for band in 0..<Self.bands {
+            let start = Self.edges[band], count = Self.edges[band + 1] - start
+            var now: Float = 0
+            vDSP_meanv(power + start, 1, &now, vDSP_Length(count))
+            reference[band] = 0.5 * reference[band] + 0.5 * now
+            referenceTail[band] = max(reference[band], 0.8 * referenceTail[band])
+            // Fast down, slow up (1.6 dB per second): it follows the quiet moments.
+            floor[band] = rest[band] < floor[band] ? 0.7 * floor[band] + 0.3 * rest[band] : floor[band] * 1.006
+            trace.loudness += min(20, max(-5, 10 * log10((rest[band] + 1e-9) / (floor[band] + 1e-9)))) / Float(Self.bands)
+            let restSwing = 10 * log10(rest[band] + floor[band] + 1e-9) - restMean[band]
+            let referenceSwing = 10 * log10(referenceTail[band] + 1e-4) - referenceMean[band]
+            restMean[band] += pace * restSwing
+            referenceMean[band] += pace * referenceSwing
+            trace.restSwing += restSwing * restSwing
+            trace.referenceSwing += referenceSwing * referenceSwing
+            trace.commonSwing += restSwing * referenceSwing
+        }
+        return trace
+    }
 
     /// The room is being learned again.
     mutating func startOver() {

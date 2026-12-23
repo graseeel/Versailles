@@ -39,6 +39,131 @@ struct MusicFilterTests {
         heard.chunks.value = []
     }
 
+    // MARK: Who spoke
+
+    /// The words are looked up by the clock of the chunks that went out, whatever was held on the way.
+    @Test func whoSpokeIsAskedByTheTimeOfTheChunks() async throws {
+        let (filter, lane) = start()
+        await turnOn(filter, lane)
+        var clock = UtteranceClock(rate: 16_000)
+        for index in 0..<30 {
+            // Somebody speaks near the Mac in the second half only.
+            mac.canceller.voice.value.loudness = index < 15 ? 0 : 18
+            hear(lane, filter)
+        }
+        for (chunk, _) in heard.chunks.value { clock.append(chunk.data.count / 2, endingAt: chunk.hostTimeNanos) }
+        func origin(_ seconds: [Double]) -> VoiceOrigin {
+            filter.voiceOrigin(ofWordsAt: clock.times(ofSamples: seconds.map { Int($0 * 16_000) }), from: .request)
+        }
+        #expect(origin([1.4, 1.6, 1.9, 2.1]) == .room)
+        #expect(origin([0.3, 0.6, 0.9]) == .loudspeaker)
+        #expect(origin([0.7, 1.1, 1.6, 1.9]) == .loudspeaker, "the whole of the words, not a part")
+        #expect(filter.voiceOrigin(ofWordsAt: nil, from: .request) == .unknown)
+        let lines = mac.log.value.filter { $0.hasPrefix("voice origin=") }
+        #expect(lines.count == 4, "one for each utterance")
+        #expect(try #require(lines.first).hasPrefix("voice origin=room margin="))
+        #expect(lines.last == "voice origin=unknown margin=unknown rhythm=unknown timed=false")
+        lane.close()
+        #expect(origin([1.4, 1.6, 1.9, 2.1]) == .room, "the final comes after the microphone closes")
+        filter.lane(for: .request, emit: heard.emit).take(FakeMusicMac.heard(from: mac.time.value, frames: frames), level: 0, at: nil)
+        filter.settle()
+        #expect(origin([1.4, 1.6, 1.9, 2.1]) == .unknown, "nothing of one listening is left in the next")
+    }
+
+    /// What the microphone that waits for the name says of the last 0.9 s.
+    private func lastWords(_ filter: MusicFilter, from microphone: MusicFilter.Microphone = .wake) -> VoiceOrigin {
+        let end = heard.chunks.value.last?.chunk.hostTimeNanos ?? 0
+        return filter.voiceOrigin(ofWordsAt: [900, 600, 300].map { end - $0 * 1_000_000 }, from: microphone)
+    }
+
+    @Test func theMicrophoneOfTheNameAnswersForTheOpenWindowOnly() async {
+        let (filter, lane) = start(.wake, cleansAtRest: true)
+        await turnOn(filter, lane)
+        mac.canceller.voice.value.loudness = 18
+        for _ in 0..<20 { hear(lane, filter) }
+        #expect(lastWords(filter) == .unknown, "at rest")
+        filter.setWindowOpen(true)
+        for _ in 0..<20 { hear(lane, filter) }
+        #expect(lastWords(filter) == .room)
+        #expect(lastWords(filter, from: .request) == .unknown, "each microphone for itself")
+        filter.setWindowOpen(false)
+        filter.settle()
+        lane.close()
+        #expect(lastWords(filter) == .room, "the window closes before the call is judged")
+    }
+
+    /// The video is paused and its output stays open.
+    @Test func anOpenOutputThatPlaysNothingIsSilence() async {
+        let (filter, lane) = start()
+        await turnOn(filter, lane)
+        for _ in 0..<5 { hear(lane, filter) }
+        mac.givesZeros.value = true
+        for _ in 0..<5 { hear(lane, filter, gain: 0) }
+        #expect(lastWords(filter, from: .request) != .silence, "the music was still in the room")
+        for _ in 0..<12 { hear(lane, filter, gain: 0) }
+        #expect(filter.isFiltering && lastWords(filter, from: .request) == .silence)
+        mac.givesZeros.value = false
+        for _ in 0..<2 { hear(lane, filter) }
+        #expect(lastWords(filter, from: .request) != .silence)
+        lane.close()
+    }
+
+    /// What a capture gives without its permission.
+    @Test("zeros of a capture that never heard anything prove nothing", arguments: [false, true])
+    func zerosFromTheStart(isScreen: Bool) async {
+        mac.givesZeros.value = true
+        mac.saysWhenRefused.value = isScreen
+        let (filter, lane) = start()
+        await turnOn(filter, lane)
+        for _ in 0..<20 { hear(lane, filter, gain: 0) }
+        #expect(filter.isFiltering && lastWords(filter, from: .request) != .silence)
+        lane.close()
+    }
+
+    // MARK: What starts a reading
+
+    private func levels(_ buffers: Int, _ lane: MicrophoneLane, _ filter: MusicFilter) -> [Float] {
+        heard.chunks.value = []
+        for _ in 0..<buffers { hear(lane, filter) }
+        return heard.chunks.value.map(\.level)
+    }
+
+    @Test func whatIsLeftOfTheMusicStartsNoReadingAndIsStillThere() async {
+        let (filter, lane) = start(.wake, cleansAtRest: true)
+        await turnOn(filter, lane)
+        mac.canceller.leavesTheMusic.value = true
+        for loudness in [Float(5), 18] {
+            mac.canceller.voice.value.loudness = loudness
+            #expect(levels(20, lane, filter).dropFirst(2).allSatisfy { $0 <= CleanSpeech.quietLevel }, "faint, or loud and a copy of the song")
+            #expect(heard.loudest > 0.05, "the audio goes on as it is, for the start of what somebody says")
+        }
+        mac.canceller.leavesTheMusic.value = false
+        lane.close()
+    }
+
+    /// The microphone closes and opens again after each reading. What played meanwhile is still to be heard as echo.
+    @Test func theCancellerIsToldWhatPlayedWhileTheMicrophoneWasClosed() async {
+        let (filter, first) = start(.wake, cleansAtRest: true)
+        await turnOn(filter, first)
+        for _ in 0..<3 { hear(first, filter) }
+        mac.canceller.unheard.value = []
+        hear(first, filter)
+        #expect(mac.canceller.unheard.value.isEmpty, "nothing is missing while it listens")
+        first.close()
+        let begin = mac.time.value
+        mac.advance(0.4, filter)
+        mac.play(from: begin, seconds: 0.4, filter)
+        let second = filter.lane(for: .wake, emit: heard.emit)
+        let opened = mac.time.value
+        hear(second, filter)
+        hear(second, filter)
+        let unheard = mac.canceller.unheard.value
+        #expect(unheard.count == EchoCanceller.pastBlocks)
+        let last = Int((opened * 16_000).rounded()) - EchoCanceller.blockSize
+        #expect(unheard.last == (0..<EchoCanceller.blockSize).map { FakeMusicMac.music(last + $0) }, "right up to where it opens")
+        second.close()
+    }
+
     // MARK: Alignment
 
     @Test func theReferenceIsOfTheSameMomentToTheSample() async {

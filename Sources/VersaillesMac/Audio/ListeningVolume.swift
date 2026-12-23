@@ -11,7 +11,8 @@ public protocol SoundOutput: Sendable {
 }
 
 /// Lowers the sound of the Mac while the person speaks, so the microphone hears them and not the music, and gives the
-/// volume back after.
+/// volume back after. Only when the person wants it, or, while they have not chosen, when the app cannot hear the Mac's
+/// sound to take the music out of the microphone (``MusicFilter``).
 ///
 /// The Mac must never be left low. What was lowered is written down before it is touched and erased once given back, so
 /// the next launch gives back what a crash left behind. It is only given back while it is still where it was put: a
@@ -46,10 +47,28 @@ public actor ListeningVolume {
             })
     }
 
-    /// `UserDefaults` key of "Abaixar o som enquanto você fala". On until the person chooses.
+    /// `UserDefaults` key of "Abaixar o som enquanto você fala". Absent until the person chooses.
     public static let enabledKey = "Versailles.lowersSoundWhileListening"
-    public static func isEnabled(in defaults: UserDefaults = .standard) -> Bool {
-        defaults.object(forKey: enabledKey) as? Bool ?? true
+    static func choice(in defaults: UserDefaults) -> Bool? { defaults.object(forKey: enabledKey) as? Bool }
+
+    /// The choice of the person rules. Without one, the sound goes down only when the voice cannot be told from the
+    /// music. `separatesVoice` is not asked when there is a choice.
+    static func isEnabled(choice: Bool?, separatesVoice: @autoclosure () -> Bool) -> Bool { choice ?? !separatesVoice() }
+
+    /// The rule as each listening asks it. `separatesVoice` reads permissions only: it captures and asks for nothing.
+    static func rule(
+        defaults: UserDefaults = .standard,
+        separatesVoice: @escaping @Sendable () -> Bool = {
+            #if os(macOS)
+            SystemAudioReference.Driver.live.mayCapture()
+            #else
+            false
+            #endif
+        }
+    ) -> @Sendable () -> Bool {
+        // `UserDefaults` is thread safe, but not marked `Sendable`.
+        nonisolated(unsafe) let store = defaults
+        return { isEnabled(choice: choice(in: store), separatesVoice: separatesVoice()) }
     }
 
     static let share: Float = 0.2
@@ -79,7 +98,7 @@ public actor ListeningVolume {
 
     public init(output: any SoundOutput = SystemSoundOutput(),
                 anotherAppIsAudible: @escaping @Sendable () -> Bool? = { CoreAudioPlaybackProbe.anotherProcessIsAudible() }) {
-        self.init(output: output, anotherAppIsAudible: anotherAppIsAudible, isEnabled: { Self.isEnabled() }, record: .standard)
+        self.init(output: output, anotherAppIsAudible: anotherAppIsAudible, isEnabled: Self.rule(), record: .standard)
     }
 
     init(output: any SoundOutput, anotherAppIsAudible: @escaping @Sendable () -> Bool?,

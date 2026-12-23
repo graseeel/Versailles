@@ -47,6 +47,8 @@ public final class WakeEngineAudioSource: WakeAudioSource, @unchecked Sendable {
         /// Changes with every start and stop, so a late buffer or configuration change does nothing.
         var generation: UInt64 = 0
         var yielding = false
+        /// Its device changed while it gave way: it hears nothing more.
+        var isStale = false
     }
 
     private let lock = NSLock()
@@ -55,18 +57,25 @@ public final class WakeEngineAudioSource: WakeAudioSource, @unchecked Sendable {
     private let reopenDelays: [Duration]
     /// Takes the music out of what is heard (``MusicFilter`` says when); nil leaves the microphone as it is.
     private let musicFilter: MusicFilter?
+    /// Joins this microphone to the one of the requests, both ways; nil leaves each on its own.
+    private let tail: MicrophoneTail?
+    /// When a buffer was handed over, on the clock of `AudioChunk.hostTimeNanos`.
+    private let hostTime: @Sendable () -> UInt64
     /// The only queue that opens or closes the engine.
     private let queue = DispatchQueue(label: "dev.versailles.audio.wake", qos: .userInitiated)
 
-    public convenience init() {
-        self.init(driver: .live, musicFilter: .shared)
+    public convenience init(tail: MicrophoneTail? = nil) {
+        self.init(driver: .live, musicFilter: .shared, tail: tail)
     }
 
     /// `reopenDelays`: the waits before each try to reopen after a configuration change. The system posts several
     /// changes while a headset connects, and the new device takes a moment.
     init(driver: Driver, reopenDelays: [Duration] = [.milliseconds(300), .seconds(1), .seconds(2)],
-         musicFilter: MusicFilter? = nil) {
+         musicFilter: MusicFilter? = nil, tail: MicrophoneTail? = nil,
+         hostTime: @escaping @Sendable () -> UInt64 = { EngineAudioInput.hostTimeNanos() }) {
         self.driver = driver
+        self.tail = tail
+        self.hostTime = hostTime
         self.musicFilter = musicFilter
         self.reopenDelays = reopenDelays
     }
@@ -84,14 +93,18 @@ public final class WakeEngineAudioSource: WakeAudioSource, @unchecked Sendable {
     public func startWakeListening() async throws -> AsyncStream<WakeAudioFrame> {
         guard driver.mayOpenMicrophone() else { throw VersaillesError.permissionDenied(.microphone) }
         // A consumer that falls behind loses the oldest audio; the memory never grows.
-        let (stream, continuation) = AsyncStream<WakeAudioFrame>.makeStream(bufferingPolicy: .bufferingNewest(64))
+        let (stream, continuation) = AsyncStream<WakeAudioFrame>.makeStream(
+            bufferingPolicy: .bufferingNewest(MicrophoneTail.piecesWaiting))
         let began = ContinuousClock.now
         try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
             queue.async { [self] in
+                if goOn(with: continuation) { return done.resume() }
                 closeCurrent()
+                tail?.opening(.wake)
                 let generation = withState { state in
                     state.generation &+= 1
                     state.yielding = false
+                    state.isStale = false
                     state.continuation = continuation
                     return state.generation
                 }
@@ -100,6 +113,7 @@ public final class WakeEngineAudioSource: WakeAudioSource, @unchecked Sendable {
                     done.resume()
                 } catch {
                     closeCurrent()
+                    tail?.closed(.wake)
                     ShortcutTrace.log("microphone did not open: \(ShortcutTrace.describe(error))", level: .warning,
                                       category: "wake")
                     done.resume(throwing: error)
@@ -124,15 +138,29 @@ public final class WakeEngineAudioSource: WakeAudioSource, @unchecked Sendable {
 
     // MARK: - Engine queue only
 
+    /// The request is over before its microphone took this one's place: the same one goes on, for `continuation`.
+    private func goOn(with continuation: AsyncStream<WakeAudioFrame>.Continuation) -> Bool {
+        guard let tail else { return false }
+        let (goesOn, before) = withState { state -> (Bool, AsyncStream<WakeAudioFrame>.Continuation?) in
+            guard state.capture != nil, state.yielding, !state.isStale else { return (false, nil) }
+            tail.opening(.wake)
+            state.yielding = false
+            defer { state.continuation = continuation }
+            return (true, state.continuation)
+        }
+        before?.finish()
+        return goesOn
+    }
+
     private func open(generation: UInt64) throws {
-        let encoder = WakeFrameEncoder()
+        let encoder = WakeFrameEncoder(hostTime: hostTime)
         let deliver: @Sendable (AudioChunk, Float) -> Void = { [weak self] chunk, level in
-            self?.listener(of: generation)?.yield(WakeAudioFrame(chunk: chunk, level: level))
+            self?.deliver(chunk, level: level, generation: generation)
         }
         let lane = musicFilter?.lane(for: .wake, emit: deliver)
         let capture = try driver.open(
             { [weak self] buffer, time in
-                guard self?.listener(of: generation) != nil, let frame = encoder.frame(from: buffer) else { return }
+                guard self?.isHeard(generation) == true, let frame = encoder.frame(from: buffer) else { return }
                 let time = encoder.timeOfLastFrame(heardAt: MicrophoneLane.seconds(of: time), from: buffer)
                 guard let lane else { return deliver(frame.chunk, frame.level) }
                 lane.take(frame.chunk, level: frame.level, at: time)
@@ -151,9 +179,29 @@ public final class WakeEngineAudioSource: WakeAudioSource, @unchecked Sendable {
         }
     }
 
-    /// Who hears the microphone opened as `generation`; nil once it closed or gave way.
-    private func listener(of generation: UInt64) -> AsyncStream<WakeAudioFrame>.Continuation? {
-        withState { $0.generation == generation && !$0.yielding ? $0.continuation : nil }
+    /// Whether anybody takes the audio of the microphone opened as `generation`: once it gave way, only the tail.
+    private func isHeard(_ generation: UInt64) -> Bool {
+        withState { $0.generation == generation && $0.continuation != nil && (!$0.yielding || tail?.isKept == true) }
+    }
+
+    private func deliver(_ chunk: AudioChunk, level: Float, generation: UInt64) {
+        guard isHeard(generation) else { return }
+        // In one go with who listens: they change between two buffers.
+        withState { state in
+            guard state.generation == generation else { return }
+            guard let tail else {
+                state.continuation?.yield(WakeAudioFrame(chunk: chunk, level: level))
+                return
+            }
+            let heard = tail.take(chunk, level: level, from: .wake, keeps: tail.isKept, isRead: !state.yielding)
+            guard !state.yielding, let last = heard.last?.chunk.hostTimeNanos else { return }
+            for piece in heard {
+                // Not zero: said before this microphone opened, or while it gave way.
+                let age = last - min(last, piece.chunk.hostTimeNanos)
+                state.continuation?.yield(WakeAudioFrame(chunk: piece.chunk, level: piece.level,
+                                                         age: .nanoseconds(Int64(clamping: age))))
+            }
+        }
     }
 
     /// Closes whatever is open and ends its stream; returns whether something was open.
@@ -168,6 +216,7 @@ public final class WakeEngineAudioSource: WakeAudioSource, @unchecked Sendable {
             return (state.capture, state.continuation)
         }
         capture?.close()
+        if capture != nil { tail?.closed(.wake) }
         continuation?.finish()
         return capture != nil
     }
@@ -175,7 +224,11 @@ public final class WakeEngineAudioSource: WakeAudioSource, @unchecked Sendable {
     private func reopen(generation: UInt64) {
         // Only the first change of an engine reopens it; the ones after find another generation.
         let next: UInt64? = withState { state in
-            guard state.generation == generation, !state.yielding else { return nil }
+            guard state.generation == generation else { return nil }
+            guard !state.yielding else {
+                state.isStale = true
+                return nil
+            }
             state.generation &+= 1
             return state.generation
         }
@@ -216,6 +269,9 @@ final class WakeFrameEncoder: @unchecked Sendable {
     private var converter: AVAudioConverter?
     private var clock = ResamplerClock()
     private var lastFrames: AVAudioFrameCount = 0
+    private let hostTime: @Sendable () -> UInt64
+
+    init(hostTime: @escaping @Sendable () -> UInt64 = { EngineAudioInput.hostTimeNanos() }) { self.hostTime = hostTime }
 
     /// The same value as ``RMSLevel``, by the vector unit: this runs all day, on every buffer.
     static func level(of buffer: AVAudioPCMBuffer) -> Float {
@@ -253,7 +309,7 @@ final class WakeFrameEncoder: @unchecked Sendable {
         // Mono, and every Mac is little-endian: the samples are already the contract's bytes.
         let data = Data(bytes: samples[0], count: Int(converted.frameLength) * MemoryLayout<Int16>.size)
         let chunk = AudioChunk(format: WakeEngineAudioSource.format, data: data,
-                               hostTimeNanos: EngineAudioInput.hostTimeNanos())
+                               hostTimeNanos: hostTime())
         return WakeAudioFrame(chunk: chunk, level: level)
     }
 

@@ -22,8 +22,14 @@ enum AppReopening {
         let bundle = Bundle.main.bundleURL
         guard bundle.pathExtension == "app",
               (try? waiter(pid: ProcessInfo.processInfo.processIdentifier, bundle: bundle).run()) != nil else { return false }
-        NSApp.terminate(nil)
+        quit()
         return true
+    }
+
+    /// Quitting may wait for an update to go in, and that needs the main queue. A task runs on that very queue and would
+    /// hold it for ever, so the run loop does it, right after.
+    static func quit(_ leave: @escaping @MainActor @Sendable () -> Void = { NSApp.terminate(nil) }) {
+        RunLoop.main.perform(inModes: [.common]) { MainActor.assumeIsolated(leave) }
     }
 }
 
@@ -54,6 +60,45 @@ struct PermissionHelpText: View {
     var body: some View {
         if let text = PermissionHelp.text(for: item, asked: asked) {
             Text(text).font(.caption).foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// The sound of the Mac alone, for whoever does not want to allow Screen Recording.
+enum SystemAudioOffer: Equatable {
+    case offered
+    /// The question of macOS may be on the screen.
+    case asking
+    /// Whatever the answer: macOS does not say it, and asks only once.
+    case asked
+
+    func text(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        switch self {
+        case .offered: appText("Só para ouvir você com música tocando, basta o som do Mac.",
+                               "Just to hear you over music, your Mac's sound is enough.",
+                               preferredLanguages: preferredLanguages)
+        case .asking: appText("Se o macOS perguntar, clique em Permitir.", "If macOS asks, click Allow.",
+                              preferredLanguages: preferredLanguages)
+        case .asked: appText("Som do Mac: já pedido. Para mudar, abra os Ajustes.",
+                             "Mac sound: already asked. To change it, open Settings.",
+                             preferredLanguages: preferredLanguages)
+        }
+    }
+}
+
+struct SystemAudioOfferRow: View {
+    let model: ShellModel
+
+    var body: some View {
+        if let offer = model.systemAudioOffer {
+            HStack(spacing: 8) {
+                Text(offer.text()).font(.caption).foregroundStyle(.secondary)
+                if offer == .offered {
+                    Button(appText("Permitir", "Allow")) { Task { await model.allowSystemAudio() } }
+                        .controlSize(.small).fixedSize()
+                        .accessibilityLabel(appText("Permitir o som do Mac", "Allow Mac sound"))
+                }
+            }
         }
     }
 }

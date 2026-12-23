@@ -12,6 +12,7 @@ public final class ShellModel {
     let parakeet: ParakeetControl
     /// "Acionar pela voz": what Ajustes changed, and why the listening cannot run.
     public let wake = WakeStatusModel()
+    @ObservationIgnored public var updates: UpdateModel?
     private let permissions: any PermissionsProvider
     private let store: ConfigurationStore
     private let factory: ProviderFactory
@@ -25,7 +26,7 @@ public final class ShellModel {
         consent: ClaudeCodeRiskConsent(defaults: defaults)
     )
     var claudeState: ClaudeCodeSubscriptionModel.State?
-    private let defaults: UserDefaults
+    let defaults: UserDefaults
     private let shortcut: GlobalShortcut
     private let runDemo: @MainActor (String) async -> CalculatorDemoResult
     private let onMute: @MainActor (Bool) -> Void
@@ -37,6 +38,8 @@ public final class ShellModel {
     private(set) var speechLanguage: SpeechLanguage
     /// Permissions the person asked for, or went to System Settings for, since the app opened.
     private(set) var askedPermissions: Set<Permission> = []
+    @ObservationIgnored var systemAudio = SystemAudioTapPermission.shared
+    private var isAskingSystemAudio = false
     /// Called once, when the setup is over: at launch if it already was.
     @ObservationIgnored public var setupFinished: (@MainActor () -> Void)?
     @ObservationIgnored private let reopen: @MainActor () -> Bool
@@ -51,8 +54,12 @@ public final class ShellModel {
     private(set) var modelListErrors: [ProviderID: String] = [:]
     public private(set) var state = OnboardingState()
     public private(set) var silent: Bool
-    /// "Abaixar o som enquanto você fala" (`ListeningVolume`, which reads the choice at every listening).
-    private(set) var lowersSound: Bool
+    /// What the person chose for "Abaixar o som enquanto você fala"; nil until they do.
+    private(set) var lowersSoundChoice: Bool?
+    /// The app can hear the Mac's sound, and so take the music out of the microphone. Read again with the permissions.
+    private(set) var separatesVoice = false
+    /// What the next listening does (`ListeningVolume`).
+    var lowersSound: Bool { ListeningVolume.isEnabled(choice: lowersSoundChoice, separatesVoice: separatesVoice) }
     /// "Reduzir ruído" (`VoiceInputSettings`).
     private(set) var reduceNoise: Bool
     /// The person changed "Reduzir ruído", already saved.
@@ -103,7 +110,7 @@ public final class ShellModel {
         self.appleSpeechAssets = appleSpeechAssets
         // Not `bool(forKey:)`: whoever never chose hears no spoken replies.
         silent = defaults.object(forKey: "Versailles.silent") as? Bool ?? true
-        lowersSound = ListeningVolume.isEnabled(in: defaults)
+        lowersSoundChoice = ListeningVolume.choice(in: defaults)
         reduceNoise = VoiceInputSettings.load(from: defaults).reduceNoise
         speechLanguage = .current(in: defaults)
         factory = ProviderFactory(secretStore: secrets, transport: transport, platformFactories: factories,
@@ -160,6 +167,7 @@ public final class ShellModel {
     private func update() async {
         state = await flow.currentState()
         descriptor = await flow.currentDescriptor()
+        checkSeparation()
         if state.currentStep == .completed, let finished = setupFinished {
             setupFinished = nil
             finished()
@@ -201,6 +209,26 @@ public final class ShellModel {
         await flow.openSystemSettings(for: permission)
     }
 
+    /// What to offer about the sound of the Mac alone; nil when Screen Recording already gives it, or before macOS 14.2.
+    var systemAudioOffer: SystemAudioOffer? {
+        guard systemAudio.isSupported, state.permissionStatuses[.screenRecording] != .granted else { return nil }
+        if isAskingSystemAudio { return .asking }
+        return systemAudio.wasAsked ? .asked : .offered
+    }
+
+    /// The person clicked "Permitir": the only place that makes macOS ask for the sound of the Mac. Not under `busy`:
+    /// it lasts as long as the question may.
+    func allowSystemAudio() async {
+        guard systemAudioOffer == .offered else { return }
+        isAskingSystemAudio = true
+        defer {
+            isAskingSystemAudio = false
+            checkSeparation()
+        }
+        guard await !systemAudio.ask() else { return }
+        notice = appText("Não foi possível pedir agora. Tente de novo.", "Couldn't ask right now. Try again.")
+    }
+
     func request(_ permission: Permission) async {
         askedPermissions.insert(permission)
         let result = await permissions.request(permission)
@@ -237,6 +265,8 @@ public final class ShellModel {
                 try await flow.persist()
             } catch is GlobalShortcut.ShortcutError {
                 notice = appText("Atalho inválido ou em uso. Tente outra combinação.", "Shortcut invalid or already in use. Try another combination.")
+            } catch let error as UnsuitableModel {
+                notice = error.message
             } catch {
                 await FailureReportingModel.shared.recordSettingsFailure(code: "settings.save")
                 notice = appText("Não foi possível salvar. Confira os dados, as permissões e o acesso às Chaves.", "Couldn't save. Check the details, the permissions, and access to the keychain.")
@@ -341,8 +371,13 @@ public final class ShellModel {
         onMute(enabled)
     }
 
+    /// The same two ways in as the capture's (`SystemAudioReference.Driver.live`): Screen Recording, or the tap.
+    func checkSeparation() {
+        separatesVoice = state.permissionStatuses[.screenRecording] == .granted || systemAudio.mayCapture
+    }
+
     func setLowersSound(_ enabled: Bool) {
-        lowersSound = enabled
+        lowersSoundChoice = enabled
         defaults.set(enabled, forKey: ListeningVolume.enabledKey)
     }
 
@@ -482,28 +517,37 @@ public final class ShellModel {
 
     func save(_ entry: ConfiguredProvider, key: Secret? = nil) async throws {
         // A subscription's reference holds the whole session, never an API key.
-        let key = entry.type == .chatGPTSubscription || entry.type == .claudeCodeSubscription ? nil : key
+        try await save([entry], key: entry.type == .chatGPTSubscription || entry.type == .claudeCodeSubscription ? nil : key)
+    }
+
+    /// Saves entries that share one key, together.
+    func save(_ entries: [ConfiguredProvider], key: Secret?) async throws {
         var proposed = configuration
-        if let index = proposed.providers.firstIndex(where: { $0.id == entry.id && $0.effectiveKind == entry.effectiveKind }) {
-            proposed.providers[index] = entry
-        } else {
-            proposed.providers.append(entry)
+        for entry in try await fitted(entries, key: key) {
+            if let index = proposed.providers.firstIndex(where: { $0.id == entry.id && $0.effectiveKind == entry.effectiveKind }) {
+                proposed.providers[index] = entry
+            } else {
+                proposed.providers.append(entry)
+            }
         }
         if let key, key.reveal().trimmingCharacters(in: .whitespacesAndNewlines).count < OnboardingFlow.minimumAPIKeyLength {
             throw VersaillesError.invalidInput("key too short")
         }
         try await flow.saveProvidersConfiguration(proposed)
         configuration = proposed
-        if let key, let ref = entry.secretRef {
-            do { try await flow.saveAPIKey(key.reveal(), for: ref) }
+        if let key {
+            // Entries turned on again may each have a reference of their own.
+            do { for ref in Set(entries.compactMap(\.secretRef)) { try await flow.saveAPIKey(key.reveal(), for: ref) } }
             catch {
                 // The configuration may already have invalidated an earlier test.
-                await refreshConnectionStatuses(afterSaving: entry.id)
+                for entry in entries { await refreshConnectionStatuses(afterSaving: entry.id) }
                 throw error
             }
         }
-        await refreshConnectionStatuses(afterSaving: entry.id)
-        modelListErrors[entry.id] = nil
+        for entry in entries {
+            await refreshConnectionStatuses(afterSaving: entry.id)
+            modelListErrors[entry.id] = nil
+        }
         await inspectProviders()
         notice = appText("Ajustes do provedor salvos.", "Provider settings saved.")
     }

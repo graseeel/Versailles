@@ -7,11 +7,12 @@ import VersaillesTestSupport
 @testable import VersaillesRuntime
 
 /// A recognizer session whose transcripts the test sends.
-private final class ScriptedStopSession: SpeechToTextSession, @unchecked Sendable {
+final class ScriptedStopSession: SpeechToTextSession, @unchecked Sendable {
     let transcripts: AsyncThrowingStream<Transcript, Error>
     private let continuation: AsyncThrowingStream<Transcript, Error>.Continuation
     private let lock = NSLock()
     private var cancelled = false
+    private var written = "", writtenTimes: [UInt64]?, unwritten: String?, asked = 0
 
     init() {
         (transcripts, continuation) = AsyncThrowingStream.makeStream(of: Transcript.self)
@@ -19,24 +20,40 @@ private final class ScriptedStopSession: SpeechToTextSession, @unchecked Sendabl
 
     var wasCancelled: Bool { lock.withLock { cancelled } }
 
-    func say(_ text: String) {
+    func say(_ text: String, isFinal: Bool = false, wordTimes: [UInt64]? = nil) {
         let now = Date()
-        continuation.yield(Transcript(id: UUID(), text: text, isFinal: false, locale: "pt-BR", confidence: 0.9,
-                                      startedAt: now, updatedAt: now, providerID: "on-device"))
+        var transcript = Transcript(id: UUID(), text: text, isFinal: isFinal, locale: "pt-BR", confidence: 0.9,
+                                    startedAt: now, updatedAt: now, providerID: "on-device")
+        transcript.wordTimes = wordTimes
+        lock.withLock { (written, writtenTimes) = isFinal ? ("", nil) : (text, wordTimes) }
+        continuation.yield(transcript)
     }
+
+    /// All that was said, of which only a part is written yet.
+    func hears(_ text: String) { lock.withLock { unwritten = text } }
+
+    /// How many times the final text was asked for.
+    var finalsAsked: Int { lock.withLock { asked } }
 
     /// The recognizer fails by itself.
     func die() { continuation.finish(throwing: VersaillesError.providerUnavailable("recognizer")) }
 
     func append(_ chunk: AudioChunk) async throws {}
-    func finishInput() async throws {}
+    func finishInput() async throws {
+        let (text, times) = lock.withLock { () -> (String, [UInt64]?) in
+            asked += 1
+            defer { unwritten = nil }
+            return unwritten.map { ($0, nil) } ?? (written, writtenTimes)
+        }
+        if !text.isEmpty { say(text, isFinal: true, wordTimes: times) }
+    }
     func cancel() async {
         lock.withLock { cancelled = true }
         continuation.finish()
     }
 }
 
-private actor ScriptedOnDeviceRecognizer: OnDeviceSpeechRecognizing {
+actor ScriptedOnDeviceRecognizer: OnDeviceSpeechRecognizing {
     nonisolated let id = ProviderID(rawValue: "on-device")
     nonisolated let kind = ProviderKind.speechToText
     nonisolated let displayName = "On device"
@@ -67,6 +84,16 @@ extension FakeAudioInput {
         let format = AudioFormat(sampleRate: 16_000, channelCount: 1, encoding: .pcmInt16)
         return FakeAudioInput(chunks: [AudioChunk(format: format, data: Data(count: 320), hostTimeNanos: 0)],
                               staysOpen: true)
+    }
+
+    /// Audio goes on, with nothing in it, until what `listener` heard is decided.
+    func goOn(until listener: StopOnlyListener) async {
+        let format = AudioFormat(sampleRate: 16_000, channelCount: 1, encoding: .pcmInt16)
+        #expect(await SignalWait.poll(every: .milliseconds(1)) {
+            guard await listener.isWaitingForTesting else { return true }
+            self.deliver(AudioChunk(format: format, data: Data(count: 320), hostTimeNanos: 0))
+            return false
+        })
     }
 }
 
@@ -145,12 +172,13 @@ struct StopOnlyListenerTests {
         #expect(heard.values.isEmpty, "the words may still go on")
         time.advance(by: StopOnlyListener.unfinishedStopDelay)
         #expect(await eventually { !heard.values.isEmpty })
-        #expect(heard.values == [.answer("pode mandar")])
+        #expect(heard.answers == ["pode mandar"])
         await say(["Versailles, pode mandar", "Versailles, pode mandar, e agora", "Versailles, pode mandar, e agora. Versailles, não"],
                   session, to: listener)
         time.advance(by: StopOnlyListener.unfinishedStopDelay)
         #expect(await eventually { heard.values.count > 1 })
-        #expect(heard.values == [.answer("pode mandar"), .answer("não")])
+        #expect(heard.answers == ["pode mandar", "não"])
+        #expect(heard.values.count == 2)
         await listener.close()
         await reader.value
     }
@@ -171,10 +199,12 @@ struct StopOnlyListenerTests {
         // It waits for the word after "pode": the name was read.
         await time.waitForSleepers()
         time.advance(by: .milliseconds(500))
-        session.say("Versailles, pode mandar")
+        session.say("Versailles, pode mandar", wordTimes: [1, 2, 3, 4])
         #expect(await eventually { time.advance(by: .milliseconds(100)); return !heard.values.isEmpty })
-        #expect(heard.values == [.answer("pode mandar")])
-        #expect(await listener.answerBegan == named)
+        #expect(heard.answers == ["pode mandar"])
+        guard case let .answer(answer)? = heard.values.first else { return }
+        #expect(answer.isByName && answer.wordTimes == [1, 2, 3, 4], "with them the microphone can say who answered")
+        #expect(answer.began == named - StopOnlyListener.recognitionDelay)
         await listener.close()
         await reader.value
     }
@@ -196,7 +226,8 @@ struct StopOnlyListenerTests {
         await say(["Eu falei que o Versa", "Eu falei que o Versailles", "Eu falei que o Versailles pode"], session, to: listener)
         time.advance(by: .seconds(2))
         if answers { #expect(await eventually { !heard.values.isEmpty }) } else { try await Task.sleep(for: .milliseconds(100)) }
-        #expect(heard.values == (answers ? [.answer("pode")] : []))
+        #expect(heard.answers == (answers ? ["pode"] : []))
+        #expect(heard.values.count == heard.answers.count)
         await listener.close()
         await reader.value
     }
@@ -453,7 +484,7 @@ private final class HeardCount: @unchecked Sendable {
     func add() { lock.withLock { count += 1 } }
 }
 
-private final class HeardCommands: @unchecked Sendable {
+final class HeardCommands: @unchecked Sendable {
     private let lock = NSLock()
     private var commands: [ContinuousVoiceCommand] = []
     private var finished = false
@@ -461,5 +492,9 @@ private final class HeardCommands: @unchecked Sendable {
     var ended: Bool { lock.withLock { finished } }
     func end() { lock.withLock { finished = true } }
     var values: [ContinuousVoiceCommand] { lock.withLock { commands } }
+    /// The words of the answers among them.
+    var answers: [String] {
+        values.compactMap { if case let .answer(answer) = $0 { answer.words } else { nil } }
+    }
     func add(_ command: ContinuousVoiceCommand) { lock.withLock { commands.append(command) } }
 }

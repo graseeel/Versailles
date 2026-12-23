@@ -19,6 +19,8 @@ public struct OpenAISpeechConfiguration: Sendable {
     public var ttsSampleRate: Int
     /// Locales advertised by STT sessions created from this configuration.
     public var sttLocales: [String]
+    /// Optional recognition hint (`prompt` field) passed to OpenAI-compatible transcriptions.
+    public var sttPrompt: String?
 
     public init(
         baseURL: URL = URL(string: "https://api.openai.com") ?? URL(fileURLWithPath: "/"),
@@ -28,7 +30,8 @@ public struct OpenAISpeechConfiguration: Sendable {
         defaultVoice: String = "alloy",
         ttsResponseFormat: String = "pcm",
         ttsSampleRate: Int = 24_000,
-        sttLocales: [String] = ["pt-BR", "en-US"]
+        sttLocales: [String] = ["pt-BR", "en-US"],
+        sttPrompt: String? = nil
     ) {
         self.baseURL = baseURL
         self.apiKey = apiKey
@@ -38,10 +41,12 @@ public struct OpenAISpeechConfiguration: Sendable {
         self.ttsResponseFormat = ttsResponseFormat
         self.ttsSampleRate = ttsSampleRate
         self.sttLocales = sttLocales
+        self.sttPrompt = sttPrompt
     }
 
     /// Builds a configuration from a frozen ``ProviderConfig`` plus its secret.
     public init(config: ProviderConfig, apiKey: Secret? = nil) {
+        let prompt = config.options["prompt"]?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.init(
             baseURL: config.baseURL ?? URL(string: "https://api.openai.com") ?? URL(fileURLWithPath: "/"),
             apiKey: apiKey,
@@ -50,7 +55,8 @@ public struct OpenAISpeechConfiguration: Sendable {
             defaultVoice: config.options["voice"] ?? "alloy",
             ttsResponseFormat: config.options["responseFormat"] ?? "pcm",
             ttsSampleRate: Int(config.options["sampleRate"] ?? "") ?? 24_000,
-            sttLocales: config.options["locales"].map { $0.split(separator: ",").map(String.init) } ?? ["pt-BR", "en-US"]
+            sttLocales: config.options["locales"].map { $0.split(separator: ",").map(String.init) } ?? ["pt-BR", "en-US"],
+            sttPrompt: (prompt?.isEmpty == false) ? prompt : nil
         )
     }
 
@@ -219,12 +225,15 @@ public final class OpenAISpeechToTextSession: SpeechToTextSession, @unchecked Se
             throw VersaillesError.invalidInput("No audio to transcribe")
         }
         let boundary = MultipartFormData.makeBoundary()
-        let parts: [MultipartFormData.Part] = [
+        var parts: [MultipartFormData.Part] = [
             MultipartFormData.Part(name: "file", value: wav, filename: "audio.wav", contentType: "audio/wav"),
             MultipartFormData.Part(name: "model", value: Data(configuration.sttModel.utf8)),
             MultipartFormData.Part(name: "language", value: Data(locale.utf8)),
             MultipartFormData.Part(name: "response_format", value: Data("json".utf8)),
         ]
+        if let prompt = configuration.sttPrompt?.trimmingCharacters(in: .whitespacesAndNewlines), !prompt.isEmpty {
+            parts.append(MultipartFormData.Part(name: "prompt", value: Data(prompt.utf8)))
+        }
         var headers = configuration.authorizationHeader()
         headers["Content-Type"] = "multipart/form-data; boundary=\(boundary)"
         let request = HTTPRequest(

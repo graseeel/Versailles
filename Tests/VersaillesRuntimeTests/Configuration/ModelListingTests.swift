@@ -333,7 +333,7 @@ import VersaillesTestSupport
 
     // MARK: - QuebraGalho (OpenAI and Anthropic formats)
 
-    @Test func quebraGalhoOpenAIFormatUsesBearerAndKeepsMediaKinds() async throws {
+    @Test func quebraGalhoOpenAIFormatUsesBearerAndLeavesMediaKindsOut() async throws {
         let body = """
         {"object":"list","data":[
           {"id":"muse-ember-1.1","object":"model","owned_by":"muse","context_length":1048576,"vision":true,"tools":true,"type":"text"},
@@ -344,9 +344,8 @@ import VersaillesTestSupport
         let transport = StubTransport { [self] _ in json(body) }
         let entry = ConfiguredProvider.quebraGalho()
         let models = loaded(try await tester(for: entry, transport: transport).listModels(for: entry))
-        #expect(models.map(\.id) == ["claude-opus-5.5", "muse-ember-1.1", "qg-image-1"])
-        #expect(models[1].contextWindowTokens == 1_048_576)
-        #expect(models[2].kind == "image")
+        #expect(models.map(\.id) == ["claude-opus-5.5", "muse-ember-1.1"])
+        #expect(models.last?.contextWindowTokens == 1_048_576)
         let request = try #require(transport.recordedRequests().first)
         #expect(request.url.absoluteString == "https://api.quebragalho.dev/v1/models")
         #expect(request.headers["Authorization"] == "Bearer test-key-1234567890")

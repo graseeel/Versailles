@@ -65,6 +65,17 @@ struct SpokenArithmeticTests {
         ("10 dividido por 3", "pt-BR", "10 ÷ 3 ≈ 3,3333"), ("quanto é 3 menos 10", "pt-BR", "3 − 10 = −7"),
         ("1.234,56 + 1", "pt-BR", "1.234,56 + 1 = 1.235,56"), ("12x3", "pt-BR", "12 × 3 = 36"),
         ("999999999 vezes 999999999", "pt-BR", "999.999.999 × 999.999.999 = 999.999.998.000.000.001"),
+        ("dois mil e quinhentos dividido por três", "pt-BR", "2.500 ÷ 3 ≈ 833,3333"), ("mil duzentos e trinta mais um", "pt-BR", "1.230 + 1 = 1.231"),
+        ("quanto é cento e vinte vezes dois", "pt-BR", "120 × 2 = 240"), ("2 mil e 500 vezes 2", "pt-BR", "2.500 × 2 = 5.000"),
+        ("cem mil dividido por quatro", "pt-BR", "100.000 ÷ 4 = 25.000"), ("um milhão dividido por 4", "pt-BR", "1.000.000 ÷ 4 = 250.000"),
+        ("um milhão e meio vezes 2", "pt-BR", "1.500.000 × 2 = 3.000.000"), ("dois mil e meio mais 1", "pt-BR", "2.500 + 1 = 2.501"),
+        ("metade de um milhão e meio", "pt-BR", "metade de 1.500.000 = 750.000"), ("a million and a half times 2", "en-US", "1,500,000 × 2 = 3,000,000"),
+        ("cento e um e meio vezes 2", "pt-BR", "101,5 × 2 = 203"), ("dois e meio vezes dois", "pt-BR", "2,5 × 2 = 5"), ("1,5 milhão dividido por 3", "pt-BR", "1.500.000 ÷ 3 = 500.000"),
+        ("two thousand five hundred divided by three", "en-US", "2,500 ÷ 3 ≈ 833.3333"), ("one hundred and one plus nine", "en-US", "101 + 9 = 110"),
+        ("a hundred times twelve", "en-US", "100 × 12 = 1,200"), ("two and a half times 4", "en-US", "2.5 × 4 = 10"),
+        ("metade de 37", "pt-BR", "metade de 37 = 18,5"), ("a metade de mil e cem", "pt-BR", "metade de 1.100 = 550"),
+        ("um terço de 9", "pt-BR", "1/3 de 9 = 3"), ("3/4 de 200", "pt-BR", "3/4 de 200 = 150"), ("o dobro de 18", "pt-BR", "dobro de 18 = 36"),
+        ("half of 37", "en-US", "half of 37 = 18.5"), ("two thirds of 90", "en-US", "2/3 of 90 = 60"),
     ])
     func sums(_ said: String, _ locale: String, _ expected: String) {
         #expect(SpokenArithmetic.answer(said, locale: locale)?.text == expected)
@@ -76,6 +87,37 @@ struct SpokenArithmeticTests {
         "aumenta mais 10", "quanto é 5 reais mais 3 dólares", "clica 2 vezes",
     ])
     func anythingElseIsLeftToTheOthers(_ said: String) {
+        #expect(SpokenArithmetic.answer(said, locale: "pt-BR") == nil)
+    }
+
+    @Test(arguments: [
+        ("Quanto é 10% de 87 reais?", "pt-BR", "10% de R$ 87,00 = R$ 8,70"), ("quanto é 10% de R$ 87", "pt-BR", "10% de R$ 87,00 = R$ 8,70"),
+        ("15% de 200 dólares", "pt-BR", "15% de US$ 200,00 = US$ 30,00"), ("15% of 200 dollars", "en-US", "15% of US$ 200.00 = US$ 30.00"),
+        ("what is $30 plus $12.50", "en-US", "$30.00 + $12.50 = $42.50"), ("três quartos de 2 quilos", "pt-BR", "3/4 de 2 quilos = 1,5 quilo"),
+        ("three quarters of 2 pounds", "en-US", "3/4 of 2 pounds = 1.5 pounds"), ("half of 2 miles", "en-US", "half of 2 miles = 1 mile"),
+        ("metade de 3 kg", "pt-BR", "metade de 3 kg = 1,5 kg"), ("metade de 5kg", "pt-BR", "metade de 5 kg = 2,5 kg"),
+        ("R$ 87 mais R$ 10", "pt-BR", "R$ 87,00 + R$ 10,00 = R$ 97,00"), ("100 reais dividido por 3", "pt-BR", "R$ 100,00 ÷ 3 ≈ R$ 33,33"),
+        ("3 vezes 12,50 reais", "pt-BR", "3 × R$ 12,50 = R$ 37,50"), ("100 reais dividido por 20 reais", "pt-BR", "R$ 100,00 ÷ R$ 20,00 = 5"),
+        ("5 reais menos 8 reais", "pt-BR", "R$ 5,00 − R$ 8,00 = −R$ 3,00"), ("87 reais e 50 centavos vezes 2", "pt-BR", "R$ 87,50 × 2 = R$ 175,00"),
+        ("10% de dois mil e quinhentos reais", "pt-BR", "10% de R$ 2.500,00 = R$ 250,00"), ("20% de 2 milhões de reais", "pt-BR", "20% de R$ 2.000.000,00 = R$ 400.000,00"),
+        ("quanto é 3 litros mais 2 litros", "pt-BR", "3 litros + 2 litros = 5 litros"), ("metade de 7 metros", "pt-BR", "metade de 7 metros = 3,5 metros"),
+        ("quanto é 20% de 50 euros", "pt-BR", "20% de € 50,00 = € 10,00"), ("quanto é um quarto de 12 metros", "pt-BR", "1/4 de 12 metros = 3 metros"),
+    ])
+    func sumsWithUnits(_ said: String, _ locale: String, _ expected: String) {
+        let answer = SpokenArithmetic.answer(said, locale: locale)
+        #expect(answer?.text == expected)
+        #expect(answer?.keys == nil, "a calculator knows no units")
+    }
+
+    @Test("anything in doubt is the model's", arguments: [
+        "quanto é 10 reais em dólares", "quanto é 2 quilos em gramas", "quanto é 2 quilos mais 300 gramas", "quanto é 5 reais mais 3",
+        "quanto é 2 metros vezes 3 metros", "quanto é 10 dividido por 2 reais", "87 reais menos 10%", "100 reais mais 10%", "10% de 87 reais mais 5",
+        "metade de 37 mais 3", "metade de 5 reais em dólares", "metade da turma", "metade de 3 é minha", "um quarto de 12 metros", "um quarto de hotel",
+        "vinte vinte e cinco menos 5", "cinco seis mais 2", "dez cinco vezes 2", "dois mil mil vezes 2", "10% de desconto em 87 reais",
+        "15% de 200 pessoas", "dois reais e cinquenta vezes 2", "0,1% de 1 real", "1/0 de 5", "10% de 5,899 reais", "R$ 5 dólares mais 1 dólar",
+        "três quartos e dois banheiros", "cinco reais", "2 mil", "dois e meio", "1/2 de 2024", "quanto é 1/2 de 2024",
+    ])
+    func doubtsAreLeftToTheModel(_ said: String) {
         #expect(SpokenArithmetic.answer(said, locale: "pt-BR") == nil)
     }
 }
@@ -194,6 +236,13 @@ struct SumRoutingTests {
     func aSumNeedsNoModel(_ said: String) async throws {
         let (steps, calls) = try await route(said, on: RoutingFixtures.snapshot(named: "mail-compose-pt")!)
         #expect(steps == [.control(.answer(PlannerAnswer(text: "50 × 62 = 3.100", readsScreen: false)))])
+        #expect(calls == 0)
+    }
+
+    @Test(arguments: ["Quanto é 10% de 87 reais?", "metade de 37", "três quartos de 2 quilos", "dois mil e quinhentos dividido por três"])
+    func aSumWithUnitsOrInWordsNeedsNoModel(_ said: String) async throws {
+        let (steps, calls) = try await route(said, on: RoutingFixtures.snapshot(named: "mail-compose-pt")!)
+        #expect(steps.count == 1)
         #expect(calls == 0)
     }
 

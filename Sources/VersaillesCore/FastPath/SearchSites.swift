@@ -250,6 +250,85 @@ extension SearchSites {
     }
 }
 
+// MARK: - Said to nobody else
+
+extension SearchSites {
+    private static let searchLeadIns: Set<String> = [
+        "pode", "poderia", "consegue", "voce", "vc", "por", "favor", "me", "can", "could", "you", "please", "e", "agora", "entao", "ai",
+        "ok", "and", "then", "now",
+    ]
+    private static let asking: Set<String> = ["pode", "poderia", "consegue", "can", "could"]
+    /// Verbs of looking for information, which nobody does with their hands.
+    private static let lookUpVerbs: Set<String> = ["pesquisa", "pesquise", "pesquisar", "googla"]
+    private static let web: Set<String> = ["internet", "web"]
+    /// Shops said by name that have no row in the table: the model searches them.
+    private static let shops: [[String]] = [
+        ["casas", "bahia"], ["lojas", "americanas"], ["americanas"], ["olx"], ["shopee"], ["magalu"], ["magazine", "luiza"], ["ebay"], ["etsy"],
+    ]
+    /// "Pesquisa eleitoral", "pesquisa feita na USP", "pesquisa mostra queda no Brasil": the study, not the order. A closed
+    /// class: many things to look for end like an adjective ("pousada", "tutorial", "personal trainer").
+    static func isAStudy(_ text: String) -> Bool {
+        let tokens = LiveSpeechTokens(text).tokens, words = tokens.map(\.word)
+        // A name is no adjective: "pesquisa Toyota Prateada".
+        return words.count > 1 && words[0] == "pesquisa" && studied.contains(words[1]) && text[tokens[1].range].first?.isUppercase != true
+    }
+    private static let studied: Set<String> = [
+        "feita", "realizada", "divulgada", "publicada", "encomendada", "conduzida", "apresentada", "coordenada", "financiada", "patrocinada",
+        "registrada", "baseada", "citada", "aplicada", "aprofundada", "detalhada", "concluida", "dirigida", "desenvolvida", "produzida",
+        "eleitoral", "cientifica", "academica", "clinica", "medica", "historica", "politica", "economica", "estatistica", "nacional",
+        "internacional", "regional", "mundial", "federal", "anual", "mensal", "semanal", "global", "recente", "interna", "externa", "inedita",
+        "qualitativa", "quantitativa", "experimental", "ambiental", "social",
+        "mostra", "mostrou", "aponta", "apontou", "indica", "indicou", "revela", "revelou", "diz", "sugere", "conclui", "concluiu",
+    ]
+    static let days: Set<String> = [
+        "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
+        "january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december",
+    ]
+
+    /// Whether `text` says to search for something and where: "pesquisa receita de pão no Google", "look up flights on Kayak".
+    /// The place is a site of the table, the internet, or, with a verb that only looks things up, any name written as one.
+    /// "Procura a chave na gaveta" has none.
+    static func searchesSomewhere(_ text: String) -> Bool {
+        let places = sitePrepositions.union(["nos", "nas"])
+        let said = LiveSpeechTokens(text).tokens, tokens = Array(said.drop { searchLeadIns.contains($0.word) })
+        // "Pode pesquisar … no Google?" asks for it; "você procura emprego na Amazon?" asks somebody.
+        guard !text.contains("?") || said.dropLast(tokens.count).contains(where: { asking.contains($0.word) }) else { return false }
+        let words = tokens.map(\.word)
+        guard let verb = words.first, words.count > 3 else { return false }
+        let looksUp = verb == "look" && ["up", "for"].contains(words[1])
+        guard looksUp || searchVerbs.contains(verb) && verb != "google" else { return false }
+        // "search Google for bread recipes"
+        if verb == "search", let found = site(at: 1, in: words), words.count > found.count + 2, words[found.count + 1] == "for" { return true }
+        let start = looksUp || queryIntroducers.contains(words[1]) ? 2 : 1
+        let onlyLooksUp = lookUpVerbs.contains(verb) || (["look", "search"].contains(verb) && start == 2)
+        // "Busca o fogão nas Casas Bahia", "busca as crianças no Magazine Luiza": somebody goes there.
+        let picksUp = ["busca", "busque", "buscar"].contains(verb) && ["o", "a", "os", "as"].contains(words[1])
+        for index in words.indices where index >= start && places.contains(words[index]) && index + 1 < words.count {
+            var name = index + 1
+            if ["the", "a", "o"].contains(words[name]), name + 1 < words.count { name += 1 }
+            var end: Int
+            if let found = site(at: name, in: words) {
+                end = name + found.count
+                // "no Google Shopping", "on Google Maps".
+                while index > start, end < words.count, end < name + 3, text[tokens[end].range].first?.isUppercase == true { end += 1 }
+            } else if web.contains(words[name]) {
+                end = name + 1
+            } else if let shop = shops.first(where: { words[name...].starts(with: $0) }), !picksUp {
+                end = name + shop.count
+            } else if onlyLooksUp, index > start, !isAStudy(text), words[index] != "in", words.count - name <= 3, !days.contains(words[name]),
+                      tokens[name...].allSatisfy({ text[$0.range].contains(where: \.isUppercase) }) {
+                end = words.count
+            } else {
+                continue
+            }
+            // What is searched stands on one side of the place only.
+            let after = Array(words[end...])
+            if index > start ? after.isEmpty || querySofteners.contains(after) : !after.isEmpty { return true }
+        }
+        return false
+    }
+}
+
 // MARK: - The words to search
 
 extension SearchSites {

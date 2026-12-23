@@ -36,18 +36,27 @@ public final class NotchOverlay: Overlay {
     private var finishingSession = false
     private var flight: Task<Void, Never>?
     private var motion: DobraMotion? {
-        didSet { if oldValue != nil, motion == nil { dismissed() } }
+        didSet {
+            if oldValue == nil, motion != nil { appeared() }
+            if oldValue != nil, motion == nil { dismissed() }
+        }
     }
-    /// Whether the pill is on screen, and what runs once it left.
+    /// Whether the pill is on screen, and what runs as it comes and once it left.
     public var isPresenting: Bool { motion != nil }
+    public var appeared: () -> Void = {}
     public var dismissed: () -> Void = {}
     /// Told each answer once, whole, when it is on the pill (the test mode's report).
     public var answered: (String) -> Void = { _ in }
     private var lastAnchor: CGPoint?
-    private var state = AgentState.idle
+    private var state = AgentState.idle { didSet { notice = nil } }
+    /// The title of a notice of the app, until another state takes the pill. It gives way to any request.
+    private var notice: String?
     private var detail: String?
     private var controls = PillControls.none
     private var presentedToken: UUID?
+    /// The question on the pill, and the invitation to answer one by voice, which may come before it does.
+    private var presentedQuestion: UUID?
+    private var invitation: (question: UUID, text: String)?
     private var observers: [Task<Void, Never>] = []
     /// The answer on screen, from its first words until it leaves.
     private(set) var answer: AnswerPresentation?
@@ -248,6 +257,8 @@ public final class NotchOverlay: Overlay {
             controls = .confirmation(Redactor.redact(request.summary))
             signals.confirmationHint = nil
             signals.answerWords = nil
+            presentedQuestion = request.id
+            signals.invitation = invitation?.question == request.id ? invitation?.text : nil
             render()
         }
         if let presentation, presentation == presentedToken {
@@ -263,6 +274,12 @@ public final class NotchOverlay: Overlay {
         signals.answerWords = nil
     }
 
+    public func inviteSpokenAnswer(_ text: String?, to question: UUID) async {
+        invitation = text.map { (question, $0) }
+        guard presentedToken != nil, presentedQuestion == question else { return }
+        signals.invitation = text
+    }
+
     /// A question waits for its answer on the pill.
     public var isAsking: Bool { presentedToken != nil }
 
@@ -272,8 +289,10 @@ public final class NotchOverlay: Overlay {
         signals.answerWords = words
     }
 
-    /// The line under the question now (tests).
-    var presentedHint: String? { presentedToken == nil ? nil : signals.answerWords ?? signals.confirmationHint }
+    /// The line under the question now (tests). An invitation is one only when the question leaves room for it.
+    var presentedHint: String? {
+        presentedToken == nil ? nil : signals.answerWords ?? signals.confirmationHint ?? signals.invitation
+    }
 
     private func cancelErrorExpiry() {
         errorExpiry?.cancel()
@@ -356,6 +375,27 @@ public final class NotchOverlay: Overlay {
         motion = DobraMotion(start: CACurrentMediaTime() - 10, fromWidth: width, toWidth: width, opening: false,
                              closing: false, reduced: reduceMotion())
         render()
+    }
+
+    /// Something short from the app itself, with nothing going on: read once, it leaves by itself. False when the place
+    /// is taken.
+    public func showNotice(_ title: String, _ text: String) -> Bool {
+        guard motion == nil, presentedToken == nil else { return false }
+        cancelActionHold()
+        cancelErrorExpiry()
+        state = .idle
+        detail = text
+        controls = .none
+        notice = title
+        render()
+        guard motion != nil else { return false }
+        AccessibilityNotification.Announcement(title + ". " + text).post()
+        errorExpiry = Task { [weak self] in
+            do { try await Task.sleep(for: Self.errorReadableDuration) } catch { return }
+            guard !Task.isCancelled else { return }
+            self?.dismiss()
+        }
+        return true
     }
 
     /// The typing field took over the words on screen (a question waiting for its answer): the pill steps aside at
@@ -523,6 +563,7 @@ public final class NotchOverlay: Overlay {
 
     /// A new request took the place: the answer fades where it is, at once.
     public func answerStepsAside() {
+        if notice != nil, answer == nil { return dismiss() }
         guard let answer else { return }
         answer.stepAside(at: CACurrentMediaTime())
         leave(answer, after: AnswerPresentation.stepAside)
@@ -580,7 +621,7 @@ public final class NotchOverlay: Overlay {
         }
         lastAnchor = layout.anchor
         var desired = detail == nil ? state.pillWidth : max(state.pillWidth, 350)
-        if state == .error || Self.isQuestion(state, detail) {
+        if state == .error || Self.isQuestion(state, detail) || notice != nil {
             desired = DobraLayout.messageWidth(detail ?? "", controls: controls, least: 396 + controls.width)
         }
         if case .confirmation(let summary) = controls {
@@ -596,7 +637,7 @@ public final class NotchOverlay: Overlay {
         if let leavingSize { next.fromHeight = leavingSize.height }
         motion = next
         signals.settled = false
-        let view = DobraPill(state: state, detail: detail, controls: controls, motion: next, signals: signals)
+        let view = DobraPill(state: state, detail: detail, title: notice, controls: controls, motion: next, signals: signals)
         let extra = Self.topExtension
         signals.topExtension = extra
         var bounds = layout.panelFrame(width: max(width, next.fromWidth) + 96, height: 92 + next.fromHeight)

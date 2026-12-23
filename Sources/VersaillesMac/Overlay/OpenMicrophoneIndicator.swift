@@ -168,6 +168,23 @@ public final class OpenMicrophoneIndicator {
         }, in: frame)
     }
 
+    /// The window opened, or came back: under the session's pill or an error that shows now.
+    public func windowOpened(until: ContinuousClock.Instant, total: Int, overlay: NotchOverlay, window: InvocationPanelWindow) {
+        show(until: until, total: total, belowPill: overlay.isPresenting || window.showsFailure, pillHeight: overlay.presentedHeight)
+    }
+
+    /// A pill shows up in its place: out of sight until ``pillDismissed()``, and still open.
+    public func stepAside() {
+        drawing.dismiss()
+        clicks.dismiss()
+    }
+
+    /// The session's pill took its place: goes under it.
+    public func pillAppeared(height: CGFloat) {
+        guard let shown else { return }
+        show(until: shown.until, total: shown.total, belowPill: true, pillHeight: height)
+    }
+
     /// The session's pill left: takes its place.
     public func pillDismissed() {
         guard let shown else { return }
@@ -179,6 +196,9 @@ public final class OpenMicrophoneIndicator {
         drawing.dismiss()
         clicks.dismiss()
     }
+
+    /// Where it is drawn now; nil out of sight (tests).
+    var frameOnScreen: CGRect? { clicks.isVisible ? clicks.frame : nil }
 
     static func frame(in layout: DobraLayout, belowPill: Bool, pillHeight: CGFloat = 56) -> CGRect {
         let size = OpenMicrophonePill.size

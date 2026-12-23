@@ -214,6 +214,11 @@ public enum RiskClassifier {
         "com.apple.diskutility",
     ]
 
+    /// Whether `application` is an installer or one of those tools: what is pressed in it is no ordinary button.
+    static func changesTheSystem(_ application: String?) -> Bool {
+        normalizedBundleIdentifier(application).map { installerBundleIdentifiers.union(systemToolBundleIdentifiers).contains($0) } ?? false
+    }
+
     /// Why an open-application step needs a confirmation even at low risk, or nil.
     ///
     /// Matches the bundle identifier first and falls back to display-name terms when the app is not
@@ -580,8 +585,9 @@ public enum RiskClassifier {
             "send", "enviar", "publish", "publicar", "post", "postar", "reply all", "responder a todos",
             "transmitir", "despachar", "reply", "responder", "comentar", "comment", "tweet", "tuitar",
             // Review item E5.
-            "encaminhar", "forward", "repassar",
-        ]) || ActionVerbs.opens(context.target.element, with: .send) {
+            "encaminhar", "repassar",
+        ]) || containsAny(text, ["forward"]) && !HarmlessClick.onlyMovesForward(context.target.element)
+            || ActionVerbs.opens(context.target.element, with: .send) {
             return (.high, [.send])
         }
 
@@ -593,6 +599,9 @@ public enum RiskClassifier {
             "excluir imediatamente", "remover imediatamente",
             // Emptying and clearing data have no Trash to come back from.
             "esvaziar", "limpar historico", "limpar dados", "apagar historico", "clear data", "clear history",
+            "limpar os dados", "limpar todos os dados", "limpar todo o historico", "clear all data", "clear all history", "clear all browsing data",
+            "apagar dados", "apagar os dados", "apagar todos os dados", "excluir dados", "excluir os dados", "excluir todos os dados",
+            "delete data", "delete all data", "erase data", "erase all data", "erase all content",
             "clear browsing data",
         ]) {
             return (.high, [.permanentDelete])
@@ -649,7 +658,10 @@ public enum RiskClassifier {
             return (.low, [])
         }
 
-        if containsAny(text, closeLabelTerms) || ActionVerbs.opens(context.target.element, with: .close), context.target.element?.subrole != "AXCloseButton" {
+        // "Sair da tela cheia" closes nothing.
+        let leavesOnlyAView = HarmlessClick.onlySwitchesTheView(context.target.element) && !containsAny(text, signOutLabelTerms)
+        if containsAny(text, closeLabelTerms) || ActionVerbs.opens(context.target.element, with: .close), !leavesOnlyAView,
+           context.target.element?.subrole != "AXCloseButton" {
             // Closing a window or a session, or signing out, can lose work or a login. The
             // window's own close button (title bar) keeps its rule: it is the escape that N1 allows (SG-170).
             return (.medium, [.possibleDataLoss])
@@ -673,7 +685,8 @@ public enum RiskClassifier {
             return flows.contains(.sensitiveForm) ? (.high, [.submit]) : (.medium, [.submit])
         }
 
-        if containsAny(text, deleteLabelTerms) || ActionVerbs.opens(context.target.element, with: .delete) {
+        if containsAny(text, deleteLabelTerms) || ActionVerbs.opens(context.target.element, with: .delete)
+            || ActionVerbs.opens(context.target.element, with: .destroy) || PermanentErasure.clears(context.target.element) {
             return (.medium, [.possibleDataLoss])
         }
 

@@ -148,6 +148,8 @@ void versailles_win_ui_pointer_update(void* handle, double x, double y, int mode
 void versailles_win_ui_overlay_confirm(void* handle, const char* request_id_utf8, const char* summary_utf8, const char* risk_utf8, int timeout_seconds);
 // One line under the question on the screen; does nothing without one.
 void versailles_win_ui_overlay_confirm_hint(void* handle, const char* hint_utf8);
+// Invitation under the question saying how to answer by voice; hint takes precedence, NULL/empty clears it.
+void versailles_win_ui_overlay_confirm_invitation(void* handle, const char* invitation_utf8);
 // All of the answer so far; complete, it closes by itself after the time it takes to read.
 void versailles_win_ui_overlay_answer(void* handle, const char* text_utf8, int is_complete);
 void versailles_win_ui_overlay_hide(void* handle);

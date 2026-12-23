@@ -58,6 +58,9 @@ public struct JevDecisionProvider: DecisionProvider, Sendable {
     public var displayName: String { configuration.displayName }
     public var capabilities: Set<Capability> { configuration.capabilities }
     public var limits: DecisionLimits { configuration.limits }
+    public var answerTimeout: Duration? {
+        configuration.baseURL.host?.lowercased() == Configuration.defaultBaseURL.host ? nil : DecisionLimits.slowerAnswerTimeout
+    }
 
     public let configuration: Configuration
     private let transport: any HTTPTransport
@@ -88,7 +91,10 @@ public struct JevDecisionProvider: DecisionProvider, Sendable {
             throw DecisionSupport.networkError(error.localizedDescription, apiKey: configuration.apiKey)
         }
         guard (200..<300).contains(response.statusCode) else {
-            throw DecisionSupport.httpError(status: response.statusCode, body: response.body, apiKey: configuration.apiKey)
+            throw OpenCodeRefusal.explaining(
+                DecisionSupport.httpError(status: response.statusCode, body: response.body, apiKey: configuration.apiKey),
+                from: httpRequest.url
+            )
         }
         let root = try DecisionSupport.parseJSONObject(response.body, providerName: "Jev")
         let answers = try DecisionSupport.decodeAnswers(root: root, questions: request.questions, providerName: "Jev")

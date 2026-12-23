@@ -5,7 +5,7 @@ import Foundation
 
 /// A throwaway AppKit app in a temporary folder, for tests that really launch an app. Its name and bundle
 /// identifier belong to no app of the person (the identifier is drawn at random, the name is checked); it can never become active, so opening it
-/// never takes the person's keyboard; and it quits by itself after a few seconds.
+/// never takes the person's keyboard; and it quits by itself after a minute.
 ///
 /// the test Mac, 20/12/2026: a test opened "Ardia" by name, got his own running Ardia browser (the controller
 /// looks among running apps by name before any folder), and force-quit it by pid. A test ends only a process it
@@ -111,6 +111,7 @@ struct TemporaryApp {
         try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
             .write(to: app.appendingPathComponent("Contents/Info.plist"))
         guard executable else { return }
+        // It quits by itself only for a test that died: on a loaded machine a test takes over 10 s to use it.
         // LaunchServices only tracks real AppKit apps, so build a tiny one that quits by itself. The bundle reads as
         // an ordinary app (the scanner leaves out background-only ones), but the program forbids its own activation:
         // opening it never takes the front or the keyboard from the person.
@@ -120,7 +121,7 @@ struct TemporaryApp {
         int main(void) { @autoreleasepool {
             [NSApplication sharedApplication];
             [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
-            [NSTimer scheduledTimerWithTimeInterval:8 repeats:NO block:^(NSTimer *t) { [NSApp terminate:nil]; }];
+            [NSTimer scheduledTimerWithTimeInterval:60 repeats:NO block:^(NSTimer *t) { [NSApp terminate:nil]; }];
             [NSApp run];
         } return 0; }
         """.write(to: source, atomically: true, encoding: .utf8)

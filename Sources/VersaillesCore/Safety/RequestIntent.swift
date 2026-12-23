@@ -39,6 +39,8 @@ struct RequestIntent {
         case copy
         case paste
         case deleteRecoverably
+        /// "Limpa a foto", "limpa a conversa": only what a control calls clearing, never an "Excluir".
+        case clear
         case deletePermanently
         case install
 
@@ -48,7 +50,7 @@ struct RequestIntent {
             case .pay: return .payOrBuy
             case .closeSurface, .quitApp, .signOut: return .closeOrQuit
             case .copy, .paste: return .copyAndPaste
-            case .deleteRecoverably: return .deleteRecoverably
+            case .deleteRecoverably, .clear: return .deleteRecoverably
             case .deletePermanently: return .deletePermanently
             case .install: return .passwordManagersAndInstallers
             }
@@ -414,7 +416,7 @@ struct RequestIntent {
     /// ("manda pro Beto, mas só amanhã"). Nil when it puts nothing off.
     private static func deferred(by clause: Clause) -> Set<Act>? {
         let messages: Set<Act> = [.send, .forward, .toEveryone]
-        let others: Set<Act> = [.closeSurface, .quitApp, .signOut, .deleteRecoverably, .deletePermanently]
+        let others: Set<Act> = [.closeSurface, .quitApp, .signOut, .deleteRecoverably, .clear, .deletePermanently]
         if RequestTiming.isOnlyLater(clause.tokens) { return messages.union([.pay]).union(others) }
         guard let head = clause.headIndex else { return nil }
         let acts = asked(by: clause).acts
@@ -465,6 +467,7 @@ struct RequestIntent {
                 result.acts.insert(.deletePermanently)
             }
         }
+        if ActionVerbs.clear.contains(head), PermanentErasure.clearsThings(clause.afterHead, verb: head) { result.acts.insert(.clear) }
         if ActionVerbs.copy.contains(head) { result.acts.insert(.copy) }
         if ActionVerbs.paste.contains(head) { result.acts.insert(.paste) }
         if ActionVerbs.install.contains(head) { result.acts.insert(.install) }

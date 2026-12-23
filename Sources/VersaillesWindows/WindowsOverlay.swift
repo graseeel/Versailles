@@ -159,6 +159,10 @@ public final class WindowsUIHost: @unchecked Sendable {
         withHandle { versailles_win_ui_overlay_confirm_hint($0, text) }
     }
 
+    public func overlayConfirmInvitation(_ text: String?) {
+        withHandle { versailles_win_ui_overlay_confirm_invitation($0, text) }
+    }
+
     public func overlayAnswer(_ text: String, isComplete: Bool) {
         withHandle { versailles_win_ui_overlay_answer($0, text, isComplete ? 1 : 0) }
     }
@@ -228,6 +232,9 @@ public final class WindowsOverlay: Overlay, @unchecked Sendable {
     /// through `handleAction`.
     public let onStop: (@Sendable () -> Void)?
     private var confirmations: [String: CheckedContinuation<Bool, Never>] = [:]
+    private var presentedQuestion: Foundation.UUID?
+    private var invitation: (question: Foundation.UUID, text: String)?
+    private var currentHint: String?
 
     public init(host: WindowsUIHost? = nil, headless: Bool = false, onStop: (@Sendable () -> Void)? = nil) {
         self.host = host
@@ -262,6 +269,11 @@ public final class WindowsOverlay: Overlay, @unchecked Sendable {
     public func requestConfirmation(_ request: ConfirmationRequest) async -> Bool {
         let requestID = request.id.uuidString
         let remaining = request.expiresAt.timeIntervalSinceNow
+        let bufferedInvitation = lock.withLock { () -> String? in
+            presentedQuestion = request.id
+            currentHint = nil
+            return invitation?.question == request.id ? invitation?.text : nil
+        }
         if !headless {
             host?.overlayConfirm(
                 requestID: requestID,
@@ -269,6 +281,9 @@ public final class WindowsOverlay: Overlay, @unchecked Sendable {
                 risk: Self.riskLabel(request.risk),
                 timeoutSeconds: max(1, Int(remaining.rounded(.up)))
             )
+            if let bufferedInvitation {
+                host?.overlayConfirmInvitation(bufferedInvitation)
+            }
         }
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
@@ -289,8 +304,31 @@ public final class WindowsOverlay: Overlay, @unchecked Sendable {
     }
 
     public func showConfirmationHint(_ text: String) async {
-        guard lock.withLock({ !confirmations.isEmpty }) else { return }
+        let active = lock.withLock { () -> Bool in
+            guard !confirmations.isEmpty else { return false }
+            currentHint = text
+            return true
+        }
+        guard active else { return }
         host?.overlayConfirmHint(text)
+    }
+
+    public func inviteSpokenAnswer(_ text: String?, to question: Foundation.UUID) async {
+        let apply = lock.withLock { () -> Bool in
+            invitation = text.map { (question, $0) }
+            return presentedQuestion == question
+        }
+        guard apply, !headless else { return }
+        host?.overlayConfirmInvitation(text)
+    }
+
+    /// The line currently under the question (hint takes precedence over invitation).
+    var presentedHint: String? {
+        lock.withLock {
+            guard let question = presentedQuestion else { return nil }
+            if let currentHint, !currentHint.isEmpty { return currentHint }
+            return invitation?.question == question ? invitation?.text : nil
+        }
     }
 
     public func showAnswer(_ text: String, isComplete: Bool) async {
@@ -319,6 +357,11 @@ public final class WindowsOverlay: Overlay, @unchecked Sendable {
     public func resolveConfirmation(id: String, approved: Bool) {
         lock.lock()
         let continuation = confirmations.removeValue(forKey: id)
+        if presentedQuestion?.uuidString == id {
+            presentedQuestion = nil
+            currentHint = nil
+            invitation = nil
+        }
         lock.unlock()
         guard let continuation else { return }
         host?.overlayHide()

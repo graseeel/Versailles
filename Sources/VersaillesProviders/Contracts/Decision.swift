@@ -116,14 +116,25 @@ public struct DecisionLimits: Hashable, Codable, Sendable {
         self.maxQuestions = maxQuestions
         self.contextTokens = contextTokens
     }
+
+    /// Router wait for a decision model that is not TypeSafe's own address. Measured 22/12/2026 on QuebraGalho with
+    /// `jev-1.14` (8 calls, 2,900 tokens): median 914 ms, longest 2,059 ms; TypeSafe took 176 to 227 ms.
+    public static let slowerAnswerTimeout: Duration = .milliseconds(2500)
 }
 
 /// A provider that answers grouped, low-latency decision questions.
 public protocol DecisionProvider: Provider {
     /// Static limits callers should respect when batching questions and evidence.
     var limits: DecisionLimits { get }
+    /// How long the router waits for this provider before the text model takes over. Nil: the router's own limit,
+    /// which was measured on TypeSafe's own address.
+    var answerTimeout: Duration? { get }
     /// Answers one grouped decision request.
     func decide(_ request: DecisionRequest) async throws -> DecisionResponse
     /// Opens or keeps warm the provider connection.
     func warmUp() async
+}
+
+public extension DecisionProvider {
+    var answerTimeout: Duration? { nil }
 }

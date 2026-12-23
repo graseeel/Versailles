@@ -62,7 +62,7 @@ Tudo o que compõe protocolos de plataforma fica no alvo portátil `VersaillesRu
    1. Validação: `Action.validate()`, e cada `@eN` precisa existir no snapshot vigente.
    2. `SafetyGate` decide entre três saídas:
       - **permitir:** segue;
-      - **confirmar:** estado `awaitingConfirmation`; a pílula mostra o resumo redigido e a voz pergunta. A resposta vem por clique físico (no painel) ou por voz ("sim"/"não"). Expirar equivale a "não";
+      - **confirmar:** estado `awaitingConfirmation`; a pílula mostra o resumo redigido e a voz pergunta. A resposta vem por clique físico (no painel) ou por voz ("confirmar"/"cancelar"; o portão diz se basta a palavra, se pede o nome ou o atalho: `VoiceApproval`, `SpokenApproval`). Num pedido feito com o atalho, o microfone abre só para essa resposta e fecha com a pergunta; num pedido digitado, não abre. Expirar equivale a "não";
       - **bloquear:** fala o motivo curto; o turno termina.
    3. `ActionExecutor` executa (estado `acting`). O overlay realça o alvo e mostra o cursor fantasma.
    4. `ActionJournal` registra.

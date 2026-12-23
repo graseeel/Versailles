@@ -25,6 +25,7 @@ struct PermissionRows: View {
                             Text(item.panelName).font(.caption).foregroundStyle(Color.setupAccent)
                         }
                         PermissionHelpText(item: item, asked: model.askedPermissions.contains(item.permission))
+                        if item.permission == .screenRecording { SystemAudioOfferRow(model: model) }
                     }.fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
                     if granted {
@@ -117,7 +118,10 @@ struct VoiceChoices: View {
                isOn: Binding(get: { model.silent }, set: model.mute))
             .accessibilityLabel(appText("Modo silencioso", "Silent mode")).disabled(model.busy)
         if !onboarding {
-            LowerSoundRow(isOn: model.lowersSound, disabled: model.busy, onChange: model.setLowersSound)
+            LowerSoundRow(isOn: model.lowersSound, separatesVoice: model.separatesVoice, disabled: model.busy,
+                          onChange: model.setLowersSound)
+                // The tap may have been refused since the permissions were last read.
+                .onAppear { model.checkSeparation() }
             ReduceNoiseRow(isOn: model.reduceNoise, disabled: model.busy, onChange: model.setReduceNoise)
         }
     }

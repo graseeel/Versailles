@@ -47,6 +47,7 @@ let shared = [
     "VersaillesMac/AppShell/SessionGateEnrichment.swift",
     "VersaillesMac/AppShell/WebPageContext.swift",
     "VersaillesMac/Audio/ListeningVolume.swift",
+    "VersaillesMac/Speech/PersonalWords.swift",
     "VersaillesMac/System/BrowserHistorySites.swift",
 ]
 // Everything else under Sources, folder by folder, so that SwiftPM does not warn about each file.

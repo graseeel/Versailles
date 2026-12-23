@@ -64,7 +64,8 @@ struct HeldAnswerTests {
             let summary = reason == .possibleDataLoss ? "Clicar no botão “Fechar”?" : "Clicar no botão “Enviar”?"
             let evaluation = SafetyEvaluation(
                 verdict: .confirm, risk: reason == .possibleDataLoss ? .medium : .high, reasons: [reason], summary: summary,
-                requiresPhysicalConfirmation: false, voiceConfirmationAllowed: true, sessionRememberAllowed: false)
+                requiresPhysicalConfirmation: false, voiceConfirmationAllowed: true, sessionRememberAllowed: false,
+                voiceApproval: reason == .possibleDataLoss ? .alone : nil)
             return .confirm(
                 request: ConfirmationRequest(id: UUID(), summary: summary, risk: evaluation.risk, step: step,
                                              expiresAt: Date().addingTimeInterval(600)),
@@ -175,6 +176,37 @@ struct HeldAnswerTests {
     /// Ends when the condition holds; only the suite's time limit ends a wait for what never comes.
     private static func until(_ condition: () async -> Bool) async {
         await waitWhile(every: .milliseconds(10)) { await !condition() }
+    }
+
+    @Test("the invitation to answer by voice is for its own question, whichever of the two comes first")
+    func theInvitationFindsItsQuestion() async {
+        let overlay = NotchOverlay(reduceMotion: { true })
+        func question() -> ConfirmationRequest {
+            ConfirmationRequest(id: UUID(), summary: "Enviar?", risk: .medium,
+                                step: ActionStep(id: UUID(), action: .wait(milliseconds: 1), origin: .planner), expiresAt: .distantFuture)
+        }
+        let first = question(), second = question()
+        await overlay.inviteSpokenAnswer("diga", to: first.id)
+        #expect(overlay.presentedHint == nil)
+        var asking = Task { await overlay.requestConfirmation(first) }
+        await Self.until { overlay.isAsking }
+        #expect(overlay.presentedHint == "diga")
+        await overlay.inviteSpokenAnswer(nil, to: first.id)
+        #expect(overlay.presentedHint == nil)
+        await overlay.inviteSpokenAnswer("diga", to: first.id)
+        await overlay.showConfirmationHint("clique")
+        #expect(overlay.presentedHint == "clique")
+        asking.cancel()
+        _ = await asking.value
+        asking = Task { await overlay.requestConfirmation(second) }
+        await Self.until { overlay.isAsking }
+        #expect(overlay.presentedHint == nil, "the one of the question before is not for this one")
+        await overlay.inviteSpokenAnswer("tarde", to: first.id)
+        #expect(overlay.presentedHint == nil)
+        await overlay.inviteSpokenAnswer("diga", to: second.id)
+        #expect(overlay.presentedHint == "diga")
+        asking.cancel()
+        _ = await asking.value
     }
 
     @Test("pressing cancels nothing; the words appear under the question; releasing runs the step", arguments: [false, true])
@@ -341,7 +373,7 @@ struct HeldAnswerTests {
     // MARK: An open conversation
 
     /// The person opened the microphone, asked, and the question is on the screen.
-    private func conversation(_ bench: Bench, playing: Bool = false) async -> (InvocationPanelController, Voice) {
+    private func conversation(_ bench: Bench, playing: Bool = false, measured: MeasuredVoice? = nil) async -> (InvocationPanelController, Voice) {
         let voice = Voice(nil)
         let controller = InvocationPanelController(
             model: InvocationPanelModel(), voice: voice, coordinator: InvocationCoordinatorAdapter(session: bench.session),
@@ -350,7 +382,7 @@ struct HeldAnswerTests {
             present: {}, dismiss: {}, announce: { _ in })
         let fastPath = RoutingServices(registry: ProviderRegistry(), applications: InstalledAppsCatalog(initialApps: [])).fastPath
         controller.configureLiveSpeech(fastPath: fastPath)
-        controller.configureConversation(window: .seconds(600), soundPlaying: { playing }) { _, _ in true }
+        controller.configureConversation(window: .seconds(600), soundPlaying: { playing }, isRequest: { _, _ in true }, measure: { _ in measured })
         controller.open(mode: .voiceOnly)
         await Self.until { await voice.starts == 1 }
         voice.hear("fecha o documento por favor e avisa", final: true)
@@ -358,12 +390,14 @@ struct HeldAnswerTests {
         return (controller, voice)
     }
 
-    @Test("in a conversation, the act said in silence answers, and is never a command of its own", arguments: [
-        ("pode fechar", false, 1), ("sim", false, 1), ("pode fechar", true, 0),
+    @Test("in a conversation, the button's word or the act said in silence answers, a yes alone does not, and none is a command", arguments: [
+        ("pode fechar", false, nil as MeasuredVoice?, 1), ("confirmar", false, nil, 1), ("sim", false, nil, 0),
+        ("pode fechar", true, nil, 0), ("confirmar", true, nil, 0), ("confirmar", true, .room, 1), ("confirm", true, .silence, 1),
+        ("sim", true, .room, 0),
     ])
-    func answeringInAConversation(words: String, playing: Bool, steps: Int) async {
+    func answeringInAConversation(words: String, playing: Bool, measured: MeasuredVoice?, steps: Int) async {
         let bench = await Bench(.possibleDataLoss, playing: playing, asks: false)
-        let (controller, voice) = await conversation(bench, playing: playing)
+        let (controller, voice) = await conversation(bench, playing: playing, measured: measured)
         #expect(bench.overlay.isAsking)
         voice.hear(words)
         // Longer than a pause: a command said here would be waiting for the question's end by now.

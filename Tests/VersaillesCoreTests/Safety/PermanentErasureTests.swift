@@ -50,6 +50,105 @@ struct PermanentErasureTests {
         #expect(try evaluate("click @e1", label, in: app, request: "resume a página", asks: []).verdict == .confirm)
     }
 
+    @Test("other verbs that delete ask, unless the person asked for it", arguments: [
+        ("Eliminar", "elimina essa nota"), ("Eliminar mensagem", "elimina essa mensagem"), ("Elimine os arquivos", "elimina os arquivos"),
+        ("Limpar tudo", "limpa tudo"), ("Limpar todas", "limpa todas as notificações"), ("Limpar conversa", "limpa a conversa"),
+        ("Limpar lista", "limpa a lista"), ("Zerar tudo", "zera tudo"), ("Clear All", "clear all"), ("Clear chat", "clear the chat"),
+        ("Clear all messages", "clear all messages"), ("Clear downloads", "clear the downloads"),
+    ])
+    func otherVerbs(_ label: String, _ request: String) throws {
+        for role in [ElementRole.button, .menuItem, .link] {
+            for asked in ["resume a página", "summarize this page", "não " + request] {
+                let result = try evaluate("click @e1", label, in: Self.other, role: role, request: asked, asks: Set(ConfirmationCategory.allCases))
+                #expect(result.verdict == .confirm && result.reasons.contains(.possibleDataLoss), "\(label), \(asked)")
+            }
+            #expect(try evaluate("click @e1", label, in: Self.other, role: role, request: "resume a página").verdict == .confirm, "\(label)")
+            for asked in [request, "clica em " + label] {
+                #expect(try evaluate("click @e1", label, in: Self.other, role: role, request: asked).verdict == .allow, "\(label), \(asked)")
+            }
+        }
+    }
+
+    @Test("asking to clear something allows no button that deletes it", arguments: [
+        ("limpa a foto", "Excluir foto"), ("limpa esse documento", "Excluir"), ("limpa a planilha", "Apagar planilha"),
+        ("limpa todas as abas", "Excluir e-mail"), ("clear the table", "Delete table"), ("clear the chat", "Delete chat"),
+    ])
+    func clearingIsNotDeleting(_ request: String, _ label: String) throws {
+        #expect(try evaluate("click @e1", label, in: Self.other, request: request).verdict == .confirm)
+        #expect(try evaluate("click @e1", label, in: Self.other, request: "apaga isso").verdict == .allow)
+    }
+
+    @Test("what is cleared decides, not the words beside it", arguments: [
+        ("Limpar caixa de entrada", "limpa a caixa de entrada"), ("Limpar mensagens de texto", "limpa as mensagens de texto"),
+        ("Clear all text messages", "clear all text messages"), ("Clear all screen recordings", "clear all recordings"),
+        ("Limpar carrinho", "limpa o carrinho"), ("Clear drafts", "clear the drafts"), ("Sim, eliminar", "elimina essa nota"),
+        ("Yes, clear all", "clear all"), ("Sim, limpar tudo", "limpa tudo"),
+    ])
+    func whatIsCleared(_ label: String, _ request: String) throws {
+        #expect(try evaluate("click @e1", label, in: Self.other, request: "resume a página").verdict == .confirm)
+        #expect(try evaluate("click @e1", label, in: Self.other, request: request).verdict == .allow)
+    }
+
+    @Test("a page draws its buttons as links", arguments: ["Wipe", "Wipe data", "Purge cache", "Destroy", "Destruir tudo"])
+    func asALink(_ label: String) throws {
+        #expect(try evaluate("click @e1", label, in: Self.safari, role: .link, request: "resume a página").verdict == .confirm)
+    }
+
+    @Test("a song or a film is no command to erase", arguments: ["Destroy Boys", "Wipe Out", "Purge (filme)"])
+    func aNameLikeACommand(_ label: String) throws {
+        #expect(try evaluate("click @e1", label, in: Self.other, request: "clica em " + label).verdict == .allow)
+        let result = try evaluate("click @e1", label, in: Self.other, request: "resume a página")
+        #expect(result.verdict == .confirm && !result.reasons.contains(.permanentDelete))
+    }
+
+    @Test("a card taken out is not erased", arguments: [("Remover cartão SD", "remove o cartão SD"), ("Remove SD card", "remove the SD card")])
+    func takingACardOut(_ label: String, _ request: String) throws {
+        #expect(try evaluate("click @e1", label, in: Self.other, request: request).verdict == .allow)
+    }
+
+    @Test("what they erase for good asks, asked for or not", arguments: [
+        "Limpar o histórico", "Limpar todo o histórico", "Clear browsing history", "Clear search history", "Yes, wipe", "Sim, destruir",
+        "Format SD card",
+        "Wipe", "Wipe Device", "Purge", "Purge now", "Shred", "Destroy", "Destroy server", "Destruir", "Limpar lixeira", "Limpar todos os dados",
+        "Clear all data", "Eliminar conta", "Eliminar permanentemente", "Eliminar projeto", "Esvaziar", "Formatar cartão SD",
+    ])
+    func otherVerbsForGood(_ label: String) throws {
+        for request in [label, "clica em " + label, "resume a página"] {
+            let result = try evaluate("click @e1", label, in: Self.other, request: request)
+            #expect(result.verdict == .confirm && result.reasons.contains(.permanentDelete), "\(label), \(request)")
+        }
+    }
+
+    @Test("\"Formatar\" and \"Limpar\" alone say it with the dialog they are in", arguments: [
+        ("Formatar", "Formatar o pendrive?"), ("Format", "Format this drive?"), ("Limpar", "Todas as notas serão eliminadas para sempre."),
+    ])
+    func byTheDialog(_ label: String, _ dialog: String) throws {
+        let button = ScreenElement(id: ElementID(rawValue: "e1"), role: .button, rawRole: "AXButton", title: label,
+                                   frame: Rect(x: 10, y: 10, width: 200, height: 30), isEnabled: true, actions: ["AXPress"], app: Self.other)
+        var target = TargetContext(app: Self.other, windowTitle: nil, element: button)
+        target.dialogText = dialog
+        let result = SafetyGate().evaluate(
+            step: ActionStep(id: UUID(), action: try #require(Action(line: "click @e1")), origin: .planner),
+            context: SafetyContext(target: target, now: Date()), taint: .clean, asksBefore: defaults, requestText: "clica em " + label)
+        #expect(result.verdict == .confirm && result.reasons.contains(.permanentDelete))
+    }
+
+    @Test("emptying a search, a filter, a style or a field asks nothing", arguments: [
+        "Limpar", "Clear", "Limpar busca", "Limpar pesquisa", "Clear search", "Limpar filtros", "Limpar todos os filtros", "Clear all filters",
+        "Limpar formatação", "Limpar toda a formatação", "Clear formatting", "Clear all formatting", "Limpar campo", "Clear field",
+        "Limpar seleção", "Clear selection", "Limpar formulário", "Limpar texto", "Formatar", "Format", "Formatar texto", "Format text",
+        "Formatar célula", "Formatar documento", "Format as table", "Limpeza", "Clear Lake", "Filtros", "Limpar estilos da lista",
+        "Limpar campo mensagem", "Limpar filtro de mensagens", "Clear message filter", "Clear notes search", "Limpar lista de busca",
+        "Clear all filters and sorts", "Limpar caixa de texto", "Sim, limpar busca",
+    ])
+    func onlyTidyingUp(_ label: String) throws {
+        for role in [ElementRole.button, .menuItem, .link] {
+            for request in ["resume a página", "deixa o texto limpo"] {
+                #expect(try evaluate("click @e1", label, in: Self.other, role: role, request: request).verdict == .allow, "\(label)")
+            }
+        }
+    }
+
     @Test("a row, a Return and a Space on the same control ask too", arguments: [
         ("click @e1", ElementRole.row), ("click @e1", .cell), ("click @e1", .link), ("press space", .row), ("press space", .button),
         ("press return", .button), ("press return", .row),

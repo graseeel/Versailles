@@ -18,8 +18,12 @@ public final class AppleSpeechProvider: SpeechToTextProvider, SpeechPrewarming, 
     /// Backwards-compatible alias for `id.rawValue`.
     public var rawID: String { id.rawValue }
     public let supportedLocaleIdentifiers: [String]
+    private let personalWords: @Sendable () -> PersonalWords
 
-    public init(id: ProviderID = ProviderID(rawValue: "apple-speech"), displayName: String = "Apple Speech (on-device)") {
+    /// `personalWords`: read when each listening starts.
+    public init(id: ProviderID = ProviderID(rawValue: "apple-speech"), displayName: String = "Apple Speech (on-device)",
+                personalWords: @escaping @Sendable () -> PersonalWords = { .load() }) {
+        self.personalWords = personalWords
         self.id = id
         self.displayName = displayName
         self.supportedLocaleIdentifiers = AppleSpeechLocales.supported
@@ -43,7 +47,8 @@ public final class AppleSpeechProvider: SpeechToTextProvider, SpeechPrewarming, 
         guard #available(macOS 26, *) else {
             throw VersaillesError.unsupported("AppleSpeechProvider requires macOS 26")
         }
-        return try await AppleSpeechSession(locale: normalized, format: format, providerRawID: rawID)
+        return try await AppleSpeechSession(locale: normalized, format: format, providerRawID: rawID,
+                                            contextualStrings: personalWords().words)
     }
 
     /// Loads the system recognizer's assets ahead of the first audio. The analyzer built here is
@@ -167,16 +172,46 @@ extension AppleSpeechProvider {
 struct AppleTranscriptAccumulator: Sendable {
     private var finalized = ""
     private var volatile = ""
+    /// The words of the same two parts, in seconds from the start of the utterance.
+    private var finalizedWords: [Range<Double>] = []
+    private var volatileWords: [Range<Double>] = []
+
+    /// When each word of ``current`` starts, and then when the last one ends.
+    var wordMarks: [Double] {
+        let words = finalizedWords + volatileWords
+        return words.map(\.lowerBound) + (words.last.map { [$0.upperBound] } ?? [])
+    }
 
     /// The whole utterance so far after `text` (one result's range) arrives.
-    mutating func ingest(_ text: String, isFinal: Bool) -> String {
+    mutating func ingest(_ text: String, isFinal: Bool, words: [Range<Double>] = []) -> String {
         if isFinal {
             finalized = Self.join(finalized, text)
+            finalizedWords += words
             volatile = ""
+            volatileWords = []
         } else {
             volatile = text
+            volatileWords = words
         }
         return current
+    }
+
+    /// Seconds a word is taken to last at most: these, and as many more for each letter. Measured with voices whose pauses
+    /// were known: "no" took 0.4, "confirmar" 0.8 and "Versailles" 0.9.
+    private static let shortestWord = 0.2
+    private static let letter = 0.08
+
+    /// When a word was said, from the range the transcriber gives it. The range begins where the word before ended, with
+    /// the pause between them, so its end is what can be trusted: taken as it is, a pause before "não" would seem to come
+    /// after it. With a mark after the word the silence that made the mark is in the range too, and a volatile result has
+    /// one range for all its words: of those only the start is known. Nil for a mark alone, which is no word.
+    static func word(_ text: String, from start: Double, to end: Double) -> Range<Double>? {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let letters = text.count { $0.isLetter || $0.isNumber }
+        guard start.isFinite, end.isFinite, letters > 0 else { return nil }
+        let end = max(start, end)
+        if text.last?.isPunctuation == true || text.contains(where: \.isWhitespace) { return start..<end }
+        return max(start, end - shortestWord - Double(letters) * letter)..<end
     }
 
     /// Finalized text plus the volatile range, trimmed.
@@ -187,6 +222,8 @@ struct AppleTranscriptAccumulator: Sendable {
     mutating func reset() {
         finalized = ""
         volatile = ""
+        finalizedWords = []
+        volatileWords = []
     }
 
     private static func join(_ head: String, _ tail: String) -> String {

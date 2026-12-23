@@ -39,7 +39,7 @@ public final class ShellWindow: NSObject, NSWindowDelegate {
     public let window: NSWindow
     private let model: ShellModel
     private let onboarding: Bool
-    private let scene = SetupPresentation()
+    let scene = SetupPresentation()
     private var transition: Task<Void, Never>?
 
     public init(model: ShellModel, onboarding: Bool) {
@@ -63,16 +63,24 @@ public final class ShellWindow: NSObject, NSWindowDelegate {
         window.isReleasedWhenClosed = false
         window.hasShadow = true
         // Narrower, the names of the tabs would be cut.
-        if !onboarding { window.contentMinSize = NSSize(width: 800, height: 445) }
+        if !onboarding { window.contentMinSize = NSSize(width: 864, height: 445) }
         window.center()
         (window as? SetupWindow)?.escape = { [weak self] in
             guard let self else { return }
             if scene.providers.isEditing {
                 scene.providers.custom = nil
                 scene.providers.editing = nil
+            } else if let clear = scene.clearDraft {
+                clear()
             } else { dismiss() }
         }
         (window as? SetupWindow)?.optionChanged = { [weak scene] in scene?.optionDown = $0 }
+    }
+
+    /// The version and its updates.
+    public func showGeneral() {
+        scene.tab = .general
+        show()
     }
 
     public func show(animate: Bool = false) {

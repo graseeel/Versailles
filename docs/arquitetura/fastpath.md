@@ -262,10 +262,12 @@ O FastPath decide localmente só o que é **certo**. Todo o resto escala exatame
 | App não resolvível localmente (app não instalado) | `decision` | O provedor/planejador resolve o nome; o FastPath não inventa. |
 | Site pedido como site, sem endereço conhecido ("abre o site do banco") | `planner` | O planejador resolve o endereço a partir da tela; o FastPath não inventa. |
 | Objetivo aberto ("organiza minha caixa de entrada", "resume esta matéria") | `planner` | É geração/plano, não comando. |
-| Pergunta/conversa dirigida ao agente ("que horas são?", "conta uma piada") | `planner` | Resposta em linguagem natural é do gerador (que pode responder sem agir). |
+| Pergunta/conversa dirigida ao agente ("conta uma piada") | `planner` | Resposta em linguagem natural é do gerador (que pode responder sem agir). |
 | Fala claramente para terceiros, TV, citação | `ignore` | §1.3. Nenhuma rede. |
 | Fragmento trivial em sessão ("um", "é", "hmm") | `ignore` | Custo zero, sessão continua (§1.2). |
 | Digitar texto livre longo / compor mensagem | `planner` | `type "…"` local só vale para texto curto ditado literalmente (§3.4). |
+
+**Contas, horas e data** não vão ao modelo. A gramática continua mandando essas frases para `planner`, e o roteador responde antes de chamar alguém: `SpokenArithmetic` (contas) e `SpokenClock` (horas e data, aqui ou em uma cidade ou país). O pedido inteiro tem de ser a pergunta. Cidades vêm dos fusos do sistema (`VVV`, no idioma do pedido e em inglês) e países do `zone.tab`, só quando todos os fusos do país mostram a mesma hora. Lugar desconhecido, nome que vale para duas horas diferentes ou país com várias seguem para o modelo.
 
 **Uma chamada, nunca duas no mesmo turno pela decisão:** quando o FastPath escala para `decision`, o ciclo monta **uma** requisição agrupada (triagem + injeção + escolha do alvo, mesmo assunto, `contratos.md` §5) — a regra medida na latência: 178 ms agrupado vs ~900 ms sequencial, com a mesma acurácia. Se nem a decisão fechar o alvo, o turno vai ao planejador com o contexto já resolvido.
 

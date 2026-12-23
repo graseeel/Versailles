@@ -148,11 +148,10 @@ struct CommonActionsWithoutConfirmationTests {
             #expect(typed.verdict == .confirm)
             #expect(typed.reasons.contains(.send))
         }
-        // Screen text in the prompt: a high-risk send needs the physical click, never a spoken yes.
+        // Screen text in the prompt alone leaves the voice, which approves what is sent.
         let tainted = gate.evaluate(step: try step("click @eSend"),
                                     context: context(app: messages, element: send, flows: [.messaging]), taint: screenTaint)
-        #expect(tainted.requiresPhysicalConfirmation)
-        #expect(!tainted.voiceConfirmationAllowed)
+        #expect(tainted.voiceApproval == .alone)
     }
 
     @Test func postingAndCommentingStillAsk() throws {

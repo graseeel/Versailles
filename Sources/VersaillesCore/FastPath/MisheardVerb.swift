@@ -19,7 +19,7 @@ enum MisheardVerb {
               decision.reason == .noMatch || decision.reason == .notAddressed,
               transcript.origin != .typed, !transcript.text.contains("?") else { return decision }
         // A loudspeaker may have said it: only what is said clearly counts.
-        guard transcript.origin.isDeliberate || (transcript.conversation != .playing && transcript.soundWhileSaid != true)
+        guard transcript.origin.isDeliberate || !transcript.mayBeTheLoudspeaker
         else { return decision }
         let words = words()
         guard (3...8).contains(words.count), let heard = words.first, mayBeMisheard(heard) else { return decision }

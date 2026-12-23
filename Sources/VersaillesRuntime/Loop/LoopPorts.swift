@@ -164,9 +164,11 @@ public struct RoutingContext: Sendable {
     /// steps after it the loop kept). Written by the loop from the parser's own words, never from screen or
     /// request text; nil on every ordinary round.
     public var plannerNote: String? = nil
-    /// The canonical line of the last scroll of an earlier turn, only while `ScrollFollowUp.window` has not
-    /// passed since it ran: "mais", "more" then scroll again. Nil otherwise, and on every round after the first.
-    public var recentScrollLine: String? = nil
+    /// The line of the last request of an earlier turn, only while `RecentRequest.window` has not passed since it ran:
+    /// "mais", "de novo" then do it again. Nil otherwise, and on every round after the first.
+    public var recentRequestLine: String? = nil
+    /// Where the media is, in seconds, when that is better known than by the bar in `snapshot` (`RecentRequest`).
+    public var mediaPosition: Int? = nil
     /// Whether another process is sending sound out, read for a play or pause only; nil when not asked or unknown.
     public var audioPlaying: Bool? = nil
     /// The speech a partial belongs to, however many requests are said in it: paid drafts are counted by it. Nil when
@@ -617,12 +619,14 @@ public protocol StopOnlyListening: Sendable {
     func open(locale: String) async -> AsyncStream<ContinuousVoiceCommand>
     /// The same, saying what runs meanwhile. By default nothing changes.
     func open(locale: String, during activity: StopListeningActivity) async -> AsyncStream<ContinuousVoiceCommand>
+    /// A question waits on the screen: until this is nil again, an answer counts without the name before it.
+    func expectAnswer(_ question: ExpectedAnswer?) async
     /// Whether it really hears now. False when the microphone or the recognizer could not open.
     var isListening: Bool { get async }
-    /// When the name before the last answer was first heard; nil when it is not known.
-    var answerBegan: ContinuousClock.Instant? { get async }
     /// Closes the microphone and ends the stream. Idempotent, also while `open` is still under way.
     func close() async
+    /// The same, with somebody else about to listen: the microphone may go on for them, for a moment. By default it closes.
+    func close(leavingItFor next: MicrophoneHandover) async
 }
 
 /// What runs while the stop-only microphone is open.
@@ -631,10 +635,41 @@ public enum StopListeningActivity: Hashable, Sendable {
     case scroll
     /// A request: only a stop, and only when it is one, because giving up a request in the middle costs more.
     case request
+    /// Nothing but a question: the microphone is open for its answer. It hears what `request` does.
+    case question
+}
+
+/// The question on the screen, for the microphone that hears its answer.
+public struct ExpectedAnswer: Hashable, Sendable {
+    /// What the assistant reads out while the question waits; nil when it says nothing.
+    public var aloud: String?
+
+    public init(aloud: String? = nil) { self.aloud = aloud }
+}
+
+/// An answer to the question on the screen, as the stop-only microphone heard it.
+public struct SpokenAnswer: Hashable, Sendable {
+    /// Without the name.
+    public var words: String
+    /// Said after the assistant's name.
+    public var isByName: Bool
+    /// The earliest it may have begun, the name included.
+    public var began: ContinuousClock.Instant
+    /// When each of its words was said, the name included, and when the last one ended (`Transcript.wordTimes`); nil when the recognizer does not say.
+    public var wordTimes: [UInt64]?
+
+    public init(words: String, isByName: Bool, began: ContinuousClock.Instant, wordTimes: [UInt64]? = nil) {
+        self.words = words
+        self.isByName = isByName
+        self.began = began
+        self.wordTimes = wordTimes
+    }
 }
 
 extension StopOnlyListening {
-    public var answerBegan: ContinuousClock.Instant? { get async { nil } }
+    public func expectAnswer(_ question: ExpectedAnswer?) async {}
+
+    public func close(leavingItFor next: MicrophoneHandover) async { await close() }
 
     public func open(locale: String, during activity: StopListeningActivity) async -> AsyncStream<ContinuousVoiceCommand> {
         await open(locale: locale)

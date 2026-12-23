@@ -129,7 +129,7 @@ else
 fi
 
 # 3. Assemble the .app bundle. LSMinimumSystemVersion matches Package.swift
-#    (.macOS(.v14)); the two usage descriptions match main.swift exactly.
+#    (.macOS(.v14)); the usage descriptions have the same keys as main.swift.
 echo "[package-app] Assembling $APP_DEST..."
 rm -rf "$APP_DEST"
 mkdir -p "$APP_DEST/Contents/MacOS"
@@ -193,6 +193,8 @@ cat > "$APP_DEST/Contents/Info.plist" <<'PLIST'
     <string>14.0</string>
     <key>LSUIElement</key>
     <true/>
+    <key>NSAudioCaptureUsageDescription</key>
+    <string>Versailles uses the sound your Mac is playing only to tell your voice from the music. Nothing is saved to a file.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>To hear your commands when you start listening.</string>
     <key>NSSpeechRecognitionUsageDescription</key>
@@ -209,13 +211,15 @@ if [ -n "${VERSAILLES_REPORT_URL:-}" ]; then
     plutil -insert VersaillesReportURL -string "$VERSAILLES_REPORT_URL" "$APP_DEST/Contents/Info.plist"
 fi
 
-# macOS shows these two sentences in the permission requests, in the person's language.
+# macOS shows these sentences in the permission requests, in the person's language.
 mkdir -p "$APP_DEST/Contents/Resources/en.lproj" "$APP_DEST/Contents/Resources/pt-BR.lproj"
 cat > "$APP_DEST/Contents/Resources/en.lproj/InfoPlist.strings" <<'STRINGS'
+"NSAudioCaptureUsageDescription" = "Versailles uses the sound your Mac is playing only to tell your voice from the music. Nothing is saved to a file.";
 "NSMicrophoneUsageDescription" = "To hear your commands when you start listening.";
 "NSSpeechRecognitionUsageDescription" = "To transcribe voice commands for Versailles.";
 STRINGS
 cat > "$APP_DEST/Contents/Resources/pt-BR.lproj/InfoPlist.strings" <<'STRINGS'
+"NSAudioCaptureUsageDescription" = "O Versailles usa o som que o Mac está tocando só para separar a sua voz da música. Nada é gravado em arquivo.";
 "NSMicrophoneUsageDescription" = "Ouvir seus comandos quando você ativa a escuta.";
 "NSSpeechRecognitionUsageDescription" = "Transcrever comandos de voz para o Versailles.";
 STRINGS

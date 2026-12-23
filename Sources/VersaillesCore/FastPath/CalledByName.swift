@@ -349,7 +349,7 @@ public enum CalledByName {
             "lembrar", "criar", "ligar", "desligar", "ativar", "desativar", "reiniciar", "organizar", "resumir", "contar",
             "arrastar", "procurar", "falar", "repetir", "achar", "encontrar", "pesquisar", "buscar", "tocar", "colocar",
             "botar", "entrar", "acessar", "mostrar", "pular", "pausar", "despausar", "continuar", "parar", "cancelar",
-            "apagar", "excluir", "deletar", "remover", "arquivar", "mover", "renomear", "traduzir", "corrigir", "marcar",
+            "apagar", "excluir", "eliminar", "deletar", "remover", "arquivar", "mover", "renomear", "traduzir", "corrigir", "marcar",
             "desmarcar", "agendar", "adicionar", "anotar", "ajudar", "explicar", "verificar", "checar", "calcular",
             "converter", "comparar", "comprar", "pagar", "reservar", "publicar", "postar", "comentar", "compartilhar",
             "anexar", "trocar", "mudar", "passar", "deixar", "esperar", "olhar", "virar", "conectar", "desconectar",

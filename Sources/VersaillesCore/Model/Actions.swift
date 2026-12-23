@@ -517,6 +517,9 @@ public struct ActionStep: Hashable, Codable, Sendable {
     /// For typing into a one-line field the person named: the new text takes the place of what the field holds. Set by the
     /// router from the person's own words, never decoded, as above.
     public var replacesFieldText: Bool = false
+    /// The local grammar read a request about the media in the person's words ("tela cheia", "avança 10 segundos") and found
+    /// the player's own control for it. Set by the router, never decoded, as above: a model cannot grant it.
+    public var movesThePlayer: Bool = false
 
     private enum CodingKeys: String, CodingKey {
         case id, action, rationale, risk, origin, provenance

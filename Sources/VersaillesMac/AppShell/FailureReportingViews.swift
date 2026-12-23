@@ -170,34 +170,37 @@ struct FailureReportView: View {
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12))
             }
-            HStack {
-                Text(status).font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                Button(words.text("Copiar relatório", "Copy report")) {
-                    guard let report else { return }
-                    NSPasteboard.general.clearContents()
-                    status = NSPasteboard.general.setString(report.preview(), forType: .string)
-                        ? words.text("Copiado.", "Copied.") : words.error
-                }.buttonStyle(SetupButtonStyle())
-                if let sender {
-                    Button(words.text("Enviar", "Send")) {
-                        guard let report, !sending else { return }
-                        sending = true
-                        status = words.text("Enviando…", "Sending…")
-                        Task {
-                            defer { sending = false }
-                            do {
-                                let receipt = try await sender.send(report)
-                                status = FailureReportStrings.sentConfirmation() + " " + receipt.reference
-                            } catch { status = FailureReportStrings.sendFailure() }
-                        }
-                    }.buttonStyle(SetupButtonStyle(prominent: true))
-                } else {
+            VStack(alignment: .leading, spacing: 8) {
+                if !status.isEmpty {
+                    Text(status).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                HStack {
+                    Spacer()
+                    Button(words.text("Copiar relatório", "Copy report")) {
+                        guard let report else { return }
+                        NSPasteboard.general.clearContents()
+                        status = NSPasteboard.general.setString(report.preview(), forType: .string)
+                            ? words.text("Copiado.", "Copied.") : words.error
+                    }.buttonStyle(SetupButtonStyle())
                     Button(words.text("Salvar como arquivo…", "Save as file…")) {
                         if let report { save(report) }
                     }.buttonStyle(SetupButtonStyle())
-                }
-            }.disabled(report == nil || model.busy || (draft.includeLog && loadedRevision != model.revision))
+                    if let sender {
+                        Button(words.text("Enviar", "Send")) {
+                            guard let report, !sending else { return }
+                            sending = true
+                            status = words.text("Enviando…", "Sending…")
+                            Task {
+                                defer { sending = false }
+                                do {
+                                    let receipt = try await sender.send(report)
+                                    status = FailureReportStrings.sentConfirmation() + " " + receipt.reference
+                                } catch { status = FailureReportStrings.sendFailure(error) }
+                            }
+                        }.buttonStyle(SetupButtonStyle(prominent: true))
+                    }
+                }.disabled(report == nil || model.busy || (draft.includeLog && loadedRevision != model.revision))
+            }
         }
         .disabled(sending)
         .padding(24).frame(minWidth: 620, minHeight: 480)

@@ -89,8 +89,8 @@ public struct CommandGrammar: Sendable {
         }
         // "desce", "sobe um pouco": a short scroll said alone.
         if let action = shortScrollAction(joined: joined) { return .local([action]) }
-        // "mais", "more" right after a scroll: the same scroll again.
-        if Self.moreScrollPhrases.contains(joined), let last = lastActionLine, last.hasPrefix("scroll "),
+        // "mais", "de novo" right after a scroll: the same scroll again.
+        if FollowUpRequest.repeats(words), let last = lastActionLine, last.hasPrefix("scroll "),
            let action = Action(line: last) {
             return .local([action])
         }
@@ -233,12 +233,6 @@ public struct CommandGrammar: Sendable {
         case scroll(Action)
         case otherClause
     }
-
-    /// Words that repeat the scroll just made.
-    static let moreScrollPhrases: Set<String> = [
-        "mais", "mais um pouco", "um pouco mais", "mais um pouquinho", "more", "a bit more", "a little more",
-        "some more", "little more",
-    ]
 
     private func shortScrollAction(joined: String) -> Action? {
         let down: Set<String> = ["desce", "desce mais", "desce um pouco", "desce mais um pouco", "desce um pouquinho"]

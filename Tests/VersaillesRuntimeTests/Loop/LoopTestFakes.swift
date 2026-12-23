@@ -590,6 +590,9 @@ actor LoopFakeOverlay: Overlay {
 
     func showConfirmationHint(_ text: String) async { hints.append(text) }
 
+    private(set) var invitations: [(text: String?, question: UUID)] = []
+    func inviteSpokenAnswer(_ text: String?, to question: UUID) async { invitations.append((text, question)) }
+
     func highlight(_ rect: Rect, style: HighlightStyle) async {
         highlights.append((rect, style))
     }
@@ -744,7 +747,8 @@ struct LoopTestHarness {
         ),
         diagnostics: (@Sendable (String) -> Void)? = nil,
         mediaPlayback: (any MediaPlaybackProbing)? = nil,
-        newItemMenuProbe: (any NewItemMenuProbing)? = nil
+        newItemMenuProbe: (any NewItemMenuProbing)? = nil,
+        recentRequest: RecentRequest = RecentRequest()
     ) {
         let (activityStream, activityContinuation) = AsyncStream.makeStream(
             of: UserInputEvent.self,
@@ -775,7 +779,8 @@ struct LoopTestHarness {
                 userActivity: activityStream,
                 diagnostics: diagnostics,
                 newItemMenuProbe: newItemMenuProbe,
-                mediaPlayback: mediaPlayback
+                mediaPlayback: mediaPlayback,
+                recentRequest: recentRequest
             ),
             configuration: configuration,
             timeSource: time.source

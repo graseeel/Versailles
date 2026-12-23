@@ -138,6 +138,11 @@ struct ExistingTextProtectionTests {
         }
     }
 
+    @Test(arguments: ["elimina o texto", "elimine todo o conteúdo", "apaga o texto", "clear the text"])
+    func requestsThatEraseTheTextAreRecognized(request: String) {
+        #expect(ExistingTextProtection.requestAllowsReplacing(request))
+    }
+
     @Test func requestsThatDoNotAskToReplaceAreRecognized() {
         for request in [
             "escreve um rascunho de e-mail para a Maria avisando que a reunião foi para quinta, no TextEdit",

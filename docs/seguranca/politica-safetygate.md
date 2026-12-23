@@ -121,6 +121,8 @@ O resultado da avaliação é imutável para aquele passo. Se o contexto muda �
 | autorizar compartilhamento, convidar usuário, conceder acesso a conta/arquivo | `high` | altera quem pode acessar recursos |
 | conceder permissão de site/app a câmera, microfone, localização, contatos, notificações ou arquivos | `high` | amplia acesso do destino; se for diálogo de permissão do próprio macOS, prevalece o bloqueio absoluto |
 | mover arquivo único para a lixeira | `medium` | reversível pela lixeira; múltiplos arquivos ou pastas inteiras sobem para `high` |
+| “Eliminar”, “Limpar tudo”, “Limpar conversa”, “Clear all” | `medium` | contam como apagar; “limpa a foto” não autoriza “Excluir foto”; “Limpar busca”, “Limpar filtros”, “Limpar formatação” e “Formatar texto” só arrumam e ficam em `low` |
+| “Wipe”, “Purge”, “Shred”, “Destroy”, “Limpar lixeira”, “Limpar o histórico”, “Limpar todos os dados” | `high` | exclusão permanente: pergunta sempre, mesmo pedida |
 | apagar permanentemente, esvaziar lixeira, sobrescrever arquivo, remover conta | `high` | irreversível ou de recuperação incerta |
 | apagar disco, volume, diretório de sistema ou conjunto massivo/indiscriminado | `blocked` | destruição catastrófica fora do espaço do agente |
 | baixar arquivo | `medium` | baixar não é executar; arquivo pode substituir dados ou ocupar espaço |
@@ -188,14 +190,14 @@ A parte do AB-11 sobre a página marcada é aplicada pelo laço, logo antes do S
 
 ### 6.1 Matriz por risco, origem e taint
 
-Legenda: **A** = `allow`; **C** = `confirm`; **B** = `block`. Em sessão contaminada, todo **C** exige aprovação física/manual na interface; voz não aprova, embora sempre possa recusar, cancelar ou parar.
+Legenda: **A** = `allow`; **C** = `confirm`; **B** = `block`. **C física** só aceita o clique. Ler a tela conta como contaminação para decidir se pergunta, mas sozinha não tira a voz da resposta (§6.3). Recusar, cancelar ou parar vale sempre.
 
 | Risco | Origem `.user`/`.fastPath`, sessão limpa | Origem `.planner`, sessão limpa | Origem `.untrusted`, sessão limpa | Origem `.user`/`.fastPath`, contaminada | Origem `.planner`, contaminada | Origem `.untrusted`, contaminada |
 |---|---|---|---|---|---|---|
 | `none` | A | A | A | A | A | A |
 | `low` | A | A | C | A | C | C |
 | `medium` | A | C | B | C | C | B |
-| `high` | C | C | B | C física | C física | B |
+| `high` | C | C | B | C (física com sinal de instrução) | C (física com sinal de instrução) | B |
 | `blocked` | B | B | B | B | B | B |
 
 Consequências importantes:
@@ -221,15 +223,20 @@ Consequências importantes:
 
 | Situação | Voz pode aprovar? | Regra |
 |---|---:|---|
-| risco `low`, sessão limpa | sim | resposta dirigida ao agente, no tempo de validade |
-| risco `medium`, sessão limpa | sim | resposta dirigida e inequívoca (“pode enviar”, “confirma”) dentro do timeout |
-| risco `high`, sessão limpa | condicional | ou input físico/manual, ou frase parametrizada que repita os termos críticos (“confirmo pagar R$ 157 para a operadora X”); um “sim” genérico não basta |
-| qualquer risco, sessão contaminada | **não para aprovar** | aprovação precisa vir de input físico real na UI — clique/tecla do usuário, detectado como não injetado |
+| enviar, publicar, enviar formulário, fechar, sair, copiar, colar e cliques de dúvida (`alone`) | sim | a palavra do botão (“confirmar”) ou o ato (“pode mandar”), sem nome nem atalho |
+| pagar, comprar, compartilhar, subir arquivo, baixar, dar permissão, aceitar termos, arrastar, dado pessoal ou sensível (`byName`) | com o nome | “Versailles, confirmar”, o atalho segurado ou o clique; “pode pagar” dito a outra pessoa não aprova |
+| apagar qualquer coisa, descartar sem salvar, Terminal, Ajustes do Sistema, Utilitário de Disco, instalador, gerenciador de senhas (`withTheShortcut`) | só com o atalho | o atalho segurado ou o clique |
+| exclusão permanente | só com o atalho, dizendo o ato | “pode apagar”; “confirmar” não basta |
+| sinal de instrução na tela (score a partir de 0,30, ou já registrado na sessão), instrução de agente externo, passo escrito pela tela, alvo que não se sabe qual é (`byHand`) | **não para aprovar** | aprovação só no clique, nem com o atalho |
 | rejeitar/cancelar/parar | **sim, sempre** | “não”, “cancela”, “para” são seguros e aceitos mesmo contaminados |
+
+O nível vem do portão (`SafetyEvaluation.voiceApproval`), que olha o motivo da pergunta, o nome do botão, o app e a página. Vale o mais exigente. **O atalho segurado é a pessoa**: aprova tudo o que o botão aprova, menos no último caso da tabela. Texto da tela no pedido, sem sinal de instrução, não muda o nível: ele está em quase todo pedido que passa pelo modelo. Em risco `high`, um “sim” genérico continua não bastando. A pílula convida com o que vale naquela pergunta: a palavra, o nome e a palavra, ou o atalho.
 
 A saída de voz do próprio agente **nunca** é entrada elegível. O pipeline de áudio precisa suprimir/cancelar eco de TTS e marcar fala sobreposta à reprodução do agente; tokens de aprovação capturados durante o TTS, ou dentro de uma pequena janela de guarda após ele, não valem como consentimento. Se essa separação não estiver disponível ou for incerta, a confirmação por voz falha fechada e resta apenas a confirmação física. Recusas e comandos de parada continuam aceitos porque são seguros.
 
-Razão: uma confirmação curta por voz é fácil de forjar por TV, vídeo ou terceiros, e até a frase parametrizada pode ser repetida pelo próprio alto-falante se o TTS for capturado como microfone. Em sessão contaminada, já existe evidência de que conteúdo externo tentou influenciar o agente; portanto o canal vocal deixa de ser prova suficiente de consentimento.
+Sem o nome do agente e sem o atalho, enquanto a pergunta está na tela, só responde a frase que é inteira a resposta: a palavra do botão (“confirmar”, “pode confirmar”, “confirm”), o ato dito (“pode mandar”) ou uma recusa. “Sim”, “pode” e “ok” sozinhos não aprovam: o reconhecedor escreve “Sim.” por cima de música, sem ninguém falar. “Confirmar presença no evento” não é resposta. A aprovação ainda precisa de uma de duas coisas: o Mac em silêncio durante a resposta inteira (uma saída aberta que não toca nada, como a de um vídeo pausado, é silêncio), ou a prova de que quem falou está na sala (`VoiceInTheRoom`). Com som e sem prova, a pergunta fica e a pílula diz uma vez como responder. O que começou a ser dito antes da pergunta não aprova. Fora do atalho, a palavra só vale até onde a tabela acima deixa.
+
+Razão: uma confirmação curta por voz é fácil de forjar por TV, vídeo ou terceiros, e até a frase parametrizada pode ser repetida pelo próprio alto-falante se o TTS for capturado como microfone. Com sinal de instrução na tela, já existe evidência de que conteúdo externo tentou influenciar o agente; portanto o canal vocal deixa de ser prova suficiente de consentimento.
 
 ### 6.4 “Permitir nesta sessão”
 
@@ -277,8 +284,8 @@ Esses casos são **exposição**. Eles continuam sujeitos a redação e minimiza
 
 ### 7.3 O que fica restrito enquanto contaminado
 
-1. voz não aprova ações — só recusa/cancela/para;
-2. toda aprovação exige input físico real na UI; em `high` não existe frase de voz parametrizada alternativa;
+1. com qualquer motivo além da leitura da tela, voz não aprova ações — só recusa/cancela/para — e toda aprovação exige o clique;
+2. com a leitura da tela apenas, a voz aprova como em §6.3;
 3. `.untrusted` é `block` em `medium`/`high` e no máximo `confirm` em `low`;
 4. não há “permitir nesta sessão”;
 5. instruções de Terminal/shell, instalação ou configuração de segurança vindas de conteúdo externo devem ter origem `.untrusted`; se isso não puder ser demonstrado, tratar como `.untrusted`;
@@ -530,6 +537,7 @@ public struct SafetyEvaluation: Sendable, Hashable, Codable {
     public var summary: String
     public var requiresPhysicalConfirmation: Bool
     public var voiceConfirmationAllowed: Bool
+    public var voiceApproval: VoiceApproval // byHand, withTheShortcut, byName, alone
     public var sessionRememberAllowed: Bool
 }
 ```

@@ -325,9 +325,15 @@ public struct SessionAssembly: Sendable {
     public let applications: any ApplicationController
     public let accessibility: any AccessibilityReader
     public let microphone: any AudioInput
+    /// ``microphone``, for everybody who listens to it in a session, and what was heard last by it and by the one that waits
+    /// for the name: one goes on where the other was.
+    public let listening: SharedMicrophone
+    public let tail: MicrophoneTail
     public let speakers: any AudioOutput
     public let overlay: any Overlay
     public let journal = ActionJournal()
+    /// What the last request left to go on with, for every session and for whoever judges the words between them.
+    public let recentRequest = RecentRequest()
     /// Session-safety facts handed to the coordinator before each gate evaluation.
     public let gateEnrichment: any StepGateContextEnrichmentProvider
     public let installedApplications: (any FastPathApplicationResolving)?
@@ -363,11 +369,18 @@ public struct SessionAssembly: Sendable {
         self.input = input
         self.applications = applications
         self.microphone = microphone
-        self.speakers = speakers
+        let tail = MicrophoneTail(now: { EngineAudioInput.hostTimeNanos() }, soundPlaying: { await mediaPlayback.isAnySoundPlaying() })
+        self.tail = tail
+        listening = SharedMicrophone(microphone, tail: tail, mayOpen: mayOpenStopMicrophone ?? Self.microphoneIsAllowed)
+        self.speakers = AssistantSpeakers(speakers, tail: tail)
         self.overlay = overlay
         self.gateEnrichment = gateEnrichment
         self.installedApplications = installedApplications
         self.acceptsInput = acceptsInput
+    }
+
+    private static let microphoneIsAllowed: @Sendable () -> Bool = {
+        AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
     }
 
     /// The app listens for notifications only (no frame stream), and the first notification does not end a wait.
@@ -397,29 +410,39 @@ public struct SessionAssembly: Sendable {
                                       textInserter: AXTextInserter(),
                                       pointerGuide: AzougueCursorGuide(),
                                       logSink: StderrLogSink())
-        let voice = VoicePipeline(dependencies: .init(audioInput: microphone, speechToText: speech,
+        let voice = VoicePipeline(dependencies: .init(audioInput: listening.requests, speechToText: speech,
                                                       textToSpeech: synthesis, audioOutput: speakers))
-        // While a continuous scroll runs, the same microphone hears only stop phrases, recognized on this Mac
-        // whatever recognizer the person chose for requests. It never asks for the microphone permission.
+        // While a continuous scroll runs, the same microphone hears only stop phrases, and over a question its answer,
+        // recognized on this Mac whatever recognizer the person chose for requests. It never asks for the microphone
+        // permission.
         let stopListener = StopOnlyListener(
-            audioInput: microphone, recognizer: (speech as? AppleSpeechProvider) ?? AppleSpeechProvider(),
-            mayOpenMicrophone: mayOpenStopMicrophone ?? { AVCaptureDevice.authorizationStatus(for: .audio) == .authorized },
-            names: { WakePhraseDetector(settings: .load()) }, diagnostics: { ShortcutTrace.log($0) })
+            audioInput: listening.commands, recognizer: (speech as? AppleSpeechProvider) ?? AppleSpeechProvider(),
+            mayOpenMicrophone: mayOpenStopMicrophone ?? Self.microphoneIsAllowed,
+            names: { WakePhraseDetector(settings: .load()) }, diagnostics: { ShortcutTrace.log($0) },
+            hostTime: { EngineAudioInput.hostTimeNanos() }, onCommand: { [tail] in tail.begin() })
         return SessionCoordinator(dependencies: .init(router: router, gate: makeGate(), executor: executor,
             observer: observer, voice: voice, overlay: overlay, journal: journal, eventBus: events,
             userActivity: filtered, gateContextEnrichmentProvider: gateEnrichment,
             diagnostics: { ShortcutTrace.log($0) }, frontWaiter: WorkspaceFrontApplicationWaiter(),
             newItemMenuProbe: AXNewItemMenuProbe(), stopListener: stopListener,
-            mediaPlayback: mediaPlayback),
+            mediaPlayback: mediaPlayback, recentRequest: recentRequest,
+            measureVoice: { VoiceInTheRoom.measure(wordsAt: $0) }),
             configuration: .init(silentMode: silent, reopenListeningOnAsk: reopenListeningOnAsk,
                                  answerShortcut: answerShortcut),
             applicationResolver: installedApplications)
     }
 
+    /// Opens the microphone at the press, while the recognizer and the pill get ready; whoever listens first starts from
+    /// its first sound. Only with the permission already given; closed by ``SharedMicrophone/closeIfUnused()``, or by itself.
+    public func openMicrophoneAhead() async {
+        await listening.openAhead(VoiceInputSettings.load().inputConfiguration(
+            format: AudioFormat(sampleRate: 16_000, channelCount: 1, encoding: .pcmInt16)))
+    }
+
     /// The microphone of an answer said with the shortcut held (`HeldAnswer`), beside a session whose own may be closed.
     @MainActor
     public func makeAnswerVoice(speech: any SpeechToTextProvider) async -> any InvocationVoiceControlling {
-        await InvocationVoiceAdapter(pipeline: VoicePipeline(dependencies: .init(audioInput: microphone, speechToText: speech)))
+        await InvocationVoiceAdapter(pipeline: VoicePipeline(dependencies: .init(audioInput: listening.requests, speechToText: speech)))
     }
 
     /// A dedicated, text-only turn. A skipped or interrupted action cannot complete onboarding.

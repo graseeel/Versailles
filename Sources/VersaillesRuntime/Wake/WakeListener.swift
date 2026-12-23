@@ -53,6 +53,11 @@ public actor WakeListener {
         var generation: Int
         var stage: RecognitionStage
         var transcriptTask: Task<Void, Never>?
+        /// Of the last text it wrote.
+        var wordTimes: [UInt64]?
+        /// The end of the audio its text is of, on the clock of `AudioChunk.hostTimeNanos`.
+        var heardUntil: UInt64 = 0
+        var lastText = ""
     }
 
     private let audio: any WakeAudioSource
@@ -64,6 +69,9 @@ public actor WakeListener {
     private let onReport: @Sendable (WakeListenerReport) -> Void
     private let soundPlaying: (@Sendable () async -> Bool?)?
     private let onRefusal: (@Sendable (WakeRefusal) -> Void)?
+    /// Where what is said between this microphone and the one of a request waits for the next one.
+    private let tail: MicrophoneTail?
+    private let handingOver: (@Sendable (WakeActivation) -> (@Sendable () async -> Void)?)?
 
     private var machine: WakeListeningMachine
     private var gate: WakeVoiceGate
@@ -82,10 +90,22 @@ public actor WakeListener {
     /// The last moment this Mac was known to play sound, or could not tell.
     private var lastSound: ContinuousClock.Instant?
     private var lastSoundReading: ContinuousClock.Instant?
+    /// When the last reading that came back was asked for.
+    private var soundKnownAt: ContinuousClock.Instant?
     private var soundReading: Task<Void, Never>?
     private var voiceSince: ContinuousClock.Instant?
+    /// The app shows a call whose words are still being said.
+    private var showsCall = false
     /// Returns when the request's microphone is open; the wake microphone closes only then.
     private var handover: (@Sendable () async -> Void)?
+    /// When the frame being read was heard, which is not now for what was said before this microphone opened.
+    private var frameHeardAt: ContinuousClock.Instant?
+    private var lastFrameEnd: UInt64 = 0
+    /// The voice being heard began in such a frame, at this moment of the audio.
+    private var voiceBeganBefore: UInt64?
+    /// Skips the end of a sentence whose start nobody heard: how long it has been quiet, nil once there is nothing to skip.
+    private var quietSoFar: Duration?
+    private var isFirstFrame = true
 
     public init(
         settings: WakeSettings,
@@ -97,8 +117,12 @@ public actor WakeListener {
         clock: any WakeClock = ContinuousWakeClock(),
         soundPlaying: (@Sendable () async -> Bool?)? = nil,
         onRefusal: (@Sendable (WakeRefusal) -> Void)? = nil,
+        tail: MicrophoneTail? = nil,
+        handingOver: (@Sendable (WakeActivation) -> (@Sendable () async -> Void)?)? = nil,
         onReport: @escaping @Sendable (WakeListenerReport) -> Void = { _ in }
     ) {
+        self.tail = tail
+        self.handingOver = handingOver
         self.soundPlaying = soundPlaying
         self.onReport = onReport
         self.onRefusal = onRefusal
@@ -183,6 +207,13 @@ public actor WakeListener {
         }
         let refusals = machine.takeRefusals()
         if let onRefusal { refusals.forEach(onRefusal) }
+        // The recognizer goes away before the app opens with what it heard.
+        let wordTimes = recognition?.wordTimes
+        // A call: what comes after its words belongs to who listens next, and the words to nobody else.
+        for case .openVoiceMode(let activation) in effects {
+            if let heardUntil = recognition?.heardUntil { tail?.begin(at: heardUntil) }
+            handover = handingOver?(activation)
+        }
         for effect in effects {
             switch effect {
             case .startListening:
@@ -192,17 +223,23 @@ public actor WakeListener {
             case .startRecognizer:
                 await startRecognizer(with: preRoll.last(quietBeforeVoice()))
             case .startRecognizerFrom(let moment):
-                await startRecognizer(with: preRoll.last(clock.now - moment + Self.beforeRise))
+                await startRecognizer(with: preRoll.last((frameHeardAt ?? clock.now) - moment + Self.beforeRise))
             case .finishRecognizer:
                 await finishRecognizer()
             case .cancelRecognizer:
                 await cancelRecognizer()
-            case .prepareVoiceMode:
-                await handler.prepareVoiceMode()
+            case .prepareVoiceMode(var call):
+                call.soundWhileSaid = soundSoFar()
+                call.wordTimes = wordTimes
+                showsCall = true
+                await handler.prepareVoiceMode(call)
             case .dismissPreparedVoiceMode:
+                showsCall = false
                 await handler.dismissPreparedVoiceMode()
             case .openVoiceMode(var activation):
+                showsCall = false
                 activation.soundWhileSaid = await heardSound()
+                activation.wordTimes = wordTimes
                 await handler.openVoiceMode(activation)
             case .followUpOpened(let until):
                 await handler.followUpWindowChanged(isOpen: true, until: until)
@@ -250,10 +287,18 @@ public actor WakeListener {
         let opened = handover
         handover = nil
         if opened != nil { audio.yieldWakeMicrophone() }
-        enqueueAudio {
+        let generation = listeningGeneration
+        enqueueAudio { [weak self] in
             await opened?()
+            // Over before the other microphone came: this one goes on (``WakeAudioSource/startWakeListening()`` is next).
+            if opened != nil, let self, await self.goesOn(after: generation) { return }
             await audio.stopWakeListening()
         }
+    }
+
+    /// Whether the listening came back since the stop of `generation`, with a tail to join both.
+    private func goesOn(after generation: Int) -> Bool {
+        tail != nil && generation != listeningGeneration && machine.isListening
     }
 
     private func isCurrentListening(_ generation: Int) -> Bool {
@@ -263,6 +308,7 @@ public actor WakeListener {
     private func consume(_ stream: AsyncStream<WakeAudioFrame>, generation: Int) {
         guard generation == listeningGeneration else { return }
         onReport(.microphoneOpened)
+        isFirstFrame = true
         consumeTask = Task { [weak self] in
             for await frame in stream {
                 guard let self, !Task.isCancelled else { return }
@@ -282,9 +328,14 @@ public actor WakeListener {
     }
 
     private func receive(_ frame: WakeAudioFrame, generation: Int) async {
-        guard generation == listeningGeneration else { return }
+        guard generation == listeningGeneration, !isEndOfASentence(frame) else { return }
+        let heardAt = clock.now - frame.age
+        frameHeardAt = heardAt
+        defer { frameHeardAt = nil }
         lastFormat = frame.chunk.format
+        lastFrameEnd = frame.chunk.hostTimeNanos
         preRoll.append(frame.chunk)
+        if showsCall { handler.voiceLevelChanged(frame.level) }
 
         if var current = recognition {
             switch current.stage {
@@ -303,8 +354,11 @@ public actor WakeListener {
             }
         }
 
-        let change = gate.process(level: frame.level, at: clock.now)
-        if change == .voiceStarted { voiceSince = clock.now }
+        let change = gate.process(level: frame.level, at: heardAt)
+        if change == .voiceStarted {
+            voiceSince = heardAt
+            voiceBeganBefore = frame.age > .zero ? frame.chunk.hostTimeNanos : nil
+        }
         noticeSound(speaking: change == .voiceStarted || recognition != nil)
         switch change {
         case .voiceStarted: await send(.voiceStarted)
@@ -316,13 +370,32 @@ public actor WakeListener {
         }
     }
 
+    /// What the microphone before this one heard starts with a voice: the sentence began before anybody listened, and half a
+    /// request is another request. It is left out up to the first pause; from the moment this one opened, all is heard.
+    /// The same when it goes back as far as the tail does: that one may be cut between two words.
+    private func isEndOfASentence(_ frame: WakeAudioFrame) -> Bool {
+        if isFirstFrame {
+            isFirstFrame = false
+            let isCut = frame.age >= .seconds(MicrophoneTail.seconds - 0.2)
+            quietSoFar = frame.age > .zero && (isCut || frame.level >= gate.holdLevel) ? .zero : nil
+        }
+        guard let quiet = quietSoFar, frame.age > .zero else {
+            quietSoFar = nil
+            return false
+        }
+        let duration = Duration.seconds(WakePreRollBuffer.seconds(of: frame.chunk))
+        let longer = frame.level < gate.holdLevel ? quiet + duration : .zero
+        quietSoFar = longer >= configuration.gate.shortPause ? nil : longer
+        return true
+    }
+
     /// The soft first consonant, before the level rose.
     private static let beforeRise: Duration = .milliseconds(100)
 
     /// The pre-roll never reaches back into what was said before the silence.
     private func quietBeforeVoice() -> Duration {
         guard let quietSince = gate.quietSince else { return configuration.preRoll }
-        return min(configuration.preRoll, clock.now - quietSince)
+        return min(configuration.preRoll, (frameHeardAt ?? clock.now) - quietSince)
     }
 
     // MARK: Sound of this Mac
@@ -347,7 +420,16 @@ public actor WakeListener {
 
     private func soundRead(_ playing: Bool?, at moment: ContinuousClock.Instant) {
         soundReading = nil
+        soundKnownAt = moment
         if playing != false { lastSound = moment }
+    }
+
+    /// ``heardSound()`` with what is known now, without waiting; nil when nothing was read since the voice began.
+    private func soundSoFar() -> Bool? {
+        guard soundPlaying != nil, let voiceSince else { return nil }
+        if let lastSound, lastSound >= voiceSince - Self.soundBeforeVoice { return true }
+        guard let soundKnownAt, soundKnownAt >= voiceSince else { return nil }
+        return false
     }
 
     /// Whether sound was playing at some moment since just before the voice of this utterance.
@@ -355,6 +437,11 @@ public actor WakeListener {
         guard soundPlaying != nil else { return nil }
         let since = voiceSince ?? clock.now
         await soundReading?.value
+        // Said while a request ran: whether this Mac played then was read beside that microphone.
+        if let began = voiceBeganBefore, let tail {
+            let before = UInt64(Self.soundBeforeVoice / .nanoseconds(1))
+            if tail.mayHaveSounded(since: began - min(began, before)) { return true }
+        }
         guard let lastSound else { return false }
         return lastSound >= since - Self.soundBeforeVoice
     }
@@ -427,6 +514,12 @@ public actor WakeListener {
 
     private func transcriptArrived(_ transcript: Transcript, generation: Int) async {
         guard recognition?.generation == generation else { return }
+        recognition?.wordTimes = transcript.wordTimes
+        if let current = recognition, current.lastText != transcript.text {
+            recognition?.lastText = transcript.text
+            // Once its input is closed, all it writes is of the audio before that.
+            if case .finishing = current.stage {} else { recognition?.heardUntil = lastFrameEnd }
+        }
         await send(.transcript(transcript.text, isFinal: transcript.isFinal))
     }
 
@@ -451,6 +544,7 @@ public actor WakeListener {
     private func finish(_ session: any SpeechToTextSession, generation: Int) async {
         guard recognition?.generation == generation else { return }
         recognition?.stage = .finishing(session)
+        recognition?.heardUntil = lastFrameEnd
         do {
             try await session.finishInput()
         } catch {

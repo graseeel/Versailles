@@ -78,6 +78,26 @@ struct WindowsOverlayConfirmationTests {
         task.cancel()
         #expect(await task.value == false)
     }
+
+    @Test("inviteSpokenAnswer buffers before confirmation, yields to hint, and clears")
+    func spokenAnswerInvitation() async {
+        let overlay = WindowsOverlay(headless: true)
+        let request = makeRequest()
+        await overlay.inviteSpokenAnswer("Diga confirmar ou cancelar", to: request.id)
+        #expect(overlay.presentedHint == nil)
+
+        let task = Task { await overlay.requestConfirmation(request) }
+        await waitForPending(overlay)
+        #expect(overlay.presentedHint == "Diga confirmar ou cancelar")
+
+        await overlay.showConfirmationHint("Segure o atalho e diga pode mandar")
+        #expect(overlay.presentedHint == "Segure o atalho e diga pode mandar")
+
+        await overlay.inviteSpokenAnswer(nil, to: request.id)
+        overlay.resolveConfirmation(id: request.id.uuidString, approved: true)
+        #expect(await task.value == true)
+        #expect(overlay.presentedHint == nil)
+    }
 }
 
 @Suite("ChainedSecretStore")
@@ -154,8 +174,15 @@ struct WindowsSessionAssemblySettingsTests {
         (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any] ?? [:]
     }
 
-    private func settingsJSON(providerType: String, baseURL: String, model: String, apiKey: String = "") -> String {
-        let object: [String: Any] = [
+    private func settingsJSON(
+        providerType: String,
+        baseURL: String,
+        model: String,
+        apiKey: String = "",
+        shareForDecision: Bool? = nil,
+        personalWords: String? = nil
+    ) -> String {
+        var object: [String: Any] = [
             "providerType": providerType,
             "baseURL": baseURL,
             "model": model,
@@ -164,6 +191,8 @@ struct WindowsSessionAssemblySettingsTests {
             "sttModel": "",
             "silentMode": false,
         ]
+        if let shareForDecision { object["shareForDecision"] = shareForDecision }
+        if let personalWords { object["personalWords"] = personalWords }
         let data = try! JSONSerialization.data(withJSONObject: object)
         return String(data: data, encoding: .utf8)!
     }
@@ -231,5 +260,102 @@ struct WindowsSessionAssemblySettingsTests {
         let state = settingsObject(await assembly.settingsStateJSON())
         #expect(state["providerType"] as? String == "QuebraGalho (Anthropic)")
         #expect(state["hasApiKey"] as? Bool == true)
+    }
+
+    @Test("applySettings supports OpenCode balance and Go plans with shared decision entry")
+    func applyOpenCodeAndSharedDecision() async throws {
+        let (assembly, store, secrets, dir) = try makeAssembly()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        await assembly.applySettings(json: settingsJSON(
+            providerType: "OpenCode",
+            baseURL: "https://opencode.ai/inference/anthropic",
+            model: "claude-haiku-5-5",
+            apiKey: "oc-test-key",
+            shareForDecision: true
+        ))
+        var configuration = try store.load()
+        let text = configuration.providers.first { $0.id.rawValue == "opencode" }
+        let decision = configuration.providers.first { $0.id.rawValue == "opencode-decision" }
+        #expect(text?.openCodePlan == .balance)
+        #expect(text?.type == .anthropic)
+        #expect(decision?.openCodePlan == .balance)
+        #expect(decision?.secretRef?.name == "provider.opencode.apiKey")
+        #expect(try await secrets.secret(for: SecretRef(name: "provider.opencode.apiKey"))?.reveal() == "oc-test-key")
+
+        // Switch to Go plan with a non-Claude model: `fitted()` moves text to chat completions.
+        await assembly.applySettings(json: settingsJSON(
+            providerType: "OpenCode (Plano Go)",
+            baseURL: "https://opencode.ai/inference/go/anthropic",
+            model: "gpt-5-mini",
+            shareForDecision: true
+        ))
+        configuration = try store.load()
+        let goText = configuration.providers.first { $0.id.rawValue == "opencode" }
+        let goDecision = configuration.providers.first { $0.id.rawValue == "opencode-decision" }
+        #expect(goText?.openCodePlan == .go)
+        #expect(goText?.type == .openAICompatible)
+        #expect(goText?.baseURL?.absoluteString == "https://opencode.ai/inference/go/openai/v1")
+        #expect(goDecision?.openCodePlan == .go)
+
+        let state = settingsObject(await assembly.settingsStateJSON())
+        #expect(state["providerType"] as? String == "OpenCode (Plano Go)")
+        #expect(state["shareForDecision"] as? Bool == true)
+        #expect(state["hasApiKey"] as? Bool == true)
+
+        // Turning off `shareForDecision` removes the paired decision entry.
+        await assembly.applySettings(json: settingsJSON(
+            providerType: "OpenCode (Plano Go)",
+            baseURL: "https://opencode.ai/inference/go/anthropic",
+            model: "gpt-5-mini",
+            shareForDecision: false
+        ))
+        configuration = try store.load()
+        #expect(configuration.providers.first { $0.id.rawValue == "opencode-decision" } == nil)
+    }
+
+    @Test("applySettings persists personal words via shared PersonalWords store")
+    func applyPersonalWords() async throws {
+        let defaults = UserDefaults.standard
+        let previous = defaults.stringArray(forKey: PersonalWords.defaultsKey)
+        defer {
+            if let previous { defaults.set(previous, forKey: PersonalWords.defaultsKey) }
+            else { defaults.removeObject(forKey: PersonalWords.defaultsKey) }
+        }
+        let (assembly, _, _, dir) = try makeAssembly()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        await assembly.applySettings(json: settingsJSON(
+            providerType: "QuebraGalho",
+            baseURL: "https://api.quebragalho.dev/v1",
+            model: "muse-ember-1.1",
+            personalWords: "GitHub, Versailles, github"
+        ))
+        #expect(PersonalWords.load().words == ["GitHub", "Versailles"])
+        let state = settingsObject(await assembly.settingsStateJSON())
+        #expect(state["personalWords"] as? String == "GitHub, Versailles")
+    }
+}
+
+@Suite("OpenAISpeechConfiguration prompt")
+struct OpenAISpeechPromptTests {
+    @Test("config options prompt feeds sttPrompt and empty stays nil")
+    func promptFromConfig() {
+        let withPrompt = ProviderConfig(
+            id: ProviderID(rawValue: "stt"),
+            kind: .speechToText,
+            vendor: "openai",
+            model: "whisper-1",
+            priority: 1,
+            options: ["prompt": "GitHub, Versailles"]
+        )
+        #expect(OpenAISpeechConfiguration(config: withPrompt).sttPrompt == "GitHub, Versailles")
+        let blank = ProviderConfig(
+            id: ProviderID(rawValue: "stt"),
+            kind: .speechToText,
+            vendor: "openai",
+            model: "whisper-1",
+            priority: 1,
+            options: ["prompt": "   "]
+        )
+        #expect(OpenAISpeechConfiguration(config: blank).sttPrompt == nil)
     }
 }

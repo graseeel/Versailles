@@ -13,7 +13,7 @@ fail() {
 
 assert_no_fake_values() {
     for file in "$@"; do
-        for value in fake-typesafe fake-gemini 'fake openrouter' fake-quebragalho must-not-survive legacy-typesafe legacy-gemini legacy-openrouter legacy-quebragalho; do
+        for value in fake-typesafe fake-gemini 'fake openrouter' fake-quebragalho fake-opencode must-not-survive legacy-typesafe legacy-gemini legacy-openrouter legacy-quebragalho legacy-opencode; do
             if grep -F -q "$value" "$file"; then
                 fail "a fake key value was printed"
             fi
@@ -37,6 +37,7 @@ VERSAILLES_TYPESAFE_API_KEY=fake-typesafe
 export VERSAILLES_GEMINI_API_KEY=fake-gemini
 VERSAILLES_OPENROUTER_API_KEY="fake openrouter"
 export VERSAILLES_QUEBRAGALHO_API_KEY='fake-quebragalho'
+VERSAILLES_OPENCODE_API_KEY=fake-opencode
 GEMINI_API_KEY=must-not-survive
 EOF
 chmod 644 "$KEYS_FILE"
@@ -58,19 +59,21 @@ set -eu
 [ "$VERSAILLES_GEMINI_API_KEY" = 'fake-gemini' ]
 [ "$VERSAILLES_OPENROUTER_API_KEY" = 'fake openrouter' ]
 [ "$VERSAILLES_QUEBRAGALHO_API_KEY" = 'fake-quebragalho' ]
+[ "$VERSAILLES_OPENCODE_API_KEY" = 'fake-opencode' ]
 [ -z "${TYPESAFE_API_KEY+x}" ]
 [ -z "${GEMINI_API_KEY+x}" ]
 [ -z "${OPENROUTER_API_KEY+x}" ]
 [ -z "${QUEBRAGALHO_API_KEY+x}" ]
+[ -z "${OPENCODE_API_KEY+x}" ]
 printf '%s\n' 'child-ok'
 EOF
 
 unset VERSAILLES_TYPESAFE_API_KEY VERSAILLES_GEMINI_API_KEY
-unset VERSAILLES_OPENROUTER_API_KEY VERSAILLES_QUEBRAGALHO_API_KEY
-unset TYPESAFE_API_KEY GEMINI_API_KEY OPENROUTER_API_KEY QUEBRAGALHO_API_KEY
+unset VERSAILLES_OPENROUTER_API_KEY VERSAILLES_QUEBRAGALHO_API_KEY VERSAILLES_OPENCODE_API_KEY
+unset TYPESAFE_API_KEY GEMINI_API_KEY OPENROUTER_API_KEY QUEBRAGALHO_API_KEY OPENCODE_API_KEY
 
 HOME="$TEST_HOME" TYPESAFE_API_KEY=legacy-typesafe GEMINI_API_KEY=legacy-gemini \
-    OPENROUTER_API_KEY=legacy-openrouter QUEBRAGALHO_API_KEY=legacy-quebragalho \
+    OPENROUTER_API_KEY=legacy-openrouter QUEBRAGALHO_API_KEY=legacy-quebragalho OPENCODE_API_KEY=legacy-opencode \
     /bin/sh "$WITH_KEYS" /bin/sh "$TEST_ROOT/child.sh" \
     'argument with spaces' 'second argument' \
     >"$TEST_ROOT/output" 2>"$TEST_ROOT/error"
@@ -82,6 +85,7 @@ assert_no_fake_values "$TEST_ROOT/output" "$TEST_ROOT/error"
 [ -z "${VERSAILLES_GEMINI_API_KEY+x}" ] || fail "gemini key leaked to the parent environment"
 [ -z "${VERSAILLES_OPENROUTER_API_KEY+x}" ] || fail "openrouter key leaked to the parent environment"
 [ -z "${VERSAILLES_QUEBRAGALHO_API_KEY+x}" ] || fail "quebragalho key leaked to the parent environment"
+[ -z "${VERSAILLES_OPENCODE_API_KEY+x}" ] || fail "opencode key leaked to the parent environment"
 
 set +e
 HOME="$TEST_HOME" /bin/sh "$WITH_KEYS" /bin/sh -c 'exit 37' >"$TEST_ROOT/output" 2>"$TEST_ROOT/error"

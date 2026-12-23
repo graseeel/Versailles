@@ -7,10 +7,13 @@ public struct WakeAudioFrame: Hashable, Sendable {
     public var chunk: AudioChunk
     /// RMS level, 0...1, as the listening animation uses it.
     public var level: Float
+    /// How long ago it was heard. Not zero for what was said before this microphone opened, heard by the one before it.
+    public var age: Duration
 
-    public init(chunk: AudioChunk, level: Float) {
+    public init(chunk: AudioChunk, level: Float, age: Duration = .zero) {
         self.chunk = chunk
         self.level = level
+        self.age = age
     }
 }
 
@@ -25,6 +28,7 @@ public protocol WakeAudioSource: Sendable {
     func stopWakeListening() async
     /// The request's own microphone is about to open and ``stopWakeListening()`` follows once it did: hand over no
     /// more audio, and do not reopen the device if its configuration changes meanwhile. Returns at once.
+    /// ``startWakeListening()`` instead of the stop takes it back.
     func yieldWakeMicrophone()
 }
 
@@ -45,16 +49,23 @@ public protocol WakeRecognizer: Sendable {
 
 /// The app side of a call: open the panel in speech mode.
 public protocol WakeActivationHandler: Sendable {
-    /// Get speech mode ready without showing anything (warm the recognizer, the engine).
-    func prepareVoiceMode() async
-    /// Undo ``prepareVoiceMode()``: the phrase turned out to be a mention.
+    /// The phrase was heard and the person still speaks: show it, with the request so far (`call.request`), and nothing
+    /// else. Called again as the words grow. ``openVoiceMode(_:)`` or ``dismissPreparedVoiceMode()`` follows.
+    func prepareVoiceMode(_ call: WakeActivation) async
+    /// Undo ``prepareVoiceMode(_:)``: the phrase turned out to be a mention.
     func dismissPreparedVoiceMode() async
+    /// How loud the microphone is, 0...1, only between ``prepareVoiceMode(_:)`` and what follows it. Must return at once.
+    func voiceLevelChanged(_ level: Float)
     /// Open the app in speech mode. With a request, send it as the first command; without one,
     /// listen for it. The app reports back with ``WakeListener/requestStarted()`` (optional
     /// here: the listener already counts itself busy) and ``WakeListener/requestFinished()``.
     func openVoiceMode(_ activation: WakeActivation) async
     /// The open window started or ended: show or hide the microphone indicator.
     func followUpWindowChanged(isOpen: Bool, until: ContinuousClock.Instant?) async
+}
+
+public extension WakeActivationHandler {
+    func voiceLevelChanged(_ level: Float) {}
 }
 
 /// Any speech provider used as the wake recognizer. `isOnDevice` must be stated by whoever

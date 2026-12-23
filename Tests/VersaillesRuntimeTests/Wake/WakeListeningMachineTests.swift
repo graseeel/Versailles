@@ -43,6 +43,10 @@ private func opensSomething(_ effects: [WakeEffect]) -> Bool {
     }
 }
 
+private func byName(_ request: String?) -> WakeActivation {
+    WakeActivation(source: .wakePhrase, phrase: "Versailles", request: request)
+}
+
 @Suite("WakeListeningMachine")
 struct WakeListeningMachineTests {
     let clock = ManualWakeClock()
@@ -113,8 +117,8 @@ struct WakeListeningMachineTests {
         _ = machine.start()
         #expect(machine.handle(.voiceStarted) == [.startRecognizer])
         #expect(machine.state == .recognizing)
-        #expect(machine.handle(.transcript("Versailles", isFinal: false)) == [.prepareVoiceMode])
-        #expect(machine.handle(.transcript("Versailles, abre o", isFinal: false)).isEmpty)
+        #expect(machine.handle(.transcript("Versailles", isFinal: false)) == [.prepareVoiceMode(byName(nil))])
+        #expect(machine.handle(.transcript("Versailles, abre o", isFinal: false)) == [.prepareVoiceMode(byName("abre o"))])
         #expect(machine.handle(.voiceEnded) == [.finishRecognizer])
         let effects = machine.handle(.transcript("Versailles, abre o YouTube", isFinal: true))
         #expect(effects == [
@@ -169,7 +173,7 @@ struct WakeListeningMachineTests {
         var machine = machine()
         _ = machine.start()
         _ = machine.handle(.voiceStarted)
-        #expect(machine.handle(.transcript("Versailles", isFinal: false)) == [.prepareVoiceMode])
+        #expect(machine.handle(.transcript("Versailles", isFinal: false)) == [.prepareVoiceMode(byName(nil))])
         #expect(machine.handle(.transcript("Versailles é lindo", isFinal: false)) == [.cancelRecognizer, .dismissPreparedVoiceMode])
         #expect(machine.state == .ignoring)
     }
@@ -231,7 +235,7 @@ struct WakeListeningMachineTests {
     @Test func inTheWindowSpeechWithoutTheNameIsARequest() {
         var (machine, _) = machineAfterARequest()
         #expect(machine.handle(.voiceStarted) == [.startRecognizer])
-        #expect(machine.handle(.transcript("agora fecha", isFinal: false)) == [.prepareVoiceMode])
+        #expect(machine.handle(.transcript("agora fecha", isFinal: false)).isEmpty, "shown only at the end: it may be talk")
         _ = machine.handle(.voiceEnded)
         let effects = machine.handle(.transcript("agora fecha essa aba", isFinal: true))
         #expect(effects == [

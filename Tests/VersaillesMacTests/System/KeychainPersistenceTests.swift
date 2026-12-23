@@ -39,10 +39,18 @@ struct KeychainPersistenceTests {
     @Test func anotherBuildsItemIsReportedAsUnreadableAndSavingAgainKeepsIt() async throws {
         let service = Self.testService()
         let ref = SecretRef(name: "provider.quebragalho.apiKey")
-        guard Self.security(["add-generic-password", "-s", service, "-a", ref.name, "-w", "test-only-foreign"]) == 0 else {
+        // Asked first: without a usable keychain `security` opens a dialog and waits for a click.
+        guard Self.hasUnlockedDefaultKeychain(),
+              try Self.security(["add-generic-password", "-s", service, "-a", ref.name, "-w", "test-only-foreign"]) == 0 else {
             try Test.cancel("Login keychain unavailable in this session")
         }
-        defer { _ = Self.security(["delete-generic-password", "-s", service, "-a", ref.name]) }
+        defer {
+            do {
+                _ = try Self.security(["delete-generic-password", "-s", service, "-a", ref.name])
+            } catch {
+                Issue.record(error, "the fake item of \(service) may have been left behind")
+            }
+        }
         let store = KeychainSecretStore(service: service)
         let interactionAllowedBefore = LegacyUserInteraction.currentlyAllowed()
 
@@ -93,17 +101,57 @@ struct KeychainPersistenceTests {
         #expect(!LegacyKeychainItems.buildToken.contains("#"))
     }
 
+    @Test func aCommandThatNeverAnswersIsKilledAndReportedAsAnError() {
+        // Ignores SIGTERM, so only the forced kill ends it.
+        #expect(throws: CommandTimedOut.self) {
+            try Self.run("/bin/sh", ["-c", "trap '' TERM; exec /bin/sleep 60"], limit: .seconds(1))
+        }
+    }
+
     // MARK: - Helpers
 
+    private struct CommandTimedOut: Error {
+        var executable: String
+    }
+
+    /// Whether the default keychain exists and is unlocked, asked without any UI.
+    #if compiler(>=6.4)
+    @diagnose(DeprecatedDeclaration, as: ignored)
+    #endif
+    private static func hasUnlockedDefaultKeychain() -> Bool {
+        LegacyUserInteraction.disabled {
+            var keychain: SecKeychain?
+            var status = SecKeychainStatus()
+            guard SecKeychainCopyDefault(&keychain) == errSecSuccess, let keychain,
+                  SecKeychainGetStatus(keychain, &status) == errSecSuccess else { return false }
+            return status & kSecUnlockStateStatus != 0
+        }
+    }
+
     /// Runs `/usr/bin/security` with fake test values only. Output is discarded.
-    private static func security(_ arguments: [String]) -> Int32 {
+    private static func security(_ arguments: [String]) throws -> Int32 {
+        try run("/usr/bin/security", arguments, limit: .seconds(10))
+    }
+
+    /// The exit status, or -1 when the command cannot start. A command still running after `limit`
+    /// is killed and thrown: it is most likely waiting on a dialog that nobody will answer.
+    private static func run(_ executable: String, _ arguments: [String], limit: DispatchTimeInterval) throws -> Int32 {
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/security")
+        process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
+        let exited = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in exited.signal() }
         do { try process.run() } catch { return -1 }
-        process.waitUntilExit()
+        guard exited.wait(timeout: .now() + limit) == .success else {
+            process.terminate()
+            if exited.wait(timeout: .now() + .seconds(1)) == .timedOut {
+                kill(process.processIdentifier, SIGKILL)
+                process.waitUntilExit()
+            }
+            throw CommandTimedOut(executable: executable)
+        }
         return process.terminationStatus
     }
 }

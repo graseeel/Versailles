@@ -143,7 +143,7 @@ enum ScreenlessRequest {
     /// Whether one control is all `intent` acts on.
     static func namesAControl(_ intent: ScreenIntent) -> Bool {
         switch intent {
-        case .fullScreen, .media, .skip, .seek, .seekTo, .tab(.named): true
+        case .fullScreen, .captions, .media, .skip, .seek, .seekTo, .tab(.named): true
         case .volume, .mute, .scrollContinuously, .leaveMedia, .tab, .closeTab, .close: false
         }
     }
@@ -155,7 +155,7 @@ enum ScreenlessRequest {
         let presses = actions.allSatisfy { if case .performElementAction = $0 { true } else { false } }
         let clicks = actions.count == 1 && actions.allSatisfy { if case .click = $0 { true } else { false } }
         switch intent {
-        case .fullScreen, .tab(.named): return presses
+        case .fullScreen, .captions, .tab(.named): return presses
         case .media(.next), .media(.previous):
             // "Next" may also be a form's or a list's: only a player on screen makes it the player's.
             return presses && ScreenIntentResolver.showsAPlayer(snapshot.elements)

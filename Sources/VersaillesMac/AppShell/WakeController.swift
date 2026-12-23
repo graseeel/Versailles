@@ -27,6 +27,8 @@ public final class WakeStatusModel {
 ///   microphone closed (``SessionPresence``).
 /// - **One microphone at a time, the request's first.** A request stops the listening at once and closes its
 ///   microphone after the request's own delivered its first audio.
+/// - **No hole between them.** With a ``MicrophoneTail`` the listening starts from what the other microphone just heard,
+///   both ways, and comes back without waiting when the assistant said nothing.
 /// - **It never hears itself.** After a request the listening comes back once the assistant's voice ended.
 ///
 /// Every state change is one short line in the log (category `wake`), never with the words heard.
@@ -52,6 +54,11 @@ public final class WakeController {
         public var retry: Duration
         /// Closes the wake microphone at the press, without waiting for the request's, to compare both on a real Mac.
         public var closesMicrophoneFirst: Bool
+        /// What the microphones heard last; nil leaves each on its own.
+        public var tail: MicrophoneTail?
+        /// A call that already said its request opens the microphone of "pare" 0.25 s later, or is over before: the wake one
+        /// waits at most this for either.
+        public var bridgeLimit: Duration
 
         public init(
             makeAudio: @escaping @Sendable () -> any WakeAudioSource = { WakeEngineAudioSource() },
@@ -66,8 +73,12 @@ public final class WakeController {
             handoverLimit: Duration = .seconds(3),
             afterSpeech: Duration = .milliseconds(400),
             retry: Duration = .seconds(30),
-            closesMicrophoneFirst: Bool = false
+            closesMicrophoneFirst: Bool = false,
+            tail: MicrophoneTail? = nil,
+            bridgeLimit: Duration = .milliseconds(700)
         ) {
+            self.tail = tail
+            self.bridgeLimit = bridgeLimit
             self.makeAudio = makeAudio
             self.makeRecognizer = makeRecognizer
             self.unavailability = unavailability
@@ -91,11 +102,22 @@ public final class WakeController {
     public var windowChanged: (ContinuousClock.Instant?) -> Void = { _ in }
     /// The words set aside, written only when the owner of this Mac asked for it (`TranscriptDebugLog`).
     var transcripts = ShortcutTrace.transcripts
+    /// The name was heard and the person still speaks: shows it, with the request so far. Only to be seen; ``open`` or
+    /// ``callEnded`` follows.
+    public var callHeard: (_ request: String?) -> Void = { _ in }
+    public var callLevel: (Float) -> Void = { _ in }
+    /// What ``callHeard`` showed is no call.
+    public var callEnded: () -> Void = {}
+    /// The listening is where a request left it: nothing on its way to the app, nor back from it.
+    public var rested: () -> Void = {}
     /// The person is no longer at the Mac.
     public var personLeft: () -> Void = {}
     /// Whether words heard in the open window, without the name, are for the assistant, given whether this Mac plays
     /// sound (nil: unknown).
     public var isForTheAssistant: (_ request: String, _ soundPlaying: Bool?) -> Bool = { _, _ in true }
+    /// What the microphone says of the words of a call heard while this Mac plays. Measured, they are judged as in silence,
+    /// here and by the safety gate (`Transcript.measured`).
+    public var measure: (WakeActivation) -> MeasuredVoice? = { _ in nil }
 
     private let status: WakeStatusModel
     private let environment: Environment
@@ -105,10 +127,12 @@ public final class WakeController {
     private var listenerLocale: String?
     /// Tells a report of the current listener from one of a listener already released.
     private var listenerID = 0
-    private var requestRunning = false
+    public private(set) var requestRunning = false
     /// Counts the requests started, to tell one that began while a call was being judged.
     private var requestsStarted = 0
-    private var handover: WakeHandover?
+    private let handovers = WakeHandovers()
+    /// ``callHeard`` ran for the call being said.
+    private var showsCall = false
     /// Waits for the assistant's voice to end after a request.
     private var ending: Task<Void, Never>?
     private var retrying: Task<Void, Never>?
@@ -131,6 +155,15 @@ public final class WakeController {
     /// Nothing alive: no listener (so no microphone), no observer, no timer, no task.
     public var isIdle: Bool {
         listener == nil && !presence.isObserving && ending == nil && retrying == nil && commands == nil
+    }
+
+    /// A request is being asked, runs, or ended and the listening is not back yet. The window closes a moment before the app
+    /// hears of the request that closed it: only the listener knows then.
+    public var isBusy: Bool {
+        get async {
+            if requestRunning { return true }
+            return await listener?.state == .busy
+        }
     }
 
     // MARK: - Settings
@@ -160,7 +193,7 @@ public final class WakeController {
 
     private func reconcile() {
         // Off closes the microphone even while a handover waits.
-        if !settings.isActive || (presence.isObserving && !presence.isPresent) { handover?.release() }
+        if !settings.isActive || (presence.isObserving && !presence.isPresent) { handovers.release() }
         enqueue { [weak self] in await self?.reconcileNow() }
     }
 
@@ -202,6 +235,7 @@ public final class WakeController {
         let listener = makeListener(locale: locale)
         self.listener = listener
         listenerLocale = locale
+        environment.tail?.keep(true)
         if requestRunning { await listener.requestStarted() }
         await listener.start()
     }
@@ -214,6 +248,11 @@ public final class WakeController {
             handler: Handler(controller: self), locale: locale, clock: environment.clock,
             soundPlaying: environment.soundPlaying,
             onRefusal: { [transcripts] in transcripts.record(.wake, $0.text, reason: $0.reason.rawValue) },
+            tail: environment.tail, handingOver: { [environment, handovers] call in
+                guard environment.tail != nil, !environment.closesMicrophoneFirst else { return nil }
+                return Self.wait(for: handovers.begin(for: call), in: environment,
+                                 limit: call.request == nil ? environment.handoverLimit : environment.bridgeLimit)
+            },
             onReport: { [weak self] report in
                 switch report {
                 case .left(let state, let reason, let time, let levels):
@@ -232,9 +271,9 @@ public final class WakeController {
         guard let listener else { return }
         self.listener = nil
         listenerID += 1
-        handover?.release()
-        handover = nil
+        handovers.release()
         await listener.shutdown()
+        environment.tail?.keep(false)
     }
 
     private func microphoneChanged(failed: Bool, listener id: Int) {
@@ -283,46 +322,64 @@ public final class WakeController {
     public func requestStarted(opensMicrophone: Bool) {
         requestRunning = true
         requestsStarted += 1
+        showsCall = false
         ending?.cancel()
         ending = nil
+        // A call by voice: the listener said where its words end, and its microphone waits already.
+        let call = handovers.takeCall()
+        if call == nil { environment.tail?.beginAtThePress() }
+        // Only the name, and the person types: no microphone comes.
+        if let call, call.request == nil, !opensMicrophone { handovers.release() }
         guard let listener else { return }
         var opened: (@Sendable () async -> Void)?
-        if opensMicrophone, !environment.closesMicrophoneFirst {
-            let handover = WakeHandover()
-            self.handover = handover
-            opened = { [environment] in
-                let waited = await handover.wait(
-                    for: environment.requestMicrophoneOpened, limit: environment.handoverLimit, clock: environment.clock)
-                ShortcutTrace.log("handover end=\(waited.end.rawValue) after=\(Int(waited.after / .milliseconds(1))) ms",
-                                  category: "wake")
-            }
+        if opensMicrophone, !environment.closesMicrophoneFirst, call == nil {
+            opened = Self.wait(for: handovers.begin(), in: environment, limit: environment.handoverLimit)
         }
         enqueue { await listener.requestStarted(closingAfter: opened) }
     }
 
+    /// Returns once the request's microphone is open and follows this one, or is not coming.
+    nonisolated private static func wait(for handover: WakeHandover, in environment: Environment, limit: Duration)
+        -> @Sendable () async -> Void {
+        {
+            let waited = await handover.wait(for: {
+                await environment.requestMicrophoneOpened()
+                await environment.tail?.joined()
+            }, limit: limit, clock: environment.clock)
+            ShortcutTrace.log("handover end=\(waited.end.rawValue) after=\(Int(waited.after / .milliseconds(1))) ms",
+                              category: "wake")
+        }
+    }
+
     /// The request will not use the microphone after all (a tap that types).
     public func requestMicrophoneNotNeeded() {
-        handover?.release()
+        handovers.release()
     }
 
     /// The request is over. The listening comes back once the assistant's voice ended; the open window starts only
     /// when there was a request (`madeRequest`), not when the panel just opened and closed.
     public func requestEnded(madeRequest: Bool) {
         guard requestRunning else { return }
-        handover?.release()
-        handover = nil
+        let tail = environment.tail
+        // Said without a request coming of it (a tap, a hold given up): not one for the window either.
+        if !madeRequest { tail?.begin() }
+        // Over before its microphone came, and in silence: the wake one goes on, and is let go once it does.
+        if tail == nil || tail?.isHearingTheAssistant == true || !settings.isActive { handovers.release() }
         ending?.cancel()
         guard settings.isActive else {
             ending = nil
             requestRunning = false
             return
         }
-        ending = Task { [weak self, environment] in
+        ending = Task { [weak self, environment, handovers] in
             do {
                 while await environment.assistantIsSpeaking() {
+                    handovers.release()
                     try await environment.clock.sleep(for: .milliseconds(100))
                 }
-                try await environment.clock.sleep(for: environment.afterSpeech)
+                if tail?.isHearingTheAssistant != false {
+                    try await environment.clock.sleep(for: environment.afterSpeech)
+                }
             } catch { return }
             guard let self, !Task.isCancelled else { return }
             ending = nil
@@ -332,9 +389,10 @@ public final class WakeController {
 
     private func finishRequest(madeRequest: Bool) {
         requestRunning = false
-        guard let listener else { return }
-        enqueue {
+        guard let listener else { return handovers.release() }
+        enqueue { [handovers] in
             if madeRequest { await listener.requestFinished() } else { await listener.requestDismissed() }
+            handovers.release()
         }
     }
 
@@ -344,14 +402,48 @@ public final class WakeController {
         enqueue { await listener.endFollowUp() }
     }
 
+    /// The name in the text so far. Over this Mac's sound a video may have said it, so it is shown only when the microphone
+    /// measured somebody in the room; if not, the final text opens the pill as always.
+    func calling(_ call: WakeActivation) {
+        guard settings.isActive, !requestRunning else { return }
+        if !showsCall {
+            guard call.soundWhileSaid == false || measure(call) != nil else { return }
+            showsCall = true
+            ShortcutTrace.log("name heard: showing the pill", category: "wake")
+        }
+        callHeard(call.request)
+    }
+
+    func callingLevel(_ level: Float) {
+        if showsCall { callLevel(level) }
+    }
+
+    func notCalling() {
+        guard showsCall else { return }
+        showsCall = false
+        ShortcutTrace.log("not a call: the pill goes away", category: "wake")
+        callEnded()
+    }
+
     func called(_ activation: WakeActivation) async {
+        if await !opens(activation) { notCalling() }
+        showsCall = false
+    }
+
+    /// Whether the app opened for the call.
+    private func opens(_ activation: WakeActivation) async -> Bool {
         var activation = activation
         // Turned off while the call was on its way. The listener is being released; one that stays (off and on again)
         // goes back to waiting.
         guard settings.isActive else {
             ShortcutTrace.log("call refused: turned off", category: "wake")
-            if let listener, !requestRunning { enqueue { await listener.requestDismissed() } }
-            return
+            if let listener, !requestRunning {
+                enqueue { [handovers] in
+                    await listener.requestDismissed()
+                    handovers.release()
+                }
+            }
+            return false
         }
         let words = activation.request?.split(separator: " ").count ?? 0
         ShortcutTrace.log("called source=\(activation.source.rawValue) byName=\(activation.phrase != nil) words=\(words)",
@@ -361,29 +453,34 @@ public final class WakeController {
             let started = requestsStarted
             let playing = activation.soundWhileSaid == true ? true : await environment.soundPlaying()
             // The shortcut was pressed meanwhile: its request goes first, and ends as its own.
-            guard started == requestsStarted else { return }
+            guard started == requestsStarted else { return false }
             guard settings.isActive else {
                 requestRunning = false
-                return
+                return false
             }
-            guard isForTheAssistant(request, playing) else {
+            if playing != false { activation.measured = measure(activation) }
+            let isAsInSilence = playing == false || activation.measured != nil
+            guard isForTheAssistant(request, isAsInSilence ? false : playing) else {
                 ShortcutTrace.log("not for the assistant; the window goes on", category: "wake")
                 transcripts.record(.discarded, request)
                 finishRequest(madeRequest: false)
-                return
+                return false
             }
-            activation.isJudgedRequest = playing == false
+            activation.isJudgedRequest = isAsInSilence
+        } else if activation.request != nil, activation.soundWhileSaid == true {
+            activation.measured = measure(activation)
         }
         guard presence.confirmPresent() else {
             ShortcutTrace.log("call refused: nobody at the Mac", level: .warning, category: "wake")
             finishRequest(madeRequest: false)
-            return
+            return false
         }
         guard open(activation) else {
             ShortcutTrace.log("call refused: the app is busy", level: .warning, category: "wake")
             finishRequest(madeRequest: false)
-            return
+            return false
         }
+        return true
     }
 
     fileprivate func window(until: ContinuousClock.Instant?) { windowChanged(until) }
@@ -396,7 +493,9 @@ public final class WakeController {
             await command()
             guard let self else { return }
             pendingCommands -= 1
-            if pendingCommands == 0 { commands = nil }
+            guard pendingCommands == 0 else { return }
+            commands = nil
+            if !requestRunning { rested() }
         }
     }
 
@@ -407,23 +506,59 @@ public final class WakeController {
     }
     var listenerForTesting: WakeListener? { listener }
 
-    /// The listener's side of the app, without keeping the controller alive.
-    private struct Handler: WakeActivationHandler {
+    /// The listener's side of the app, without keeping the controller alive. On the main actor, so that what the listener
+    /// says arrives in the order it was said.
+    @MainActor private struct Handler: WakeActivationHandler {
         weak var controller: WakeController?
 
-        /// Nothing: the name alone does not say whether a request follows it. With one, the recognizer of the
+        /// Only shows the call: the name alone does not say whether a request follows it. With one, the recognizer of the
         /// requests is never used, and loading it (Parakeet, 1.3 GB) for every "Versailles" would be waste.
         /// "Oi Versailles" prepares it when it opens, as the shortcut does.
-        func prepareVoiceMode() async {}
-        func dismissPreparedVoiceMode() async {}
+        func prepareVoiceMode(_ call: WakeActivation) async { controller?.calling(call) }
+        func dismissPreparedVoiceMode() async { controller?.notCalling() }
+        nonisolated func voiceLevelChanged(_ level: Float) {
+            Task { @MainActor in controller?.callingLevel(level) }
+        }
 
         func openVoiceMode(_ activation: WakeActivation) async {
             await controller?.called(activation)
         }
 
         func followUpWindowChanged(isOpen: Bool, until: ContinuousClock.Instant?) async {
-            await controller?.window(until: isOpen ? until : nil)
+            controller?.window(until: isOpen ? until : nil)
         }
+    }
+}
+
+/// The handover under way, if any. A newer one takes its place, and lets it go.
+final class WakeHandovers: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current: (handover: WakeHandover, call: WakeActivation?)?
+
+    /// `call`: begun by the listener, for a call by voice.
+    func begin(for call: WakeActivation? = nil) -> WakeHandover {
+        let handover = WakeHandover()
+        let before = lock.withLock { () -> WakeHandover? in
+            defer { current = (handover, call) }
+            return current?.handover
+        }
+        before?.release()
+        return handover
+    }
+
+    /// The call that began it, said once: the request after that one is not its.
+    func takeCall() -> WakeActivation? {
+        lock.withLock {
+            defer { current?.call = nil }
+            return current?.call
+        }
+    }
+
+    func release() {
+        lock.withLock { () -> WakeHandover? in
+            defer { current = nil }
+            return current?.handover
+        }?.release()
     }
 }
 

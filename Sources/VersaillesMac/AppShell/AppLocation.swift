@@ -47,4 +47,6 @@ public enum AppVersion {
     public static var current: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
     }
+
+    static func shown(_ version: AppVersionNumber?) -> String { version?.description ?? current }
 }

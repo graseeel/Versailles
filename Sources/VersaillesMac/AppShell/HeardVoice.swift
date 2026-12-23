@@ -14,12 +14,15 @@ public struct HeardVoice: InvocationVoiceControlling {
     private let sound: AsyncStream<Float>.Continuation
 
     /// `soundWhileSaid`: whether this Mac played sound while the words were said. `isJudgedRequest`: they had no name and
-    /// passed `isForTheAssistant` in silence.
-    public init(request: String, origin: RequestOrigin, locale: String, soundWhileSaid: Bool? = nil, isJudgedRequest: Bool = false) {
+    /// passed `isForTheAssistant` as in silence. `measured`: what the microphone says of them.
+    public init(request: String, origin: RequestOrigin, locale: String, soundWhileSaid: Bool? = nil, isJudgedRequest: Bool = false,
+                measured: MeasuredVoice? = nil) {
         let now = Date()
-        transcript = Transcript(id: UUID(), text: request, isFinal: true, locale: locale,
+        var transcript = Transcript(id: UUID(), text: request, isFinal: true, locale: locale,
                                 startedAt: now, updatedAt: now, providerID: "apple-speech", origin: origin,
                                 soundWhileSaid: soundWhileSaid, isJudgedRequest: isJudgedRequest)
+        transcript.measured = measured
+        self.transcript = transcript
         (events, speak) = AsyncStream.makeStream()
         (level, sound) = AsyncStream.makeStream()
     }
@@ -37,25 +40,28 @@ public struct HeardVoice: InvocationVoiceControlling {
     /// `soundPlaying`: another process of this Mac is playing sound (nil: it cannot tell, read as playing). The words may
     /// then come from the loudspeaker, and only what does no harm passes: media, volume, scrolling, stopping, going
     /// back, a new tab or window. The rest needs the name or the shortcut.
+    ///
+    /// `lastActionLine`: what the request before left to go on with (`RecentRequest`).
     public static func isForTheAssistant(
-        _ request: String, fastPath: FastPathEngine, locale: String, soundPlaying: Bool?
+        _ request: String, fastPath: FastPathEngine, locale: String, soundPlaying: Bool?, lastActionLine: String? = nil
     ) -> Bool {
         let now = Date()
         let heard = Transcript(id: UUID(), text: request, isFinal: true, locale: locale,
                                startedAt: now, updatedAt: now, providerID: "apple-speech", origin: .openMicrophone,
                                soundWhileSaid: soundPlaying != false)
-        let decision = fastPath.evaluate(transcript: heard, sessionOpen: true, snapshot: nil, lastActionLine: nil)
-        guard soundPlaying == false else { return decision.onlyMovesTheScreen(saying: request) }
+        let decision = fastPath.evaluate(transcript: heard, sessionOpen: true, snapshot: nil, lastActionLine: lastActionLine)
+        guard soundPlaying == false else { return decision.onlyMovesTheScreen(saying: request, after: lastActionLine) }
         return OpenMicrophoneFilter.isForTheAssistant(request, route: decision.route)
     }
 
     /// The same for a conversation the person opened, where the name is heard with the request: called by `names`, the
     /// words pass whatever plays, and the safety gate asks before what cannot be taken back.
     public static func isForTheConversation(
-        _ request: String, fastPath: FastPathEngine, locale: String, soundPlaying: Bool?, names: WakePhraseDetector
+        _ request: String, fastPath: FastPathEngine, locale: String, soundPlaying: Bool?, names: WakePhraseDetector,
+        lastActionLine: String? = nil
     ) -> Bool {
         if case .match(_, _?) = names.evaluate(request, isFinal: true) { return true }
-        return isForTheAssistant(request, fastPath: fastPath, locale: locale, soundPlaying: soundPlaying)
+        return isForTheAssistant(request, fastPath: fastPath, locale: locale, soundPlaying: soundPlaying, lastActionLine: lastActionLine)
     }
 
     /// What to say when words of an open conversation were ignored only because something plays: how to be heard. Nil
@@ -63,13 +69,13 @@ public struct HeardVoice: InvocationVoiceControlling {
     /// no name to say. It runs nothing.
     public static func hintOverSound(
         for request: String, fastPath: FastPathEngine, locale: String, phrases: [String],
-        preferredLanguages: [String] = Locale.preferredLanguages
+        preferredLanguages: [String] = Locale.preferredLanguages, lastActionLine: String? = nil
     ) -> String? {
         guard let name = phrases.first else { return nil }
         let now = Date()
         let heard = Transcript(id: UUID(), text: request, isFinal: true, locale: locale,
                                startedAt: now, updatedAt: now, providerID: "apple-speech", origin: .openMicrophone)
-        let decision = fastPath.evaluate(transcript: heard, sessionOpen: true, snapshot: nil, lastActionLine: nil)
+        let decision = fastPath.evaluate(transcript: heard, sessionOpen: true, snapshot: nil, lastActionLine: lastActionLine)
         let isWholeCommand = decision.route == .local && !decision.stop && decision.clarification == nil && decision.remainder == nil
         guard isWholeCommand || CalledByName.opensWithAnOrder(request) else { return nil }
         return SpokenMessages.isPortuguese(preferredLanguages)

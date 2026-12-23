@@ -13,20 +13,27 @@ keys or subscriptions. It is written in Swift 6.
 
 - **Voice or text.** Hold ⌥Space to talk, or tap it to type. Optionally, call it
   by name ("Versailles, open YouTube"). It can hear you over music your Mac is
-  playing through speakers. It also turns that sound down while you hold the
-  shortcut, or speak after calling its name (not with headphones). You can
-  switch this off in Settings › Voice.
+  playing through speakers: allowed to hear that sound, it takes it out of the
+  microphone. When it is not, it turns the sound down instead while you hold the
+  shortcut, or speak after calling its name (not with headphones). Settings ›
+  Voice has a switch for turning it down, and your choice there always wins.
+  Names it keeps mishearing go in Settings › Voice › Words you use.
 - **Acts on the screen.** Opens and closes apps, clicks, types, scrolls and
   works through requests with several steps.
 - **Browser.** Opens sites by name, switches tabs, and searches YouTube, Google,
   Wikipedia, GitHub, Amazon and Mercado Livre.
 - **Music and video.** Play, pause, skip, seek, volume and full screen.
 - **Questions and sums.** Answers appear in the pill, the small panel where you
-  talk to it, and can be read aloud. Simple arithmetic is worked out on the Mac.
+  talk to it, and can be read aloud. Simple arithmetic, the date and the
+  time, here or in another city, are answered by the Mac itself.
 - **Confirmations.** By default it asks before deleting something for good and
   before using password managers or installers. In Settings you can also have it
   ask before sending, paying, quitting apps and more. Some things, such as
-  password and card fields, are always blocked.
+  password and card fields, are always blocked. When you asked by voice, answer
+  with a click, or just say "confirm" or "cancel". Paying, sharing and the like
+  also need its name ("Versailles, confirm"). Deleting, installers, password
+  managers, the terminal and system settings need the shortcut held down to
+  confirm, or a click.
 - **Stops when told.** Say "stop" (or "pare"), press Escape, or take the mouse.
 
 Simple commands run on the Mac without calling a model. Everything else needs a
@@ -41,8 +48,8 @@ You add them in Settings. Keys are stored in the macOS Keychain.
 
 | Used for | Options |
 |---|---|
-| Decisions (what to do next) | TypeSafe Jev, Google Gemini Decisions, or none (local commands only) |
-| Text (multi-step requests, writing, answers) | OpenAI, Anthropic, Google Gemini, OpenRouter, Ollama, LM Studio, QuebraGalho, any OpenAI- or Anthropic-compatible endpoint, your ChatGPT plan, or your Claude subscription through an installed Claude Code (after a risk notice) |
+| Decisions (what to do next) | TypeSafe Jev, Google Gemini Decisions, OpenCode, QuebraGalho, or none (local commands only) |
+| Text (multi-step requests, writing, answers) | OpenAI, Anthropic, Google Gemini, OpenRouter, Ollama, LM Studio, OpenCode, QuebraGalho, any OpenAI- or Anthropic-compatible endpoint, your ChatGPT plan, or your Claude subscription through an installed Claude Code (after a risk notice) |
 | Speech to text | Apple Speech (on the Mac, macOS 26+), Parakeet Ultra (on the Mac, Apple Silicon, 25 languages including English and Portuguese, downloaded on request), or OpenAI (cloud) |
 | Spoken replies | Off until you turn them on in Settings; the macOS voices or OpenAI |
 
@@ -57,7 +64,10 @@ You need a Mac with Apple Silicon and macOS 14 or later.
 3. Open the `.dmg`, drag Versailles to Applications, and open it from there. It
    lives in the menu bar and walks you through the setup.
 
-To update, quit Versailles and replace the copy in Applications.
+From 0.2.1 on, Versailles updates itself: it brings new versions in the
+background and puts them in when you restart it from the menu or quit it. You
+can turn this off in Settings › General. To update an older version, quit it and
+replace the copy in Applications.
 
 ## Build from source
 
@@ -85,7 +95,7 @@ in System Settings.
 | Permission | Why | Required |
 |---|---|---|
 | Accessibility | Read what is on screen and act on it | Yes |
-| Screen & System Audio Recording | See images on the screen, and take the sound your Mac plays out of the microphone | No. Without it, the app only knows the text and buttons that apps report, and music on the speakers can cover your voice |
+| Screen & System Audio Recording | See images on the screen, and take the sound your Mac plays out of the microphone | No. Without it, the app only knows the text and buttons that apps report, and music on the speakers can cover your voice, so the app turns it down while you speak. For the music alone, macOS 14.2 or later can allow just the sound: click **Allow** on this line |
 | Input Monitoring | Notice when you take over | Yes |
 | Microphone, Speech Recognition | Voice | Only for voice |
 
@@ -215,6 +225,11 @@ cannot be read, ChatGPT sign-in, and the installer.
   while it waits for its name) and another app playing through a speaker, the
   app captures the Mac's sound too. It stays in memory: it is not saved to a file
   or sent anywhere. macOS shows its recording sign meanwhile.
+- **Updates.** Once a day the app asks GitHub if there is a new version and
+  downloads it. The request has nothing about you or your Mac, though GitHub sees
+  your IP address, as with any site. The new version only goes in if it has the
+  same Apple signature as the app you are running and was approved by Apple. Turn
+  it off in Settings › General and the app only asks when you click.
 - **Browser history** is read locally to open sites by name. You can turn this
   off in Settings.
 

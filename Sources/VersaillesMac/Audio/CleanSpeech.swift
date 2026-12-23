@@ -4,6 +4,7 @@ import Accelerate
 protocol EchoCancelling: AnyObject {
     func process(microphone: UnsafePointer<Float>, left: UnsafePointer<Float>, right: UnsafePointer<Float>,
                  output: UnsafeMutablePointer<Float>) -> EchoCanceller.Report
+    func playedUnheard(left: UnsafePointer<Float>, right: UnsafePointer<Float>)
     func outputGainChanged(by factor: Float)
     func reset()
 }
@@ -41,6 +42,7 @@ final class EchoRoom {
             if let volume { canceller.outputGainChanged(by: new / volume) }
             volume = new
         }
+        for past in block.playedBefore { canceller.playedUnheard(left: past.left, right: past.right) }
         if !isRepeat, !isKnown, Self.hasMusic(block) { learned += 1 }
         return output.withUnsafeMutableBufferPointer {
             canceller.process(microphone: block.microphone, left: reference.left, right: reference.right,
@@ -58,7 +60,7 @@ final class EchoRoom {
     fileprivate func clearThePast() {
         let silence = [Float](repeating: 0, count: EchoCanceller.blockSize)
         var output = silence
-        for _ in 0..<34 {
+        for _ in 0..<EchoCanceller.pastBlocks {
             output.withUnsafeMutableBufferPointer {
                 _ = canceller.process(microphone: silence, left: silence, right: silence, output: $0.baseAddress!)
             }
@@ -82,6 +84,10 @@ final class CleanSpeech {
         var microphone: [Float]
         /// Nil when it did not come: the block goes out as it is.
         var reference: (left: [Float], right: [Float])?
+        /// This capture already gave sound: zeros of one that never did may be a permission nobody gave.
+        var referenceWorks = false
+        /// What the Mac played right before it, in blocks, when the canceller did not get it with the block before.
+        var playedBefore: [(left: [Float], right: [Float])] = []
         /// Of the loudspeaker at that moment, as a linear factor: 0 when muted, nil when it does not say.
         var volume: Float?
     }
@@ -93,6 +99,8 @@ final class CleanSpeech {
         var after: Float
         /// Nobody spoke in it or right after it, as far as a canceller that knows the room can tell.
         var isMusicAlone: Bool
+        /// ``NearbyVoice``, in it or right after it, or nobody can tell.
+        var mayBeSomebodyNear: Bool
     }
 
     private struct Cleaned {
@@ -100,6 +108,7 @@ final class CleanSpeech {
         var before: Float
         var report: EchoCanceller.Report?
         var knewTheRoom: Bool
+        var mayBeSomebodyNear: Bool
     }
 
     private enum Phase { case idle, rehearsing, running }
@@ -116,6 +125,7 @@ final class CleanSpeech {
 
     private let room: EchoRoom
     private let rehearses: Bool
+    private let evidence: VoiceEvidence?
     private var phase = Phase.idle
     private var collected: [Block] = []
     /// Of the collected ones: whether any has music, and how many came with a reference.
@@ -123,11 +133,15 @@ final class CleanSpeech {
     private var references = 0
     private var cleaned: [Cleaned] = []
     private var gain: Float = 1
+    private var nearby: NearbyVoice?
 
-    /// `rehearses`: whether the start may wait for the rehearsal.
-    init(room: EchoRoom, rehearses: Bool) {
+    /// `rehearses`: whether the start may wait for the rehearsal. `evidence` is told of every block, in order.
+    /// `tellsWhoIsNear`: whether ``Ready/mayBeSomebodyNear`` is wanted, which takes evidence.
+    init(room: EchoRoom, rehearses: Bool, evidence: VoiceEvidence? = nil, tellsWhoIsNear: Bool = false) {
         self.room = room
         self.rehearses = rehearses
+        self.evidence = evidence
+        nearby = tellsWhoIsNear ? NearbyVoice() : nil
     }
 
     /// Blocks heard twice so far.
@@ -157,6 +171,7 @@ final class CleanSpeech {
         defer {
             phase = .idle
             gain = 1
+            if nearby != nil { nearby = NearbyVoice() }
         }
         return release(keeping: 0)
     }
@@ -184,8 +199,16 @@ final class CleanSpeech {
         let knewTheRoom = room.isKnown
         var output = block.microphone
         let report = room.clean(block, isRepeat: isRepeat, output: &output)
+        evidence?.add(rest: output, reference: report == nil ? nil : block.reference, voice: report?.voice ?? .init(),
+                      isKnown: knewTheRoom, playsNothing: report != nil && block.referenceWorks && !EchoRoom.hasMusic(block))
+        var mayBeSomebodyNear = true
+        // With nothing playing, whatever is heard is somebody.
+        if let evidence, let report, knewTheRoom, EchoRoom.hasMusic(block) {
+            nearby?.hear(loudness: report.voice.loudness) { evidence.copy(inLast: NearbyVoice.looked) }
+            mayBeSomebodyNear = nearby?.isNear ?? true
+        }
         cleaned.append(Cleaned(samples: output, before: Self.rms(block.microphone), report: report,
-                               knewTheRoom: knewTheRoom))
+                               knewTheRoom: knewTheRoom, mayBeSomebodyNear: mayBeSomebodyNear))
     }
 
     private func release(keeping kept: Int) -> [Ready] {
@@ -193,13 +216,14 @@ final class CleanSpeech {
         while cleaned.count > kept {
             // Without a report nobody knows: it counts as a voice.
             let someoneSpeaks = cleaned.prefix(Self.ahead + 1).contains { $0.report?.personSpeaking ?? true }
+            let mayBeSomebodyNear = cleaned.prefix(Self.ahead + 1).contains(where: \.mayBeSomebodyNear)
             let block = cleaned.removeFirst()
             let after = Self.rms(block.samples)
             // With no echo found there is nothing to tell a voice from.
             let isMusicAlone = !someoneSpeaks && block.knewTheRoom && (block.report?.echo ?? 0) > 0
             let target = isMusicAlone && after > Self.quietLevel ? Self.quietLevel / after : 1
             ready.append(Ready(samples: faded(block.samples, to: target), before: block.before, after: after,
-                               isMusicAlone: isMusicAlone))
+                               isMusicAlone: isMusicAlone, mayBeSomebodyNear: mayBeSomebodyNear))
         }
         return ready
     }

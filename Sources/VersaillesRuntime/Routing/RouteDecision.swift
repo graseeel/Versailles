@@ -52,6 +52,8 @@ public struct RouterSessionContext: Hashable, Sendable {
     public var pictureCheck: ScreenPictureCheck?
     /// `RoutingContext.audioPlaying`.
     public var audioPlaying: Bool?
+    /// `RoutingContext.mediaPosition`.
+    public var mediaPosition: Int?
 
     public init(
         sessionOpen: Bool,
@@ -61,9 +63,11 @@ public struct RouterSessionContext: Hashable, Sendable {
         screenImageFrameInPoints: Rect? = nil,
         observationMetadata: ObservationMetadata? = nil,
         pictureCheck: ScreenPictureCheck? = nil,
-        audioPlaying: Bool? = nil
+        audioPlaying: Bool? = nil,
+        mediaPosition: Int? = nil
     ) {
         self.audioPlaying = audioPlaying
+        self.mediaPosition = mediaPosition
         self.pictureCheck = pictureCheck
         self.sessionOpen = sessionOpen
         self.lastActionLine = lastActionLine
@@ -78,7 +82,7 @@ public struct RouterSessionContext: Hashable, Sendable {
     public init(_ context: RoutingContext) {
         self.init(
             sessionOpen: context.sessionOpen,
-            lastActionLine: context.history.last?.redactedLine ?? context.recentScrollLine,
+            lastActionLine: context.history.last?.redactedLine ?? context.recentRequestLine,
             actionHistory: context.history,
             snapshotGeneration: context.snapshotGeneration,
             screenImageFrameInPoints: context.screenImageFrameInPoints,
@@ -86,7 +90,8 @@ public struct RouterSessionContext: Hashable, Sendable {
             // placeholder text out of the decision evidence (`DecisionBatchBuilder` also derives them itself).
             observationMetadata: context.observationMetadata,
             pictureCheck: context.pictureCheck,
-            audioPlaying: context.audioPlaying
+            audioPlaying: context.audioPlaying,
+            mediaPosition: context.mediaPosition
         )
     }
 }
@@ -106,6 +111,7 @@ public struct TurnRouterConfiguration: Hashable, Sendable {
     /// 825.2 ms — 3/75 (4%) exceeded 600 ms. A single 1000 ms limit keeps the
     /// timeout simple across all image sizes with ~2× p95 headroom at 1568 px
     /// (0/40 live and 0/75 historical image calls > 1000 ms).
+    /// All of this is TypeSafe's own address; a provider that is slower says so (`DecisionProvider.answerTimeout`).
     public var decisionTimeout: Duration
     /// Probability threshold for the speculative "is it addressed to me?" gate
     /// (a probability default of 0.5 — not an utterance fraction; see below).
@@ -279,28 +285,6 @@ public enum RouteDecision: Sendable {
         case let .unableToDecide(_, metrics): return metrics
         case let .continuous(_, metrics): return metrics
         }
-    }
-}
-
-/// How long after a scroll a short follow-up ("mais", "mais um pouco", "more") still means "scroll again".
-///
-/// A new turn starts with no history of its own, so the coordinator hands the router the last scroll of an
-/// earlier turn (`RoutingContext.recentScrollLine`) only inside this window. "desce" and "sobe" need no window:
-/// they say their direction.
-public enum ScrollFollowUp {
-    /// 10 s, as decided by the owner.
-    public static let window: Duration = .seconds(10)
-
-    /// `line` while `window` has not passed since `scrolledAt`; nil otherwise, or for a line that is no scroll.
-    public static func line(
-        _ line: String?,
-        scrolledAt: ContinuousClock.Instant?,
-        now: ContinuousClock.Instant
-    ) -> String? {
-        // A change of tab is followed up the same way ("próxima", "próxima").
-        guard let line, line.hasPrefix("scroll ") || TabCommands.isSwitchLine(line), let scrolledAt else { return nil }
-        let elapsed = scrolledAt.duration(to: now)
-        return elapsed >= .zero && elapsed <= window ? line : nil
     }
 }
 

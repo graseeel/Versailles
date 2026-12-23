@@ -1,3 +1,4 @@
+import CWinNative
 import Foundation
 import WinSDK
 import VersaillesCore
@@ -275,7 +276,10 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     public let applications: WindowsApplicationController
     public let textInserter: WindowsTextInserter
     public let microphone: WindowsAudioInput
+    public let listening: SharedMicrophone
+    public let tail: MicrophoneTail
     public let speakers: WindowsAudioOutput
+    private let assistantSpeakers: AssistantSpeakers
     /// The overlay the coordinator drives (native pill or a custom one).
     public let overlay: any Overlay
     /// The native overlay when one is in use: own-point filtering for user
@@ -285,6 +289,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     public let pointerGuide: WindowsPointerGuide
     public let uiHost: WindowsUIHost?
     public let journal = ActionJournal()
+    public let recentRequest = RecentRequest()
     public let eventBus = EventBus()
     public let catalog: InstalledAppsCatalog
     public let screenObserver: ScreenObserver
@@ -339,7 +344,14 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         applications = WindowsApplicationController()
         textInserter = WindowsTextInserter(reader: accessibility)
         microphone = WindowsAudioInput()
+        let tail = MicrophoneTail(
+            now: { UInt64(Date().timeIntervalSince1970 * 1_000_000_000) },
+            soundPlaying: { await CoreAudioPlaybackProbe().isAnySoundPlaying() }
+        )
+        self.tail = tail
+        listening = SharedMicrophone(microphone, tail: tail, mayOpen: { versailles_win_has_microphone() != 0 })
         speakers = WindowsAudioOutput()
+        assistantSpeakers = AssistantSpeakers(speakers, tail: tail)
         if let overlay {
             self.overlay = overlay
             self.uiOverlay = overlay as? WindowsOverlay
@@ -446,10 +458,10 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         let speechToText = await registry.speechToTextProvider() ?? UnavailableSpeechToTextProvider()
         let textToSpeech = await registry.textToSpeechProvider() ?? WindowsSapiTextToSpeechProvider()
         let voice = VoicePipeline(dependencies: .init(
-            audioInput: microphone,
+            audioInput: listening.requests,
             speechToText: speechToText,
             textToSpeech: textToSpeech,
-            audioOutput: speakers
+            audioOutput: assistantSpeakers
         ))
         let gate = SafetyStepGate(
             ownProcessIdentity: agentIdentity(),
@@ -469,7 +481,8 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
                 gateContextEnrichmentProvider: SessionGateEnrichment(),
                 diagnostics: { WindowsTrace.log($0) },
                 frontWaiter: WindowsFrontApplicationWaiter(),
-                mediaPlayback: CoreAudioPlaybackProbe()
+                mediaPlayback: CoreAudioPlaybackProbe(),
+                recentRequest: recentRequest
             ),
             configuration: sessionConfiguration(),
             applicationResolver: catalog
@@ -478,7 +491,18 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
 
     private func buildRegistry() async -> ProviderRegistry {
         let factory = ProviderFactory(secretStore: secrets, transport: URLSessionTransport())
-        let configuration = (try? configurationStore.load()) ?? ProvidersConfiguration()
+        var configuration = (try? configurationStore.load()) ?? ProvidersConfiguration()
+        // Pass the user's personal words to OpenAI-compatible STT via `prompt` without mutating saved config or logging them.
+        let words = PersonalWords.load().words
+        if !words.isEmpty {
+            let hint = words.joined(separator: ", ")
+            for index in configuration.providers.indices
+                where configuration.providers[index].type == .openAISpeech
+                && configuration.providers[index].effectiveKind == .speechToText
+                && (configuration.providers[index].options["prompt"]?.isEmpty ?? true) {
+                configuration.providers[index].options["prompt"] = hint
+            }
+        }
         let result = await factory.build(configuration: configuration)
         for issue in result.issues {
             WindowsTrace.log("provider \(issue.providerID.rawValue): \(issue.kind.rawValue) \(issue.message)")
@@ -661,6 +685,16 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     /// The settings window's label of the person's own Claude plan, used through their Claude Code.
     private static let claudeSubscriptionLabel = "Claude (assinatura)"
     private static let openRouterLabel = "OpenRouter"
+    private static let openCodeLabel = "OpenCode"
+    private static let openCodeGoLabel = "OpenCode (Plano Go)"
+
+    private static func sharedKeyService(forProviderLabel label: String) -> SharedKeyService? {
+        switch label {
+        case "QuebraGalho", "QuebraGalho (Anthropic)": return .quebraGalho
+        case openCodeLabel, openCodeGoLabel: return .openCode
+        default: return nil
+        }
+    }
 
     private static func boolValue(_ object: [String: Any], _ key: String) -> Bool {
         switch object[key] {
@@ -688,8 +722,13 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         var baseURL = "https://api.quebragalho.dev/v1"
         var model = "muse-ember-1.1"
         var hasApiKey = false
+        var shareForDecision = false
         if let primary {
-            if primary.id.rawValue == "quebragalho"
+            if primary.openCodePlan == .go {
+                providerType = Self.openCodeGoLabel
+            } else if primary.openCodePlan == .balance {
+                providerType = Self.openCodeLabel
+            } else if primary.id.rawValue == "quebragalho"
                 || (primary.type == .openAICompatible && primary.baseURL?.host?.lowercased() == "api.quebragalho.dev") {
                 providerType = "QuebraGalho"
             } else if primary.id.rawValue == "quebragalho-anthropic"
@@ -709,6 +748,11 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             if let ref = primary.secretRef {
                 hasApiKey = (try? await secrets.secret(for: ref)) != nil
             }
+            if let service = Self.sharedKeyService(forProviderLabel: providerType) {
+                shareForDecision = configuration.providers.contains {
+                    $0.enabled && $0.sharedKeyService == service && $0.functionGroup == .decision
+                }
+            }
         } else {
             // Onboarding: reflect whether the QuebraGalho credential already
             // exists (Credential Manager or VERSAILLES_QUEBRAGALO_API_KEY).
@@ -719,11 +763,13 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             "baseURL": baseURL,
             "model": model,
             "hasApiKey": hasApiKey,
+            "shareForDecision": shareForDecision,
             "sttEnabled": speech != nil,
             "sttModel": speech?.model ?? "",
+            "personalWords": PersonalWords.load().words.joined(separator: ", "),
             "silentMode": silentMode,
             "useBrowserHistory": PrivacySettings.isUsingBrowserHistory(),
-            "lowersSound": ListeningVolume.isEnabled(),
+            "lowersSound": ListeningVolume.rule()(),
         ]
         let hardware = await WindowsHardwareProfileProvider().current()
         let memoryGB = hardware.physicalMemoryBytes / 1_000_000_000
@@ -764,6 +810,11 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         if object["lowersSound"] != nil {
             UserDefaults.standard.set(Self.boolValue(object, "lowersSound"), forKey: ListeningVolume.enabledKey)
         }
+        if object["personalWords"] != nil {
+            let rawWords = Self.stringValue(object, "personalWords")
+            let entries = rawWords.split(whereSeparator: { $0 == "," || $0.isNewline }).map(String.init)
+            PersonalWords(entries).save()
+        }
         var configuration = (try? configurationStore.load()) ?? ProvidersConfiguration()
         let model = Self.stringValue(object, "model").trimmingCharacters(in: .whitespacesAndNewlines)
         // Without the person's yes to the risk nothing about the provider changes.
@@ -773,7 +824,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             return
         }
         if !model.isEmpty {
-            let ref = SecretRef(name: Self.secretRefName(forProviderLabel: Self.stringValue(object, "providerType")))
+            let ref = SecretRef(name: Self.secretRefName(forProviderLabel: label))
             let apiKey = Self.stringValue(object, "apiKey").trimmingCharacters(in: .whitespacesAndNewlines)
             if !apiKey.isEmpty {
                 try? await secrets.setSecret(Secret(apiKey), for: ref)
@@ -787,9 +838,30 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
                 // Replace whichever managed generator entry was active so
                 // switching presets in Settings never leaves two primaries.
                 configuration.providers.removeAll {
-                    ["primary", "quebragalho", "quebragalho-anthropic"].contains($0.id.rawValue) || $0.type == .claudeCodeSubscription
+                    ["primary", "quebragalho", "quebragalho-anthropic", "opencode"].contains($0.id.rawValue)
+                        || $0.type == .claudeCodeSubscription
                 }
                 configuration.providers.append(provider)
+                // Shared-key decision entry: only updated when the JSON carries `shareForDecision`.
+                if object["shareForDecision"] != nil {
+                    configuration.providers.removeAll {
+                        ["quebragalho-decision", "opencode-decision"].contains($0.id.rawValue)
+                    }
+                    if Self.boolValue(object, "shareForDecision"),
+                       let service = Self.sharedKeyService(forProviderLabel: label) {
+                        let plan: OpenCodePlan? = label == Self.openCodeGoLabel ? .go
+                            : label == Self.openCodeLabel ? .balance : nil
+                        var decisionEntry = configuration.entry(
+                            turningOn: .decision,
+                            of: service,
+                            workingKey: hasKey ? ref : nil,
+                            plan: plan
+                        )
+                        // When QuebraGalho (Anthropic) holds its own key ref, keep the paired decision entry on that ref.
+                        decisionEntry.secretRef = hasKey ? ref : nil
+                        configuration.providers.append(decisionEntry)
+                    }
+                }
             }
         }
         // Speech-to-text: enabled with a model reuses the primary credential.
@@ -863,6 +935,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         switch label {
         case "QuebraGalho": return "provider.quebragalho.apiKey"
         case "QuebraGalho (Anthropic)": return "provider.quebragalho-anthropic.apiKey"
+        case openCodeLabel, openCodeGoLabel: return "provider.opencode.apiKey"
         case openRouterLabel: return "provider.openrouter.apiKey"
         default:
             let type = ConfiguredProviderType(rawValue: label) ?? .openAICompatible
@@ -892,6 +965,11 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         case "QuebraGalho (Anthropic)":
             var provider = ConfiguredProvider.quebraGalhoAnthropic(model: model, priority: 84, enabled: true)
             if let parsedBaseURL, parsedBaseURL.scheme != nil { provider.baseURL = parsedBaseURL }
+            provider.secretRef = hasKey ? ref : nil
+            return (provider, ref)
+        case Self.openCodeLabel, Self.openCodeGoLabel:
+            let plan: OpenCodePlan = label == Self.openCodeGoLabel ? .go : .balance
+            var provider = ConfiguredProvider.openCode(model: model, priority: 85).paid(by: plan).fitted()
             provider.secretRef = hasKey ? ref : nil
             return (provider, ref)
         case Self.claudeSubscriptionLabel:

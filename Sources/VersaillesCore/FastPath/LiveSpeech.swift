@@ -498,7 +498,8 @@ public struct LiveSpeechCoordinator: Sendable {
                 // "próximo" alone may be the start of anything, and a step back is not always the step undone.
                 case let .media(command): command != .next && command != .previous
                 // Half a name ("aba do You") would pick another tab: it waits for the pause.
-                case .leaveMedia, .scrollContinuously, .tab, .closeTab, .close: false
+                // "Coloca legenda" may go on: "… em inglês".
+                case .captions, .leaveMedia, .scrollContinuously, .tab, .closeTab, .close: false
                 }
             }
             return switch action {
@@ -543,7 +544,13 @@ public struct LiveSpeechCoordinator: Sendable {
     private var acted: [Acted] = []
     private var openedApplication: FastPathApplication?
     /// The last local action that ran early, as a line: "desce mais" after a scroll goes on with it.
-    private var lastLocalActionLine: String?
+    private var lastLocalActionLine: String? {
+        get { saidActionLine ?? recentLine?() }
+        set { saidActionLine = newValue }
+    }
+    private var saidActionLine: String?
+    /// What the request before this utterance left (`FollowUpRequest`): "mais 10" may be all that is said.
+    private let recentLine: (@Sendable () -> String?)?
     private var hasDeferred = false
     private var finished = false
     private var finalTranscript: Transcript?
@@ -565,22 +572,25 @@ public struct LiveSpeechCoordinator: Sendable {
         fastPath: FastPathEngine = FastPathEngine(),
         applicationNames: (@Sendable () -> [String])? = nil,
         createsAfterPause: Bool = true,
+        recentLine: (@Sendable () -> String?)? = nil,
         now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }
     ) {
         self.init(fastPath: fastPath, applicationNames: applicationNames, createsAfterPause: createsAfterPause,
-                  now: now, decide: nil)
+                  recentLine: recentLine, now: now, decide: nil)
     }
 
     init(
         fastPath: FastPathEngine = FastPathEngine(),
         applicationNames: (@Sendable () -> [String])? = nil,
         createsAfterPause: Bool = true,
+        recentLine: (@Sendable () -> String?)? = nil,
         now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now },
         decide: (@Sendable (Transcript, String?) -> FastPathDecision?)?
     ) {
         self.fastPath = fastPath
         self.applicationNames = applicationNames
         self.createsAfterPause = createsAfterPause
+        self.recentLine = recentLine
         self.now = now
         self.decide = decide
     }
@@ -596,7 +606,8 @@ public struct LiveSpeechCoordinator: Sendable {
     /// request it is, the same way in every partial and in the final.
     public mutating func ingest(_ transcript: Transcript) -> [LiveSpeechRequest] {
         guard !finished else { return [] }
-        source = Source(origin: transcript.origin, conversation: transcript.conversation, locale: transcript.locale)
+        source = Source(origin: transcript.origin, conversation: transcript.conversation, locale: transcript.locale,
+                        isJudgedRequest: transcript.isJudgedRequest, measured: transcript.measured)
         var transcript = transcript
         transcript.text = SpokenImperatives.canonical(transcript.text)
         if transcript.isFinal { return finish(transcript) }
@@ -755,6 +766,8 @@ public struct LiveSpeechCoordinator: Sendable {
             guard let intent = clause.intent, !intent.isContinuous else { return nil }
             acted.append(Acted(segment: segment, clause: .screen, transcriptID: transcript.id, intent: intent,
                                lineBefore: lastLocalActionLine))
+            // "avança 10 segundos, mais 10".
+            if let line = FollowUpRequest.line(of: intent, saying: segment.text) { saidActionLine = line }
             return LiveSpeechRequest(kind: .immediate(transcript), detail: localizedText("Ajustando a tela", "Adjusting the screen"), clause: .screen)
         }
         switch action {
@@ -986,13 +999,17 @@ public struct LiveSpeechCoordinator: Sendable {
         var origin: RequestOrigin
         var conversation: ConversationSound?
         var locale = "pt-BR"
+        var isJudgedRequest = false
+        var measured: MeasuredVoice?
     }
 
     private static func transcript(_ text: String, like source: Source) -> Transcript {
         let now = Date()
-        return Transcript(id: UUID(), text: text, isFinal: true, locale: source.locale,
-                          startedAt: now, updatedAt: now, providerID: clauseProviderID, origin: source.origin,
-                          conversation: source.conversation)
+        var clause = Transcript(id: UUID(), text: text, isFinal: true, locale: source.locale,
+                                startedAt: now, updatedAt: now, providerID: clauseProviderID, origin: source.origin,
+                                conversation: source.conversation, isJudgedRequest: source.isJudgedRequest)
+        clause.measured = source.measured
+        return clause
     }
 
     private mutating func finish(_ transcript: Transcript) -> [LiveSpeechRequest] {

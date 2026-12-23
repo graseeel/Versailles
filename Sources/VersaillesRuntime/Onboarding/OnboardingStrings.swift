@@ -67,9 +67,9 @@ public enum OnboardingStrings: Sendable {
         case (.voice, .en):
             return "Choose how to turn your speech into text. Nothing is preselected: check the recommendation for your Mac, or skip and use text only."
         case (.providers, .ptBR):
-            return "Para entender pedidos, o Versailles precisa de uma chave de decisão, do Jev ou do Gemini. Sem ela, só comandos simples funcionam. Texto e voz são opcionais."
+            return "Para entender pedidos, o Versailles precisa de uma chave de decisão: Jev, Gemini, OpenCode ou QuebraGalho. Sem ela, só comandos simples funcionam. Texto e voz são opcionais."
         case (.providers, .en):
-            return "To understand requests, Versailles needs a decision key, from Jev or Gemini. Without one, only simple commands work. Text and voice are optional."
+            return "To understand requests, Versailles needs a decision key: Jev, Gemini, OpenCode, or QuebraGalho. Without one, only simple commands work. Text and voice are optional."
         case (.shortcutAndDemo, .ptBR):
             return "Defina o atalho global e faça um teste seguro, como \"abre a Calculadora\". Segure o atalho para falar; um toque rápido abre o campo para digitar."
         case (.shortcutAndDemo, .en):

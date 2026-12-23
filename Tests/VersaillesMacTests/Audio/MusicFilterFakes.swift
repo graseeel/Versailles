@@ -15,6 +15,10 @@ final class FakeMusicMac: @unchecked Sendable {
     let opensFail = Locked(false)
     /// Holds the capture's opening until it is false.
     let opensSlowly = Locked(false)
+    /// The capture is a tap nobody allowed: it opens and gives only zeros.
+    let givesZeros = Locked(false)
+    /// A capture allowed to hear, whose zeros are silence.
+    let saysWhenRefused = Locked(false)
     let log = Locked<[String]>([])
     let soundReadings = Locked(0)
     let opened = Locked(0)
@@ -48,7 +52,7 @@ final class FakeMusicMac: @unchecked Sendable {
                     if self.opensFail.value { throw VersaillesError.providerUnavailable("no capture") }
                     self.onAudio.value = onAudio
                     self.onStop.value = onStop
-                    return .init(close: {
+                    return .init(givesZerosWhenRefused: !self.saysWhenRefused.value, close: {
                         self.onAudio.value = nil
                         self.closed.update { $0 += 1 }
                     })
@@ -106,8 +110,9 @@ final class FakeMusicMac: @unchecked Sendable {
             let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames))!
             buffer.frameLength = AVAudioFrameCount(frames)
             for index in 0..<frames {
-                buffer.floatChannelData![0][index] = Self.music(first + index)
-                buffer.floatChannelData![1][index] = Self.music(first + index)
+                let sample = givesZeros.value ? 0 : Self.music(first + index)
+                buffer.floatChannelData![0][index] = sample
+                buffer.floatChannelData![1][index] = sample
             }
             onAudio.value?(buffer, Double(first) / 16_000)
             first += frames
@@ -143,8 +148,11 @@ final class PerfectCanceller: EchoCancelling, @unchecked Sendable {
     let gain = Locked<Float>(0.5)
     let factors = Locked<[Float]>([])
     let resets = Locked(0)
+    /// What was played while the microphone was not heard.
+    let unheard = Locked<[[Float]]>([])
     let blocks = Locked(0)
     let personSpeaking = Locked(true)
+    let voice = Locked(EchoCanceller.VoiceTrace())
     /// Leaves everything, to see what the filter does with a report of nobody speaking.
     let leavesTheMusic = Locked(false)
 
@@ -153,7 +161,11 @@ final class PerfectCanceller: EchoCancelling, @unchecked Sendable {
         blocks.update { $0 += 1 }
         let gain = leavesTheMusic.value ? 0 : gain.value
         for index in 0..<EchoCanceller.blockSize { output[index] = microphone[index] - gain * left[index] }
-        return .init(remaining: 0, echo: 0.1, personSpeaking: personSpeaking.value)
+        return .init(remaining: 0, echo: 0.1, personSpeaking: personSpeaking.value, voice: voice.value)
+    }
+    func playedUnheard(left: UnsafePointer<Float>, right: UnsafePointer<Float>) {
+        let block = Array(UnsafeBufferPointer(start: left, count: EchoCanceller.blockSize))
+        unheard.update { $0.append(block) }
     }
     func outputGainChanged(by factor: Float) {
         factors.update { $0.append(factor) }

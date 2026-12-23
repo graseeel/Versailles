@@ -23,7 +23,12 @@ enum ItemButtonWords {
         let names = own.isEmpty ? [element.help].compactMap { $0 } : own
         let parts = names.flatMap(parts(of:))
         guard !parts.contains(where: isTheOpposite) else { return nil }
-        return parts.lazy.compactMap(reading(of:)).first
+        let reading = parts.lazy.compactMap(reading(of:)).first
+        // "Reply: Thanks!" is an answer ready to go: it sends its own words, and opens nothing.
+        if reading?.action == .comment, !parts.allSatisfy({ Self.reading(of: $0)?.action == .comment }) || element.value?.contains(where: \.isLetter) == true {
+            return nil
+        }
+        return reading
     }
 
     /// The same button as `action`, in a menu or in the dialog it opened.

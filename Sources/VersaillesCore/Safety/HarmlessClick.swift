@@ -123,6 +123,10 @@ enum HarmlessClick {
                   posts.contains(thing) || !saving.contains(verb) && answers.contains(thing) else { return false }
             // And nothing after it that goes on to another order.
             let after = RequestIntent.words(object.joined(separator: " ")).dropFirst()
+            // "Save post & schedule", "Save post, submit": a sign joins two orders as a word does.
+            let isJoined = object.contains { !$0.contains { $0.isLetter || $0.isNumber } } || object.count > 1 && object.first?.last.map { ",;:.!".contains($0) } == true
+            // "Show post to everyone", "Exibir post no perfil".
+            guard !isJoined, after.isEmpty || !showingToOthers.contains(verb) else { return false }
             return after.allSatisfy { !["e", "and", "ou", "or", "then"].contains($0) && !publishing.contains($0) }
         }
     }
@@ -136,6 +140,7 @@ enum HarmlessClick {
     ]).union([
         "traduz", "ver", "veja", "ler", "leia", "like", "unlike", "translate", "explain", "summarize", "summarise", "hide", "unhide", "show", "view", "see", "read",
     ])
+    private static let showingToOthers: Set<String> = ActionVerbs.forms(["mostrar", "exibir"]).union(["show", "unhide"])
     private static let publishing: Set<String> = ActionVerbs.send.union(ActionVerbs.forward)
     private static let thisOne: Set<String> = ["o", "a", "este", "esta", "esse", "essa", "the", "this", "that"]
     private static let posts: Set<String> = ["post", "tweet"]

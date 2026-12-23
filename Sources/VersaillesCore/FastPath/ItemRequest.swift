@@ -367,7 +367,10 @@ extension ItemRequest {
             return ItemRequest(action: .comment, which: item.which, thing: item.thing, text: written(text))
         }
         guard let mark = dictation(said, from: head) else { return nil }
-        if !mark.isExact, asksForMore(LiveSpeechTokens(mark.text), from: 0) { return nil }
+        if !mark.isExact {
+            let dictated = LiveSpeechTokens(mark.text)
+            guard !asksForMore(dictated, from: 0), !endsAskingPlease(dictated.words), dictated.words.first.map({ isDescribing($0) || opensAnOrder.contains($0) }) != true else { return nil }
+        }
         var text = mark.text
         var object = words[head..<mark.before]
         if object.isEmpty, let tail = trailingItem(of: mark.text) {
@@ -432,15 +435,41 @@ extension ItemRequest {
         if first == "que" || first == "that" { return isExclamation(rest) }
         let next = rest.dropFirst().first ?? ""
         if tellsWhat.contains(first) || first == "o" && next == "que" || ["o", "a", "os", "as"].contains(first) && owned.contains(next) { return false }
-        // "Elogiando", "agradecendo"; "lindo" only looks like one.
-        if first.count > 5, ["ando", "endo", "indo"].contains(where: first.hasSuffix) { return false }
+        if isDescribing(first) { return false }
+        // "Comenta nesse post não" takes it back.
+        if rest.count == 1, ["nao", "not", "no"].contains(first) { return false }
         if rest.count == 1, first.count > 6, first.hasSuffix("mente") || first.hasSuffix("ly") { return false }
         if rest.count == 1, ["isso", "isto", "this", "it", "that"].contains(first) { return false }
-        if rest.allSatisfy(whenOrWhere.contains) { return false }
+        if rest.allSatisfy({ whenOrWhere.contains($0) || partsOfDay.contains($0) }) || (whenItIs + toldInOtherWords).contains(where: rest.starts(with:)) { return false }
         // Said in one breath, "bem legal" is how to do it.
         if !said.tokens[start - 1].punctuationAfter, rest.allSatisfy(["bem", "legal", "bonito", "direitinho", "nicely"].contains) { return false }
-        return !asksForMore(said, from: start)
+        return !asksForMore(said, from: start) && !endsAskingPlease(Array(rest))
     }
+
+    /// "Parabéns, por favor": it cannot be told whether that is asked of the assistant or of who reads the comment.
+    private static func endsAskingPlease(_ words: [String]) -> Bool {
+        [["por", "favor"], ["pfv"], ["please"]].contains { words.count > $0.count && Array(words.suffix($0.count)) == $0 }
+    }
+
+    /// "Elogiando", "rindo", "criticizing": how to write it. "Lindo" and "amazing" only look like one.
+    private static func isDescribing(_ word: String) -> Bool {
+        if word.count > 4, ["ando", "endo", "indo"].contains(where: word.hasSuffix) { return !praise.contains(word) }
+        return word.count > 5 && word.hasSuffix("ing") && !praisingInEnglish.contains(word)
+    }
+
+    private static let praisingInEnglish: Set<String> = [
+        "amazing", "stunning", "interesting", "inspiring", "charming", "breathtaking", "outstanding", "fascinating", "refreshing", "touching", "exciting",
+        "nothing", "everything", "morning", "evening", "looking", "loving", "missing", "waiting",
+    ]
+    private static let partsOfDay: Set<String> = ["de", "da", "a", "manha", "noite", "in", "the", "morning", "evening", "night", "afternoon"]
+    private static let whenItIs: [[String]] = [["daqui", "a"], ["outra", "vez"], ["assim", "que"], ["mais", "tarde"], ["as", "soon", "as"]]
+    /// "A mesma coisa", "tudo que você achou", "duas palavras gentis": it tells what to write.
+    private static let toldInOtherWords: [[String]] = [
+        ["a", "mesma"], ["o", "mesmo"], ["a", "opiniao"], ["o", "seguinte"], ["tudo", "que"], ["tudo", "o", "que"], ["bem", "educado"], ["igual", "ao"], ["igual", "a"],
+        ["dois"], ["duas"], ["tres"], ["2"], ["3"], ["your", "opinion"], ["the", "same"], ["two"], ["three"],
+    ]
+    /// After "dizendo" too, these open what it should be about, or for whom.
+    private static let opensAnOrder: Set<String> = ["sobre", "about", "pra", "para", "to", "em", "in", "minha", "meu", "my"]
 
     /// Whether another request comes in or after the words: "parabéns, e curte", "Fecha a aba".
     private static func asksForMore(_ said: LiveSpeechTokens, from start: Int) -> Bool {
@@ -448,6 +477,8 @@ extension ItemRequest {
         return (start..<words.count).contains { index in
             guard index == start || said.tokens[index - 1].punctuationAfter || ["e", "and", "depois", "then"].contains(words[index - 1]) else { return false }
             if index == words.count - 1, index > start, courtesies.contains([words[index]]) { return false }
+            // "Nice shot, and like it": the verb, and not "like" of a comparison.
+            if words[index] == "like", index > start, ["and", "then"].contains(words[index - 1]), index + 1 < words.count, ["it", "this", "the"].contains(words[index + 1]) { return true }
             return openings.contains { $0.before[0].contains(words[index]) && !["o", "a", "da", "de", "se", "me", "like", "love"].contains(words[index]) }
                 // "Show de bola" is praise.
                 || CalledByName.imperatives.contains(words[index]) && words[index] != "show"
@@ -484,7 +515,7 @@ extension ItemRequest {
         "something", "anything", "some", "an", "my", "emoji", "emojis", "figurinha", "gif", "elogio", "elogios", "piada",
         // About what, how, with whom.
         "sobre", "com", "comigo", "como", "conforme", "contra", "de", "do", "da", "em", "no", "na", "nos", "nas", "para", "pra", "pro", "por", "pelo", "pela",
-        "sem", "usando", "about", "with", "in", "on", "for", "from", "by", "as", "how", "why", "what", "praising", "thanking", "asking", "congratulating",
+        "sem", "usando", "about", "with", "in", "on", "for", "from", "by", "as", "how", "why", "what", "to", "praising", "thanking", "asking", "congratulating",
         "mentioning", "telling", "complaining", "agreeing", "using",
         // On what condition, and what else.
         "se", "if", "quando", "when", "enquanto", "e", "and", "ou", "or", "mas", "but", "depois", "then", "antes", "before", "after", "please", "tambem", "too",
@@ -538,7 +569,7 @@ extension ItemRequest {
     private static let manners: Set<String> = [
         "muito", "muita", "bastante", "educacao", "carinho", "humor", "ironia", "gentileza", "cuidado", "calma", "elogio", "elogios", "piada", "emoji", "emojis",
         "figurinha", "gif", "foto", "imagem", "link", "resposta", "texto", "mensagem", "critica", "sarcasmo", "respeito", "simpatia", "entusiasmo",
-        "alegria", "sinceridade", "base", "palavras", "minhas", "meu", "meus", "minha",
+        "alegria", "sinceridade", "base", "palavras", "certeza", "amor", "raiva", "prazer", "todo", "toda", "dois", "duas", "tres", "2", "3", "two", "three", "sure", "minhas", "meu", "meus", "minha",
     ]
 
     /// The item said after the words: "que lindo nesse post", "so nice on this post".

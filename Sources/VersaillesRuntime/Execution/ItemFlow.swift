@@ -40,6 +40,8 @@ struct ItemFlow {
     let item: ItemButtonFinder.Item
     private let app: AppRef
     private let hadDialog: Bool
+    /// The menu of another item was open when this one was asked for: its choice is not this one's.
+    private var isOldMenuOpen = false
     /// The step being run, or last run.
     private(set) var stage: Stage = .opening
     private var isFieldTaken = false
@@ -50,6 +52,7 @@ struct ItemFlow {
         self.item = item
         app = screen.app
         hadDialog = screen.elements.contains(where: ItemButtonFinder.isDialog)
+        isOldMenuOpen = screen.elements.contains { $0.role == .menuItem && ItemButtonWords.reading(of: $0)?.action == request.action }
     }
 
     static func press(_ element: ScreenElement) -> Action { .performElementAction(element.id, name: "AXPress") }
@@ -81,6 +84,10 @@ struct ItemFlow {
             return screen.elements.contains { Self.isWritten(in: $0) && Self.folded($0.value ?? "") == written } ? .wait : .done
         case (_, .opening):
             if tree.again(item, for: request.action)?.isDone == !request.undoes { return .done }
+            if isOldMenuOpen {
+                isOldMenuOpen = screen.elements.contains { $0.role == .menuItem && ItemButtonWords.reading(of: $0)?.action == request.action }
+                return .wait
+            }
             guard request.action == .repost || request.undoes, let choice = choice(on: screen, tree) else { return .wait }
             stage = .choosing
             return .run(Self.press(choice))

@@ -53,8 +53,8 @@ public enum ConfirmationQuestion {
         }
         return PrivacyRedactor().redactText(question).text
     }
-    /// What other people will read is shown whole, but for a text no question can hold.
-    private static let publishedLimit = 280
+    /// What other people will read is shown whole: a request has at most 80 words (`ItemRequest.read`).
+    private static let publishedLimit = 1_000
 
     private static func portuguese(_ action: Action, context: SafetyContext) -> String {
         let target = context.target

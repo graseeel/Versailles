@@ -229,7 +229,8 @@ public struct SafetyStepGate: StepGate {
     private static func checkingTheReply(_ step: ActionStep, on snapshot: AccessibilitySnapshot?) -> ActionStep {
         guard step.opensAReply else { return step }
         var step = step
-        guard let snapshot else {
+        guard let snapshot, case let .performElementAction(id, _) = step.action, let button = snapshot.elements.first(where: { $0.id == id }),
+              ItemButtonWords.reading(of: button)?.action == .comment else {
             step.opensAReply = false
             return step
         }

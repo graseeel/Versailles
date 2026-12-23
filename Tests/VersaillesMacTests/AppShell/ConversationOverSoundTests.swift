@@ -265,6 +265,8 @@ struct ConversationOverSoundTests {
     @Test("an answer over sound is somebody's in the room only with the proof, and any other sentence never is", arguments: [
         ("confirmar", MeasuredVoice.room as MeasuredVoice?, MeasuredVoice.room as MeasuredVoice?, RequestSpeaker.anyone),
         ("confirm", .room, .room, .anyone), ("confirmar", .silence, .silence, .person),
+        // With the question there, "cancela" is a stop whatever comes after it.
+        ("cancela a reunião das três", .room, .room, .anyone),
         ("confirmar", nil, nil, .loudspeaker), ("confirm", nil, nil, .loudspeaker), ("abre as Notas", .room, nil, .loudspeaker),
     ])
     func anAnswerInTheRoom(words: String, proof: MeasuredVoice?, measured: MeasuredVoice?, speaker: RequestSpeaker) async {

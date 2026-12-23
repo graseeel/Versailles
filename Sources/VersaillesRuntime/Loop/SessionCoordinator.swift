@@ -1055,9 +1055,13 @@ public actor SessionCoordinator {
     }
 
     /// Something of the assistant is under way, or was just stopped: a stop is for it, never for a player.
-    private var isAtWork: Bool {
+    private var isAtWork: Bool { hasWorkToStop || state == .interrupted }
+
+    /// Something runs, a question waits, or this same speech just stopped something. Shown as stopped is not enough: a
+    /// pause after "cancela" shows it with nothing stopped, and "a reunião das três" may still come.
+    private var hasWorkToStop: Bool {
         activeTurnTask != nil || continuousRun != nil || pendingConfirmation != nil
-            || state == .thinking || state == .acting || state == .awaitingConfirmation || state == .interrupted
+            || state == .thinking || state == .acting || state == .awaitingConfirmation
             || openQuestion.map { timeSource.now() < $0.expiresAt } == true
             || panelSpeech?.stoppedWork == true
     }
@@ -1167,7 +1171,9 @@ public actor SessionCoordinator {
         // 0. A stop with nothing of the assistant running has nothing to stop: "pausa", "para" or "pare" alone
         // pause what is playing (a turn of its own, below), and any other ends right here.
         var pausesPlayer = false
-        if StopPhrases.isStop(normalized: normalized, config: .default), !isAtWork {
+        // Read once: with something running or a question on the screen, "cancela" stops whatever comes after it.
+        let stops = StopPhrases.isStop(normalized: normalized, config: .default, isAtWork: hasWorkToStop)
+        if stops, !isAtWork {
             var isBare = StopPhrases.isBarePause(normalized: normalized, config: .default)
             // "pare" just after the assistant's last step is for the assistant, which already finished: the key
             // toggles, and would start what the person wants stopped.
@@ -1193,7 +1199,7 @@ public actor SessionCoordinator {
 
         // A sentence of a video that starts as a stop does ("espera que eu vou te mostrar") stops nothing.
         let isBareStop = StopPhrases.stopsTheAssistant(transcript.text)
-        if transcript.measured == .loudspeaker, !isBareStop, StopPhrases.isStop(normalized: normalized, config: .default) {
+        if transcript.measured == .loudspeaker, !isBareStop, stops {
             diagnose("stop ignored reason=loudspeaker")
             return
         }
@@ -1293,7 +1299,7 @@ public actor SessionCoordinator {
         // Said to the model's question, "cancela" and "espera" drop the request: the turn says so and ends.
         let continuedQuestion = openQuestion.flatMap { timeSource.now() < $0.expiresAt ? $0 : nil }
         let refusesQuestion = continuedQuestion != nil && RequestRefusal.dropsRequest(transcript.text)
-        if !pausesPlayer, !refusesQuestion, StopPhrases.isStop(normalized: normalized, config: .default) {
+        if !pausesPlayer, !refusesQuestion, stops {
             openQuestion = nil
             await dependencies.eventBus.publish(.transcript(transcript))
             if isInterruptibleState || activeTurnTask != nil {
@@ -1513,8 +1519,9 @@ public actor SessionCoordinator {
     /// Words that are no answer are left to whoever asked: the question stays until they run as a request.
     public func answer(_ transcript: Transcript, to id: UUID) async -> HeldAnswerEnding {
         let said = transcript.text.contains { $0.isLetter || $0.isNumber }
-        let stops = StopPhrases.isStop(normalized: TextNormalizer.normalize(transcript.text), config: .default)
-        if let pending = pendingConfirmation, pending.id == id, endedQuestion?.id != id {
+        let isAsked = pendingConfirmation?.id == id && endedQuestion?.id != id
+        let stops = StopPhrases.isStop(normalized: TextNormalizer.normalize(transcript.text), config: .default, isAtWork: isAsked)
+        if let pending = pendingConfirmation, isAsked {
             guard said else {
                 await sayHowToAnswer(id, reason: "noWords")
                 return .taken

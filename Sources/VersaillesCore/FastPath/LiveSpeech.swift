@@ -728,8 +728,8 @@ public struct LiveSpeechCoordinator: Sendable {
         return LiveSpeechRequest(kind: .clauseTurn(transcript), detail: localizedText("Fazendo este trecho", "Doing this part"), clause: clause.kind)
     }
 
-    /// Closing a tab, a window or an app, leaving it, or deleting: by the shortcut the grammar reads in the clause, or
-    /// by its verb, whoever would run it. Leaving full screen is neither.
+    /// Closing a tab, a window or an app, leaving it, deleting, or cancelling something: by the shortcut the grammar
+    /// reads in the clause, or by its verb, whoever would run it. Leaving full screen is none of these.
     private static func closesOrDeletes(_ segment: LiveSpeechSegment, clause: Reading) -> Bool {
         if case let .press(combo)? = clause.action {
             if combo.modifiers.contains(.command), ["w", "q"].contains(combo.key) { return true }
@@ -741,7 +741,7 @@ public struct LiveSpeechCoordinator: Sendable {
         let words = TextNormalizer.words(FastPathEngine.stripRequestLeadIns(TextNormalizer.normalize(canonical(segment.text))))
         guard let verb = words.first else { return false }
         // "aperta command q. Não": the grammar no longer reads the shortcut, and it is still the one asked for.
-        return closingVerbs.contains(verb)
+        return closingVerbs.contains(verb) || StopPhrases.cancelsSomethingElse(words)
             || (pressVerbs.contains(verb) && words.contains { ["w", "q", "delete", "backspace"].contains($0) })
     }
 
@@ -1028,6 +1028,11 @@ public struct LiveSpeechCoordinator: Sendable {
         }
         // Nothing ran early: the unchanged final flow sees every word, including deferred risky clauses.
         if acted.isEmpty { return [LiveSpeechRequest(kind: .finalTurn(transcript), detail: localizedText("Concluindo o pedido", "Finishing the request"))] }
+        // "Cancela… a reunião das três": the pause made a stop of the first word, and the whole is a request.
+        if acted.count == 1, acted[0].clause == .other, acted[0].action == nil, StopPhrases.cancelsSomethingElse(LiveSpeechTokens(transcript.text).words),
+           StopPhrases.isStop(normalized: TextNormalizer.normalize(acted[0].segment.text), config: .default) {
+            return [LiveSpeechRequest(kind: .finalTurn(transcript), detail: localizedText("Concluindo o pedido", "Finishing the request"))]
+        }
         let tokens = LiveSpeechTokens(transcript.text)
         let words = tokens.words
         var cursor = 0

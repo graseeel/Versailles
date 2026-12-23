@@ -66,14 +66,17 @@ public struct FailureReportPackage: Hashable, Codable, Sendable {
     public let errors: [FailureLogEntry]
     public let comment: String?
     public let logAttachment: FailureLogAttachment?
+    public let voice: FailureReportVoice?
 
     public init(
         createdAt: Date,
         environment: FailureReportEnvironment,
         errors: [FailureLogEntry],
         comment: String?,
-        logAttachment: FailureLogAttachment?
+        logAttachment: FailureLogAttachment?,
+        voice: FailureReportVoice? = nil
     ) {
+        self.voice = voice
         self.schemaVersion = Self.currentSchemaVersion
         self.createdAt = createdAt
         self.environment = environment
@@ -83,7 +86,7 @@ public struct FailureReportPackage: Hashable, Codable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case schemaVersion, createdAt, environment, errors, comment, logAttachment
+        case schemaVersion, createdAt, environment, errors, comment, logAttachment, voice
     }
 
     public init(from decoder: any Decoder) throws {
@@ -93,7 +96,8 @@ public struct FailureReportPackage: Hashable, Codable, Sendable {
             environment: try container.decode(FailureReportEnvironment.self, forKey: .environment),
             errors: try container.decode([FailureLogEntry].self, forKey: .errors),
             comment: try container.decodeIfPresent(String.self, forKey: .comment),
-            logAttachment: try container.decodeIfPresent(FailureLogAttachment.self, forKey: .logAttachment)
+            logAttachment: try container.decodeIfPresent(FailureLogAttachment.self, forKey: .logAttachment),
+            voice: try container.decodeIfPresent(FailureReportVoice.self, forKey: .voice)
         )
     }
 

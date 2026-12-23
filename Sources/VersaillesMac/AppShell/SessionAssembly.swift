@@ -412,10 +412,14 @@ public struct SessionAssembly: Sendable {
                                       textInserter: AXTextInserter(),
                                       pointerGuide: AzougueCursorGuide(),
                                       logSink: StderrLogSink())
+        // A recording says nothing of the microphone of this Mac.
+        let isRecording = mayOpenStopMicrophone != nil
+        let voiceHeard: @Sendable (Float) -> Void = { if !isRecording { MicrophoneVoiceMemory().learn($0) } }
         let voice = VoicePipeline(dependencies: .init(audioInput: listening.requests, speechToText: speech,
                                                       textToSpeech: synthesis, audioOutput: speakers,
                                                       hostTime: { EngineAudioInput.hostTimeNanos() },
-                                                      releasedAt: { [tail] in tail.releasedAt }))
+                                                      releasedAt: { [tail] in tail.releasedAt },
+                                                      voiceHeard: voiceHeard))
         // While a continuous scroll runs, the same microphone hears only stop phrases, and over a question its answer,
         // recognized on this Mac whatever recognizer the person chose for requests. It never asks for the microphone
         // permission.

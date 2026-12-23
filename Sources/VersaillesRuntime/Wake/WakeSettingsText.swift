@@ -113,10 +113,9 @@ public enum WakeSettingsText {
                 preferredLanguages
             )
         case .speechModelNotInstalled:
-            // Choosing the Apple voice above installs the model of the speech language.
             return pick(
-                "Ainda não posso ouvir: falta o modelo de voz da Apple em \(hearsPortuguese ? "português" : "inglês"), que é instalado ao escolher a voz da Apple acima.",
-                "I can’t listen yet: Apple’s \(hearsPortuguese ? "Portuguese" : "English") speech model is missing; choosing the Apple voice above installs it.",
+                "Ainda não posso ouvir: falta o modelo de voz da Apple em \(hearsPortuguese ? "português" : "inglês").",
+                "I can’t listen yet: Apple’s \(hearsPortuguese ? "Portuguese" : "English") speech model is missing.",
                 preferredLanguages
             )
         case .languageNotSupported:
@@ -135,6 +134,12 @@ public enum WakeSettingsText {
             return pick(
                 "Não estou ouvindo: o microfone não abriu, e vou tentar de novo em instantes.",
                 "I’m not listening: the microphone did not open, and I will try again shortly.",
+                preferredLanguages
+            )
+        case .recognizerFailed:
+            return pick(
+                "Não estou ouvindo: a voz da Apple falhou neste Mac, e vou tentar de novo em instantes.",
+                "I’m not listening: Apple’s speech recognition failed on this Mac, and I will try again shortly.",
                 preferredLanguages
             )
         }

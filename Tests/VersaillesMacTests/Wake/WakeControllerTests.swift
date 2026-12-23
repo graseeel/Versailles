@@ -20,6 +20,7 @@ struct WakeControllerTests {
         let speaking = Locked(false)
         let playing = Locked<Bool?>(false)
         let playbackReads = Locked(0)
+        let downloads = Locked<[AsyncThrowingStream<Double, any Error>.Continuation]>([])
         var whileReadingPlayback: () -> Void = {}
         let requestMicrophone = AsyncStream<Void>.makeStream()
         var opened: [WakeActivation] = []
@@ -40,7 +41,12 @@ struct WakeControllerTests {
                     await MainActor.run { whileReadingPlayback() }
                     return playing.value
                 },
-                clock: clock, tail: tail), presence: session.presence)
+                clock: clock, tail: tail,
+                download: { [downloads] _, progress in
+                    let (parts, next) = AsyncThrowingStream<Double, any Error>.makeStream()
+                    downloads.update { $0.append(next) }
+                    for try await part in parts { progress(part) }
+                }), presence: session.presence)
             controller.open = { [unowned self] in
                 guard accepts else { return false }
                 opened.append($0)
@@ -158,6 +164,161 @@ struct WakeControllerTests {
         #expect(bench.audio.isOpen)
         #expect(bench.status.unavailability == nil)
         #expect(bench.clock.pending() == 0, "listening again: no more retries")
+        controller.shutdown()
+        await controller.settleForTesting()
+    }
+
+    // MARK: The speech model
+
+    @Test func turningItOnDownloadsTheMissingModelAndThenListens() async throws {
+        bench.reason.value = .speechModelNotInstalled
+        await bench.turnOn()
+        await waitWhile { bench.downloads.value.isEmpty }
+        #expect(bench.status.downloadProgress == 0 && bench.status.unavailability == .speechModelNotInstalled)
+        let download = try #require(bench.downloads.value.first)
+        download.yield(0.5)
+        await waitWhile { bench.status.downloadProgress != 0.5 }
+        #expect(bench.status.downloadProgress == 0.5)
+        bench.reason.value = nil
+        download.finish()
+        await waitWhile { !bench.audio.isOpen }
+        #expect(bench.audio.isOpen)
+        #expect(bench.status.unavailability == nil && bench.status.downloadProgress == nil && bench.status.downloadProblem == nil)
+        controller.shutdown()
+        await controller.settleForTesting()
+        #expect(controller.isIdle)
+    }
+
+    @Test func aDownloadThatFailsSaysWhyAndIsNotRepeatedByItself() async throws {
+        bench.reason.value = .speechModelNotInstalled
+        await bench.turnOn()
+        await waitWhile { bench.downloads.value.isEmpty }
+        try #require(bench.downloads.value.first).finish(throwing: URLError(.notConnectedToInternet))
+        await waitWhile { bench.status.downloadProblem == nil }
+        #expect(bench.status.downloadProblem == .offline && bench.status.downloadProgress == nil)
+        // The app in front again, the screen locked and back: nobody asked.
+        controller.refresh()
+        bench.status.settingsChanged(Self.on)
+        await controller.settleForTesting()
+        #expect(bench.downloads.value.count == 1 && bench.clock.pending() == 0)
+        bench.status.tryAgain()
+        await waitWhile { bench.downloads.value.count < 2 }
+        #expect(bench.downloads.value.count == 2 && bench.status.downloadProblem == nil)
+        // Turned off: the download stops, and nothing is left of it.
+        controller.apply(WakeSettings(isEnabled: false))
+        await controller.settleForTesting()
+        #expect(bench.status.downloadProgress == nil && controller.isIdle)
+    }
+
+    @Test func offNeverAsksForTheModel() async {
+        bench.reason.value = .speechModelNotInstalled
+        controller.apply(WakeSettings(isEnabled: false))
+        bench.status.tryAgain()
+        bench.status.refresh()
+        bench.status.speechLanguageChanged()
+        await controller.settleForTesting()
+        #expect(bench.downloads.value.isEmpty && controller.isIdle)
+    }
+
+    @Test(arguments: [(URLError(.timedOut) as NSError, WakeDownloadProblem.offline),
+                      (NSError(domain: NSCocoaErrorDomain, code: NSFileWriteOutOfSpaceError), .noSpace),
+                      (NSError(domain: "Speech", code: 1, userInfo: [NSUnderlyingErrorKey: URLError(.cannotFindHost) as NSError]), .offline),
+                      (NSError(domain: "Speech", code: 1), .failed)])
+    func whyADownloadFailed(error: NSError, problem: WakeDownloadProblem) {
+        #expect(WakeController.problem(of: error) == problem)
+    }
+
+    // MARK: A recognizer that fails
+
+    /// After a silence, speaks until the recognizer was started once more.
+    private func speakAgain() async {
+        let before = bench.recognizer.sessions.value.count
+        for _ in 0..<2_000 where await controller.listenerForTesting?.state != .dormant {
+            bench.audio.say(level: 0.001)
+            bench.clock.advance(by: .milliseconds(20))
+            try? await Task.sleep(for: .milliseconds(1))
+        }
+        for _ in 0..<2_000 where bench.recognizer.sessions.value.count == before {
+            bench.audio.say(level: 0.3)
+            bench.clock.advance(by: .milliseconds(20))
+            try? await Task.sleep(for: .milliseconds(1))
+        }
+    }
+
+    private func failOnce() async {
+        let failures = controller.recognizerFailures
+        await speakAgain()
+        bench.recognizer.sessions.value.last?.fail()
+        await waitWhile { controller.recognizerFailures == failures }
+    }
+
+    @Test func aRecognizerThatFailsTwiceIsShownAndTriedAgainLaterAndLater() async throws {
+        await bench.turnOn()
+        await failOnce()
+        #expect(bench.status.unavailability == nil, "once may be chance")
+        await failOnce()
+        #expect(bench.status.unavailability == .recognizerFailed)
+        await waitWhile { bench.clock.pending(atLeast: .seconds(4)) == 0 }
+        let made = bench.made.value
+        bench.clock.advance(by: .seconds(5))
+        await waitWhile { bench.made.value == made }
+        await controller.settleForTesting()
+        #expect(bench.audio.isOpen && bench.status.unavailability == .recognizerFailed, "still failing until it writes something")
+        await failOnce()
+        await waitWhile { bench.clock.pending(atLeast: .seconds(29)) == 0 }
+        #expect(bench.clock.pending(atLeast: .seconds(29)) == 1, "waits longer each time")
+        bench.clock.advance(by: .seconds(30))
+        await controller.settleForTesting()
+        await speakAgain()
+        bench.recognizer.sessions.value.last?.hear("oi", isFinal: false)
+        await waitWhile { bench.status.unavailability != nil }
+        #expect(bench.status.unavailability == nil && controller.recognizerFailures == 0)
+        controller.shutdown()
+        await controller.settleForTesting()
+        #expect(controller.isIdle)
+    }
+
+    @Test func lookingAgainAtAMicrophoneThatFailedOpensIt() async {
+        bench.audio.fails.value = true
+        await bench.turnOn()
+        await waitWhile { bench.status.unavailability == nil }
+        bench.audio.fails.value = false
+        bench.status.refresh()
+        await controller.settleForTesting()
+        await waitWhile { !bench.audio.isOpen }
+        #expect(bench.audio.isOpen, "the warning never goes away with the microphone still closed")
+        controller.shutdown()
+        await controller.settleForTesting()
+    }
+
+    // MARK: What the screen is told
+
+    @Test func whatTheWindowSetsAsideSaysWhy() async {
+        controller.isForTheAssistant = { _, _ in false }
+        await bench.turnOn()
+        await controller.called(WakeActivation(source: .followUp, phrase: nil, request: "o jogo de ontem foi bom"))
+        #expect(bench.status.hearing == .setAside("o jogo de ontem foi bom", .notARequest))
+        bench.playing.value = true
+        await controller.called(WakeActivation(source: .followUp, phrase: nil, request: "abre as Notas"))
+        #expect(bench.status.hearing == .setAside("abre as Notas", .soundPlaying))
+        controller.shutdown()
+        await controller.settleForTesting()
+    }
+
+    @Test func theTestHearsAndDoesNothing() async {
+        var shown = 0
+        controller.callHeard = { _ in shown += 1 }
+        bench.status.isTesting = true
+        await bench.turnOn()
+        let call = WakeActivation(source: .wakePhrase, phrase: "Versailles", request: "abre o YouTube", soundWhileSaid: false)
+        controller.calling(call)
+        await controller.called(call)
+        #expect(bench.opened.isEmpty && shown == 0)
+        await controller.settleForTesting()
+        #expect(!controller.requestRunning)
+        bench.status.isTesting = false
+        await controller.called(call)
+        #expect(bench.opened.count == 1)
         controller.shutdown()
         await controller.settleForTesting()
     }

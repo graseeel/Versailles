@@ -55,6 +55,18 @@ test("optional fields may be absent", async (t) => {
   assert.equal(calls[0].issue.title, "Relato de falha no app 0.1.1");
 });
 
+test("the listening goes along as numbers and kinds, and nothing else", async (t) => {
+  const { send, calls } = await start(t);
+  const voice = { appleModel: "reserved", recognizerFailures: 2, noise: 0.0012, minimum: 0.0036, loudestVoice: 0.02, microphone: "bluetooth", sampleRate: 24000, channels: 1 };
+  assert.equal((await send(report({ voice }))).status, 201);
+  assert.match(calls[0].issue.body, /"microphone": "bluetooth"/);
+  assert.equal((await send(report({ voice: { appleModel: "missing", recognizerFailures: 0 } }))).status, 201);
+  for (const wrong of [{ ...voice, microphone: "AirPods" }, { ...voice, heard: "abre o banco" }, { ...voice, noise: "0.1" }, { ...voice, noise: 2 }, { noise: 0.1 }]) {
+    assert.equal((await send(report({ voice: wrong }))).status, 400);
+  }
+  assert.equal(calls.length, 2);
+});
+
 test("anything outside the exact shape is refused and never reaches GitHub", async (t) => {
   const { send, calls } = await start(t);
   const { createdAt, ...missing } = report();

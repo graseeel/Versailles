@@ -62,10 +62,14 @@ public protocol WakeActivationHandler: Sendable {
     func openVoiceMode(_ activation: WakeActivation) async
     /// The open window started or ended: show or hide the microphone indicator.
     func followUpWindowChanged(isOpen: Bool, until: ContinuousClock.Instant?) async
+    /// What the microphone hears, only with the open window or while ``WakeListener/setTesting(_:)`` is on, and only when it
+    /// changes. `minimumLevel`: what a voice must pass to count; nil when nobody looks any more.
+    func hearingChanged(_ hearing: WakeHearing, minimumLevel: Float?) async
 }
 
 public extension WakeActivationHandler {
     func voiceLevelChanged(_ level: Float) {}
+    func hearingChanged(_ hearing: WakeHearing, minimumLevel: Float?) async {}
 }
 
 /// Any speech provider used as the wake recognizer. `isOnDevice` must be stated by whoever
@@ -97,6 +101,8 @@ public enum WakeUnavailability: String, CaseIterable, Hashable, Sendable {
     case requiresNewerSystem
     /// The microphone did not open, or went away.
     case microphoneUnavailable
+    /// The on-device recognizer is installed and fails on this Mac.
+    case recognizerFailed
 }
 
 /// What ``WakeListener`` tells whoever owns it. Never carries what was heard.
@@ -107,4 +113,23 @@ public enum WakeListenerReport: Hashable, Sendable {
     case microphoneOpened
     /// The microphone did not open, or its stream ended without being asked to.
     case microphoneFailed
+    /// The recognizer did not start, or stopped with an error.
+    case recognizerFailed(WakeRecognizerError)
+    /// The recognizer wrote something: said once, and again after each failure.
+    case recognizerWorks
+}
+
+/// What the log may say of an error of the recognizer. Its description is left out: it could quote what was heard.
+public struct WakeRecognizerError: Hashable, Sendable, CustomStringConvertible {
+    public var type: String
+    public var domain: String
+    public var code: Int
+
+    public init(_ error: any Error) {
+        type = String(describing: Swift.type(of: error))
+        domain = (error as NSError).domain
+        code = (error as NSError).code
+    }
+
+    public var description: String { "type=\(type) domain=\(domain) code=\(code)" }
 }

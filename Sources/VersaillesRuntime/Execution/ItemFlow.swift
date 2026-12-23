@@ -201,7 +201,7 @@ extension TurnRouterEngine {
             let said = PlannerAnswer(text: SpokenMessages.itemAlreadySo(request, name), readsScreen: false)
             return .planned(Self.stream(of: [.control(.answer(said))]), metrics: metrics)
         case let .several(items):
-            report(.alreadyDone, candidates: items.count)
+            report(.which, candidates: items.count)
             return .unableToDecide(message: SpokenMessages.chooseItem(items.map { ($0.name, $0.isPerson) }), metrics: metrics)
         case .none:
             report(.planner)

@@ -1655,6 +1655,8 @@ public struct ScreenIntentReport: Hashable, Sendable {
         case slider
         /// The screen already showed the asked state.
         case alreadyDone
+        /// Asked the person which one, among this many that fit as well.
+        case which
         /// Handed to the decision model, with this many candidate controls.
         case decision
         /// Handed to the planner: nothing on the screen settles it (no tab, or two tabs, answer to the name).

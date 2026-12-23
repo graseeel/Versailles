@@ -392,6 +392,10 @@ struct ItemButtonFinder {
     private func named(_ words: [String], among items: [Item], byOpening: Bool, for action: ItemRequest.Action) -> [Item] {
         func has(_ said: [String]) -> Bool { !words.isEmpty && words.allSatisfy(said.contains) }
         var fitting = byOpening ? items.filter { has($0.opening) } : []
+        // The very word, in the name of the account, before a name that only sounds like it.
+        if fitting.isEmpty, byOpening { fitting = items.filter { has($0.handle) } }
+        // Nobody by that name: whoever's sounds the same, since what was heard does not say how it is spelled.
+        if fitting.isEmpty, byOpening { fitting = items.filter { sounds(words, like: $0) } }
         if fitting.isEmpty {
             fitting = items.filter { item in
                 // "O post da Débora" is not the one that thanks Débora or quotes her; "o post do foguete" is about a rocket.
@@ -405,6 +409,15 @@ struct ItemButtonFinder {
             return seen.size.height > 0.5 * frame.size.height
         }
         return shown.count == 1 ? shown : fitting
+    }
+
+    /// Whether `words` are the name of who wrote `item`, said and not spelled.
+    private func sounds(_ words: [String], like item: Item) -> Bool {
+        func same(_ said: String, _ written: String) -> Bool { said == written || AppNameMatcher.isSamePersonName(said, written) }
+        guard !words.isEmpty else { return false }
+        if item.isPerson { return words.allSatisfy { word in item.opening.contains { same(word, $0) } } }
+        // The first text may be the post itself, which thanks or quotes somebody: a name only when it opens it.
+        return words.count <= item.opening.count && zip(words, item.opening).allSatisfy(same)
     }
 
     /// By place, among those the person can see. "O último" of a list that goes on is not known.
